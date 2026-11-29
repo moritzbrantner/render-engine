@@ -467,7 +467,7 @@ export class Lighting {
    * the output pass flips it back: a custom shader in the scene that reads `gl_FragCoord.y`
    * sees it mirrored (counting down from the top row). Only objects drawn with a `LitMaterial`
    * and not marked `userData.notShadowCaster` cast shadows; others (sprites, overlays) are drawn into the HDR pass as three draws them,
-   * tone mapped but not exposed.
+   * tone mapped but not exposed. On a lost context it draws nothing, like three's own render.
    */
   render(
     renderer: WebGLRenderer,
@@ -484,7 +484,8 @@ export class Lighting {
    * the same code as `render`. Links in parallel where the browser has
    * `KHR_parallel_shader_compile` and resolves once every program has linked, so that frame
    * compiles and links nothing. Set the lights, sky and scene as they will be for that frame
-   * first. Resolves to how many programs it created.
+   * first. Resolves to how many programs it created: 0 on a lost context, where it compiles
+   * nothing, as `render` draws nothing, until three restores the context.
    */
   prepare(
     renderer: WebGLRenderer,

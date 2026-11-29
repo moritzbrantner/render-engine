@@ -1451,6 +1451,9 @@ export class Lighting {
 
   /** `render`, or with `compile` its programs (`prepare`). */
   #frame(renderer, scene, camera, target, width, height, compile) {
+    // A lost context (a GPU process restarting) draws and compiles nothing until three restores it,
+    // as three's own render does; its limits read null meanwhile (#198).
+    if (renderer.getContext().isContextLost()) return;
     if (width === undefined) {
       const size = renderer.getDrawingBufferSize(new Vector3());
       [width, height] = [size.x, size.y];

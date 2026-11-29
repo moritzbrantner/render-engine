@@ -97,10 +97,18 @@ const page = String.raw`<!doctype html>
     await control.renderer.compileAsync(other.scene, other.camera);
     const controlFirst = control.during(() => lighting().render(control.renderer, other.scene, other.camera));
 
+    // A lost context (a GPU process restarting) draws and compiles nothing, without throwing (#198).
+    const lost = counted();
+    lost.renderer.getContext().getExtension('WEBGL_lose_context').loseContext();
+    const dark = world();
+    const lostLighting = lighting();
+    lostLighting.render(lost.renderer, dark.scene, dark.camera);
+    const lostPrepared = await lostLighting.prepare(lost.renderer, dark.scene, dark.camera);
+
     return {
       parallel: renderer.extensions.has('KHR_parallel_shader_compile'),
       error: renderer.getContext().getError(),
-      prepared, first, reprepared, afterChange, controlFirst,
+      prepared, first, reprepared, afterChange, controlFirst, lostPrepared,
     };
   };
   window.ready = true;
@@ -150,4 +158,5 @@ test.skipIf(!browser)('after Lighting.prepare the first frame creates and links 
   expect(r.afterChange).toEqual({ programs: 0, links: 0 });
   // three's compileAsync compiles variants the frame does not draw: the frame links its own.
   expect(r.controlFirst.programs).toBeGreaterThan(0);
+  expect(r.lostPrepared).toBe(0);
 }, 180_000);
