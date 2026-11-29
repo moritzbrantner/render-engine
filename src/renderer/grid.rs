@@ -10,9 +10,9 @@
 //! instances it keeps when it tests each one, and a view's work is its cells, the instances it
 //! keeps and those in the cells along its edges, not every instance.
 //!
-//! The grid and its member lists are rebuilt (tight) whenever the retained draw order is;
-//! between rebuilds an edited instance that stays in its cell grows the cell's bounds, which
-//! keeps them conservative.
+//! Members join and leave their cells one by one as instances are added, removed or moved
+//! (`RetainedInstances`); a cell's bounds only grow meanwhile, which keeps them conservative,
+//! and the grid is rebuilt tight only after about half its members have left a cell.
 
 use crate::cull::{Frustum, Obb};
 use glam::{IVec3, Vec3};
@@ -145,17 +145,18 @@ pub(super) struct Member {
 pub(super) struct Grid {
     index: HashMap<IVec3, u32>,
     pub(super) cells: Vec<Cell>,
-    /// Cell `c`'s members are `members[starts[c]..starts[c + 1]]`, in draw order.
-    starts: Vec<u32>,
-    members: Vec<Member>,
+    /// Per cell, its members (in no particular order).
+    members: Vec<Vec<Member>>,
+    /// Members over all cells.
+    len: usize,
 }
 
 impl Grid {
     pub(super) fn clear(&mut self) {
         self.index.clear();
         self.cells.clear();
-        self.starts.clear();
         self.members.clear();
+        self.len = 0;
     }
 
     /// The cell `obb` (of half diagonal `radius`) belongs to, created or grown to hold it;
@@ -174,48 +175,50 @@ impl Grid {
                 let cell = self.cells.len() as u32;
                 self.index.insert(at, cell);
                 self.cells.push(Cell::new(obb, radius));
+                self.members.push(Vec::new());
                 cell
             }
         }
     }
 
-    /// Lists each cell's members: `(cell, member)` in draw order, the cells as [`Self::insert`]
-    /// returned them.
-    pub(super) fn set_members(&mut self, members: &[(u32, Member)]) {
-        self.starts.clear();
-        self.starts.resize(self.cells.len() + 1, 0);
-        for &(cell, _) in members {
-            self.starts[cell as usize + 1] += 1;
-        }
-        for c in 0..self.cells.len() {
-            self.starts[c + 1] += self.starts[c];
-        }
-        let mut next = self.starts.clone();
-        self.members.clear();
-        self.members
-            .resize(members.len(), Member { draw: 0, slot: 0 });
-        for &(cell, member) in members {
-            let at = &mut next[cell as usize];
-            self.members[*at as usize] = member;
-            *at += 1;
-        }
+    /// Adds `member` to `cell` (as [`Self::insert`] returned it); returns its position there.
+    pub(super) fn push(&mut self, cell: u32, member: Member) -> u32 {
+        let members = &mut self.members[cell as usize];
+        members.push(member);
+        self.len += 1;
+        members.len() as u32 - 1
     }
 
-    /// Cell `cell`'s members, in draw order.
+    /// Takes the member at `position` out of `cell`; returns the member moved into its place,
+    /// if any (its position is now `position`).
+    pub(super) fn remove(&mut self, cell: u32, position: u32) -> Option<Member> {
+        let members = &mut self.members[cell as usize];
+        members.swap_remove(position as usize);
+        self.len -= 1;
+        members.get(position as usize).copied()
+    }
+
+    /// Cell `cell`'s members.
     pub(super) fn members(&self, cell: usize) -> &[Member] {
-        &self.members[self.starts[cell] as usize..self.starts[cell + 1] as usize]
+        &self.members[cell]
     }
 
     /// Every member, cell after cell.
-    pub(super) fn all_members(&self) -> &[Member] {
-        &self.members
+    pub(super) fn all_members(&self) -> impl Iterator<Item = &Member> {
+        self.members.iter().flatten()
+    }
+
+    /// Members over all cells.
+    pub(super) fn len(&self) -> usize {
+        self.len
     }
 
     pub(super) fn memory(&self) -> u64 {
         (self.index.capacity() * (size_of::<IVec3>() + size_of::<u32>())
             + self.cells.capacity() * size_of::<Cell>()
-            + self.starts.capacity() * size_of::<u32>()
-            + self.members.capacity() * size_of::<Member>()) as u64
+            + self.members.capacity() * size_of::<Vec<Member>>()
+            + self.members.iter().map(Vec::capacity).sum::<usize>() * size_of::<Member>())
+            as u64
     }
 }
 
@@ -287,10 +290,19 @@ mod tests {
         let other = grid.insert(&c, c.radius());
         assert_ne!(other, first);
         let member = |slot| Member { draw: 0, slot };
-        grid.set_members(&[(first, member(0)), (other, member(2)), (first, member(1))]);
-        let slots = |cell: u32| -> Vec<u32> {
+        for (cell, slot) in [(first, 0), (other, 2), (first, 1)] {
+            grid.push(cell, member(slot));
+        }
+        let slots = |grid: &Grid, cell: u32| -> Vec<u32> {
             grid.members(cell as usize).iter().map(|m| m.slot).collect()
         };
-        assert_eq!((slots(first), slots(other)), (vec![0, 1], vec![2]));
+        assert_eq!(
+            (slots(&grid, first), slots(&grid, other)),
+            (vec![0, 1], vec![2])
+        );
+        // Taking out the first moves the last into its place.
+        assert_eq!(grid.remove(first, 0).map(|m| m.slot), Some(1));
+        assert_eq!((slots(&grid, first), grid.len()), (vec![1], 2));
+        assert!(grid.remove(first, 0).is_none());
     }
 }

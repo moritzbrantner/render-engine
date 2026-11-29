@@ -4,19 +4,25 @@
 //!
 //! The instance buffer's first rows mirror the world's instance slots, one row per slot. Each
 //! `prepare` derives again only the slots edited since the last one (and those whose mesh or
-//! material changed), writes those rows alone, and re-sorts the retained instances only when
-//! one of them changed its draw (mesh, material, phase or face) or its grid cell. Static
-//! instances are culled by grid cell (#183), the others one by one: blended instances are
-//! ordered by depth and skinned ones posed every frame, as on the listed path.
+//! material changed) and writes those rows alone. Static instances are culled by grid cell
+//! (#183), the others one by one: blended instances are ordered by depth and skinned ones posed
+//! every frame, as on the listed path. Every structure here changes by the edited instances
+//! alone: an added, removed or moved instance joins or leaves its cell, its draw and its list,
+//! and nothing is re-sorted whole. Only after many edits is the grid rebuilt, to tighten the
+//! cells' bounds, which edits only grow.
 
 use super::{
     gpu::InstanceData,
     grid::{Grid, Member, NO_CELL},
-    prepare::derive_instance,
+    prepare::{derive_instance, group_order},
     viewport::{DrawKey, Growable, Phase, PrepareWork},
 };
-use crate::{cull::Obb, world::World};
+use crate::{
+    cull::Obb,
+    world::{MaterialId, MeshId, World},
+};
 use bytemuck::Zeroable;
+use std::collections::HashMap;
 
 /// Whether an instance belongs in a grid cell: static (its box changes only when it is edited)
 /// and in a draw sorted by pipeline, material and mesh. Skinned instances are boxed and blended
@@ -28,12 +34,18 @@ fn gridded(key: &DrawKey) -> bool {
 /// Rows closer than this are written together with the clean rows between them, in one write.
 const MERGE_GAP: usize = 16;
 
+/// The grid is rebuilt tight once this many instances left a cell since it was last built,
+/// beyond half of those in cells: a removed or moved instance leaves its cell's bounds as
+/// large as they were, which only costs straddled cells, never a wrong result.
+const CHURN_SLACK: usize = 1024;
+
 /// One draw (pipeline, material and mesh) of the retained instances in grid cells.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RetainedDraw {
     /// Its first instance's key.
     pub(super) key: DrawKey,
-    /// Its instances, over every cell.
+    /// Its instances, over every cell; a draw whose instances all left stays, empty, until
+    /// the grid is rebuilt.
     pub(super) count: u32,
 }
 
@@ -50,21 +62,28 @@ pub(super) struct RetainedInstances {
     pub(super) obbs: Vec<Obb>,
     /// Per slot: the box's half diagonal (`Obb::radius`), for `SunShadows::min_caster_texels`.
     pub(super) radii: Vec<f32>,
-    /// Per slot: its grid cell, [`NO_CELL`] for none.
+    /// Per slot: its grid cell ([`NO_CELL`] for none), its position among the cell's members
+    /// and its draw in `draws`.
     cells: Vec<u32>,
+    positions: Vec<u32>,
+    slot_draws: Vec<u32>,
     /// The static instances by cell, each with its draw in `draws`.
     pub(super) grid: Grid,
-    /// The draws of the instances in `grid`, in draw order.
+    /// The draws of the instances in `grid`, by id (a member's `draw`), as they were added.
     pub(super) draws: Vec<RetainedDraw>,
+    /// The draws' ids in draw order.
+    pub(super) draw_order: Vec<u32>,
+    draw_ids: HashMap<(Phase, usize, MaterialId, MeshId), u32>,
     /// The other opaque and alpha-masked instances' keys (skinned or large), in draw order.
     pub(super) loose: Vec<DrawKey>,
     /// Blended instances' slots, ordered by depth each frame.
     pub(super) blended: Vec<u32>,
     /// Skinned instances' slots, posed and boxed each frame.
     pub(super) skinned: Vec<u32>,
-    /// Whether a key or cell changed since the grid, `draws`, `loose`, `blended` and `skinned`
-    /// were built.
-    resort: bool,
+    /// Instances that left a cell since the grid was built.
+    churn: usize,
+    /// Instances placed in a cell, draw or list since `take_regrouped`.
+    regrouped: u32,
     /// Slots whose GPU row is stale.
     pub(super) dirty: Vec<u32>,
     /// Every row is stale (another world, or a new instance buffer).
@@ -84,7 +103,13 @@ impl RetainedInstances {
 
     /// Retained instances drawn.
     pub(super) fn count(&self) -> u32 {
-        (self.grid.all_members().len() + self.loose.len() + self.blended.len()) as u32
+        (self.grid.len() + self.loose.len() + self.blended.len()) as u32
+    }
+
+    /// Instances placed in a cell, draw or list since the last call: the added ones, those
+    /// that changed cell or draw, and all of them when the grid was rebuilt.
+    pub(super) fn take_regrouped(&mut self) -> u32 {
+        std::mem::take(&mut self.regrouped)
     }
 
     /// Derives what the world changed since the last sync.
@@ -98,7 +123,6 @@ impl RetainedInstances {
             }
             _ => {
                 *self = Self {
-                    resort: true,
                     all_dirty: true,
                     ..Self::default()
                 };
@@ -111,6 +135,8 @@ impl RetainedInstances {
         self.obbs.resize(slots, Obb::default());
         self.radii.resize(slots, 0.0);
         self.cells.resize(slots, NO_CELL);
+        self.positions.resize(slots, 0);
+        self.slot_draws.resize(slots, 0);
         let content = world.content_tick() > since;
         for (slot, (instance, tick)) in world.instance_slots().enumerate() {
             let stale = tick > since
@@ -122,88 +148,136 @@ impl RetainedInstances {
             if !stale {
                 continue;
             }
-            let old = self.keys[slot];
-            let old_cell = self.cells[slot];
+            let slot = slot as u32;
+            let old = self.keys[slot as usize];
             match instance {
                 None => {
-                    self.keys[slot] = None;
-                    self.data[slot] = InstanceData::zeroed();
-                    self.cells[slot] = NO_CELL;
+                    self.leave(slot);
+                    self.keys[slot as usize] = None;
+                    self.data[slot as usize] = InstanceData::zeroed();
                 }
                 Some(i) => {
                     // Skinned instances get their joints and box each frame.
-                    let (key, obb, data) = derive_instance(world, i, slot as u32, None);
+                    let (key, obb, data) = derive_instance(world, i, slot, None);
                     let radius = obb.radius();
-                    // Grows the cell; a move into another cell re-sorts (below), which rebuilds
-                    // the grid tight.
-                    self.cells[slot] = if gridded(&key) {
+                    let cell = if gridded(&key) {
+                        // Grows the cell it belongs in (creating it).
                         self.grid.insert(&obb, radius)
                     } else {
                         NO_CELL
                     };
-                    self.keys[slot] = Some(key);
-                    self.obbs[slot] = obb;
-                    self.radii[slot] = radius;
-                    self.data[slot] = data;
+                    let stays =
+                        old.is_some_and(|a| a.same_draw(&key)) && cell == self.cells[slot as usize];
+                    if !stays {
+                        self.leave(slot);
+                    }
+                    self.keys[slot as usize] = Some(key);
+                    self.obbs[slot as usize] = obb;
+                    self.radii[slot as usize] = radius;
+                    self.data[slot as usize] = data;
+                    if !stays {
+                        self.join(slot, cell);
+                    }
                 }
             }
-            self.resort |= match (old, self.keys[slot]) {
-                (Some(a), Some(b)) => !a.same_draw(&b) || old_cell != self.cells[slot],
-                (None, None) => false,
-                _ => true,
-            };
-            self.dirty.push(slot as u32);
+            self.dirty.push(slot);
         }
         self.synced = Some((world.id(), world.tick()));
-        if std::mem::take(&mut self.resort) {
+        if self.churn > self.grid.len() / 2 + CHURN_SLACK {
             self.rebuild();
         }
     }
 
-    /// Sorts the live instances into the grid (rebuilt tight), `loose`, `blended` and `skinned`.
+    /// Takes a live slot out of its cell, draw and lists (nothing for an empty slot).
+    fn leave(&mut self, slot: u32) {
+        let s = slot as usize;
+        let Some(key) = self.keys[s] else { return };
+        let cell = self.cells[s];
+        if cell != NO_CELL {
+            if let Some(moved) = self.grid.remove(cell, self.positions[s]) {
+                self.positions[moved.slot as usize] = self.positions[s];
+            }
+            self.draws[self.slot_draws[s] as usize].count -= 1;
+            self.cells[s] = NO_CELL;
+            self.churn += 1;
+        } else if key.phase == Phase::Blend {
+            self.blended.retain(|&b| b != slot);
+        } else {
+            let at = self
+                .loose
+                .binary_search_by(|k| k.draw_order(&key))
+                .expect("a loose key is listed");
+            self.loose.remove(at);
+        }
+        if key.skinned {
+            self.skinned.retain(|&b| b != slot);
+        }
+    }
+
+    /// Puts a live slot (its key set) into `cell` (as `Grid::insert` returned it, or
+    /// [`NO_CELL`]), its draw and its lists.
+    fn join(&mut self, slot: u32, cell: u32) {
+        let s = slot as usize;
+        self.regrouped += 1;
+        let key = self.keys[s].expect("a live slot");
+        self.cells[s] = cell;
+        if cell != NO_CELL {
+            let draw = self.draw_id(&key);
+            self.draws[draw as usize].count += 1;
+            self.slot_draws[s] = draw;
+            self.positions[s] = self.grid.push(cell, Member { draw, slot });
+        } else if key.phase == Phase::Blend {
+            self.blended.push(slot);
+        } else {
+            let at = self.loose.partition_point(|k| k.draw_order(&key).is_lt());
+            self.loose.insert(at, key);
+        }
+        if key.skinned {
+            self.skinned.push(slot);
+        }
+    }
+
+    /// The id of `key`'s draw among those in cells, added in draw order when new.
+    fn draw_id(&mut self, key: &DrawKey) -> u32 {
+        let group = (key.phase, key.face, key.material, key.mesh);
+        if let Some(&id) = self.draw_ids.get(&group) {
+            return id;
+        }
+        let id = self.draws.len() as u32;
+        self.draws.push(RetainedDraw {
+            key: *key,
+            count: 0,
+        });
+        self.draw_ids.insert(group, id);
+        let draws = &self.draws;
+        let at = self
+            .draw_order
+            .partition_point(|&d| group_order(&draws[d as usize].key, key).is_lt());
+        self.draw_order.insert(at, id);
+        id
+    }
+
+    /// Builds the grid, the draws and the lists again from the live slots: tight cells, no
+    /// empty draws.
     fn rebuild(&mut self) {
+        self.grid.clear();
+        self.draws.clear();
+        self.draw_order.clear();
+        self.draw_ids.clear();
         self.loose.clear();
         self.blended.clear();
         self.skinned.clear();
-        self.grid.clear();
-        let mut gridded_keys: Vec<DrawKey> = Vec::new();
-        for (slot, key) in self.keys.iter().enumerate() {
-            let Some(key) = key else { continue };
-            self.cells[slot] = if gridded(key) {
+        self.churn = 0;
+        self.cells.fill(NO_CELL);
+        for slot in 0..self.keys.len() {
+            let Some(key) = self.keys[slot] else { continue };
+            let cell = if gridded(&key) {
                 self.grid.insert(&self.obbs[slot], self.radii[slot])
             } else {
                 NO_CELL
             };
-            if key.skinned {
-                self.skinned.push(slot as u32);
-            }
-            if key.phase == Phase::Blend {
-                self.blended.push(slot as u32);
-            } else if self.cells[slot] == NO_CELL {
-                self.loose.push(*key);
-            } else {
-                gridded_keys.push(*key);
-            }
+            self.join(slot as u32, cell);
         }
-        self.loose.sort_unstable_by(DrawKey::draw_order);
-        gridded_keys.sort_unstable_by(DrawKey::draw_order);
-        self.draws.clear();
-        let mut members = Vec::with_capacity(gridded_keys.len());
-        for key in &gridded_keys {
-            match self.draws.last_mut() {
-                Some(d) if d.key.same_draw(key) => d.count += 1,
-                _ => self.draws.push(RetainedDraw {
-                    key: *key,
-                    count: 1,
-                }),
-            }
-            let member = Member {
-                draw: self.draws.len() as u32 - 1,
-                slot: key.index,
-            };
-            members.push((self.cells[key.index as usize], member));
-        }
-        self.grid.set_members(&members);
     }
 
     /// Sets a row's GPU culling row (`flags.w`), marking it stale when it changes.
@@ -266,7 +340,10 @@ impl RetainedInstances {
             + self.obbs.capacity() * size_of::<Obb>()
             + self.radii.capacity() * size_of::<f32>()
             + self.grid.memory() as usize
-            + self.cells.capacity() * size_of::<u32>()
+            + (self.cells.capacity() + self.positions.capacity() + self.slot_draws.capacity())
+                * size_of::<u32>()
+            + self.draw_order.capacity() * size_of::<u32>()
+            + self.draw_ids.capacity() * (size_of::<(Phase, usize, MaterialId, MeshId)>() + 4)
             + self.draws.capacity() * size_of::<RetainedDraw>()
             + self.loose.capacity() * size_of::<DrawKey>()
             + self.blended.capacity() * size_of::<u32>()
