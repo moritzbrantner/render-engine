@@ -141,6 +141,7 @@ impl Fixture {
             material: self.grey,
             world_from_local: Mat4::IDENTITY,
             skin: None,
+            shadow: Default::default(),
         }];
         for z in -6..6 {
             for x in -6..6 {
@@ -157,6 +158,7 @@ impl Fixture {
                         Vec3::new(x as f32 * 2.5, 0.5, z as f32 * 2.5),
                     ),
                     skin: None,
+                    shadow: Default::default(),
                 });
             }
         }
@@ -165,6 +167,7 @@ impl Fixture {
             material: self.blend,
             world_from_local: Mat4::from_translation(Vec3::new(0.0, 3.0, 12.0)),
             skin: None,
+            shadow: Default::default(),
         });
         list
     }

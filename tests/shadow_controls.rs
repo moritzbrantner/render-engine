@@ -60,6 +60,7 @@ fn world(gpu: &Headless) -> World {
             material,
             world_from_local: Mat4::from_translation(at),
             skin: None,
+            shadow: Default::default(),
         });
     };
     cuboid(Vec3::new(400.0, 0.2, 400.0), Vec3::new(0.0, -0.1, 0.0));
@@ -76,6 +77,7 @@ fn world(gpu: &Headless) -> World {
                         at + Vec3::new(offset, height, offset),
                     ),
                     skin: None,
+                    shadow: Default::default(),
                 });
             }
         }
@@ -232,4 +234,183 @@ fn staggered_cascades_keep_their_maps_between_their_turns() {
         edges * 10 < shadows,
         "{edges} against the shadows' {shadows}"
     );
+}
+
+/// Per-instance shadow controls (#185): `ShadowCasting` on an instance, off by default.
+mod per_instance {
+    use super::*;
+    use render_engine::{
+        renderer::PrepareWork,
+        world::{MaterialId, MeshId, ShadowCasting},
+    };
+
+    struct Fixture {
+        gpu: Headless,
+        world: World,
+        cube: MeshId,
+        sphere: MeshId,
+        material: MaterialId,
+    }
+
+    const AT: Vec3 = Vec3::new(1.0, 0.5, 0.0);
+
+    fn fixture() -> Option<Fixture> {
+        let Ok(gpu) = Headless::new() else {
+            eprintln!("skipped: no wgpu adapter");
+            return None;
+        };
+        let mut world = World::new(gpu.renderer());
+        let material = world.add_material(&StandardMaterial::default());
+        let ground = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::new(80.0, 0.2, 80.0))));
+        world.add_instance(Instance {
+            mesh: ground,
+            material,
+            world_from_local: Mat4::from_translation(Vec3::new(0.0, -0.1, 0.0)),
+            skin: None,
+            shadow: ShadowCasting::ALL,
+        });
+        let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
+        let sphere = world.add_mesh(&MeshData::shape(Shape::Sphere {
+            radius: 0.3,
+            sectors: 12,
+            stacks: 8,
+        }));
+        Some(Fixture {
+            gpu,
+            world,
+            cube,
+            sphere,
+            material,
+        })
+    }
+
+    /// The sun's cascades and a shadowed point light beside the cube.
+    fn lit() -> Scene {
+        let mut s = scene(Some(SunShadows::default()), EYE);
+        s.point_lights.push(PointLight {
+            position: AT + Vec3::new(-2.0, 2.0, 1.0),
+            range: 12.0,
+            intensity: 200_000.0,
+            shadows: Some(LightShadows::POINT),
+            ..PointLight::default()
+        });
+        s
+    }
+
+    fn cube(f: &Fixture, shadow: ShadowCasting) -> Instance {
+        Instance {
+            mesh: f.cube,
+            material: f.material,
+            world_from_local: Mat4::from_translation(AT),
+            skin: None,
+            shadow,
+        }
+    }
+
+    /// The frame and its work with the cube listed (`retained` false) or retained.
+    fn frame(
+        f: &mut Fixture,
+        shadow: Option<ShadowCasting>,
+        retained: bool,
+        gpu: bool,
+    ) -> (Frame, PrepareWork) {
+        let cube = shadow.map(|s| cube(f, s));
+        let renderer = f.gpu.renderer();
+        let mut viewport = Viewport::new(renderer, SIZE, SIZE);
+        if gpu {
+            viewport
+                .set_culling(renderer, Culling::GpuIndirect)
+                .expect("checked by the caller");
+        }
+        let id = cube.filter(|_| retained).map(|c| f.world.add_instance(c));
+        let listed: Vec<Instance> = cube.filter(|_| !retained).into_iter().collect();
+        let image = f
+            .gpu
+            .render(&mut viewport, &f.world, &lit(), &listed)
+            .unwrap();
+        if let Some(id) = id {
+            f.world.remove_instance(id);
+        }
+        (image, viewport.work())
+    }
+
+    #[test]
+    fn each_control_removes_the_shadows_it_says_and_nothing_else() {
+        let Some(mut f) = fixture() else { return };
+        let triangles = |shape| MeshData::shape(shape).indices.len() as u64 / 3;
+        let cube_triangles = triangles(Shape::Cuboid(Vec3::ONE));
+        let sphere_triangles = triangles(Shape::Sphere {
+            radius: 0.3,
+            sectors: 12,
+            stacks: 8,
+        });
+        for retained in [false, true] {
+            let at = if retained { "retained" } else { "listed" };
+            let (unlit, without) = frame(&mut f, None, retained, false);
+            let (all, every) = frame(&mut f, Some(ShadowCasting::ALL), retained, false);
+            // The cube casts into some of the four cascades and the six point faces.
+            assert_eq!(every.views, 11, "{at}");
+            let casts = u64::from(every.shadow_visible - without.shadow_visible);
+            assert!(casts > 1, "{at}");
+            assert_eq!(every.visible, without.visible + 1, "{at}");
+            assert!(differing(&unlit, &all) > 0);
+
+            // Casts nothing: drawn, and in no shadow view.
+            let (none, w) = frame(&mut f, Some(ShadowCasting::NONE), retained, false);
+            assert_eq!(
+                (w.visible, w.shadow_visible),
+                (every.visible, without.shadow_visible),
+                "{at}"
+            );
+            assert!(differing(&none, &all) > 0, "{at}: its shadows are gone");
+
+            // No cascade, then the nearest only: the point faces, then one cascade more.
+            let faces = ShadowCasting {
+                sun_cascades: 0,
+                ..ShadowCasting::ALL
+            };
+            let (_, point) = frame(&mut f, Some(faces), retained, false);
+            let faces = point.shadow_visible - without.shadow_visible;
+            assert!(faces > 0 && u64::from(faces) < casts, "{at}");
+            let near = ShadowCasting {
+                sun_cascades: 1,
+                ..ShadowCasting::ALL
+            };
+            let (_, w) = frame(&mut f, Some(near), retained, false);
+            assert_eq!(w.shadow_visible - point.shadow_visible, 1, "{at}");
+            assert_eq!(w.visible, every.visible, "{at}");
+
+            // A sphere proxy: the same views, the proxy's triangles, another shadow.
+            let proxy = ShadowCasting::proxy(f.sphere);
+            let (proxied, w) = frame(&mut f, Some(proxy), retained, false);
+            assert_eq!(
+                (w.visible, w.shadow_visible),
+                (every.visible, every.shadow_visible),
+                "{at}"
+            );
+            assert_eq!(
+                w.cpu_triangles, every.cpu_triangles,
+                "{at}: the cube is drawn"
+            );
+            assert_eq!(
+                w.cpu_shadow_triangles + casts * cube_triangles,
+                every.cpu_shadow_triangles + casts * sphere_triangles,
+                "{at}: the sphere casts"
+            );
+            assert!(differing(&proxied, &all) > 0, "{at}");
+            assert!(differing(&proxied, &none) > 0, "{at}");
+
+            // Under GPU culling, the same frames (those instances stay on the CPU).
+            if f.gpu.renderer().supports_gpu_culling() {
+                for (shadow, cpu) in [
+                    (ShadowCasting::ALL, &all),
+                    (ShadowCasting::NONE, &none),
+                    (proxy, &proxied),
+                ] {
+                    let (gpu, _) = frame(&mut f, Some(shadow), retained, true);
+                    assert_eq!(differing(cpu, &gpu), 0, "{at}: {shadow:?} with GPU culling");
+                }
+            }
+        }
+    }
 }

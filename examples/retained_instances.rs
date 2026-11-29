@@ -72,6 +72,7 @@ fn main() {
                     pos,
                 ),
                 skin: None,
+                shadow: Default::default(),
             }
         })
         .collect();
@@ -89,6 +90,7 @@ fn main() {
                         a.sin() * 10.0,
                     )),
                     skin: None,
+                    shadow: Default::default(),
                 }
             })
             .collect()

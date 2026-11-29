@@ -104,6 +104,7 @@ fn fixture() -> Fixture {
         material: grey,
         world_from_local: Mat4::IDENTITY,
         skin: None,
+        shadow: Default::default(),
     }];
     for z in -4..4 {
         for x in -5..5 {
@@ -116,6 +117,7 @@ fn fixture() -> Fixture {
                     z as f32 * 2.6,
                 )),
                 skin: None,
+                shadow: Default::default(),
             });
         }
     }
@@ -124,6 +126,7 @@ fn fixture() -> Fixture {
         material: blend,
         world_from_local: Mat4::from_translation(Vec3::new(1.0, 3.0, 13.0)),
         skin: None,
+        shadow: Default::default(),
     });
     Fixture {
         gpu,

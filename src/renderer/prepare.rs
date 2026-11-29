@@ -4,7 +4,7 @@ use super::{
     Growable, Renderer,
     gpu::{FrameUniform, InstanceData},
     gpu_culling::{GpuCulling, GroupRow},
-    grid::{Member, Side},
+    grid::{Member, Side, ViewKind},
     lights::LocalLights,
     pipelines::face_variant,
     projection::{Cascade, look_at, looking_to, perspective_infinite_reverse},
@@ -21,7 +21,7 @@ use crate::{
     material::AlphaMode,
     scene::{FogFalloff, MAX_CASCADES, OverlayQuad, Scene, ShadowFilter, Tonemapping},
     sky::SkyTargets,
-    world::{Instance, SkinId, World},
+    world::{Instance, MaterialId, MeshId, ShadowCasting, SkinId, World},
 };
 use bytemuck::Zeroable;
 use glam::{Mat3, Mat4, UVec4, Vec2, Vec3, Vec4};
@@ -487,6 +487,10 @@ struct Grouped {
     /// The listed instances' boxes, by their index in the frame's list (the retained ones are
     /// the retained copy's, by slot).
     listed_obbs: Vec<Obb>,
+    /// How the listed instances cast shadows, by their index in the frame's list.
+    listed_shadows: Vec<ShadowCasting>,
+    /// The instances with a shadow proxy, in no group's `instances`.
+    proxied: Vec<Proxied>,
     /// The first listed instance's row: rows below it are retained slots.
     first_listed: u32,
     /// With `Culling::GpuIndirect`, the groups the compute pass culls; each group's `gpu` is
@@ -611,6 +615,7 @@ fn write_instances(
     let listed_data = &mut viewport.instance_data;
     listed_data.clear();
     let mut listed_obbs: Vec<Obb> = Vec::with_capacity(instances.len());
+    let mut listed_shadows: Vec<ShadowCasting> = Vec::with_capacity(instances.len());
     for (i, instance) in instances.iter().enumerate() {
         let (mut key, obb, data) = derive_instance(
             world,
@@ -621,11 +626,15 @@ fn write_instances(
         key.view_z = (view_from_world * instance.world_from_local.w_axis).z;
         frame_keys.push(key);
         listed_obbs.push(obb);
+        listed_shadows.push(instance.shadow);
         listed_data.push(data);
     }
     frame_keys.sort_unstable_by(DrawKey::draw_order);
     let keys = &mut viewport.draw_keys;
     merge_sorted(&retained.loose, frame_keys, keys);
+    let shadow_of = |retained: &RetainedInstances, index: u32| {
+        shadow_at(&retained.shadows, &listed_shadows, first_listed, index)
+    };
 
     // Rows of the compute pass's group table (empty on the CPU path); the instance data
     // carries `row + 1`, zero for instances the pass skips.
@@ -634,6 +643,8 @@ fn write_instances(
     let mut groups: Vec<Draw> = Vec::new();
     let mut draw_groups: Vec<u32> = vec![0; retained.draws.len()];
     let mut rows: Vec<u32> = Vec::with_capacity(keys.len());
+    // Instances with a shadow proxy, culled on their own: (own group, row, own key).
+    let mut proxied_keys: Vec<(u32, u32, DrawKey)> = Vec::new();
     let mut new_group = |groups: &mut Vec<Draw>, key: &DrawKey, at: u32| {
         let gpu = (gpu_on && key.phase != Phase::Blend && !key.skinned).then(|| {
             let mesh = world.mesh(key.mesh);
@@ -678,36 +689,84 @@ fn write_instances(
             Some(g) if g.phase == key.phase && (g.face, g.material, g.mesh) == key.group() => {}
             _ => new_group(&mut groups, &key, at),
         }
+        if shadow_of(retained, key.index).has_proxy() {
+            proxied_keys.push((groups.len() as u32 - 1, key.index, key));
+            continue;
+        }
         groups.last_mut().expect("a group").instances.end = at + 1;
         rows.push(key.index);
     }
-    // Each group's GPU rows count its instances in cells and culled one by one; the instance
-    // data carries the group's row.
-    if gpu_on {
-        let gpu_row = |group: u32| groups[group as usize].gpu.map_or(0, |row| row + 1);
-        for (draw, &group) in retained.draws.iter().zip(&draw_groups) {
-            if draw.count > 0
-                && let Some(row) = groups[group as usize].gpu
-            {
-                gpu_rows[row as usize].count += draw.count;
-            }
+    // A proxy draws in the group of its mesh under the instance's material and face, made for
+    // the shadow views when no instance draws that way.
+    let mut proxied: Vec<Proxied> = Vec::with_capacity(proxied_keys.len());
+    if !proxied_keys.is_empty() {
+        let mut by_draw: HashMap<(Phase, usize, MaterialId, MeshId), u32> = groups
+            .iter()
+            .enumerate()
+            .map(|(g, d)| ((d.phase, d.face, d.material, d.mesh), g as u32))
+            .collect();
+        for &(own, row, key) in &proxied_keys {
+            let shadow = shadow_of(retained, row);
+            let targets = shadow.proxies.map(|proxy| {
+                let Some(mesh) = proxy else { return own };
+                assert_eq!(
+                    world.mesh(mesh).skin.is_some(),
+                    key.skinned,
+                    "a shadow proxy is skinned exactly when its instance is"
+                );
+                *by_draw
+                    .entry((key.phase, key.face, key.material, mesh))
+                    .or_insert_with(|| {
+                        groups.push(Draw {
+                            face: key.face,
+                            phase: key.phase,
+                            skinned: key.skinned,
+                            mesh,
+                            material: key.material,
+                            instances: rows.len() as u32..rows.len() as u32,
+                            gpu: None,
+                        });
+                        groups.len() as u32 - 1
+                    })
+            });
+            proxied.push(Proxied { own, row, targets });
         }
+    }
+    // Each group's GPU rows count its instances in cells and culled one by one; the instance
+    // data carries the group's row. An instance that casts other than by default stays on the
+    // CPU (row 0): the compute pass knows nothing of `ShadowCasting`.
+    if gpu_on {
+        let gpu_row = |group: u32, shadow: ShadowCasting| match groups[group as usize].gpu {
+            Some(row) if shadow == ShadowCasting::ALL => Some(row),
+            _ => None,
+        };
         let members: Vec<Member> = retained.grid.all_members().copied().collect();
         for member in members {
-            let row = gpu_row(draw_groups[member.draw as usize]);
-            retained.set_gpu_row(member.slot, row);
-        }
-        for (g, group) in groups.iter().enumerate() {
-            let row_plus_one = gpu_row(g as u32);
-            if let Some(row) = group.gpu {
-                gpu_rows[row as usize].count += group.instances.end - group.instances.start;
+            let row = gpu_row(
+                draw_groups[member.draw as usize],
+                retained.shadows[member.slot as usize],
+            );
+            if let Some(row) = row {
+                gpu_rows[row as usize].count += 1;
             }
-            for &index in &rows[group.instances.start as usize..group.instances.end as usize] {
-                if index < first_listed {
-                    retained.set_gpu_row(index, row_plus_one);
-                } else {
-                    listed_data[(index - first_listed) as usize].flags.w = row_plus_one;
-                }
+            retained.set_gpu_row(member.slot, row.map_or(0, |row| row + 1));
+        }
+        let loose = groups.iter().enumerate().flat_map(|(g, group)| {
+            rows[group.instances.start as usize..group.instances.end as usize]
+                .iter()
+                .map(move |&index| (g as u32, index))
+        });
+        let proxies = proxied.iter().map(|p| (p.own, p.row));
+        for (group, index) in loose.chain(proxies).collect::<Vec<_>>() {
+            let row = gpu_row(group, shadow_of(retained, index));
+            if let Some(row) = row {
+                gpu_rows[row as usize].count += 1;
+            }
+            let row_plus_one = row.map_or(0, |row| row + 1);
+            if index < first_listed {
+                retained.set_gpu_row(index, row_plus_one);
+            } else {
+                listed_data[(index - first_listed) as usize].flags.w = row_plus_one;
             }
         }
     }
@@ -757,9 +816,35 @@ fn write_instances(
         draw_groups,
         rows,
         listed_obbs,
+        listed_shadows,
+        proxied,
         first_listed,
         gpu_rows,
     }
+}
+
+/// How the instance at `index` (an instance row) casts shadows.
+fn shadow_at(
+    retained: &[ShadowCasting],
+    listed: &[ShadowCasting],
+    first_listed: u32,
+    index: u32,
+) -> ShadowCasting {
+    if index < first_listed {
+        retained[index as usize]
+    } else {
+        listed[(index - first_listed) as usize]
+    }
+}
+
+/// An instance with a shadow proxy (`ShadowCasting::proxies`), culled on its own.
+#[derive(Clone, Copy, Debug)]
+struct Proxied {
+    /// Its group in the camera's view.
+    own: u32,
+    row: u32,
+    /// Its group in each sun cascade (spot and point views take the first).
+    targets: [u32; MAX_CASCADES],
 }
 
 /// The order of groups: by phase, then (except blended ones, ordered by depth) by face
@@ -993,11 +1078,17 @@ fn cull_views(
         small: 0,
     };
     let camera = Frustum::camera(clip_from_world);
-    viewport.main_draws = culler.cull(&mut viewport.draws, 0, &camera, None, 0.0);
+    viewport.main_draws = culler.cull(&mut viewport.draws, 0, ViewKind::Camera, &camera, None, 0.0);
     for (i, pass) in viewport.shadow_passes.iter_mut().enumerate() {
+        let kind = if pass.local {
+            ViewKind::Local
+        } else {
+            ViewKind::Cascade(pass.layer)
+        };
         pass.draws = culler.cull(
             &mut viewport.draws,
             1 + i as u32,
+            kind,
             &pass.frustum,
             pass.sphere,
             pass.min_radius,
@@ -1090,6 +1181,8 @@ struct Culler<'a> {
 /// What one instance must pass in a view, besides what its cell already settled.
 #[derive(Clone, Copy)]
 struct Checks<'a> {
+    /// The shadow view whose `ShadowCasting` to check.
+    casting: Option<ViewKind>,
     frustum: Option<&'a Frustum>,
     sphere: Option<(Vec3, f32)>,
     min_radius: f32,
@@ -1105,8 +1198,28 @@ impl Culler<'_> {
         }
     }
 
+    fn shadow(&self, row: u32) -> ShadowCasting {
+        shadow_at(
+            &self.retained.shadows,
+            &self.grouped.listed_shadows,
+            self.grouped.first_listed,
+            row,
+        )
+    }
+
     /// Whether the instance at `row` passes `checks`, counting the tests.
     fn passes(&mut self, row: u32, checks: Checks) -> bool {
+        if let Some(view) = checks.casting {
+            let shadow = self.shadow(row);
+            let casts = match view {
+                ViewKind::Camera => true,
+                ViewKind::Cascade(cascade) => shadow.casts_into_cascade(cascade),
+                ViewKind::Local => shadow.casts,
+            };
+            if !casts {
+                return false;
+            }
+        }
         if let Some((centre, radius)) = checks.sphere {
             if self.near[row as usize] == 0 {
                 self.sphere_tests += 1;
@@ -1137,7 +1250,8 @@ impl Culler<'_> {
         true
     }
 
-    /// Culls every group for view `view` (0 the camera): what lies in `frustum` and, for a
+    /// Culls every group for view `view` (0 the camera, of kind `kind`): what casts into it
+    /// (`ShadowCasting`), lies in `frustum` and, for a
     /// local light's view, in its range `sphere`, and is at least `min_radius` large. The
     /// instances in grid cells are culled cell by cell, so a cell the view drops costs one test
     /// and its instances nothing. Returns the view's range of `draws`.
@@ -1145,6 +1259,7 @@ impl Culler<'_> {
         &mut self,
         draws: &mut Vec<Draw>,
         view: u32,
+        kind: ViewKind,
         frustum: &Frustum,
         sphere: Option<(Vec3, f32)>,
         min_radius: f32,
@@ -1172,10 +1287,12 @@ impl Culler<'_> {
             let in_frustum = cell.frustum_side(frustum);
             let in_range = sphere.map_or(Side::In, |_| self.sphere_sides[c]);
             let large_enough = cell.size_side(min_radius);
-            if in_frustum == Side::Out || in_range == Side::Out {
+            let casting = cell.casting_side(kind);
+            if in_frustum == Side::Out || in_range == Side::Out || casting == Side::Out {
                 continue;
             }
             let checks = Checks {
+                casting: (casting != Side::In).then_some(kind),
                 frustum: (in_frustum != Side::In).then_some(frustum),
                 sphere: sphere.filter(|_| in_range != Side::In),
                 min_radius: if large_enough == Side::In {
@@ -1184,10 +1301,13 @@ impl Culler<'_> {
                     min_radius
                 },
             };
-            let whole = checks.frustum.is_none() && checks.sphere.is_none();
+            let whole =
+                checks.casting.is_none() && checks.frustum.is_none() && checks.sphere.is_none();
             for member in retained.grid.members(c) {
                 let group = grouped.draw_groups[member.draw as usize];
-                if grouped.groups[group as usize].gpu.is_some() {
+                if grouped.groups[group as usize].gpu.is_some()
+                    && retained.shadows[member.slot as usize] == ShadowCasting::ALL
+                {
                     continue;
                 }
                 if whole && large_enough == Side::Out {
@@ -1197,6 +1317,24 @@ impl Culler<'_> {
                 }
             }
         }
+        // The instances with a shadow proxy, into the group of the mesh they cast with here.
+        let checks = Checks {
+            casting: Some(kind),
+            frustum: Some(frustum),
+            sphere,
+            min_radius,
+        };
+        for p in &grouped.proxied {
+            let group = match kind {
+                ViewKind::Camera => p.own,
+                ViewKind::Cascade(cascade) => p.targets[cascade as usize],
+                ViewKind::Local => p.targets[0],
+            };
+            if self.passes(p.row, checks) {
+                self.kept.push((group, p.row));
+            }
+        }
+
         // Sorted into their groups (a counting sort: stable, so cell order within a group):
         // group `g`'s kept rows in cells are `in_cells[per_group[g]..per_group[g + 1]]`.
         self.per_group.clear();
@@ -1217,12 +1355,9 @@ impl Culler<'_> {
             *at += 1;
         }
 
-        // Each group's draw: its kept rows in cells, then its instances culled one by one.
-        let checks = Checks {
-            frustum: Some(frustum),
-            sphere,
-            min_radius,
-        };
+        // Each group's draw: its kept rows in cells (and proxies), then its instances culled
+        // one by one. A group the GPU culls gets its indirect draw, and a CPU draw for those of
+        // its instances that cast other than by default.
         let start = draws.len();
         let gpu_row_count = grouped.gpu_rows.len() as u32;
         for (g, group) in grouped.groups.iter().enumerate() {
@@ -1232,14 +1367,14 @@ impl Culler<'_> {
                     gpu: Some(view * gpu_row_count + row),
                     ..group.clone()
                 });
-                continue;
             }
             let first = self.visible.len() as u32;
             let cells = self.per_group[g] as usize..self.per_group[g + 1] as usize;
             self.visible.extend_from_slice(&self.in_cells[cells]);
             for &row in &grouped.rows[group.instances.start as usize..group.instances.end as usize]
             {
-                if self.passes(row, checks) {
+                let on_cpu = group.gpu.is_none() || self.shadow(row) != ShadowCasting::ALL;
+                if on_cpu && self.passes(row, checks) {
                     self.visible.push(row);
                 }
             }
