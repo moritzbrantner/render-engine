@@ -528,7 +528,10 @@ pub const MAX_CASCADES: usize = 4;
 
 /// Cascaded directional shadow maps (Bevy `CascadeShadowConfigBuilder`, the light's shadow
 /// biases; the map size is [`ShadowMapSizes::directional`]). The defaults are Bevy's.
-#[derive(Clone, Copy, Debug)]
+///
+/// `min_caster_texels` and `cascade_update_intervals` are not Bevy's: they cut what the cascades
+/// cost (#184) and are off by default, so a default frame is Bevy's.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SunShadows {
     /// 1 to [`MAX_CASCADES`] (Bevy `num_cascades`).
     pub num_cascades: usize,
@@ -546,23 +549,47 @@ pub struct SunShadows {
     pub depth_bias: f32,
     /// Offset along the surface normal in shadow texels (Bevy `shadow_normal_bias`).
     pub normal_bias: f32,
+    /// Projected-size caster culling: in each cascade, an instance whose box is smaller than
+    /// this many of the cascade's texels (the box's half diagonal against the texel size) casts
+    /// nothing there. Its shadow would cover a few texels at most, and the far cascades' texels
+    /// are large. 0 (the default) keeps every caster.
+    pub min_caster_texels: f32,
+    /// Per cascade, nearest first: every how many frames it is redrawn. 1 (the default) is every
+    /// frame. A cascade with an interval `k > 1` is redrawn on the frames where
+    /// `(frame + cascade) % k == 0`, so cascades of one interval take turns; in between it keeps
+    /// its map and the matrices it was drawn with, so its texels stay where they were and
+    /// nothing swims, and a moving caster's shadow there lags by up to `k − 1` frames. Such a
+    /// cascade is fitted with a margin ([`STAGGER_MARGIN`]) and redrawn early when the view
+    /// leaves it, when the sun turns by more than half a degree, or when these settings, the
+    /// map size or the world change.
+    pub cascade_update_intervals: [u32; MAX_CASCADES],
 }
+
+/// Share of a staggered cascade's diameter added on every side, in whole metres
+/// ([`SunShadows::cascade_update_intervals`]), so a camera that moves on stays inside it.
+pub const STAGGER_MARGIN: f32 = 0.05;
 
 impl Default for SunShadows {
     fn default() -> Self {
-        Self {
-            num_cascades: 4,
-            min_distance: 0.1,
-            first_cascade_far_bound: 10.0,
-            max_distance: 150.0,
-            overlap_proportion: 0.2,
-            depth_bias: 0.02,
-            normal_bias: 1.8,
-        }
+        Self::DEFAULT
     }
 }
 
 impl SunShadows {
+    /// Bevy's defaults, as a constant: `SunShadows { max_distance: 160.0, ..SunShadows::DEFAULT }`
+    /// also works where `Default::default()` does not (a `const`).
+    pub const DEFAULT: Self = Self {
+        num_cascades: 4,
+        min_distance: 0.1,
+        first_cascade_far_bound: 10.0,
+        max_distance: 150.0,
+        overlap_proportion: 0.2,
+        depth_bias: 0.02,
+        normal_bias: 1.8,
+        min_caster_texels: 0.0,
+        cascade_update_intervals: [1; MAX_CASCADES],
+    };
+
     /// One cascade covering `min_distance..max_distance`.
     pub fn single_cascade(max_distance: f32) -> Self {
         Self {

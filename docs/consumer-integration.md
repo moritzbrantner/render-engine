@@ -254,6 +254,24 @@ frame.present();
   `set_culling` returns `GpuCullingUnsupported` and the viewport stays on `Culling::Cpu`. See the
   [experiment](gpu-driven-experiment.md) before turning it on: it saves CPU work on instance-heavy
   scenes and costs it on draw-heavy ones.
+- **Sun shadow cost (opt-in, #184).** Bevy draws every caster into every cascade every frame,
+  and so does a default `SunShadows`. Two fields that are not Bevy's cut that, as
+  `packages/three-lighting` does on the web:
+  - `min_caster_texels: n`: in each cascade, an instance whose box's half diagonal is below `n`
+    of that cascade's texels casts nothing there (its shadow would be a texel or two). Applied
+    by the CPU culling and by `Culling::GpuIndirect` alike; `work().shadow_size_culled` counts
+    what the CPU dropped.
+  - `cascade_update_intervals: [1, 2, 2, 2]`: cascade `i` with an interval `k > 1` is redrawn on
+    the frames where `(frame + i) % k == 0` (cascades of one interval take turns) and in between
+    keeps its map and the matrices it was drawn with, so its texels stay put and nothing swims;
+    a moving caster's shadow there lags by up to `k − 1` frames. A kept cascade is neither culled
+    for nor drawn (`work().cascades_kept`, and `views` is that much lower). A staggered cascade
+    is fitted with a margin of 5 % of its diameter in whole metres and redrawn early when the
+    view slice no longer fits inside it with 8 texels to spare, when the sun turns by more than
+    half a degree, or when the settings, the map size or the world change.
+
+  Both change the image only where they are meant to: the smallest shadows of a far cascade,
+  and the exact texel grid of a staggered cascade.
 - **Clustered lighting (the default, #94).** `Viewport::new` assigns lights with
   `LightAssignment::Clustered(ClusterConfig::default())`: each fragment loops over its view-space
   cluster's lights instead of every point and spot light, with the same image. The lists are
@@ -393,6 +411,7 @@ shadowed point or spot lights:
 | `add_instance`, `set_instance`, `remove_instance` | One `instance_edits` each and no upload in the `World`; the next `prepare` of each viewport writes that instance's row alone (128 bytes), independent of how many instances the world retains. Setting an unchanged value is no edit. A viewport's first `prepare` on a world, or one whose instance buffer grows, writes every retained row once. |
 | `set_mesh`, `set_mesh_positions_normals`, `set_material` | That mesh's or material's bytes alone, independent of what else the world holds. `prepare` never re-uploads content; it derives and writes again the retained instances that use the edited mesh or material. |
 | Mutation, removal, mesh bounds, camera cut | Nothing culled is kept between frames, so each shows in the next `prepare`, for retained and listed instances alike. |
+| `prepare` with `SunShadows::min_caster_texels` or `cascade_update_intervals` (opt-in, #184) | The size limit adds no test: an instance inside a cascade but too small there is counted in `shadow_size_culled` and left out of `shadow_visible`, the draws and the triangles. A kept cascade is not a view that frame: `views` and the `N · V` tests are lower by `cascades_kept`, and nothing of it is drawn. |
 | `prepare` with `Culling::GpuIndirect` (opt-in) | The CPU tests only blended and skinned instances; the rest cost `gpu_bounds_tests` (`N · V`) on the GPU, with no sphere tests on the CPU. `visible` and `shadow_visible` count CPU-culled instances only (`read_gpu_culled` has the rest). One indirect draw per eligible run and view, emptied by culling or not. Upload drops the visible indices and adds the group and view tables and the indirect arguments. |
 | `prepare` with `LightAssignment::Clustered` (the default) | The instance work above, plus one assignment pass over the lights each frame, whatever changed: `light_cluster_tests` box tests over the clusters each light's bounds reach, `light_cluster_entries` list entries, `cluster_overflows` clusters past the limit. Upload adds the cluster table (12 bytes per cluster) and the index list (4 bytes per entry plus the all-lights run). The counters are zero with `LightAssignment::PerFragment`. |
 

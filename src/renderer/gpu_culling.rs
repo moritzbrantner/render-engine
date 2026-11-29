@@ -60,7 +60,9 @@ struct ViewGpu {
     sphere: Vec4,
     plane_count: u32,
     has_sphere: u32,
-    _pad: [u32; 2],
+    /// A sun cascade's smallest caster (`SunShadows::min_caster_texels`), 0 for none.
+    min_radius: f32,
+    _pad: u32,
 }
 
 #[repr(C)]
@@ -226,15 +228,18 @@ impl GpuCulling {
         rows: &[GroupRow],
         clip_from_world: Mat4,
     ) {
-        let views: Vec<ViewGpu> =
-            std::iter::once(view_row(Frustum::camera(clip_from_world).planes(), None))
-                .chain(
-                    viewport
-                        .shadow_passes
-                        .iter()
-                        .map(|p| view_row(p.frustum.planes(), p.sphere)),
-                )
-                .collect();
+        let views: Vec<ViewGpu> = std::iter::once(view_row(
+            Frustum::camera(clip_from_world).planes(),
+            None,
+            0.0,
+        ))
+        .chain(
+            viewport
+                .shadow_passes
+                .iter()
+                .map(|p| view_row(p.frustum.planes(), p.sphere, p.min_radius)),
+        )
+        .collect();
         let view_count = views.len() as u32;
         let row_count = rows.len() as u32;
         let instance_count = viewport.instance_rows;
@@ -347,7 +352,7 @@ impl GpuCulling {
     }
 }
 
-fn view_row(planes: &[Vec4], sphere: Option<(Vec3, f32)>) -> ViewGpu {
+fn view_row(planes: &[Vec4], sphere: Option<(Vec3, f32)>, min_radius: f32) -> ViewGpu {
     let mut array = [Vec4::ZERO; 6];
     array[..planes.len()].copy_from_slice(planes);
     ViewGpu {
@@ -355,6 +360,7 @@ fn view_row(planes: &[Vec4], sphere: Option<(Vec3, f32)>) -> ViewGpu {
         sphere: sphere.map_or(Vec4::ZERO, |(p, r)| p.extend(r)),
         plane_count: planes.len() as u32,
         has_sphere: u32::from(sphere.is_some()),
-        _pad: [0; 2],
+        min_radius,
+        _pad: 0,
     }
 }

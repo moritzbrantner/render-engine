@@ -90,6 +90,8 @@ pub struct Viewport {
     pub(super) instance_data: Vec<InstanceData>,
     /// The world's retained instances as this viewport last derived and uploaded them.
     pub(super) retained: RetainedInstances,
+    /// Which sun cascades keep their maps between frames.
+    pub(super) staggered: super::stagger::StaggeredCascades,
     /// Rows in the instance buffer this frame: the retained slots, then the listed instances.
     pub(super) instance_rows: u32,
     pub(super) clear_color: wgpu::Color,
@@ -202,6 +204,14 @@ pub struct PrepareWork {
     /// Indexed triangles submitted by CPU shadow draws, summed over shadow views.
     /// Excludes GPU-indirect draws, as [`Self::cpu_triangles`] does.
     pub cpu_shadow_triangles: u64,
+    /// Instances inside a sun cascade that cast nothing there for being too small
+    /// ([`SunShadows::min_caster_texels`](crate::scene::SunShadows::min_caster_texels)), summed
+    /// over the cascades and counted on the CPU.
+    pub shadow_size_culled: u32,
+    /// Sun cascades that kept an earlier frame's map
+    /// ([`SunShadows::cascade_update_intervals`](crate::scene::SunShadows::cascade_update_intervals)):
+    /// neither culled for nor drawn this frame.
+    pub cascades_kept: u32,
     /// Bytes written to GPU buffers and textures: the frame uniform, instances, joint
     /// palettes, lights, shadow views, visible indices, the [`Culling::GpuIndirect`] tables
     /// and environment cube maps. The sky's and the particles' fixed-size uniforms are not
@@ -369,6 +379,9 @@ pub(super) struct ShadowPass {
     pub(super) frustum: Frustum,
     /// A local light's position and range: Bevy first drops casters outside this sphere.
     pub(super) sphere: Option<(Vec3, f32)>,
+    /// A sun cascade's smallest caster: an instance whose box's half diagonal is below this
+    /// many metres casts nothing in it (`SunShadows::min_caster_texels`; 0 keeps all).
+    pub(super) min_radius: f32,
     /// This pass's range of `Viewport::draws`.
     pub(super) draws: Range<usize>,
 }
@@ -478,6 +491,7 @@ impl Viewport {
             frame_keys: Vec::new(),
             instance_data: Vec::new(),
             retained: RetainedInstances::default(),
+            staggered: Default::default(),
             instance_rows: 0,
             clear_color: wgpu::Color::BLACK,
             tonemapping: Tonemapping::default(),

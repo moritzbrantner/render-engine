@@ -79,6 +79,15 @@ impl Obb {
         self.axes.iter().map(|a| direction.dot(*a).abs()).sum()
     }
 
+    /// The box's half diagonal: the radius of the sphere around it.
+    pub fn radius(&self) -> f32 {
+        self.axes
+            .iter()
+            .map(|a| a.length_squared())
+            .sum::<f32>()
+            .sqrt()
+    }
+
     /// Bevy `Sphere::intersects_obb`.
     pub fn intersects_sphere(&self, center: Vec3, radius: f32) -> bool {
         let v = self.center - center;
