@@ -31,8 +31,13 @@ render-engine's side alone, measured on a synthetic terrain.
 - Instances of cluster meshes are ordinary `Instance`s, listed or retained, mixed with any
   other mesh. The cut's clusters become instanced draws over their index ranges, through the
   existing pipelines, materials, shadows and post-processing.
-- Every view draws the camera's cut, and the instance's box culls it per view. So the shadows
-  match the drawn geometry, and casters off the camera still cast.
+- Every view draws the camera's cut, culled per view cluster by cluster (by its group's
+  sphere). So the shadows match the drawn geometry, and casters off the camera still cast.
+- The cut is chosen by walking the tree of groups from the roots: a group fine enough is drawn,
+  otherwise the groups simplified into it are tried. An instance's selected clusters whose
+  indices follow on draw as one range.
+- `PrepareWork::virtual_groups_tested` and `virtual_draws_merged` count the walk and the
+  merging.
 - `PrepareWork::virtual_clusters`, `virtual_triangles` and `virtual_source_triangles` count the
   cut.
 
@@ -51,6 +56,8 @@ culled on the CPU.
   208 down to 28 clusters, without a single crack pixel against the source frame.
 - Listed and retained instances give the same frame, beside an ordinary mesh.
 - An inconsistent hierarchy is refused.
+- An oblique view draws less than the cut, in fewer draws than clusters, and the walk tests
+  fewer than a quarter of the clusters.
 
 `examples/virtual_geometry.rs` (`cargo run --release --example virtual_geometry`):
 
@@ -61,36 +68,48 @@ culled on the CPU.
 - 1280×720, a shadowed sun (four cascades), RTX 3060 Ti, 2026-11-29, medians over 120 frames.
 - Image error is measured against the source frame.
 
-| view | mode | GPU ms | `prepare` ms | clusters | main triangles | shadow triangles | draws (main / shadow) | mean diff (of 255) | pixels > 8/255 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| overview | source | 1.83 | 0.04 | — | 2.10 M | 4.19 M | 1 / 2 | — | — |
-| overview | 1 px | 0.62 | 0.82 | 1 168 | 0.40 M | 0.79 M | 1 168 / 2 336 | 0.33 | 0.12 % |
-| overview | 4 px | 0.42 | 0.69 | 460 | 0.19 M | 0.37 M | 460 / 920 | 0.67 | 0.78 % |
-| across | source | 1.59 | 0.05 | — | 2.10 M | 8.39 M | 1 / 4 | — | — |
-| across | 1 px | 1.27 | 1.43 | 4 324 | 0.92 M | 3.70 M | 4 324 / 17 296 | 0.08 | 0.07 % |
-| across | 4 px | 0.71 | 0.93 | 1 660 | 0.43 M | 1.70 M | 1 660 / 6 640 | 0.21 | 0.25 % |
-| close | source | 1.23 | 0.04 | — | 2.10 M | 8.39 M | 1 / 4 | — | — |
-| close | 1 px | 1.64 | 1.38 | 7 144 | 1.37 M | 5.50 M | 7 144 / 28 576 | 0.00 | 0.00 % |
-| close | 4 px | 0.93 | 0.93 | 2 812 | 0.67 M | 2.68 M | 2 812 / 11 248 | 0.01 | 0.00 % |
+Two rounds of the same run:
+
+- **First slice (#191):** selection tested every cluster, every view drew the whole cut, and
+  each cluster was its own draw.
+- **Second slice (this one):**
+  - selection walks the tree of groups from the roots;
+  - each view culls the cut cluster by cluster (by its group's sphere);
+  - an instance's selected clusters whose indices follow on draw as one range.
+
+Same terrain, views and budgets:
+
+| view | mode | GPU ms (first → second) | `prepare` ms | main / shadow triangles (second) | draws main / shadow (first → second) | pixels > 8/255 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| overview | source | 1.83 / 1.85 | 0.04 / 0.03 | 2.10 M / 4.19 M | 1 / 2 | — |
+| overview | 1 px | 0.62 → 0.43 | 0.82 → 0.27 | 0.40 M / 0.10 M | 1 168 / 2 336 → 49 / 46 | 0.12 % |
+| overview | 4 px | 0.42 → 0.34 | 0.69 → 0.14 | 0.19 M / 0.09 M | 460 / 920 → 19 / 23 | 0.78 % |
+| across | source | 1.59 / 1.60 | 0.05 / 0.07 | 2.10 M / 8.39 M | 1 / 4 | — |
+| across | 1 px | 1.27 → 0.77 | 1.43 → 1.07 | 0.58 M / 0.97 M | 4 324 / 17 296 → 96 / 201 | 0.07 % |
+| across | 4 px | 0.71 → 0.56 | 0.93 → 0.43 | 0.28 M / 0.64 M | 1 660 / 6 640 → 58 / 187 | 0.25 % |
+| close | source | 1.23 / 1.24 | 0.04 / 0.07 | 2.10 M / 8.39 M | 1 / 4 | — |
+| close | 1 px | 1.64 → 0.68 | 1.38 → 1.64 | 0.33 M / 1.32 M | 7 144 / 28 576 → 82 / 344 | 0.00 % |
+| close | 4 px | 0.93 → 0.61 | 0.93 → 0.71 | 0.29 M / 0.93 M | 2 812 / 11 248 → 75 / 313 | 0.00 % |
 
 The 2 px runs lie between. What this shows:
 
-- Where the cut drops most triangles (far and oblique views) the GPU time falls by up to 4×, at
-  image differences under 1 % of pixels.
-- Close up at 1 px, the cut is slower than the source, though it draws fewer triangles.
-- What it costs, as ADR 0001 found for the earlier candidate:
-  - CPU selection over every cluster each frame (0.7–1.4 ms of `prepare`, against 0.04 ms);
-  - a draw per selected cluster in every view, the four cascades included (up to 28 576 shadow
-    draws).
+- **GPU:** the cut is now cheaper than the source in every view and budget measured, 1.8–5.4×,
+  at image differences under 1 % of pixels. The difference stays that of the cut alone: culling
+  and merging change no pixel.
+- **Draws:** merging takes them from thousands to tens or a few hundred.
+- **`prepare`:**
+  - It fell where the walk saves the most.
+  - It rose in the close view at 1 px (1.38 → 1.64 ms): per-cluster culling tests each of the
+    7 144 selected clusters in each of five views (about 36 000 box tests).
+  - Against the source's 0.03–0.07 ms it is still the cost of the mode, as ADR 0001 found for
+    the earlier candidate.
+- **Next for the CPU:** culling the cut through the same tree of groups, or on the GPU.
 
 ## Not done yet (next slices)
 
 - The Worldgen valley as the workload (worldgen#76) and the conventional-LOD comparison on it.
-  This slice compares against the full source only; there is no conventional LOD of the
+  These slices compare against the full source only; there is no conventional LOD of the
   synthetic terrain.
-- Per-cluster culling in each view (today a view culls the instance and draws the whole cut,
-  which is what multiplies the shadow triangles).
-- Fewer draws: merging a mesh's selected clusters into one draw, or GPU-driven submission (the
-  #71 path).
-- Selection that walks the hierarchy instead of every cluster.
+- Hierarchical or GPU culling of the cut: today each view tests every selected cluster.
+- GPU-driven submission (the #71 path) for many instances of cluster meshes.
 - Streaming and paging, residency counters, and the browser (WebGPU) side.
