@@ -4,7 +4,7 @@ use super::{
     Growable, Renderer,
     gpu::{FrameUniform, InstanceData},
     gpu_culling::{GpuCulling, GroupRow},
-    grid::Side,
+    grid::{Member, Side},
     lights::LocalLights,
     pipelines::face_variant,
     projection::{Cascade, look_at, looking_to, perspective_infinite_reverse},
@@ -650,19 +650,25 @@ fn write_instances(
             gpu,
         });
     };
-    let (mut d, mut k) = (0, 0);
-    while d < retained.draws.len() || k < keys.len() {
+    // The retained draws in draw order, without those left empty.
+    let mut draws = retained
+        .draw_order
+        .iter()
+        .map(|&id| (id, &retained.draws[id as usize]))
+        .filter(|(_, draw)| draw.count > 0)
+        .peekable();
+    let mut k = 0;
+    while draws.peek().is_some() || k < keys.len() {
         // A retained draw goes first among keys of its group (they then join it); retained
         // draws are never blended, so a blended key comes after all of them.
-        let draw_first = match (retained.draws.get(d), keys.get(k)) {
-            (Some(draw), Some(key)) => group_order(&draw.key, key).is_le(),
+        let draw_first = match (draws.peek(), keys.get(k)) {
+            (Some((_, draw)), Some(key)) => group_order(&draw.key, key).is_le(),
             (draw, _) => draw.is_some(),
         };
         if draw_first {
-            let draw = &retained.draws[d];
+            let (id, draw) = draws.next().expect("peeked");
             new_group(&mut groups, &draw.key, rows.len() as u32);
-            draw_groups[d] = groups.len() as u32 - 1;
-            d += 1;
+            draw_groups[id as usize] = groups.len() as u32 - 1;
             continue;
         }
         let key = keys[k];
@@ -680,12 +686,14 @@ fn write_instances(
     if gpu_on {
         let gpu_row = |group: u32| groups[group as usize].gpu.map_or(0, |row| row + 1);
         for (draw, &group) in retained.draws.iter().zip(&draw_groups) {
-            if let Some(row) = groups[group as usize].gpu {
+            if draw.count > 0
+                && let Some(row) = groups[group as usize].gpu
+            {
                 gpu_rows[row as usize].count += draw.count;
             }
         }
-        for m in 0..retained.grid.all_members().len() {
-            let member = retained.grid.all_members()[m];
+        let members: Vec<Member> = retained.grid.all_members().copied().collect();
+        for member in members {
             let row = gpu_row(draw_groups[member.draw as usize]);
             retained.set_gpu_row(member.slot, row);
         }
@@ -726,6 +734,7 @@ fn write_instances(
     work.allocations += u32::from(replaced);
     work.instances = retained.count() + instances.len() as u32;
     work.instance_writes = retained_written + instances.len() as u32;
+    work.regrouped = retained.take_regrouped();
     viewport.instance_rows = total as u32;
     if replaced {
         viewport.frame_group = None;
@@ -755,7 +764,7 @@ fn write_instances(
 
 /// The order of groups: by phase, then (except blended ones, ordered by depth) by face
 /// variant, material and mesh.
-fn group_order(a: &DrawKey, b: &DrawKey) -> std::cmp::Ordering {
+pub(super) fn group_order(a: &DrawKey, b: &DrawKey) -> std::cmp::Ordering {
     a.phase.cmp(&b.phase).then_with(|| {
         if a.phase == Phase::Blend {
             std::cmp::Ordering::Equal

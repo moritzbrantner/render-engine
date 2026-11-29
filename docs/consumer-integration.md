@@ -366,16 +366,19 @@ Bevy's retained render world is the model: a mesh entity's render data persists,
 entities are extracted again. Each viewport keeps a copy of the world's retained instances and,
 in `prepare`, derives and writes only those added, changed or removed since its last `prepare`
 (`set_instance` with an unchanged value is no change), plus those whose mesh or material was
-edited. It re-sorts them only when one changes its mesh, material, phase, face or grid cell;
-blended ones are ordered by depth and skinned ones posed from their skin every frame.
+edited. An added, removed or changed instance joins or leaves its grid cell, draw or list by
+itself (`work().regrouped`), so nothing is re-sorted whole however many instances the game adds
+and removes a frame; blended ones are ordered by depth and skinned ones posed from their skin
+every frame.
 
 - **Culled by grid cell (#183).** The static retained instances (not skinned, not blended, none
   reaching more than 8 m from its centre) sit in a 16 m grid. Each view tests the cells and drops
   or takes a cell whole when it lies clearly outside or inside, testing one by one only the
   instances of the cells it straddles. The cells' tests are conservative, so every view keeps
   exactly the instances testing each one keeps. Listed, skinned, blended and large instances are
-  tested one by one, as before. Moving an instance within its cell grows the cell's bounds;
-  moving it to another cell re-sorts, which rebuilds the grid.
+  tested one by one, as before. A cell's bounds grow with what joins it and stay as they were
+  when instances leave; once about half the instances in cells have left one, the grid is
+  rebuilt tight.
 - **Same image.** Retained instances take the instance buffer's first rows, one per handle slot,
   so among otherwise equal instances they draw first: the static ones by cell, the others by
   slot. `tests/retained_instances.rs` checks the image is the one of listing them first,
@@ -417,7 +420,7 @@ shadowed point or spot lights and `C` grid cells over the static retained instan
 | `prepare` | Culling runs every frame, whether or not anything changed. Each instance tested one by one (listed, skinned, blended, large, or in a cell the view straddles) costs one bounds test per view, plus one sphere test per light whose range it may reach, and a view skips the frustum test of an instance out of that light's range. The cells cost `C · V + C · L` `cell_tests`; a cell a view drops costs its instances nothing, a cell it takes costs a copy of their rows. Every listed instance is written (`N_l` rows, 128 bytes each); a retained one only when it changed (below). Hidden instances cost their test and, if listed, their instance data, and nothing else. The camera's visible indices (4 bytes each) and draws follow `k`; one draw per mesh/material/face run with a visible instance, retained and listed alike. |
 | Unchanged frame | The same work as the previous frame, no GPU allocation, no `World` upload; no retained instance written (`instance_writes` is `N_l`, plus any skinned retained instances, posed each frame). |
 | Moved listed instance | The same `prepare` work as an unchanged frame (no extra cost, no saving). |
-| `add_instance`, `set_instance`, `remove_instance` | One `instance_edits` each and no upload in the `World`; the next `prepare` of each viewport writes that instance's row alone (128 bytes), independent of how many instances the world retains. Setting an unchanged value is no edit. A viewport's first `prepare` on a world, or one whose instance buffer grows, writes every retained row once. |
+| `add_instance`, `set_instance`, `remove_instance` | One `instance_edits` each and no upload in the `World`; the next `prepare` of each viewport writes that instance's row alone (128 bytes), independent of how many instances the world retains. It places that instance alone in its cell, draw or list (`regrouped` 1 for an added one or one moved to another cell or draw, 0 for a removed one or one that stays in its cell), except when the cells are rebuilt (`regrouped` then counts all). Setting an unchanged value is no edit. A viewport's first `prepare` on a world, or one whose instance buffer grows, writes every retained row once. |
 | `set_mesh`, `set_mesh_positions_normals`, `set_material` | That mesh's or material's bytes alone, independent of what else the world holds. `prepare` never re-uploads content; it derives and writes again the retained instances that use the edited mesh or material. |
 | Mutation, removal, mesh bounds, camera cut | Nothing culled is kept between frames, so each shows in the next `prepare`, for retained and listed instances alike. |
 | `prepare` with `SunShadows::min_caster_texels` or `cascade_update_intervals` (opt-in, #184) | The size limit adds no test: an instance inside a cascade but too small there is counted in `shadow_size_culled` and left out of `shadow_visible`, the draws and the triangles. A kept cascade is not a view that frame: `views` is lower by `cascades_kept`, its tests are not made, and nothing of it is drawn. |

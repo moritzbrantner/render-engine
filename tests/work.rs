@@ -355,9 +355,10 @@ fn retained_instances_are_written_once_and_again_only_when_edited() {
             first.instance_writes, n,
             "N = {n}: the first frame writes them all"
         );
+        assert_eq!(first.regrouped, n, "N = {n}: and places them all");
         let steady = f.prepare(&mut viewport, &scene, &[]);
         assert_eq!(steady.instance_writes, 0, "N = {n}");
-        assert_eq!(steady.allocations, 0, "N = {n}");
+        assert_eq!((steady.allocations, steady.regrouped), (0, 0), "N = {n}");
         // The same culling and draws as listing them, without the instance upload, through
         // whole grid cells instead of a test per instance and view.
         assert_eq!(
@@ -366,6 +367,7 @@ fn retained_instances_are_written_once_and_again_only_when_edited() {
                 upload_bytes: steady.upload_bytes + stride * u64::from(n),
                 bounds_tests: listed.bounds_tests,
                 cell_tests: 0,
+                regrouped: 0,
                 ..steady
             },
             listed,
@@ -384,15 +386,29 @@ fn retained_instances_are_written_once_and_again_only_when_edited() {
         moved.world_from_local *= Mat4::from_translation(Vec3::new(0.1, 0.0, 0.0));
         f.world.set_instance(ids[3], moved);
         let w = f.prepare(&mut viewport, &scene, &[]);
-        assert_eq!(w.instance_writes, 1, "N = {n}");
+        assert_eq!(
+            (w.instance_writes, w.regrouped),
+            (1, 0),
+            "N = {n}: it stays in its cell"
+        );
         assert_eq!(w.upload_bytes, steady.upload_bytes + stride, "N = {n}");
 
         // A removed instance: its row is cleared, and it is no longer drawn or tested.
         f.world.remove_instance(ids[0]);
         let w = f.prepare(&mut viewport, &scene, &[]);
         assert_eq!((w.instances, w.instance_writes), (n - 1, 1), "N = {n}");
-        assert_eq!(w.visible, SPARSE - 1, "N = {n}");
+        assert_eq!((w.visible, w.regrouped), (SPARSE - 1, 0), "N = {n}");
         edits.push(f.world.work() - before);
+
+        // Added back and moved across the world: each places that instance alone.
+        let back = f.world.add_instance(all[0]);
+        let w = f.prepare(&mut viewport, &scene, &[]);
+        assert_eq!((w.visible, w.regrouped), (SPARSE, 1), "N = {n}");
+        let mut far = all[0];
+        far.world_from_local = Mat4::from_translation(Vec3::new(500.0, 0.0, 500.0));
+        f.world.set_instance(back, far);
+        let w = f.prepare(&mut viewport, &scene, &[]);
+        assert_eq!((w.visible, w.regrouped), (SPARSE - 1, 1), "N = {n}");
 
         // A second viewport writes every row once.
         let mut other = f.viewport();

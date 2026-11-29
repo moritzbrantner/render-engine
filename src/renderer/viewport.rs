@@ -43,7 +43,7 @@ pub(super) const SHADOW_VIEW_STRIDE: u64 = 256;
 
 /// The main-pass phase of a draw, in drawing order (Bevy's `Opaque3d`, `AlphaMask3d`,
 /// `Transparent3d`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Phase {
     Opaque = 0,
     Mask = 1,
@@ -189,6 +189,11 @@ pub struct PrepareWork {
     /// Grid cells over the static retained instances tested against a view or a light's range:
     /// the cells times the views, plus the cells once per shadowed point or spot light.
     pub cell_tests: u64,
+    /// Retained instances placed in a grid cell, a draw or a list (#183): those added or moved
+    /// to another cell or draw since the last `prepare`, and every one when the cells are
+    /// rebuilt to tighten their bounds (after removals and moves of about half of them). An
+    /// edit costs itself, not a pass over the world.
+    pub regrouped: u32,
     /// Instance and view pairs the [`Culling::GpuIndirect`] compute pass tests (the GPU's
     /// share of the bounds tests); zero on the CPU path.
     pub gpu_bounds_tests: u64,
