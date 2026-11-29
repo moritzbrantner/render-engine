@@ -85,6 +85,10 @@ pub enum ClusterError {
     Group {
         group: u32,
     },
+    /// No group has the bounds a group's clusters name as their parent.
+    Parent {
+        group: u32,
+    },
 }
 
 impl std::fmt::Display for ClusterError {
@@ -105,6 +109,9 @@ impl std::fmt::Display for ClusterError {
             Self::Group { group } => {
                 write!(f, "the clusters of group {group} disagree on their bounds")
             }
+            Self::Parent { group } => {
+                write!(f, "no group has the parent bounds of group {group}")
+            }
         }
     }
 }
@@ -115,6 +122,10 @@ impl std::error::Error for ClusterError {}
 #[derive(Clone, Debug)]
 pub(crate) struct ClusterTable {
     pub(crate) clusters: Vec<Cluster>,
+    /// The groups as a tree: each with its clusters and the groups simplified into it.
+    groups: Vec<GroupNode>,
+    /// The groups without a parent.
+    roots: Vec<u32>,
     /// The source clusters' indices: `0..source_indices`.
     pub(crate) source_indices: u32,
     pub(crate) source_triangles: u64,
@@ -161,12 +172,69 @@ impl ClusterMeshData {
         if end == 0 {
             return Err(ClusterError::Source);
         }
+        // The tree of groups: a group's parent is the group whose own bounds its clusters name.
+        let mut index: std::collections::HashMap<u32, u32> = Default::default();
+        let mut nodes: Vec<(u32, GroupNode, Option<LodBounds>)> = Vec::new();
+        for (i, c) in self.clusters.iter().enumerate() {
+            let at = *index.entry(c.group).or_insert_with(|| {
+                nodes.push((
+                    c.group,
+                    GroupNode {
+                        lod: c.lod,
+                        clusters: Vec::new(),
+                        children: Vec::new(),
+                    },
+                    c.parent,
+                ));
+                nodes.len() as u32 - 1
+            });
+            nodes[at as usize].1.clusters.push(i as u32);
+        }
+        let by_bounds: std::collections::HashMap<[u32; 5], u32> = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, (_, node, _))| (bits(&node.lod), i as u32))
+            .collect();
+        let mut roots = Vec::new();
+        for i in 0..nodes.len() {
+            match nodes[i].2 {
+                None => roots.push(i as u32),
+                Some(parent) => {
+                    let Some(&up) = by_bounds.get(&bits(&parent)) else {
+                        return Err(ClusterError::Parent { group: nodes[i].0 });
+                    };
+                    nodes[up as usize].1.children.push(i as u32);
+                }
+            }
+        }
         Ok(ClusterTable {
             clusters: self.clusters.clone(),
+            groups: nodes.into_iter().map(|(_, node, _)| node).collect(),
+            roots,
             source_indices: end,
             source_triangles: u64::from(end / 3),
         })
     }
+}
+
+/// A group of clusters simplified together, in the tree of groups.
+#[derive(Clone, Debug)]
+struct GroupNode {
+    lod: LodBounds,
+    clusters: Vec<u32>,
+    /// The groups whose clusters this group's were simplified from.
+    children: Vec<u32>,
+}
+
+/// Bounds as a hash key, bit for bit: a group's clusters name their parent by its exact bounds.
+fn bits(b: &LodBounds) -> [u32; 5] {
+    [
+        b.center.x.to_bits(),
+        b.center.y.to_bits(),
+        b.center.z.to_bits(),
+        b.radius.to_bits(),
+        b.error.to_bits(),
+    ]
 }
 
 /// How far a cut is taken: from where, and how many output pixels a radian covers.
@@ -188,13 +256,16 @@ impl CutView {
         bounds.error * scale * self.pixels_per_unit / distance
     }
 
-    /// The clusters drawn for an instance at `world_from_local`: those whose own error is
-    /// within the budget and whose parent's is not.
-    pub(crate) fn select<'a>(
-        &'a self,
-        table: &'a ClusterTable,
+    /// The clusters drawn for an instance at `world_from_local`, in index order, into `out`:
+    /// those whose own error is within the budget and whose parent's is not. Walks the tree of
+    /// groups from the roots and stops at the first group fine enough, so it tests the groups
+    /// above the cut and on it, not every cluster. Returns the groups tested.
+    pub(crate) fn select(
+        &self,
+        table: &ClusterTable,
         world_from_local: Mat4,
-    ) -> impl Iterator<Item = u32> + 'a {
+        out: &mut Vec<u32>,
+    ) -> u32 {
         let scale = [
             world_from_local.x_axis,
             world_from_local.y_axis,
@@ -203,16 +274,21 @@ impl CutView {
         .map(|a| a.truncate().length())
         .into_iter()
         .fold(0.0, f32::max);
-        table
-            .clusters
-            .iter()
-            .enumerate()
-            .filter(move |(_, c)| {
-                self.projected(&c.lod, &world_from_local, scale) <= self.budget
-                    && c.parent
-                        .is_none_or(|p| self.projected(&p, &world_from_local, scale) > self.budget)
-            })
-            .map(|(i, _)| i as u32)
+        let mut tested = 0;
+        let mut stack: Vec<u32> = table.roots.clone();
+        while let Some(g) = stack.pop() {
+            let group = &table.groups[g as usize];
+            tested += 1;
+            if group.children.is_empty()
+                || self.projected(&group.lod, &world_from_local, scale) <= self.budget
+            {
+                out.extend_from_slice(&group.clusters);
+            } else {
+                stack.extend_from_slice(&group.children);
+            }
+        }
+        out.sort_unstable();
+        tested
     }
 }
 
@@ -257,6 +333,12 @@ mod tests {
         }
     }
 
+    fn chosen(view: CutView, table: &ClusterTable, world_from_local: Mat4) -> Vec<u32> {
+        let mut out = Vec::new();
+        view.select(table, world_from_local, &mut out);
+        out
+    }
+
     fn view(eye: Vec3, budget: f32) -> CutView {
         CutView {
             eye,
@@ -270,7 +352,7 @@ mod tests {
     fn near_draws_the_source_far_the_root_and_never_both() {
         let table = two_level().table().unwrap();
         assert_eq!((table.source_indices, table.source_triangles), (6, 2));
-        let cut = |eye| -> Vec<u32> { view(eye, 1.0).select(&table, Mat4::IDENTITY).collect() };
+        let cut = |eye| chosen(view(eye, 1.0), &table, Mat4::IDENTITY);
         assert_eq!(cut(Vec3::new(0.0, 0.0, 5.0)), [0, 1]);
         assert_eq!(cut(Vec3::new(0.0, 0.0, 500.0)), [2]);
         // The switch: 0.1 m at 1000 px per radian is a pixel at 100 m from the eye, measured
@@ -278,14 +360,14 @@ mod tests {
         assert_eq!(cut(Vec3::new(0.0, 0.0, 100.5)), [0, 1]);
         assert_eq!(cut(Vec3::new(0.0, 0.0, 101.5)), [2]);
         // A larger instance has larger errors: it switches farther away.
-        let big: Vec<u32> = view(Vec3::new(0.0, 0.0, 150.0), 1.0)
-            .select(&table, Mat4::from_scale(Vec3::splat(2.0)))
-            .collect();
+        let big = chosen(
+            view(Vec3::new(0.0, 0.0, 150.0), 1.0),
+            &table,
+            Mat4::from_scale(Vec3::splat(2.0)),
+        );
         assert_eq!(big, [0, 1]);
         // A zero budget always draws the source.
-        let zero: Vec<u32> = view(Vec3::new(0.0, 0.0, 1e6), 0.0)
-            .select(&table, Mat4::IDENTITY)
-            .collect();
+        let zero = chosen(view(Vec3::new(0.0, 0.0, 1e6), 0.0), &table, Mat4::IDENTITY);
         assert_eq!(zero, [0, 1]);
     }
 
@@ -310,5 +392,11 @@ mod tests {
             ClusterMeshData::default().validate(),
             Err(ClusterError::NoClusters)
         );
+        // A group naming a parent no group has.
+        let mut data = two_level();
+        for c in &mut data.clusters[..2] {
+            c.parent = Some(bounds(0.3));
+        }
+        assert_eq!(data.validate(), Err(ClusterError::Parent { group: 0 }));
     }
 }

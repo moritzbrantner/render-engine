@@ -17,7 +17,7 @@ use super::{
     },
 };
 use crate::{
-    cull::{Frustum, Obb},
+    cull::{Aabb, Frustum, Obb},
     material::AlphaMode,
     scene::{FogFalloff, MAX_CASCADES, OverlayQuad, Scene, ShadowFilter, Tonemapping},
     sky::SkyTargets,
@@ -512,6 +512,10 @@ struct Grouped {
     proxied: Vec<Proxied>,
     /// The first listed instance's row: rows below it are retained slots.
     first_listed: u32,
+    /// Where the cut's draws start in `rows`, and from there each entry's box: its cluster's
+    /// group sphere, which each view culls instead of the instance's box.
+    virtual_start: u32,
+    virtual_obbs: Vec<Obb>,
     /// With `Culling::GpuIndirect`, the groups the compute pass culls; each group's `gpu` is
     /// its row here.
     gpu_rows: Vec<GroupRow>,
@@ -682,7 +686,7 @@ fn write_instances(
             material: key.material,
             instances: at..at,
             gpu,
-            cluster: None,
+            indices: None,
         });
     };
     // The retained draws in draw order, without those left empty.
@@ -732,9 +736,12 @@ fn write_instances(
     // Each cluster mesh instance's cut: its selected clusters, grouped by cluster across the
     // instances (an instanced draw per cluster), after the other groups. Culled like any
     // instance, with its box, in every view: each view draws the camera's cut.
-    let mut virtual_work = (0u32, 0u64, 0u64);
+    let mut virtual_work = (0u32, 0u64, 0u64, 0u32);
+    let virtual_start = rows.len() as u32;
+    let mut virtual_obbs: Vec<Obb> = Vec::new();
     if let Some(cut) = &cut {
-        let mut entries: Vec<(DrawKey, u32, u32)> = Vec::new();
+        let mut entries: Vec<(DrawKey, u32, u32, Obb)> = Vec::new();
+        let mut chosen: Vec<u32> = Vec::new();
         for key in &virtual_keys {
             let table = world
                 .mesh(key.mesh)
@@ -747,21 +754,36 @@ fn write_instances(
                 listed_data[(key.index - first_listed) as usize].world_from_local
             };
             virtual_work.2 += table.source_triangles;
-            for cluster in cut.select(table, world_from_local) {
-                let indices = &table.clusters[cluster as usize].indices;
+            chosen.clear();
+            virtual_work.3 += cut.select(table, world_from_local, &mut chosen);
+            for &cluster in &chosen {
+                let c = &table.clusters[cluster as usize];
                 virtual_work.0 += 1;
-                virtual_work.1 += u64::from((indices.end - indices.start) / 3);
-                entries.push((*key, cluster, key.index));
+                virtual_work.1 += u64::from((c.indices.end - c.indices.start) / 3);
+                // Culled per view by its group's sphere, as a box around it.
+                let around = Aabb {
+                    center: c.lod.center,
+                    half_extents: Vec3::splat(c.lod.radius),
+                };
+                entries.push((*key, cluster, key.index, Obb::new(around, world_from_local)));
             }
         }
-        entries.sort_unstable_by(|(a, ca, ra), (b, cb, rb)| {
+        entries.sort_unstable_by(|(a, ca, ra, _), (b, cb, rb, _)| {
             group_order(a, b).then(ca.cmp(cb)).then(ra.cmp(rb))
         });
-        for (key, cluster, row) in entries {
+        for (key, cluster, row, obb) in entries {
             let at = rows.len() as u32;
+            let indices = world
+                .mesh(key.mesh)
+                .clusters
+                .as_ref()
+                .expect("a cluster mesh")
+                .clusters[cluster as usize]
+                .indices
+                .clone();
             match groups.last_mut() {
                 Some(g)
-                    if g.cluster == Some(cluster)
+                    if g.indices.as_ref() == Some(&indices)
                         && g.phase == key.phase
                         && (g.face, g.material, g.mesh) == key.group() => {}
                 _ => groups.push(Draw {
@@ -772,11 +794,12 @@ fn write_instances(
                     material: key.material,
                     instances: at..at,
                     gpu: None,
-                    cluster: Some(cluster),
+                    indices: Some(indices),
                 }),
             }
             groups.last_mut().expect("a group").instances.end = at + 1;
             rows.push(row);
+            virtual_obbs.push(obb);
         }
     }
     // A proxy draws in the group of its mesh under the instance's material and face, made for
@@ -808,7 +831,7 @@ fn write_instances(
                             material: key.material,
                             instances: rows.len() as u32..rows.len() as u32,
                             gpu: None,
-                            cluster: None,
+                            indices: None,
                         });
                         groups.len() as u32 - 1
                     })
@@ -882,6 +905,7 @@ fn write_instances(
         work.virtual_clusters,
         work.virtual_triangles,
         work.virtual_source_triangles,
+        work.virtual_groups_tested,
     ) = virtual_work;
     viewport.instance_rows = total as u32;
     if replaced {
@@ -908,6 +932,8 @@ fn write_instances(
         listed_shadows,
         proxied,
         first_listed,
+        virtual_start,
+        virtual_obbs,
         gpu_rows,
     }
 }
@@ -1165,6 +1191,7 @@ fn cull_views(
         sphere_tests: 0,
         cell_tests: 0,
         small: 0,
+        merged: 0,
     };
     let camera = Frustum::camera(clip_from_world);
     viewport.main_draws = culler.cull(&mut viewport.draws, 0, ViewKind::Camera, &camera, None, 0.0);
@@ -1189,6 +1216,7 @@ fn cull_views(
         sphere_tests,
         cell_tests,
         small,
+        merged,
         ..
     } = culler;
     let gpu_rows = &grouped.gpu_rows;
@@ -1206,6 +1234,7 @@ fn cull_views(
     work.shadow_visible = visible.len() as u32 - main_visible;
     work.shadow_size_culled = small;
     work.cell_tests = cell_tests;
+    work.virtual_draws_merged = merged;
     work.draws = viewport.main_draws.len() as u32;
     work.shadow_draws = (viewport.draws.len() - viewport.main_draws.len()) as u32;
     let triangles = |draws: &[Draw]| {
@@ -1265,6 +1294,8 @@ struct Culler<'a> {
     cell_tests: u64,
     /// Casters inside a cascade but too small to cast there (`SunShadows::min_caster_texels`).
     small: u32,
+    /// Cluster draws of a cut merged into the draw before them.
+    merged: u32,
 }
 
 /// What one instance must pass in a view, besides what its cell already settled.
@@ -1298,6 +1329,12 @@ impl Culler<'_> {
 
     /// Whether the instance at `row` passes `checks`, counting the tests.
     fn passes(&mut self, row: u32, checks: Checks) -> bool {
+        self.passes_box(row, None, checks)
+    }
+
+    /// [`Self::passes`], testing `own` (a cut's cluster) instead of the instance's box when
+    /// given; a light's range test of it is not kept for the instance's other views.
+    fn passes_box(&mut self, row: u32, own: Option<Obb>, checks: Checks) -> bool {
         if let Some(view) = checks.casting {
             let shadow = self.shadow(row);
             let casts = match view {
@@ -1309,7 +1346,14 @@ impl Culler<'_> {
                 return false;
             }
         }
-        if let Some((centre, radius)) = checks.sphere {
+        if let Some((centre, radius)) = checks.sphere
+            && let Some(own) = own
+        {
+            self.sphere_tests += 1;
+            if !own.intersects_sphere(centre, radius) {
+                return false;
+            }
+        } else if let Some((centre, radius)) = checks.sphere {
             if self.near[row as usize] == 0 {
                 self.sphere_tests += 1;
                 let near = self.obb(row).intersects_sphere(centre, radius);
@@ -1321,7 +1365,11 @@ impl Culler<'_> {
         }
         if let Some(frustum) = checks.frustum {
             self.tests += 1;
-            if !frustum.intersects(self.obb(row)) {
+            let inside = match &own {
+                Some(own) => frustum.intersects(own),
+                None => frustum.intersects(self.obb(row)),
+            };
+            if !inside {
                 return false;
             }
         }
@@ -1460,20 +1508,45 @@ impl Culler<'_> {
             let first = self.visible.len() as u32;
             let cells = self.per_group[g] as usize..self.per_group[g + 1] as usize;
             self.visible.extend_from_slice(&self.in_cells[cells]);
-            for &row in &grouped.rows[group.instances.start as usize..group.instances.end as usize]
-            {
+            for position in group.instances.clone() {
+                let row = grouped.rows[position as usize];
+                // A cut's cluster is culled by its own box.
+                let own = group
+                    .indices
+                    .is_some()
+                    .then(|| grouped.virtual_obbs[(position - grouped.virtual_start) as usize]);
                 let on_cpu = group.gpu.is_none() || self.shadow(row) != ShadowCasting::ALL;
-                if on_cpu && self.passes(row, checks) {
+                if on_cpu && self.passes_box(row, own, checks) {
                     self.visible.push(row);
                 }
             }
             let end = self.visible.len() as u32;
             if end > first {
-                draws.push(Draw {
-                    instances: first + self.gpu_region..end + self.gpu_region,
-                    gpu: None,
-                    ..group.clone()
-                });
+                // A cluster of the same instance and draw right after the previous one's indices
+                // extends that draw.
+                if let (Some(indices), Some(last)) = (&group.indices, draws[start..].last_mut())
+                    && end - first == 1
+                    && last.instances.len() == 1
+                    && last.gpu.is_none()
+                    && last
+                        .indices
+                        .as_ref()
+                        .is_some_and(|r| r.end == indices.start)
+                    && (last.phase, last.face, last.material, last.mesh)
+                        == (group.phase, group.face, group.material, group.mesh)
+                    && self.visible[(last.instances.start - self.gpu_region) as usize]
+                        == self.visible[first as usize]
+                {
+                    last.indices.as_mut().expect("checked").end = indices.end;
+                    self.visible.pop();
+                    self.merged += 1;
+                } else {
+                    draws.push(Draw {
+                        instances: first + self.gpu_region..end + self.gpu_region,
+                        gpu: None,
+                        ..group.clone()
+                    });
+                }
             }
         }
         start..draws.len()

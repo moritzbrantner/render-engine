@@ -203,6 +203,11 @@ pub struct PrepareWork {
     pub virtual_clusters: u32,
     pub virtual_triangles: u64,
     pub virtual_source_triangles: u64,
+    /// Groups of clusters the cut tested: those above it and on it, walking from the roots.
+    pub virtual_groups_tested: u32,
+    /// Cluster draws merged into the one before them over the views: a cut's clusters of one
+    /// instance whose indices follow on, drawn as one range.
+    pub virtual_draws_merged: u32,
     /// Instance and view pairs the [`Culling::GpuIndirect`] compute pass tests (the GPU's
     /// share of the bounds tests); zero on the CPU path.
     pub gpu_bounds_tests: u64,
@@ -475,19 +480,20 @@ pub(super) struct Draw {
     /// With [`Culling::GpuIndirect`]: on a group, its row in the GPU tables (`None` when it
     /// stays on the CPU); on a culled draw, its slot in the indirect buffer.
     pub(super) gpu: Option<u32>,
-    /// A cluster mesh's cluster it draws ([`VirtualGeometry::Cut`]); `None` draws the mesh's
-    /// `index_count` (a cluster mesh's source).
-    pub(super) cluster: Option<u32>,
+    /// The indices of a cluster mesh's cut it draws (one cluster, or neighbouring ones merged;
+    /// [`VirtualGeometry::Cut`]); `None` draws the mesh's `index_count` (a cluster mesh's
+    /// source).
+    ///
+    /// [`VirtualGeometry::Cut`]: crate::virtual_geometry::VirtualGeometry::Cut
+    pub(super) indices: Option<Range<u32>>,
 }
 
 impl Draw {
     /// The indices it draws.
     pub(super) fn indices(&self, world: &World) -> Range<u32> {
-        let mesh = world.mesh(self.mesh);
-        match (self.cluster, &mesh.clusters) {
-            (Some(c), Some(table)) => table.clusters[c as usize].indices.clone(),
-            _ => 0..mesh.index_count,
-        }
+        self.indices
+            .clone()
+            .unwrap_or_else(|| 0..world.mesh(self.mesh).index_count)
     }
 }
 
