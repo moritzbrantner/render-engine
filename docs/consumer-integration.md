@@ -38,6 +38,7 @@ let instances: Vec<Instance> = props.iter().map(|p| Instance {
     material: p.material,
     world_from_local: p.transform,
     skin: None,
+    shadow: ShadowCasting::ALL,
 }).collect();
 
 // Light data, in Bevy's units.
@@ -272,6 +273,22 @@ frame.present();
 
   Both change the image only where they are meant to: the smallest shadows of a far cascade,
   and the exact texel grid of a staggered cascade.
+- **Per-instance shadow casting (opt-in, #185).** `Instance::shadow` (`ShadowCasting`, default
+  `ShadowCasting::ALL`, which is Bevy's) says which shadow views an instance casts into and with
+  what mesh, as `packages/three-lighting`'s `userData` does on the web:
+  - `casts: false` (`ShadowCasting::NONE`): no shadow anywhere (Bevy `NotShadowCaster`).
+  - `sun_cascades: n`: only the `n` nearest sun cascades (spot and point views ignore it), for
+    detail too small to show in the far ones.
+  - `proxies: [Some(mesh), ..]` (`ShadowCasting::proxy(mesh)` for all): the mesh it casts with
+    into each cascade, the first also into spot and point views; e.g. a unit casting through a
+    simplified skinned mesh. The proxy draws with the instance's transform, material and skin,
+    so it needs positions, the same skeleton's joints and weights when skinned, and UVs under
+    an alpha-masked material. Culling keeps using the instance's own box.
+
+  A static retained instance with a cascade limit stays in its grid cell (cells know the range
+  of their instances' limits); one with a proxy is culled on its own. Under
+  `Culling::GpuIndirect` an instance with anything but the default is culled on the CPU, with a
+  CPU draw beside its group's indirect one.
 - **Clustered lighting (the default, #94).** `Viewport::new` assigns lights with
   `LightAssignment::Clustered(ClusterConfig::default())`: each fragment loops over its view-space
   cluster's lights instead of every point and spot light, with the same image. The lists are
@@ -352,6 +369,7 @@ let scenery: Vec<InstanceId> = props.iter().map(|p| world.add_instance(Instance 
     material: p.material,
     world_from_local: p.transform,
     skin: None,
+    shadow: ShadowCasting::ALL,
 })).collect();
 
 // When a prop changes (a door opens, a level of detail switches):

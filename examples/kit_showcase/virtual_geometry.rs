@@ -327,6 +327,7 @@ fn select(
                         material,
                         world_from_local: transform,
                         skin: None,
+                        shadow: Default::default(),
                     });
                 }
             }
@@ -358,6 +359,7 @@ fn select(
                             material: asset.source.parts[0].1,
                             world_from_local: transform,
                             skin: None,
+                            shadow: Default::default(),
                         });
                     }
                 }

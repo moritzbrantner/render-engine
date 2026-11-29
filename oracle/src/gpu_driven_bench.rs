@@ -515,6 +515,7 @@ fn validate_sequence(gpu: &Headless, out: &Path, failed: &mut bool) -> Vec<Value
         material: edit_material,
         world_from_local: render_engine::glam::Mat4::from_translation(Vec3::new(40.0, 0.6, -8.0)),
         skin: None,
+        shadow: Default::default(),
     });
     let (mut cpu_view, mut gpu_view) = match pair(gpu, scenario.width, scenario.height) {
         Ok(p) => p,

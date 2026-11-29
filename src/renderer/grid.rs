@@ -24,6 +24,16 @@ pub(super) const CELL: f32 = 16.0;
 /// An instance in no cell, tested on its own: skinned, blended, large or listed.
 pub(super) const NO_CELL: u32 = u32::MAX;
 
+/// What a view is, for the instances' [`ShadowCasting`](crate::world::ShadowCasting).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ViewKind {
+    Camera,
+    /// Sun cascade `n`, 0 the nearest.
+    Cascade(u32),
+    /// A spot map or point-light face.
+    Local,
+}
+
 /// Where a cell lies against a view, a light's range or a size limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Side {
@@ -49,10 +59,25 @@ pub(super) struct Cell {
     /// The smallest and largest half diagonal among its instances (`Obb::radius`).
     min_radius: f32,
     max_radius: f32,
+    /// The fewest and most sun cascades its instances cast into (`ShadowCasting`).
+    min_cascades: u8,
+    max_cascades: u8,
+    /// Whether some or all of its instances cast into spot and point views.
+    any_local: bool,
+    all_local: bool,
+}
+
+/// What a cell keeps of an instance besides its box: its size and the shadow views it casts
+/// into.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Caster {
+    pub(super) radius: f32,
+    pub(super) cascades: u8,
+    pub(super) local: bool,
 }
 
 impl Cell {
-    fn new(obb: &Obb, radius: f32) -> Self {
+    fn new(obb: &Obb, caster: Caster) -> Self {
         let (min, max) = obb.bounds();
         let centre = obb.centre();
         Self {
@@ -61,12 +86,16 @@ impl Cell {
             centre_min: centre,
             centre_max: centre,
             reach: obb.reach(),
-            min_radius: radius,
-            max_radius: radius,
+            min_radius: caster.radius,
+            max_radius: caster.radius,
+            min_cascades: caster.cascades,
+            max_cascades: caster.cascades,
+            any_local: caster.local,
+            all_local: caster.local,
         }
     }
 
-    fn grow(&mut self, obb: &Obb, radius: f32) {
+    fn grow(&mut self, obb: &Obb, caster: Caster) {
         let (min, max) = obb.bounds();
         let centre = obb.centre();
         self.min = self.min.min(min);
@@ -74,8 +103,12 @@ impl Cell {
         self.centre_min = self.centre_min.min(centre);
         self.centre_max = self.centre_max.max(centre);
         self.reach = self.reach.max(obb.reach());
-        self.min_radius = self.min_radius.min(radius);
-        self.max_radius = self.max_radius.max(radius);
+        self.min_radius = self.min_radius.min(caster.radius);
+        self.max_radius = self.max_radius.max(caster.radius);
+        self.min_cascades = self.min_cascades.min(caster.cascades);
+        self.max_cascades = self.max_cascades.max(caster.cascades);
+        self.any_local |= caster.local;
+        self.all_local &= caster.local;
     }
 
     /// Against `frustum`'s half spaces: out when the whole box is behind one plane, in when it
@@ -109,6 +142,26 @@ impl Cell {
         if nearest > radius + self.reach + margin {
             Side::Out
         } else if farthest < radius - margin {
+            Side::In
+        } else {
+            Side::Straddle
+        }
+    }
+
+    /// Against shadow view `view` (`ShadowCasting`): out when none of its instances casts into
+    /// it, in when all do. The camera takes every instance.
+    pub(super) fn casting_side(&self, view: ViewKind) -> Side {
+        let (none, all) = match view {
+            ViewKind::Camera => return Side::In,
+            ViewKind::Cascade(c) => (
+                u32::from(self.max_cascades) <= c,
+                u32::from(self.min_cascades) > c,
+            ),
+            ViewKind::Local => (!self.any_local, self.all_local),
+        };
+        if none {
+            Side::Out
+        } else if all {
             Side::In
         } else {
             Side::Straddle
@@ -161,20 +214,20 @@ impl Grid {
 
     /// The cell `obb` (of half diagonal `radius`) belongs to, created or grown to hold it;
     /// [`NO_CELL`] for a box that reaches more than half a cell from its centre.
-    pub(super) fn insert(&mut self, obb: &Obb, radius: f32) -> u32 {
+    pub(super) fn insert(&mut self, obb: &Obb, caster: Caster) -> u32 {
         if obb.reach() > 0.5 * CELL {
             return NO_CELL;
         }
         let at = (obb.centre() / CELL).floor().as_ivec3();
         match self.index.get(&at) {
             Some(&cell) => {
-                self.cells[cell as usize].grow(obb, radius);
+                self.cells[cell as usize].grow(obb, caster);
                 cell
             }
             None => {
                 let cell = self.cells.len() as u32;
                 self.index.insert(at, cell);
-                self.cells.push(Cell::new(obb, radius));
+                self.cells.push(Cell::new(obb, caster));
                 self.members.push(Vec::new());
                 cell
             }
@@ -229,6 +282,14 @@ mod tests {
     use crate::renderer::{look_at, perspective_infinite_reverse};
     use glam::Mat4;
 
+    fn caster(obb: &Obb) -> Caster {
+        Caster {
+            radius: obb.radius(),
+            cascades: 4,
+            local: true,
+        }
+    }
+
     fn cube(at: Vec3, half: f32) -> Obb {
         let aabb = Aabb::from_points(&[Vec3::splat(-half), Vec3::splat(half)]);
         Obb::new(aabb, Mat4::from_translation(at))
@@ -245,7 +306,7 @@ mod tests {
         for x in -40..40 {
             for z in -40..10 {
                 let obb = cube(Vec3::new(x as f32 * 1.7, 0.3, z as f32 * 1.9), 0.4);
-                members.push((grid.insert(&obb, obb.radius()), obb));
+                members.push((grid.insert(&obb, caster(&obb)), obb));
             }
         }
         let (mut whole, mut straddled) = (0, 0);
@@ -277,7 +338,7 @@ mod tests {
     fn a_box_reaching_past_half_a_cell_is_in_none() {
         let mut grid = Grid::default();
         let large = cube(Vec3::ZERO, CELL);
-        assert_eq!(grid.insert(&large, large.radius()), NO_CELL);
+        assert_eq!(grid.insert(&large, caster(&large)), NO_CELL);
         assert!(grid.cells.is_empty());
         let [a, b, c] = [
             Vec3::new(1.0, 0.0, 1.0),
@@ -285,9 +346,9 @@ mod tests {
             Vec3::new(-2.0, 0.0, 3.0),
         ]
         .map(|at| cube(at, 1.0));
-        let first = grid.insert(&a, a.radius());
-        assert_eq!(grid.insert(&b, b.radius()), first);
-        let other = grid.insert(&c, c.radius());
+        let first = grid.insert(&a, caster(&a));
+        assert_eq!(grid.insert(&b, caster(&b)), first);
+        let other = grid.insert(&c, caster(&c));
         assert_ne!(other, first);
         let member = |slot| Member { draw: 0, slot };
         for (cell, slot) in [(first, 0), (other, 2), (first, 1)] {

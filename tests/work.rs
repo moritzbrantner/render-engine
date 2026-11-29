@@ -100,6 +100,7 @@ impl Fixture {
             material: self.materials[i as usize % 2],
             world_from_local: Mat4::from_translation(translation),
             skin: None,
+            shadow: Default::default(),
         }
     }
 
