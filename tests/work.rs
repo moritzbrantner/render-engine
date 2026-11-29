@@ -132,8 +132,8 @@ impl Fixture {
     }
 }
 
-/// Culling tests every instance once per view, however few the views keep (no hierarchy:
-/// `O(N · V)`), while what the camera keeps alone drives its draws and its share of the
+/// Culling tests every listed instance once per view, however few the views keep (no hierarchy
+/// for listed instances: `O(N · V)`), while what the camera keeps alone drives its draws and its share of the
 /// visible-index upload. Each light dimension adds its own exact term.
 #[test]
 fn culling_is_linear_in_instances_and_views_and_uploads_follow_visibility() {
@@ -358,16 +358,20 @@ fn retained_instances_are_written_once_and_again_only_when_edited() {
         let steady = f.prepare(&mut viewport, &scene, &[]);
         assert_eq!(steady.instance_writes, 0, "N = {n}");
         assert_eq!(steady.allocations, 0, "N = {n}");
-        // The same culling and draws as listing them, without the instance upload.
+        // The same culling and draws as listing them, without the instance upload, through
+        // whole grid cells instead of a test per instance and view.
         assert_eq!(
             PrepareWork {
                 instance_writes: n,
                 upload_bytes: steady.upload_bytes + stride * u64::from(n),
+                bounds_tests: listed.bounds_tests,
+                cell_tests: 0,
                 ..steady
             },
             listed,
             "N = {n}"
         );
+        assert!(steady.bounds_tests < listed.bounds_tests, "N = {n}");
 
         // Setting an unchanged value is no edit.
         let before = f.world.work();
@@ -395,6 +399,67 @@ fn retained_instances_are_written_once_and_again_only_when_edited() {
         assert_eq!(f.prepare(&mut other, &scene, &[]).instance_writes, n);
     }
     assert_eq!(edits[0], edits[1], "edits cost the same in a larger world");
+}
+
+/// Retained static instances are culled by grid cell (#183): a view tests each cell once and
+/// only the instances of the cells it straddles one by one, so the culling work grows with the
+/// cells and what lies across a view's edge, not with instances × views. The views keep exactly
+/// what testing each instance keeps (the listed path).
+#[test]
+fn retained_culling_grows_with_cells_and_edges_not_instances_times_views() {
+    for lights in [Lights::None, Lights::SunShadows, Lights::PointShadows] {
+        let scene = scene(lights);
+        let mut by_size = Vec::new();
+        for n in SIZES {
+            let mut f = Fixture::new();
+            // Spread over 256 × 256 m around the camera, in front of and behind it.
+            let all: Vec<Instance> = (0..n)
+                .map(|i| {
+                    let side = (n as f32).sqrt().ceil() as u32;
+                    let (x, z) = ((i % side) as f32, (i / side) as f32);
+                    let step = 256.0 / side as f32;
+                    f.at(i, Vec3::new(x * step - 128.0, 0.0, z * step - 128.0))
+                })
+                .collect();
+            let mut listed_viewport = f.viewport();
+            let listed = f.prepare(&mut listed_viewport, &scene, &all);
+            for instance in &all {
+                f.world.add_instance(*instance);
+            }
+            let mut viewport = f.viewport();
+            let retained = f.prepare(&mut viewport, &scene, &[]);
+            let at = format!("N = {n}");
+            assert_eq!(
+                (retained.visible, retained.shadow_visible, retained.draws),
+                (listed.visible, listed.shadow_visible, listed.draws),
+                "{at}"
+            );
+            assert_eq!(listed.cell_tests, 0, "{at}");
+            if !matches!(lights, Lights::PointShadows) {
+                assert_eq!(
+                    listed.bounds_tests,
+                    u64::from(n) * u64::from(listed.views),
+                    "{at}"
+                );
+            }
+            // (N = 64 is sparser than a cell per instance; the larger sizes fill every cell.)
+            if n > SIZES[0] {
+                assert!(
+                    retained.bounds_tests * 5 < listed.bounds_tests,
+                    "{at}: {} tests against {} listed",
+                    retained.bounds_tests,
+                    listed.bounds_tests
+                );
+            }
+            by_size.push(retained);
+        }
+        // 22 times the instances in the same cells: the same cell tests, and instance tests
+        // only for the denser cells along the views' edges.
+        let (medium, large) = (by_size[1], by_size[2]);
+        assert_eq!(medium.cell_tests, large.cell_tests);
+        assert!(medium.cell_tests > 0);
+        assert!(large.bounds_tests < u64::from(SIZES[2]) * u64::from(large.views) / 5);
+    }
 }
 
 /// `set_material` rebuilds a material only when its textures change, including a texture

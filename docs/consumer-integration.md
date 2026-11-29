@@ -366,20 +366,29 @@ Bevy's retained render world is the model: a mesh entity's render data persists,
 entities are extracted again. Each viewport keeps a copy of the world's retained instances and,
 in `prepare`, derives and writes only those added, changed or removed since its last `prepare`
 (`set_instance` with an unchanged value is no change), plus those whose mesh or material was
-edited. It re-sorts them only when one changes its mesh, material, phase or face; blended ones
-are ordered by depth and skinned ones posed from their skin every frame. Culling still tests every
-instance in every view each frame.
+edited. It re-sorts them only when one changes its mesh, material, phase, face or grid cell;
+blended ones are ordered by depth and skinned ones posed from their skin every frame.
 
+- **Culled by grid cell (#183).** The static retained instances (not skinned, not blended, none
+  reaching more than 8 m from its centre) sit in a 16 m grid. Each view tests the cells and drops
+  or takes a cell whole when it lies clearly outside or inside, testing one by one only the
+  instances of the cells it straddles. The cells' tests are conservative, so every view keeps
+  exactly the instances testing each one keeps. Listed, skinned, blended and large instances are
+  tested one by one, as before. Moving an instance within its cell grows the cell's bounds;
+  moving it to another cell re-sorts, which rebuilds the grid.
 - **Same image.** Retained instances take the instance buffer's first rows, one per handle slot,
-  so among otherwise equal instances they draw first, by slot. The image is the one of listing
-  them first in slot order (`tests/retained_instances.rs`, also under `Culling::GpuIndirect`).
+  so among otherwise equal instances they draw first: the static ones by cell, the others by
+  slot. `tests/retained_instances.rs` checks the image is the one of listing them first,
+  bit for bit, also under `Culling::GpuIndirect`.
 - **Lifetimes.** A retained instance's mesh, material and skin must outlive it; `prepare` panics
   on a removed one, as for a listed instance. A removed instance's handle may be reused.
 - **Cost.** On Greyhaven Vale in the mmorpg native client (`outpost_frame_time`, its scenery
   batches and trees retained in a local trial, about 616 units and props still listed; RTX 3060 Ti,
   Ryzen 7 5700X, three runs), `prepare` falls from 2.98–3.28 to 1.29–1.54 ms on the four views,
   the upload from 4.1–4.4 to 0.96–0.99 MB a frame and `render_ms` by 1.7 to 2.2 ms; GPU time and
-  the culled counts and draws are unchanged. What remains is mostly culling (`N · V` box tests).
+  the culled counts and draws are unchanged. What remained was mostly culling (`N · V` box
+  tests), which the grid cuts (#183: `scale_frame`'s 22 000 retained instances in five views,
+  `prepare` 1.06 → 0.32 ms).
   `cargo run --release --example retained_instances` reproduces the saving without the game
   (26 016 instances, five views: 3.27 → 1.18 ms, 3.43 → 0.10 MB).
 - **The game owns what is retained.** The engine draws a retained instance exactly as set; the
@@ -400,26 +409,26 @@ time stays the oracle's local gate (D3). `viewport.work()` reports the last `pre
 `world.work()` the edits so far; subtract two readings of the latter.
 
 With `N` instances (retained plus listed, `N_l` of them listed), `k` of them visible to the
-camera, `V` views (the camera plus every sun cascade, spot map and point-light cube face) and `L`
-shadowed point or spot lights:
+camera, `V` views (the camera plus every sun cascade, spot map and point-light cube face), `L`
+shadowed point or spot lights and `C` grid cells over the static retained instances:
 
 | Operation | Contract |
 | --- | --- |
-| `prepare` | Culling is a full pass over every instance, not incremental: `N · V + N · L` bounds tests, whether or not anything changed. Every listed instance is written (`N_l` rows, 128 bytes each); a retained one only when it changed (below). Hidden instances cost their test and, if listed, their instance data, and nothing else. The camera's visible indices (4 bytes each) and draws follow `k`; one draw per mesh/material/face run with a visible instance, retained and listed alike. |
+| `prepare` | Culling runs every frame, whether or not anything changed. Each instance tested one by one (listed, skinned, blended, large, or in a cell the view straddles) costs one bounds test per view, plus one sphere test per light whose range it may reach, and a view skips the frustum test of an instance out of that light's range. The cells cost `C · V + C · L` `cell_tests`; a cell a view drops costs its instances nothing, a cell it takes costs a copy of their rows. Every listed instance is written (`N_l` rows, 128 bytes each); a retained one only when it changed (below). Hidden instances cost their test and, if listed, their instance data, and nothing else. The camera's visible indices (4 bytes each) and draws follow `k`; one draw per mesh/material/face run with a visible instance, retained and listed alike. |
 | Unchanged frame | The same work as the previous frame, no GPU allocation, no `World` upload; no retained instance written (`instance_writes` is `N_l`, plus any skinned retained instances, posed each frame). |
 | Moved listed instance | The same `prepare` work as an unchanged frame (no extra cost, no saving). |
 | `add_instance`, `set_instance`, `remove_instance` | One `instance_edits` each and no upload in the `World`; the next `prepare` of each viewport writes that instance's row alone (128 bytes), independent of how many instances the world retains. Setting an unchanged value is no edit. A viewport's first `prepare` on a world, or one whose instance buffer grows, writes every retained row once. |
 | `set_mesh`, `set_mesh_positions_normals`, `set_material` | That mesh's or material's bytes alone, independent of what else the world holds. `prepare` never re-uploads content; it derives and writes again the retained instances that use the edited mesh or material. |
 | Mutation, removal, mesh bounds, camera cut | Nothing culled is kept between frames, so each shows in the next `prepare`, for retained and listed instances alike. |
-| `prepare` with `SunShadows::min_caster_texels` or `cascade_update_intervals` (opt-in, #184) | The size limit adds no test: an instance inside a cascade but too small there is counted in `shadow_size_culled` and left out of `shadow_visible`, the draws and the triangles. A kept cascade is not a view that frame: `views` and the `N · V` tests are lower by `cascades_kept`, and nothing of it is drawn. |
+| `prepare` with `SunShadows::min_caster_texels` or `cascade_update_intervals` (opt-in, #184) | The size limit adds no test: an instance inside a cascade but too small there is counted in `shadow_size_culled` and left out of `shadow_visible`, the draws and the triangles. A kept cascade is not a view that frame: `views` is lower by `cascades_kept`, its tests are not made, and nothing of it is drawn. |
 | `prepare` with `Culling::GpuIndirect` (opt-in) | The CPU tests only blended and skinned instances; the rest cost `gpu_bounds_tests` (`N · V`) on the GPU, with no sphere tests on the CPU. `visible` and `shadow_visible` count CPU-culled instances only (`read_gpu_culled` has the rest). One indirect draw per eligible run and view, emptied by culling or not. Upload drops the visible indices and adds the group and view tables and the indirect arguments. |
 | `prepare` with `LightAssignment::Clustered` (the default) | The instance work above, plus one assignment pass over the lights each frame, whatever changed: `light_cluster_tests` box tests over the clusters each light's bounds reach, `light_cluster_entries` list entries, `cluster_overflows` clusters past the limit. Upload adds the cluster table (12 bytes per cluster) and the index list (4 bytes per entry plus the all-lights run). The counters are zero with `LightAssignment::PerFragment`. |
 
-Culling has no spatial hierarchy: `O(N · V)` is the adopted class, and the Hi-Z experiment
-(`docs/occlusion-experiment.md`) did not pay off. Retained instances (#95) make the instance
-writes incremental, not culling. A change that makes culling incremental, or adds work that grows
-with hidden instances, has to update these contracts and their tests. Any cache it adds is
-derived from what the game set and stays renderer-internal (D7).
+Listed instances are culled `O(N_l · V)`; the static retained ones by a one-level grid (#183),
+`O(C · V)` plus the instances of the cells a view straddles and those it keeps. The grid and the
+retained draw order are derived from what the game set and stay renderer-internal (D7). The Hi-Z
+occlusion experiment (`docs/occlusion-experiment.md`) did not pay off. A change that adds work
+that grows with hidden instances has to update these contracts and their tests.
 
 ## Particles
 

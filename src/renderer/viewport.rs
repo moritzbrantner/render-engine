@@ -180,10 +180,15 @@ pub struct PrepareWork {
     pub instance_writes: u32,
     /// Views culled: the camera plus every sun cascade, spot map and point-light cube face.
     pub views: u32,
-    /// Instance bounds tested on the CPU: one per instance and view, plus one sphere test per
-    /// instance and shadowed point or spot light. With [`Culling::GpuIndirect`], only the
+    /// Instance bounds tested on the CPU, one by one: per view, the listed, skinned, blended
+    /// and large instances and the retained ones in grid cells the view straddles, plus one
+    /// sphere test per such instance and shadowed point or spot light. A cell a view takes or
+    /// drops whole costs [`Self::cell_tests`] instead. With [`Culling::GpuIndirect`], only the
     /// blended and skinned instances that stay on the CPU.
     pub bounds_tests: u64,
+    /// Grid cells over the static retained instances tested against a view or a light's range:
+    /// the cells times the views, plus the cells once per shadowed point or spot light.
+    pub cell_tests: u64,
     /// Instance and view pairs the [`Culling::GpuIndirect`] compute pass tests (the GPU's
     /// share of the bounds tests); zero on the CPU path.
     pub gpu_bounds_tests: u64,
@@ -412,14 +417,15 @@ impl DrawKey {
                 if self.phase == Phase::Blend {
                     self.view_z.total_cmp(&other.view_z)
                 } else {
-                    (self.face, self.material, self.mesh).cmp(&(
-                        other.face,
-                        other.material,
-                        other.mesh,
-                    ))
+                    self.group().cmp(&other.group())
                 }
             })
             .then(self.index.cmp(&other.index))
+    }
+
+    /// What a draw is grouped by within its phase: face variant, material and mesh.
+    pub(super) fn group(&self) -> (usize, MaterialId, MeshId) {
+        (self.face, self.material, self.mesh)
     }
 
     /// Whether both draw with the same pipeline, material and mesh.

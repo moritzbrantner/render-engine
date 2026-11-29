@@ -79,6 +79,21 @@ impl Obb {
         self.axes.iter().map(|a| direction.dot(*a).abs()).sum()
     }
 
+    pub fn centre(&self) -> Vec3 {
+        self.center
+    }
+
+    /// The sum of the box's axes: no point of it lies farther from its centre in any direction.
+    pub fn reach(&self) -> f32 {
+        self.axes.iter().map(|a| a.length()).sum()
+    }
+
+    /// The world axis-aligned box around it: minimum and maximum corners.
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        let half = self.axes.iter().map(|a| a.abs()).sum::<Vec3>();
+        (self.center - half, self.center + half)
+    }
+
     /// The box's half diagonal: the radius of the sphere around it.
     pub fn radius(&self) -> f32 {
         self.axes

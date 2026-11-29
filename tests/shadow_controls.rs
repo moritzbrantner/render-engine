@@ -197,7 +197,8 @@ fn staggered_cascades_keep_their_maps_between_their_turns() {
     assert_eq!((two.cascades_kept, two.views), (2, 3));
     // A kept cascade is neither culled for nor drawn.
     assert!(one.shadow_draws < all.shadow_draws && two.shadow_draws < all.shadow_draws);
-    assert!(two.bounds_tests < one.bounds_tests && one.bounds_tests < all.bounds_tests);
+    // (Whole grid cells, so its cells' tests; which instances straddle depends on the cascade.)
+    assert!(two.cell_tests < one.cell_tests && one.cell_tests < all.cell_tests);
     assert!(two.cpu_shadow_triangles < all.cpu_shadow_triangles);
     // Nothing moved, so a kept map is the map a redraw gives: the frames are the same.
     assert_eq!(differing(&first, &second), 0);

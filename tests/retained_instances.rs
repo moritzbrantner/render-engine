@@ -149,11 +149,11 @@ fn instances(c: &Content) -> Vec<Instance> {
     list
 }
 
-/// What both paths must agree on.
-fn counts(w: PrepareWork) -> [u64; 6] {
+/// What both paths must agree on. The bounds tests differ: the retained path takes or drops
+/// whole grid cells (#183), so it tests at most what the listed path tests.
+fn counts(w: PrepareWork) -> [u64; 5] {
     [
         w.instances.into(),
-        w.bounds_tests,
         w.visible.into(),
         w.shadow_visible.into(),
         w.draws.into(),
@@ -214,6 +214,17 @@ impl Pair {
             counts(self.reference.work()),
             counts(self.viewport.work()),
             "{label}: work differs"
+        );
+        let (by_list, by_retained) = (self.reference.work(), self.viewport.work());
+        assert!(
+            by_retained.bounds_tests <= by_list.bounds_tests,
+            "{label}: {} retained tests against {} listed",
+            by_retained.bounds_tests,
+            by_list.bounds_tests
+        );
+        assert_eq!(
+            by_list.cell_tests, 0,
+            "{label}: listed instances are in no cell"
         );
         if let Some(v) = &mut self.gpu_culled {
             let c = self
