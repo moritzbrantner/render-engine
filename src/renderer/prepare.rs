@@ -4,9 +4,11 @@ use super::{
     Growable, Renderer,
     gpu::{FrameUniform, InstanceData},
     gpu_culling::{GpuCulling, GroupRow},
+    grid::Side,
     lights::LocalLights,
     pipelines::face_variant,
     projection::{Cascade, look_at, looking_to, perspective_infinite_reverse},
+    retained::RetainedInstances,
     stagger::FrameCascade,
     textures::upload_cube,
     viewport::{
@@ -23,7 +25,7 @@ use crate::{
 };
 use bytemuck::Zeroable;
 use glam::{Mat3, Mat4, UVec4, Vec2, Vec3, Vec4};
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 impl Renderer {
     /// Writes one frame's camera, lights and instances into `viewport`. The frame draws the
@@ -472,16 +474,21 @@ fn frame_uniform(
     }
 }
 
-/// The frame's instances in draw order, grouped for culling.
+/// The frame's draws in draw order, grouped for culling.
 struct Grouped {
-    /// Consecutive sorted instances sharing a pipeline, material and mesh: ranges over the
-    /// draw order.
+    /// Per pipeline, material and mesh, in draw order: `instances` is its range of `rows`,
+    /// the instances it culls one by one (listed, blended, skinned or large ones).
     groups: Vec<Draw>,
-    /// Per position in the draw order: the instance's row in the instance buffer.
+    /// Per retained draw (`RetainedInstances::draws`): its group, whose instances in grid
+    /// cells are culled by cell.
+    draw_groups: Vec<u32>,
+    /// The rows of the instances culled one by one, group after group.
     rows: Vec<u32>,
-    /// Per position in the draw order: the instance's box, compact for the per-view culling
-    /// loops.
-    obbs: Vec<Obb>,
+    /// The listed instances' boxes, by their index in the frame's list (the retained ones are
+    /// the retained copy's, by slot).
+    listed_obbs: Vec<Obb>,
+    /// The first listed instance's row: rows below it are retained slots.
+    first_listed: u32,
     /// With `Culling::GpuIndirect`, the groups the compute pass culls; each group's `gpu` is
     /// its row here.
     gpu_rows: Vec<GroupRow>,
@@ -588,9 +595,12 @@ fn write_instances(
     }
 
     // Draw order: opaque, then alpha-masked (each by pipeline, material and mesh), then
-    // blended from back to front by origin (Bevy's transparent sort); ties keep the rows'
-    // order. The retained opaque and masked keys are kept sorted; this frame's keys (the
-    // listed instances and the retained blended ones) are sorted and merged into them.
+    // blended from back to front by origin (Bevy's transparent sort). The retained static
+    // instances are kept by grid cell and their draws (`retained.draws`) sorted; the other
+    // retained opaque and masked keys (`retained.loose`) are kept sorted too. This frame's keys
+    // (the listed instances and the retained blended ones) are sorted and merged into the
+    // loose ones, and those groups into the retained draws, so a frame's grouping costs the
+    // draws and the keys culled one by one, not every retained instance.
     let frame_keys = &mut viewport.frame_keys;
     frame_keys.clear();
     for &slot in &retained.blended {
@@ -615,57 +625,81 @@ fn write_instances(
     }
     frame_keys.sort_unstable_by(DrawKey::draw_order);
     let keys = &mut viewport.draw_keys;
-    merge_sorted(&retained.sorted, frame_keys, keys);
+    merge_sorted(&retained.loose, frame_keys, keys);
 
     // Rows of the compute pass's group table (empty on the CPU path); the instance data
     // carries `row + 1`, zero for instances the pass skips.
     let gpu_on = viewport.gpu_culling.is_some();
     let mut gpu_rows: Vec<GroupRow> = Vec::new();
     let mut groups: Vec<Draw> = Vec::new();
+    let mut draw_groups: Vec<u32> = vec![0; retained.draws.len()];
     let mut rows: Vec<u32> = Vec::with_capacity(keys.len());
-    let mut obbs: Vec<Obb> = Vec::with_capacity(keys.len());
-    for (i, key) in keys.iter().enumerate() {
-        let i = i as u32;
+    let mut new_group = |groups: &mut Vec<Draw>, key: &DrawKey, at: u32| {
+        let gpu = (gpu_on && key.phase != Phase::Blend && !key.skinned).then(|| {
+            let mesh = world.mesh(key.mesh);
+            gpu_rows.push(GroupRow::new(mesh.aabb, mesh.index_count));
+            gpu_rows.len() as u32 - 1
+        });
+        groups.push(Draw {
+            face: key.face,
+            phase: key.phase,
+            skinned: key.skinned,
+            mesh: key.mesh,
+            material: key.material,
+            instances: at..at,
+            gpu,
+        });
+    };
+    let (mut d, mut k) = (0, 0);
+    while d < retained.draws.len() || k < keys.len() {
+        // A retained draw goes first among keys of its group (they then join it); retained
+        // draws are never blended, so a blended key comes after all of them.
+        let draw_first = match (retained.draws.get(d), keys.get(k)) {
+            (Some(draw), Some(key)) => group_order(&draw.key, key).is_le(),
+            (draw, _) => draw.is_some(),
+        };
+        if draw_first {
+            let draw = &retained.draws[d];
+            new_group(&mut groups, &draw.key, rows.len() as u32);
+            draw_groups[d] = groups.len() as u32 - 1;
+            d += 1;
+            continue;
+        }
+        let key = keys[k];
+        k += 1;
+        let at = rows.len() as u32;
         match groups.last_mut() {
-            Some(d)
-                if (d.phase, d.face, d.material, d.mesh)
-                    == (key.phase, key.face, key.material, key.mesh) =>
-            {
-                d.instances.end = i + 1;
-            }
-            _ => {
-                let gpu = (gpu_on && key.phase != Phase::Blend && !key.skinned).then(|| {
-                    let mesh = world.mesh(key.mesh);
-                    gpu_rows.push(GroupRow::new(mesh.aabb, mesh.index_count));
-                    gpu_rows.len() as u32 - 1
-                });
-                groups.push(Draw {
-                    face: key.face,
-                    phase: key.phase,
-                    skinned: key.skinned,
-                    mesh: key.mesh,
-                    material: key.material,
-                    instances: i..i + 1,
-                    gpu,
-                });
-            }
+            Some(g) if g.phase == key.phase && (g.face, g.material, g.mesh) == key.group() => {}
+            _ => new_group(&mut groups, &key, at),
         }
-        let gpu_row = groups.last().and_then(|d| d.gpu);
-        if let Some(row) = gpu_row {
-            gpu_rows[row as usize].count += 1;
-        }
-        let row_plus_one = gpu_row.map_or(0, |row| row + 1);
+        groups.last_mut().expect("a group").instances.end = at + 1;
         rows.push(key.index);
-        if key.index < first_listed {
-            obbs.push(retained.obbs[key.index as usize]);
-            if gpu_on {
-                retained.set_gpu_row(key.index, row_plus_one);
+    }
+    // Each group's GPU rows count its instances in cells and culled one by one; the instance
+    // data carries the group's row.
+    if gpu_on {
+        let gpu_row = |group: u32| groups[group as usize].gpu.map_or(0, |row| row + 1);
+        for (draw, &group) in retained.draws.iter().zip(&draw_groups) {
+            if let Some(row) = groups[group as usize].gpu {
+                gpu_rows[row as usize].count += draw.count;
             }
-        } else {
-            let listed = (key.index - first_listed) as usize;
-            obbs.push(listed_obbs[listed]);
-            if gpu_on {
-                listed_data[listed].flags.w = row_plus_one;
+        }
+        for m in 0..retained.grid.all_members().len() {
+            let member = retained.grid.all_members()[m];
+            let row = gpu_row(draw_groups[member.draw as usize]);
+            retained.set_gpu_row(member.slot, row);
+        }
+        for (g, group) in groups.iter().enumerate() {
+            let row_plus_one = gpu_row(g as u32);
+            if let Some(row) = group.gpu {
+                gpu_rows[row as usize].count += group.instances.end - group.instances.start;
+            }
+            for &index in &rows[group.instances.start as usize..group.instances.end as usize] {
+                if index < first_listed {
+                    retained.set_gpu_row(index, row_plus_one);
+                } else {
+                    listed_data[(index - first_listed) as usize].flags.w = row_plus_one;
+                }
             }
         }
     }
@@ -711,10 +745,24 @@ fn write_instances(
     }
     Grouped {
         groups,
+        draw_groups,
         rows,
-        obbs,
+        listed_obbs,
+        first_listed,
         gpu_rows,
     }
+}
+
+/// The order of groups: by phase, then (except blended ones, ordered by depth) by face
+/// variant, material and mesh.
+fn group_order(a: &DrawKey, b: &DrawKey) -> std::cmp::Ordering {
+    a.phase.cmp(&b.phase).then_with(|| {
+        if a.phase == Phase::Blend {
+            std::cmp::Ordering::Equal
+        } else {
+            a.group().cmp(&b.group())
+        }
+    })
 }
 
 /// Merges two key lists, each in draw order, into `out` (taking `b`'s allocation when `a` is
@@ -914,92 +962,47 @@ fn cull_views(
     grouped: &Grouped,
     world: &World,
 ) {
-    let Grouped {
-        groups,
-        rows,
-        obbs,
-        gpu_rows,
-    } = grouped;
     let views = 1 + viewport.shadow_passes.len() as u32;
-    let gpu_instances: u32 = gpu_rows.iter().map(|r| r.count).sum();
+    let gpu_instances: u32 = grouped.gpu_rows.iter().map(|r| r.count).sum();
     let gpu_region = views * gpu_instances;
-    let gpu_row_count = gpu_rows.len() as u32;
     viewport.draws.clear();
-    let mut visible: Vec<u32> = Vec::new();
-    let mut tests = 0u64;
-    let mut cull = |draws: &mut Vec<Draw>, view: u32, sees: &dyn Fn(usize) -> bool| {
-        let start = draws.len();
-        for group in groups {
-            if let Some(row) = group.gpu {
-                draws.push(Draw {
-                    instances: 0..0,
-                    gpu: Some(view * gpu_row_count + row),
-                    ..group.clone()
-                });
-                continue;
-            }
-            tests += u64::from(group.instances.end - group.instances.start);
-            let first = visible.len() as u32;
-            visible.extend(
-                group
-                    .instances
-                    .clone()
-                    .filter(|&i| sees(i as usize))
-                    .map(|i| rows[i as usize]),
-            );
-            let end = visible.len() as u32;
-            if end > first {
-                draws.push(Draw {
-                    instances: first + gpu_region..end + gpu_region,
-                    gpu: None,
-                    ..group.clone()
-                });
-            }
-        }
-        start..draws.len()
+    let mut culler = Culler {
+        grouped,
+        retained: &viewport.retained,
+        gpu_region,
+        visible: Vec::new(),
+        kept: Vec::new(),
+        in_cells: Vec::new(),
+        next: Vec::new(),
+        per_group: Vec::new(),
+        sphere: None,
+        sphere_sides: Vec::new(),
+        near: Vec::new(),
+        tests: 0,
+        sphere_tests: 0,
+        cell_tests: 0,
+        small: 0,
     };
     let camera = Frustum::camera(clip_from_world);
-    viewport.main_draws = cull(&mut viewport.draws, 0, &|i| camera.intersects(&obbs[i]));
-    // A light's sphere test runs once for all its views (six cube faces), and only over the
-    // groups this loop culls.
-    let mut in_range: Option<((Vec3, f32), Vec<bool>)> = None;
-    let mut sphere_tests = 0u64;
-    // Casters inside a cascade but too small to cast there (`SunShadows::min_caster_texels`).
-    let small = std::cell::Cell::new(0u32);
+    viewport.main_draws = culler.cull(&mut viewport.draws, 0, &camera, None, 0.0);
     for (i, pass) in viewport.shadow_passes.iter_mut().enumerate() {
-        let view = 1 + i as u32;
-        let draws = match pass.sphere {
-            None if pass.min_radius > 0.0 => cull(&mut viewport.draws, view, &|i| {
-                if !pass.frustum.intersects(&obbs[i]) {
-                    return false;
-                }
-                let casts = obbs[i].radius() >= pass.min_radius;
-                small.set(small.get() + u32::from(!casts));
-                casts
-            }),
-            None => cull(&mut viewport.draws, view, &|i| {
-                pass.frustum.intersects(&obbs[i])
-            }),
-            Some(sphere) => {
-                if in_range.as_ref().is_none_or(|(s, _)| *s != sphere) {
-                    let mut near = vec![false; obbs.len()];
-                    for group in groups.iter().filter(|g| g.gpu.is_none()) {
-                        sphere_tests += u64::from(group.instances.end - group.instances.start);
-                        for i in group.instances.clone() {
-                            near[i as usize] =
-                                obbs[i as usize].intersects_sphere(sphere.0, sphere.1);
-                        }
-                    }
-                    in_range = Some((sphere, near));
-                }
-                let near = &in_range.as_ref().expect("filled above").1;
-                cull(&mut viewport.draws, view, &|i| {
-                    near[i] && pass.frustum.intersects(&obbs[i])
-                })
-            }
-        };
-        pass.draws = draws;
+        pass.draws = culler.cull(
+            &mut viewport.draws,
+            1 + i as u32,
+            &pass.frustum,
+            pass.sphere,
+            pass.min_radius,
+        );
     }
+    let Culler {
+        mut visible,
+        tests,
+        sphere_tests,
+        cell_tests,
+        small,
+        ..
+    } = culler;
+    let gpu_rows = &grouped.gpu_rows;
     // The camera's kept indices come first among those culled here.
     let main_visible: u32 = viewport.draws[viewport.main_draws.clone()]
         .iter()
@@ -1012,7 +1015,8 @@ fn cull_views(
     work.gpu_bounds_tests = u64::from(gpu_region);
     work.visible = main_visible;
     work.shadow_visible = visible.len() as u32 - main_visible;
-    work.shadow_size_culled = small.get();
+    work.shadow_size_culled = small;
+    work.cell_tests = cell_tests;
     work.draws = viewport.main_draws.len() as u32;
     work.shadow_draws = (viewport.draws.len() - viewport.main_draws.len()) as u32;
     let triangles = |draws: &[Draw]| {
@@ -1043,5 +1047,202 @@ fn cull_views(
     }
     if viewport.gpu_culling.is_some() {
         GpuCulling::write_tables(viewport, device, queue, gpu_rows, clip_from_world);
+    }
+}
+
+/// One frame's culling state across its views (`cull_views`).
+struct Culler<'a> {
+    grouped: &'a Grouped,
+    retained: &'a RetainedInstances,
+    gpu_region: u32,
+    /// The rows each view keeps, view after view.
+    visible: Vec<u32>,
+    /// The view being culled: what it keeps of the instances in cells, as (group, row).
+    kept: Vec<(u32, u32)>,
+    /// The view being culled: per group, where its kept rows in cells start in `in_cells` (a
+    /// counting sort of `kept`; one more entry, the end).
+    per_group: Vec<u32>,
+    in_cells: Vec<u32>,
+    /// Scratch for the counting sort.
+    next: Vec<u32>,
+    /// The light range `sphere_sides` and `near` are for: a light's range is tested once for
+    /// all its views (six cube faces).
+    sphere: Option<(Vec3, f32)>,
+    sphere_sides: Vec<Side>,
+    /// Per instance row: 0 untested against `sphere`, 1 in range, 2 out.
+    near: Vec<u8>,
+    tests: u64,
+    sphere_tests: u64,
+    cell_tests: u64,
+    /// Casters inside a cascade but too small to cast there (`SunShadows::min_caster_texels`).
+    small: u32,
+}
+
+/// What one instance must pass in a view, besides what its cell already settled.
+#[derive(Clone, Copy)]
+struct Checks<'a> {
+    frustum: Option<&'a Frustum>,
+    sphere: Option<(Vec3, f32)>,
+    min_radius: f32,
+}
+
+impl Culler<'_> {
+    fn obb(&self, row: u32) -> &Obb {
+        let first_listed = self.grouped.first_listed;
+        if row < first_listed {
+            &self.retained.obbs[row as usize]
+        } else {
+            &self.grouped.listed_obbs[(row - first_listed) as usize]
+        }
+    }
+
+    /// Whether the instance at `row` passes `checks`, counting the tests.
+    fn passes(&mut self, row: u32, checks: Checks) -> bool {
+        if let Some((centre, radius)) = checks.sphere {
+            if self.near[row as usize] == 0 {
+                self.sphere_tests += 1;
+                let near = self.obb(row).intersects_sphere(centre, radius);
+                self.near[row as usize] = if near { 1 } else { 2 };
+            }
+            if self.near[row as usize] == 2 {
+                return false;
+            }
+        }
+        if let Some(frustum) = checks.frustum {
+            self.tests += 1;
+            if !frustum.intersects(self.obb(row)) {
+                return false;
+            }
+        }
+        if checks.min_radius > 0.0 {
+            let radius = if row < self.grouped.first_listed {
+                self.retained.radii[row as usize]
+            } else {
+                self.obb(row).radius()
+            };
+            if radius < checks.min_radius {
+                self.small += 1;
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Culls every group for view `view` (0 the camera): what lies in `frustum` and, for a
+    /// local light's view, in its range `sphere`, and is at least `min_radius` large. The
+    /// instances in grid cells are culled cell by cell, so a cell the view drops costs one test
+    /// and its instances nothing. Returns the view's range of `draws`.
+    fn cull(
+        &mut self,
+        draws: &mut Vec<Draw>,
+        view: u32,
+        frustum: &Frustum,
+        sphere: Option<(Vec3, f32)>,
+        min_radius: f32,
+    ) -> Range<usize> {
+        let grouped = self.grouped;
+        let retained = self.retained;
+        let cells = &retained.grid.cells;
+        if let Some((centre, radius)) = sphere
+            && self.sphere != sphere
+        {
+            self.sphere_sides.clear();
+            self.sphere_sides
+                .extend(cells.iter().map(|c| c.sphere_side(centre, radius)));
+            self.cell_tests += cells.len() as u64;
+            self.near.clear();
+            self.near
+                .resize(grouped.first_listed as usize + grouped.listed_obbs.len(), 0);
+            self.sphere = sphere;
+        }
+
+        // The instances in cells, cell by cell.
+        self.kept.clear();
+        self.cell_tests += cells.len() as u64;
+        for (c, cell) in cells.iter().enumerate() {
+            let in_frustum = cell.frustum_side(frustum);
+            let in_range = sphere.map_or(Side::In, |_| self.sphere_sides[c]);
+            let large_enough = cell.size_side(min_radius);
+            if in_frustum == Side::Out || in_range == Side::Out {
+                continue;
+            }
+            let checks = Checks {
+                frustum: (in_frustum != Side::In).then_some(frustum),
+                sphere: sphere.filter(|_| in_range != Side::In),
+                min_radius: if large_enough == Side::In {
+                    0.0
+                } else {
+                    min_radius
+                },
+            };
+            let whole = checks.frustum.is_none() && checks.sphere.is_none();
+            for member in retained.grid.members(c) {
+                let group = grouped.draw_groups[member.draw as usize];
+                if grouped.groups[group as usize].gpu.is_some() {
+                    continue;
+                }
+                if whole && large_enough == Side::Out {
+                    self.small += 1;
+                } else if whole && large_enough == Side::In || self.passes(member.slot, checks) {
+                    self.kept.push((group, member.slot));
+                }
+            }
+        }
+        // Sorted into their groups (a counting sort: stable, so cell order within a group):
+        // group `g`'s kept rows in cells are `in_cells[per_group[g]..per_group[g + 1]]`.
+        self.per_group.clear();
+        self.per_group.resize(grouped.groups.len() + 1, 0);
+        for &(group, _) in &self.kept {
+            self.per_group[group as usize + 1] += 1;
+        }
+        for g in 0..grouped.groups.len() {
+            self.per_group[g + 1] += self.per_group[g];
+        }
+        self.in_cells.clear();
+        self.in_cells.resize(self.kept.len(), 0);
+        self.next.clear();
+        self.next.extend_from_slice(&self.per_group);
+        for &(group, row) in &self.kept {
+            let at = &mut self.next[group as usize];
+            self.in_cells[*at as usize] = row;
+            *at += 1;
+        }
+
+        // Each group's draw: its kept rows in cells, then its instances culled one by one.
+        let checks = Checks {
+            frustum: Some(frustum),
+            sphere,
+            min_radius,
+        };
+        let start = draws.len();
+        let gpu_row_count = grouped.gpu_rows.len() as u32;
+        for (g, group) in grouped.groups.iter().enumerate() {
+            if let Some(row) = group.gpu {
+                draws.push(Draw {
+                    instances: 0..0,
+                    gpu: Some(view * gpu_row_count + row),
+                    ..group.clone()
+                });
+                continue;
+            }
+            let first = self.visible.len() as u32;
+            let cells = self.per_group[g] as usize..self.per_group[g + 1] as usize;
+            self.visible.extend_from_slice(&self.in_cells[cells]);
+            for &row in &grouped.rows[group.instances.start as usize..group.instances.end as usize]
+            {
+                if self.passes(row, checks) {
+                    self.visible.push(row);
+                }
+            }
+            let end = self.visible.len() as u32;
+            if end > first {
+                draws.push(Draw {
+                    instances: first + self.gpu_region..end + self.gpu_region,
+                    gpu: None,
+                    ..group.clone()
+                });
+            }
+        }
+        start..draws.len()
     }
 }

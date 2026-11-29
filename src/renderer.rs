@@ -13,6 +13,7 @@ mod clustered;
 mod encode;
 mod gpu;
 mod gpu_culling;
+mod grid;
 mod lights;
 mod pipelines;
 mod prepare;
