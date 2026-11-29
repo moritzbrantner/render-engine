@@ -325,13 +325,17 @@ impl Headless {
 
     fn read(&self, buffer: &wgpu::Buffer) -> Result<Vec<u8>, Error> {
         let slice = buffer.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
+        let result = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let sent = result.clone();
         slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
+            *sent.lock().expect("readback result") = Some(r);
         });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        rx.recv()
-            .expect("map_async callback dropped")
+        crate::readback::poll_until(&self.device, || {
+            result.lock().expect("readback result").is_some()
+        });
+        let mapped = result.lock().expect("readback result").take();
+        mapped
+            .expect("polled until mapped")
             .map_err(Error::Readback)?;
         let bytes = slice.get_mapped_range().expect("buffer is mapped").to_vec();
         buffer.unmap();
