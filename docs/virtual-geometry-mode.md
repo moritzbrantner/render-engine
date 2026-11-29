@@ -31,8 +31,8 @@ render-engine's side alone, measured on a synthetic terrain.
 - Instances of cluster meshes are ordinary `Instance`s, listed or retained, mixed with any
   other mesh. The cut's clusters become instanced draws over their index ranges, through the
   existing pipelines, materials, shadows and post-processing.
-- Every view draws the camera's cut, culled per view cluster by cluster (by its group's
-  sphere). So the shadows match the drawn geometry, and casters off the camera still cast.
+- Every view draws the camera's cut, culled per view by walking its tree of groups (each
+  group's sphere, as a box under the instance's transform). So the shadows match the drawn geometry, and casters off the camera still cast.
 - The cut is chosen by walking the tree of groups from the roots: a group fine enough is drawn,
   otherwise the groups simplified into it are tried. An instance's selected clusters whose
   indices follow on draw as one range.
@@ -103,13 +103,27 @@ The 2 px runs lie between. What this shows:
     7 144 selected clusters in each of five views (about 36 000 box tests).
   - Against the source's 0.03–0.07 ms it is still the cost of the mode, as ADR 0001 found for
     the earlier candidate.
-- **Next for the CPU:** culling the cut through the same tree of groups, or on the GPU.
+- **Third slice (#165, culling):** each view walks the cut's tree of groups instead of testing
+  every selected cluster. A group clearly outside the view drops everything below it, and one
+  clearly inside takes it untested. Instance checks (`ShadowCasting`, size) run once per
+  instance and view. Pruning needs nested spheres, which the hierarchy is checked for at load;
+  without them each selected group is tested. Draws and triangles are those of the second
+  slice, unchanged. `prepare` (second → third slice, same budgets):
+
+  | view | 1 px | 2 px | 4 px |
+  | --- | ---: | ---: | ---: |
+  | overview | 0.27 → 0.18 | 0.18 → 0.11 | 0.14 → 0.10 |
+  | across | 1.07 → 0.60 | 0.66 → 0.40 | 0.43 → 0.34 |
+  | close | 1.64 → 0.90 | 0.99 → 0.60 | 0.71 → 0.42 |
+
+  Against the source's 0.04 ms, the cut still costs 0.1–0.9 ms of CPU per frame on this
+  terrain. The next step for it would be the selection and the walks on the GPU.
 
 ## Not done yet (next slices)
 
 - The Worldgen valley as the workload (worldgen#76) and the conventional-LOD comparison on it.
   These slices compare against the full source only; there is no conventional LOD of the
   synthetic terrain.
-- Hierarchical or GPU culling of the cut: today each view tests every selected cluster.
+- GPU selection and culling of the cut (both run on the CPU, through the tree of groups).
 - GPU-driven submission (the #71 path) for many instances of cluster meshes.
 - Streaming and paging, residency counters, and the browser (WebGPU) side.

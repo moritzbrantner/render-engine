@@ -277,6 +277,11 @@ fn views_cull_the_cut_by_cluster_and_merge_neighbours() {
     assert!(w.cpu_shadow_triangles < 4 * w.virtual_triangles, "{w:?}");
     assert!(w.virtual_draws_merged > 0, "{w:?}");
     assert!(w.draws < w.virtual_clusters, "{w:?}");
+    // Each view walks the tree of groups: fewer tests than a box per selected cluster and view.
+    assert!(
+        w.bounds_tests < u64::from(w.virtual_clusters) * u64::from(w.views),
+        "{w:?}"
+    );
     // The walk tests the groups above and on the cut, far fewer than the clusters.
     assert!(
         (w.virtual_groups_tested as usize) < large.clusters.len() / 4,
