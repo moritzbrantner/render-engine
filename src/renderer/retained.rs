@@ -13,22 +13,30 @@
 
 use super::{
     gpu::InstanceData,
-    grid::{Grid, Member, NO_CELL},
+    grid::{Caster, Grid, Member, NO_CELL},
     prepare::{derive_instance, group_order},
     viewport::{DrawKey, Growable, Phase, PrepareWork},
 };
 use crate::{
     cull::Obb,
-    world::{MaterialId, MeshId, World},
+    world::{MaterialId, MeshId, ShadowCasting, World},
 };
 use bytemuck::Zeroable;
 use std::collections::HashMap;
 
 /// Whether an instance belongs in a grid cell: static (its box changes only when it is edited)
 /// and in a draw sorted by pipeline, material and mesh. Skinned instances are boxed and blended
-/// ones sorted each frame.
-fn gridded(key: &DrawKey) -> bool {
-    !key.skinned && key.phase != Phase::Blend
+/// ones sorted each frame; one with a shadow proxy casts in another draw than its own.
+fn gridded(key: &DrawKey, shadow: &ShadowCasting) -> bool {
+    !key.skinned && key.phase != Phase::Blend && !shadow.has_proxy()
+}
+
+fn caster(radius: f32, shadow: &ShadowCasting) -> Caster {
+    Caster {
+        radius,
+        cascades: shadow.cascades(),
+        local: shadow.casts,
+    }
 }
 
 /// Rows closer than this are written together with the clean rows between them, in one write.
@@ -62,6 +70,8 @@ pub(super) struct RetainedInstances {
     pub(super) obbs: Vec<Obb>,
     /// Per slot: the box's half diagonal (`Obb::radius`), for `SunShadows::min_caster_texels`.
     pub(super) radii: Vec<f32>,
+    /// Per slot: how the instance casts shadows.
+    pub(super) shadows: Vec<ShadowCasting>,
     /// Per slot: its grid cell ([`NO_CELL`] for none), its position among the cell's members
     /// and its draw in `draws`.
     cells: Vec<u32>,
@@ -134,6 +144,7 @@ impl RetainedInstances {
         self.data.resize(slots, InstanceData::zeroed());
         self.obbs.resize(slots, Obb::default());
         self.radii.resize(slots, 0.0);
+        self.shadows.resize(slots, ShadowCasting::ALL);
         self.cells.resize(slots, NO_CELL);
         self.positions.resize(slots, 0);
         self.slot_draws.resize(slots, 0);
@@ -160,9 +171,9 @@ impl RetainedInstances {
                     // Skinned instances get their joints and box each frame.
                     let (key, obb, data) = derive_instance(world, i, slot, None);
                     let radius = obb.radius();
-                    let cell = if gridded(&key) {
+                    let cell = if gridded(&key, &i.shadow) {
                         // Grows the cell it belongs in (creating it).
-                        self.grid.insert(&obb, radius)
+                        self.grid.insert(&obb, caster(radius, &i.shadow))
                     } else {
                         NO_CELL
                     };
@@ -174,6 +185,7 @@ impl RetainedInstances {
                     self.keys[slot as usize] = Some(key);
                     self.obbs[slot as usize] = obb;
                     self.radii[slot as usize] = radius;
+                    self.shadows[slot as usize] = i.shadow;
                     self.data[slot as usize] = data;
                     if !stays {
                         self.join(slot, cell);
@@ -271,8 +283,9 @@ impl RetainedInstances {
         self.cells.fill(NO_CELL);
         for slot in 0..self.keys.len() {
             let Some(key) = self.keys[slot] else { continue };
-            let cell = if gridded(&key) {
-                self.grid.insert(&self.obbs[slot], self.radii[slot])
+            let cell = if gridded(&key, &self.shadows[slot]) {
+                let caster = caster(self.radii[slot], &self.shadows[slot]);
+                self.grid.insert(&self.obbs[slot], caster)
             } else {
                 NO_CELL
             };
@@ -339,6 +352,7 @@ impl RetainedInstances {
             + self.data.capacity() * size_of::<InstanceData>()
             + self.obbs.capacity() * size_of::<Obb>()
             + self.radii.capacity() * size_of::<f32>()
+            + self.shadows.capacity() * size_of::<ShadowCasting>()
             + self.grid.memory() as usize
             + (self.cells.capacity() + self.positions.capacity() + self.slot_draws.capacity())
                 * size_of::<u32>()

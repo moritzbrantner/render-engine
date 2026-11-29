@@ -141,6 +141,7 @@ fn main() {
             material,
             world_from_local: Mat4::from_translation(Vec3::new(i as f32, 0.0, 0.0)),
             skin: Some(skin),
+            shadow: Default::default(),
         })
         .collect();
     let mut viewport = Viewport::new(renderer, 64, 64);
@@ -163,6 +164,7 @@ fn main() {
             material,
             world_from_local: Mat4::from_translation(Vec3::new(i as f32, 0.0, 0.0)),
             skin: None,
+            shadow: Default::default(),
         })
         .collect();
     time("prepare alone (unskinned)", &mut |_| {

@@ -518,6 +518,7 @@ pub fn upload(
                 .or_insert_with(|| world.add_material(&o.material.engine(&textures))),
             world_from_local: o.transform(),
             skin: o.skin.map(|i| skins[i]),
+            shadow: Default::default(),
         })
         .collect();
     (world, instances, textures)

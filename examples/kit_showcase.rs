@@ -913,6 +913,7 @@ impl Placer<'_> {
                 material,
                 world_from_local: m,
                 skin: None,
+                shadow: Default::default(),
             });
         }
     }

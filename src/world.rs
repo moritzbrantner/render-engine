@@ -13,6 +13,7 @@ use crate::{
     particle_sim::ParticlePool,
     particles::{Emitter, EmitterState, ParticleState},
     renderer::{FrameTimestamps, Renderer},
+    scene::MAX_CASCADES,
 };
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
@@ -53,6 +54,79 @@ pub struct Instance {
     /// The joint palette a skinned mesh (one with [`MeshData::joints`]) is posed with; `None`
     /// for every other mesh. Instances may share a skin.
     pub skin: Option<SkinId>,
+    /// Which shadow views it casts into, and with what mesh. The default is Bevy's: its own
+    /// mesh, into every view.
+    pub shadow: ShadowCasting,
+}
+
+/// How an instance casts shadows (#185; `packages/three-lighting`'s `notShadowCaster`,
+/// `shadowCascades` and `shadowGeometry`). Not Bevy's beyond `casts` (Bevy `NotShadowCaster`);
+/// the default casts as Bevy does.
+///
+/// An instance with anything but the default is culled on the CPU under
+/// [`Culling::GpuIndirect`](crate::renderer::Culling::GpuIndirect), and one with a proxy is
+/// culled on its own, not by grid cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShadowCasting {
+    /// Whether it casts into any shadow view: sun cascades, spot maps and point-light faces.
+    pub casts: bool,
+    /// How many sun cascades, nearest first, it casts into (0 none; [`MAX_CASCADES`] or more
+    /// every one). Spot and point views ignore it. Small detail need not darken far cascades,
+    /// whose texels are larger than it.
+    pub sun_cascades: u8,
+    /// The mesh it casts with into each sun cascade, nearest first; `None` casts its own. Spot
+    /// and point views take the first. A proxy draws with the instance's transform, material
+    /// and skin, so it needs the streams the shadow pass reads: positions, the joints and
+    /// weights of a skinned instance (the same skeleton), and the UVs under an alpha-masked
+    /// material.
+    pub proxies: [Option<MeshId>; MAX_CASCADES],
+}
+
+impl ShadowCasting {
+    /// Its own mesh into every view (the default).
+    pub const ALL: Self = Self {
+        casts: true,
+        sun_cascades: MAX_CASCADES as u8,
+        proxies: [None; MAX_CASCADES],
+    };
+    /// No shadow anywhere (Bevy `NotShadowCaster`).
+    pub const NONE: Self = Self {
+        casts: false,
+        ..Self::ALL
+    };
+
+    /// The same proxy for every cascade and for spot and point views.
+    pub const fn proxy(mesh: MeshId) -> Self {
+        Self {
+            proxies: [Some(mesh); MAX_CASCADES],
+            ..Self::ALL
+        }
+    }
+
+    /// Whether it casts into sun cascade `cascade` (0 the nearest).
+    pub(crate) fn casts_into_cascade(&self, cascade: u32) -> bool {
+        self.casts && cascade < u32::from(self.sun_cascades)
+    }
+
+    /// The sun cascades it casts into, at most `MAX_CASCADES`.
+    pub(crate) fn cascades(&self) -> u8 {
+        if self.casts {
+            self.sun_cascades.min(MAX_CASCADES as u8)
+        } else {
+            0
+        }
+    }
+
+    /// Whether it is culled on its own (a proxy changes the mesh it draws with).
+    pub(crate) fn has_proxy(&self) -> bool {
+        self.proxies.iter().any(Option::is_some)
+    }
+}
+
+impl Default for ShadowCasting {
+    fn default() -> Self {
+        Self::ALL
+    }
 }
 
 /// The vertex streams as the shaders read them: positions (location 0) and normals (1) on

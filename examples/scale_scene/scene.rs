@@ -66,6 +66,7 @@ pub fn build(world: &mut World) -> Built {
                 pos,
             ),
             skin: None,
+            shadow: Default::default(),
         });
     }
     let to_sun = Vec3::new(-0.3, 1.0, 0.4).normalize();
@@ -127,6 +128,7 @@ impl Built {
                         a.sin() * 10.0,
                     )),
                     skin: None,
+                    shadow: Default::default(),
                 }
             })
             .collect()
