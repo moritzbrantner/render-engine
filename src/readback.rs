@@ -35,7 +35,7 @@ pub(crate) async fn read_buffer(
     let done = mapped.clone();
     slice.map_async(wgpu::MapMode::Read, move |r| done.complete(r.is_ok()));
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    poll_until(device, || mapped.done());
     if !mapped.await {
         return None;
     }
@@ -44,11 +44,30 @@ pub(crate) async fn read_buffer(
     Some(bytes)
 }
 
+/// Natively: polls `device` until `done` (a mapping's callback ran). One wait for the last
+/// submission normally runs it; should it not, a few more polls do, and if they do not either,
+/// this panics instead of blocking forever on a callback nothing will run (#176).
+pub(crate) fn poll_until(device: &wgpu::Device, done: impl Fn() -> bool) {
+    const POLLS: u32 = 64;
+    for _ in 0..POLLS {
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        if done() {
+            return;
+        }
+    }
+    panic!("a buffer mapping's callback did not run after {POLLS} device polls");
+}
+
 /// Resolves to whether a `map_async` succeeded, once its callback has run.
 #[derive(Clone, Default)]
 struct Mapped(Arc<Mutex<(Option<bool>, Option<Waker>)>>);
 
 impl Mapped {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn done(&self) -> bool {
+        self.0.lock().expect("readback state").0.is_some()
+    }
+
     fn complete(&self, ok: bool) {
         let mut state = self.0.lock().expect("readback state");
         state.0 = Some(ok);
