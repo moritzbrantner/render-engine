@@ -201,6 +201,9 @@ pub(crate) struct GpuMesh {
     /// Skinned meshes: the bind-pose box of the vertices each joint moves (Bevy
     /// `SkinnedMeshBounds`), by joint index.
     pub joint_bounds: Vec<(u16, Aabb)>,
+    /// A cluster mesh's hierarchy (`World::add_cluster_mesh`); `index_count` is then its source
+    /// clusters', which it draws without virtual geometry.
+    pub clusters: Option<std::sync::Arc<crate::virtual_geometry::ClusterTable>>,
     /// The [`World`] tick of its last upload or edit; retained instances of it are derived
     /// again when it is newer than a viewport's copy.
     pub changed: u64,
@@ -507,6 +510,7 @@ impl World {
             .as_mut()
             .expect("checked above");
         slot.changed = changed;
+        slot.clusters = None;
         let q = &self.queue;
         q.write_buffer(&slot.positions, 0, bytemuck::cast_slice(&mesh.positions));
         q.write_buffer(&slot.normals, 0, bytemuck::cast_slice(&mesh.normals));
@@ -584,8 +588,25 @@ impl World {
             has_tangents: !mesh.tangents.is_empty(),
             aabb: Aabb::from_points(&mesh.positions),
             joint_bounds: joint_bounds(mesh),
+            clusters: None,
             changed,
         }
+    }
+
+    /// Uploads a mesh with its cluster hierarchy (#165, experimental; see
+    /// [`crate::virtual_geometry`]): every level's vertices and indices once. Its instances draw
+    /// like any mesh's, at the source clusters, unless a viewport turns on
+    /// [`VirtualGeometry::Cut`](crate::virtual_geometry::VirtualGeometry::Cut). Errors when
+    /// the hierarchy is inconsistent. [`World::set_mesh`] on it drops the hierarchy.
+    pub fn add_cluster_mesh(
+        &mut self,
+        data: &crate::virtual_geometry::ClusterMeshData,
+    ) -> Result<MeshId, crate::virtual_geometry::ClusterError> {
+        let table = data.table()?;
+        let mut gpu = self.gpu_mesh(&data.mesh);
+        gpu.index_count = table.source_indices;
+        gpu.clusters = Some(std::sync::Arc::new(table));
+        Ok(MeshId(self.meshes.insert(gpu)))
     }
 
     pub fn remove_mesh(&mut self, mesh: MeshId) {

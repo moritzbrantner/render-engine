@@ -61,3 +61,5 @@ Adreno 615, Chrome WebGL 2, 2026-11-24), the 1 px and 2 px cuts took more frame 
 both dense grids. Only a 4 px arch cut was faster, at eleven times the discrete LODs' image error
 ([mobile](../virtual-geometry-evaluation.md#mobile-gpu-browser-comparison-121)). D3D12 timing and browser WebGPU
 on integrated hardware were not measured; no WebGPU candidate exists.
+
+An opt-in virtual geometry mode for Worldgen's showcase (#165) is being built beside the conventional path, which stays the default. It is not an adoption for the games: [virtual geometry mode](../virtual-geometry-mode.md).

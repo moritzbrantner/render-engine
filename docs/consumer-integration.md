@@ -289,6 +289,12 @@ frame.present();
   of their instances' limits); one with a proxy is culled on its own. Under
   `Culling::GpuIndirect` an instance with anything but the default is culled on the CPU, with a
   CPU draw beside its group's indirect one.
+- **Virtual geometry (opt-in experiment, #165).** `World::add_cluster_mesh` takes a mesh with a
+  cluster hierarchy built consumer-side; `Viewport::set_virtual_geometry(VirtualGeometry::Cut {
+  pixels })` draws its instances at a cut chosen per frame from the camera, in every view. Off
+  (the default) they are ordinary meshes of their source clusters. Not for the games (ADR 0001);
+  see [virtual geometry mode](virtual-geometry-mode.md) for the contract, the measurements and
+  what is missing.
 - **Clustered lighting (the default, #94).** `Viewport::new` assigns lights with
   `LightAssignment::Clustered(ClusterConfig::default())`: each fragment loops over its view-space
   cluster's lights instead of every point and spot light, with the same image. The lists are

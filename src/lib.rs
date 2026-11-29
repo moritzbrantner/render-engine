@@ -59,4 +59,5 @@ pub mod renderer;
 pub mod scene;
 mod sky;
 mod upload;
+pub mod virtual_geometry;
 pub mod world;

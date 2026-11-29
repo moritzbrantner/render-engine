@@ -28,7 +28,7 @@ use std::collections::HashMap;
 /// and in a draw sorted by pipeline, material and mesh. Skinned instances are boxed and blended
 /// ones sorted each frame; one with a shadow proxy casts in another draw than its own.
 fn gridded(key: &DrawKey, shadow: &ShadowCasting) -> bool {
-    !key.skinned && key.phase != Phase::Blend && !shadow.has_proxy()
+    !key.skinned && key.phase != Phase::Blend && !shadow.has_proxy() && !key.virtual_mesh
 }
 
 fn caster(radius: f32, shadow: &ShadowCasting) -> Caster {

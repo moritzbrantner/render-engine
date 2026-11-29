@@ -117,7 +117,7 @@ impl Renderer {
                         buffer,
                         u64::from(slot) * gpu_culling::INDIRECT_STRIDE,
                     ),
-                    _ => pass.draw_indexed(0..mesh.index_count, 0, d.instances.clone()),
+                    _ => pass.draw_indexed(d.indices(world), 0, d.instances.clone()),
                 }
             }
         };
