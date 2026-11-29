@@ -12,7 +12,7 @@ use crate::{
     particle_pass::ParticleFrame,
     scene::{Cubemap, Tonemapping},
     sky::SkyTargets,
-    world::{MaterialId, MeshId, TextureId},
+    world::{MaterialId, MeshId, TextureId, World},
 };
 use glam::Vec3;
 use std::{ops::Range, sync::Arc};
@@ -92,6 +92,8 @@ pub struct Viewport {
     pub(super) retained: RetainedInstances,
     /// Which sun cascades keep their maps between frames.
     pub(super) staggered: super::stagger::StaggeredCascades,
+    /// Whether cluster meshes draw at a cut (#165).
+    pub(super) virtual_geometry: crate::virtual_geometry::VirtualGeometry,
     /// Rows in the instance buffer this frame: the retained slots, then the listed instances.
     pub(super) instance_rows: u32,
     pub(super) clear_color: wgpu::Color,
@@ -194,6 +196,13 @@ pub struct PrepareWork {
     /// rebuilt to tighten their bounds (after removals and moves of about half of them). An
     /// edit costs itself, not a pass over the world.
     pub regrouped: u32,
+    /// With [`VirtualGeometry::Cut`](crate::virtual_geometry::VirtualGeometry::Cut) (#165): the
+    /// clusters the cut selected, summed over the cluster mesh instances, their triangles, and
+    /// those instances' source triangles. Each view then culls those instances with their boxes
+    /// and draws the selected clusters; zero without virtual geometry.
+    pub virtual_clusters: u32,
+    pub virtual_triangles: u64,
+    pub virtual_source_triangles: u64,
     /// Instance and view pairs the [`Culling::GpuIndirect`] compute pass tests (the GPU's
     /// share of the bounds tests); zero on the CPU path.
     pub gpu_bounds_tests: u64,
@@ -406,6 +415,8 @@ pub(super) struct DrawKey {
     /// Blended instances: the origin's view-space depth, set each frame.
     pub(super) view_z: f32,
     pub(super) skinned: bool,
+    /// Whether its mesh has a cluster hierarchy (`World::add_cluster_mesh`).
+    pub(super) virtual_mesh: bool,
     /// The instance's row in the instance buffer: a retained instance's world slot, or the
     /// retained slots' count plus its index in the frame's list. Ties sort by it, so the
     /// consumer's order decides among otherwise equal instances.
@@ -464,6 +475,20 @@ pub(super) struct Draw {
     /// With [`Culling::GpuIndirect`]: on a group, its row in the GPU tables (`None` when it
     /// stays on the CPU); on a culled draw, its slot in the indirect buffer.
     pub(super) gpu: Option<u32>,
+    /// A cluster mesh's cluster it draws ([`VirtualGeometry::Cut`]); `None` draws the mesh's
+    /// `index_count` (a cluster mesh's source).
+    pub(super) cluster: Option<u32>,
+}
+
+impl Draw {
+    /// The indices it draws.
+    pub(super) fn indices(&self, world: &World) -> Range<u32> {
+        let mesh = world.mesh(self.mesh);
+        match (self.cluster, &mesh.clusters) {
+            (Some(c), Some(table)) => table.clusters[c as usize].indices.clone(),
+            _ => 0..mesh.index_count,
+        }
+    }
 }
 
 impl Viewport {
@@ -503,6 +528,7 @@ impl Viewport {
             instance_data: Vec::new(),
             retained: RetainedInstances::default(),
             staggered: Default::default(),
+            virtual_geometry: Default::default(),
             instance_rows: 0,
             clear_color: wgpu::Color::BLACK,
             tonemapping: Tonemapping::default(),
@@ -554,6 +580,21 @@ impl Viewport {
     /// Selects where frustum culling runs from the next [`Renderer::prepare`] on. Fails, and
     /// leaves the viewport on [`Culling::Cpu`], where the device lacks what
     /// [`Culling::GpuIndirect`] needs ([`Renderer::supports_gpu_culling`]).
+    /// Draws cluster meshes ([`World::add_cluster_mesh`]) at a cut chosen per instance and frame
+    /// from the camera ([`VirtualGeometry::Cut`]), or as ordinary meshes of their source clusters
+    /// ([`VirtualGeometry::Off`], the default). An experiment (#165), not the production path;
+    /// see [`crate::virtual_geometry`].
+    ///
+    /// [`VirtualGeometry::Cut`]: crate::virtual_geometry::VirtualGeometry::Cut
+    /// [`VirtualGeometry::Off`]: crate::virtual_geometry::VirtualGeometry::Off
+    pub fn set_virtual_geometry(&mut self, mode: crate::virtual_geometry::VirtualGeometry) {
+        self.virtual_geometry = mode;
+    }
+
+    pub fn virtual_geometry(&self) -> crate::virtual_geometry::VirtualGeometry {
+        self.virtual_geometry
+    }
+
     pub fn set_culling(
         &mut self,
         renderer: &Renderer,

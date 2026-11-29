@@ -21,6 +21,7 @@ use crate::{
     material::AlphaMode,
     scene::{FogFalloff, MAX_CASCADES, OverlayQuad, Scene, ShadowFilter, Tonemapping},
     sky::SkyTargets,
+    virtual_geometry::{CutView, VirtualGeometry},
     world::{Instance, MaterialId, MeshId, ShadowCasting, SkinId, World},
 };
 use bytemuck::Zeroable;
@@ -103,7 +104,25 @@ impl Renderer {
         queue.write_buffer(&viewport.frame_buffer, 0, bytemuck::bytes_of(&frame));
         viewport.work.upload_bytes += std::mem::size_of::<FrameUniform>() as u64;
 
-        let grouped = write_instances(viewport, device, queue, world, view_from_world, instances);
+        // Virtual geometry (#165): the camera's view of the cluster meshes' errors.
+        let cut = match viewport.virtual_geometry {
+            VirtualGeometry::Off => None,
+            VirtualGeometry::Cut { pixels } => Some(CutView {
+                eye: cam.eye,
+                pixels_per_unit: viewport.height as f32 / (2.0 * (cam.fov_y * 0.5).tan()),
+                near: cam.near,
+                budget: pixels.max(0.0),
+            }),
+        };
+        let grouped = write_instances(
+            viewport,
+            device,
+            queue,
+            world,
+            view_from_world,
+            instances,
+            cut,
+        );
 
         let mut lighting_dirty = viewport.lighting_group.is_none();
         lighting_dirty |= write_growable(
@@ -530,6 +549,7 @@ pub(super) fn derive_instance(
         mesh: instance.mesh,
         view_z: 0.0,
         skinned,
+        virtual_mesh: mesh.clusters.is_some(),
         index,
     };
     let local_aabb = match (instance.skin, joint_offset) {
@@ -572,6 +592,7 @@ fn write_instances(
     world: &World,
     view_from_world: Mat4,
     instances: &[Instance],
+    cut: Option<CutView>,
 ) -> Grouped {
     let retained = &mut viewport.retained;
     retained.sync(world);
@@ -645,6 +666,8 @@ fn write_instances(
     let mut rows: Vec<u32> = Vec::with_capacity(keys.len());
     // Instances with a shadow proxy, culled on their own: (own group, row, own key).
     let mut proxied_keys: Vec<(u32, u32, DrawKey)> = Vec::new();
+    // Instances of cluster meshes drawn at a cut.
+    let mut virtual_keys: Vec<DrawKey> = Vec::new();
     let mut new_group = |groups: &mut Vec<Draw>, key: &DrawKey, at: u32| {
         let gpu = (gpu_on && key.phase != Phase::Blend && !key.skinned).then(|| {
             let mesh = world.mesh(key.mesh);
@@ -659,6 +682,7 @@ fn write_instances(
             material: key.material,
             instances: at..at,
             gpu,
+            cluster: None,
         });
     };
     // The retained draws in draw order, without those left empty.
@@ -684,6 +708,15 @@ fn write_instances(
         }
         let key = keys[k];
         k += 1;
+        // A cluster mesh under virtual geometry draws its cut, in groups of their own (below).
+        if cut.is_some()
+            && key.virtual_mesh
+            && key.phase != Phase::Blend
+            && !shadow_of(retained, key.index).has_proxy()
+        {
+            virtual_keys.push(key);
+            continue;
+        }
         let at = rows.len() as u32;
         match groups.last_mut() {
             Some(g) if g.phase == key.phase && (g.face, g.material, g.mesh) == key.group() => {}
@@ -695,6 +728,56 @@ fn write_instances(
         }
         groups.last_mut().expect("a group").instances.end = at + 1;
         rows.push(key.index);
+    }
+    // Each cluster mesh instance's cut: its selected clusters, grouped by cluster across the
+    // instances (an instanced draw per cluster), after the other groups. Culled like any
+    // instance, with its box, in every view: each view draws the camera's cut.
+    let mut virtual_work = (0u32, 0u64, 0u64);
+    if let Some(cut) = &cut {
+        let mut entries: Vec<(DrawKey, u32, u32)> = Vec::new();
+        for key in &virtual_keys {
+            let table = world
+                .mesh(key.mesh)
+                .clusters
+                .as_ref()
+                .expect("a cluster mesh");
+            let world_from_local = if key.index < first_listed {
+                retained.data[key.index as usize].world_from_local
+            } else {
+                listed_data[(key.index - first_listed) as usize].world_from_local
+            };
+            virtual_work.2 += table.source_triangles;
+            for cluster in cut.select(table, world_from_local) {
+                let indices = &table.clusters[cluster as usize].indices;
+                virtual_work.0 += 1;
+                virtual_work.1 += u64::from((indices.end - indices.start) / 3);
+                entries.push((*key, cluster, key.index));
+            }
+        }
+        entries.sort_unstable_by(|(a, ca, ra), (b, cb, rb)| {
+            group_order(a, b).then(ca.cmp(cb)).then(ra.cmp(rb))
+        });
+        for (key, cluster, row) in entries {
+            let at = rows.len() as u32;
+            match groups.last_mut() {
+                Some(g)
+                    if g.cluster == Some(cluster)
+                        && g.phase == key.phase
+                        && (g.face, g.material, g.mesh) == key.group() => {}
+                _ => groups.push(Draw {
+                    face: key.face,
+                    phase: key.phase,
+                    skinned: key.skinned,
+                    mesh: key.mesh,
+                    material: key.material,
+                    instances: at..at,
+                    gpu: None,
+                    cluster: Some(cluster),
+                }),
+            }
+            groups.last_mut().expect("a group").instances.end = at + 1;
+            rows.push(row);
+        }
     }
     // A proxy draws in the group of its mesh under the instance's material and face, made for
     // the shadow views when no instance draws that way.
@@ -725,6 +808,7 @@ fn write_instances(
                             material: key.material,
                             instances: rows.len() as u32..rows.len() as u32,
                             gpu: None,
+                            cluster: None,
                         });
                         groups.len() as u32 - 1
                     })
@@ -794,6 +878,11 @@ fn write_instances(
     work.instances = retained.count() + instances.len() as u32;
     work.instance_writes = retained_written + instances.len() as u32;
     work.regrouped = retained.take_regrouped();
+    (
+        work.virtual_clusters,
+        work.virtual_triangles,
+        work.virtual_source_triangles,
+    ) = virtual_work;
     viewport.instance_rows = total as u32;
     if replaced {
         viewport.frame_group = None;
@@ -1124,7 +1213,7 @@ fn cull_views(
             .iter()
             .filter(|d| d.gpu.is_none())
             .map(|d| {
-                u64::from(world.mesh(d.mesh).index_count / 3)
+                u64::from(d.indices(world).len() as u32 / 3)
                     * u64::from(d.instances.end - d.instances.start)
             })
             .sum()
