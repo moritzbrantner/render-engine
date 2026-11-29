@@ -7,6 +7,7 @@ use super::{
     lights::LocalLights,
     pipelines::face_variant,
     projection::{Cascade, look_at, looking_to, perspective_infinite_reverse},
+    stagger::FrameCascade,
     textures::upload_cube,
     viewport::{
         Draw, DrawKey, OverlayBatch, OverlayVertex, Phase, PrepareWork, SHADOW_VIEW_STRIDE,
@@ -46,24 +47,42 @@ impl Renderer {
 
         let shadows = scene.sun.and_then(|s| s.shadows.map(|cfg| (s, cfg)));
         let world_from_view = view_from_world.inverse();
-        let cascades: Vec<(f32, Cascade)> = shadows.map_or_else(Vec::new, |(sun, cfg)| {
-            cfg.cascade_ranges()
-                .into_iter()
-                .map(|(near, far)| {
-                    let c = Cascade::fit(
-                        near,
-                        far,
-                        scene.shadow_maps.directional,
-                        sun.direction,
-                        cam.fov_y,
-                        aspect,
-                        world_from_view,
-                    );
-                    (far, c)
-                })
-                .collect()
-        });
-        let lights = LocalLights::new(scene, cascades.len());
+        let cascade_count = shadows.map_or(0, |(_, cfg)| cfg.num_cascades);
+        let lights = LocalLights::new(scene, cascade_count);
+        // Like Bevy, spot maps share the sun's array (and its size), after the cascades.
+        let directional_layers = (cascade_count + lights.spot_views.len()) as u32;
+        let directional = if directional_layers > 0 {
+            (scene.shadow_maps.directional, directional_layers)
+        } else {
+            (1, 1)
+        };
+        let replace_directional = (
+            viewport.directional_shadows.size,
+            viewport.directional_shadows.layers,
+        ) != directional;
+        // Bevy's fit for every cascade, each drawn every frame, unless the scene staggers them
+        // (`SunShadows::cascade_update_intervals`); new maps hold nothing to keep.
+        if replace_directional {
+            viewport.staggered.reset();
+        }
+        let frame_cascades = match shadows {
+            Some((sun, cfg)) => viewport.staggered.update(
+                &cfg,
+                scene.shadow_maps.directional,
+                sun.direction,
+                cam.fov_y,
+                aspect,
+                world_from_view,
+                world.id(),
+            ),
+            None => {
+                viewport.staggered.reset();
+                Vec::new()
+            }
+        };
+        let cascades: Vec<(f32, Cascade)> =
+            frame_cascades.iter().map(|c| (c.far, c.cascade)).collect();
+        let min_caster_texels = shadows.map_or(0.0, |(_, cfg)| cfg.min_caster_texels);
 
         assert!(
             !(scene.environment.is_some()
@@ -93,15 +112,8 @@ impl Renderer {
             bytemuck::cast_slice(&lights.gpu),
         );
 
-        // Like Bevy, spot maps share the sun's array (and its size), after the cascades.
-        let directional_layers = (cascades.len() + lights.spot_views.len()) as u32;
-        let directional = if directional_layers > 0 {
-            (scene.shadow_maps.directional, directional_layers)
-        } else {
-            (1, 1)
-        };
         let shadow_arrays = &mut viewport.directional_shadows;
-        if (shadow_arrays.size, shadow_arrays.layers) != directional {
+        if replace_directional {
             *shadow_arrays = ShadowArray::new(
                 device,
                 "directional shadow maps",
@@ -125,7 +137,14 @@ impl Renderer {
             lighting_dirty = true;
         }
 
-        write_shadow_views(viewport, device, queue, &cascades, &lights);
+        write_shadow_views(
+            viewport,
+            device,
+            queue,
+            &frame_cascades,
+            min_caster_texels,
+            &lights,
+        );
         cull_views(
             viewport,
             device,
@@ -726,23 +745,30 @@ fn write_shadow_views(
     viewport: &mut Viewport,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    cascades: &[(f32, Cascade)],
+    cascades: &[FrameCascade],
+    min_caster_texels: f32,
     lights: &LocalLights,
 ) {
-    // Shadow views: sun cascades, then spot maps, then point-light faces.
+    // Shadow views: the sun cascades this frame draws (a kept one has its map and no pass),
+    // then spot maps, then point-light faces.
     viewport.shadow_passes.clear();
     let mut view_matrices = Vec::new();
-    for (i, (_, c)) in cascades.iter().enumerate() {
+    for (i, c) in cascades.iter().enumerate() {
+        if !c.redraw {
+            viewport.work.cascades_kept += 1;
+            continue;
+        }
         viewport.shadow_passes.push(ShadowPass {
             local: false,
             layer: i as u32,
             point: false,
             view: view_matrices.len() as u32,
-            frustum: Frustum::cascade(c.clip_from_world),
+            frustum: Frustum::cascade(c.cascade.clip_from_world),
             sphere: None,
+            min_radius: min_caster_texels.max(0.0) * c.cascade.texel_size,
             draws: 0..0,
         });
-        view_matrices.push(c.clip_from_world);
+        view_matrices.push(c.cascade.clip_from_world);
     }
     let local_views = lights
         .spot_views
@@ -764,6 +790,7 @@ fn write_shadow_views(
             view: view_matrices.len() as u32,
             frustum: v.frustum,
             sphere: Some(v.sphere),
+            min_radius: 0.0,
             draws: 0..0,
         });
         view_matrices.push(v.clip_from_world);
@@ -937,9 +964,19 @@ fn cull_views(
     // groups this loop culls.
     let mut in_range: Option<((Vec3, f32), Vec<bool>)> = None;
     let mut sphere_tests = 0u64;
+    // Casters inside a cascade but too small to cast there (`SunShadows::min_caster_texels`).
+    let small = std::cell::Cell::new(0u32);
     for (i, pass) in viewport.shadow_passes.iter_mut().enumerate() {
         let view = 1 + i as u32;
         let draws = match pass.sphere {
+            None if pass.min_radius > 0.0 => cull(&mut viewport.draws, view, &|i| {
+                if !pass.frustum.intersects(&obbs[i]) {
+                    return false;
+                }
+                let casts = obbs[i].radius() >= pass.min_radius;
+                small.set(small.get() + u32::from(!casts));
+                casts
+            }),
             None => cull(&mut viewport.draws, view, &|i| {
                 pass.frustum.intersects(&obbs[i])
             }),
@@ -975,6 +1012,7 @@ fn cull_views(
     work.gpu_bounds_tests = u64::from(gpu_region);
     work.visible = main_visible;
     work.shadow_visible = visible.len() as u32 - main_visible;
+    work.shadow_size_culled = small.get();
     work.draws = viewport.main_draws.len() as u32;
     work.shadow_draws = (viewport.draws.len() - viewport.main_draws.len()) as u32;
     let triangles = |draws: &[Draw]| {

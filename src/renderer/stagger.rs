@@ -1,0 +1,217 @@
+//! Which sun cascades a frame redraws (`SunShadows::cascade_update_intervals`, #184).
+//!
+//! Bevy fits and draws every cascade every frame, and so does a default frame here. A cascade
+//! with an interval above 1 is redrawn on its frames only and otherwise keeps its map and the
+//! matrices it was drawn with, so its texels stay where they were and nothing swims; a moving
+//! caster's shadow in it lags by up to `interval − 1` frames. The far cascades change least
+//! from one frame to the next and are the ones worth keeping.
+//!
+//! A kept cascade is fitted with a margin, so the view can move on inside it, and is redrawn
+//! early when the view slice no longer fits inside it with texels to spare for the biases and
+//! the filter, or when the sun has turned. Every cascade is redrawn when the settings, the map
+//! size or the world change, or when the shadow maps are replaced. As
+//! `packages/three-lighting`'s `StaggeredCascades` (cascades.js).
+
+use super::projection::Cascade;
+use crate::scene::{MAX_CASCADES, STAGGER_MARGIN, SunShadows};
+use glam::{Mat4, Vec3};
+
+/// A kept cascade follows a sun that turned less than this since it was drawn (cos 0.5°).
+const SUN_TURN_COS: f32 = 0.999_961_9;
+/// Texels a kept cascade keeps to spare around the view slice.
+const SLICE_MARGIN_TEXELS: f32 = 8.0;
+
+/// One of a frame's cascades.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FrameCascade {
+    /// The slice's far bound (view distance).
+    pub(super) far: f32,
+    pub(super) cascade: Cascade,
+    /// Whether this frame draws its map; otherwise the map of an earlier frame stands.
+    pub(super) redraw: bool,
+}
+
+#[derive(Default)]
+pub(super) struct StaggeredCascades {
+    /// What the kept cascades were fitted for: the settings, the map size and the world.
+    key: Option<(SunShadows, u32, u64)>,
+    /// Per cascade its last fit and the sun's direction then.
+    kept: [Option<(Cascade, Vec3)>; MAX_CASCADES],
+    frame: u64,
+}
+
+impl StaggeredCascades {
+    /// Forgets every kept cascade: the next frame redraws all.
+    pub(super) fn reset(&mut self) {
+        self.key = None;
+        self.kept = [None; MAX_CASCADES];
+    }
+
+    /// This frame's cascades, nearest first. `world` is the id of the world drawn.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn update(
+        &mut self,
+        shadows: &SunShadows,
+        map_size: u32,
+        sun_direction: Vec3,
+        fov_y: f32,
+        aspect: f32,
+        world_from_view: Mat4,
+        world: u64,
+    ) -> Vec<FrameCascade> {
+        let key = (*shadows, map_size, world);
+        if self.key != Some(key) {
+            self.reset();
+            self.key = Some(key);
+        }
+        let sun = sun_direction.normalize();
+        let frame = self.frame;
+        self.frame += 1;
+        shadows
+            .cascade_ranges()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (near, far))| {
+                let interval = u64::from(shadows.cascade_update_intervals[i].max(1));
+                if interval > 1
+                    && !(frame + i as u64).is_multiple_of(interval)
+                    && let Some((cascade, drawn_for)) = self.kept[i]
+                    && drawn_for.dot(sun) >= SUN_TURN_COS
+                    && cascade.holds_slice(
+                        near,
+                        far,
+                        map_size,
+                        fov_y,
+                        aspect,
+                        world_from_view,
+                        SLICE_MARGIN_TEXELS,
+                    )
+                {
+                    return FrameCascade {
+                        far,
+                        cascade,
+                        redraw: false,
+                    };
+                }
+                let margin = if interval > 1 { STAGGER_MARGIN } else { 0.0 };
+                let cascade = Cascade::fit_with_margin(
+                    near,
+                    far,
+                    map_size,
+                    sun_direction,
+                    fov_y,
+                    aspect,
+                    world_from_view,
+                    margin,
+                );
+                self.kept[i] = (interval > 1).then_some((cascade, sun));
+                FrameCascade {
+                    far,
+                    cascade,
+                    redraw: true,
+                }
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::renderer::projection::look_at;
+
+    fn frame(
+        staggered: &mut StaggeredCascades,
+        shadows: &SunShadows,
+        eye: Vec3,
+        sun: Vec3,
+        world: u64,
+    ) -> Vec<bool> {
+        let world_from_view = look_at(eye, eye + Vec3::new(0.0, -0.3, -1.0)).inverse();
+        staggered
+            .update(shadows, 2048, sun, 0.9, 16.0 / 9.0, world_from_view, world)
+            .iter()
+            .map(|c| c.redraw)
+            .collect()
+    }
+
+    const SUN: Vec3 = Vec3::new(0.3, -1.0, -0.4);
+
+    #[test]
+    fn default_intervals_redraw_every_cascade_with_bevys_fit() {
+        let shadows = SunShadows::default();
+        let mut staggered = StaggeredCascades::default();
+        let eye = Vec3::new(3.0, 4.0, 5.0);
+        for _ in 0..3 {
+            assert_eq!(frame(&mut staggered, &shadows, eye, SUN, 1), [true; 4]);
+        }
+        let world_from_view = look_at(eye, eye + Vec3::new(0.0, -0.3, -1.0)).inverse();
+        let cascades = staggered.update(&shadows, 2048, SUN, 0.9, 16.0 / 9.0, world_from_view, 1);
+        for (c, (near, far)) in cascades.iter().zip(shadows.cascade_ranges()) {
+            let bevy = Cascade::fit(near, far, 2048, SUN, 0.9, 16.0 / 9.0, world_from_view);
+            assert_eq!(c.cascade.clip_from_world, bevy.clip_from_world);
+            assert_eq!(c.cascade.texel_size, bevy.texel_size);
+        }
+    }
+
+    #[test]
+    fn cascades_of_one_interval_take_turns_and_keep_their_matrices_in_between() {
+        let shadows = SunShadows {
+            cascade_update_intervals: [1, 2, 2, 3],
+            ..SunShadows::default()
+        };
+        let mut staggered = StaggeredCascades::default();
+        let eye = Vec3::new(3.0, 4.0, 5.0);
+        // The first frame draws all; then (frame + cascade) % interval picks.
+        assert_eq!(frame(&mut staggered, &shadows, eye, SUN, 1), [true; 4]);
+        assert_eq!(
+            frame(&mut staggered, &shadows, eye, SUN, 1),
+            [true, true, false, false]
+        );
+        assert_eq!(
+            frame(&mut staggered, &shadows, eye, SUN, 1),
+            [true, false, true, false]
+        );
+        assert_eq!(
+            frame(&mut staggered, &shadows, eye, SUN, 1),
+            [true, true, false, true]
+        );
+        let world_from_view = look_at(eye, eye + Vec3::new(0.0, -0.3, -1.0)).inverse();
+        let a = staggered.update(&shadows, 2048, SUN, 0.9, 16.0 / 9.0, world_from_view, 1);
+        // A few centimetres on: a kept cascade's matrix is the one it was drawn with.
+        let moved = look_at(eye + Vec3::X * 0.05, eye + Vec3::new(0.05, -0.3, -1.0)).inverse();
+        let b = staggered.update(&shadows, 2048, SUN, 0.9, 16.0 / 9.0, moved, 1);
+        let kept: Vec<usize> = (0..4).filter(|&i| !b[i].redraw).collect();
+        assert!(!kept.is_empty());
+        for i in kept {
+            assert_eq!(a[i].cascade.clip_from_world, b[i].cascade.clip_from_world);
+        }
+    }
+
+    #[test]
+    fn a_kept_cascade_is_redrawn_when_the_view_leaves_it_the_sun_turns_or_the_key_changes() {
+        let shadows = SunShadows {
+            cascade_update_intervals: [8; 4],
+            ..SunShadows::default()
+        };
+        let mut staggered = StaggeredCascades::default();
+        let eye = Vec3::new(3.0, 4.0, 5.0);
+        assert_eq!(frame(&mut staggered, &shadows, eye, SUN, 1), [true; 4]);
+        // Standing still, each cascade waits for its turn (cascade 3's is frame 5).
+        assert_eq!(frame(&mut staggered, &shadows, eye, SUN, 1), [false; 4]);
+        // Far away: no slice fits its kept cascade.
+        let far = eye + Vec3::new(500.0, 0.0, 300.0);
+        assert_eq!(frame(&mut staggered, &shadows, far, SUN, 1), [true; 4]);
+        assert_eq!(frame(&mut staggered, &shadows, far, SUN, 1), [false; 4]);
+        // The sun turned by more than half a degree.
+        let turned = Vec3::new(0.32, -1.0, -0.4);
+        assert_eq!(frame(&mut staggered, &shadows, far, turned, 1), [true; 4]);
+        // Another world, other settings.
+        assert_eq!(frame(&mut staggered, &shadows, far, turned, 2), [true; 4]);
+        let finer = SunShadows {
+            min_caster_texels: 2.0,
+            ..shadows
+        };
+        assert_eq!(frame(&mut staggered, &finer, far, turned, 2), [true; 4]);
+    }
+}

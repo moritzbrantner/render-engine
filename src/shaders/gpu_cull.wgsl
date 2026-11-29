@@ -22,6 +22,8 @@ struct View {
     sphere: vec4<f32>,
     plane_count: u32,
     has_sphere: u32,
+    // A sun cascade's smallest caster (`SunShadows::min_caster_texels`), 0 for none.
+    min_radius: f32,
 }
 
 struct Params {
@@ -91,6 +93,12 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
         if distance <= 0.0 && distance + relative_radius(axes, n) <= 0.0 {
             return;
         }
+    }
+
+    // `Obb::radius`: too small to cast in this cascade.
+    if view.min_radius > 0.0
+        && sqrt(dot(axes[0], axes[0]) + dot(axes[1], axes[1]) + dot(axes[2], axes[2])) < view.min_radius {
+        return;
     }
 
     let slot = view_index * params.group_count + row;
