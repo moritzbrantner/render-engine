@@ -17,7 +17,7 @@ use super::{
     },
 };
 use crate::{
-    cull::{Aabb, Frustum, Obb},
+    cull::{Frustum, Obb},
     material::AlphaMode,
     scene::{FogFalloff, MAX_CASCADES, OverlayQuad, Scene, ShadowFilter, Tonemapping},
     sky::SkyTargets,
@@ -512,10 +512,8 @@ struct Grouped {
     proxied: Vec<Proxied>,
     /// The first listed instance's row: rows below it are retained slots.
     first_listed: u32,
-    /// Where the cut's draws start in `rows`, and from there each entry's box: its cluster's
-    /// group sphere, which each view culls instead of the instance's box.
-    virtual_start: u32,
-    virtual_obbs: Vec<Obb>,
+    /// The cluster mesh instances drawn at a cut, which each view walks.
+    virtual_instances: Vec<VirtualInstance>,
     /// With `Culling::GpuIndirect`, the groups the compute pass culls; each group's `gpu` is
     /// its row here.
     gpu_rows: Vec<GroupRow>,
@@ -734,13 +732,12 @@ fn write_instances(
         rows.push(key.index);
     }
     // Each cluster mesh instance's cut: its selected clusters, grouped by cluster across the
-    // instances (an instanced draw per cluster), after the other groups. Culled like any
-    // instance, with its box, in every view: each view draws the camera's cut.
+    // instances (an instanced draw per cluster), after the other groups. Each view draws the
+    // camera's cut, walking its tree of groups (`Culler::cull`).
     let mut virtual_work = (0u32, 0u64, 0u64, 0u32);
-    let virtual_start = rows.len() as u32;
-    let mut virtual_obbs: Vec<Obb> = Vec::new();
+    let mut virtual_instances: Vec<VirtualInstance> = Vec::with_capacity(virtual_keys.len());
     if let Some(cut) = &cut {
-        let mut entries: Vec<(DrawKey, u32, u32, Obb)> = Vec::new();
+        let mut entries: Vec<(DrawKey, u32, u32)> = Vec::new();
         let mut chosen: Vec<u32> = Vec::new();
         for key in &virtual_keys {
             let table = world
@@ -755,32 +752,29 @@ fn write_instances(
             };
             virtual_work.2 += table.source_triangles;
             chosen.clear();
-            virtual_work.3 += cut.select(table, world_from_local, &mut chosen);
+            let mut selected = Vec::new();
+            virtual_work.3 += cut.select(table, world_from_local, &mut chosen, &mut selected);
             for &cluster in &chosen {
                 let c = &table.clusters[cluster as usize];
                 virtual_work.0 += 1;
                 virtual_work.1 += u64::from((c.indices.end - c.indices.start) / 3);
-                // Culled per view by its group's sphere, as a box around it.
-                let around = Aabb {
-                    center: c.lod.center,
-                    half_extents: Vec3::splat(c.lod.radius),
-                };
-                entries.push((*key, cluster, key.index, Obb::new(around, world_from_local)));
+                entries.push((*key, cluster, virtual_instances.len() as u32));
             }
+            virtual_instances.push(VirtualInstance {
+                table: table.clone(),
+                row: key.index,
+                world_from_local,
+                selected,
+                positions: HashMap::with_capacity(chosen.len()),
+            });
         }
-        entries.sort_unstable_by(|(a, ca, ra, _), (b, cb, rb, _)| {
-            group_order(a, b).then(ca.cmp(cb)).then(ra.cmp(rb))
+        entries.sort_unstable_by(|(a, ca, ia), (b, cb, ib)| {
+            group_order(a, b).then(ca.cmp(cb)).then(ia.cmp(ib))
         });
-        for (key, cluster, row, obb) in entries {
+        for (key, cluster, instance) in entries {
             let at = rows.len() as u32;
-            let indices = world
-                .mesh(key.mesh)
-                .clusters
-                .as_ref()
-                .expect("a cluster mesh")
-                .clusters[cluster as usize]
-                .indices
-                .clone();
+            let instance = &mut virtual_instances[instance as usize];
+            let indices = instance.table.clusters[cluster as usize].indices.clone();
             match groups.last_mut() {
                 Some(g)
                     if g.indices.as_ref() == Some(&indices)
@@ -798,8 +792,8 @@ fn write_instances(
                 }),
             }
             groups.last_mut().expect("a group").instances.end = at + 1;
-            rows.push(row);
-            virtual_obbs.push(obb);
+            rows.push(instance.row);
+            instance.positions.insert(cluster, at);
         }
     }
     // A proxy draws in the group of its mesh under the instance's material and face, made for
@@ -932,8 +926,7 @@ fn write_instances(
         listed_shadows,
         proxied,
         first_listed,
-        virtual_start,
-        virtual_obbs,
+        virtual_instances,
         gpu_rows,
     }
 }
@@ -950,6 +943,17 @@ fn shadow_at(
     } else {
         listed[(index - first_listed) as usize]
     }
+}
+
+/// A cluster mesh instance drawn at a cut (#165).
+struct VirtualInstance {
+    table: std::sync::Arc<crate::virtual_geometry::ClusterTable>,
+    row: u32,
+    world_from_local: Mat4,
+    /// Per group, whether the cut draws it.
+    selected: Vec<bool>,
+    /// Per selected cluster, its entry's position in `Grouped::rows`.
+    positions: HashMap<u32, u32>,
 }
 
 /// An instance with a shadow proxy (`ShadowCasting::proxies`), culled on its own.
@@ -1192,6 +1196,8 @@ fn cull_views(
         cell_tests: 0,
         small: 0,
         merged: 0,
+        reached: Vec::new(),
+        stamp: 0,
     };
     let camera = Frustum::camera(clip_from_world);
     viewport.main_draws = culler.cull(&mut viewport.draws, 0, ViewKind::Camera, &camera, None, 0.0);
@@ -1296,6 +1302,9 @@ struct Culler<'a> {
     small: u32,
     /// Cluster draws of a cut merged into the draw before them.
     merged: u32,
+    /// Per row position, the view whose walk of a cut last reached that cluster (`stamp`).
+    reached: Vec<u32>,
+    stamp: u32,
 }
 
 /// What one instance must pass in a view, besides what its cell already settled.
@@ -1329,12 +1338,6 @@ impl Culler<'_> {
 
     /// Whether the instance at `row` passes `checks`, counting the tests.
     fn passes(&mut self, row: u32, checks: Checks) -> bool {
-        self.passes_box(row, None, checks)
-    }
-
-    /// [`Self::passes`], testing `own` (a cut's cluster) instead of the instance's box when
-    /// given; a light's range test of it is not kept for the instance's other views.
-    fn passes_box(&mut self, row: u32, own: Option<Obb>, checks: Checks) -> bool {
         if let Some(view) = checks.casting {
             let shadow = self.shadow(row);
             let casts = match view {
@@ -1346,14 +1349,7 @@ impl Culler<'_> {
                 return false;
             }
         }
-        if let Some((centre, radius)) = checks.sphere
-            && let Some(own) = own
-        {
-            self.sphere_tests += 1;
-            if !own.intersects_sphere(centre, radius) {
-                return false;
-            }
-        } else if let Some((centre, radius)) = checks.sphere {
+        if let Some((centre, radius)) = checks.sphere {
             if self.near[row as usize] == 0 {
                 self.sphere_tests += 1;
                 let near = self.obb(row).intersects_sphere(centre, radius);
@@ -1365,11 +1361,7 @@ impl Culler<'_> {
         }
         if let Some(frustum) = checks.frustum {
             self.tests += 1;
-            let inside = match &own {
-                Some(own) => frustum.intersects(own),
-                None => frustum.intersects(self.obb(row)),
-            };
-            if !inside {
+            if !frustum.intersects(self.obb(row)) {
                 return false;
             }
         }
@@ -1492,6 +1484,52 @@ impl Culler<'_> {
             *at += 1;
         }
 
+        // The cuts: each instance checked once for this view (`ShadowCasting`, size), then its
+        // tree of groups walked with the view's bounds, marking the clusters it reaches.
+        self.stamp += 1;
+        if self.reached.len() < grouped.rows.len() {
+            self.reached.resize(grouped.rows.len(), 0);
+        }
+        for instance in &grouped.virtual_instances {
+            let own = Checks {
+                frustum: None,
+                sphere: None,
+                ..checks
+            };
+            if !self.passes(instance.row, own) {
+                continue;
+            }
+            let m = instance.world_from_local;
+            let scale = [m.x_axis, m.y_axis, m.z_axis]
+                .map(|a| a.truncate().length())
+                .into_iter()
+                .fold(0.0, f32::max);
+            let (reached, stamp) = (&mut self.reached, self.stamp);
+            self.tests += u64::from(instance.table.visible(
+                &instance.selected,
+                |bounds| {
+                    // The box around the group's sphere, under the instance's transform.
+                    let around = Obb::new(
+                        crate::cull::Aabb {
+                            center: bounds.center,
+                            half_extents: Vec3::splat(bounds.radius),
+                        },
+                        m,
+                    );
+                    let centre = m.transform_point3(bounds.center);
+                    let radius = bounds.radius * scale;
+                    let (mut out, mut inside) = frustum.obb_side(&around);
+                    if let Some((light, range)) = sphere {
+                        let d = centre.distance(light);
+                        out |= d > range + radius;
+                        inside &= d + radius < range;
+                    }
+                    (out, inside && !out)
+                },
+                |cluster| reached[instance.positions[&cluster] as usize] = stamp,
+            ));
+        }
+
         // Each group's draw: its kept rows in cells (and proxies), then its instances culled
         // one by one. A group the GPU culls gets its indirect draw, and a CPU draw for those of
         // its instances that cast other than by default.
@@ -1510,13 +1548,14 @@ impl Culler<'_> {
             self.visible.extend_from_slice(&self.in_cells[cells]);
             for position in group.instances.clone() {
                 let row = grouped.rows[position as usize];
-                // A cut's cluster is culled by its own box.
-                let own = group
-                    .indices
-                    .is_some()
-                    .then(|| grouped.virtual_obbs[(position - grouped.virtual_start) as usize]);
-                let on_cpu = group.gpu.is_none() || self.shadow(row) != ShadowCasting::ALL;
-                if on_cpu && self.passes_box(row, own, checks) {
+                // A cut's cluster: whether this view's walk of the cut reached it.
+                let passes = if group.indices.is_some() {
+                    self.reached[position as usize] == self.stamp
+                } else {
+                    let on_cpu = group.gpu.is_none() || self.shadow(row) != ShadowCasting::ALL;
+                    on_cpu && self.passes(row, checks)
+                };
+                if passes {
                     self.visible.push(row);
                 }
             }

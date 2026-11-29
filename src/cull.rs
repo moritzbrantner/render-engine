@@ -168,6 +168,23 @@ impl Frustum {
         f
     }
 
+    /// An oriented box against the half spaces: `(out, inside)`, out when it lies wholly behind
+    /// one plane, inside when wholly in front of all, by a margin either way.
+    pub fn obb_side(&self, obb: &Obb) -> (bool, bool) {
+        let mut inside = true;
+        for p in self.planes() {
+            let n = p.truncate();
+            let d = n.dot(obb.center) + p.w;
+            let r = obb.relative_radius(n);
+            let margin = 1e-4 + 1e-5 * (d.abs() + r);
+            if d + r < -margin {
+                return (true, false);
+            }
+            inside &= d - r > margin;
+        }
+        (false, inside)
+    }
+
     /// Bevy `ViewFrustum::intersects_obb`. A centre inside a half space passes it without the
     /// box's extent (which is never negative), so most planes cost one dot product.
     pub fn intersects(&self, obb: &Obb) -> bool {

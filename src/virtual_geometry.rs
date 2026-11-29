@@ -126,6 +126,9 @@ pub(crate) struct ClusterTable {
     groups: Vec<GroupNode>,
     /// The groups without a parent.
     roots: Vec<u32>,
+    /// Whether every group's sphere holds those of the groups simplified into it, so a view
+    /// that misses a group misses all below it.
+    nested: bool,
     /// The source clusters' indices: `0..source_indices`.
     pub(crate) source_indices: u32,
     pub(crate) source_triangles: u64,
@@ -207,13 +210,67 @@ impl ClusterMeshData {
                 }
             }
         }
+        let groups: Vec<GroupNode> = nodes.into_iter().map(|(_, node, _)| node).collect();
+        let nested = groups.iter().all(|g| {
+            g.children.iter().all(|&c| {
+                let c = &groups[c as usize].lod;
+                g.lod.center.distance(c.center) + c.radius <= g.lod.radius * (1.0 + 1e-5) + 1e-5
+            })
+        });
         Ok(ClusterTable {
             clusters: self.clusters.clone(),
-            groups: nodes.into_iter().map(|(_, node, _)| node).collect(),
+            groups,
             roots,
+            nested,
             source_indices: end,
             source_triangles: u64::from(end / 3),
         })
+    }
+}
+
+impl ClusterTable {
+    /// The clusters of a cut (`selected`, per group, from [`CutView::select`]) that a view sees,
+    /// into `emit`. `test` places a group's bounds against the view: `(out, inside)`, both
+    /// conservative. Where the spheres nest, it walks the tree from the roots: a group out of
+    /// the view drops everything below it, one inside takes it untested. Otherwise it tests
+    /// each selected group. Returns the groups tested.
+    pub(crate) fn visible(
+        &self,
+        selected: &[bool],
+        mut test: impl FnMut(&LodBounds) -> (bool, bool),
+        mut emit: impl FnMut(u32),
+    ) -> u32 {
+        let mut tested = 0;
+        if !self.nested {
+            for (g, group) in self.groups.iter().enumerate() {
+                if selected[g] {
+                    tested += 1;
+                    if !test(&group.lod).0 {
+                        group.clusters.iter().for_each(|&c| emit(c));
+                    }
+                }
+            }
+            return tested;
+        }
+        let mut stack: Vec<(u32, bool)> = self.roots.iter().map(|&g| (g, false)).collect();
+        while let Some((g, inside)) = stack.pop() {
+            let group = &self.groups[g as usize];
+            let (out, inside) = if inside {
+                (false, true)
+            } else {
+                tested += 1;
+                test(&group.lod)
+            };
+            if out {
+                continue;
+            }
+            if selected[g as usize] {
+                group.clusters.iter().for_each(|&c| emit(c));
+            } else {
+                stack.extend(group.children.iter().map(|&c| (c, inside)));
+            }
+        }
+        tested
     }
 }
 
@@ -265,7 +322,10 @@ impl CutView {
         table: &ClusterTable,
         world_from_local: Mat4,
         out: &mut Vec<u32>,
+        selected: &mut Vec<bool>,
     ) -> u32 {
+        selected.clear();
+        selected.resize(table.groups.len(), false);
         let scale = [
             world_from_local.x_axis,
             world_from_local.y_axis,
@@ -283,6 +343,7 @@ impl CutView {
                 || self.projected(&group.lod, &world_from_local, scale) <= self.budget
             {
                 out.extend_from_slice(&group.clusters);
+                selected[g as usize] = true;
             } else {
                 stack.extend_from_slice(&group.children);
             }
@@ -335,7 +396,7 @@ mod tests {
 
     fn chosen(view: CutView, table: &ClusterTable, world_from_local: Mat4) -> Vec<u32> {
         let mut out = Vec::new();
-        view.select(table, world_from_local, &mut out);
+        view.select(table, world_from_local, &mut out, &mut Vec::new());
         out
     }
 
@@ -369,6 +430,25 @@ mod tests {
         // A zero budget always draws the source.
         let zero = chosen(view(Vec3::new(0.0, 0.0, 1e6), 0.0), &table, Mat4::IDENTITY);
         assert_eq!(zero, [0, 1]);
+    }
+
+    #[test]
+    fn a_view_reaches_the_cut_it_sees_and_skips_what_it_misses() {
+        let table = two_level().table().unwrap();
+        assert!(table.nested);
+        let cut = |selected: &[bool], side: (bool, bool)| {
+            let mut seen = Vec::new();
+            let tested = table.visible(selected, |_| side, |c| seen.push(c));
+            seen.sort();
+            (seen, tested)
+        };
+        // The cut is the source group (0): seen whole, tested only at the root when inside.
+        let source = [true, false];
+        assert_eq!(cut(&source, (false, false)), (vec![0, 1], 2));
+        assert_eq!(cut(&source, (false, true)), (vec![0, 1], 1));
+        assert_eq!(cut(&source, (true, false)), (vec![], 1));
+        // The cut is the root.
+        assert_eq!(cut(&[false, true], (false, false)), (vec![2], 1));
     }
 
     #[test]
