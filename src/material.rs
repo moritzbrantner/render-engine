@@ -201,7 +201,7 @@ impl Default for WaterMaterial {
     /// Clear, calm fresh water.
     fn default() -> Self {
         Self {
-            absorption: Vec3::new(0.45, 0.09, 0.06),
+            absorption: Vec3::new(0.5, 0.2, 0.18),
             scattering: Vec3::new(0.004, 0.012, 0.012),
             flow: Vec2::ZERO,
             flow_space: FlowSpace::World,

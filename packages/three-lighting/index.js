@@ -686,7 +686,7 @@ export class LitMaterial extends ShaderMaterial {
 
 /** WaterMaterial's defaults: clear, calm fresh water (render-engine `WaterMaterial::default`). */
 export const DEFAULT_WATER = Object.freeze({
-  absorption: [0.45, 0.09, 0.06],
+  absorption: [0.5, 0.2, 0.18],
   scattering: [0.004, 0.012, 0.012],
   flow: [0, 0],
   flowSpace: 'world',
