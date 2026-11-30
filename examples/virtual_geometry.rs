@@ -63,6 +63,7 @@ fn scene(eye: Vec3, target: Vec3) -> Scene {
         environment: None,
         fog: None,
         overlay: Vec::new(),
+        time: 0.0,
     }
 }
 

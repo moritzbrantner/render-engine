@@ -171,7 +171,9 @@ impl Renderer {
         }
 
         // The main pass. With a sky it is split like Bevy's: opaque and alpha-masked draws, the
-        // sky over them (reading their depth), then the blended draws.
+        // sky over them (reading their depth), then the blended draws. Visible water (#200) adds
+        // a part before the blended draws that reads the opaque scene's depth and, resolved once
+        // the opaque draws and the sky are done, its colour.
         let targets = &viewport.targets;
         let part = |label, clear, depth, resolve| MainPass {
             label,
@@ -183,120 +185,162 @@ impl Renderer {
         // Soft emitters read the scene depth, so all particles then move into a pass of their
         // own after the main pass's last part, which no longer resolves.
         let soft = viewport.particles.soft();
+        let last = if soft { Resolve::Keep } else { Resolve::Hdr };
         let clear_color = viewport.clear_color;
         let lit_index = |d: &Draw| lit_pipeline_index(d.skinned, d.face, d.phase);
-        let (lit_pipelines, cluster_group) = match &viewport.clustered {
+        let (lit_pipelines, water_pipelines, cluster_group) = match &viewport.clustered {
             Some(c) => (
                 c.pipelines.as_slice(),
+                c.water_pipelines.as_slice(),
                 Some(c.group.as_ref().expect("prepared")),
             ),
-            None => (self.lit_pipelines.as_slice(), None),
+            None => (
+                self.lit_pipelines.as_slice(),
+                self.water_pipelines.as_slice(),
+                None,
+            ),
         };
-        let bind_lighting = |pass: &mut wgpu::RenderPass<'_>| {
-            pass.set_bind_group(1, viewport.lighting_group.as_ref(), &[]);
+        let bind_lighting = |pass: &mut wgpu::RenderPass<'_>, group: Option<&wgpu::BindGroup>| {
+            pass.set_bind_group(1, group, &[]);
             if let Some(group) = cluster_group {
                 pass.set_bind_group(3, group, &[]);
             }
         };
+        let lighting_group = viewport.lighting_group.as_ref();
         let stats = viewport.fragment_statistics.as_ref();
-        match &viewport.sky {
-            None => {
-                let mut pass = begin_main_pass(
-                    encoder,
-                    targets,
-                    clear_color,
-                    part("lit", true, true, !soft),
-                    stamps.render(),
-                );
-                bind_lighting(&mut pass);
-                if let Some(q) = stats {
-                    pass.begin_pipeline_statistics_query(q, 0);
-                }
-                draw(
-                    &mut pass,
-                    lit_pipelines,
-                    viewport.main_draws.clone(),
-                    Phase::Opaque..Phase::End,
-                    false,
-                    &lit_index,
-                );
-                if !soft {
-                    viewport.particles.draw(
-                        &mut pass,
-                        &self.particles,
-                        world,
-                        frame_group,
-                        viewport.lighting_group.as_ref(),
-                    );
-                }
-                if stats.is_some() {
-                    pass.end_pipeline_statistics_query();
-                }
+        let water = viewport.water.as_ref();
+        if viewport.sky.is_none() && water.is_none() {
+            let mut pass = begin_main_pass(
+                encoder,
+                targets,
+                clear_color,
+                part("lit", true, true, last),
+                stamps.render(),
+            );
+            bind_lighting(&mut pass, lighting_group);
+            if let Some(q) = stats {
+                pass.begin_pipeline_statistics_query(q, 0);
             }
-            Some(sky) => {
-                let mut pass = begin_main_pass(
-                    encoder,
-                    targets,
-                    clear_color,
-                    part("lit opaque", true, true, false),
-                    stamps.render(),
-                );
-                bind_lighting(&mut pass);
-                if let Some(q) = stats {
-                    pass.begin_pipeline_statistics_query(q, 0);
-                }
-                draw(
+            draw(
+                &mut pass,
+                lit_pipelines,
+                viewport.main_draws.clone(),
+                Phase::Opaque..Phase::End,
+                false,
+                &lit_index,
+            );
+            if !soft {
+                viewport.particles.draw(
                     &mut pass,
-                    lit_pipelines,
-                    viewport.main_draws.clone(),
-                    Phase::Opaque..Phase::Blend,
-                    false,
-                    &lit_index,
+                    &self.particles,
+                    world,
+                    frame_group,
+                    viewport.lighting_group.as_ref(),
                 );
-                if stats.is_some() {
-                    pass.end_pipeline_statistics_query();
-                }
-                drop(pass);
+            }
+            if stats.is_some() {
+                pass.end_pipeline_statistics_query();
+            }
+        } else {
+            // The colour behind the water: resolved after the opaque draws, or after the sky.
+            let snapshot = water.map_or(Resolve::Keep, |w| Resolve::Snapshot(&w.scene_color));
+            let mut pass = begin_main_pass(
+                encoder,
+                targets,
+                clear_color,
+                part(
+                    "lit opaque",
+                    true,
+                    true,
+                    if viewport.sky.is_some() {
+                        Resolve::Keep
+                    } else {
+                        snapshot
+                    },
+                ),
+                stamps.render(),
+            );
+            bind_lighting(&mut pass, lighting_group);
+            if let Some(q) = stats {
+                pass.begin_pipeline_statistics_query(q, 0);
+            }
+            draw(
+                &mut pass,
+                lit_pipelines,
+                viewport.main_draws.clone(),
+                Phase::Opaque..Phase::Water,
+                false,
+                &lit_index,
+            );
+            if stats.is_some() {
+                pass.end_pipeline_statistics_query();
+            }
+            drop(pass);
+            if let Some(sky) = &viewport.sky {
                 let mut pass = begin_main_pass(
                     encoder,
                     targets,
                     clear_color,
-                    part("render sky", false, false, false),
+                    part("render sky", false, false, snapshot),
                     stamps.render(),
                 );
                 sky.draw(&mut pass, &self.sky);
-                drop(pass);
+            }
+            if let Some(w) = water {
+                // Depth attached read-only, so the water also reads it as a texture.
                 let mut pass = begin_main_pass(
                     encoder,
                     targets,
                     clear_color,
-                    part("lit transparent", false, true, !soft),
+                    MainPass {
+                        label: "water",
+                        clear: false,
+                        depth: true,
+                        resolve: Resolve::Keep,
+                        read_only_depth: true,
+                    },
                     stamps.render(),
                 );
-                bind_lighting(&mut pass);
-                if let Some(q) = stats {
-                    pass.begin_pipeline_statistics_query(q, 1);
-                }
+                bind_lighting(&mut pass, w.lighting_group.as_ref());
                 draw(
                     &mut pass,
-                    lit_pipelines,
+                    water_pipelines,
                     viewport.main_draws.clone(),
-                    Phase::Blend..Phase::End,
+                    Phase::Water..Phase::Blend,
                     false,
-                    &lit_index,
+                    &|d: &Draw| d.face,
                 );
-                if !soft {
-                    viewport.particles.draw(
-                        &mut pass,
-                        &self.particles,
-                        world,
-                        frame_group,
-                        viewport.lighting_group.as_ref(),
-                    );
-                }
-                if stats.is_some() {
-                    pass.end_pipeline_statistics_query();
-                }
+            }
+            let mut pass = begin_main_pass(
+                encoder,
+                targets,
+                clear_color,
+                part("lit transparent", false, true, last),
+                stamps.render(),
+            );
+            bind_lighting(&mut pass, lighting_group);
+            if let Some(q) = stats {
+                pass.begin_pipeline_statistics_query(q, 1);
+            }
+            draw(
+                &mut pass,
+                lit_pipelines,
+                viewport.main_draws.clone(),
+                Phase::Blend..Phase::End,
+                false,
+                &lit_index,
+            );
+            if !soft {
+                viewport.particles.draw(
+                    &mut pass,
+                    &self.particles,
+                    world,
+                    frame_group,
+                    viewport.lighting_group.as_ref(),
+                );
+            }
+            if stats.is_some() {
+                pass.end_pipeline_statistics_query();
             }
         }
 
@@ -309,7 +353,7 @@ impl Renderer {
                     label: "particles",
                     clear: false,
                     depth: true,
-                    resolve: true,
+                    resolve: Resolve::Hdr,
                     read_only_depth: true,
                 },
                 stamps.render(),
@@ -376,18 +420,27 @@ impl Renderer {
     }
 }
 
+/// Where a main-pass part resolves its MSAA colour.
+#[derive(Clone, Copy)]
+enum Resolve<'a> {
+    /// Nowhere: the MSAA targets are stored for the next part.
+    Keep,
+    /// Into the HDR frame, discarding the MSAA targets (the main pass's last part).
+    Hdr,
+    /// Into this view, storing the MSAA targets too: the scene colour behind the water.
+    Snapshot(&'a wgpu::TextureView),
+}
+
 /// How one part of the main pass treats the MSAA colour and depth targets.
-struct MainPass {
+struct MainPass<'a> {
     label: &'static str,
     /// Clear colour and depth (else load them).
     clear: bool,
     /// Attach the depth target.
     depth: bool,
-    /// Resolve into the HDR frame and discard the MSAA targets (else store them for the next
-    /// part).
-    resolve: bool,
+    resolve: Resolve<'a>,
     /// Attach the depth target read-only, so the pass can also read it as a texture (the
-    /// particle pass of soft emitters).
+    /// particle pass of soft emitters, the water part).
     read_only_depth: bool,
 }
 
@@ -395,10 +448,10 @@ fn begin_main_pass<'a>(
     encoder: &'a mut wgpu::CommandEncoder,
     targets: &'a Targets,
     clear_color: wgpu::Color,
-    p: MainPass,
+    p: MainPass<'a>,
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'a>>,
 ) -> wgpu::RenderPass<'a> {
-    let store = if p.resolve {
+    let store = if matches!(p.resolve, Resolve::Hdr) {
         wgpu::StoreOp::Discard
     } else {
         wgpu::StoreOp::Store
@@ -408,7 +461,11 @@ fn begin_main_pass<'a>(
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: &targets.msaa_view,
             depth_slice: None,
-            resolve_target: p.resolve.then_some(&targets.hdr_view),
+            resolve_target: match p.resolve {
+                Resolve::Keep => None,
+                Resolve::Hdr => Some(&targets.hdr_view),
+                Resolve::Snapshot(view) => Some(view),
+            },
             ops: wgpu::Operations {
                 load: if p.clear {
                     wgpu::LoadOp::Clear(clear_color)

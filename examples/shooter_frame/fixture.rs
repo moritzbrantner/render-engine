@@ -435,6 +435,7 @@ pub fn build(world: &mut World, json: &str, aspect: f32) -> Frame {
         environment: None,
         fog: None,
         overlay: Vec::new(),
+        time: 0.0,
     };
     Frame {
         scene,

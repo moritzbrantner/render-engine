@@ -86,6 +86,7 @@ fn scene() -> Scene {
         environment: None,
         fog: None,
         overlay: Vec::new(),
+        time: 0.0,
     }
 }
 

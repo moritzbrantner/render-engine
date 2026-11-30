@@ -304,6 +304,7 @@ pub fn sky_day_cycle() -> [Scenario; 4] {
             environment: None,
             fog: None,
             overlay: Vec::new(),
+            time: 0.0,
         },
     })
 }
@@ -420,6 +421,7 @@ pub fn textured_props() -> Scenario {
         environment: Some(tiergarten(IBL_INTENSITY)),
         fog: None,
         overlay: Vec::new(),
+        time: 0.0,
         moon: None,
         sky: None,
     };
@@ -576,6 +578,7 @@ pub fn point_spot() -> [Scenario; 3] {
         environment: None,
         fog: None,
         overlay: Vec::new(),
+        time: 0.0,
         moon: None,
         sky: None,
     };
@@ -697,6 +700,7 @@ pub fn fog_modes() -> Vec<Scenario> {
         environment: None,
         fog: None,
         overlay: Vec::new(),
+        time: 0.0,
         moon: None,
         sky: None,
     };
@@ -834,6 +838,7 @@ pub fn ibl_materials() -> [Scenario; 2] {
         environment: Some(tiergarten(IBL_INTENSITY)),
         fog: None,
         overlay: Vec::new(),
+        time: 0.0,
         moon: None,
         sky: None,
     };
@@ -1113,6 +1118,7 @@ pub fn sun_shadows() -> Scenario {
             environment: None,
             fog: None,
             overlay: Vec::new(),
+            time: 0.0,
             moon: None,
             sky: None,
         },
@@ -1329,6 +1335,7 @@ pub fn sun_cascades() -> Scenario {
             environment: None,
             fog: None,
             overlay: Vec::new(),
+            time: 0.0,
             moon: None,
             sky: None,
         },

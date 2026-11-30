@@ -1,7 +1,7 @@
 //! Writes one frame's camera, lights and instances into a viewport.
 
 use super::{
-    Growable, Renderer,
+    Growable, HDR_FORMAT, Renderer,
     gpu::{FrameUniform, InstanceData},
     gpu_culling::{GpuCulling, GroupRow},
     grid::{Member, Side, ViewKind},
@@ -13,7 +13,7 @@ use super::{
     textures::upload_cube,
     viewport::{
         Draw, DrawKey, OverlayBatch, OverlayVertex, Phase, PrepareWork, SHADOW_VIEW_STRIDE,
-        ShadowArray, ShadowPass, UploadedEnvironment, Viewport,
+        ShadowArray, ShadowPass, UploadedEnvironment, Viewport, WaterTargets,
     },
 };
 use crate::{
@@ -238,6 +238,7 @@ impl Renderer {
         if lighting_dirty {
             viewport.lighting_group = Some(self.lighting_group(viewport));
         }
+        self.prepare_water(viewport, lighting_dirty);
         if viewport.frame_group.is_none() {
             viewport.frame_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("frame"),
@@ -318,7 +319,79 @@ impl Renderer {
         };
     }
 
+    /// Water (#200): while a water surface is in view, the resolved scene colour it reads and
+    /// its lighting group (the lighting group plus the scene depth and colour); dropped when
+    /// none is.
+    fn prepare_water(&self, viewport: &mut Viewport, lighting_dirty: bool) {
+        let visible = viewport.draws[viewport.main_draws.clone()]
+            .iter()
+            .any(|d| d.phase == Phase::Water);
+        if !visible {
+            viewport.water = None;
+            return;
+        }
+        if viewport.water.is_none() {
+            let scene_color = self
+                .device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("scene colour behind water"),
+                    size: wgpu::Extent3d {
+                        width: viewport.width,
+                        height: viewport.height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: HDR_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default());
+            viewport.work.allocations += 1;
+            viewport.water = Some(WaterTargets {
+                scene_color,
+                lighting_group: None,
+            });
+        }
+        let water = viewport.water.as_ref().expect("created above");
+        if lighting_dirty || water.lighting_group.is_none() {
+            let group = self.lighting_group_with(
+                viewport,
+                &self.water_lighting_layout,
+                "water lighting",
+                &[
+                    wgpu::BindGroupEntry {
+                        binding: 11,
+                        resource: wgpu::BindingResource::TextureView(&viewport.targets.depth_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 12,
+                        resource: wgpu::BindingResource::TextureView(&water.scene_color),
+                    },
+                ],
+            );
+            viewport
+                .water
+                .as_mut()
+                .expect("created above")
+                .lighting_group = Some(group);
+        }
+    }
+
     fn lighting_group(&self, viewport: &Viewport) -> wgpu::BindGroup {
+        self.lighting_group_with(viewport, &self.lighting_layout, "lighting", &[])
+    }
+
+    /// The lighting group's entries plus `extra`, on `layout`.
+    fn lighting_group_with(
+        &self,
+        viewport: &Viewport,
+        layout: &wgpu::BindGroupLayout,
+        label: &str,
+        extra: &[wgpu::BindGroupEntry<'_>],
+    ) -> wgpu::BindGroup {
         let (diffuse_view, specular_view) = match (&viewport.environment, &viewport.sky) {
             (Some(e), _) => (&e.diffuse_view, &e.specular_view),
             (None, Some(sky)) => (&sky.diffuse_view, &sky.specular_view),
@@ -328,53 +401,54 @@ impl Renderer {
             .sky
             .as_ref()
             .map_or(&self.no_transmittance, |s| &s.transmittance_view);
+        let entries = [
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(diffuse_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(specular_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::Sampler(&self.environment_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&viewport.directional_shadows.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: viewport.light_buffer.buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(&viewport.point_shadows.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::Sampler(&self.shadow_linear_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(transmittance),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::Sampler(&self.sky.lut_sampler),
+            },
+        ];
+        let mut entries = entries.to_vec();
+        entries.extend_from_slice(extra);
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("lighting"),
-            layout: &self.lighting_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(diffuse_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(specular_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&self.environment_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(
-                        &viewport.directional_shadows.view,
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: viewport.light_buffer.buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(&viewport.point_shadows.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: wgpu::BindingResource::Sampler(&self.shadow_linear_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 9,
-                    resource: wgpu::BindingResource::TextureView(transmittance),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 10,
-                    resource: wgpu::BindingResource::Sampler(&self.sky.lut_sampler),
-                },
-            ],
+            label: Some(label),
+            layout,
+            entries: &entries,
         })
     }
 
@@ -487,9 +561,12 @@ fn frame_uniform(
             f32::from(u8::from(scene.sky.is_some())),
             f32::from(u8::from(moon_first)),
         ),
-        disks: scene.sky.map_or(Vec4::ZERO, |s| {
-            Vec4::new(s.sun_disk.angular_size, s.moon_disk.angular_size, 0.0, 0.0)
-        }),
+        disks: {
+            let (sun, moon) = scene.sky.map_or((0.0, 0.0), |s| {
+                (s.sun_disk.angular_size, s.moon_disk.angular_size)
+            });
+            Vec4::new(sun, moon, scene.time, 0.0)
+        },
     }
 }
 
@@ -528,7 +605,8 @@ pub(super) fn derive_instance(
     index: u32,
     joint_offset: Option<u32>,
 ) -> (DrawKey, Obb, InstanceData) {
-    let material = &world.material(instance.material).material;
+    let gpu_material = world.material(instance.material);
+    let material = &gpu_material.material;
     let mesh = world.mesh(instance.mesh);
     let m = instance.world_from_local;
     let skinned = mesh.skin.is_some();
@@ -539,6 +617,7 @@ pub(super) fn derive_instance(
     }
     let key = DrawKey {
         phase: match material.alpha_mode {
+            _ if gpu_material.water => Phase::Water,
             AlphaMode::Opaque => Phase::Opaque,
             AlphaMode::Mask(_) => Phase::Mask,
             AlphaMode::Blend => Phase::Blend,
@@ -649,7 +728,7 @@ fn write_instances(
         key.view_z = (view_from_world * instance.world_from_local.w_axis).z;
         frame_keys.push(key);
         listed_obbs.push(obb);
-        listed_shadows.push(instance.shadow);
+        listed_shadows.push(super::retained::casting(&key, instance.shadow));
         listed_data.push(data);
     }
     frame_keys.sort_unstable_by(DrawKey::draw_order);
@@ -671,7 +750,7 @@ fn write_instances(
     // Instances of cluster meshes drawn at a cut.
     let mut virtual_keys: Vec<DrawKey> = Vec::new();
     let mut new_group = |groups: &mut Vec<Draw>, key: &DrawKey, at: u32| {
-        let gpu = (gpu_on && key.phase != Phase::Blend && !key.skinned).then(|| {
+        let gpu = (gpu_on && !key.phase.sorted() && !key.skinned).then(|| {
             let mesh = world.mesh(key.mesh);
             gpu_rows.push(GroupRow::new(mesh.aabb, mesh.index_count));
             gpu_rows.len() as u32 - 1
@@ -713,7 +792,7 @@ fn write_instances(
         // A cluster mesh under virtual geometry draws its cut, in groups of their own (below).
         if cut.is_some()
             && key.virtual_mesh
-            && key.phase != Phase::Blend
+            && !key.phase.sorted()
             && !shadow_of(retained, key.index).has_proxy()
         {
             virtual_keys.push(key);
@@ -970,7 +1049,7 @@ struct Proxied {
 /// variant, material and mesh.
 pub(super) fn group_order(a: &DrawKey, b: &DrawKey) -> std::cmp::Ordering {
     a.phase.cmp(&b.phase).then_with(|| {
-        if a.phase == Phase::Blend {
+        if a.phase.sorted() {
             std::cmp::Ordering::Equal
         } else {
             a.group().cmp(&b.group())

@@ -28,7 +28,16 @@ use std::collections::HashMap;
 /// and in a draw sorted by pipeline, material and mesh. Skinned instances are boxed and blended
 /// ones sorted each frame; one with a shadow proxy casts in another draw than its own.
 fn gridded(key: &DrawKey, shadow: &ShadowCasting) -> bool {
-    !key.skinned && key.phase != Phase::Blend && !shadow.has_proxy() && !key.virtual_mesh
+    !key.skinned && !key.phase.sorted() && !shadow.has_proxy() && !key.virtual_mesh
+}
+
+/// How an instance with `key` casts: as it asks, except water, which never casts (#200).
+pub(super) fn casting(key: &DrawKey, shadow: ShadowCasting) -> ShadowCasting {
+    if key.phase == Phase::Water {
+        ShadowCasting::NONE
+    } else {
+        shadow
+    }
 }
 
 fn caster(radius: f32, shadow: &ShadowCasting) -> Caster {
@@ -185,7 +194,7 @@ impl RetainedInstances {
                     self.keys[slot as usize] = Some(key);
                     self.obbs[slot as usize] = obb;
                     self.radii[slot as usize] = radius;
-                    self.shadows[slot as usize] = i.shadow;
+                    self.shadows[slot as usize] = casting(&key, i.shadow);
                     self.data[slot as usize] = data;
                     if !stays {
                         self.join(slot, cell);
@@ -212,7 +221,7 @@ impl RetainedInstances {
             self.draws[self.slot_draws[s] as usize].count -= 1;
             self.cells[s] = NO_CELL;
             self.churn += 1;
-        } else if key.phase == Phase::Blend {
+        } else if key.phase.sorted() {
             self.blended.retain(|&b| b != slot);
         } else {
             let at = self
@@ -238,7 +247,7 @@ impl RetainedInstances {
             self.draws[draw as usize].count += 1;
             self.slot_draws[s] = draw;
             self.positions[s] = self.grid.push(cell, Member { draw, slot });
-        } else if key.phase == Phase::Blend {
+        } else if key.phase.sorted() {
             self.blended.push(slot);
         } else {
             let at = self.loose.partition_point(|k| k.draw_order(&key).is_lt());

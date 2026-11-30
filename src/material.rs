@@ -2,7 +2,7 @@
 //! into a [`World`](crate::world::World) and referenced by handle.
 
 use crate::world::TextureId;
-use glam::{Vec3, Vec4};
+use glam::{Vec2, Vec3, Vec4};
 
 /// Texels of a 2D texture with its mip chain and sampler (Bevy `Image`).
 #[derive(Clone)]
@@ -129,6 +129,89 @@ impl StandardMaterial {
         Self {
             base_color: base_color.extend(1.0),
             ..Self::default()
+        }
+    }
+}
+
+/// Which plane a [`WaterMaterial`]'s ripples and current live in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FlowSpace {
+    /// World x and z, in metres: still water and broad, straight currents.
+    #[default]
+    World,
+    /// The mesh's `TEXCOORD_0`, authored in metres along the water (for a stream, `u` downstream
+    /// and `v` across): the current follows the mesh as it bends.
+    Uv,
+}
+
+/// Fresh water over a bed the consumer draws: clear shallows, deeper water attenuated and tinted
+/// by depth, and a dielectric surface (water's IOR 1.333, F0 ≈ 0.02) whose rippled normals reflect
+/// the sun, the local lights and the environment or sky. The consumer supplies the surface mesh
+/// (its normal points up out of the water) and the bed, rocks and banks as ordinary opaque
+/// instances; the engine reads their depth and colour behind the surface. Added with
+/// [`World::add_water_material`](crate::world::World::add_water_material).
+///
+/// The water's colour is physical, not an opacity: light from the bed loses
+/// `exp(-absorption · path)` per channel along the view ray through the water and the light's
+/// way down to the bed (Beer–Lambert), and the water body adds `scattering` lit like a diffuse
+/// surface in proportion to what it absorbed. Where nothing is drawn behind the surface the water
+/// is taken to be `fallback_depth` deep over a black bed.
+///
+/// Ripples are two scales of gradient noise moved by the current (plus a slow drift between the
+/// scales), so still water shimmers and a stream flows without a visible reset. They fade into
+/// roughness where they are smaller than a pixel. Water casts no shadow and writes no depth.
+/// Blended instances draw over it (it draws first among them), and the particles after it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterMaterial {
+    /// Absorption coefficients in 1/m, linear RGB (Beer–Lambert σₐ). Clear fresh water absorbs
+    /// red most; tannin-stained woodland water also absorbs blue.
+    pub absorption: Vec3,
+    /// Linear albedo of the light the water body scatters back towards the viewer: the colour
+    /// deep water tends to, lit by the sun, sky and ambient light. Small values (≈ 0.01) keep deep
+    /// water dark and reflective.
+    pub scattering: Vec3,
+    /// The current in metres per second, in [`Self::flow_space`]'s plane (x, z for
+    /// [`FlowSpace::World`]; u, v for [`FlowSpace::Uv`]). Zero for still water.
+    pub flow: Vec2,
+    pub flow_space: FlowSpace,
+    /// Wavelength of the larger ripples in metres; the smaller ones are 0.31 of it.
+    pub ripple_scale: f32,
+    /// Slope of the ripples (surface gradient, 0 a mirror). Calm lakes ≈ 0.03, streams ≈ 0.1.
+    pub ripple_strength: f32,
+    /// How fast, in m/s, the two ripple scales drift apart on top of the current: wind on still
+    /// water.
+    pub ripple_drift: f32,
+    /// Roughness of the surface between ripples (Bevy's perceptual roughness, clamped to 0.089
+    /// like every material).
+    pub perceptual_roughness: f32,
+    /// How far the ripples bend the view of the bed, as a fraction of the frame height per unit
+    /// of normal tilt and metre of water (up to one metre). 0 turns refraction off. Refracted
+    /// lookups that would land on something in front of the water fall back to the straight
+    /// view, so near objects do not bleed into it.
+    pub refraction: f32,
+    /// Vertical depth in metres assumed where nothing is drawn behind the surface (no bed mesh,
+    /// or the sky), times the mesh's vertex colour alpha: coarse bathymetry for a bed that is
+    /// not drawn.
+    pub fallback_depth: f32,
+    /// Draws the underside too, its normal flipped.
+    pub double_sided: bool,
+}
+
+impl Default for WaterMaterial {
+    /// Clear, calm fresh water.
+    fn default() -> Self {
+        Self {
+            absorption: Vec3::new(0.45, 0.09, 0.06),
+            scattering: Vec3::new(0.004, 0.012, 0.012),
+            flow: Vec2::ZERO,
+            flow_space: FlowSpace::World,
+            ripple_scale: 1.2,
+            ripple_strength: 0.03,
+            ripple_drift: 0.04,
+            perceptual_roughness: 0.06,
+            refraction: 0.02,
+            fallback_depth: 4.0,
+            double_sided: false,
         }
     }
 }

@@ -47,6 +47,8 @@ pub struct Renderer {
     frame_layout: wgpu::BindGroupLayout,
     shadow_view_layout: wgpu::BindGroupLayout,
     lighting_layout: wgpu::BindGroupLayout,
+    /// The lighting layout plus the scene depth and colour the water part reads.
+    water_lighting_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
     tonemap_layout: wgpu::BindGroupLayout,
     blit_layout: wgpu::BindGroupLayout,
@@ -60,6 +62,8 @@ pub struct Renderer {
     shadow_pipelines: Vec<wgpu::RenderPipeline>,
     /// Indexed by `face * 3 + phase`.
     lit_pipelines: Vec<wgpu::RenderPipeline>,
+    /// The water part's, indexed by face variant (`pipelines::water_pipelines`).
+    water_pipelines: Vec<wgpu::RenderPipeline>,
     /// Indexed by [`pipelines::tonemap_index`].
     tonemap_pipelines: [wgpu::RenderPipeline; 3],
     shadow_sampler: wgpu::Sampler,

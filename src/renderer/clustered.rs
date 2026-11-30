@@ -124,6 +124,8 @@ struct ViewLight {
 pub(super) struct ClusteredLights {
     pub(super) config: ClusterConfig,
     pub(super) pipelines: Vec<wgpu::RenderPipeline>,
+    /// The water part's, by face variant.
+    pub(super) water_pipelines: Vec<wgpu::RenderPipeline>,
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     table: Growable,
@@ -177,7 +179,11 @@ impl ClusteredLights {
             return Err(ClusteredLightingUnsupported);
         }
         let device = &renderer.device;
-        let ClusteredPipelines { layout, pipelines } = if config.diagnostic {
+        let ClusteredPipelines {
+            layout,
+            pipelines,
+            water_pipelines,
+        } = if config.diagnostic {
             ClusteredPipelines::new(renderer, true)
         } else {
             renderer
@@ -198,6 +204,7 @@ impl ClusteredLights {
         Ok(Self {
             config,
             pipelines,
+            water_pipelines,
             layout,
             params: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cluster params"),
@@ -222,6 +229,7 @@ impl ClusteredLights {
 pub(super) struct ClusteredPipelines {
     layout: wgpu::BindGroupLayout,
     pipelines: Vec<wgpu::RenderPipeline>,
+    water_pipelines: Vec<wgpu::RenderPipeline>,
 }
 
 impl ClusteredPipelines {
@@ -262,12 +270,12 @@ impl ClusteredPipelines {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lit clustered"),
             source: wgpu::ShaderSource::Wgsl(
-                clustered_shader(
+                pipelines::lit_source(&clustered_shader(
                     diagnostic,
                     device
                         .features()
                         .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST),
-                )
+                ))
                 .into(),
             ),
         });
@@ -282,7 +290,22 @@ impl ClusteredPipelines {
             immediate_size: 0,
         });
         let pipelines = pipelines::lit_pipelines(device, &pipeline_layout, &shader);
-        Self { layout, pipelines }
+        let water_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("water clustered"),
+            bind_group_layouts: &[
+                Some(&renderer.frame_layout),
+                Some(&renderer.water_lighting_layout),
+                Some(&renderer.material_layout),
+                Some(&layout),
+            ],
+            immediate_size: 0,
+        });
+        let water_pipelines = pipelines::water_pipelines(device, &water_layout, &shader);
+        Self {
+            layout,
+            pipelines,
+            water_pipelines,
+        }
     }
 }
 
