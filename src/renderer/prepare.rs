@@ -609,7 +609,7 @@ pub(super) fn derive_instance(
     let material = &gpu_material.material;
     let mesh = world.mesh(instance.mesh);
     let m = instance.world_from_local;
-    let skinned = mesh.skin.is_some();
+    let skinned = mesh.skinned;
     match (skinned, instance.skin) {
         (true, None) => panic!("an instance of a skinned mesh needs a skin"),
         (false, Some(_)) => panic!("a skin on an instance of an unskinned mesh"),
@@ -752,7 +752,7 @@ fn write_instances(
     let mut new_group = |groups: &mut Vec<Draw>, key: &DrawKey, at: u32| {
         let gpu = (gpu_on && !key.phase.sorted() && !key.skinned).then(|| {
             let mesh = world.mesh(key.mesh);
-            gpu_rows.push(GroupRow::new(mesh.aabb, mesh.index_count));
+            gpu_rows.push(GroupRow::new(mesh.aabb, mesh.index_count, mesh.at));
             gpu_rows.len() as u32 - 1
         });
         groups.push(Draw {
@@ -889,7 +889,7 @@ fn write_instances(
             let targets = shadow.proxies.map(|proxy| {
                 let Some(mesh) = proxy else { return own };
                 assert_eq!(
-                    world.mesh(mesh).skin.is_some(),
+                    world.mesh(mesh).skinned,
                     key.skinned,
                     "a shadow proxy is skinned exactly when its instance is"
                 );

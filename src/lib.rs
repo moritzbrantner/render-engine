@@ -52,6 +52,7 @@ pub mod headless;
 pub mod ktx;
 pub mod material;
 pub mod mesh;
+mod mesh_pool;
 mod particle_pass;
 mod particle_sim;
 pub mod particles;

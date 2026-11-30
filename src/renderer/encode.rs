@@ -83,8 +83,9 @@ impl Renderer {
                     index: &dyn Fn(&Draw) -> usize| {
             pass.set_bind_group(0, frame_group, &[]);
             let (mut pipeline_bound, mut material_bound) = (None, None);
-            // The mesh whose buffers are bound, and whether all its streams are.
-            let mut mesh_bound = None;
+            // The mesh slab whose buffers are bound, and whether all its streams are: meshes
+            // sharing a slab draw one after another without binding anything (#197).
+            let mut slab_bound = None;
             for d in viewport.draws[draws]
                 .iter()
                 .filter(|d| phases.contains(&d.phase))
@@ -99,25 +100,33 @@ impl Renderer {
                     pass.set_bind_group(2, &world.material(d.material).group, &[]);
                     material_bound = Some(d.material);
                 }
-                let mesh = world.mesh(d.mesh);
-                if mesh_bound != Some((d.mesh, true)) && mesh_bound != Some((d.mesh, surface)) {
-                    pass.set_vertex_buffer(0, mesh.positions.slice(..));
+                let at = world.mesh(d.mesh).at;
+                if slab_bound != Some((at.slab, true)) && slab_bound != Some((at.slab, surface)) {
+                    let slab = world.mesh_pool.slab(at.slab);
+                    pass.set_vertex_buffer(0, slab.positions.slice(..));
                     if surface {
-                        pass.set_vertex_buffer(1, mesh.normals.slice(..));
-                        pass.set_vertex_buffer(2, mesh.surface.slice(..));
+                        pass.set_vertex_buffer(1, slab.normals.slice(..));
+                        pass.set_vertex_buffer(2, slab.surface.slice(..));
                     }
-                    if let Some(skin) = &mesh.skin {
+                    if let Some(skin) = &slab.skin {
                         pass.set_vertex_buffer(3, skin.slice(..));
                     }
-                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    mesh_bound = Some((d.mesh, surface));
+                    pass.set_index_buffer(slab.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    slab_bound = Some((at.slab, surface));
                 }
                 match (d.gpu, indirect) {
                     (Some(slot), Some(buffer)) => pass.draw_indexed_indirect(
                         buffer,
                         u64::from(slot) * gpu_culling::INDIRECT_STRIDE,
                     ),
-                    _ => pass.draw_indexed(d.indices(world), 0, d.instances.clone()),
+                    _ => {
+                        let indices = d.indices(world);
+                        pass.draw_indexed(
+                            at.first_index + indices.start..at.first_index + indices.end,
+                            at.base_vertex as i32,
+                            d.instances.clone(),
+                        );
+                    }
                 }
             }
         };

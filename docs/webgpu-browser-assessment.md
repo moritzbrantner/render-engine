@@ -322,6 +322,25 @@ streams. The same scene then makes 11 500 calls a frame (4 per draw), and on the
 | Chromium 159 | 1.26–1.31 | 0.88–0.95 | 2.1–2.3 | 2.5–2.8 | 1.05 |
 | Firefox 159 | 1.6 | 1.0 | 2.6 | 3.3 | 1.03 |
 
+Since #197 a world's unskinned meshes share one set of vertex and index buffers, so a draw of
+another mesh binds nothing: the scene makes 3 800 calls a frame (2 792 `drawIndexed`, 901
+`setBindGroup`, 7 `setVertexBuffer`, 5 `setIndexBuffer`). Before and after on the same machine,
+2026-12-01, one run each:
+
+| #197 | `prepare` ms | `encode` ms | `submit` ms | wall per frame ms | GPU ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| native, before | 0.36 | 1.37 | 0.11 | 1.95 | 1.58 |
+| native, after | 0.34–0.41 | 0.60–0.64 | 0.06 | 1.10 | 1.57–1.59 |
+| Chromium 159, before | 0.95 | 2.26 | 0.03 | 5.97 | 1.06 |
+| Chromium 159, after | 0.46 | 0.28 | 0.01 | 1.39 | 1.06 |
+
+The native rows' `prepare` had already fallen with the grid culling of #183–#188.
+
+- `encode` is the main thread's recording plus, natively, wgpu's validation in `finish`.
+- Chromium's wall time is the GPU process replaying the calls, so it fell with them.
+- Firefox could not create a WebGPU device here in either build ("Not enough memory left"
+  under `xvfb-run`), so its numbers are not re-measured.
+
 What this does not show: the scene is untextured primitives with a quarter of Greyhaven's
 triangles (0.55 M main, 1.33 M shadow against 1.2–2.6 M and 4.7–7.0 M), without skinned units
 (mmorpg uploads about 0.9 MB of instance and joint data a frame, this scene 16 instances),
