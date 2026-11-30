@@ -10,6 +10,7 @@ use crate::{
     cull::Aabb,
     material::{AlphaMode, FlowSpace, StandardMaterial, TextureData, WaterMaterial},
     mesh::MeshData,
+    mesh_pool::{MeshPool, Placement},
     particle_sim::ParticlePool,
     particles::{Emitter, EmitterState, ParticleState},
     renderer::{FrameTimestamps, Renderer},
@@ -213,14 +214,15 @@ impl WaterMaterial {
 }
 
 pub(crate) struct GpuMesh {
-    pub positions: wgpu::Buffer,
-    pub normals: wgpu::Buffer,
-    pub surface: wgpu::Buffer,
-    /// Skinned meshes only.
-    pub skin: Option<wgpu::Buffer>,
-    pub indices: wgpu::Buffer,
+    /// Its vertices and indices in the world's [`MeshPool`].
+    pub at: Placement,
+    /// Whether it has a skin stream (joints and weights).
+    pub skinned: bool,
     pub vertex_count: u32,
     pub index_count: u32,
+    /// The indices it takes in the pool: `index_count` but for a cluster mesh, whose every
+    /// level is there.
+    pub pool_indices: u32,
     pub has_tangents: bool,
     /// Local bounds for frustum culling, computed per upload.
     pub aabb: Aabb,
@@ -309,6 +311,8 @@ pub struct World {
     /// Bound for every texture slot a material leaves empty (the shader skips it).
     white: GpuTexture,
     meshes: Slots<GpuMesh>,
+    /// The meshes' vertex and index buffers.
+    pub(crate) mesh_pool: MeshPool,
     textures: Slots<GpuTexture>,
     materials: Slots<GpuMaterial>,
     skins: Slots<Vec<Mat4>>,
@@ -350,6 +354,10 @@ pub struct WorldWork {
     /// different value, `remove_instance`). They upload nothing here: the next
     /// [`Renderer::prepare`] of each viewport writes the edited instances alone.
     pub instance_edits: u64,
+    /// Times the buffer the meshes share grew (doubling) and copied its contents over on the
+    /// GPU, uploading nothing (#197). A mesh that does not fit it, or a skinned one, gets
+    /// buffers of its own instead.
+    pub mesh_buffer_growths: u64,
     /// Bytes written to the GPU by all of the above.
     pub upload_bytes: u64,
 }
@@ -366,6 +374,7 @@ impl std::ops::Sub for WorldWork {
             material_rewrites: self.material_rewrites - earlier.material_rewrites,
             instance_edits: self.instance_edits - earlier.instance_edits,
             upload_bytes: self.upload_bytes - earlier.upload_bytes,
+            mesh_buffer_growths: self.mesh_buffer_growths - earlier.mesh_buffer_growths,
         }
     }
 }
@@ -395,6 +404,7 @@ impl World {
             queue,
             white,
             meshes: Slots::new(),
+            mesh_pool: MeshPool::default(),
             textures: Slots::new(),
             materials: Slots::new(),
             skins: Slots::new(),
@@ -510,7 +520,10 @@ impl World {
 
     /// The work done for the consumer's edits so far.
     pub fn work(&self) -> WorldWork {
-        self.work
+        WorldWork {
+            mesh_buffer_growths: self.mesh_pool.growths,
+            ..self.work
+        }
     }
 
     /// Uploads a mesh. Missing uvs and tangents read as zero, missing colours as white.
@@ -519,17 +532,19 @@ impl World {
         MeshId(self.meshes.insert(gpu))
     }
 
-    /// Replaces a mesh's data under the same handle, rewriting its buffers in place when the
-    /// vertex and index counts and the skinning are unchanged. For a new pose of the same
-    /// topology, [`World::set_mesh_positions_normals`] (CPU skinning) or a skinned mesh and
+    /// Replaces a mesh's data under the same handle, rewriting its vertices and indices in place
+    /// when the vertex and index counts and the skinning are unchanged. For a new pose of the
+    /// same topology, [`World::set_mesh_positions_normals`] (CPU skinning) or a skinned mesh and
     /// [`World::set_skin`] (GPU skinning) upload far less.
     pub fn set_mesh(&mut self, id: MeshId, mesh: &MeshData) {
         let streams = Streams::new(mesh);
         let old = self.meshes.get(id.0).expect("set_mesh on a removed mesh");
         let in_place = old.vertex_count as usize == mesh.positions.len()
-            && old.index_count as usize == mesh.indices.len()
-            && old.skin.is_some() == streams.skin.is_some();
+            && old.pool_indices as usize == mesh.indices.len()
+            && old.skinned == streams.skin.is_some();
         if !in_place {
+            let (at, vertices, indices) = (old.at, old.vertex_count, old.pool_indices);
+            self.mesh_pool.free(at, vertices, indices);
             let gpu = self.gpu_mesh(mesh);
             self.meshes.items[id.0 as usize] = Some(gpu);
             return;
@@ -540,14 +555,8 @@ impl World {
             .expect("checked above");
         slot.changed = changed;
         slot.clusters = None;
-        let q = &self.queue;
-        q.write_buffer(&slot.positions, 0, bytemuck::cast_slice(&mesh.positions));
-        q.write_buffer(&slot.normals, 0, bytemuck::cast_slice(&mesh.normals));
-        q.write_buffer(&slot.surface, 0, bytemuck::cast_slice(&streams.surface));
-        if let (Some(buffer), Some(skin)) = (&slot.skin, &streams.skin) {
-            q.write_buffer(buffer, 0, bytemuck::cast_slice(skin));
-        }
-        q.write_buffer(&slot.indices, 0, bytemuck::cast_slice(&mesh.indices));
+        slot.index_count = slot.pool_indices;
+        streams.write(&self.mesh_pool, &self.queue, slot.at, mesh);
         slot.has_tangents = !mesh.tangents.is_empty();
         slot.aabb = Aabb::from_points(&mesh.positions);
         slot.joint_bounds = joint_bounds(mesh);
@@ -573,10 +582,14 @@ impl World {
             positions.len(),
             normals.len()
         );
-        self.queue
-            .write_buffer(&slot.positions, 0, bytemuck::cast_slice(positions));
-        self.queue
-            .write_buffer(&slot.normals, 0, bytemuck::cast_slice(normals));
+        self.mesh_pool.write_vertices(
+            &self.queue,
+            slot.at,
+            Some(bytemuck::cast_slice(positions)),
+            Some(bytemuck::cast_slice(normals)),
+            None,
+            None,
+        );
         slot.aabb = Aabb::from_points(positions);
         self.work.mesh_rewrites += 1;
         self.work.upload_bytes += (size_of_val(positions) + size_of_val(normals)) as u64;
@@ -587,33 +600,18 @@ impl World {
         let streams = Streams::new(mesh);
         self.work.mesh_builds += 1;
         self.work.upload_bytes += streams.bytes(mesh);
-        let buffer = |label, contents: &[u8], usage| {
-            crate::upload::buffer(&self.device, &self.queue, label, contents, usage)
-        };
-        let vertex = wgpu::BufferUsages::VERTEX;
+        let (vertices, indices) = (mesh.positions.len() as u32, mesh.indices.len() as u32);
+        let skinned = streams.skin.is_some();
+        let at = self
+            .mesh_pool
+            .place(&self.device, &self.queue, vertices, indices, skinned);
+        streams.write(&self.mesh_pool, &self.queue, at, mesh);
         GpuMesh {
-            positions: buffer(
-                "mesh positions",
-                bytemuck::cast_slice(&mesh.positions),
-                vertex,
-            ),
-            normals: buffer("mesh normals", bytemuck::cast_slice(&mesh.normals), vertex),
-            surface: buffer(
-                "mesh surface",
-                bytemuck::cast_slice(&streams.surface),
-                vertex,
-            ),
-            skin: streams
-                .skin
-                .as_ref()
-                .map(|s| buffer("mesh skin", bytemuck::cast_slice(s), vertex)),
-            indices: buffer(
-                "mesh indices",
-                bytemuck::cast_slice(&mesh.indices),
-                wgpu::BufferUsages::INDEX,
-            ),
-            vertex_count: mesh.positions.len() as u32,
-            index_count: mesh.indices.len() as u32,
+            at,
+            skinned,
+            vertex_count: vertices,
+            index_count: indices,
+            pool_indices: indices,
             has_tangents: !mesh.tangents.is_empty(),
             aabb: Aabb::from_points(&mesh.positions),
             joint_bounds: joint_bounds(mesh),
@@ -639,6 +637,10 @@ impl World {
     }
 
     pub fn remove_mesh(&mut self, mesh: MeshId) {
+        if let Some(gpu) = self.meshes.get(mesh.0) {
+            let (at, vertices, indices) = (gpu.at, gpu.vertex_count, gpu.pool_indices);
+            self.mesh_pool.free(at, vertices, indices);
+        }
         self.meshes.remove(mesh.0);
     }
 
@@ -1144,6 +1146,19 @@ struct Streams {
 }
 
 impl Streams {
+    /// Writes `mesh` with these streams where it is placed.
+    fn write(&self, pool: &MeshPool, queue: &wgpu::Queue, at: Placement, mesh: &MeshData) {
+        pool.write_vertices(
+            queue,
+            at,
+            Some(bytemuck::cast_slice(&mesh.positions)),
+            Some(bytemuck::cast_slice(&mesh.normals)),
+            Some(bytemuck::cast_slice(&self.surface)),
+            self.skin.as_deref().map(bytemuck::cast_slice),
+        );
+        pool.write_indices(queue, at, &mesh.indices);
+    }
+
     /// Bytes a full upload of `mesh` with these streams writes.
     fn bytes(&self, mesh: &MeshData) -> u64 {
         (size_of_val(mesh.positions.as_slice())

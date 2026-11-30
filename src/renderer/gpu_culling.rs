@@ -16,7 +16,10 @@
 //! [`Culling::Cpu`]: super::Culling::Cpu
 
 use super::{Growable, Renderer, encode::Stamps, viewport::Viewport};
-use crate::cull::{Aabb, Frustum};
+use crate::{
+    cull::{Aabb, Frustum},
+    mesh_pool::Placement,
+};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 
@@ -36,18 +39,23 @@ struct GroupGpu {
 pub(super) struct GroupRow {
     gpu: GroupGpu,
     index_count: u32,
+    /// Where the mesh's indices and vertices start in its slab.
+    first_index: u32,
+    base_vertex: u32,
     /// Instances in the run (filled while grouping).
     pub(super) count: u32,
 }
 
 impl GroupRow {
-    pub(super) fn new(aabb: Aabb, index_count: u32) -> Self {
+    pub(super) fn new(aabb: Aabb, index_count: u32, at: Placement) -> Self {
         Self {
             gpu: GroupGpu {
                 center: aabb.center.extend(0.0),
                 half_extents: aabb.half_extents.extend(0.0),
             },
             index_count,
+            first_index: at.first_index,
+            base_vertex: at.base_vertex,
             count: 0,
         }
     }
@@ -251,8 +259,8 @@ impl GpuCulling {
                 args.push(IndirectArgs {
                     index_count: row.index_count,
                     instance_count: 0,
-                    first_index: 0,
-                    base_vertex: 0,
+                    first_index: row.first_index,
+                    base_vertex: row.base_vertex as i32,
                     first_instance,
                 });
                 first_instance += row.count;
