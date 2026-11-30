@@ -1,0 +1,784 @@
+//! The water material's evidence scenes (#200): a shallow woodland stream over gravel, flowing
+//! around exposed stones, and a calm lake with clear margins over a deepening bowl, built through
+//! the public API and rendered from fixed cameras by day and at dusk, at two animation times.
+//!
+//!   cargo run --release --locked --example water                # target/water/<shot>.native.png
+//!   cargo run --release --locked --example water -- --time      # also GPU/CPU cost with and without water
+//!   node examples/water_web/run.mjs                              # the same shots on three-lighting (WebGL 2)
+//!
+//! It also writes `target/water/scenes.json` and `scenes.bin`, the same meshes, texture,
+//! materials and shots for `examples/water_web/`. Evidence, not a gate; the scenes are
+//! synthetic, not a consumer's.
+
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use render_engine::{
+    headless::Headless, material::*, mesh::*, renderer::Viewport, scene::*, world::*,
+};
+use serde_json::{Value, json};
+use std::{path::Path, time::Instant};
+
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 720;
+
+/// The stream's centre line (x at z) and half width.
+fn stream_centre(z: f32) -> f32 {
+    1.3 * (0.22 * z).sin() + 0.3 * (0.61 * z + 1.0).sin()
+}
+
+fn stream_slope(z: f32) -> f32 {
+    1.3 * 0.22 * (0.22 * z).cos() + 0.3 * 0.61 * (0.61 * z + 1.0).cos()
+}
+
+fn stream_half_width(z: f32) -> f32 {
+    1.5 + 0.3 * (0.4 * z).sin()
+}
+
+/// A small, smooth value noise for pebbly relief (deterministic).
+fn noise(p: Vec2) -> f32 {
+    let hash = |x: i32, y: i32| {
+        let mut n = (x as u32).wrapping_mul(1_597_334_677) ^ (y as u32).wrapping_mul(3_812_015_801);
+        n = (n ^ (n >> 16)).wrapping_mul(2_246_822_519);
+        n ^= n >> 13;
+        (n >> 8) as f32 / 16_777_216.0
+    };
+    let i = p.floor();
+    let f = p - i;
+    let u = f * f * (Vec2::splat(3.0) - 2.0 * f);
+    let (x, y) = (i.x as i32, i.y as i32);
+    let a = hash(x, y);
+    let b = hash(x + 1, y);
+    let c = hash(x, y + 1);
+    let d = hash(x + 1, y + 1);
+    a + (b - a) * u.x + (c - a) * u.y + (a - b - c + d) * u.x * u.y
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The stream bed and banks: a channel 0.15 to 0.45 m deep along the centre line, banks rising
+/// beside it, pebbly relief everywhere. The water surface is at y = 0.
+fn stream_height(x: f32, z: f32) -> f32 {
+    let d = (x - stream_centre(z)).abs();
+    let w = stream_half_width(z);
+    let depth = 0.3 + 0.15 * (0.5 * z).sin();
+    let relief = 0.04 * (noise(Vec2::new(x, z) * 2.5) - 0.5);
+    if d < w {
+        let t = d / w;
+        -depth * (1.0 - t * t) + relief
+    } else {
+        0.55 * smoothstep(w, w + 2.8, d) + relief + 0.15 * smoothstep(w + 2.0, w + 6.0, d)
+    }
+}
+
+/// The lake bed: zero at an irregular shore about 12 m out, a shallow shelf, then 3 m deep.
+fn lake_height(x: f32, z: f32) -> f32 {
+    let r = Vec2::new(x, z).length();
+    let angle = z.atan2(x);
+    let shore = 12.0 + 1.2 * (3.0 * angle).sin() + 0.6 * (5.0 * angle + 1.0).sin();
+    let relief = 0.05 * (noise(Vec2::new(x, z) * 1.5) - 0.5);
+    if r < shore {
+        let t = r / shore;
+        -(0.35 * smoothstep(1.0, 0.8, t) + 2.65 * smoothstep(0.75, 0.25, t)) + relief
+    } else {
+        0.7 * smoothstep(shore, shore + 7.0, r) + relief
+    }
+}
+
+/// A heightfield grid over `[min, max]` with `cells` per side, its texture coordinates in
+/// metres / `tile`, and its vertex colour green-brown above the water line.
+fn heightfield(
+    min: Vec2,
+    max: Vec2,
+    cells: (u32, u32),
+    tile: f32,
+    h: impl Fn(f32, f32) -> f32,
+) -> MeshData {
+    let (nx, nz) = cells;
+    let mut mesh = MeshData::default();
+    let step = (max - min) / Vec2::new(nx as f32, nz as f32);
+    for j in 0..=nz {
+        for i in 0..=nx {
+            let p = min + step * Vec2::new(i as f32, j as f32);
+            let y = h(p.x, p.y);
+            let e = 0.05;
+            let dx = (h(p.x + e, p.y) - h(p.x - e, p.y)) / (2.0 * e);
+            let dz = (h(p.x, p.y + e) - h(p.x, p.y - e)) / (2.0 * e);
+            mesh.positions.push(Vec3::new(p.x, y, p.y));
+            mesh.normals.push(Vec3::new(-dx, 1.0, -dz).normalize());
+            mesh.uvs.push(p / tile);
+            // Wet gravel below the water line, a mossy bank above it.
+            let bank = smoothstep(0.02, 0.25, y);
+            let tint = Vec3::ONE.lerp(Vec3::new(0.42, 0.5, 0.28), bank);
+            mesh.colors.push(tint.extend(1.0));
+        }
+    }
+    let row = nx + 1;
+    for j in 0..nz {
+        for i in 0..nx {
+            let a = j * row + i;
+            let (b, c, d) = (a + 1, a + row, a + row + 1);
+            mesh.indices.extend([a, c, b, b, c, d]);
+        }
+    }
+    mesh
+}
+
+/// The stream's water surface: a ribbon along the centre line, wider than the channel (the banks
+/// hide its edges), its `TEXCOORD_0` in metres downstream (u) and across (v).
+fn stream_ribbon(z0: f32, z1: f32, segments: u32) -> MeshData {
+    let mut mesh = MeshData::default();
+    let across = 6;
+    let mut arc = 0.0;
+    let mut last: Option<Vec2> = None;
+    for s in 0..=segments {
+        let z = z0 + (z1 - z0) * s as f32 / segments as f32;
+        let centre = Vec2::new(stream_centre(z), z);
+        if let Some(prev) = last {
+            arc += centre.distance(prev);
+        }
+        last = Some(centre);
+        let along = Vec2::new(stream_slope(z), 1.0).normalize();
+        let side = Vec2::new(along.y, -along.x);
+        let half = stream_half_width(z) + 0.8;
+        for k in 0..=across {
+            let v = -half + 2.0 * half * k as f32 / across as f32;
+            let p = centre + side * v;
+            mesh.positions.push(Vec3::new(p.x, 0.0, p.y));
+            mesh.normals.push(Vec3::Y);
+            mesh.uvs.push(Vec2::new(arc, v));
+            mesh.colors.push(Vec4::ONE);
+        }
+    }
+    let row = across + 1;
+    for s in 0..segments {
+        for k in 0..across {
+            let a = s * row + k;
+            let (b, c, d) = (a + 1, a + row, a + row + 1);
+            // Counter-clockwise seen from above (+Y), like the heightfield.
+            mesh.indices.extend([a, c, b, b, c, d]);
+        }
+    }
+    mesh
+}
+
+/// A tileable gravel texture: pebbles of varied tone in a darker matrix, sRGB, with mips.
+fn gravel() -> TextureData {
+    let size = 256u32;
+    let cells = 14.0;
+    let mut level = vec![0u8; (size * size * 4) as usize];
+    let hash = |x: i32, y: i32, k: u32| {
+        let x = x.rem_euclid(cells as i32);
+        let y = y.rem_euclid(cells as i32);
+        let mut n = (x as u32).wrapping_mul(1_597_334_677)
+            ^ (y as u32).wrapping_mul(3_812_015_801)
+            ^ k.wrapping_mul(2_654_435_761);
+        n = (n ^ (n >> 16)).wrapping_mul(2_246_822_519);
+        n ^= n >> 13;
+        (n >> 8) as f32 / 16_777_216.0
+    };
+    for y in 0..size {
+        for x in 0..size {
+            let p = Vec2::new(x as f32, y as f32) / size as f32 * cells;
+            let cell = p.floor();
+            // Nearest and second-nearest jittered points (Worley): pebbles and their gaps.
+            let (mut f1, mut f2, mut id) = (9.0f32, 9.0f32, (0, 0));
+            for oy in -1..=1 {
+                for ox in -1..=1 {
+                    let c = (cell.x as i32 + ox, cell.y as i32 + oy);
+                    let jitter = Vec2::new(hash(c.0, c.1, 1), hash(c.0, c.1, 2)) * 0.8 + 0.1;
+                    let d = (Vec2::new(c.0 as f32, c.1 as f32) + jitter).distance(p);
+                    if d < f1 {
+                        f2 = f1;
+                        f1 = d;
+                        id = c;
+                    } else if d < f2 {
+                        f2 = d;
+                    }
+                }
+            }
+            let edge = smoothstep(0.02, 0.14, f2 - f1);
+            let tone = hash(id.0, id.1, 3);
+            let warm = hash(id.0, id.1, 4);
+            let pebble = Vec3::new(0.42, 0.38, 0.32) * (0.6 + 0.7 * tone)
+                + Vec3::new(0.08, 0.03, -0.02) * warm;
+            let shade = 1.0 - 0.35 * (f1 / 0.7).clamp(0.0, 1.0);
+            let matrix = Vec3::new(0.14, 0.12, 0.1);
+            let c = matrix.lerp(pebble * shade, edge);
+            let i = ((y * size + x) * 4) as usize;
+            for k in 0..3 {
+                let linear = c[k].clamp(0.0, 1.0);
+                let srgb = if linear <= 0.003_130_8 {
+                    linear * 12.92
+                } else {
+                    1.055 * linear.powf(1.0 / 2.4) - 0.055
+                };
+                level[i + k] = (srgb * 255.0 + 0.5) as u8;
+            }
+            level[i + 3] = 255;
+        }
+    }
+    // A box-filtered mip chain (in sRGB bytes; close enough for evidence).
+    let mut levels = vec![level];
+    let mut s = size;
+    while s > 1 {
+        let prev = levels.last().unwrap();
+        let half = s / 2;
+        let mut next = vec![0u8; (half * half * 4) as usize];
+        for y in 0..half {
+            for x in 0..half {
+                for k in 0..4 {
+                    let at = |xx: u32, yy: u32| u32::from(prev[((yy * s + xx) * 4 + k) as usize]);
+                    let sum = at(2 * x, 2 * y)
+                        + at(2 * x + 1, 2 * y)
+                        + at(2 * x, 2 * y + 1)
+                        + at(2 * x + 1, 2 * y + 1);
+                    next[((y * half + x) * 4 + k) as usize] = (sum / 4) as u8;
+                }
+            }
+        }
+        levels.push(next);
+        s = half;
+    }
+    TextureData {
+        width: size,
+        height: size,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        levels,
+        sampler: Sampler::default(),
+    }
+}
+
+/// One object of a scene: a mesh (index into the example's list), a material and a transform.
+struct Object {
+    mesh: usize,
+    material: usize,
+    transform: Mat4,
+}
+
+enum Material {
+    Lit(StandardMaterial),
+    Water(WaterMaterial),
+}
+
+struct Shot {
+    name: &'static str,
+    scene: &'static str,
+    eye: Vec3,
+    target: Vec3,
+    dusk: bool,
+    time: f32,
+}
+
+const SHOTS: &[Shot] = &[
+    Shot {
+        name: "stream_close_day",
+        scene: "stream",
+        eye: Vec3::new(1.2, 0.75, -9.0),
+        target: Vec3::new(0.0, -0.15, -3.0),
+        dusk: false,
+        time: 0.0,
+    },
+    Shot {
+        name: "stream_close_day_t2",
+        scene: "stream",
+        eye: Vec3::new(1.2, 0.75, -9.0),
+        target: Vec3::new(0.0, -0.15, -3.0),
+        dusk: false,
+        time: 2.0,
+    },
+    Shot {
+        name: "stream_close_dusk",
+        scene: "stream",
+        eye: Vec3::new(1.2, 0.75, -9.0),
+        target: Vec3::new(0.0, -0.15, -3.0),
+        dusk: true,
+        time: 0.0,
+    },
+    Shot {
+        name: "stream_above_day",
+        scene: "stream",
+        eye: Vec3::new(-2.6, 3.0, -2.5),
+        target: Vec3::new(0.6, -0.25, 1.5),
+        dusk: false,
+        time: 0.0,
+    },
+    Shot {
+        name: "lake_shore_day",
+        scene: "lake",
+        eye: Vec3::new(1.0, 1.3, 14.5),
+        target: Vec3::new(0.0, -0.4, 4.0),
+        dusk: false,
+        time: 0.0,
+    },
+    Shot {
+        name: "lake_shore_day_t2",
+        scene: "lake",
+        eye: Vec3::new(1.0, 1.3, 14.5),
+        target: Vec3::new(0.0, -0.4, 4.0),
+        dusk: false,
+        time: 2.0,
+    },
+    Shot {
+        name: "lake_shore_dusk",
+        scene: "lake",
+        eye: Vec3::new(1.0, 1.3, 14.5),
+        target: Vec3::new(0.0, -0.4, 4.0),
+        dusk: true,
+        time: 0.0,
+    },
+    Shot {
+        name: "lake_above_day",
+        scene: "lake",
+        eye: Vec3::new(10.0, 7.5, 13.0),
+        target: Vec3::new(0.0, -1.0, 0.0),
+        dusk: false,
+        time: 0.0,
+    },
+];
+
+/// The shot's scene: Bevy's atmosphere and its sun, mid-morning or low at dusk.
+fn scene(shot: &Shot) -> Scene {
+    let hour = if shot.dusk { 17.4 } else { 10.5 };
+    Scene {
+        camera: Camera {
+            eye: shot.eye,
+            target: shot.target,
+            fov_y: 55f32.to_radians(),
+            near: 0.1,
+            ev100: if shot.dusk { 12.0 } else { 14.0 },
+            shadow_filter: ShadowFilter::Gaussian,
+            tonemapping: Tonemapping::TonyMcMapface,
+        },
+        clear_color: Vec3::ZERO,
+        sun: Some(Sun {
+            direction: -DayCycle::default().to_sun(hour),
+            color: Vec3::ONE,
+            illuminance: RAW_SUNLIGHT,
+            shadows: Some(SunShadows {
+                max_distance: 60.0,
+                ..SunShadows::default()
+            }),
+        }),
+        moon: None,
+        sky: Some(Sky::default()),
+        point_lights: vec![],
+        spot_lights: vec![],
+        shadow_maps: ShadowMapSizes::default(),
+        ambient: Ambient {
+            color: Vec3::ONE,
+            brightness: 0.0,
+        },
+        environment: None,
+        fog: None,
+        overlay: Vec::new(),
+        time: shot.time,
+    }
+}
+
+fn main() {
+    let timing = std::env::args().any(|a| a == "--time");
+    let out = Path::new("target/water");
+    std::fs::create_dir_all(out).unwrap();
+
+    // Content: meshes, the gravel texture, materials, then the two scenes' objects.
+    let stone = MeshData::shape(Shape::Sphere {
+        radius: 1.0,
+        sectors: 24,
+        stacks: 16,
+    });
+    let meshes = vec![
+        heightfield(
+            Vec2::new(-9.0, -13.0),
+            Vec2::new(9.0, 13.0),
+            (144, 208),
+            1.6,
+            stream_height,
+        ),
+        stream_ribbon(-12.0, 12.0, 96),
+        heightfield(
+            Vec2::new(-24.0, -24.0),
+            Vec2::new(24.0, 24.0),
+            (160, 160),
+            1.6,
+            lake_height,
+        ),
+        MeshData::shape(Shape::Plane(Vec2::new(34.0, 34.0))),
+        stone,
+    ];
+    let (stream_bed, stream_water, lake_bed, lake_water, stone) = (0, 1, 2, 3, 4);
+    let gravel_texture = gravel();
+    let gpu = Headless::new().expect("an adapter");
+    println!("adapter: {} ({:?})", gpu.adapter.name, gpu.adapter.backend);
+    let mut world = World::new(gpu.renderer());
+    let texture = world.add_texture(&gravel_texture);
+    let materials = vec![
+        Material::Lit(StandardMaterial {
+            base_color_texture: Some(texture),
+            perceptual_roughness: 0.85,
+            ..StandardMaterial::default()
+        }),
+        Material::Lit(StandardMaterial {
+            perceptual_roughness: 0.7,
+            ..StandardMaterial::color(Vec3::new(0.32, 0.31, 0.29))
+        }),
+        // A clear woodland stream: a little tannin (blue absorbed too), a slight current-driven
+        // chop, following the ribbon's UVs downstream.
+        Material::Water(WaterMaterial {
+            absorption: Vec3::new(1.1, 0.55, 0.7),
+            scattering: Vec3::new(0.012, 0.016, 0.008),
+            flow: Vec2::new(0.45, 0.0),
+            flow_space: FlowSpace::Uv,
+            ripple_scale: 0.7,
+            ripple_strength: 0.14,
+            ripple_drift: 0.05,
+            perceptual_roughness: 0.08,
+            refraction: 0.035,
+            fallback_depth: 0.5,
+            double_sided: false,
+        }),
+        // A calm lake: clear water that darkens and reflects with depth, faint wind ripples.
+        Material::Water(WaterMaterial {
+            absorption: Vec3::new(0.6, 0.32, 0.28),
+            scattering: Vec3::new(0.004, 0.01, 0.011),
+            flow: Vec2::ZERO,
+            ripple_scale: 1.6,
+            ripple_strength: 0.025,
+            ripple_drift: 0.05,
+            perceptual_roughness: 0.05,
+            refraction: 0.015,
+            fallback_depth: 3.0,
+            ..WaterMaterial::default()
+        }),
+    ];
+    let (bed_material, stone_material, stream_material, lake_material) = (0, 1, 2, 3);
+    let mesh_ids: Vec<MeshId> = meshes.iter().map(|m| world.add_mesh(m)).collect();
+    let material_ids: Vec<MaterialId> = materials
+        .iter()
+        .map(|m| match m {
+            Material::Lit(m) => world.add_material(m),
+            Material::Water(w) => world.add_water_material(w),
+        })
+        .collect();
+    let placed = |mesh, material, transform| Object {
+        mesh,
+        material,
+        transform,
+    };
+    let stone_at = |x: f32, y: f32, z: f32, size: Vec3, turn: f32| {
+        placed(
+            stone,
+            stone_material,
+            Mat4::from_scale_rotation_translation(
+                size,
+                Quat::from_rotation_y(turn),
+                Vec3::new(x, y, z),
+            ),
+        )
+    };
+    let c = stream_centre;
+    let stream = vec![
+        placed(stream_bed, bed_material, Mat4::IDENTITY),
+        placed(stream_water, stream_material, Mat4::IDENTITY),
+        // Exposed stones the current passes, and one just under the surface.
+        stone_at(c(-4.0) + 0.3, -0.12, -4.0, Vec3::new(0.45, 0.3, 0.38), 0.4),
+        stone_at(c(-1.5) - 0.6, -0.15, -1.5, Vec3::new(0.35, 0.24, 0.3), 1.1),
+        stone_at(c(1.0) + 0.5, -0.1, 1.0, Vec3::new(0.55, 0.32, 0.42), 2.0),
+        stone_at(c(-6.0) - 0.2, -0.36, -6.0, Vec3::new(0.3, 0.2, 0.26), 0.7),
+        stone_at(c(3.5) - 0.4, -0.08, 3.5, Vec3::new(0.3, 0.22, 0.3), 0.2),
+    ];
+    let lake = vec![
+        placed(lake_bed, bed_material, Mat4::IDENTITY),
+        placed(lake_water, lake_material, Mat4::IDENTITY),
+        stone_at(-6.0, 0.1, 11.0, Vec3::new(0.9, 0.6, 0.8), 0.5),
+        stone_at(5.5, -0.2, 9.5, Vec3::new(0.6, 0.35, 0.5), 1.3),
+        stone_at(-2.0, -0.55, 8.0, Vec3::new(0.4, 0.3, 0.4), 2.1),
+        stone_at(10.5, 0.4, -6.0, Vec3::new(1.4, 1.0, 1.2), 0.9),
+    ];
+    let objects = |name: &str| if name == "stream" { &stream } else { &lake };
+    let instances = |objects: &[Object], water: bool| -> Vec<Instance> {
+        objects
+            .iter()
+            .filter(|o| water || !matches!(materials[o.material], Material::Water(_)))
+            .map(|o| Instance {
+                mesh: mesh_ids[o.mesh],
+                material: material_ids[o.material],
+                world_from_local: o.transform,
+                skin: None,
+                shadow: Default::default(),
+            })
+            .collect()
+    };
+
+    let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    for shot in SHOTS {
+        let frame = gpu
+            .render(
+                &mut viewport,
+                &world,
+                &scene(shot),
+                &instances(objects(shot.scene), true),
+            )
+            .unwrap();
+        let path = out.join(format!("{}.native.png", shot.name));
+        image::save_buffer(
+            &path,
+            &frame.rgba,
+            WIDTH,
+            HEIGHT,
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+        println!("{}", path.display());
+    }
+
+    export(
+        out,
+        &meshes,
+        &gravel_texture,
+        &materials,
+        &[("stream", &stream), ("lake", &lake)],
+    );
+
+    if timing {
+        // At the consumer's resolution: each view with its water and without it.
+        let (w, h) = (1920, 1080);
+        let mut viewport = Viewport::new(gpu.renderer(), w, h);
+        println!(
+            "\n| view | GPU ms with water | without | water's share | CPU prepare+encode µs with / without | water texture |"
+        );
+        println!("| --- | --- | --- | --- | --- | --- |");
+        for name in ["stream_close_day", "lake_shore_day", "lake_above_day"] {
+            let shot = SHOTS.iter().find(|s| s.name == name).unwrap();
+            let s = scene(shot);
+            let mut row = Vec::new();
+            let mut cpu = Vec::new();
+            let mut memory = 0;
+            for water in [true, false] {
+                let list = instances(objects(shot.scene), water);
+                let times = gpu.gpu_frame_times(&mut viewport, &mut world, &s, &list, 200, None);
+                let mut total = match times {
+                    Ok(t) => t.total,
+                    Err(e) => {
+                        println!("no GPU timing: {e}");
+                        return;
+                    }
+                };
+                total.sort_by(f64::total_cmp);
+                row.push(total[total.len() / 2]);
+                if water {
+                    memory = viewport.memory().water_texture_bytes;
+                }
+                // CPU: prepare and encode, the consumer's per-frame calls, without submitting.
+                let renderer = gpu.renderer();
+                let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: render_engine::headless::COLOR_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let view = target.create_view(&Default::default());
+                let runs = 300;
+                let start = Instant::now();
+                for _ in 0..runs {
+                    renderer.prepare(&mut viewport, &world, &s, &list);
+                    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                    renderer.encode(&mut encoder, &viewport, &world, &view, None);
+                    drop(encoder.finish());
+                }
+                cpu.push(start.elapsed().as_secs_f64() * 1e6 / f64::from(runs));
+            }
+            println!(
+                "| {name} | {:.3} | {:.3} | {:+.3} ms | {:.0} / {:.0} | {:.1} MiB |",
+                row[0],
+                row[1],
+                row[0] - row[1],
+                cpu[0],
+                cpu[1],
+                memory as f64 / (1024.0 * 1024.0)
+            );
+        }
+    }
+}
+
+fn v3(v: Vec3) -> Value {
+    json!([v.x, v.y, v.z])
+}
+
+/// The meshes, texture, materials, scenes and shots for `examples/water_web/main.js`.
+fn export(
+    out: &Path,
+    meshes: &[MeshData],
+    texture: &TextureData,
+    materials: &[Material],
+    scenes: &[(&str, &Vec<Object>)],
+) {
+    let mut bin: Vec<u8> = Vec::new();
+    let push = |bin: &mut Vec<u8>, data: &[f32]| {
+        let offset = bin.len();
+        for v in data {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        json!({ "offset": offset, "count": data.len() })
+    };
+    let meshes: Vec<Value> = meshes
+        .iter()
+        .map(|m| {
+            let positions = push(
+                &mut bin,
+                &m.positions
+                    .iter()
+                    .flat_map(|v| v.to_array())
+                    .collect::<Vec<_>>(),
+            );
+            let normals = push(
+                &mut bin,
+                &m.normals
+                    .iter()
+                    .flat_map(|v| v.to_array())
+                    .collect::<Vec<_>>(),
+            );
+            let uvs = (!m.uvs.is_empty()).then(|| {
+                push(
+                    &mut bin,
+                    &m.uvs.iter().flat_map(|v| v.to_array()).collect::<Vec<_>>(),
+                )
+            });
+            let colors = (!m.colors.is_empty()).then(|| {
+                push(
+                    &mut bin,
+                    &m.colors
+                        .iter()
+                        .flat_map(|v| v.to_array())
+                        .collect::<Vec<_>>(),
+                )
+            });
+            let offset = bin.len();
+            for i in &m.indices {
+                bin.extend_from_slice(&i.to_le_bytes());
+            }
+            json!({
+                "positions": positions,
+                "normals": normals,
+                "uvs": uvs,
+                "colors": colors,
+                "indices": { "offset": offset, "count": m.indices.len() },
+            })
+        })
+        .collect();
+    let levels: Vec<Value> = texture
+        .levels
+        .iter()
+        .map(|l| {
+            let offset = bin.len();
+            bin.extend_from_slice(l);
+            json!({ "offset": offset, "length": l.len() })
+        })
+        .collect();
+    let materials: Vec<Value> = materials
+        .iter()
+        .map(|m| match m {
+            Material::Lit(m) => json!({
+                "kind": "lit",
+                "baseColor": v3(m.base_color.truncate()),
+                "perceptualRoughness": m.perceptual_roughness,
+                "baseColorTexture": m.base_color_texture.map(|_| 0),
+            }),
+            Material::Water(w) => json!({
+                "kind": "water",
+                "absorption": v3(w.absorption),
+                "scattering": v3(w.scattering),
+                "flow": [w.flow.x, w.flow.y],
+                "flowSpace": match w.flow_space { FlowSpace::World => "world", FlowSpace::Uv => "uv" },
+                "rippleScale": w.ripple_scale,
+                "rippleStrength": w.ripple_strength,
+                "rippleDrift": w.ripple_drift,
+                "perceptualRoughness": w.perceptual_roughness,
+                "refraction": w.refraction,
+                "fallbackDepth": w.fallback_depth,
+                "doubleSided": w.double_sided,
+            }),
+        })
+        .collect();
+    let scenes: serde_json::Map<String, Value> = scenes
+        .iter()
+        .map(|(name, objects)| {
+            let list: Vec<Value> = objects
+                .iter()
+                .map(|o| {
+                    json!({
+                        "mesh": o.mesh,
+                        "material": o.material,
+                        "matrix": o.transform.to_cols_array(),
+                    })
+                })
+                .collect();
+            (name.to_string(), Value::Array(list))
+        })
+        .collect();
+    let shots: Vec<Value> = SHOTS
+        .iter()
+        .map(|shot| {
+            let s = scene(shot);
+            let sun = s.sun.unwrap();
+            let shadows = sun.shadows.unwrap();
+            let sky = s.sky.unwrap();
+            let disk =
+                |d: SunDisk| json!({ "angularSize": d.angular_size, "intensity": d.intensity });
+            json!({
+                "name": shot.name,
+                "scene": shot.scene,
+                "time": s.time,
+                "camera": {
+                    "eye": v3(s.camera.eye),
+                    "target": v3(s.camera.target),
+                    "fovY": s.camera.fov_y,
+                    "near": s.camera.near,
+                    "ev100": s.camera.ev100,
+                },
+                "sun": {
+                    "direction": v3(sun.direction),
+                    "color": v3(sun.color),
+                    "illuminance": sun.illuminance,
+                    "shadows": {
+                        "numCascades": shadows.num_cascades,
+                        "minDistance": shadows.min_distance,
+                        "firstCascadeFarBound": shadows.first_cascade_far_bound,
+                        "maxDistance": shadows.max_distance,
+                        "overlapProportion": shadows.overlap_proportion,
+                        "depthBias": shadows.depth_bias,
+                        "normalBias": shadows.normal_bias,
+                    },
+                },
+                "sky": {
+                    "groundAlbedo": v3(sky.ground_albedo),
+                    "sunDisk": disk(sky.sun_disk),
+                    "moonDisk": disk(sky.moon_disk),
+                    "environmentIntensity": sky.environment_intensity,
+                },
+                "ambient": { "color": v3(s.ambient.color), "brightness": s.ambient.brightness },
+            })
+        })
+        .collect();
+    let doc = json!({
+        "width": WIDTH,
+        "height": HEIGHT,
+        "meshes": meshes,
+        "texture": { "width": texture.width, "height": texture.height, "srgb": true, "levels": levels },
+        "materials": materials,
+        "scenes": scenes,
+        "shots": shots,
+    });
+    std::fs::write(out.join("scenes.json"), doc.to_string()).unwrap();
+    std::fs::write(out.join("scenes.bin"), bin).unwrap();
+    println!("{}", out.join("scenes.json").display());
+}

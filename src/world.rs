@@ -8,7 +8,7 @@
 
 use crate::{
     cull::Aabb,
-    material::{AlphaMode, StandardMaterial, TextureData},
+    material::{AlphaMode, FlowSpace, StandardMaterial, TextureData, WaterMaterial},
     mesh::MeshData,
     particle_sim::ParticlePool,
     particles::{Emitter, EmitterState, ParticleState},
@@ -184,6 +184,32 @@ struct MaterialUniform {
     alpha_cutoff: f32,
     flags: u32,
     _pad: [u32; 3],
+    /// A [`WaterMaterial`]'s parameters (zero for others): xyz absorption (1/m), w ripple
+    /// strength.
+    water_absorption: Vec4,
+    /// rgb scattering albedo, w ripple drift (m/s).
+    water_scattering: Vec4,
+    /// xy current (m/s), z ripple scale (m), w 1 for [`FlowSpace::Uv`].
+    water_flow: Vec4,
+    /// x fallback depth (m), y refraction.
+    water_params: Vec4,
+}
+
+/// The reflectance that gives water's F0: (1.333 − 1)² / (1.333 + 1)² ≈ 0.02 = 0.16 · r².
+const WATER_REFLECTANCE: f32 = 0.353_553_4;
+
+impl WaterMaterial {
+    /// The [`StandardMaterial`] fields a water material shares with the lit path: its faces,
+    /// roughness and dielectric F0, drawn like a blended material (sorted, no depth writes).
+    fn standard(&self) -> StandardMaterial {
+        StandardMaterial {
+            perceptual_roughness: self.perceptual_roughness,
+            reflectance: WATER_REFLECTANCE,
+            alpha_mode: AlphaMode::Blend,
+            double_sided: self.double_sided,
+            ..StandardMaterial::default()
+        }
+    }
 }
 
 pub(crate) struct GpuMesh {
@@ -223,6 +249,9 @@ struct GpuTexture {
 
 pub(crate) struct GpuMaterial {
     pub material: StandardMaterial,
+    /// A [`WaterMaterial`] (`World::add_water_material`): drawn in the water part of the main
+    /// pass, never into shadow maps.
+    pub water: bool,
     pub group: wgpu::BindGroup,
     /// The uniform the bind group holds; `set_material` writes it in place while the
     /// textures stay the same.
@@ -719,7 +748,17 @@ impl World {
 
     /// Adds a material; its textures must be in this world.
     pub fn add_material(&mut self, material: &StandardMaterial) -> MaterialId {
-        let gpu = self.gpu_material(material);
+        let gpu = self.gpu_material(material, None);
+        MaterialId(self.materials.insert(gpu))
+    }
+
+    /// Adds a water surface's material (#200). Its instances draw after the opaque scene and the
+    /// sky, reading their depth and colour behind the surface; they cast no shadow. Their mesh
+    /// needs normals (pointing out of the water) and, for [`FlowSpace::Uv`], `TEXCOORD_0` in
+    /// metres; its vertex colour alpha scales [`WaterMaterial::fallback_depth`]. Water meshes
+    /// are not skinned.
+    pub fn add_water_material(&mut self, water: &WaterMaterial) -> MaterialId {
+        let gpu = self.gpu_material(&water.standard(), Some(water));
         MaterialId(self.materials.insert(gpu))
     }
 
@@ -727,7 +766,22 @@ impl World {
     /// the same textures it only writes the material's uniform buffer, so per-frame tints
     /// create no GPU objects; other texture choices build it again.
     pub fn set_material(&mut self, id: MaterialId, material: &StandardMaterial) {
-        let (uniform, textures) = self.material_uniform(material);
+        self.replace_material(id, material, None);
+    }
+
+    /// Replaces a material in place with a water material ([`World::add_water_material`]);
+    /// from a water material it only writes the uniform buffer.
+    pub fn set_water_material(&mut self, id: MaterialId, water: &WaterMaterial) {
+        self.replace_material(id, &water.standard(), Some(water));
+    }
+
+    fn replace_material(
+        &mut self,
+        id: MaterialId,
+        material: &StandardMaterial,
+        water: Option<&WaterMaterial>,
+    ) {
+        let (uniform, textures) = self.material_uniform(material, water);
         let textures = textures.map(|t| t.serial);
         let gpu = self
             .materials
@@ -735,8 +789,8 @@ impl World {
             .get(id.0 as usize)
             .and_then(Option::as_ref)
             .expect("set_material on a removed material");
-        if gpu.textures != textures {
-            self.materials.items[id.0 as usize] = Some(self.gpu_material(material));
+        if gpu.textures != textures || gpu.water != water.is_some() {
+            self.materials.items[id.0 as usize] = Some(self.gpu_material(material, water));
             return;
         }
         self.queue
@@ -909,11 +963,11 @@ impl World {
     }
 
     /// Builds a material, counting it and stamping it with a new content tick.
-    fn gpu_material(&mut self, m: &StandardMaterial) -> GpuMaterial {
+    fn gpu_material(&mut self, m: &StandardMaterial, water: Option<&WaterMaterial>) -> GpuMaterial {
         self.work.material_builds += 1;
         self.work.upload_bytes += size_of::<MaterialUniform>() as u64;
         let changed = self.touch_content();
-        let (uniform, textures) = self.material_uniform(m);
+        let (uniform, textures) = self.material_uniform(m, water);
         let uniform = crate::upload::buffer(
             &self.device,
             &self.queue,
@@ -942,6 +996,7 @@ impl World {
         });
         GpuMaterial {
             material: *m,
+            water: water.is_some(),
             group,
             textures: textures.map(|t| t.serial),
             uniform,
@@ -950,7 +1005,11 @@ impl World {
     }
 
     /// A material's uniform and the textures its bind group holds, in binding order.
-    fn material_uniform(&self, m: &StandardMaterial) -> (MaterialUniform, [&GpuTexture; 5]) {
+    fn material_uniform(
+        &self,
+        m: &StandardMaterial,
+        water: Option<&WaterMaterial>,
+    ) -> (MaterialUniform, [&GpuTexture; 5]) {
         let mut f = 0;
         let mut slot = |texture: Option<TextureId>, flag: u32| match texture {
             Some(id) => {
@@ -997,6 +1056,23 @@ impl World {
             alpha_cutoff,
             flags: f,
             _pad: [0; 3],
+            water_absorption: water.map_or(Vec4::ZERO, |w| {
+                w.absorption.max(Vec3::ZERO).extend(w.ripple_strength)
+            }),
+            water_scattering: water.map_or(Vec4::ZERO, |w| {
+                w.scattering.max(Vec3::ZERO).extend(w.ripple_drift)
+            }),
+            water_flow: water.map_or(Vec4::ZERO, |w| {
+                w.flow
+                    .extend(w.ripple_scale.max(1e-3))
+                    .extend(match w.flow_space {
+                        FlowSpace::World => 0.0,
+                        FlowSpace::Uv => 1.0,
+                    })
+            }),
+            water_params: water.map_or(Vec4::ZERO, |w| {
+                Vec4::new(w.fallback_depth.max(0.0), w.refraction.max(0.0), 0.0, 0.0)
+            }),
         };
         (uniform, textures)
     }

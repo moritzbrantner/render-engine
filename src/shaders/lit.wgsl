@@ -50,7 +50,7 @@ struct Frame {
     // x: planet radius, y: atmosphere radius (m), z: 1 with a sky, w: 1 when the moon is
     // shaded before the sun (Bevy's directional-light order).
     atmosphere: vec4<f32>,
-    // x: sun disc, y: moon disc angular size (radians).
+    // x: sun disc, y: moon disc angular size (radians), z: presentation time (s; water ripples).
     disks: vec4<f32>,
 }
 
@@ -94,6 +94,13 @@ struct Material {
     reflectance: f32,
     alpha_cutoff: f32,
     flags: u32,
+    // A water material's parameters (`water.wgsl`; zero for others): xyz absorption (1/m), w
+    // ripple strength; rgb scattering albedo, w ripple drift (m/s); xy current (m/s), z ripple
+    // scale (m), w 1 when the current follows TEXCOORD_0; x fallback depth (m), y refraction.
+    water_absorption: vec4<f32>,
+    water_scattering: vec4<f32>,
+    water_flow: vec4<f32>,
+    water_params: vec4<f32>,
 }
 
 const MATERIAL_BASE_COLOR_TEXTURE: u32 = 1u;

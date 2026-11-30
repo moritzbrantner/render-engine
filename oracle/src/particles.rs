@@ -376,6 +376,7 @@ fn unlit(camera: Camera, clear_color: Vec3) -> Scene {
         environment: None,
         fog: None,
         overlay: Vec::new(),
+        time: 0.0,
     }
 }
 
@@ -497,6 +498,7 @@ fn lit_set(camera: Camera) -> (Scene, Vec<MeshInstance>) {
         environment: None,
         fog: None,
         overlay: Vec::new(),
+        time: 0.0,
     };
     (scene, objects)
 }

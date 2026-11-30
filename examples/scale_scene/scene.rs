@@ -108,6 +108,7 @@ pub fn build(world: &mut World) -> Built {
         environment: None,
         fog: None,
         overlay: Vec::new(),
+        time: 0.0,
     };
     Built { scene, kinds }
 }

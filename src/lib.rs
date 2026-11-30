@@ -29,6 +29,7 @@
 //!     environment: None,
 //!     fog: None,
 //!     overlay: vec![],
+//!     time: 0.0,
 //! };
 //! let instances = [Instance {
 //!     mesh: ground,

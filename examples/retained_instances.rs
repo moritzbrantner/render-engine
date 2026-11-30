@@ -134,6 +134,7 @@ fn main() {
         environment: None,
         fog: None,
         overlay: Vec::new(),
+        time: 0.0,
     };
 
     let wait = || {

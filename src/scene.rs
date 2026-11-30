@@ -42,6 +42,10 @@ pub struct Scene {
     /// elements such as a crosshair or a health bar (Bevy UI `Node`s with a `BackgroundColor`).
     /// Depth, exposure, fog and tone mapping do not touch them.
     pub overlay: Vec<OverlayQuad>,
+    /// Presentation time in seconds on the consumer's clock (any origin), for animated materials:
+    /// [`WaterMaterial`](crate::material::WaterMaterial) ripples move with it. Keep it running
+    /// rather than wrapping it, so nothing jumps; f32 seconds stay smooth for many hours.
+    pub time: f32,
 }
 
 /// A rectangle of the [`Scene::overlay`] (Bevy UI: an absolutely positioned `Node` with a

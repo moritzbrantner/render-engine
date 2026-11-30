@@ -159,6 +159,7 @@ fn outdoor(name: &'static str, lights: usize) -> Scenario {
         environment: None,
         fog: None,
         overlay: Vec::new(),
+        time: 0.0,
     };
     Scenario {
         name,
@@ -301,6 +302,7 @@ pub(crate) fn dungeon(
         environment: None,
         fog: None,
         overlay: Vec::new(),
+        time: 0.0,
     };
     Scenario {
         name,

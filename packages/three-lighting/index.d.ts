@@ -397,6 +397,51 @@ export class LitMaterial extends ShaderMaterial {
   readonly unlit: boolean;
 }
 
+/** Which plane a WaterMaterial's ripples and current live in (render-engine `FlowSpace`). */
+export type FlowSpace = 'world' | 'uv';
+
+/** WaterMaterial's parameters (render-engine `WaterMaterial`); every one defaults to `DEFAULT_WATER`'s. */
+export interface WaterParameters {
+  /** Beer–Lambert absorption per metre, linear RGB. */
+  absorption?: Vec3;
+  /** Linear albedo the water body scatters back: the colour deep water tends to. */
+  scattering?: Vec3;
+  /** The current in m/s, in `flowSpace`'s plane (world x/z, or uv authored in metres); [0, 0] still. */
+  flow?: [number, number];
+  flowSpace?: FlowSpace;
+  /** Wavelength of the larger ripples in metres (the smaller are 0.31 of it). */
+  rippleScale?: number;
+  /** Slope of the ripples (0 a mirror). */
+  rippleStrength?: number;
+  /** How fast the two ripple scales drift apart on top of the current (m/s). */
+  rippleDrift?: number;
+  perceptualRoughness?: number;
+  /** How far ripples bend the view of the bed (fraction of the frame height per unit tilt and metre); 0 off. */
+  refraction?: number;
+  /** Vertical depth (m) assumed where nothing is drawn behind the surface, times the vertex colour alpha. */
+  fallbackDepth?: number;
+  doubleSided?: boolean;
+}
+
+/** WaterMaterial's defaults: clear, calm fresh water. */
+export const DEFAULT_WATER: Readonly<Required<WaterParameters>>;
+
+/**
+ * A water surface over the bed the scene draws (render-engine `WaterMaterial`, #200): Beer–Lambert
+ * absorption by depth from the opaque scene's resolved depth, its colour behind refracted by the
+ * ripples, a dielectric (F0 0.02) surface reflecting the sun, lights and environment, ripples moved
+ * by the current with `Lighting.time`. `Lighting` draws it after the opaque draws and the sky,
+ * before the blended ones; it casts no shadow and writes no depth.
+ */
+export class WaterMaterial extends ShaderMaterial {
+  constructor(parameters?: WaterParameters);
+  /** Changes every parameter but `doubleSided` in place. */
+  setWater(parameters: WaterParameters): void;
+  readonly water: Readonly<Required<WaterParameters>>;
+  readonly isWaterMaterial: true;
+  readonly doubleSided: boolean;
+}
+
 export class Lighting {
   /**
    * `shadowMapSize`: texels per side of each sun cascade and spot map (Bevy
@@ -426,10 +471,12 @@ export class Lighting {
    * is below this many of the cascade's texels casts nothing there (default 0: every caster).
    */
   minCasterTexels: number;
+  /** Presentation time in seconds (render-engine `Scene::time`): WaterMaterial ripples move with it. */
+  time: number;
   /**
    * The scene work of the last `render`: `nodes` the frame's one walk of the scene visited, and
    * per scene pass in drawing order (`cascade 0`, `spot 0`, `point 0 face 0`, `main opaque`,
-   * `main blended`, or `main` without a sky) how many `objects` it handed three.js to draw and how
+   * `main water` with water, `main blended`, or `main` without a sky, water or soft particles) how many `objects` it handed three.js to draw and how
    * many `instances` of InstancedMeshes and BatchedMeshes it tested against its frustum.
    */
   frameWork: { nodes: number; passes: { pass: string; objects: number; instances: number }[] };

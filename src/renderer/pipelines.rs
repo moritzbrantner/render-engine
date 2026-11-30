@@ -38,7 +38,12 @@ pub(super) fn shadow_pipeline_index(
 
 /// Index into `Renderer::lit_pipelines`, in the order `Renderer::new` creates them.
 pub(super) fn lit_pipeline_index(skinned: bool, face: usize, phase: Phase) -> usize {
-    (usize::from(skinned) * FACE_VARIANTS + face) * 3 + phase as usize
+    let phase = match phase {
+        Phase::Opaque => 0,
+        Phase::Mask => 1,
+        _ => 2,
+    };
+    (usize::from(skinned) * FACE_VARIANTS + face) * 3 + phase
 }
 
 fn primitive(face: usize) -> wgpu::PrimitiveState {
@@ -158,6 +163,92 @@ pub(super) fn lit_pipelines(
     pipelines
 }
 
+/// The main pass's module: `lit` (`lit.wgsl`, or its clustered variant) followed by the water
+/// surface's entry point (`water.wgsl`), which shades with its functions. Lit pipelines never
+/// touch the water's bindings, so their layouts need not have them.
+pub(super) fn lit_source(lit: &str) -> String {
+    let water = include_str!("../shaders/water.wgsl");
+    let mut out = String::with_capacity(lit.len() + water.len() + 1);
+    out.push_str(lit);
+    out.push('\n');
+    out.push_str(water);
+    out
+}
+
+/// The water part's pipelines over `layout` (the lit layout with the water lighting group as
+/// group 1) and `shader` ([`lit_source`]), indexed by face variant: depth tested but not
+/// written, writing the surface's whole colour (it reads what is behind it itself).
+pub(super) fn water_pipelines(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+) -> Vec<wgpu::RenderPipeline> {
+    let buffers = unskinned_streams();
+    (0..FACE_VARIANTS)
+        .map(|face| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("water"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("lit_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                primitive: primitive(face),
+                depth_stencil: Some(depth(false)),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLE_COUNT,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some("water_fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        })
+        .collect()
+}
+
+/// Group 1 of the water part: the lighting group's `entries` plus the scene depth (binding 11,
+/// multisampled) and the resolved scene colour (12).
+pub(super) fn water_lighting_entries(
+    entries: &[wgpu::BindGroupLayoutEntry],
+) -> Vec<wgpu::BindGroupLayoutEntry> {
+    let mut out = entries.to_vec();
+    out.extend([
+        wgpu::BindGroupLayoutEntry {
+            binding: 11,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: true,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 12,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+    ]);
+    out
+}
+
 /// The tone-mapping shader's `METHOD` constant.
 pub(super) fn tonemap_index(t: Tonemapping) -> usize {
     match t {
@@ -178,7 +269,12 @@ impl Renderer {
         queue: &wgpu::Queue,
         color_format: wgpu::TextureFormat,
     ) -> Self {
-        let shader = device.create_shader_module(wgpu::include_wgsl!("../shaders/lit.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lit"),
+            source: wgpu::ShaderSource::Wgsl(
+                lit_source(include_str!("../shaders/lit.wgsl")).into(),
+            ),
+        });
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame"),
             entries: &[
@@ -236,83 +332,90 @@ impl Renderer {
             count: None,
         };
         // Main pass: lights, shadow maps and the environment map.
+        let lighting_entries = [
+            cube(3),
+            cube(4),
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::CubeArray,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 8,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                // The blocker search's depth sampler: linear natively (Bevy's). WebGPU rejects a
+                // filtering sampler on a depth texture, so the browser point-samples it.
+                ty: wgpu::BindingType::Sampler(if cfg!(target_arch = "wasm32") {
+                    wgpu::SamplerBindingType::NonFiltering
+                } else {
+                    wgpu::SamplerBindingType::Filtering
+                }),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 9,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 10,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ];
         let lighting_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("lighting"),
-            entries: &[
-                cube(3),
-                cube(4),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 6,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 7,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::CubeArray,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 8,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    // The blocker search's depth sampler: linear natively (Bevy's). WebGPU rejects a
-                    // filtering sampler on a depth texture, so the browser point-samples it.
-                    ty: wgpu::BindingType::Sampler(if cfg!(target_arch = "wasm32") {
-                        wgpu::SamplerBindingType::NonFiltering
-                    } else {
-                        wgpu::SamplerBindingType::Filtering
-                    }),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 9,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 10,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+            entries: &lighting_entries,
         });
+        // The water part's group 1: the same plus the scene depth and colour behind the surface.
+        let water_lighting_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("water lighting"),
+                entries: &water_lighting_entries(&lighting_entries),
+            });
         // A material: its uniform, then five texture/sampler pairs (base colour, emissive,
         // metallic-roughness, occlusion, normal map).
         let mut material_entries = vec![wgpu::BindGroupLayoutEntry {
@@ -468,6 +571,17 @@ impl Renderer {
             immediate_size: 0,
         });
         let lit_pipelines = lit_pipelines(device, &lit_pipeline_layout, &shader);
+        let water_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("water"),
+                bind_group_layouts: &[
+                    Some(&frame_layout),
+                    Some(&water_lighting_layout),
+                    Some(&material_layout),
+                ],
+                immediate_size: 0,
+            });
+        let water_pipelines = water_pipelines(device, &water_pipeline_layout, &shader);
 
         let tonemap_shader =
             device.create_shader_module(wgpu::include_wgsl!("../shaders/tonemap.wgsl"));
@@ -671,6 +785,7 @@ impl Renderer {
             frame_layout,
             shadow_view_layout,
             lighting_layout,
+            water_lighting_layout,
             material_layout,
             tonemap_layout,
             blit_layout,
@@ -678,6 +793,7 @@ impl Renderer {
             overlay_pipeline,
             shadow_pipelines,
             lit_pipelines,
+            water_pipelines,
             tonemap_pipelines,
             shadow_sampler,
             shadow_linear_sampler,

@@ -47,9 +47,28 @@ pub(super) const SHADOW_VIEW_STRIDE: u64 = 256;
 pub(super) enum Phase {
     Opaque = 0,
     Mask = 1,
-    Blend = 2,
+    /// Water surfaces (`World::add_water_material`, #200): after the opaque scene and the sky,
+    /// which they read, before the blended draws.
+    Water = 2,
+    Blend = 3,
     /// Past the last phase (an exclusive range bound).
-    End = 3,
+    End = 4,
+}
+
+impl Phase {
+    /// Whether its draws are sorted back to front each frame (blended and water draws) rather
+    /// than grouped by pipeline, material and mesh.
+    pub(super) fn sorted(self) -> bool {
+        matches!(self, Phase::Water | Phase::Blend)
+    }
+}
+
+/// What a frame with visible water keeps: the resolved opaque scene and sky (the colour behind
+/// the surface) and the lighting group that also binds it and the scene depth.
+pub(super) struct WaterTargets {
+    pub(super) scene_color: wgpu::TextureView,
+    /// `None` after the lighting or the targets changed.
+    pub(super) lighting_group: Option<wgpu::BindGroup>,
 }
 
 /// The engine's own render targets for one output size plus the per-frame GPU state (frame
@@ -116,6 +135,8 @@ pub struct Viewport {
     /// one query per lit pass part: the opaque part, then the transparent one with a sky). For
     /// profiling only.
     pub(super) fragment_statistics: Option<wgpu::QuerySet>,
+    /// While the frame draws water: the scene colour behind it and its lighting group.
+    pub(super) water: Option<WaterTargets>,
 }
 
 /// Where a viewport's frustum culling runs. The reference path is [`Culling::Cpu`]; see
@@ -161,6 +182,9 @@ pub struct ViewportMemory {
     /// CPU scratch vectors kept between frames (draw keys, instance data, draws, shadow passes,
     /// overlay vertices, the retained instances' copy and the cluster assignment's).
     pub cpu_scratch_bytes: u64,
+    /// The resolved scene colour the water part reads (Rgba16Float, the viewport's size),
+    /// held while water is drawn ([`WaterMaterial`](crate::material::WaterMaterial)).
+    pub water_texture_bytes: u64,
 }
 
 /// The CPU-side work the last [`Renderer::prepare`] did for a viewport, counted where it is
@@ -435,7 +459,7 @@ impl DrawKey {
         self.phase
             .cmp(&other.phase)
             .then_with(|| {
-                if self.phase == Phase::Blend {
+                if self.phase.sorted() {
                     self.view_z.total_cmp(&other.view_z)
                 } else {
                     self.group().cmp(&other.group())
@@ -548,6 +572,7 @@ impl Viewport {
             // The default: clustered where the device supports it, else the reference loop.
             clustered: ClusteredLights::new(renderer, ClusterConfig::default()).ok(),
             fragment_statistics: None,
+            water: None,
         }
     }
 
@@ -636,6 +661,8 @@ impl Viewport {
                 sky.depth_changed();
             }
             self.particles.depth_changed();
+            // The water pass reads the old depth and colour targets.
+            self.water = None;
         }
     }
 
@@ -656,7 +683,8 @@ impl Viewport {
 
     /// One label per timed pass, in the order [`Renderer::encode`] writes their timestamps: the
     /// sky's compute passes, the GPU culling pass, the shadow passes, the main pass (three parts
-    /// with a sky, then the particle pass when a soft emitter draws), tone mapping and the blit.
+    /// with a sky, a `water` part before the transparent one when water is visible, then the
+    /// particle pass when a soft emitter draws), tone mapping and the blit.
     pub fn pass_labels(&self) -> Vec<&'static str> {
         let sky_passes = self.sky.as_ref().map_or(0, |s| s.compute_passes()) as usize;
         let mut labels = vec!["sky"; sky_passes];
@@ -664,10 +692,13 @@ impl Viewport {
             labels.push("gpu culling");
         }
         labels.extend(self.shadow_passes.iter().map(|_| "shadow"));
-        if self.sky.is_some() {
-            labels.extend(["lit opaque", "render sky", "lit transparent"]);
-        } else {
-            labels.push("lit");
+        match (self.sky.is_some(), self.water.is_some()) {
+            (true, false) => labels.extend(["lit opaque", "render sky", "lit transparent"]),
+            (true, true) => {
+                labels.extend(["lit opaque", "render sky", "water", "lit transparent"]);
+            }
+            (false, true) => labels.extend(["lit opaque", "water", "lit transparent"]),
+            (false, false) => labels.push("lit"),
         }
         if self.particles.soft() {
             labels.push("particles");
@@ -704,6 +735,10 @@ impl Viewport {
                     .clustered
                     .as_ref()
                     .map_or(0, ClusteredLights::cpu_memory),
+            water_texture_bytes: self
+                .water
+                .as_ref()
+                .map_or(0, |_| u64::from(self.width) * u64::from(self.height) * 8),
         }
     }
 }
