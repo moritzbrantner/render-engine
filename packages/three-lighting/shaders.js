@@ -187,8 +187,9 @@ layout(std140) uniform LitFrame {
     // The moon's colour × illuminance (lux).
     vec3 moonColor;
     float shadowMapSize;
-    // The sun and moon disc sizes (radians).
+    // The sun and moon disc sizes (radians); the presentation time (s; water ripples).
     vec2 disks;
+    float time;
 #if LIT_LOCAL_LIGHTS > 0
     vec4 localLights[LIT_LOCAL_LIGHTS * LIGHT_STRIDE];
 #endif
@@ -1071,6 +1072,159 @@ void main() {
         color.rgb = applyFog(color.rgb, vWorld);
     }
     fragColor = color;
+}
+`;
+
+// WaterMaterial's fragment stage (render-engine `water.wgsl`, #200): a water surface shaded with
+// the lit pass's lights, shadows, environment and fog over the opaque scene behind it, which it
+// composites itself. Lighting draws it after the opaque draws and the sky, before the blended
+// ones, reading their resolved depth (sceneDepth) and colour (sceneColor). Not a Bevy term.
+export const waterFragment = /* glsl */ `${litShading}
+// The opaque scene behind the surface, resolved (Lighting.render; sceneDepth is in the frame's
+// textures), and three's depth-to-view-distance terms (the projection's elements 10 and 14).
+uniform highp sampler2D sceneDepth;
+uniform highp sampler2D sceneColor;
+uniform vec2 sceneDepthToDistance;
+// xyz absorption (1/m), w ripple strength; rgb scattering albedo, w ripple drift (m/s); xy current
+// (m/s), z ripple scale (m), w 1 when the current follows TEXCOORD_0; x fallback depth (m),
+// y refraction.
+uniform vec4 waterAbsorption;
+uniform vec4 waterScattering;
+uniform vec4 waterFlow;
+uniform vec4 waterParams;
+
+#define WATER_F0 0.02
+#define WATER_SMALL_SCALE 0.31
+
+// A unit gradient per lattice cell (the same integer hash as water.wgsl's).
+vec2 waterHash(ivec2 cell) {
+    uvec2 c = uvec2(cell & ivec2(255));
+    uint n = (c.x * 1597334677u) ^ (c.y * 3812015801u);
+    n = (n ^ (n >> 16u)) * 2246822519u;
+    n = n ^ (n >> 13u);
+    float angle = float(n >> 8u) * (6.283185307 / 16777216.0);
+    return vec2(cos(angle), sin(angle));
+}
+
+// The gradient of 2D gradient noise with a quintic fade.
+vec2 waterNoiseGradient(vec2 q) {
+    ivec2 i = ivec2(floor(q));
+    vec2 f = q - floor(q);
+    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    vec2 ga = waterHash(i);
+    vec2 gb = waterHash(i + ivec2(1, 0));
+    vec2 gc = waterHash(i + ivec2(0, 1));
+    vec2 gd = waterHash(i + ivec2(1, 1));
+    float va = dot(ga, f);
+    float vb = dot(gb, f - vec2(1.0, 0.0));
+    float vc = dot(gc, f - vec2(0.0, 1.0));
+    float vd = dot(gd, f - vec2(1.0, 1.0));
+    return ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd)
+        + du * (u.yx * (va - vb - vc + vd) + vec2(vb, vc) - va);
+}
+
+// The ripples' height gradient in the flow plane (xy) and the share filtered out (z).
+vec3 waterRipples(vec2 p, float t, float footprint) {
+    float strength = waterAbsorption.w;
+    float drift = waterScattering.w;
+    vec2 flow = waterFlow.xy;
+    float large = waterFlow.z;
+    float small = large * WATER_SMALL_SCALE;
+    vec2 v1 = flow + drift * vec2(0.8, 0.6);
+    vec2 v2 = flow * 1.15 + drift * vec2(-0.6, 0.8);
+    mat2 turn = mat2(0.8, 0.6, -0.6, 0.8);
+    vec2 q1 = (p - v1 * t) / large;
+    vec2 q2 = turn * (p - v2 * t) / small;
+    float fade1 = 1.0 - smoothstep(0.12, 0.35, footprint / large);
+    float fade2 = 1.0 - smoothstep(0.12, 0.35, footprint / small);
+    vec2 g1 = waterNoiseGradient(q1) * (0.6 * fade1);
+    vec2 g2 = transpose(turn) * waterNoiseGradient(q2) * (0.4 * fade2);
+    float lost = 0.6 * (1.0 - fade1) + 0.4 * (1.0 - fade2);
+    return vec3((g1 + g2) * strength, lost);
+}
+
+// three's depth as view distance (soft particles' formula); the sky (cleared to 1) is infinitely far.
+float waterViewDistance(float depth) {
+    return sceneDepthToDistance.y / (depth * 2.0 - 1.0 + sceneDepthToDistance.x);
+}
+
+void main() {
+    // Screen derivatives first, in uniform control flow.
+    vec2 p = waterFlow.w > 0.5 ? vUv : vWorld.xz;
+    vec3 dpdx = dFdx(vWorld);
+    vec3 dpdy = dFdy(vWorld);
+    vec2 dqdx = dFdx(p);
+    vec2 dqdy = dFdy(p);
+
+    vec3 worldNormal = normalize(vNormal);
+#ifdef LIT_DOUBLE_SIDED
+    if (!gl_FrontFacing) {
+        worldNormal = -worldNormal;
+    }
+#endif
+    // Mikkelsen's surface gradient of the flow coordinates from screen derivatives.
+    vec3 r1 = cross(dpdy, worldNormal);
+    vec3 r2 = cross(worldNormal, dpdx);
+    float det = dot(dpdx, r1);
+    float invDet = abs(det) > 1e-12 ? 1.0 / det : 0.0;
+    vec3 gradU = (r1 * dqdx.x + r2 * dqdy.x) * invDet;
+    vec3 gradV = (r1 * dqdx.y + r2 * dqdy.y) * invDet;
+    float footprint = max(length(dqdx), length(dqdy));
+    vec3 ripples = waterRipples(p, time, footprint);
+    vec3 N = normalize(worldNormal - (ripples.x * gradU + ripples.y * gradV));
+
+    vec3 toEye = cameraPosition - vWorld;
+    float distance = length(toEye);
+    vec3 V = toEye / distance;
+    float NdotVGeometric = max(dot(worldNormal, V), 1e-4);
+    float NdotV = max(dot(N, V), 1e-4);
+
+    // The main pass renders upside down (Lighting.render), so gl_FragCoord is wgpu's (y down) and
+    // matches the resolved textures' rows.
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    float sceneDepthHere = texelFetch(sceneDepth, pixel, 0).r;
+    bool hasBed = sceneDepthHere < 1.0;
+    float path;
+    vec3 bed = vec3(0.0);
+    if (hasBed) {
+        // Behind the surface, or (a foreground edge in the resolved depth) touching it.
+        float behind = max(waterViewDistance(sceneDepthHere) / waterViewDistance(gl_FragCoord.z) - 1.0, 0.0);
+        float thickness = distance * behind;
+        path = thickness * (1.0 + NdotVGeometric);
+        vec2 size = vec2(textureSize(sceneColor, 0));
+        vec2 at = gl_FragCoord.xy;
+        vec2 bend = (viewMatrix * vec4(N - worldNormal, 0.0)).xy;
+        vec2 offset = vec2(bend.x, -bend.y) * waterParams.y * min(thickness, 1.0) * size.y;
+        vec2 bent = clamp(gl_FragCoord.xy + offset, vec2(0.5), size - 0.5);
+        float bentDepth = texelFetch(sceneDepth, ivec2(bent), 0).r;
+        if (bentDepth < 1.0 && bentDepth >= gl_FragCoord.z) {
+            at = bent;
+        }
+        bed = texelFetch(sceneColor, ivec2(at), 0).rgb;
+    } else {
+        float depth = waterParams.x * vColor.a;
+        path = depth / NdotVGeometric + depth;
+    }
+    vec3 transmittance = exp(-waterAbsorption.xyz * path);
+
+    MaterialSample m;
+    m.baseColor = vec4(waterScattering.rgb * (1.0 - transmittance), 1.0);
+    m.emissive = vec3(0.0);
+    m.metallic = 0.0;
+    m.perceptualRoughness = min(perceptualRoughness + ripples.z * waterAbsorption.w * 1.5, 1.0);
+    m.diffuseOcclusion = 1.0;
+    m.Nt = vec3(0.0, 0.0, 1.0);
+    vec3 surface = litRadiance(worldNormal, N, m);
+
+    float fresnel = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - NdotV, 5.0);
+    vec3 through = (1.0 - fresnel) * transmittance * (hasBed ? 1.0 : 0.0);
+    if (fogBi.w > 0.5) {
+        vec3 fogAlone = applyFog(vec3(0.0), vWorld);
+        fragColor = vec4(applyFog(surface, vWorld) + through * (bed - fogAlone), 1.0);
+    } else {
+        fragColor = vec4(surface + through * bed, 1.0);
+    }
 }
 `;
 

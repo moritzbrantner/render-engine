@@ -74,6 +74,7 @@ import {
   shadowFragment,
   shadowVertex,
   tonemapFragment,
+  waterFragment,
 } from './shaders.js';
 
 export {
@@ -370,6 +371,8 @@ function frameValues() {
     worldToAtmosphere: { value: worldToAtmosphere() },
     atmosphere: { value: new Vector4(INNER_RADIUS, OUTER_RADIUS, 0, 0) },
     disks: { value: new Vector2() },
+    // The presentation time (s): water ripples move with it.
+    time: { value: 0 },
   };
 }
 
@@ -387,8 +390,12 @@ function frameUniforms() {
     specularEnvironmentMap: { value: null },
     // The sky's transmittance LUT.
     atmosphereTransmittance: { value: null },
-    // The opaque draws' resolved depth, for soft particles (set when one is in the scene).
+    // The opaque draws' resolved depth, for soft particles and water (set when one is in the
+    // scene), and their resolved colour with the sky, for water.
     sceneDepth: { value: null },
+    sceneColor: { value: null },
+    // three's depth-to-view-distance terms of the frame's camera (projection elements 10, 14).
+    sceneDepthToDistance: { value: new Vector2() },
     ...Object.fromEntries(
       ['pointShadowMap', 'pointShadowDepth', 'spotShadowMap', 'spotShadowDepth'].flatMap((name) =>
         Array.from({ length: 4 }, (_, i) => [`${name}${i}`, { value: null }]),
@@ -677,6 +684,94 @@ export class LitMaterial extends ShaderMaterial {
   }
 }
 
+/** WaterMaterial's defaults: clear, calm fresh water (render-engine `WaterMaterial::default`). */
+export const DEFAULT_WATER = Object.freeze({
+  absorption: [0.45, 0.09, 0.06],
+  scattering: [0.004, 0.012, 0.012],
+  flow: [0, 0],
+  flowSpace: 'world',
+  rippleScale: 1.2,
+  rippleStrength: 0.03,
+  rippleDrift: 0.04,
+  perceptualRoughness: 0.06,
+  refraction: 0.02,
+  fallbackDepth: 4,
+  doubleSided: false,
+});
+
+const FLOW_SPACES = ['world', 'uv'];
+
+/**
+ * A water surface (render-engine `WaterMaterial`, #200): fresh water over a bed the scene draws.
+ * Light from what is behind the surface loses `exp(-absorption · path)` per channel along the
+ * view ray through the water and the bed's depth again (Beer–Lambert, 1/m, linear RGB); the
+ * water body adds `scattering` (linear albedo) lit like a diffuse surface in proportion to what
+ * it absorbed; the surface reflects like a dielectric with water's F0 (0.02): the sun, the local
+ * lights and the environment or sky. Ripples are two scales of gradient noise moved by `flow`
+ * (m/s, in world x/z for `flowSpace: 'world'`, or along `uv` authored in metres for `'uv'`) plus
+ * `rippleDrift` (m/s) between the scales, `rippleScale` metres long and `rippleStrength` steep;
+ * they advance with `Lighting.time`. `refraction` bends the view of the bed (0 off). Where
+ * nothing is drawn behind it the water is `fallbackDepth` metres deep (times the mesh's vertex
+ * colour alpha) over a black bed.
+ *
+ * `Lighting` draws it after the opaque draws and the sky, whose resolved depth and colour it
+ * reads, and before the blended ones; it casts no shadow and writes no depth. The mesh needs
+ * normals pointing out of the water. The parameters are fixed at construction; `setWater`
+ * changes them in place.
+ */
+export class WaterMaterial extends ShaderMaterial {
+  constructor(params = {}) {
+    const p = { ...DEFAULT_WATER, ...params };
+    if (!FLOW_SPACES.includes(p.flowSpace)) throw new Error(`unknown flowSpace ${p.flowSpace}`);
+    const defines = { ...NO_LOCAL_LIGHTS };
+    if (p.doubleSided) defines.LIT_DOUBLE_SIDED = '';
+    super({
+      glslVersion: GLSL3,
+      vertexShader: litVertex,
+      fragmentShader: waterFragment,
+      uniforms: {
+        perceptualRoughness: { value: 0 },
+        // The lit BRDF's F0 = 0.16 · reflectance² = 0.02.
+        reflectance: { value: Math.sqrt(0.02 / 0.16) },
+        waterAbsorption: { value: new Vector4() },
+        waterScattering: { value: new Vector4() },
+        waterFlow: { value: new Vector4() },
+        waterParams: { value: new Vector4() },
+        ...frameUniforms(),
+      },
+      defines,
+      side: p.doubleSided ? DoubleSide : FrontSide,
+      // Drawn in its own part of the main pass (Lighting.render): depth tested, not written, and
+      // its whole colour written, since it composites what is behind it itself.
+      transparent: true,
+      depthWrite: false,
+      blending: NoBlending,
+      forceSinglePass: true,
+    });
+    this.defaultAttributeValues = { ...this.defaultAttributeValues, tangent: [0, 0, 0, 0], color: [1, 1, 1, 1] };
+    this.isWaterMaterial = true;
+    // Lighting gives it the frame's uniforms and light-count defines, as a LitMaterial.
+    this.usesLighting = true;
+    this.toneMapped = false;
+    this.doubleSided = p.doubleSided;
+    this.setWater(p);
+  }
+
+  /** Changes the water's parameters (all but `doubleSided`) without a new program. */
+  setWater(params) {
+    const p = { ...DEFAULT_WATER, ...params };
+    if (!FLOW_SPACES.includes(p.flowSpace)) throw new Error(`unknown flowSpace ${p.flowSpace}`);
+    const u = this.uniforms;
+    const nonNegative = (v) => Math.max(0, v);
+    u.perceptualRoughness.value = p.perceptualRoughness;
+    u.waterAbsorption.value.set(...p.absorption.map(nonNegative), p.rippleStrength);
+    u.waterScattering.value.set(...p.scattering.map(nonNegative), p.rippleDrift);
+    u.waterFlow.value.set(p.flow[0], p.flow[1], Math.max(p.rippleScale, 1e-3), p.flowSpace === 'uv' ? 1 : 0);
+    u.waterParams.value.set(nonNegative(p.fallbackDepth), nonNegative(p.refraction), 0, 0);
+    this.water = Object.freeze({ ...p, doubleSided: this.doubleSided });
+  }
+}
+
 /**
  * Whether `object` opts out of every shadow view, like Bevy's `NotShadowCaster` component: its own
  * `userData.notShadowCaster`, not inherited by its children. three's `castShadow` defaults to
@@ -876,6 +971,11 @@ export class Lighting {
      */
     this.minCasterTexels = 0;
     /**
+     * The presentation time in seconds on the consumer's clock (any origin): `WaterMaterial`
+     * ripples move with it (render-engine `Scene::time`). Keep it running rather than wrapping it.
+     */
+    this.time = 0;
+    /**
      * The scene work of the last `render`: `nodes` the frame's one walk of the scene visited, and
      * per scene pass in drawing order (`cascade 0`, `spot 0`, `point 0 face 0`, `main opaque`,
      * `main blended`, or `main` without a sky) how many `objects` it handed three.js to draw and
@@ -1031,6 +1131,9 @@ export class Lighting {
     u.atmosphere.value.z = sky ? 1 : 0;
     u.atmosphere.value.w = sun?.shadows ? 1 : 0;
     u.disks.value.set(sky?.sunDisk.angularSize ?? 0, sky?.moonDisk.angularSize ?? 0);
+    u.time.value = this.time;
+    const projection = camera.projectionMatrix.elements;
+    u.sceneDepthToDistance.value.set(projection[10], projection[14]);
     u.atmosphereTransmittance.value = sky ? this.skyPasses.transmittance.texture : null;
     const skyEnvironment = sky?.environmentIntensity ?? null;
     if (this.environment && skyEnvironment !== null) {
@@ -1504,12 +1607,14 @@ export class Lighting {
     }
     const definesKey = JSON.stringify(local.defines);
     const sceneMaterials = new Set();
-    // Soft particles read the opaque draws' depth (particles.js).
+    // Soft particles read the opaque draws' depth (particles.js); water their depth and colour.
     let readsSceneDepth = false;
+    let drawsWater = false;
     const take = (m, o) => {
       sceneMaterials.add(m);
       if (!m.isLitMaterial && !m.usesLighting) return;
       readsSceneDepth ||= Boolean(m.readsSceneDepth && o.visible);
+      drawsWater ||= Boolean(m.isWaterMaterial && o.visible);
       // The frame uniforms are shared objects whose values #updateUniforms sets: a material
       // takes them once.
       if (m.uniforms.shadowMap0 !== this.uniforms.shadowMap0) Object.assign(m.uniforms, this.uniforms);
@@ -1545,11 +1650,12 @@ export class Lighting {
       this.#renderShadows(renderer, scene, casters, lists.instanced, cascades, local, compile);
 
       renderer.setRenderTarget(this.hdrTarget);
-      this.uniforms.sceneDepth.value = readsSceneDepth ? this.hdrTarget.depthTexture : null;
+      this.uniforms.sceneDepth.value = readsSceneDepth || drawsWater ? this.hdrTarget.depthTexture : null;
+      this.uniforms.sceneColor.value = drawsWater ? this.hdrTarget.texture : null;
       // One compile covers the opaque and the blended draws: the split only toggles visibility.
       // The sky's composite compiled with its other passes.
       if (compile) compile(scene, camera);
-      else this.#renderMain(renderer, scene, camera, sceneMaterials, readsSceneDepth);
+      else this.#renderMain(renderer, scene, camera, sceneMaterials, readsSceneDepth, drawsWater);
     } finally {
       lists.leave(scene);
     }
@@ -1570,7 +1676,7 @@ export class Lighting {
   }
 
   /** The 4× MSAA HDR pass, its render target bound: the scene with the sky composited in. */
-  #renderMain(renderer, scene, camera, sceneMaterials, readsSceneDepth) {
+  #renderMain(renderer, scene, camera, sceneMaterials, readsSceneDepth, drawsWater) {
     // Premultiplied, so a transparent clear leaves nothing behind for the page.
     const alpha = Math.min(1, Math.max(0, this.clearAlpha));
     renderer.setClearColor(new Color(...this.clearColor).multiplyScalar(alpha), alpha);
@@ -1598,10 +1704,11 @@ export class Lighting {
         projection.copy(upright);
       }
     };
-    if (this.sky || readsSceneDepth) {
+    if (this.sky || readsSceneDepth || drawsWater) {
       // Like Bevy's main pass with a sky: the opaque and alpha-masked draws, the sky over them
       // (reading their depth), then the blended draws. Soft particles read the same resolved
-      // depth (render-engine reads the multisampled one, which WebGL 2 cannot sample).
+      // depth (render-engine reads the multisampled one, which WebGL 2 cannot sample). Water
+      // draws between the sky and the blended draws, reading the resolved depth and colour.
       const visible = new Map([...sceneMaterials].map((m) => [m, m.visible]));
       try {
         for (const [m, v] of visible) m.visible = v && !m.transparent;
@@ -1609,7 +1716,11 @@ export class Lighting {
         if (this.sky) {
           this.skyPasses.composite(renderer, this.hdrTarget, this.hdrTarget.depthTexture, camera.projectionMatrixInverse);
         }
-        for (const [m, v] of visible) m.visible = v && m.transparent;
+        if (drawsWater) {
+          for (const [m, v] of visible) m.visible = v && Boolean(m.isWaterMaterial);
+          drawScene('main water');
+        }
+        for (const [m, v] of visible) m.visible = v && m.transparent && !m.isWaterMaterial;
         drawScene('main blended');
       } finally {
         for (const [m, v] of visible) m.visible = v;
