@@ -3,12 +3,16 @@
 //! frames at 1280×720 of `prepare` (the moving units listed each frame), `encode` plus `finish`,
 //! `submit`, the wall time per frame with the waits for the GPU, and the passes' GPU time, with the frame's `PrepareWork`. Prints one JSON line.
 //!
-//! `cargo run --release --example scale_frame`
+//! `cargo run --release --example scale_frame [-- --quality low|medium|high]`: with a quality
+//! profile (#202), resolved on the device, applied to the scene; the line names it and counts
+//! what the device made it give up.
 
 #[path = "scale_scene/scene.rs"]
 mod scene;
 
-use render_engine::{headless::Headless, renderer::Viewport, wgpu, world::World};
+use render_engine::{
+    headless::Headless, quality::QualityProfile, renderer::Viewport, wgpu, world::World,
+};
 use std::time::Instant;
 
 const FRAMES: usize = 300;
@@ -24,7 +28,16 @@ fn main() {
     let renderer = gpu.renderer();
     let (device, queue) = (renderer.device(), renderer.queue());
     let mut world = World::new(renderer);
-    let built = scene::build(&mut world);
+    let mut built = scene::build(&mut world);
+    let quality = std::env::args()
+        .skip_while(|a| a != "--quality")
+        .nth(1)
+        .map(|name| {
+            let profile = QualityProfile::from_name(&name).expect("--quality low, medium or high");
+            let resolved = profile.resolve(&renderer.capabilities());
+            resolved.apply(&mut built.scene);
+            resolved
+        });
     let mut viewport = Viewport::new(renderer, 1280, 720);
     let units = built.units(0);
 
@@ -86,8 +99,10 @@ fn main() {
     let wall_ms = timed.elapsed().as_secs_f64() * 1e3 / FRAMES as f64;
     let w = viewport.work();
     println!(
-        "{{\"adapter\":\"{}\",\"frames\":{FRAMES},\"gpuMs\":{},\"prepareMs\":{:.3},\"encodeMs\":{:.3},\"submitMs\":{:.3},\"wallMs\":{wall_ms:.3},\"instances\":{},\"views\":{},\"visible\":{},\"shadowVisible\":{},\"draws\":{},\"shadowDraws\":{},\"triangles\":{},\"shadowTriangles\":{}}}",
+        "{{\"adapter\":\"{}\",\"quality\":\"{}\",\"degradations\":{},\"frames\":{FRAMES},\"gpuMs\":{},\"prepareMs\":{:.3},\"encodeMs\":{:.3},\"submitMs\":{:.3},\"wallMs\":{wall_ms:.3},\"instances\":{},\"views\":{},\"visible\":{},\"shadowVisible\":{},\"draws\":{},\"shadowDraws\":{},\"triangles\":{},\"shadowTriangles\":{}}}",
         gpu.adapter.name,
+        quality.as_ref().map_or("default", |q| q.profile.name()),
+        quality.as_ref().map_or(0, |q| q.degradations.len()),
         gpu_ms.map_or("null".into(), |g| format!("{g:.3}")),
         median(prepare),
         median(encode),

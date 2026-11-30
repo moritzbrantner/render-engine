@@ -56,6 +56,7 @@ mod mesh_pool;
 mod particle_pass;
 mod particle_sim;
 pub mod particles;
+pub mod quality;
 mod readback;
 pub mod renderer;
 pub mod scene;

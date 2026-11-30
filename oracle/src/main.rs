@@ -38,6 +38,7 @@ mod forward_plus_scenes;
 mod gpu_driven_bench;
 mod occlusion_bench;
 mod particles;
+mod quality_bench;
 mod scenarios;
 mod three_side;
 
@@ -81,6 +82,8 @@ struct Options {
     /// Separate, non-gating GPU-driven culling experiment (#71).
     gpu_driven_bench: bool,
     forward_plus_bench: bool,
+    /// Separate, non-gating captures of each quality profile (#202).
+    quality_bench: bool,
     gpu_rounds: u32,
     /// Reference, test and heat-map paths of a standalone image comparison.
     flip_images: Option<[PathBuf; 3]>,
@@ -104,6 +107,7 @@ fn options() -> Result<Options, String> {
         occlusion_sweep: false,
         gpu_driven_bench: false,
         forward_plus_bench: false,
+        quality_bench: false,
         gpu_rounds: 2,
         flip_images: None,
     };
@@ -139,6 +143,7 @@ fn options() -> Result<Options, String> {
             "--occlusion-bench" => o.occlusion_bench = true,
             "--gpu-driven-bench" => o.gpu_driven_bench = true,
             "--forward-plus-bench" => o.forward_plus_bench = true,
+            "--quality-bench" => o.quality_bench = true,
             "--flip-images" => {
                 let mut path = || {
                     args.next()
@@ -1078,6 +1083,9 @@ fn main() -> ExitCode {
     }
     if o.forward_plus_bench {
         return forward_plus_bench::run(&o);
+    }
+    if o.quality_bench {
+        return quality_bench::run(&o);
     }
     if let Some(paths) = &o.flip_images {
         return match flip_images(paths) {

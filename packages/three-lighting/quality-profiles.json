@@ -1,0 +1,26 @@
+{
+  "low": {
+    "shadowMapSize": 1024,
+    "pointShadowMapSize": 256,
+    "sunCascades": 2,
+    "shadowFilter": "hardware2x2",
+    "cascadeUpdateIntervals": [1, 2, 2, 2],
+    "minCasterTexels": 2.0
+  },
+  "medium": {
+    "shadowMapSize": 2048,
+    "pointShadowMapSize": 512,
+    "sunCascades": 3,
+    "shadowFilter": "gaussian",
+    "cascadeUpdateIntervals": [1, 1, 2, 2],
+    "minCasterTexels": 1.0
+  },
+  "high": {
+    "shadowMapSize": 2048,
+    "pointShadowMapSize": 1024,
+    "sunCascades": 4,
+    "shadowFilter": "gaussian",
+    "cascadeUpdateIntervals": [1, 1, 1, 1],
+    "minCasterTexels": 0.0
+  }
+}
