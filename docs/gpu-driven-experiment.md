@@ -168,7 +168,7 @@ default path's images are unchanged; the regular oracle run in the PR confirms i
 | `INDIRECT_FIRST_INSTANCE` | Requested and available on this adapter; each run is drawn from its offset in the visible-index buffer | adapter-dependent | optional `indirect-first-instance` | `Viewport::set_culling` returns `GpuCullingUnsupported`, the viewport stays on the CPU path |
 | Compute, storage read/write | Yes | available | core | The CPU path |
 | `max_storage_buffers_per_shader_stage ≥ 5` | 8 on this adapter | adapter/limits-dependent | the `maxStorageBuffersPerShaderStage` default (8) meets it | The CPU path |
-| `MULTI_DRAW_INDIRECT_COUNT` | Not used. The adapter reports it, but it can only skip empty runs inside one mesh's draw sequence: the path binds each run's vertex buffers and material separately, so without a shared mesh buffer a multi-draw would only remove the zero-instance draws | adapter-dependent | none | none needed |
+| `MULTI_DRAW_INDIRECT_COUNT` | Not used. The adapter reports it, but it can only skip empty runs inside one mesh's draw sequence: the path binds each run's vertex buffers and material separately, so without a shared mesh buffer a multi-draw would only remove the zero-instance draws. Since #197 unskinned meshes share one buffer, so the opaque shadow runs of a pass (no material) could become one multi-draw; not done yet | adapter-dependent | none | none needed |
 | Browser build | Not run: there is no `wasm32` build of the crate (D10), and the three.js client has no compute or indirect draws | n/a | **Unverified**: nothing was run in a browser | The CPU path |
 
 wgpu's indirect-call validation (`WGPU_VALIDATION_INDIRECT_CALL`) is on by default, in release
