@@ -1083,6 +1083,58 @@ takes about 4 ms (median, Node 24 on an Intel Core Ultra 7 258V, one thread; mea
 2026-11-20), plus the upload of their instance data, so very large emitters cost CPU time where
 the native build pays GPU time.
 
+## Water surfaces
+
+Streams and lakes use a renderer-owned water material (#200; [details and evidence](water.md)).
+The game supplies the geometry: the bed, banks and stones as ordinary opaque instances, and
+the water surface as a mesh whose normals point up out of the water. The engine reads the
+opaque scene's depth and colour behind the surface, so shallow water shows its bed and deeper
+water darkens and reflects.
+
+```rust,ignore
+let stream = world.add_water_material(&WaterMaterial {
+    absorption: Vec3::new(0.55, 0.22, 0.28),   // 1/m, linear RGB (Beer–Lambert)
+    scattering: Vec3::new(0.006, 0.012, 0.008), // linear albedo of the water body
+    flow: Vec2::new(0.45, 0.0),                 // m/s along the ribbon's u (downstream)
+    flow_space: FlowSpace::Uv,                  // TEXCOORD_0 in metres: u downstream, v across
+    ripple_scale: 0.7,
+    ripple_strength: 0.09,
+    ..WaterMaterial::default()                  // calm, clear fresh water
+});
+world.add_instance(&Instance { mesh: stream_surface, material: stream, world_from_local, skin: None, shadow: Default::default() });
+// Every frame: the presentation clock the ripples move with.
+scene.time = clock.seconds();
+```
+
+- `WaterMaterial` (`render_engine::material`): `absorption`, `scattering`, `flow` +
+  `flow_space` (`World` x/z for still water and lakes, `Uv` for streams that bend),
+  `ripple_scale`, `ripple_strength`, `ripple_drift` (wind between the two ripple scales),
+  `perceptual_roughness`, `refraction` (0 off), `fallback_depth` (metres where nothing is
+  drawn behind the surface, times the vertex colour alpha), `double_sided`.
+  `World::add_water_material` adds one; `World::set_water_material` edits it in place (a
+  uniform write). `Scene::time` drives the ripples.
+- Water casts no shadow and writes no depth; it receives sun, moon, local-light and
+  environment or sky light, and fog. It draws after the opaque draws and the sky, before the
+  blended draws and particles, which therefore draw over it unattenuated.
+- The frame gains a `water` part of the main pass (`Viewport::pass_labels`) and one
+  Rgba16Float texture of the viewport's size while water is in view
+  (`ViewportMemory::water_texture_bytes`).
+
+On the web, `@moritzbrantner/three-lighting` has the same material:
+
+```js
+import { Lighting, WaterMaterial } from '@moritzbrantner/three-lighting';
+const stream = new WaterMaterial({
+  absorption: [0.55, 0.22, 0.28], scattering: [0.006, 0.012, 0.008],
+  flow: [0.45, 0], flowSpace: 'uv', rippleScale: 0.7, rippleStrength: 0.09,
+});
+scene.add(new Mesh(surfaceGeometry, stream));
+lighting.time = clock.getElapsedTime(); // every frame, before lighting.render
+```
+
+`setWater(params)` changes it in place. `Lighting` draws it in a `main water` part between the
+opaque draws (and sky) and the blended ones (`Lighting.frameWork`).
+
 ## Not covered yet
 
 - Stars, clouds and moon phases: the sky is Bevy's clear atmosphere; the moon is a full disc.
@@ -1097,11 +1149,14 @@ the native build pays GPU time.
   [Browser (WebGPU)](#browser-webgpu)).
 - glTF features outside the core metallic-roughness model: texture transforms, a second UV set,
   clearcoat, transmission.
+- Water: planar or screen-space reflections of nearby objects, caustics, foam, waves and
+  underwater views ([water](water.md#gaps)).
 
 
 ### Translucent water shadows
 
-For a blended water or foam material, set `StandardMaterial::blend_shadow_alpha_cutoff`
+Water surfaces have their own material ([Water surfaces](#water-surfaces)), which casts no
+shadow. For another blended material, such as foam, set `StandardMaterial::blend_shadow_alpha_cutoff`
 to `1.0` to suppress its opaque shadow silhouette while retaining main-pass alpha
 blending and received shadows. The default remains `0.05`; opaque and masked
 materials keep their existing shadow rules. This uses the existing material uniform

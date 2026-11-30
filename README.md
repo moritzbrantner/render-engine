@@ -36,6 +36,11 @@ and GPU frame time. See [technical decisions](docs/technical-decisions.md).
   render-engine, headless. It fails when mean FLIP > 0.005 or p99 FLIP > 0.05, or — on a GPU —
   when render-engine's GPU frame time (median of its fastest timing round) is more than 10%
   slower than Bevy's.
+- **Water:** `WaterMaterial` surfaces over the consumer's own bed and banks: depth-dependent
+  Beer–Lambert absorption from the opaque scene's depth, a dielectric surface (F0 0.02) under
+  the frame's lights and sky, two scales of ripples advected by a current, modest refraction,
+  no shadows; the same on WebGL 2 in three-lighting. No Bevy counterpart, so checked
+  analytically ([water](docs/water.md)).
 - **Particles:** `render_engine::particles` emitters (burst and rate spawners; position,
   velocity, lifetime, size and colour init modifiers; acceleration; size and colour over life;
   textures and flipbooks; camera-facing or velocity-aligned quads; additive or alpha blending)

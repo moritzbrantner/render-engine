@@ -1,3 +1,4 @@
+| `src/shaders/water.wgsl`, `examples/water.rs`, `examples/water_web/`, `tests/water.rs`, `docs/water.md` | The water material (#200, `WaterMaterial`): its shading appended to the lit module, its own part of the main pass, ported to three-lighting (`WaterMaterial`, `waterFragment`). No Bevy counterpart: analytical checks in `tests/water.rs` and `packages/three-lighting/water.test.js`; the stream and lake evidence scenes render natively (`--time` for its cost) and on WebGL 2 (`node examples/water_web/run.mjs`). Evidence, not a gate |
 # Agent guidance
 
 ## Authority
