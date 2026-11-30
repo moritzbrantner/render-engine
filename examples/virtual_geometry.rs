@@ -2,10 +2,11 @@
 //! (`virtual_geometry/heightfield.rs`, a cluster hierarchy the consumer side builds) drawn
 //! from three viewpoints as its source (`VirtualGeometry::Off`, the conventional path) and at
 //! cuts of 1, 2 and 4 px. Per viewpoint and mode, at 1280×720 under a shadowed sun: medians
-//! over 120 frames of `prepare` and of the passes' GPU time, the triangles submitted to the
-//! main and shadow views, the clusters selected, and the image's difference from the source
-//! frame (mean absolute difference of the 8-bit channels, share of pixels off by more than
-//! 8/255). Writes `target/virtual_geometry/<view>.<mode>.png`. One JSON line per run.
+//! over 120 frames of `prepare`, of `encode` (with `finish`) and of the passes' GPU time,
+//! the triangles submitted to the main and shadow views, the clusters selected, the cut's
+//! draws merged, and the image's difference from the source frame (mean absolute difference
+//! of the 8-bit channels, share of pixels off by more than 8/255). Writes
+//! `target/virtual_geometry/<view>.<mode>.png`. One JSON line per run.
 //!
 //! `cargo run --release --example virtual_geometry [-- --levels N]` (default 7: 1024 × 1024
 //! quads, 2.1 M source triangles, over 512 m).
@@ -182,16 +183,19 @@ fn main() {
             let (mean, off) = source
                 .as_ref()
                 .map_or((0.0, 0.0), |s| difference(s, &frame));
-            let mut prepare = Vec::new();
+            let (mut prepare, mut encode) = (Vec::new(), Vec::new());
             for f in 0..FRAMES + 8 {
                 let t0 = Instant::now();
                 renderer.prepare(&mut viewport, &world, &scene, &instances);
                 let elapsed = t0.elapsed().as_secs_f64() * 1e3;
                 let mut encoder = device.create_command_encoder(&Default::default());
                 renderer.encode(&mut encoder, &viewport, &world, &target_view, None);
-                queue.submit([encoder.finish()]);
+                let buffer = encoder.finish();
+                let encoded = t0.elapsed().as_secs_f64() * 1e3 - elapsed;
+                queue.submit([buffer]);
                 if f >= 8 {
                     prepare.push(elapsed);
+                    encode.push(encoded);
                 }
                 device
                     .poll(wgpu::PollType::wait_indefinitely())
@@ -202,8 +206,9 @@ fn main() {
                 .map(|t| format!("{:.3}", median(t.total)))
                 .unwrap_or_else(|_| "null".into());
             println!(
-                "{{\"view\":\"{name}\",\"mode\":\"{mode_name}\",\"gpuMs\":{gpu_ms},\"prepareMs\":{:.3},\"clusters\":{},\"cutTriangles\":{},\"sourceTriangles\":{},\"triangles\":{},\"shadowTriangles\":{},\"draws\":{},\"shadowDraws\":{},\"meanDiff\":{mean:.3},\"pixelsOff\":{off:.4}}}",
+                "{{\"view\":\"{name}\",\"mode\":\"{mode_name}\",\"gpuMs\":{gpu_ms},\"prepareMs\":{:.3},\"encodeMs\":{:.3},\"clusters\":{},\"cutTriangles\":{},\"sourceTriangles\":{},\"triangles\":{},\"shadowTriangles\":{},\"draws\":{},\"shadowDraws\":{},\"merged\":{},\"meanDiff\":{mean:.3},\"pixelsOff\":{off:.4}}}",
                 median(prepare),
+                median(encode),
                 work.virtual_clusters,
                 work.virtual_triangles,
                 work.virtual_source_triangles,
@@ -211,6 +216,7 @@ fn main() {
                 work.cpu_shadow_triangles,
                 work.draws,
                 work.shadow_draws,
+                work.virtual_draws_merged,
             );
             if source.is_none() {
                 source = Some(frame);

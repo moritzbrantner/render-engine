@@ -35,7 +35,8 @@ render-engine's side alone, measured on a synthetic terrain.
   group's sphere, as a box under the instance's transform). So the shadows match the drawn geometry, and casters off the camera still cast.
 - The cut is chosen by walking the tree of groups from the roots: a group fine enough is drawn,
   otherwise the groups simplified into it are tried. An instance's selected clusters whose
-  indices follow on draw as one range.
+  indices follow on draw as one range, so a builder that orders each level's clusters
+  spatially gets fewer draws.
 - `PrepareWork::virtual_groups_tested` and `virtual_draws_merged` count the walk and the
   merging.
 - `PrepareWork::virtual_clusters`, `virtual_triangles` and `virtual_source_triangles` count the
@@ -117,7 +118,23 @@ The 2 px runs lie between. What this shows:
   | close | 1.64 → 0.90 | 0.99 → 0.60 | 0.71 → 0.42 |
 
   Against the source's 0.04 ms, the cut still costs 0.1–0.9 ms of CPU per frame on this
-  terrain. The next step for it would be the selection and the walks on the GPU.
+  terrain. The next step for it would be the selection and the walks on the GPU (#195).
+- **Cluster order (#196):** the terrain builder emits each level's clusters along a Z-order
+  (Morton) curve instead of row by row, so a region's clusters follow on in the indices and
+  more of a cut's neighbours merge into one draw. The engine merges whatever follows on. A
+  consumer's hierarchy builder should therefore order each level's clusters spatially
+  (meshoptimizer's `clusterlod` keeps its partitions' locality; a grid or quadtree builder
+  should use a space-filling curve). Same cut, triangles and images, bit for bit; draws main /
+  shadow (row by row → Z-order):
+
+  | view | 1 px | 2 px | 4 px |
+  | --- | ---: | ---: | ---: |
+  | overview | 49 / 46 → 17 / 22 | 11 / 18 → 5 / 14 | 19 / 23 → 15 / 17 |
+  | across | 96 / 201 → 79 / 143 | 76 / 221 → 56 / 133 | 58 / 187 → 43 / 118 |
+  | close | 82 / 344 → 62 / 201 | 82 / 335 → 51 / 187 | 75 / 313 → 41 / 154 |
+
+  At tens to a few hundred draws, `encode` (0.06–0.10 ms) and GPU time stayed within run-to-run
+  noise. Fewer draws matter more once many cluster-mesh instances share a frame.
 
 ## Not done yet (next slices)
 
