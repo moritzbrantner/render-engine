@@ -1,0 +1,229 @@
+//! Dynamic render resolution (#203): `Viewport::set_render_scale` renders the scene into smaller
+//! targets and tone maps it up to the output size. At 1 the frame is unchanged, the overlay keeps
+//! the output's resolution at any scale, and the scale survives a resize.
+
+use glam::{Mat4, Vec2, Vec3, Vec4};
+use render_engine::{
+    headless::{Frame, Headless},
+    material::StandardMaterial,
+    mesh::{MeshData, Shape},
+    renderer::{MIN_RENDER_SCALE, Viewport},
+    scene::*,
+    world::{Instance, ShadowCasting, World},
+};
+
+const SIZE: (u32, u32) = (320, 180);
+
+fn scene() -> Scene {
+    Scene {
+        camera: Camera {
+            eye: Vec3::new(3.0, 2.5, 5.0),
+            target: Vec3::new(0.0, 0.5, 0.0),
+            fov_y: 50f32.to_radians(),
+            near: 0.1,
+            ev100: 13.0,
+            shadow_filter: ShadowFilter::Gaussian,
+            tonemapping: Tonemapping::default(),
+        },
+        clear_color: Vec3::new(0.2, 0.3, 0.5),
+        sun: Some(Sun {
+            direction: Vec3::new(0.4, -1.0, -0.3),
+            color: Vec3::ONE,
+            illuminance: 60_000.0,
+            shadows: Some(SunShadows::default()),
+        }),
+        moon: None,
+        sky: None,
+        ambient: Ambient {
+            color: Vec3::ONE,
+            brightness: 2_000.0,
+        },
+        point_lights: Vec::new(),
+        spot_lights: Vec::new(),
+        shadow_maps: ShadowMapSizes::default(),
+        environment: None,
+        fog: None,
+        // An opaque HUD bar: drawn at the output's resolution whatever the scene's scale.
+        overlay: vec![OverlayQuad::new(
+            Vec2::new(10.0, 150.0),
+            Vec2::new(101.0, 17.0),
+            Vec4::new(0.9, 0.1, 0.1, 1.0),
+        )],
+        time: 0.0,
+    }
+}
+
+struct Fixture {
+    gpu: Headless,
+    world: World,
+    instances: Vec<Instance>,
+}
+
+fn fixture() -> Option<Fixture> {
+    let Ok(gpu) = Headless::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return None;
+    };
+    let mut world = World::new(gpu.renderer());
+    let material = world.add_material(&StandardMaterial::default());
+    let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
+    let ground = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(10.0))));
+    let instance = |mesh, at| Instance {
+        mesh,
+        material,
+        world_from_local: Mat4::from_translation(at),
+        skin: None,
+        shadow: ShadowCasting::ALL,
+    };
+    let instances = vec![
+        instance(cube, Vec3::new(0.0, 0.5, 0.0)),
+        instance(ground, Vec3::ZERO),
+    ];
+    Some(Fixture {
+        gpu,
+        world,
+        instances,
+    })
+}
+
+fn render(f: &Fixture, viewport: &mut Viewport) -> Frame {
+    f.gpu
+        .render(viewport, &f.world, &scene(), &f.instances)
+        .unwrap()
+}
+
+fn pixels(frame: &Frame) -> &[[u8; 4]] {
+    frame.rgba.as_chunks::<4>().0
+}
+
+#[test]
+fn full_scale_is_the_unscaled_frame_and_lower_scales_render_smaller() {
+    let Some(f) = fixture() else { return };
+    let renderer = f.gpu.renderer();
+    let mut plain = Viewport::new(renderer, SIZE.0, SIZE.1);
+    let reference = render(&f, &mut plain);
+    let mut scaled = Viewport::new(renderer, SIZE.0, SIZE.1);
+    scaled.set_render_scale(renderer, 1.0);
+    assert_eq!(scaled.render_size(), SIZE);
+    assert_eq!(render(&f, &mut scaled).rgba, reference.rgba);
+
+    scaled.set_render_scale(renderer, 0.5);
+    assert_eq!(scaled.render_scale(), 0.5);
+    assert_eq!(scaled.render_size(), (160, 90));
+    let half = render(&f, &mut scaled);
+    assert_eq!((half.width, half.height), SIZE, "the output keeps its size");
+    // The same picture, softer: close on average, not equal.
+    let (a, b) = (pixels(&reference), pixels(&half));
+    let mean = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| (0..3).map(|c| x[c].abs_diff(y[c]) as u64).sum::<u64>())
+        .sum::<u64>() as f64
+        / (a.len() * 3) as f64;
+    assert!(mean > 0.0 && mean < 6.0, "mean difference {mean}");
+}
+
+#[test]
+fn the_overlay_keeps_the_output_resolution() {
+    let Some(f) = fixture() else { return };
+    let renderer = f.gpu.renderer();
+    let mut full = Viewport::new(renderer, SIZE.0, SIZE.1);
+    let reference = render(&f, &mut full);
+    let mut quarter = Viewport::new(renderer, SIZE.0, SIZE.1);
+    quarter.set_render_scale(renderer, MIN_RENDER_SCALE);
+    let low = render(&f, &mut quarter);
+    // Every pixel of the opaque bar, edges included, exactly as at full scale.
+    for y in 150..167 {
+        for x in 10..111 {
+            let i = (y * SIZE.0 + x) as usize;
+            assert_eq!(pixels(&low)[i], pixels(&reference)[i], "({x}, {y})");
+        }
+    }
+    // And the pixels just outside it are the scene's, not the bar's.
+    let outside = (149 * SIZE.0 + 50) as usize;
+    assert_ne!(
+        pixels(&low)[outside],
+        pixels(&low)[(150 * SIZE.0 + 50) as usize]
+    );
+}
+
+#[test]
+fn the_scale_is_clamped_and_survives_a_resize() {
+    let Some(f) = fixture() else { return };
+    let renderer = f.gpu.renderer();
+    let mut viewport = Viewport::new(renderer, SIZE.0, SIZE.1);
+    viewport.set_render_scale(renderer, 0.01);
+    assert_eq!(viewport.render_scale(), MIN_RENDER_SCALE);
+    viewport.set_render_scale(renderer, 3.0);
+    assert_eq!(viewport.render_scale(), 1.0);
+    viewport.set_render_scale(renderer, f32::NAN);
+    assert_eq!(viewport.render_scale(), 1.0);
+    viewport.set_render_scale(renderer, 0.75);
+    viewport.resize(renderer, 640, 360);
+    assert_eq!(viewport.render_scale(), 0.75);
+    assert_eq!(viewport.render_size(), (480, 270));
+    let frame = render(&f, &mut viewport);
+    assert_eq!((frame.width, frame.height), (640, 360));
+}
+
+/// The live loop: a `GpuFrameTimer` reads real frames' GPU time back without waiting, and a
+/// controller with a target no frame can meet drives the viewport down to its minimum.
+#[test]
+fn a_timer_measures_live_frames_and_the_controller_scales_down() {
+    use render_engine::{
+        headless::COLOR_FORMAT,
+        render_scale::{GpuFrameTimer, RenderScaleConfig, RenderScaleController},
+        wgpu,
+    };
+    let Some(f) = fixture() else { return };
+    let renderer = f.gpu.renderer();
+    let Some(mut timer) = GpuFrameTimer::new(renderer) else {
+        eprintln!("skipped: no timestamp queries");
+        return;
+    };
+    let config = RenderScaleConfig {
+        target_ms: 1e-6,
+        smoothing_frames: 2,
+        cooldown_frames: 0,
+        ..RenderScaleConfig::default()
+    };
+    let mut control = RenderScaleController::new(config);
+    let mut viewport = Viewport::new(renderer, SIZE.0, SIZE.1);
+    let device = renderer.device();
+    let target = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: SIZE.0,
+                height: SIZE.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    let scene = scene();
+    let mut measured = 0;
+    for _ in 0..120 {
+        renderer.prepare(&mut viewport, &f.world, &scene, &f.instances);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let stamps = timer.begin(&viewport);
+        renderer.encode(&mut encoder, &viewport, &f.world, &target, stamps);
+        timer.end(&mut encoder);
+        renderer.queue().submit([encoder.finish()]);
+        timer.submitted();
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        if let Some(gpu_ms) = timer.poll(device) {
+            assert!(gpu_ms > 0.0 && gpu_ms < 1e4, "{gpu_ms} ms");
+            measured += 1;
+            viewport.set_render_scale(renderer, control.update(gpu_ms));
+        }
+    }
+    assert!(measured >= 60, "{measured} frames measured");
+    assert_eq!(viewport.render_scale(), config.min);
+    assert_eq!(viewport.render_size(), (160, 90));
+}

@@ -15,7 +15,12 @@
 mod fixture;
 mod view;
 
-use render_engine::{renderer::Viewport, scene::Scene, world::World};
+use render_engine::{
+    render_scale::{GpuFrameTimer, RenderScaleConfig, RenderScaleController},
+    renderer::Viewport,
+    scene::Scene,
+    world::World,
+};
 use render_engine_web::{App, DeviceLost, FrameInfo, Gpu, Options, Running, now, wgpu};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -39,6 +44,10 @@ struct Showcase {
     losses: u32,
     /// Frames drawn, on every device.
     drawn: u64,
+    /// Dynamic resolution (#203): a fixed render scale, or `None` to let `control` pick from the
+    /// live GPU time.
+    render_scale: Option<f32>,
+    control: RenderScaleController,
 }
 
 struct State {
@@ -47,6 +56,8 @@ struct State {
     scene: Scene,
     built: usize,
     instances: usize,
+    /// The live GPU time, for the controller (`None` without timestamp queries).
+    timer: Option<GpuFrameTimer>,
 }
 
 impl Showcase {
@@ -73,6 +84,7 @@ impl Showcase {
             scene: frame.scene,
             built: self.selected,
             instances: frame.instances,
+            timer: GpuFrameTimer::new(&gpu.renderer),
         }
     }
 
@@ -101,6 +113,7 @@ impl App for Showcase {
             state
                 .viewport
                 .resize(&gpu.renderer, info.width, info.height);
+            self.control.reset();
         }
         if self.fixed.is_none() {
             let degrees_per_ms = 360.0 / (view::ORBIT_PERIOD_S * 1e3);
@@ -116,12 +129,29 @@ impl App for Showcase {
             .prepare(&mut state.viewport, &state.world, &state.scene, &[]);
         let t1 = now();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let timer = state.timer.as_mut().filter(|_| self.render_scale.is_none());
+        let stamps = timer.and_then(|t| t.begin(&state.viewport));
         gpu.renderer
-            .encode(&mut encoder, &state.viewport, &state.world, target, None);
+            .encode(&mut encoder, &state.viewport, &state.world, target, stamps);
+        if let Some(timer) = &mut state.timer {
+            timer.end(&mut encoder);
+        }
         let buffer = encoder.finish();
         let t2 = now();
         gpu.queue.submit([buffer]);
         let t3 = now();
+        // The next frame's scale: fixed, or from the newest GPU time measured.
+        let scale = match (self.render_scale, &mut state.timer) {
+            (Some(fixed), _) => Some(fixed),
+            (None, Some(timer)) => {
+                timer.submitted();
+                timer.poll(&gpu.device).map(|ms| self.control.update(ms))
+            }
+            (None, None) => None,
+        };
+        if let Some(scale) = scale {
+            state.viewport.set_render_scale(&gpu.renderer, scale);
+        }
         state.scene.camera = recorded;
         if self.rolling.len() == ROLLING {
             self.rolling.pop_front();
@@ -192,6 +222,8 @@ impl ShooterShowcase {
             world_ms: 0.0,
             losses: 0,
             drawn: 0,
+            render_scale: Some(1.0),
+            control: RenderScaleController::new(RenderScaleConfig::default()),
         };
         let running = render_engine_web::start(canvas, Options::default(), app).await?;
         Ok(ShooterShowcase { running })
@@ -214,6 +246,25 @@ impl ShooterShowcase {
             other => Some(View::parse(other).ok_or_else(|| format!("unknown view {other}"))?),
         };
         self.running.with(|app, _| app.fixed = fixed);
+        Ok(())
+    }
+
+    /// Dynamic resolution (#203): `"auto"` lets a `RenderScaleController` pick the render scale
+    /// from the live GPU time (default bounds: half to full, holding 15 ms); a number holds that
+    /// scale (clamped to 0.25..=1). The HUD and the canvas keep their size either way.
+    pub fn set_render_scale(&self, mode: &str) -> Result<(), JsValue> {
+        let scale = match mode {
+            "auto" => None,
+            other => Some(
+                other
+                    .parse::<f32>()
+                    .map_err(|_| format!("render scale {other}: auto or a number"))?,
+            ),
+        };
+        self.running.with(|app, _| {
+            app.render_scale = scale;
+            app.control.reset();
+        });
         Ok(())
     }
 
@@ -259,8 +310,13 @@ impl ShooterShowcase {
                 let info = gpu.adapter.get_info();
                 let (errors, last_error) = gpu.errors();
                 let (width, height) = state.viewport.size();
+                let (render_width, render_height) = state.viewport.render_size();
                 let extra = json!({
                     "adapter": adapter_label(&info),
+                    "renderScale": state.viewport.render_scale(),
+                    "renderWidth": render_width,
+                    "renderHeight": render_height,
+                    "timedGpu": state.timer.is_some(),
                     "features": format!("{:?}", gpu.device.features()),
                     "width": width,
                     "height": height,
@@ -282,13 +338,21 @@ impl ShooterShowcase {
     }
 
     /// `render_engine_web::timing::frame_times` of the current frame and view at `width` ×
-    /// `height` (offscreen), with the loop paused. JSON.
-    pub async fn time(&self, width: u32, height: u32, frames: u32) -> Result<String, JsValue> {
+    /// `height` (offscreen), with the loop paused, the scene rendered at `scale` (default 1, #203).
+    /// JSON.
+    pub async fn time(
+        &self,
+        width: u32,
+        height: u32,
+        frames: u32,
+        scale: Option<f32>,
+    ) -> Result<String, JsValue> {
         let view = self.running.with(|app, _| app.view());
         let result = self
             .running
             .suspend(async |gpu: &Gpu, state: &mut State| {
                 let mut viewport = Viewport::new(&gpu.renderer, width, height);
+                viewport.set_render_scale(&gpu.renderer, scale.unwrap_or(1.0));
                 let mut scene = state.scene.clone();
                 scene.camera = view.camera(&scene.camera, width as f32 / height as f32);
                 render_engine_web::timing::frame_times(
@@ -307,6 +371,7 @@ impl ShooterShowcase {
             "view": view.tag(),
             "width": width,
             "height": height,
+            "renderScale": scale.unwrap_or(1.0),
             "frames": result.frames,
             "gpuMs": result.gpu_ms,
             "prepareMs": result.prepare_ms,

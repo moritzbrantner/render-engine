@@ -59,6 +59,7 @@ mod particle_sim;
 pub mod particles;
 pub mod quality;
 mod readback;
+pub mod render_scale;
 pub mod renderer;
 pub mod scene;
 mod sky;

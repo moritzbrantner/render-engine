@@ -249,13 +249,15 @@ pub(super) fn water_lighting_entries(
     out
 }
 
-/// The tone-mapping shader's `METHOD` constant.
-pub(super) fn tonemap_index(t: Tonemapping) -> usize {
-    match t {
-        Tonemapping::AcesFitted => 0,
-        Tonemapping::TonyMcMapface => 1,
-        Tonemapping::AgX => 2,
-    }
+/// The tone-mapping pipeline: the shader's `METHOD` constant, plus 3 for a scene rendered below
+/// the output's size (#203).
+pub(super) fn tonemap_index(t: Tonemapping, scaled: bool) -> usize {
+    3 * usize::from(scaled)
+        + match t {
+            Tonemapping::AcesFitted => 0,
+            Tonemapping::TonyMcMapface => 1,
+            Tonemapping::AgX => 2,
+        }
 }
 
 impl Renderer {
@@ -592,7 +594,7 @@ impl Renderer {
                     binding: 0,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
@@ -622,14 +624,20 @@ impl Renderer {
                 bind_group_layouts: &[Some(&tonemap_layout)],
                 immediate_size: 0,
             });
-        let tonemap_pipelines = [0.0, 1.0, 2.0].map(|method| {
-            let constants = [("METHOD", method)];
+        // Per operator, at the output's size and then scaled (`tonemap_index`).
+        let tonemap_pipelines = std::array::from_fn(|i| {
+            let constants = [("METHOD", (i % 3) as f64)];
+            let (vs, fs) = if i < 3 {
+                ("tonemap_vs", "tonemap_fs")
+            } else {
+                ("tonemap_scaled_vs", "tonemap_scaled_fs")
+            };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("tonemap"),
                 layout: Some(&tonemap_pipeline_layout),
                 vertex: wgpu::VertexState {
                     module: &tonemap_shader,
-                    entry_point: Some("tonemap_vs"),
+                    entry_point: Some(vs),
                     compilation_options: Default::default(),
                     buffers: &[],
                 },
@@ -638,7 +646,7 @@ impl Renderer {
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &tonemap_shader,
-                    entry_point: Some("tonemap_fs"),
+                    entry_point: Some(fs),
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &constants,
                         ..Default::default()
