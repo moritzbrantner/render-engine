@@ -8,6 +8,13 @@
 //! of the 8-bit channels, share of pixels off by more than 8/255). Writes
 //! `target/virtual_geometry/<view>.<mode>.png`. One JSON line per run.
 //!
+//! Each cut runs twice: selected and culled by the walks in `prepare` (`"select":"cpu"`, the
+//! reference) and by the compute pass (`"select":"gpu"`, `CutSelection::Gpu`, #195, where the
+//! device can). A GPU run counts its triangles and draws from a readback of what the pass
+//! wrote (`indirectDraws`: the draws inside its multi-draws) and adds the pass's own share of
+//! the GPU time (`cutPassMs`), its buffers (`gpuCutBytes`) and the pixels that differ at all
+//! from the CPU run's frame (`differsFromCpu`).
+//!
 //! `cargo run --release --example virtual_geometry [-- --levels N]` (default 7: 1024 × 1024
 //! quads, 2.1 M source triangles, over 512 m).
 
@@ -20,7 +27,7 @@ use render_engine::{
     material::StandardMaterial,
     renderer::Viewport,
     scene::*,
-    virtual_geometry::VirtualGeometry,
+    virtual_geometry::{CutSelection, VirtualGeometry},
     world::{Instance, ShadowCasting, World},
 };
 use std::time::Instant;
@@ -139,12 +146,19 @@ fn main() {
             Vec3::new(0.0, 25.0, 0.0),
         ),
     ];
+    let (cpu, on_gpu) = (CutSelection::Cpu, CutSelection::Gpu);
     let modes = [
-        ("source", VirtualGeometry::Off),
-        ("1px", VirtualGeometry::Cut { pixels: 1.0 }),
-        ("2px", VirtualGeometry::Cut { pixels: 2.0 }),
-        ("4px", VirtualGeometry::Cut { pixels: 4.0 }),
+        ("source", VirtualGeometry::Off, cpu),
+        ("1px", VirtualGeometry::Cut { pixels: 1.0 }, cpu),
+        ("1px", VirtualGeometry::Cut { pixels: 1.0 }, on_gpu),
+        ("2px", VirtualGeometry::Cut { pixels: 2.0 }, cpu),
+        ("2px", VirtualGeometry::Cut { pixels: 2.0 }, on_gpu),
+        ("4px", VirtualGeometry::Cut { pixels: 4.0 }, cpu),
+        ("4px", VirtualGeometry::Cut { pixels: 4.0 }, on_gpu),
     ];
+    if !renderer.supports_gpu_cut() {
+        eprintln!("this device cannot select a cut on the GPU: CPU runs only");
+    }
     let out = std::path::Path::new("target/virtual_geometry");
     std::fs::create_dir_all(out).expect("output directory");
     let target = device.create_texture(&wgpu::TextureDescriptor {
@@ -165,15 +179,44 @@ fn main() {
     for (name, eye, look) in views {
         let scene = scene(eye, look);
         let mut source: Option<Frame> = None;
-        for (mode_name, mode) in modes {
+        // The CPU run's frame of the same budget.
+        let mut reference: Option<Frame> = None;
+        for (mode_name, mode, select) in modes {
             let mut viewport = Viewport::new(renderer, WIDTH, HEIGHT);
             viewport.set_virtual_geometry(mode);
+            if viewport.set_cut_selection(renderer, select).is_err() {
+                continue;
+            }
             let frame = gpu
                 .render(&mut viewport, &world, &scene, &instances)
                 .expect("a frame");
             let work = viewport.work();
+            let on_gpu = select == CutSelection::Gpu;
+            // What the compute pass drew, per view.
+            let drawn = pollster::block_on(renderer.read_gpu_cut(&viewport)).unwrap_or_default();
+            let (triangles, shadow_triangles, indirect_draws) = if on_gpu {
+                (
+                    drawn[0].triangles,
+                    drawn[1..].iter().map(|v| v.triangles).sum(),
+                    drawn.iter().map(|v| v.draws).sum::<u32>(),
+                )
+            } else {
+                (work.cpu_triangles, work.cpu_shadow_triangles, 0)
+            };
+            let differs = match (&reference, on_gpu) {
+                (Some(cpu), true) => cpu
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(frame.rgba.as_chunks::<4>().0)
+                    .filter(|(a, b)| a != b)
+                    .count(),
+                _ => 0,
+            };
+            let select_name = if on_gpu { "gpu" } else { "cpu" };
             image::save_buffer(
-                out.join(format!("{name}.{mode_name}.png")),
+                out.join(format!("{name}.{mode_name}.{select_name}.png")),
                 &frame.rgba,
                 WIDTH,
                 HEIGHT,
@@ -201,25 +244,32 @@ fn main() {
                     .poll(wgpu::PollType::wait_indefinitely())
                     .expect("device poll");
             }
-            let gpu_ms = gpu
-                .gpu_frame_times(&mut viewport, &mut world, &scene, &instances, FRAMES, None)
-                .map(|t| format!("{:.3}", median(t.total)))
-                .unwrap_or_else(|_| "null".into());
+            let times =
+                gpu.gpu_frame_times(&mut viewport, &mut world, &scene, &instances, FRAMES, None);
+            // The compute pass alone, of the passes' total.
+            let cut_pass = viewport.pass_labels().iter().position(|l| *l == "gpu cut");
+            let (gpu_ms, cut_pass_ms) = times.map_or(("null".into(), "null".into()), |t| {
+                let pass = cut_pass.map_or(0.0, |p| {
+                    median(t.passes.iter().map(|frame| frame[p]).collect())
+                });
+                (format!("{:.3}", median(t.total)), format!("{pass:.3}"))
+            });
             println!(
-                "{{\"view\":\"{name}\",\"mode\":\"{mode_name}\",\"gpuMs\":{gpu_ms},\"prepareMs\":{:.3},\"encodeMs\":{:.3},\"clusters\":{},\"cutTriangles\":{},\"sourceTriangles\":{},\"triangles\":{},\"shadowTriangles\":{},\"draws\":{},\"shadowDraws\":{},\"merged\":{},\"meanDiff\":{mean:.3},\"pixelsOff\":{off:.4}}}",
+                "{{\"view\":\"{name}\",\"mode\":\"{mode_name}\",\"select\":\"{select_name}\",\"gpuMs\":{gpu_ms},\"cutPassMs\":{cut_pass_ms},\"prepareMs\":{:.3},\"encodeMs\":{:.3},\"clusters\":{},\"cutTriangles\":{},\"sourceTriangles\":{},\"triangles\":{triangles},\"shadowTriangles\":{shadow_triangles},\"draws\":{},\"shadowDraws\":{},\"indirectDraws\":{indirect_draws},\"merged\":{},\"meanDiff\":{mean:.3},\"pixelsOff\":{off:.4},\"differsFromCpu\":{differs},\"gpuCutBytes\":{}}}",
                 median(prepare),
                 median(encode),
                 work.virtual_clusters,
                 work.virtual_triangles,
                 work.virtual_source_triangles,
-                work.cpu_triangles,
-                work.cpu_shadow_triangles,
                 work.draws,
                 work.shadow_draws,
                 work.virtual_draws_merged,
+                viewport.memory().gpu_cut_bytes,
             );
             if source.is_none() {
                 source = Some(frame);
+            } else if !on_gpu {
+                reference = Some(frame);
             }
         }
     }

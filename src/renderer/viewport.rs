@@ -5,6 +5,7 @@ use super::{
     clustered::{ClusterConfig, ClusteredLightingUnsupported, ClusteredLights, LightAssignment},
     gpu::{FrameUniform, InstanceData},
     gpu_culling::GpuCulling,
+    gpu_cut::{GpuCut, GpuCutUnsupported},
     retained::RetainedInstances,
 };
 use crate::{
@@ -12,6 +13,7 @@ use crate::{
     particle_pass::ParticleFrame,
     scene::{Cubemap, Tonemapping},
     sky::SkyTargets,
+    virtual_geometry::CutSelection,
     world::{MaterialId, MeshId, TextureId, World},
 };
 use glam::Vec3;
@@ -129,6 +131,8 @@ pub struct Viewport {
     pub(super) work: PrepareWork,
     /// The opt-in GPU compaction path's state; `None` is the reference CPU path.
     pub(super) gpu_culling: Option<GpuCulling>,
+    /// The opt-in GPU selection of the cut (`CutSelection::Gpu`); `None` selects it on the CPU.
+    pub(super) gpu_cut: Option<GpuCut>,
     /// The clustered light assignment's state (the default); `None` is the per-fragment loop.
     pub(super) clustered: Option<ClusteredLights>,
     /// A pipeline-statistics query set the main pass writes (`FRAGMENT_SHADER_INVOCATIONS`,
@@ -176,6 +180,10 @@ pub struct ViewportMemory {
     pub gpu_buffer_bytes: u64,
     /// GPU buffers only [`Culling::GpuIndirect`] adds: group and view tables, indirect arguments.
     pub gpu_culling_bytes: u64,
+    /// GPU buffers only [`CutSelection::Gpu`](crate::virtual_geometry::CutSelection::Gpu) adds:
+    /// instance and view rows, the selected groups, indirect arguments and their counts. The
+    /// indirect arguments reserve a draw per cluster of each instance's largest cut and view.
+    pub gpu_cut_bytes: u64,
     /// GPU buffers only [`LightAssignment::Clustered`] adds: its uniform, cluster table and
     /// index list.
     pub clustered_lighting_bytes: u64,
@@ -232,6 +240,12 @@ pub struct PrepareWork {
     /// Cluster draws merged into the one before them over the views: a cut's clusters of one
     /// instance whose indices follow on, drawn as one range.
     pub virtual_draws_merged: u32,
+    /// With [`CutSelection::Gpu`](crate::virtual_geometry::CutSelection::Gpu): the tests the
+    /// compute pass runs in place of the walks, a group per instance plus a cluster per
+    /// instance and view. The cut it selects is then known only after the GPU ran
+    /// ([`Renderer::read_gpu_cut`]): [`Self::virtual_clusters`], [`Self::virtual_triangles`]
+    /// and [`Self::virtual_groups_tested`] count the instances selected on the CPU alone.
+    pub virtual_gpu_tests: u64,
     /// Instance and view pairs the [`Culling::GpuIndirect`] compute pass tests (the GPU's
     /// share of the bounds tests); zero on the CPU path.
     pub gpu_bounds_tests: u64,
@@ -510,6 +524,20 @@ pub(super) struct Draw {
     ///
     /// [`VirtualGeometry::Cut`]: crate::virtual_geometry::VirtualGeometry::Cut
     pub(super) indices: Option<Range<u32>>,
+    /// A cut the compute pass selects: its indirect draws.
+    pub(super) cut: Option<CutDraw>,
+}
+
+/// The draws of a GPU-selected cut ([`CutSelection::Gpu`]): on a group, `args` is its batch;
+/// on a culled draw, its first indirect draw, with `count` its count's slot and `max` the most
+/// it can have.
+///
+/// [`CutSelection::Gpu`]: crate::virtual_geometry::CutSelection::Gpu
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CutDraw {
+    pub(super) args: u32,
+    pub(super) count: u32,
+    pub(super) max: u32,
 }
 
 impl Draw {
@@ -569,6 +597,7 @@ impl Viewport {
             overlay_data: Vec::new(),
             work: PrepareWork::default(),
             gpu_culling: None,
+            gpu_cut: None,
             // The default: clustered where the device supports it, else the reference loop.
             clustered: ClusteredLights::new(renderer, ClusterConfig::default()).ok(),
             fragment_statistics: None,
@@ -608,9 +637,6 @@ impl Viewport {
         self.fragment_statistics = query_set;
     }
 
-    /// Selects where frustum culling runs from the next [`Renderer::prepare`] on. Fails, and
-    /// leaves the viewport on [`Culling::Cpu`], where the device lacks what
-    /// [`Culling::GpuIndirect`] needs ([`Renderer::supports_gpu_culling`]).
     /// Draws cluster meshes ([`World::add_cluster_mesh`]) at a cut chosen per instance and frame
     /// from the camera ([`VirtualGeometry::Cut`]), or as ordinary meshes of their source clusters
     /// ([`VirtualGeometry::Off`], the default). An experiment (#165), not the production path;
@@ -626,6 +652,39 @@ impl Viewport {
         self.virtual_geometry
     }
 
+    /// Selects where a cut ([`VirtualGeometry::Cut`]) is chosen and culled for each view from
+    /// the next [`Renderer::prepare`] on. Fails, and leaves the viewport on
+    /// [`CutSelection::Cpu`], where the device lacks what [`CutSelection::Gpu`] needs
+    /// ([`Renderer::supports_gpu_cut`]).
+    ///
+    /// [`VirtualGeometry::Cut`]: crate::virtual_geometry::VirtualGeometry::Cut
+    pub fn set_cut_selection(
+        &mut self,
+        renderer: &Renderer,
+        selection: CutSelection,
+    ) -> Result<(), GpuCutUnsupported> {
+        self.gpu_cut = None;
+        if selection == CutSelection::Gpu {
+            if !renderer.supports_gpu_cut() {
+                return Err(GpuCutUnsupported);
+            }
+            self.gpu_cut = Some(GpuCut::new(&renderer.device));
+        }
+        Ok(())
+    }
+
+    /// Where this viewport's cuts are selected.
+    pub fn cut_selection(&self) -> CutSelection {
+        if self.gpu_cut.is_some() {
+            CutSelection::Gpu
+        } else {
+            CutSelection::Cpu
+        }
+    }
+
+    /// Selects where frustum culling runs from the next [`Renderer::prepare`] on. Fails, and
+    /// leaves the viewport on [`Culling::Cpu`], where the device lacks what
+    /// [`Culling::GpuIndirect`] needs ([`Renderer::supports_gpu_culling`]).
     pub fn set_culling(
         &mut self,
         renderer: &Renderer,
@@ -682,7 +741,7 @@ impl Viewport {
     }
 
     /// One label per timed pass, in the order [`Renderer::encode`] writes their timestamps: the
-    /// sky's compute passes, the GPU culling pass, the shadow passes, the main pass (three parts
+    /// sky's compute passes, the GPU culling pass, the GPU cut's pass, the shadow passes, the main pass (three parts
     /// with a sky, a `water` part before the transparent one when water is visible, then the
     /// particle pass when a soft emitter draws), tone mapping and the blit.
     pub fn pass_labels(&self) -> Vec<&'static str> {
@@ -690,6 +749,9 @@ impl Viewport {
         let mut labels = vec!["sky"; sky_passes];
         if self.gpu_culling.is_some() {
             labels.push("gpu culling");
+        }
+        if self.gpu_cut.is_some() {
+            labels.push("gpu cut");
         }
         labels.extend(self.shadow_passes.iter().map(|_| "shadow"));
         match (self.sky.is_some(), self.water.is_some()) {
@@ -722,6 +784,7 @@ impl Viewport {
                 .gpu_culling
                 .as_ref()
                 .map_or(0, GpuCulling::buffer_bytes),
+            gpu_cut_bytes: self.gpu_cut.as_ref().map_or(0, GpuCut::buffer_bytes),
             clustered_lighting_bytes: self.clustered.as_ref().map_or(0, ClusteredLights::memory),
             cpu_scratch_bytes: (self.draw_keys.capacity() * std::mem::size_of::<DrawKey>()
                 + self.frame_keys.capacity() * std::mem::size_of::<DrawKey>()

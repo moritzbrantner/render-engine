@@ -48,6 +48,7 @@ pub use glam;
 pub use wgpu;
 
 mod cull;
+mod cut_tables;
 pub mod headless;
 pub mod ktx;
 pub mod material;

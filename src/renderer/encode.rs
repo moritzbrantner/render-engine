@@ -114,8 +114,16 @@ impl Renderer {
                     pass.set_index_buffer(slab.indices.slice(..), wgpu::IndexFormat::Uint32);
                     slab_bound = Some((at.slab, surface));
                 }
-                match (d.gpu, indirect) {
-                    (Some(slot), Some(buffer)) => pass.draw_indexed_indirect(
+                match (d.cut, &viewport.gpu_cut, d.gpu, indirect) {
+                    // A GPU-selected cut: the draws its compute pass counted.
+                    (Some(cut), Some(gpu), ..) => pass.multi_draw_indexed_indirect_count(
+                        gpu.args_buffer(),
+                        u64::from(cut.args) * gpu_culling::INDIRECT_STRIDE,
+                        gpu.counts_buffer(),
+                        u64::from(cut.count) * 4,
+                        cut.max,
+                    ),
+                    (_, _, Some(slot), Some(buffer)) => pass.draw_indexed_indirect(
                         buffer,
                         u64::from(slot) * gpu_culling::INDIRECT_STRIDE,
                     ),
@@ -138,6 +146,9 @@ impl Renderer {
             sky.encode_luts(encoder, &self.sky, &stamps);
         }
         if let Some(gpu) = &viewport.gpu_culling {
+            gpu.encode(encoder, &stamps);
+        }
+        if let Some(gpu) = &viewport.gpu_cut {
             gpu.encode(encoder, &stamps);
         }
 

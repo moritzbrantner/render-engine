@@ -10,9 +10,9 @@ use render_engine::{
     headless::{Frame, Headless},
     material::StandardMaterial,
     mesh::{MeshData, Shape},
-    renderer::{PrepareWork, Viewport},
+    renderer::{GpuCutView, PrepareWork, Viewport},
     scene::*,
-    virtual_geometry::{ClusterError, VirtualGeometry},
+    virtual_geometry::{ClusterError, CutSelection, VirtualGeometry},
     world::{Instance, MaterialId, MeshId, ShadowCasting, World},
 };
 
@@ -109,6 +109,75 @@ fn render(
     (frame, viewport.work())
 }
 
+/// The same frame with the cut selected and culled by the compute pass (`CutSelection::Gpu`,
+/// #195), and what each view drew of it; `None` where the device cannot.
+fn render_on_gpu(
+    f: &Fixture,
+    mode: VirtualGeometry,
+    scene: &Scene,
+    instances: &[Instance],
+) -> Option<(Frame, PrepareWork, Vec<GpuCutView>)> {
+    let renderer = f.gpu.renderer();
+    let mut viewport = Viewport::new(renderer, SIZE, SIZE);
+    viewport.set_virtual_geometry(mode);
+    if viewport
+        .set_cut_selection(renderer, CutSelection::Gpu)
+        .is_err()
+    {
+        assert!(!renderer.supports_gpu_cut());
+        assert_eq!(viewport.cut_selection(), CutSelection::Cpu);
+        eprintln!("skipped: the device cannot select a cut on the GPU");
+        return None;
+    }
+    assert_eq!(viewport.cut_selection(), CutSelection::Gpu);
+    let frame = f
+        .gpu
+        .render(&mut viewport, &f.world, scene, instances)
+        .unwrap();
+    let views = pollster::block_on(renderer.read_gpu_cut(&viewport)).expect("a readback");
+    Some((frame, viewport.work(), views))
+}
+
+/// The compute pass drew what the CPU path draws: the same frame bit for bit, and the same
+/// triangles in the camera's view and over the shadow views.
+fn assert_same_cut(
+    f: &Fixture,
+    mode: VirtualGeometry,
+    scene: &Scene,
+    instances: &[Instance],
+    at: &str,
+) {
+    let (cpu, w) = render(f, mode, scene, instances);
+    let Some((gpu, wg, views)) = render_on_gpu(f, mode, scene, instances) else {
+        return;
+    };
+    assert_eq!(differing(&cpu, &gpu), 0, "{at}: the frames differ");
+    assert_eq!(views.len() as u32, w.views, "{at}");
+    // The GPU path still counts the ordinary meshes' triangles on the CPU.
+    assert_eq!(
+        views[0].triangles + wg.cpu_triangles,
+        w.cpu_triangles,
+        "{at}: {views:?}"
+    );
+    let shadows: u64 = views[1..].iter().map(|v| v.triangles).sum();
+    assert_eq!(
+        shadows + wg.cpu_shadow_triangles,
+        w.cpu_shadow_triangles,
+        "{at}: {views:?}"
+    );
+    // `prepare` selected nothing itself.
+    assert_eq!(
+        (wg.virtual_clusters, wg.virtual_groups_tested),
+        (0, 0),
+        "{at}"
+    );
+    assert_eq!(
+        wg.virtual_source_triangles, w.virtual_source_triangles,
+        "{at}"
+    );
+    assert!(wg.virtual_gpu_tests > 0, "{at}");
+}
+
 fn differing(a: &Frame, b: &Frame) -> usize {
     let (a, b) = (a.rgba.as_chunks::<4>().0, b.rgba.as_chunks::<4>().0);
     a.iter().zip(b).filter(|(x, y)| x != y).count()
@@ -141,6 +210,13 @@ fn off_draws_the_source_as_an_ordinary_mesh_and_a_zero_budget_the_same() {
     assert_eq!(w_zero.cpu_triangles, f.source_triangles);
     assert_eq!(holes(&off), 0, "the terrain fills the view");
     assert_eq!(differing(&off, &zero), 0);
+    // The compute pass selects the same: every source cluster, in the frame of Off bit for bit.
+    let zero_px = VirtualGeometry::Cut { pixels: 0.0 };
+    if let Some((gpu, _, views)) = render_on_gpu(&f, zero_px, &view, &instances) {
+        assert_eq!(views[0].triangles, f.source_triangles, "{views:?}");
+        assert_eq!(differing(&off, &gpu), 0);
+    }
+    assert_same_cut(&f, zero_px, &view, &instances, "0 px");
 }
 
 #[test]
@@ -175,6 +251,7 @@ fn a_cut_draws_fewer_triangles_far_away_without_cracks_in_any_view() {
             // Each view draws what of the cut it sees: at most all of it, in each cascade.
             assert!(w.cpu_triangles <= w.virtual_triangles, "{at}");
             assert!(w.cpu_shadow_triangles <= 4 * w.virtual_triangles, "{at}");
+            assert_same_cut(&f, VirtualGeometry::Cut { pixels }, &view, &instances, &at);
         }
     }
 }
@@ -195,6 +272,7 @@ fn cluster_meshes_mix_with_ordinary_meshes_and_listed_with_retained() {
     let mode = VirtualGeometry::Cut { pixels: 1.0 };
     let (a, wa) = render(&f, mode, &view, &listed);
     assert!(wa.virtual_clusters > 0);
+    assert_same_cut(&f, mode, &view, &listed, "listed");
     assert_eq!(
         wa.cpu_triangles,
         wa.virtual_triangles + 12,
@@ -203,6 +281,7 @@ fn cluster_meshes_mix_with_ordinary_meshes_and_listed_with_retained() {
     // The same terrain retained.
     let id = f.world.add_instance(terrain(&f, Vec3::ZERO));
     let (b, wb) = render(&f, mode, &view, &[box_on_top]);
+    assert_same_cut(&f, mode, &view, &[box_on_top], "retained");
     f.world.remove_instance(id);
     assert_eq!(
         (wb.virtual_clusters, wb.virtual_triangles, wb.cpu_triangles),
@@ -251,6 +330,8 @@ fn a_cut_mixing_levels_across_an_oblique_view_has_no_cracks() {
     for pixels in [0.25, 0.5, 1.0, 2.0, 4.0, 8.0] {
         let (cut, w) = render(&f, VirtualGeometry::Cut { pixels }, &view, &instances);
         assert_eq!(cracks(&source, &cut), 0, "{pixels} px");
+        let mode = VirtualGeometry::Cut { pixels };
+        assert_same_cut(&f, mode, &view, &instances, &format!("{pixels} px"));
         // Neither all source nor a single root: levels mix along the view.
         // (A single level would be 4^k clusters.)
         if w.virtual_triangles < source_triangles && !uniform.contains(&w.virtual_clusters) {
@@ -288,4 +369,185 @@ fn views_cull_the_cut_by_cluster_and_merge_neighbours() {
         (w.virtual_groups_tested as usize) < large.clusters.len() / 4,
         "{w:?}"
     );
+}
+
+/// `CutSelection::Gpu` (#195) against the CPU path on what the walks differ by: several
+/// instances of two cluster meshes, scaled, turned and mirrored, some casting into no view or
+/// the first cascade alone, under a sun, a shadowed spot light and a shadowed point light (a
+/// light's range and six more views), beside an ordinary mesh.
+#[test]
+fn the_compute_pass_selects_and_culls_the_cut_of_the_walks() {
+    let Some(mut f) = fixture() else { return };
+    let large = f
+        .world
+        .add_cluster_mesh(&heightfield::build(8, 5, 0.5))
+        .unwrap();
+    let masked = f.world.add_material(&StandardMaterial {
+        alpha_mode: render_engine::material::AlphaMode::Mask(0.5),
+        double_sided: true,
+        ..StandardMaterial::default()
+    });
+    let cube = f.world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
+    let place = |mesh, material, m: Mat4, shadow| Instance {
+        mesh,
+        material,
+        world_from_local: m,
+        skin: None,
+        shadow,
+    };
+    let first_cascade = ShadowCasting {
+        sun_cascades: 1,
+        ..ShadowCasting::ALL
+    };
+    let instances = [
+        place(large, f.material, Mat4::IDENTITY, ShadowCasting::ALL),
+        place(
+            f.terrain,
+            f.material,
+            Mat4::from_translation(Vec3::new(-30.0, 9.0, 10.0))
+                * Mat4::from_rotation_y(0.6)
+                * Mat4::from_scale(Vec3::new(1.5, 3.0, 0.75)),
+            first_cascade,
+        ),
+        place(
+            f.terrain,
+            masked,
+            Mat4::from_translation(Vec3::new(25.0, 12.0, 20.0))
+                * Mat4::from_rotation_x(0.4)
+                * Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)),
+            ShadowCasting::ALL,
+        ),
+        place(
+            large,
+            f.material,
+            Mat4::from_translation(Vec3::new(0.0, 30.0, -90.0))
+                * Mat4::from_scale(Vec3::splat(0.4)),
+            ShadowCasting::NONE,
+        ),
+        place(
+            cube,
+            f.material,
+            Mat4::from_translation(Vec3::new(0.0, 14.0, 20.0)),
+            ShadowCasting::ALL,
+        ),
+    ];
+    let mut view = scene(Vec3::new(6.0, 26.0, 75.0), Vec3::new(0.0, 4.0, -20.0));
+    view.point_lights.push(PointLight {
+        position: Vec3::new(-20.0, 16.0, 15.0),
+        range: 40.0,
+        shadows: Some(LightShadows::POINT),
+        ..PointLight::default()
+    });
+    view.spot_lights.push(SpotLight {
+        position: Vec3::new(20.0, 30.0, 30.0),
+        direction: Vec3::new(-0.2, -1.0, -0.3),
+        range: 70.0,
+        shadows: Some(LightShadows::SPOT),
+        ..SpotLight::default()
+    });
+    for pixels in [0.0, 0.5, 1.0, 3.0, 8.0] {
+        let mode = VirtualGeometry::Cut { pixels };
+        assert_same_cut(&f, mode, &view, &instances, &format!("{pixels} px"));
+    }
+    // The same with the instances retained, and with the ordinary instances culled by the #71
+    // compute pass beside the cut's.
+    let ids: Vec<_> = instances.iter().map(|i| f.world.add_instance(*i)).collect();
+    let mode = VirtualGeometry::Cut { pixels: 1.0 };
+    assert_same_cut(&f, mode, &view, &[], "retained");
+    let renderer = f.gpu.renderer();
+    let (cpu, _) = render(&f, mode, &view, &[]);
+    let mut viewport = Viewport::new(renderer, SIZE, SIZE);
+    viewport.set_virtual_geometry(mode);
+    if viewport
+        .set_cut_selection(renderer, CutSelection::Gpu)
+        .is_ok()
+        && viewport
+            .set_culling(renderer, render_engine::renderer::Culling::GpuIndirect)
+            .is_ok()
+    {
+        let both = f.gpu.render(&mut viewport, &f.world, &view, &[]).unwrap();
+        assert_eq!(differing(&cpu, &both), 0, "with GPU culling");
+        // A second frame reuses the buffers: nothing is allocated, and the frame is the same.
+        let again = f.gpu.render(&mut viewport, &f.world, &view, &[]).unwrap();
+        assert_eq!(viewport.work().allocations, 0);
+        assert_eq!(differing(&cpu, &again), 0, "a second frame");
+    }
+    for id in ids {
+        f.world.remove_instance(id);
+    }
+}
+
+/// A cut's clusters draw with the opaque instances, before the blended ones: a blended
+/// instance in front of a cluster mesh blends over it, as with virtual geometry off.
+#[test]
+fn a_blended_instance_blends_over_a_cut() {
+    let Some(mut f) = fixture() else { return };
+    let glass = f.world.add_material(&StandardMaterial {
+        base_color: glam::Vec4::new(0.1, 0.9, 0.2, 0.5),
+        alpha_mode: render_engine::material::AlphaMode::Blend,
+        ..StandardMaterial::default()
+    });
+    let cube = f.world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
+    let view = scene(Vec3::new(0.0, 30.0, 18.0), Vec3::ZERO);
+    let instances = [
+        terrain(&f, Vec3::ZERO),
+        Instance {
+            mesh: cube,
+            material: glass,
+            world_from_local: Mat4::from_translation(Vec3::new(0.0, 12.0, 0.0))
+                * Mat4::from_scale(Vec3::new(12.0, 0.2, 12.0)),
+            skin: None,
+            shadow: ShadowCasting::NONE,
+        },
+    ];
+    let (off, _) = render(&f, VirtualGeometry::Off, &view, &instances);
+    let zero = VirtualGeometry::Cut { pixels: 0.0 };
+    let (cut, _) = render(&f, zero, &view, &instances);
+    assert_eq!(differing(&off, &cut), 0, "the walks' cut");
+    if let Some((gpu, ..)) = render_on_gpu(&f, zero, &view, &instances) {
+        assert_eq!(differing(&off, &gpu), 0, "the compute pass's cut");
+    }
+}
+
+/// A device without counted multi-draws (a browser's WebGPU, Metal) refuses
+/// `CutSelection::Gpu`: the viewport stays on the walks and draws the same cut.
+#[test]
+fn a_device_without_counted_multi_draws_selects_on_the_cpu() {
+    let Ok(gpu) = Headless::without(wgpu::Features::MULTI_DRAW_INDIRECT_COUNT) else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let renderer = gpu.renderer();
+    assert!(!renderer.supports_gpu_cut());
+    let mut world = World::new(renderer);
+    let material = world.add_material(&StandardMaterial::default());
+    let mesh = world
+        .add_cluster_mesh(&heightfield::build(8, 3, 0.5))
+        .unwrap();
+    let instances = [Instance {
+        mesh,
+        material,
+        world_from_local: Mat4::IDENTITY,
+        skin: None,
+        shadow: ShadowCasting::ALL,
+    }];
+    let view = scene(Vec3::new(0.0, 45.0, 0.01), Vec3::ZERO);
+    let mut frames = Vec::new();
+    for ask in [false, true] {
+        let mut viewport = Viewport::new(renderer, SIZE, SIZE);
+        viewport.set_virtual_geometry(VirtualGeometry::Cut { pixels: 2.0 });
+        if ask {
+            let refused = viewport.set_cut_selection(renderer, CutSelection::Gpu);
+            assert_eq!(refused, Err(render_engine::renderer::GpuCutUnsupported));
+        }
+        assert_eq!(viewport.cut_selection(), CutSelection::Cpu);
+        frames.push(
+            gpu.render(&mut viewport, &world, &view, &instances)
+                .unwrap(),
+        );
+        assert!(viewport.work().virtual_clusters > 0);
+        assert_eq!(viewport.work().virtual_gpu_tests, 0);
+        assert!(pollster::block_on(renderer.read_gpu_cut(&viewport)).is_none());
+    }
+    assert_eq!(differing(&frames[0], &frames[1]), 0);
 }
