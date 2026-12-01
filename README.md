@@ -60,6 +60,8 @@ and GPU frame time. See [technical decisions](docs/technical-decisions.md).
   numbers of the CI run, and per scenario render-engine | Bevy | FLIP side by side, swipe and
   toggle. The GPU-time table comes from the latest committed local run
   (`bash scripts/record-local-gpu.sh` on the RTX 3060 Ti writes `docs/oracle-local-gpu.json`).
+  `materials.html` shows the procedural material benchmark, and `materials/report.json` with
+  `materials/schema.json` serve it to asset-tooling ([material benchmark](docs/material-bench.md)).
   Preview locally with `bash scripts/build-pages.sh` and any static server on `pages-dist/`.
 
 ## Example

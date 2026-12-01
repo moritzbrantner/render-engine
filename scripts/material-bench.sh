@@ -46,6 +46,9 @@ attempt() {
 
 if [[ -z "${MATERIAL_BENCH_RECORD_ONLY:-}" ]]; then
   rm -f "$out"/*.json "$out"/*.err "$out"/*.raw "$out"/*.unmeasured
+  # The source revision and day measured, kept for a later re-record.
+  git rev-parse HEAD >"$out/commit"
+  date -u +%Y-%m-%d >"$out/date"
   bash scripts/fetch-kits.sh procedural-materials
   cargo build --release --locked --example material_bench
   (cd web && cargo build --release --locked --target wasm32-unknown-unknown --example material_bench)
@@ -105,12 +108,14 @@ EOF
 )
 
 pin=$(grep -o 'procedural-materials procedural-materials.tar [0-9a-f]*' scripts/fetch-kits.sh | cut -d' ' -f3)
-shopt -s nullglob
-runs=("$out"/*.json)
-unmeasured=("$out"/*.unmeasured)
+runs=() unmeasured=()
+for id in native native-fallback-adapter webgpu-chromium webgpu-firefox webgl2-chromium; do
+  [[ -f "$out/$id.json" ]] && runs+=("$out/$id.json")
+  [[ -f "$out/$id.unmeasured" ]] && unmeasured+=("$out/$id.unmeasured")
+done
 jq -n \
-  --arg commit "$(git rev-parse HEAD)" \
-  --arg date "$(date -u +%Y-%m-%d)" \
+  --arg commit "$(cat "$out/commit")" \
+  --arg date "$(cat "$out/date")" \
   --arg pin "$pin" \
   --arg descriptor "$(sha256sum "$kit/procedural-materials.descriptor.json" | cut -d' ' -f1)" \
   --slurpfile descriptor_json "$kit/procedural-materials.descriptor.json" \
