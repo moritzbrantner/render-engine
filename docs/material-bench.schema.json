@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://moritzbrantner.github.io/render-engine/materials/schema.json",
+  "title": "render-engine procedural material benchmark",
+  "description": "docs/material-bench.json, published as materials/report.json on the report site (#213): asset-tooling's pinned procedural-materials kit transcoded, uploaded and drawn per backend. Written by scripts/material-bench.sh; tests/material_bench_report.rs checks the committed report against this schema. A field is only ever added; renaming or removing one changes `schema`.",
+  "type": "object",
+  "required": ["schema", "commit", "date", "kit", "protocol", "workloads", "encodings", "runs", "unmeasured", "limitations"],
+  "properties": {
+    "schema": { "const": "render-engine-material-bench-v1" },
+    "commit": { "type": "string", "minLength": 40, "description": "render-engine commit the benchmark ran at" },
+    "date": { "type": "string", "minLength": 10 },
+    "kit": {
+      "type": "object",
+      "description": "The release measured, as scripts/fetch-kits.sh pins it",
+      "required": ["release", "repository", "tar", "tar_sha256", "descriptor_sha256", "generator", "materials", "variants"],
+      "properties": {
+        "release": { "const": "procedural-materials" },
+        "repository": { "type": "string" },
+        "tar": { "type": "string" },
+        "tar_sha256": { "$ref": "#/$defs/sha256" },
+        "descriptor_sha256": { "$ref": "#/$defs/sha256" },
+        "generator": {
+          "type": "object",
+          "required": ["name", "version", "sourceSha256"],
+          "properties": { "name": { "type": "string" }, "version": { "type": "integer" }, "sourceSha256": { "$ref": "#/$defs/sha256" } }
+        },
+        "materials": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["key", "material", "family", "label", "metres_per_tile", "preset_sha256"],
+            "properties": {
+              "key": { "type": "string", "description": "the kit's entry key, procedural.<preset id>" },
+              "material": { "type": "string" },
+              "family": { "type": "string" },
+              "label": { "type": "string" },
+              "metres_per_tile": { "type": "number", "minimum": 0 },
+              "preset_sha256": { "$ref": "#/$defs/sha256" }
+            }
+          }
+        },
+        "variants": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["variant", "size", "normal_size"],
+            "properties": { "variant": { "$ref": "#/$defs/variant" }, "size": { "type": "integer" }, "normal_size": { "type": "integer" } }
+          }
+        }
+      }
+    },
+    "protocol": {
+      "type": "object",
+      "required": ["width", "height", "frames", "warmup_ms", "batch_frames", "statistic", "gpu_time", "cpu_time", "lighting"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "frames": { "type": "integer", "minimum": 1 },
+        "warmup_ms": { "type": "number", "minimum": 0 },
+        "batch_frames": { "type": "integer", "minimum": 1 },
+        "statistic": { "type": "string" },
+        "gpu_time": { "type": "string" },
+        "cpu_time": { "type": "string" },
+        "lighting": { "type": "string" }
+      }
+    },
+    "workloads": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "object", "required": ["id", "description"], "properties": { "id": { "$ref": "#/$defs/workload" }, "description": { "type": "string" } } }
+    },
+    "encodings": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "object", "required": ["id", "description"], "properties": { "id": { "$ref": "#/$defs/encoding" }, "description": { "type": "string" } } }
+    },
+    "runs": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/run" } },
+    "unmeasured": {
+      "type": "array",
+      "description": "Backends the benchmark tried on this machine and could not run, with why",
+      "items": { "type": "object", "required": ["id", "reason"], "properties": { "id": { "type": "string" }, "reason": { "type": "string" } } }
+    },
+    "limitations": { "type": "array", "items": { "type": "string" } }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "minLength": 64 },
+    "variant": { "enum": ["default", "2048-normal", "1024"] },
+    "encoding": { "enum": ["rgba8", "bc7"] },
+    "workload": { "enum": ["swatch", "grid", "field"] },
+    "ms": { "type": ["number", "null"], "minimum": 0 },
+    "run": {
+      "type": "object",
+      "required": ["id", "platform", "fallback", "load_before", "adapter", "backend", "driver", "timestamps", "adapter_compression", "transcodes", "results", "skipped"],
+      "properties": {
+        "id": { "type": "string" },
+        "platform": { "enum": ["native", "webgpu", "webgl2"] },
+        "browser": { "type": "string", "description": "browsers only: name and version" },
+        "fallback": { "type": "boolean", "description": "a fallback path: wgpu's fallback (software) adapter, or the WebGL 2 port" },
+        "load_before": { "type": "string", "description": "the machine's 1, 5 and 15 minute load averages before the run" },
+        "adapter": { "type": "string" },
+        "backend": { "type": "string" },
+        "device_type": { "type": ["string", "null"] },
+        "driver": { "type": "string" },
+        "timestamps": { "type": "boolean" },
+        "adapter_compression": {
+          "type": "object",
+          "required": ["bc", "etc2", "astc"],
+          "properties": { "bc": { "type": "boolean" }, "etc2": { "type": "boolean" }, "astc": { "type": "boolean" } }
+        },
+        "transcodes": { "type": "array", "items": { "$ref": "#/$defs/transcode" } },
+        "results": { "type": "array", "items": { "$ref": "#/$defs/result" } },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["variant", "encoding", "reason"],
+            "properties": { "variant": { "$ref": "#/$defs/variant" }, "encoding": { "$ref": "#/$defs/encoding" }, "reason": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "transcode": {
+      "type": "object",
+      "required": ["variant", "encoding", "transcode_ms", "upload_ms"],
+      "properties": {
+        "variant": { "$ref": "#/$defs/variant" },
+        "encoding": { "$ref": "#/$defs/encoding" },
+        "transcode_ms": { "$ref": "#/$defs/ms" },
+        "upload_ms": { "$ref": "#/$defs/ms" },
+        "maps": {
+          "type": "array",
+          "description": "native runs: every map as transcoded",
+          "items": {
+            "type": "object",
+            "required": ["material", "role", "path", "width", "height", "levels", "format", "ktx2_bytes", "gpu_bytes"],
+            "properties": {
+              "material": { "type": "string" },
+              "role": { "enum": ["baseColor", "normal", "orm"] },
+              "path": { "type": "string" },
+              "width": { "type": "integer", "minimum": 1 },
+              "height": { "type": "integer", "minimum": 1 },
+              "levels": { "type": "integer", "minimum": 1 },
+              "format": { "type": "string" },
+              "ktx2_bytes": { "type": "integer", "minimum": 1 },
+              "gpu_bytes": { "type": "integer", "minimum": 1 }
+            }
+          }
+        }
+      }
+    },
+    "result": {
+      "type": "object",
+      "required": ["variant", "encoding", "workload", "material", "instances", "draws", "texture_bytes", "frames", "gpu_ms", "gpu_p95_ms", "gpu_pass_ms", "prepare_ms", "encode_ms", "submit_ms", "wall_ms"],
+      "properties": {
+        "variant": { "$ref": "#/$defs/variant" },
+        "encoding": { "$ref": "#/$defs/encoding" },
+        "workload": { "$ref": "#/$defs/workload" },
+        "material": { "type": ["string", "null"], "description": "the swatch workload's material key; null for grid and field" },
+        "instances": { "type": "integer", "minimum": 1 },
+        "draws": { "type": "integer", "minimum": 1 },
+        "texture_bytes": { "type": "integer", "minimum": 1, "description": "the workload's materials' mip chains as uploaded" },
+        "frames": { "type": "integer", "minimum": 1 },
+        "gpu_ms": { "$ref": "#/$defs/ms" },
+        "gpu_p95_ms": { "$ref": "#/$defs/ms" },
+        "gpu_pass_ms": { "type": "object", "description": "median GPU time per pass label (Viewport::pass_labels); empty where the backend does not time passes" },
+        "prepare_ms": { "$ref": "#/$defs/ms" },
+        "encode_ms": { "$ref": "#/$defs/ms" },
+        "submit_ms": { "$ref": "#/$defs/ms" },
+        "wall_ms": { "$ref": "#/$defs/ms" }
+      }
+    }
+  }
+}
