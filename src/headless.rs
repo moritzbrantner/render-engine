@@ -343,6 +343,130 @@ impl Headless {
         Ok(times)
     }
 
+    /// Measures `frames` frames for calibration ([`crate::calibration`], #211): each frame
+    /// prepares `instances` under `scene` and is encoded and submitted, timed on the CPU
+    /// (`prepare`, `encode` with `finish`, `submit`) and, where the device has timestamps, by
+    /// its passes' GPU time, both for the same frame. Frames go back to back in batches after
+    /// [`WARMUP`], as [`Self::gpu_frame_times`] does; without timestamps each sample's
+    /// `gpu_ms` is `None`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn calibration_frames(
+        &self,
+        viewport: &mut Viewport,
+        world: &World,
+        scene: &Scene,
+        instances: &[Instance],
+        frames: usize,
+    ) -> Result<Vec<crate::calibration::FrameSample>, Error> {
+        use std::time::Instant;
+        self.renderer.prepare(viewport, world, scene, instances);
+        let (width, height) = viewport.size();
+        let target = self.target(width, height);
+        let view = target.create_view(&Default::default());
+        let per_frame = viewport.timestamp_queries();
+        let batch = (wgpu::QUERY_SET_MAX_QUERIES / per_frame.max(1)).clamp(1, BATCH_FRAMES);
+        let count = per_frame * batch;
+        let queries = self.timestamps.then(|| {
+            let size = u64::from(count) * 8;
+            let buffer = |label, usage| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            };
+            (
+                self.device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("calibration timestamps"),
+                    ty: wgpu::QueryType::Timestamp,
+                    count,
+                }),
+                buffer(
+                    "calibration resolve",
+                    wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                ),
+                buffer(
+                    "calibration readback",
+                    wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                ),
+                size,
+            )
+        });
+        // One frame as a consumer runs it; returns its CPU milliseconds.
+        let frame = |viewport: &mut Viewport, first: Option<u32>, resolve: Option<u32>| {
+            let start = Instant::now();
+            self.renderer.prepare(viewport, world, scene, instances);
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            let stamps = queries
+                .as_ref()
+                .zip(first)
+                .map(|((set, ..), first)| FrameTimestamps {
+                    query_set: set,
+                    first,
+                });
+            self.renderer
+                .encode(&mut encoder, viewport, world, &view, stamps);
+            if let (Some((set, resolved, readback, size)), Some(n)) = (&queries, resolve) {
+                encoder.resolve_query_set(set, 0..n * per_frame, resolved, 0);
+                encoder.copy_buffer_to_buffer(resolved, 0, readback, 0, *size);
+            }
+            let buffer = encoder.finish();
+            self.queue.submit([buffer]);
+            start.elapsed().as_secs_f64() * 1e3
+        };
+
+        let warmup = Instant::now();
+        while warmup.elapsed() < WARMUP {
+            for _ in 0..batch {
+                frame(viewport, None, None);
+            }
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+
+        let period = f64::from(self.queue.get_timestamp_period());
+        let mut samples = Vec::with_capacity(frames);
+        while samples.len() < frames {
+            let n = batch.min((frames - samples.len()) as u32);
+            let cpu: Vec<f64> = (0..n)
+                .map(|f| {
+                    let timed = queries.is_some().then_some(f * per_frame);
+                    frame(viewport, timed, (f + 1 == n).then_some(n))
+                })
+                .collect();
+            let gpu: Vec<Option<f64>> = match &queries {
+                Some((_, _, readback, _)) => {
+                    let bytes = self.read(readback)?;
+                    let ticks: &[u64] = bytemuck::cast_slice(&bytes);
+                    ticks
+                        .chunks_exact(per_frame as usize)
+                        .take(n as usize)
+                        .map(|f| {
+                            let spans: u64 = f
+                                .as_chunks::<2>()
+                                .0
+                                .iter()
+                                .map(|[b, e]| e.wrapping_sub(*b))
+                                .sum();
+                            Some(spans as f64 * period / 1e6)
+                        })
+                        .collect()
+                }
+                None => {
+                    let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                    vec![None; n as usize]
+                }
+            };
+            samples.extend(cpu.into_iter().zip(gpu).map(|(cpu, gpu)| {
+                crate::calibration::FrameSample {
+                    cpu_ms: cpu as f32,
+                    gpu_ms: gpu.map(|g| g as f32),
+                }
+            }));
+        }
+        Ok(samples)
+    }
+
     fn read(&self, buffer: &wgpu::Buffer) -> Result<Vec<u8>, Error> {
         let slice = buffer.slice(..);
         let result = std::sync::Arc::new(std::sync::Mutex::new(None));
