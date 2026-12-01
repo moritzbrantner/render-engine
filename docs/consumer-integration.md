@@ -292,7 +292,10 @@ frame.present();
 - **Virtual geometry (opt-in experiment, #165).** `World::add_cluster_mesh` takes a mesh with a
   cluster hierarchy built consumer-side; `Viewport::set_virtual_geometry(VirtualGeometry::Cut {
   pixels })` draws its instances at a cut chosen per frame from the camera, in every view. Off
-  (the default) they are ordinary meshes of their source clusters. Not for the games (ADR 0001);
+  (the default) they are ordinary meshes of their source clusters. `Viewport::set_cut_selection(
+  &renderer, CutSelection::Gpu)` selects and culls the cut in a compute pass instead of in
+  `prepare` (#195); it needs `MULTI_DRAW_INDIRECT_COUNT` and `INDIRECT_FIRST_INSTANCE` on the
+  device and returns `GpuCutUnsupported` without them. Not for the games (ADR 0001);
   see [virtual geometry mode](virtual-geometry-mode.md) for the contract, the measurements and
   what is missing.
 - **Clustered lighting (the default, #94).** `Viewport::new` assigns lights with
@@ -604,7 +607,7 @@ same GPU). "Ran in Chromium" below means those, on that adapter.
 | A read-only depth attachment also bound as a multisampled depth texture | Soft particles (`Emitter::depth_fade`), opt-in | available | core; ran in Chromium and Firefox (#129), on NVIDIA and in Firefox on lavapipe | the opaque depth resolved into a texture after the opaque draws (#130) |
 | Indirect draws with a non-zero `first_instance` | Required by the opt-in `Culling::GpuIndirect`; it stays on the CPU path without it. Measured on the RTX 3060 Ti ([experiment](gpu-driven-experiment.md)) | `INDIRECT_FIRST_INSTANCE` | optional `indirect-first-instance`, present in Chromium on both adapters and in Firefox; the path ran in Chromium and Firefox (#129) with the same images and per-view counts as native | none in WebGL 2 |
 | A fourth bind group and 4 fragment-stage storage buffers | Required by the default `LightAssignment::Clustered`; the viewport falls back to per-fragment without them. Measured on the RTX 3060 Ti ([experiment](forward-plus-experiment.md)) | adapter/limits-dependent | within the WebGPU defaults, 16 on NVIDIA and 10 on SwiftShader in Chromium; the showcase (#128) runs it in Chromium and Firefox on NVIDIA, byte-identical to native; the oracle's `many_lights` (64 lights) passes against Bevy in both (#129), and the async diagnostic readback runs (its counts differ from native, which has `SHADER_EARLY_DEPTH_TEST`) | none in WebGL 2 (no fragment storage buffers) |
-| `multi_draw_*_indirect_count` | Not used by the experiment: with one mesh per run it could only remove empty draws. The RTX 3060 Ti reports it; it would need a shared vertex and index buffer to batch runs | `MULTI_DRAW_INDIRECT_COUNT`, Vulkan 1.2+ and DX12 | none: native-only in wgpu | none in WebGL 2 |
+| `multi_draw_indexed_indirect_count` | Required by the opt-in `CutSelection::Gpu` ([virtual geometry mode](virtual-geometry-mode.md), #195): each view draws the clusters its compute pass counted. Without it the cut is selected on the CPU. Not used by `Culling::GpuIndirect`: with one mesh per run it could only remove empty draws | `MULTI_DRAW_INDIRECT_COUNT`, Vulkan 1.2+ and DX12; on the RTX 3060 Ti and lavapipe | none: native-only in wgpu, so a browser selects the cut on the CPU | none in WebGL 2 |
 
 Without `MULTI_DRAW_INDIRECT_COUNT`, wgpu may emulate multi-draw as a series of `draw_indirect`
 calls, so do not assume it batches submission on every backend. Any new path states the features

@@ -41,10 +41,35 @@ render-engine's side alone, measured on a synthetic terrain.
   merging.
 - `PrepareWork::virtual_clusters`, `virtual_triangles` and `virtual_source_triangles` count the
   cut.
+- `Viewport::set_cut_selection(&renderer, CutSelection::Gpu)` moves the selection and every
+  view's culling into a compute pass (#195). `CutSelection::Cpu`, the walks above, stays the
+  default and the reference.
+  - The world keeps each cluster mesh's groups and clusters in two storage buffers, written by
+    `add_cluster_mesh`.
+  - `prepare` writes one row per cluster mesh instance and the views, nothing per group or
+    cluster.
+  - The pass runs twice (`src/shaders/gpu_cut.wgsl`):
+    - per instance and group, the walk's rule: the group is fine enough (or nothing was
+      simplified into it) and no group above it is;
+    - per instance, cluster and view, the walk's test of the group's sphere against the view.
+      The first of up to 64 drawn clusters whose indices follow on appends their indirect draw.
+  - Each view draws the instances of one mesh, material and face with one
+    `multi_draw_indexed_indirect_count`.
+  - It needs `MULTI_DRAW_INDIRECT_COUNT`, `INDIRECT_FIRST_INSTANCE` and seven storage buffers
+    per shader stage (`Renderer::supports_gpu_cut`). Without them `set_cut_selection` returns
+    `GpuCutUnsupported` and the viewport stays on the CPU. Browsers' WebGPU has no counted
+    multi-draw, so there the cut is always selected on the CPU.
+  - A frame with more than 128 views selects on the CPU, as do the instances beyond 4.19 M
+    groups or clusters in one frame.
+  - `Renderer::read_gpu_cut` reads back each view's draws and triangles, for tests and tools.
+    `PrepareWork::virtual_gpu_tests` counts the pass's tests; the counters of the cut above are
+    zero for it.
+  - The indirect buffer reserves a draw (20 bytes) per cluster of each instance's largest cut
+    and view.
 
 Not with virtual geometry: blended materials and instances with a shadow proxy
-(`ShadowCasting::proxies`), which draw their source. Under `Culling::GpuIndirect` the cut is
-culled on the CPU.
+(`ShadowCasting::proxies`), which draw their source. `Culling::GpuIndirect` (#71) culls the
+ordinary instances; the cut is selected and culled as `CutSelection` says, beside it.
 
 ## Evidence
 
@@ -59,6 +84,14 @@ culled on the CPU.
 - An inconsistent hierarchy is refused.
 - An oblique view draws less than the cut, in fewer draws than clusters, and the walk tests
   fewer than a quarter of the clusters.
+- `CutSelection::Gpu` draws the walks' cut: in each of the tests above, the same frame bit for
+  bit and the same triangles in the camera's view and over the shadow views (read back). Also
+  with several instances of two cluster meshes (scaled, turned, mirrored, alpha-masked, casting
+  into no view or one cascade) under a sun, a shadowed spot light and a shadowed point light,
+  listed and retained, and with `Culling::GpuIndirect` beside it. Passes on the RTX 3060 Ti and
+  on lavapipe.
+- A blended instance in front of a cut blends over it, as with virtual geometry off. (Before
+  #195 a cut's clusters drew after the blended instances in a scene without a sky.)
 
 `examples/virtual_geometry.rs` (`cargo run --release --example virtual_geometry`):
 
@@ -135,12 +168,58 @@ The 2 px runs lie between. What this shows:
 
   At tens to a few hundred draws, `encode` (0.06–0.10 ms) and GPU time stayed within run-to-run
   noise. Fewer draws matter more once many cluster-mesh instances share a frame.
+- **GPU selection and culling (#195, `CutSelection::Gpu`):** the same run with the cut selected
+  and culled by the walks in `prepare` (CPU, the reference) and by the compute pass (GPU).
+  Same terrain (Z-order), views and budgets, RTX 3060 Ti, 2026-12-01, on the shared mesh
+  buffers of #197. Each number is the lowest of three runs' medians; CPU → GPU:
+
+  | view | budget | `prepare` ms | GPU ms (the pass) | draw calls, main + shadow (indirect draws) |
+  | --- | --- | ---: | ---: | ---: |
+  | overview | 1 px | 0.16 → 0.03 | 0.41 → 0.47 (0.054) | 39 → 5 (58) |
+  | overview | 2 px | 0.11 → 0.03 | 0.34 → 0.40 (0.054) | 19 → 5 (29) |
+  | overview | 4 px | 0.09 → 0.03 | 0.33 → 0.38 (0.054) | 32 → 5 (37) |
+  | across | 1 px | 0.55 → 0.03 | 0.75 → 0.82 (0.066) | 222 → 5 (296) |
+  | across | 2 px | 0.36 → 0.03 | 0.63 → 0.69 (0.062) | 189 → 5 (233) |
+  | across | 4 px | 0.26 → 0.03 | 0.55 → 0.60 (0.059) | 161 → 5 (185) |
+  | close | 1 px | 0.86 → 0.03 | 0.67 → 0.77 (0.073) | 263 → 5 (354) |
+  | close | 2 px | 0.54 → 0.03 | 0.66 → 0.74 (0.069) | 238 → 5 (303) |
+  | close | 4 px | 0.39 → 0.03 | 0.61 → 0.68 (0.064) | 195 → 5 (242) |
+
+  The source in the same runs: `prepare` 0.03 ms, `encode` 0.06–0.07 ms, GPU 1.95, 1.64 and
+  1.19 ms.
+
+  - **Same cut, same images:** in all nine runs the GPU frame equals the CPU frame bit for bit
+    (`differsFromCpu` 0), with the same triangles in the camera's view and over the cascades.
+  - **`prepare`:** 0.09–0.86 ms becomes 0.03 ms, the source's. It no longer depends on the
+    cut: an instance costs one row.
+  - **`encode`:** 0.057–0.083 ms becomes 0.072–0.076 ms, whatever the cut.
+  - **GPU:** the compute pass takes 0.05–0.07 ms (5 461 groups, then 21 845 clusters in five
+    views), and the frame's GPU time rises by 0.05–0.10 ms. The cut stays 1.5–5× cheaper than
+    the source.
+  - **Draws:** a view is one multi-draw per mesh, material and face (5 calls instead of
+    19–263). Inside them the pass writes 15–50 % more indirect draws than the walk merges (a
+    run ends after 64 clusters).
+  - **Why 64:** the first cluster of a run scans its neighbours one by one. With runs of up to
+    1 024 clusters the GPU time rose by 0.1–0.5 ms, for about the walk's number of draws.
+  - **Memory:** 2.1 MB of viewport buffers, nearly all of it the indirect draws reserved for
+    the largest cut (16 384 clusters × 5 views × 20 bytes, rounded up), and 0.8 MB of table
+    buffers in the world.
+  - **Integrated GPU:** unverified. This machine has the RTX 3060 Ti alone; lavapipe runs the
+    tests but its timings say nothing about one.
+  - **Browser:** WebGPU has no counted multi-draw (`MULTI_DRAW_INDIRECT_COUNT` is native-only
+    in wgpu), so `set_cut_selection` returns `GpuCutUnsupported` there and the cut is selected
+    on the CPU. That refusal is tested natively on a device without the feature. The crate
+    builds for `wasm32` and `scripts/webgpu-smoke.sh sun_shadows many_instances` still matches
+    native in Chromium; no cluster mesh was drawn in a browser.
 
 ## Not done yet (next slices)
 
 - The Worldgen valley as the workload (worldgen#76) and the conventional-LOD comparison on it.
   These slices compare against the full source only; there is no conventional LOD of the
   synthetic terrain.
-- GPU selection and culling of the cut (both run on the CPU, through the tree of groups).
-- GPU-driven submission (the #71 path) for many instances of cluster meshes.
+- The GPU-selected cut on an integrated GPU, and with many instances of cluster meshes: the
+  pass tests every group and cluster of every instance (no walk prunes them), and reserves a
+  draw per cluster of each instance's largest cut and view.
+- A GPU-selected cut in the browser: without a counted multi-draw it would need the selected
+  indices compacted into one index buffer per view.
 - Streaming and paging, residency counters, and the browser (WebGPU) side.

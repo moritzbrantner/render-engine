@@ -13,6 +13,7 @@ mod clustered;
 mod encode;
 mod gpu;
 mod gpu_culling;
+mod gpu_cut;
 mod grid;
 mod lights;
 mod pipelines;
@@ -26,6 +27,7 @@ mod viewport;
 pub use clustered::{ClusterConfig, ClusteredLightingUnsupported, LightAssignment};
 pub use encode::FrameTimestamps;
 pub(crate) use encode::Stamps;
+pub use gpu_cut::{GpuCutUnsupported, GpuCutView};
 #[cfg(test)]
 pub(crate) use projection::perspective_infinite_reverse;
 pub use projection::{Cascade, look_at};

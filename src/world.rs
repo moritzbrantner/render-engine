@@ -318,6 +318,8 @@ pub struct World {
     skins: Slots<Vec<Mat4>>,
     emitters: Slots<EmitterState>,
     particles: ParticlePool,
+    /// The cluster meshes' hierarchies as the GPU reads them (`CutSelection::Gpu`).
+    cut_tables: crate::cut_tables::CutTables,
     instances: Slots<Instance>,
     /// Per instance slot, the tick of its last add, set or removal.
     instance_ticks: Vec<u64>,
@@ -399,6 +401,7 @@ impl World {
         );
         Self {
             material_layout: renderer.material_layout().clone(),
+            cut_tables: crate::cut_tables::CutTables::new(renderer.device()),
             particle_layout,
             device,
             queue,
@@ -544,6 +547,9 @@ impl World {
             && old.skinned == streams.skin.is_some();
         if !in_place {
             let (at, vertices, indices) = (old.at, old.vertex_count, old.pool_indices);
+            if let Some(table) = &old.clusters {
+                self.cut_tables.remove(&table.rows);
+            }
             self.mesh_pool.free(at, vertices, indices);
             let gpu = self.gpu_mesh(mesh);
             self.meshes.items[id.0 as usize] = Some(gpu);
@@ -554,7 +560,9 @@ impl World {
             .as_mut()
             .expect("checked above");
         slot.changed = changed;
-        slot.clusters = None;
+        if let Some(table) = slot.clusters.take() {
+            self.cut_tables.remove(&table.rows);
+        }
         slot.index_count = slot.pool_indices;
         streams.write(&self.mesh_pool, &self.queue, slot.at, mesh);
         slot.has_tangents = !mesh.tangents.is_empty();
@@ -629,19 +637,29 @@ impl World {
         &mut self,
         data: &crate::virtual_geometry::ClusterMeshData,
     ) -> Result<MeshId, crate::virtual_geometry::ClusterError> {
-        let table = data.table()?;
+        let mut table = data.table()?;
         let mut gpu = self.gpu_mesh(&data.mesh);
+        let bytes;
+        (table.rows, bytes) = self.cut_tables.add(&self.device, &self.queue, &table);
+        self.work.upload_bytes += bytes;
         gpu.index_count = table.source_indices;
         gpu.clusters = Some(std::sync::Arc::new(table));
         Ok(MeshId(self.meshes.insert(gpu)))
     }
 
     pub fn remove_mesh(&mut self, mesh: MeshId) {
-        if let Some(gpu) = self.meshes.get(mesh.0) {
-            let (at, vertices, indices) = (gpu.at, gpu.vertex_count, gpu.pool_indices);
-            self.mesh_pool.free(at, vertices, indices);
+        if let Some(gpu) = self.meshes.remove(mesh.0) {
+            self.mesh_pool
+                .free(gpu.at, gpu.vertex_count, gpu.pool_indices);
+            if let Some(table) = &gpu.clusters {
+                self.cut_tables.remove(&table.rows);
+            }
         }
-        self.meshes.remove(mesh.0);
+    }
+
+    /// The cluster meshes' group and cluster tables.
+    pub(crate) fn cut_tables(&self) -> &crate::cut_tables::CutTables {
+        &self.cut_tables
     }
 
     /// A joint palette for skinned meshes: per joint, the mesh-local matrix that moves a

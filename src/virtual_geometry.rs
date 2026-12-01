@@ -67,6 +67,21 @@ pub enum VirtualGeometry {
     Cut { pixels: f32 },
 }
 
+/// Where a viewport selects its cut and culls it for each view
+/// ([`Viewport::set_cut_selection`]).
+///
+/// [`Viewport::set_cut_selection`]: crate::renderer::Viewport::set_cut_selection
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CutSelection {
+    /// In `prepare`, walking the tree of groups: the reference path and the fallback.
+    #[default]
+    Cpu,
+    /// In a compute pass over the groups and clusters, which writes each view's indirect draws
+    /// (#195, `docs/virtual-geometry-mode.md`). `prepare` then costs a row per cluster mesh
+    /// instance. Experimental.
+    Gpu,
+}
+
 /// What is wrong with a [`ClusterMeshData`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClusterError {
@@ -132,6 +147,12 @@ pub(crate) struct ClusterTable {
     /// The source clusters' indices: `0..source_indices`.
     pub(crate) source_indices: u32,
     pub(crate) source_triangles: u64,
+    /// The most clusters any cut draws: no view needs more draws of an instance.
+    pub(crate) max_cut: u32,
+    /// The longest chain of groups from a root down, in groups.
+    pub(crate) depth: u32,
+    /// Its rows in the world's GPU tables (`World::add_cluster_mesh`).
+    pub(crate) rows: TableRows,
 }
 
 impl ClusterMeshData {
@@ -217,8 +238,25 @@ impl ClusterMeshData {
                 g.lod.center.distance(c.center) + c.radius <= g.lod.radius * (1.0 + 1e-5) + 1e-5
             })
         });
+        // From the roots down: each group's depth, then, from the leaves up, the most clusters
+        // a cut below it draws (itself, or the cuts of the groups simplified into it).
+        let mut order: Vec<(u32, u32)> = roots.iter().map(|&g| (g, 1)).collect();
+        let mut next = 0;
+        while let Some(&(g, depth)) = order.get(next) {
+            next += 1;
+            order.extend(groups[g as usize].children.iter().map(|&c| (c, depth + 1)));
+        }
+        let mut cut = vec![0u32; groups.len()];
+        for &(g, _) in order.iter().rev() {
+            let group = &groups[g as usize];
+            let below: u32 = group.children.iter().map(|&c| cut[c as usize]).sum();
+            cut[g as usize] = below.max(group.clusters.len() as u32);
+        }
         Ok(ClusterTable {
             clusters: self.clusters.clone(),
+            max_cut: roots.iter().map(|&g| cut[g as usize]).sum(),
+            depth: order.last().map_or(0, |&(_, depth)| depth),
+            rows: TableRows::default(),
             groups,
             roots,
             nested,
@@ -228,7 +266,99 @@ impl ClusterMeshData {
     }
 }
 
+/// A [`ClusterTable`]'s rows in the world's GPU tables.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TableRows {
+    pub(crate) groups: Range<u32>,
+    pub(crate) clusters: Range<u32>,
+}
+
+/// A group as the compute pass reads it (`shaders/gpu_cut.wgsl`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GroupRow {
+    /// Mesh-local centre and radius.
+    pub(crate) sphere: [f32; 4],
+    pub(crate) error: f32,
+    /// Its parent among the mesh's groups, [`GroupRow::NO_PARENT`] at a root.
+    pub(crate) parent: u32,
+    pub(crate) flags: u32,
+    pub(crate) _pad: u32,
+}
+
+impl GroupRow {
+    pub(crate) const NO_PARENT: u32 = u32::MAX;
+    /// No group was simplified into it: drawn whatever its error.
+    pub(crate) const LEAF: u32 = 1;
+    /// The walk from the roots never reaches it (it names itself as an ancestor).
+    pub(crate) const UNREACHABLE: u32 = 2;
+}
+
+/// A cluster as the compute pass reads it, in index order.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct ClusterRow {
+    /// Its group among the mesh's groups.
+    pub(crate) group: u32,
+    pub(crate) first_index: u32,
+    pub(crate) index_count: u32,
+    pub(crate) flags: u32,
+}
+
+impl ClusterRow {
+    /// Its indices follow on the row before's, so both can be one draw.
+    pub(crate) const FOLLOWS: u32 = 1;
+}
+
 impl ClusterTable {
+    /// The hierarchy as the compute pass reads it: the groups as [`ClusterTable::visible`] and
+    /// [`CutView::select`] walk them, and the clusters sorted by their indices.
+    pub(crate) fn gpu_rows(&self) -> (Vec<GroupRow>, Vec<ClusterRow>) {
+        let mut groups: Vec<GroupRow> = self
+            .groups
+            .iter()
+            .map(|g| GroupRow {
+                sphere: g.lod.center.extend(g.lod.radius).to_array(),
+                error: g.lod.error,
+                parent: GroupRow::NO_PARENT,
+                flags: GroupRow::UNREACHABLE | (u32::from(g.children.is_empty()) * GroupRow::LEAF),
+                _pad: 0,
+            })
+            .collect();
+        let mut stack = self.roots.clone();
+        while let Some(g) = stack.pop() {
+            groups[g as usize].flags &= !GroupRow::UNREACHABLE;
+            stack.extend_from_slice(&self.groups[g as usize].children);
+        }
+        let mut of_cluster = vec![0u32; self.clusters.len()];
+        for (g, group) in self.groups.iter().enumerate() {
+            for &child in &group.children {
+                groups[child as usize].parent = g as u32;
+            }
+            for &cluster in &group.clusters {
+                of_cluster[cluster as usize] = g as u32;
+            }
+        }
+        let mut order: Vec<u32> = (0..self.clusters.len() as u32).collect();
+        order.sort_by_key(|&c| self.clusters[c as usize].indices.start);
+        let mut end = None;
+        let clusters = order
+            .iter()
+            .map(|&c| {
+                let indices = &self.clusters[c as usize].indices;
+                let follows = end == Some(indices.start);
+                end = Some(indices.end);
+                ClusterRow {
+                    group: of_cluster[c as usize],
+                    first_index: indices.start,
+                    index_count: indices.end - indices.start,
+                    flags: u32::from(follows) * ClusterRow::FOLLOWS,
+                }
+            })
+            .collect();
+        (groups, clusters)
+    }
+
     /// The clusters of a cut (`selected`, per group, from [`CutView::select`]) that a view sees,
     /// into `emit`. `test` places a group's bounds against the view: `(out, inside)`, both
     /// conservative. Where the spheres nest, it walks the tree from the roots: a group out of
@@ -294,6 +424,15 @@ fn bits(b: &LodBounds) -> [u32; 5] {
     ]
 }
 
+/// An instance's largest axis scale: what its errors and bounds grow by at most.
+pub(crate) fn largest_scale(world_from_local: &Mat4) -> f32 {
+    let m = world_from_local;
+    [m.x_axis, m.y_axis, m.z_axis]
+        .map(|a| a.truncate().length())
+        .into_iter()
+        .fold(0.0, f32::max)
+}
+
 /// How far a cut is taken: from where, and how many output pixels a radian covers.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CutView {
@@ -326,14 +465,7 @@ impl CutView {
     ) -> u32 {
         selected.clear();
         selected.resize(table.groups.len(), false);
-        let scale = [
-            world_from_local.x_axis,
-            world_from_local.y_axis,
-            world_from_local.z_axis,
-        ]
-        .map(|a| a.truncate().length())
-        .into_iter()
-        .fold(0.0, f32::max);
+        let scale = largest_scale(&world_from_local);
         let mut tested = 0;
         let mut stack: Vec<u32> = table.roots.clone();
         while let Some(g) = stack.pop() {
@@ -449,6 +581,43 @@ mod tests {
         assert_eq!(cut(&source, (true, false)), (vec![], 1));
         // The cut is the root.
         assert_eq!(cut(&[false, true], (false, false)), (vec![2], 1));
+    }
+
+    #[test]
+    fn the_gpu_rows_carry_the_tree_and_the_clusters_in_index_order() {
+        let mut data = two_level();
+        // The root's cluster first in the list, still last in the indices.
+        data.clusters.rotate_right(1);
+        let table = data.table().unwrap();
+        // The largest cut is the two source clusters; the tree is two groups deep.
+        assert_eq!((table.max_cut, table.depth), (2, 2));
+        let (groups, clusters) = table.gpu_rows();
+        let (root, source) = (&groups[0], &groups[1]);
+        assert_eq!((root.parent, root.flags), (GroupRow::NO_PARENT, 0));
+        assert_eq!((source.parent, source.flags), (0, GroupRow::LEAF));
+        assert_eq!((root.error, source.error), (0.1, 0.0));
+        let row = |c: &ClusterRow| (c.group, c.first_index, c.index_count, c.flags);
+        assert_eq!(
+            clusters.iter().map(row).collect::<Vec<_>>(),
+            [
+                (1, 0, 3, 0),
+                (1, 3, 3, ClusterRow::FOLLOWS),
+                (0, 6, 3, ClusterRow::FOLLOWS)
+            ]
+        );
+        // A gap in the indices ends a run of draws.
+        let mut data = two_level();
+        data.mesh.indices.extend([0, 1, 2]);
+        data.clusters[2].indices = 9..12;
+        let (_, clusters) = data.table().unwrap().gpu_rows();
+        assert_eq!(clusters[2].flags, 0);
+        // A group that names itself as its parent is never reached from a root.
+        let mut data = two_level();
+        data.clusters[2].parent = Some(bounds(0.1));
+        let table = data.table().unwrap();
+        let (groups, _) = table.gpu_rows();
+        assert!(groups.iter().all(|g| g.flags & GroupRow::UNREACHABLE != 0));
+        assert_eq!((table.max_cut, table.depth), (0, 0));
     }
 
     #[test]

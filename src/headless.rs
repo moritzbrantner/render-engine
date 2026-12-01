@@ -56,6 +56,8 @@ pub struct FrameTimes {
     pub total: Vec<f64>,
     /// The particle simulation pass alone (zero without `particle_dt`).
     pub particles: Vec<f64>,
+    /// Per frame, each of the viewport's passes in the order of [`Viewport::pass_labels`].
+    pub passes: Vec<Vec<f64>>,
 }
 
 /// One RGBA8 frame, rows top to bottom, sRGB-encoded.
@@ -99,6 +101,13 @@ impl Headless {
     /// Native only: in the browser the device comes asynchronously (`render-engine-web`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new() -> Result<Self, Error> {
+        Self::without(wgpu::Features::empty())
+    }
+
+    /// [`Headless::new`] on a device without `features`, as an adapter that lacks them gives:
+    /// for the fallbacks of the opt-in paths.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn without(features: wgpu::Features) -> Result<Self, Error> {
         let instance = instance();
         let force_fallback_adapter = std::env::var("WGPU_FORCE_FALLBACK_ADAPTER")
             .is_ok_and(|v| !(v.is_empty() || v == "0" || v == "false"));
@@ -118,18 +127,20 @@ impl Headless {
             }))
             .map_err(|e| Error::NoAdapter(e.to_string()))?,
         };
-        let timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let offered = adapter.features() - features;
+        let timestamps = offered.contains(wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("render-engine headless"),
             // Unclipped shadow-map depth, the sky's dual-source blend and filterable float
             // LUTs (see `Renderer::new`) where the adapter has them, as Bevy enables them, and
-            // what the opt-in `Culling::GpuIndirect` path needs.
-            required_features: adapter.features()
+            // what the opt-in `Culling::GpuIndirect` and `CutSelection::Gpu` paths need.
+            required_features: offered
                 & (wgpu::Features::TIMESTAMP_QUERY
                     | wgpu::Features::DEPTH_CLIP_CONTROL
                     | wgpu::Features::DUAL_SOURCE_BLENDING
                     | wgpu::Features::FLOAT32_FILTERABLE
                     | wgpu::Features::INDIRECT_FIRST_INSTANCE
+                    | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
                     | wgpu::Features::PIPELINE_STATISTICS_QUERY
                     | wgpu::Features::SHADER_EARLY_DEPTH_TEST),
             ..Default::default()
@@ -295,6 +306,7 @@ impl Headless {
         let mut times = FrameTimes {
             total: Vec::with_capacity(frames),
             particles: Vec::with_capacity(frames),
+            passes: Vec::with_capacity(frames),
         };
         while times.total.len() < frames {
             let n = batch.min((frames - times.total.len()) as u32);
@@ -318,6 +330,14 @@ impl Headless {
                 let particles = if sim > 0 { f[1].wrapping_sub(f[0]) } else { 0 };
                 times.total.push(spans as f64 * period / 1e6);
                 times.particles.push(particles as f64 * period / 1e6);
+                times.passes.push(
+                    f[sim as usize..]
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|[b, e]| e.wrapping_sub(*b) as f64 * period / 1e6)
+                        .collect(),
+                );
             }
         }
         Ok(times)

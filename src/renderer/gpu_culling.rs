@@ -61,9 +61,10 @@ impl GroupRow {
     }
 }
 
+/// A view as the compute passes cull for it (this one and `gpu_cut.rs`).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct ViewGpu {
+pub(super) struct ViewGpu {
     planes: [Vec4; 6],
     sphere: Vec4,
     plane_count: u32,
@@ -236,18 +237,7 @@ impl GpuCulling {
         rows: &[GroupRow],
         clip_from_world: Mat4,
     ) {
-        let views: Vec<ViewGpu> = std::iter::once(view_row(
-            Frustum::camera(clip_from_world).planes(),
-            None,
-            0.0,
-        ))
-        .chain(
-            viewport
-                .shadow_passes
-                .iter()
-                .map(|p| view_row(p.frustum.planes(), p.sphere, p.min_radius)),
-        )
-        .collect();
+        let views = view_rows(viewport, clip_from_world);
         let view_count = views.len() as u32;
         let row_count = rows.len() as u32;
         let instance_count = viewport.instance_rows;
@@ -358,6 +348,22 @@ impl GpuCulling {
             pass.dispatch_workgroups(x, y, 1);
         }
     }
+}
+
+/// The frame's views in order: the camera, then every shadow pass.
+pub(super) fn view_rows(viewport: &Viewport, clip_from_world: Mat4) -> Vec<ViewGpu> {
+    std::iter::once(view_row(
+        Frustum::camera(clip_from_world).planes(),
+        None,
+        0.0,
+    ))
+    .chain(
+        viewport
+            .shadow_passes
+            .iter()
+            .map(|p| view_row(p.frustum.planes(), p.sphere, p.min_radius)),
+    )
+    .collect()
 }
 
 fn view_row(planes: &[Vec4], sphere: Option<(Vec3, f32)>, min_radius: f32) -> ViewGpu {
