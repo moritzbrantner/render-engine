@@ -3,7 +3,8 @@
 // particles|meshes|probe|select, frames=n, count=1 (GPU API calls and bytes per frame),
 // culling=cpu|gpu and lights=clustered|per-fragment|diagnostic (render), soft=<metres>
 // (particles: every emitter soft), meshes=n (meshes: n small meshes added after `frames` rendered
-// frames, #116), backend=webgpu|webgl2 (select: force one).
+// frames, #116), backend=webgpu|webgl2 (select: force one), quality=low|medium|high (select:
+// render at that profile, resolved on the backend's device, #202).
 //
 // The engine reads no files: the page fetches the glTF and texture files a scenario needs
 // (`asset_files`) and hands their bytes to the wasm (`provide_asset`, #129). A particle scenario
@@ -151,12 +152,13 @@ async function select() {
           if (q.get('assets') !== '0') await provideAssets(module, scene);
           const { Smoke } = module;
           const smoke = await Smoke.create();
+          const quality = q.get('quality') ? JSON.parse(smoke.set_quality(q.get('quality'))) : undefined;
           const f = await smoke.render(scene, '', '');
-          return { info: JSON.parse(smoke.info()), width: f.width, height: f.height, rgba: base64(f.rgba) };
+          return { info: JSON.parse(smoke.info()), width: f.width, height: f.height, rgba: base64(f.rgba), quality };
         },
         webgl2: async () => {
           const { renderScenario } = await import('/oracle/three/scene.js');
-          return renderScenario(`/out/${scene}`);
+          return renderScenario(`/out/${scene}`, 0, q.get('quality'));
         },
       },
       forced ? { backends: [forced] } : {},

@@ -619,6 +619,77 @@ A page that offers a WebGPU build calls `selectBackend` from
 lights, CPU culling, CPU-simulated particles; see [Particles (web)](#particles-web)), else `NoGraphicsBackendError`, whose message names
 both reasons for the page to show.
 
+### Quality profiles (#202)
+
+Three profiles (`low`, `medium`, `high`) limit existing shadow options. A profile is chosen
+independently of the backend and resolved against the device: native and WebGPU through
+`render_engine::quality`, WebGL 2 through `@moritzbrantner/three-lighting/quality`. Both read the
+same values (`packages/three-lighting/quality-profiles.json`; a test on each side keeps them equal).
+
+- **High** is the default and keeps the scene as built. With the renderer's defaults, those are
+  Bevy's, the frames the oracle gates; its column lists those defaults.
+- **Medium and low** trade shadow detail for GPU time.
+- **Not here:** game LOD, vegetation density, draw distance and particle budgets stay the game's
+  (D7). MSAA stays 4× on every profile.
+
+| Setting | Low | Medium | High |
+| --- | --- | --- | --- |
+| Sun cascade and spot map (`ShadowMapSizes::directional`) | 1024 | 2048 | 2048 |
+| Point-light cube face (`ShadowMapSizes::point`) | 256 | 512 | 1024 |
+| Sun cascades, at most (`SunShadows::num_cascades`) | 2 | 3 | 4 |
+| Shadow filter (`Camera::shadow_filter`) | `Hardware2x2` | `Gaussian` | `Gaussian` |
+| Redraw every k frames, per cascade (`SunShadows::cascade_update_intervals`) | 1, 2, 2, 2 | 1, 1, 2, 2 | 1, 1, 1, 1 |
+| Smallest caster, in cascade texels (`SunShadows::min_caster_texels`) | 2 | 1 | 0 |
+
+```rust
+use render_engine::quality::QualityProfile;
+
+let quality = QualityProfile::Medium.resolve(&renderer.capabilities());
+for d in &quality.degradations {
+    log::info!("render quality: {d}"); // what this device could not do
+}
+// Each frame, after building the scene:
+quality.apply(&mut scene);
+```
+
+```js
+import { applyQuality, lightingOptions, resolveQuality, webgl2Capabilities } from '@moritzbrantner/three-lighting/quality';
+
+const quality = resolveQuality('medium', webgl2Capabilities(renderer.getContext()));
+const lighting = new Lighting(luts, lightingOptions(quality)); // or lightingOptions(quality, ownSizes)
+lighting.sun = sun;
+applyQuality(lighting, quality); // again after replacing lighting.sun
+```
+
+`Renderer::capabilities()` (and `webgl2Capabilities` on WebGL 2) reports what the profiles and the
+renderer depend on:
+- the largest texture and texture array;
+- MSAA samples for the HDR target;
+- clustered lights, GPU culling and the sky;
+- unclipped shadow depth and timestamps.
+
+Resolving names every way the device makes a profile give, in the same order on both sides:
+
+| Degradation | When | What happens |
+| --- | --- | --- |
+| Shadow map size | It exceeds the largest texture | The map is clamped to that limit. |
+| Per-fragment lights | Clustered assignment is unsupported | Always the case on WebGL 2. |
+| MSAA | The device offers fewer than 4 samples for half-float targets | WebGL 2 only; three.js clamps the samples. |
+| No sky | No filterable 32-bit float textures | The scene must leave `sky` out. |
+
+Applying only limits the options above, and a scene already cheaper on one keeps its own value.
+That means maps no larger, no more cascades, cascades redrawn no more often, casters dropped from
+no smaller a size, and the hardware filter where the profile asks for it. `high` changes nothing
+but clamping shadow maps to the texture limit. The cascades' distances and every other value stay
+the scene's.
+
+Evidence:
+- `cargo run --release --example scale_frame -- --quality low` times a profile at Greyhaven's
+  scale.
+- `oracle -- --quality-bench` writes each lighting scenario at each profile, with its FLIP
+  against Bevy and its GPU time. It is captures, not a gate.
+- `scripts/browser-backends.sh` starts each backend forced at `low`.
+
 ## Browser (WebGPU)
 
 `render-engine-web` (`web/`, #128) runs the engine in a page on the browser's WebGPU. It is a

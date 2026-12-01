@@ -23,8 +23,9 @@ mod scenario_list;
 use js_sys::{Function, Promise};
 use render_engine::{
     headless::COLOR_FORMAT,
+    quality::QualityProfile,
     renderer::{ClusterConfig, Culling, FrameTimestamps, LightAssignment, Renderer, Viewport},
-    scene::Scene,
+    scene::{Scene, ShadowFilter},
     wgpu,
     world::{Instance, World},
 };
@@ -221,6 +222,8 @@ pub struct Smoke {
     renderer: Renderer,
     device_ms: f64,
     renderer_ms: f64,
+    /// The quality profile scenes are rendered at (`set_quality`, #202); high by default.
+    quality: std::cell::Cell<QualityProfile>,
 }
 
 /// One scenario on the GPU: its uploaded content and viewport.
@@ -276,7 +279,38 @@ impl Smoke {
             renderer,
             device_ms,
             renderer_ms: now() - start,
+            quality: Default::default(),
         })
+    }
+
+    /// Renders later scenes at `profile` (`low`, `medium` or `high`, #202), resolved on this device:
+    /// returns `{profile, settings, degradations}` as JSON, shaped like three-lighting's
+    /// `resolveQuality` (degradations as text).
+    pub fn set_quality(&self, profile: &str) -> Result<String, JsValue> {
+        let profile = QualityProfile::from_name(profile)
+            .ok_or_else(|| err(format!("quality={profile}: low, medium or high")))?;
+        self.quality.set(profile);
+        let r = profile.resolve(&self.renderer.capabilities());
+        let s = r.settings;
+        let filter = match s.shadow_filter {
+            ShadowFilter::Gaussian => "gaussian",
+            ShadowFilter::Hardware2x2 => "hardware2x2",
+        };
+        let degradations: Vec<String> = r
+            .degradations
+            .iter()
+            .map(|d| format!("{:?}", d.to_string()))
+            .collect();
+        Ok(format!(
+            r#"{{"profile":"{}","settings":{{"shadowMapSize":{},"pointShadowMapSize":{},"sunCascades":{},"shadowFilter":"{filter}","cascadeUpdateIntervals":{:?},"minCasterTexels":{}}},"degradations":[{}]}}"#,
+            profile.name(),
+            s.directional_shadow_map,
+            s.point_shadow_map,
+            s.sun_cascades,
+            s.cascade_update_intervals,
+            s.min_caster_texels,
+            degradations.join(",")
+        ))
     }
 
     /// `{name, features, deviceMs, rendererMs}` as JSON.
@@ -307,10 +341,15 @@ impl Smoke {
         let start = now();
         let (world, instances, textures) = content::upload(&self.renderer, &s.assets, &s.objects);
         let viewport = Viewport::new(&self.renderer, s.width, s.height);
+        let mut scene = content::engine_scene(&s.scene, &s.assets, &textures).into_owned();
+        self.quality
+            .get()
+            .resolve(&self.renderer.capabilities())
+            .apply(&mut scene);
         Ok(Loaded {
             world,
             instances,
-            scene: content::engine_scene(&s.scene, &s.assets, &textures).into_owned(),
+            scene,
             viewport,
             width: s.width,
             height: s.height,

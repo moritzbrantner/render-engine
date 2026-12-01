@@ -29,14 +29,17 @@ import {
   loadToneMappingLuts,
   textureFromData,
 } from '../../packages/three-lighting/index.js';
+import { applyQuality, lightingOptions, resolveQuality, webgl2Capabilities } from '../../packages/three-lighting/quality.js';
 
 /**
  * Renders the exported scenario at `base` (`<base>.three.json` + `.three.bin`) and returns
  * `{ png (base64), renderer, gpuMs }`. `timedFrames` frames are timed for the advisory GPU time
- * (render.mjs passes the oracle's count; 0 skips timing). Also the WebGL 2 side of the browser
- * backend selection (`oracle/webgpu-smoke`, docs/webgl2-fallback.md).
+ * (render.mjs passes the oracle's count; 0 skips timing). With a `quality` profile (`'low'`,
+ * `'medium'` or `'high'`, render-engine#202) it is resolved on this context and limits the
+ * scenario's shadow options (`high` keeps them), and the result carries it. Also the WebGL 2
+ * side of the browser backend selection (`oracle/webgpu-smoke`, docs/webgl2-fallback.md).
  */
-export async function renderScenario(base, timedFrames = 0) {
+export async function renderScenario(base, timedFrames = 0, quality = null) {
   const doc = await (await fetch(`${base}.three.json`)).json();
   const bin = await (await fetch(`${base}.three.bin`)).arrayBuffer();
   const { width, height } = doc;
@@ -157,10 +160,9 @@ export async function renderScenario(base, timedFrames = 0) {
   camera.position.set(...c.eye);
   camera.lookAt(...c.target);
 
-  const lighting = new Lighting(await loadToneMappingLuts(), {
-    shadowMapSize: doc.shadowMapSize,
-    pointShadowMapSize: doc.pointShadowMapSize,
-  });
+  const resolved = quality ? resolveQuality(quality, webgl2Capabilities(gl)) : null;
+  const sizes = { shadowMapSize: doc.shadowMapSize, pointShadowMapSize: doc.pointShadowMapSize };
+  const lighting = new Lighting(await loadToneMappingLuts(), resolved ? lightingOptions(resolved, sizes) : sizes);
   lighting.pointLights = doc.pointLights;
   lighting.spotLights = doc.spotLights;
   lighting.clearColor = doc.clearColor;
@@ -168,6 +170,7 @@ export async function renderScenario(base, timedFrames = 0) {
   lighting.tonemapping = c.tonemapping;
   lighting.shadowFilter = c.shadowFilter;
   lighting.sun = doc.sun;
+  if (resolved) applyQuality(lighting, resolved);
   lighting.moon = doc.moon;
   lighting.sky = doc.sky;
   lighting.ambient = doc.ambient;
@@ -233,7 +236,7 @@ export async function renderScenario(base, timedFrames = 0) {
     if (times.length) gpuMs = times[Math.floor(times.length / 2)];
   }
 
-  return { png: frame, renderer: rendererName, gpuMs };
+  return { png: frame, renderer: rendererName, gpuMs, ...(resolved ? { quality: resolved } : {}) };
 }
 
 /**

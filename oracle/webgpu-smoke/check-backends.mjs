@@ -49,6 +49,29 @@ const cases = [
     run: () => select('textured_props', { SMOKE_WEBGPU: '0' }),
     expect: (r) => r.backend === 'webgl2',
   },
+  // Quality profiles (#202): each backend forced, started at the low profile resolved on its own
+  // device. Tagged apart, so `compare select` still reads the default frames.
+  {
+    name: 'WebGPU forced, low quality: the engine starts with the low settings',
+    skip: process.env.SKIP_WEBGPU === '1',
+    run: () => select('sun_shadows', { SMOKE_TAG: 'quality.low.webgpu' }, 'backend=webgpu', 'quality=low'),
+    expect: (r) =>
+      r.backend === 'webgpu' &&
+      r.quality?.profile === 'low' &&
+      r.quality.settings.sunCascades === 2 &&
+      r.quality.settings.shadowFilter === 'hardware2x2' &&
+      r.width === 1280,
+  },
+  {
+    name: 'WebGL 2 forced, low quality: three-lighting starts with the low settings',
+    run: () => select('sun_shadows', { SMOKE_TAG: 'quality.low.webgl2' }, 'backend=webgl2', 'quality=low'),
+    expect: (r) =>
+      r.backend === 'webgl2' &&
+      r.quality?.profile === 'low' &&
+      r.quality.settings.sunCascades === 2 &&
+      r.quality.settings.shadowMapSize === 1024 &&
+      r.quality.degradations.some((d) => d.kind === 'perFragmentLights'),
+  },
   {
     name: 'Neither: the page shows the error with both reasons',
     run: () => select('sun_shadows', { SMOKE_WEBGPU: '0', SMOKE_WEBGL: '0' }),
