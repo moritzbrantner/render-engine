@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>render-engine: procedural materials on WebGPU</title>
+<pre id="out">running…</pre>
+<script type="module">
+  // The WebGPU page of scripts/material-bench.sh (#213): the pinned procedural-materials kit
+  // (target/kits/procedural-materials, `bash scripts/fetch-kits.sh procedural-materials`) timed
+  // by `web/examples/material_bench` in every variant, encoding and workload. ?frames=300
+  import init, { combinations, files, run } from './pkg/material_bench.js';
+
+  const KIT = '/target/kits/procedural-materials/';
+  const frames = Number(new URLSearchParams(location.search).get('frames') ?? 300);
+  const out = document.getElementById('out');
+  try {
+    await init();
+    const manifest = await (await fetch(`${KIT}manifest.json`)).text();
+    const kit = new Map();
+    await Promise.all(
+      JSON.parse(files(manifest)).map(async (path) => {
+        const r = await fetch(KIT + path);
+        if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+        kit.set(path, new Uint8Array(await r.arrayBuffer()));
+      }),
+    );
+    // One device per variant and encoding: a combination that fails (out of memory, a lost
+    // device) is recorded under `skipped` with its error, and the rest still run.
+    let result = null;
+    const skipped = [];
+    for (const [variant, encoding] of JSON.parse(combinations())) {
+      let one;
+      try {
+        one = JSON.parse(await run(kit, frames, variant, encoding));
+      } catch (error) {
+        skipped.push({ variant, encoding, reason: String(error) });
+        continue;
+      }
+      if (one.errors > 0) {
+        skipped.push({ variant, encoding, reason: `${one.errors} WebGPU errors, the first: ${one.first_error}` });
+        continue;
+      }
+      if (!result) result = { ...one, transcodes: [], results: [], skipped: [] };
+      result.transcodes.push(...one.transcodes);
+      result.results.push(...one.results);
+      skipped.push(...one.skipped);
+    }
+    if (!result) throw new Error(`no combination ran: ${skipped.map((s) => s.reason).join('; ')}`);
+    result.skipped = skipped;
+    delete result.errors;
+    delete result.first_error;
+    result.user_agent = navigator.userAgent;
+    result.cross_origin_isolated = globalThis.crossOriginIsolated;
+    globalThis.result = result;
+    out.textContent = JSON.stringify(result, null, 2);
+  } catch (error) {
+    globalThis.result = { error: String(error) };
+    out.textContent = String(error);
+  }
+</script>
