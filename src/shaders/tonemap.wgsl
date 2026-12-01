@@ -92,9 +92,7 @@ fn agx(color: vec3<f32>) -> vec3<f32> {
     return apply_lut_3d(agx_log(color), 32.0);
 }
 
-@fragment
-fn tonemap_fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let hdr = textureLoad(hdr_texture, vec2<i32>(position.xy), 0);
+fn tonemap(hdr: vec4<f32>) -> vec4<f32> {
     let color = max(hdr.rgb, vec3(0.0));
     var out: vec3<f32>;
     switch METHOD {
@@ -106,6 +104,30 @@ fn tonemap_fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> 
     let luma = luminance(out);
     out = mix(vec3(luma), out, vec3(1.0));
     return vec4(out, hdr.a);
+}
+
+@fragment
+fn tonemap_fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return tonemap(textureLoad(hdr_texture, vec2<i32>(position.xy), 0));
+}
+
+// A scene rendered below the output's size (`Viewport::set_render_scale`, #203): the HDR frame
+// sampled bilinearly at the output pixel's centre, so the overlay drawn after this stays at the
+// output's resolution.
+struct Scaled {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn tonemap_scaled_vs(@builtin(vertex_index) index: u32) -> Scaled {
+    let uv = vec2(f32(index >> 1u), f32(index & 1u)) * 2.0;
+    return Scaled(vec4(uv * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0), uv);
+}
+
+@fragment
+fn tonemap_scaled_fs(in: Scaled) -> @location(0) vec4<f32> {
+    return tonemap(textureSampleLevel(hdr_texture, lut_sampler, in.uv, 0.0));
 }
 
 // --- Blit (Bevy's upscaling node, `blit.wesl`) ---

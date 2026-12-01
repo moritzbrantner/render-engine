@@ -32,7 +32,9 @@ pub use gpu_cut::{GpuCutUnsupported, GpuCutView};
 pub(crate) use projection::perspective_infinite_reverse;
 pub use projection::{Cascade, look_at};
 pub(crate) use viewport::Growable;
-pub use viewport::{Culling, GpuCullingUnsupported, PrepareWork, Viewport, ViewportMemory};
+pub use viewport::{
+    Culling, GpuCullingUnsupported, MIN_RENDER_SCALE, PrepareWork, Viewport, ViewportMemory,
+};
 
 use crate::{particle_pass::ParticlePipelines, particle_sim::SimPipelines, sky::SkyPipelines};
 
@@ -66,8 +68,8 @@ pub struct Renderer {
     lit_pipelines: Vec<wgpu::RenderPipeline>,
     /// The water part's, indexed by face variant (`pipelines::water_pipelines`).
     water_pipelines: Vec<wgpu::RenderPipeline>,
-    /// Indexed by [`pipelines::tonemap_index`].
-    tonemap_pipelines: [wgpu::RenderPipeline; 3],
+    /// Indexed by [`pipelines::tonemap_index`]: per operator, then the same scaled (#203).
+    tonemap_pipelines: [wgpu::RenderPipeline; 6],
     shadow_sampler: wgpu::Sampler,
     /// Bevy's non-comparison shadow sampler for the soft-shadow blocker search.
     shadow_linear_sampler: wgpu::Sampler,

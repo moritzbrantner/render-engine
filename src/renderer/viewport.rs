@@ -78,6 +78,11 @@ pub(super) struct WaterTargets {
 pub struct Viewport {
     pub(super) width: u32,
     pub(super) height: u32,
+    /// The scene's share of the output size per axis (`set_render_scale`, #203), and the size the
+    /// scene's targets have: `width` × `height` at 1.
+    pub(super) render_scale: f32,
+    pub(super) render_width: u32,
+    pub(super) render_height: u32,
     pub(super) targets: Targets,
     /// The tone-mapping bind group for the operator it was built for.
     pub(super) tonemap: Option<(Tonemapping, wgpu::BindGroup)>,
@@ -298,6 +303,8 @@ pub(super) struct Targets {
     pub(super) hdr_view: wgpu::TextureView,
     /// The tone-mapped frame (Rgba16Float, like Bevy's main texture), read by the blit pass.
     pub(super) post_view: wgpu::TextureView,
+    /// The scene's targets are smaller than the output (`Viewport::set_render_scale`).
+    pub(super) scaled: bool,
     pub(super) blit_group: wgpu::BindGroup,
 }
 
@@ -558,7 +565,10 @@ impl Viewport {
         Self {
             width,
             height,
-            targets: Targets::new(renderer, width, height),
+            render_scale: 1.0,
+            render_width: width,
+            render_height: height,
+            targets: Targets::new(renderer, (width, height), (width, height)),
             tonemap: None,
             frame_buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("frame"),
@@ -709,12 +719,48 @@ impl Viewport {
         }
     }
 
-    /// Recreates the size-dependent targets (after a window resize).
+    /// Recreates the size-dependent targets (after a window resize). The render scale stays.
     pub fn resize(&mut self, renderer: &Renderer, width: u32, height: u32) {
-        if (width, height) != (self.width, self.height) {
+        self.retarget(renderer, (width, height), self.render_scale);
+    }
+
+    /// Renders the scene at `scale` of the output size per axis (#203). Its passes draw into
+    /// targets of [`Viewport::render_size`], and tone mapping samples that frame up to the
+    /// output size, where the overlay is drawn, so the HUD keeps the output's resolution.
+    /// `scale` is clamped to [`MIN_RENDER_SCALE`]..=1; at 1 (the default) every target is the
+    /// output's size and the frame is unchanged. Changing the render size reallocates the scene's
+    /// targets, like a resize: let a
+    /// [`RenderScaleController`](crate::render_scale::RenderScaleController) decide when.
+    pub fn set_render_scale(&mut self, renderer: &Renderer, scale: f32) {
+        self.retarget(renderer, (self.width, self.height), scale);
+    }
+
+    /// The render scale [`Viewport::set_render_scale`] set, after clamping.
+    pub fn render_scale(&self) -> f32 {
+        self.render_scale
+    }
+
+    /// The size the scene is rendered at: the output size times the render scale, rounded, at
+    /// least 1 × 1.
+    pub fn render_size(&self) -> (u32, u32) {
+        (self.render_width, self.render_height)
+    }
+
+    fn retarget(&mut self, renderer: &Renderer, (width, height): (u32, u32), scale: f32) {
+        let scale = if scale.is_nan() {
+            1.0
+        } else {
+            scale.clamp(MIN_RENDER_SCALE, 1.0)
+        };
+        let render = render_size((width, height), scale);
+        self.render_scale = scale;
+        if (width, height) != (self.width, self.height)
+            || render != (self.render_width, self.render_height)
+        {
             self.width = width;
             self.height = height;
-            self.targets = Targets::new(renderer, width, height);
+            (self.render_width, self.render_height) = render;
+            self.targets = Targets::new(renderer, render, (width, height));
             self.tonemap = None;
             if let Some(sky) = &mut self.sky {
                 sky.depth_changed();
@@ -798,18 +844,27 @@ impl Viewport {
                     .clustered
                     .as_ref()
                     .map_or(0, ClusteredLights::cpu_memory),
-            water_texture_bytes: self
-                .water
-                .as_ref()
-                .map_or(0, |_| u64::from(self.width) * u64::from(self.height) * 8),
+            water_texture_bytes: self.water.as_ref().map_or(0, |_| {
+                u64::from(self.render_width) * u64::from(self.render_height) * 8
+            }),
         }
     }
 }
 
+/// The smallest [`Viewport::set_render_scale`].
+pub const MIN_RENDER_SCALE: f32 = 0.25;
+
+/// `output` scaled by `scale` per axis, rounded, at least 1 × 1.
+fn render_size((width, height): (u32, u32), scale: f32) -> (u32, u32) {
+    let scaled = |n: u32| ((n as f32 * scale).round() as u32).clamp(1, n.max(1));
+    (scaled(width), scaled(height))
+}
+
 impl Targets {
-    pub(super) fn new(renderer: &Renderer, width: u32, height: u32) -> Self {
+    /// The scene's targets at `render` size, the tone-mapped frame at `output` size.
+    pub(super) fn new(renderer: &Renderer, render: (u32, u32), output: (u32, u32)) -> Self {
         let device = &renderer.device;
-        let texture = |label, format, sample_count, usage| {
+        let texture = |label, (width, height): (u32, u32), format, sample_count, usage| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
@@ -829,7 +884,7 @@ impl Targets {
         };
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let sampled = attachment | wgpu::TextureUsages::TEXTURE_BINDING;
-        let post_view = texture("tone-mapped colour", HDR_FORMAT, 1, sampled);
+        let post_view = texture("tone-mapped colour", output, HDR_FORMAT, 1, sampled);
         let blit_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("blit"),
             layout: &renderer.blit_layout,
@@ -839,10 +894,17 @@ impl Targets {
             }],
         });
         Self {
-            msaa_view: texture("msaa hdr colour", HDR_FORMAT, SAMPLE_COUNT, attachment),
+            msaa_view: texture(
+                "msaa hdr colour",
+                render,
+                HDR_FORMAT,
+                SAMPLE_COUNT,
+                attachment,
+            ),
             // The sky pass reads the depth of the opaque draws.
-            depth_view: texture("depth", DEPTH_FORMAT, SAMPLE_COUNT, sampled),
-            hdr_view: texture("hdr colour", HDR_FORMAT, 1, sampled),
+            depth_view: texture("depth", render, DEPTH_FORMAT, SAMPLE_COUNT, sampled),
+            hdr_view: texture("hdr colour", render, HDR_FORMAT, 1, sampled),
+            scaled: render != output,
             post_view,
             blit_group,
         }

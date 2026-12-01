@@ -402,7 +402,9 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.tonemap_pipelines[tonemap_index(viewport.tonemapping)]);
+        pass.set_pipeline(
+            &self.tonemap_pipelines[tonemap_index(viewport.tonemapping, targets.scaled)],
+        );
         pass.set_bind_group(0, viewport.tonemap.as_ref().map(|(_, g)| g), &[]);
         pass.draw(0..3, 0..1);
         // The screen-space overlay over the tone-mapped frame, before the blit, like Bevy UI

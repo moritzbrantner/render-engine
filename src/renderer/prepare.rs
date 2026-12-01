@@ -110,7 +110,7 @@ impl Renderer {
             VirtualGeometry::Off => None,
             VirtualGeometry::Cut { pixels } => Some(CutView {
                 eye: cam.eye,
-                pixels_per_unit: viewport.height as f32 / (2.0 * (cam.fov_y * 0.5).tan()),
+                pixels_per_unit: viewport.render_height as f32 / (2.0 * (cam.fov_y * 0.5).tan()),
                 near: cam.near,
                 budget: pixels.max(0.0),
             }),
@@ -305,7 +305,7 @@ impl Renderer {
                 queue,
                 &lights,
                 view_from_world,
-                (viewport.width, viewport.height),
+                (viewport.render_width, viewport.render_height),
                 cam.fov_y,
                 &mut viewport.work,
             );
@@ -347,8 +347,8 @@ impl Renderer {
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some("scene colour behind water"),
                     size: wgpu::Extent3d {
-                        width: viewport.width,
-                        height: viewport.height,
+                        width: viewport.render_width,
+                        height: viewport.render_height,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,

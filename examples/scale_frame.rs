@@ -6,6 +6,9 @@
 //! `cargo run --release --example scale_frame [-- --quality low|medium|high]`: with a quality
 //! profile (#202), resolved on the device, applied to the scene; the line names it and counts
 //! what the device made it give up.
+//!
+//! `cargo run --release --example scale_frame [-- --render-scale <0.25–1>]`: with a render scale
+//! (#203) the scene renders at that share of 1280×720 and is tone mapped up to it.
 
 #[path = "scale_scene/scene.rs"]
 mod scene;
@@ -39,6 +42,11 @@ fn main() {
             resolved
         });
     let mut viewport = Viewport::new(renderer, 1280, 720);
+    let render_scale: f32 = std::env::args()
+        .skip_while(|a| a != "--render-scale")
+        .nth(1)
+        .map_or(1.0, |s| s.parse().expect("--render-scale needs a number"));
+    viewport.set_render_scale(renderer, render_scale);
     let units = built.units(0);
 
     let gpu_ms = gpu
@@ -99,10 +107,11 @@ fn main() {
     let wall_ms = timed.elapsed().as_secs_f64() * 1e3 / FRAMES as f64;
     let w = viewport.work();
     println!(
-        "{{\"adapter\":\"{}\",\"quality\":\"{}\",\"degradations\":{},\"frames\":{FRAMES},\"gpuMs\":{},\"prepareMs\":{:.3},\"encodeMs\":{:.3},\"submitMs\":{:.3},\"wallMs\":{wall_ms:.3},\"instances\":{},\"views\":{},\"visible\":{},\"shadowVisible\":{},\"draws\":{},\"shadowDraws\":{},\"triangles\":{},\"shadowTriangles\":{}}}",
+        "{{\"adapter\":\"{}\",\"quality\":\"{}\",\"degradations\":{},\"renderScale\":{},\"frames\":{FRAMES},\"gpuMs\":{},\"prepareMs\":{:.3},\"encodeMs\":{:.3},\"submitMs\":{:.3},\"wallMs\":{wall_ms:.3},\"instances\":{},\"views\":{},\"visible\":{},\"shadowVisible\":{},\"draws\":{},\"shadowDraws\":{},\"triangles\":{},\"shadowTriangles\":{}}}",
         gpu.adapter.name,
         quality.as_ref().map_or("default", |q| q.profile.name()),
         quality.as_ref().map_or(0, |q| q.degradations.len()),
+        viewport.render_scale(),
         gpu_ms.map_or("null".into(), |g| format!("{g:.3}")),
         median(prepare),
         median(encode),

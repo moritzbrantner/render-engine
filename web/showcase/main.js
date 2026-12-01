@@ -5,6 +5,8 @@
 //
 // Serve the repository root and open /web/showcase/ (build first: scripts/build-web.sh).
 // Query: frame=<name> (or scene=<name>), view=orbit|eye|<orbit degrees>, backend=webgpu.
+// scale=auto|<0.25–1> renders the scene at that share of the canvas (auto: picked from the live GPU
+// time, #203); the HUD and the canvas keep their size.
 // task=capture|time|startup|lose|resize|status runs one evidence step for
 // oracle/webgpu-smoke/run.mjs (mode `showcase`) and leaves its result in window.smokeResult.
 
@@ -51,6 +53,7 @@ async function startWebGpu() {
   const showcase = await wasm.ShooterShowcase.start(canvas, names, frames, onEvent);
   showcase.select(names.indexOf(frame));
   showcase.set_view(q.get('view') ?? 'orbit');
+  if (q.get('scale')) showcase.set_render_scale(q.get('scale'));
   return { showcase, startup: { moduleAt, wasmMs: t1 - t0, fetchMs: t2 - t1, startedAt: performance.now() } };
 }
 
@@ -86,8 +89,9 @@ async function runTask(showcase, startup) {
     Object.assign(result, { tag: `showcase-${s.view}`, width: image.width, height: image.height, rgba: base64(image.rgba) });
   } else if (task === 'time') {
     const [width, height] = (q.get('size') ?? '1280x720').split('x').map(Number);
-    result.timing = JSON.parse(await showcase.time(width, height, Number(q.get('frames') ?? 300)));
-    result.tag = `showcase-time-${s.view}`;
+    const scale = q.get('scale') ? Number(q.get('scale')) : undefined;
+    result.timing = JSON.parse(await showcase.time(width, height, Number(q.get('frames') ?? 300), scale));
+    result.tag = `showcase-time-${s.view}${scale ? `-scale${scale}` : ''}`;
   } else if (task === 'startup') {
     // From navigation start (performance's time origin), in milliseconds.
     result.startup = {

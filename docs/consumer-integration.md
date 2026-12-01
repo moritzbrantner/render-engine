@@ -587,6 +587,75 @@ world.set_particles(&mut encoder, debris_emitter, &states);
 - **Cost.** `particles_100k` (about 100k alive in one fountain plus 50 small effects) runs on
   the GPU; see the oracle report for its timings against hanabi.
 
+## Dynamic render resolution (#203)
+
+`Viewport::set_render_scale(&renderer, scale)` renders the scene at `scale` of the output size
+per axis. `scale` is clamped to `MIN_RENDER_SCALE` (0.25) ..= 1, and `render_size()` gives the
+scene's targets.
+- Every scene pass draws into the smaller targets: shadows, the main pass, sky, water and
+  particles.
+- Tone mapping then samples that frame bilinearly up to the output size.
+- The overlay is drawn after that, so **the HUD keeps the output's resolution**: an opaque quad's
+  pixels are the same at any scale.
+- At 1, the default, nothing changes (`tests/render_scale.rs`: bit-identical).
+- A change of render size reallocates the scene's targets, like a resize. `resize` keeps the
+  scale.
+
+The engine never changes the scale on its own. `render_engine::render_scale` has the two pieces a
+game wires up:
+
+- **`RenderScaleController`.** It turns frame times into a scale, as plain deterministic
+  arithmetic (the same trace gives the same scales), configured by `RenderScaleConfig`:
+  - **Bounds:** `min` and `max`, default 0.5..=1. It starts at `max`.
+  - **Target:** `target_ms`, default 15 ms (60 Hz with a margin), with `hysteresis` (±10 %) as a
+    dead band.
+  - **Pacing:** it averages `smoothing_frames` (15) frames and waits `cooldown_frames` (30) after
+    each change.
+  - **Steps:** scales are multiples of `step` (0.05). It drops as far as the time asks (cost
+    follows the square of the scale) but rises at most `max_rise` (0.1) at a time.
+  - **Overrides:** `set_fixed(Some(s))` holds a scale and `None` releases it. `reset()` forgets
+    the average, which a game calls after a resize or a device pixel ratio change.
+- **`GpuFrameTimer`.** It gives the live GPU time of rendered frames from timestamp queries, read
+  back without waiting (a few frames late, a frame skipped while every slot is in flight). It
+  needs `TIMESTAMP_QUERY` and works the same natively and on WebGPU.
+
+```rust
+use render_engine::render_scale::{GpuFrameTimer, RenderScaleConfig, RenderScaleController};
+
+let mut control = RenderScaleController::new(RenderScaleConfig { target_ms: 12.0, ..Default::default() });
+let mut timer = GpuFrameTimer::new(&renderer); // None without timestamp queries
+
+// Each frame:
+renderer.prepare(&mut viewport, &world, &scene, &listed);
+let mut encoder = renderer.device().create_command_encoder(&Default::default());
+let stamps = timer.as_mut().and_then(|t| t.begin(&viewport));
+renderer.encode(&mut encoder, &viewport, &world, &target, stamps);
+if let Some(t) = &mut timer { t.end(&mut encoder); }
+renderer.queue().submit([encoder.finish()]);
+if let Some(t) = &mut timer {
+    t.submitted();
+    if let Some(gpu_ms) = t.poll(renderer.device()) {
+        viewport.set_render_scale(&renderer, control.update(gpu_ms));
+    }
+}
+// On resize (or a new device pixel ratio): viewport.resize(...); control.reset();
+```
+
+**Which time to feed.** Feed GPU time. A CPU-bound frame does not get cheaper at a lower scale,
+and in a browser the frame interval is quantised to the display's refresh, which says little
+about how close a frame is to its budget.
+
+**In the browser** (`render-engine-web`):
+- The canvas follows its CSS size times the capped `devicePixelRatio`, as before. That size is the
+  output; the render scale applies inside it.
+- `FrameInfo::resized` is the cue for `resize` plus `reset`.
+- The showcase wires all of this up (`web/examples/shooter_showcase`): `?scale=auto` runs the
+  controller on the timer, `?scale=0.5` holds a scale, and `task=time … scale=s` times a scale.
+
+**Not here:**
+- The three.js port (WebGL 2) has no render scale yet.
+- Timing is evidence, never a correctness gate.
+
 ## Native and browser targets
 
 The crate runs natively, and in the browser on WebGPU through `render-engine-web`
