@@ -111,3 +111,84 @@ GPU time of the `field` workload (frame / lit opaque pass, median):
 Not measured anywhere: ETC2 and ASTC transcodes (the desktop adapters here offer BC only),
 render-engine on wgpu's WebGL 2 backend (it does not run there, [WebGL 2 fallback](webgl2-fallback.md)),
 Safari, mobile GPUs, and a Bevy-side timing of these swatches (#210).
+
+## GPU generation against prebuilt KTX2 (#214)
+
+Whether render-engine should generate these materials on the GPU instead of loading
+asset-tooling's prebuilt KTX2 maps. **Decision: keep prebuilt KTX2**
+([ADR 0002](adr/0002-procedural-materials-keep-prebuilt-ktx2.md)); the evaluation is recorded as
+`gpu_generation` in the same report (`materials/report.json`, an addition within
+`render-engine-material-bench-v1`).
+
+```sh
+bash scripts/material-gpu-gen.sh   # CPU reference, then every backend → gpu_generation in docs/material-bench.json
+cargo run --release --example material_bench -- --gpu-gen --reference target/material-gpu-gen/cpu
+```
+
+The prototype is a WGSL port of asset-tooling's `stone` family
+([`stone.wgsl`](../examples/material_bench/stone.wgsl), generator version 1, the kit's rock and
+cobble): a fragment pass writes the base colour and ORM quantised as the CPU's `byte()` does and
+an f32 height, a second takes the normal by the same wrapped central differences, and 2 × 2 box
+passes build the mip chains. WebGL 2 runs the same WGSL translated by naga to GLSL ES 3.00
+(`material_bench --emit-glsl`). The reference is asset-tooling's own generator at the commit the
+kit was built from (its source hash checked against the descriptor), run in Bun by
+`web/materials/cpu-reference.ts`, whose texels match the descriptor's canonical RGBA8 SHA-256.
+Each material is generated at 1024 px (the `1024` variant) and 2048 px (`2048-normal`), timed
+cold and warm, read back and compared texel by texel with the reference; natively also the KTX2
+path for the same maps (download, transcode, upload), the swatch drawn with each set of maps, and
+the function evaluated per pixel instead of baked (1280 × 720, height three times for the normal).
+
+### Results (RTX 3060 Ti, 2026-12-02)
+
+Load 4–11 while recording (each run's own figure is in the report); GPU times are medians of 20
+generations.
+
+| Material, size | CPU (Bun) | GPU native | WebGPU Chromium | WebGL 2 | lavapipe | KTX2 download / transcode RGBA8 / BC7 |
+| --- | --- | --- | --- | --- | --- | --- |
+| rock 1024 | 608 ms | 0.63 ms | 0.56 ms | 0.51 ms | 29 ms | 1.1 MB / 33 / 49 ms |
+| rock 2048 | 2397 ms | 2.08 ms | 1.99 ms | 1.72 ms | 86 ms | 3.5 MB / 120 / 143 ms |
+| cobble 1024 | 685 ms | 0.57 ms | 0.48 ms | 0.43 ms | 23 ms | 1.3 MB / 28 / 40 ms |
+| cobble 2048 | 2660 ms | 2.04 ms | 1.70 ms | 1.43 ms | 82 ms | 4.2 MB / 122 / 155 ms |
+
+Level 0 against asset-tooling's CPU texels (PSNR over the colour channels; higher is closer):
+
+| Material, size | Generated natively (other backends within 1.5 dB): base / normal / ORM | KTX2 as shipped: base / normal / ORM |
+| --- | --- | --- |
+| rock 1024 | 93.7 / 87.1 dB / identical | 42.7 / 46.5 / 45.9 dB |
+| rock 2048 | 94.0 / 84.5 dB / identical | 43.1 / 50.2 / 45.9 dB |
+| cobble 1024 | 91.0 / 85.6 / 104.1 dB | 40.0 / 37.6 / 43.7 dB |
+| cobble 2048 | 90.8 / 84.2 / 103.7 dB | 41.4 / 40.3 / 45.0 dB |
+
+- **Equivalence.** The port is within one 8-bit step of the CPU everywhere, in at most 0.03 % of
+  values (lavapipe a little closer); the shipped KTX2 maps are 10–60 steps off in places from
+  their ETC1S/UASTC compression. Drawn in the swatch workload, the generated and KTX2 maps cost
+  the same (lit opaque 0.115–0.117 ms either way, as any RGBA8 map of that size) and differ by
+  42–44 dB, which is the KTX2 compression showing.
+- **Determinism.** Never the CPU's bytes, so the descriptor's canonical SHA-256 cannot pin
+  GPU output. Between backends on the same GPU: the rock maps are identical on native Vulkan,
+  both browsers' WebGPU and WebGL 2; the cobble maps match only where the shader compiler is the
+  same (native and Firefox, both wgpu's naga), while Chromium's Tint and ANGLE's GLSL path each
+  round a few texels differently. lavapipe differs from the NVIDIA runs in every map but the
+  rock's ORM. The integer hash is exact everywhere; the f32 arithmetic (and drivers' fused
+  multiply-adds) is not.
+- **Time.** Generation is cheap where it runs on a GPU: 0.4–0.6 ms for a 1024 px material and
+  1.4–2.1 ms at 2048 px, mips included, against 0.6–2.7 s for the CPU generator and 28–155 ms to
+  transcode the KTX2 maps. Cold costs are pipeline creation: 0.6 s uncached and 6 ms with the
+  driver's shader cache natively, about 0.6 s for Chromium's first WebGPU generation, 17 ms to link
+  the WebGL 2 programs. Firefox's timings are coarse (see the limitations); its texels match the native run.
+- **Residency.** The GPU writes RGBA8 with mips: 16 MiB a material at 1024 px, 64 MiB at 2048 px,
+  four times BC7's, plus a transient f32 height (4 or 16 MiB). Matching BC7 would need a GPU BC7
+  encoder. The download saving is the KTX2 files (1–4 MB a material) against 80 bytes of
+  parameters and the shader.
+- **Per pixel.** Evaluating the function per pixel instead of sampling baked maps costs about
+  1.1 ms a full 1280 × 720 layer natively and on WebGPU (0.9 ms on WebGL 2, 10 ms in Firefox,
+  37 ms on lavapipe), against 0.12 ms for the whole lit opaque pass sampling textures, before any
+  filtering against the aliasing it has without mips.
+- **Maintenance.** A second implementation (close to 300 lines of WGSL for one of seven families,
+  plus the naga translation for WebGL 2) must follow every kernel change of the TypeScript
+  generator, whose contract is bit-identical output in Bun and the browser.
+
+The decision, its reasons and when to revisit it are in the report (`gpu_generation.decision`)
+and [ADR 0002](adr/0002-procedural-materials-keep-prebuilt-ktx2.md). Not measured: wood and cloth
+(not ported), the default variant's mixed sizes, a mip filter matching ktx's, Safari and mobile
+GPUs, and the engine adopting a GPU-made texture without a read-back (it has no API for that).

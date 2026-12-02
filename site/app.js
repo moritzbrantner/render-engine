@@ -332,6 +332,48 @@ function combos(report) {
   return out;
 }
 
+// GPU generation against prebuilt KTX2 (#214, scripts/material-gpu-gen.sh): the report's
+// `gpu_generation` section, with its decision first.
+const db = d => (d == null ? '–' : d.psnr_db == null ? 'identical' : `${d.psnr_db} dB<br><span class="cap">${(d.differing * 100).toPrecision(2)} % differ, max ${d.max_abs}</span>`);
+
+function gpuGeneration(g) {
+  const cases = g.runs[0]?.results.map(r => [r.material, r.size]) ?? [];
+  const native = g.runs.find(r => r.platform === 'native' && !r.fallback);
+  const result = (run, m, s) => run.results.find(r => r.material === m && r.size === s);
+  const cpu = (m, s) => g.cpu.results.find(r => r.material === m && r.size === s);
+  const short = m => esc(m.replace('procedural.', ''));
+  return `<section class="section" id="gpu-generation">
+      <h2>GPU generation against prebuilt KTX2 (#214)</h2>
+      <p><strong>${esc(g.decision.verdict)}</strong>: ${esc(g.decision.summary)}</p>
+      <ul>${g.decision.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>
+      <p>asset-tooling's ${esc(g.port.family)} generator ported to WGSL (<a href="${REPO}/blob/main/${esc(g.port.shader)}">${esc(g.port.shader)}</a>, ${g.port.wgsl_lines} lines; WebGL 2: ${esc(g.port.webgl2)}), against the same generator in ${esc(g.cpu.runtime)}. Recorded ${esc(g.date)} at <a href="${REPO}/commit/${esc(g.commit)}">${esc(g.commit.slice(0, 7))}</a>.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Material</th><th>CPU (Bun)</th>${g.runs.map(r => `<th>${runLabel(r)}<br>GPU / cold</th>`).join('')}${native ? '<th>KTX2 download / transcode RGBA8 / BC7</th>' : ''}</tr></thead>
+        <tbody>${cases.map(([m, s]) => { const n = native && result(native, m, s); return `<tr><td>${short(m)} ${s}</td><td>${ms(cpu(m, s)?.warm_ms)}</td>
+          ${g.runs.map(r => { const x = result(r, m, s); return `<td>${x ? `${ms(x.generated.gpu_ms)}<br><span class="cap">cold ${ms(x.generated.cold_ms)}</span>` : '–'}</td>`; }).join('')}
+          ${native ? `<td>${n ? `${mib(n.ktx2.download_bytes)}<br><span class="cap">${ms(n.ktx2.transcode_rgba8_ms)} / ${ms(n.ktx2.transcode_bc7_ms)}</span>` : '–'}</td>` : ''}</tr>`; }).join('')}</tbody>
+      </table></div>
+      <p>Level 0 against asset-tooling's CPU texels (PSNR over the colour channels), generated on each backend and, natively, the shipped KTX2 maps transcoded.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Material</th><th>Map</th>${g.runs.map(r => `<th>${runLabel(r)}</th>`).join('')}${native ? '<th>KTX2</th>' : ''}</tr></thead>
+        <tbody>${cases.flatMap(([m, s]) => ['baseColor', 'normal', 'orm'].map(map => `<tr><td>${short(m)} ${s}</td><td>${map}</td>
+          ${g.runs.map(r => `<td>${db(result(r, m, s)?.equivalence[map]?.generated)}</td>`).join('')}
+          ${native ? `<td>${db(result(native, m, s)?.equivalence[map]?.ktx2)}</td>` : ''}</tr>`)).join('')}</tbody>
+      </table></div>
+      ${native ? `<p>Natively: the swatch drawn with each set of maps, and the same function evaluated per pixel instead of baked (${native.results[0].per_pixel.width}×${native.results[0].per_pixel.height}, ${native.results[0].per_pixel.evaluations_per_pixel} evaluations a pixel for the normal).</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Material</th><th>Lit opaque, KTX2 / generated</th><th>Frame difference</th><th>Per-pixel evaluation</th><th>Resident RGBA8 / BC7</th></tr></thead>
+        <tbody>${native.results.map(r => `<tr><td>${short(r.material)} ${r.size}</td><td>${ms(r.frame.ktx2_rgba8?.lit_opaque_ms)} / ${ms(r.frame.generated?.lit_opaque_ms)}</td><td>${db(r.frame.difference)}</td><td>${ms(r.per_pixel.gpu_ms)}</td><td>${mib(r.ktx2.resident_rgba8_bytes)} / ${mib(r.ktx2.resident_bc7_bytes)}</td></tr>`).join('')}</tbody>
+      </table></div>` : ''}
+      <p>Identical texels across backends (FNV-1a of level 0): ${cases.map(([m, s]) => { const groups = new Set(g.runs.map(r => ['baseColor', 'normal', 'orm'].map(map => result(r, m, s)?.generated.fnv1a64[map]).join())); return `${short(m)} ${s}: ${groups.size === 1 ? 'all equal' : `${groups.size} distinct outputs`}`; }).join('; ')}.</p>
+      <h3>Revisit when</h3>
+      <ul>${g.decision.revisit_when.map(r => `<li>${esc(r)}</li>`).join('')}</ul>
+      <h3>Limitations</h3>
+      <ul>${g.limitations.map(l => `<li>${esc(l)}</li>`).join('')}</ul>
+      ${g.unmeasured.length ? `<p>Not measured: ${g.unmeasured.map(u => `${esc(u.id)} (${esc(u.reason)})`).join('; ')}.</p>` : ''}
+    </section>`;
+}
+
 export function renderMaterials({ report, build }) {
   const main = document.querySelector('main');
   if (!report) {
@@ -395,6 +437,7 @@ export function renderMaterials({ report, build }) {
       <h2>Limitations</h2>
       <ul>${report.limitations.map(l => `<li>${esc(l)}</li>`).join('')}</ul>
     </section>
+    ${report.gpu_generation ? gpuGeneration(report.gpu_generation) : ''}
     <footer>${build?.sha ? `Site built from <a href="${REPO}/commit/${esc(build.sha)}">${esc(build.sha.slice(0, 7))}</a>. ` : ''}<a href="${REPO}/blob/main/docs/material-bench.md">How it is measured</a>. <a href="${REPO}">Source</a>.</footer>
   </div>`;
 }

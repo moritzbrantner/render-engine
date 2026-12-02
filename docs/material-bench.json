@@ -5694,5 +5694,1600 @@
     "The WebGL 2 fallback draws RGBA8 only (three-lighting's textureFromData) and has no per-pass GPU times; its GPU time needs EXT_disjoint_timer_query_webgl2.",
     "No Bevy-side timing of these swatches: Bevy parity and the visual review of the materials are #210's showcase scenes.",
     "ETC2 and ASTC transcodes are not measured: the desktop adapters here offer BC only."
-  ]
+  ],
+  "gpu_generation": {
+    "issue": 214,
+    "commit": "f52c898dac61e02787b627224bd8a916da0848b9",
+    "date": "2026-12-02",
+    "materials": [
+      "procedural.stone.rock",
+      "procedural.stone.cobble"
+    ],
+    "sizes": [
+      {
+        "size": 1024,
+        "variant": "1024"
+      },
+      {
+        "size": 2048,
+        "variant": "2048-normal"
+      }
+    ],
+    "port": {
+      "shader": "examples/material_bench/stone.wgsl",
+      "family": "stone",
+      "wgsl_lines": 288,
+      "webgl2": "the same WGSL translated by naga to GLSL ES 3.00 (material_bench --emit-glsl)",
+      "generator_commit": "15a5c612fb01931159e00f58b4e5fb1e7428b683"
+    },
+    "cpu": {
+      "runtime": "bun 1.4.5",
+      "generator": {
+        "name": "asset-tooling/procedural-materials",
+        "version": 1,
+        "sourceSha256": "a33dbcb283e4d05c43110e252c85f04c5d511c0374ec13940a228cae636b7d59"
+      },
+      "results": [
+        {
+          "material": "procedural.stone.rock",
+          "size": 1024,
+          "cold_ms": 941.121,
+          "warm_ms": 608.15,
+          "runs": 5,
+          "sha256": {
+            "baseColor": "e2dd884c269e906409d63f438a21bc80166c374e4be08c889062fd279550b8ea",
+            "normal": "1da8f796badcf3590c915bea1dc222dcdc01f7dc560f90c7d41396f21911450f",
+            "orm": "96a8fdc3deb7b401c02dc8e155d45dce958dddedc47d12fe6b0e4e8e83593828"
+          },
+          "matches_descriptor": true
+        },
+        {
+          "material": "procedural.stone.rock",
+          "size": 2048,
+          "cold_ms": 2432.316,
+          "warm_ms": 2396.597,
+          "runs": 5,
+          "sha256": {
+            "baseColor": "94b956defa195264ff4000ca029351269a19ca3b8d0f1772bd609c389f2bf5b7",
+            "normal": "7e3a44016f59f8b9dbf8e3b842dfc902ad4c6c7cfc168063a0482ee7544afc2e",
+            "orm": "5b2ea47d57e646fdb26edd50e49123d23933671318a0106b993f18e52cec81e2"
+          },
+          "matches_descriptor": true
+        },
+        {
+          "material": "procedural.stone.cobble",
+          "size": 1024,
+          "cold_ms": 692.221,
+          "warm_ms": 684.725,
+          "runs": 5,
+          "sha256": {
+            "baseColor": "ce001e4e6e9fc0a23fc5fc0a54a52de37f7ed68de3c5c0938ee911615b7556df",
+            "normal": "e6dc746d8ceff2d3edd74ae69dc3fb82bb55cb5ca55e3365a137566a69d8f4d2",
+            "orm": "f89ed39b833dcf36dff2a8b578f1eafc66e9cd755b1d683a02d6788a2a8d1923"
+          },
+          "matches_descriptor": true
+        },
+        {
+          "material": "procedural.stone.cobble",
+          "size": 2048,
+          "cold_ms": 2646.866,
+          "warm_ms": 2660.068,
+          "runs": 5,
+          "sha256": {
+            "baseColor": "b5e97286298206fcdb554fb39f5f2888c04228a3052ef23d99ebc4d3bd43fce6",
+            "normal": "4d87eb6c0ea41802bd8ea6e97b07fb41237eaf92a199d6be8a90fb404e11149d",
+            "orm": "91d36dff4d16d0e2127f2c07934d30ab9ba4af2417aedccf79f904e0e9fb85df"
+          },
+          "matches_descriptor": true
+        }
+      ]
+    },
+    "runs": [
+      {
+        "id": "native",
+        "fallback": false,
+        "load_before": "4.32 7.16 8.48",
+        "adapter": "NVIDIA GeForce RTX 3060 Ti",
+        "backend": "Vulkan",
+        "device_type": "DiscreteGpu",
+        "driver": "NVIDIA 595.99.02",
+        "pipeline_ms": 5.919,
+        "platform": "native",
+        "results": [
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000028,
+                  "max_abs": 1,
+                  "mean_abs": 0.00003,
+                  "psnr_db": 93.71
+                },
+                "ktx2": {
+                  "differing": 0.87,
+                  "max_abs": 12,
+                  "mean_abs": 1.54943,
+                  "psnr_db": 42.71
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.000127,
+                  "max_abs": 1,
+                  "mean_abs": 0.00013,
+                  "psnr_db": 87.11
+                },
+                "ktx2": {
+                  "differing": 0.272907,
+                  "max_abs": 35,
+                  "mean_abs": 0.44564,
+                  "psnr_db": 46.53
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0.0,
+                  "max_abs": 0,
+                  "mean_abs": 0.0,
+                  "psnr_db": null
+                },
+                "ktx2": {
+                  "differing": 0.666667,
+                  "max_abs": 2,
+                  "mean_abs": 1.0,
+                  "psnr_db": 45.91
+                }
+              }
+            },
+            "frame": {
+              "difference": {
+                "differing": 0.801994,
+                "max_abs": 13,
+                "mean_abs": 1.30913,
+                "psnr_db": 44.05
+              },
+              "generated": {
+                "gpu_ms": 0.563,
+                "lit_opaque_ms": 0.115
+              },
+              "ktx2_rgba8": {
+                "gpu_ms": 0.563,
+                "lit_opaque_ms": 0.115
+              },
+              "workload": "swatch"
+            },
+            "generated": {
+              "cold_ms": 2.519,
+              "fnv1a64": {
+                "baseColor": "17f60d18fe477849",
+                "normal": "4b47afdea6001fd9",
+                "orm": "9f9acc2b7ac22325"
+              },
+              "gpu_generate_ms": 0.517,
+              "gpu_mips_ms": 0.085,
+              "gpu_ms": 0.628,
+              "gpu_normal_ms": 0.026,
+              "resident_bytes": 16777212,
+              "runs": 20,
+              "transient_bytes": 4194304,
+              "warm_ms": 1.285
+            },
+            "ktx2": {
+              "download_bytes": 1101369,
+              "resident_bc7_bytes": 4194303,
+              "resident_rgba8_bytes": 16777212,
+              "transcode_bc7_ms": 49.19,
+              "transcode_rgba8_ms": 32.507,
+              "upload_rgba8_ms": 7.765
+            },
+            "material": "procedural.stone.rock",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 1.153,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 1024,
+            "variant": "1024"
+          },
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000026,
+                  "max_abs": 1,
+                  "mean_abs": 0.00003,
+                  "psnr_db": 94.04
+                },
+                "ktx2": {
+                  "differing": 0.870802,
+                  "max_abs": 10,
+                  "mean_abs": 1.49383,
+                  "psnr_db": 43.13
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.00023,
+                  "max_abs": 1,
+                  "mean_abs": 0.00023,
+                  "psnr_db": 84.51
+                },
+                "ktx2": {
+                  "differing": 0.15553,
+                  "max_abs": 33,
+                  "mean_abs": 0.23281,
+                  "psnr_db": 50.18
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0.0,
+                  "max_abs": 0,
+                  "mean_abs": 0.0,
+                  "psnr_db": null
+                },
+                "ktx2": {
+                  "differing": 0.666667,
+                  "max_abs": 2,
+                  "mean_abs": 1.0,
+                  "psnr_db": 45.91
+                }
+              }
+            },
+            "frame": {
+              "difference": {
+                "differing": 0.792308,
+                "max_abs": 18,
+                "mean_abs": 1.32358,
+                "psnr_db": 43.85
+              },
+              "generated": {
+                "gpu_ms": 0.565,
+                "lit_opaque_ms": 0.116
+              },
+              "ktx2_rgba8": {
+                "gpu_ms": 0.563,
+                "lit_opaque_ms": 0.116
+              },
+              "workload": "swatch"
+            },
+            "generated": {
+              "cold_ms": 3.245,
+              "fnv1a64": {
+                "baseColor": "5b1693d6042a8722",
+                "normal": "f00ee2e537163710",
+                "orm": "fb4b1a005ea22325"
+              },
+              "gpu_generate_ms": 1.869,
+              "gpu_mips_ms": 0.126,
+              "gpu_ms": 2.079,
+              "gpu_normal_ms": 0.085,
+              "resident_bytes": 67108860,
+              "runs": 20,
+              "transient_bytes": 16777216,
+              "warm_ms": 2.803
+            },
+            "ktx2": {
+              "download_bytes": 3532225,
+              "resident_bc7_bytes": 16777215,
+              "resident_rgba8_bytes": 67108860,
+              "transcode_bc7_ms": 143.268,
+              "transcode_rgba8_ms": 120.141,
+              "upload_rgba8_ms": 32.094
+            },
+            "material": "procedural.stone.rock",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 1.153,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 2048,
+            "variant": "2048-normal"
+          },
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000052,
+                  "max_abs": 1,
+                  "mean_abs": 0.00005,
+                  "psnr_db": 90.96
+                },
+                "ktx2": {
+                  "differing": 0.786256,
+                  "max_abs": 26,
+                  "mean_abs": 1.81001,
+                  "psnr_db": 39.98
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.000179,
+                  "max_abs": 1,
+                  "mean_abs": 0.00018,
+                  "psnr_db": 85.6
+                },
+                "ktx2": {
+                  "differing": 0.426737,
+                  "max_abs": 60,
+                  "mean_abs": 1.38645,
+                  "psnr_db": 37.56
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0.000003,
+                  "max_abs": 1,
+                  "mean_abs": 0.0,
+                  "psnr_db": 104.08
+                },
+                "ktx2": {
+                  "differing": 0.664877,
+                  "max_abs": 14,
+                  "mean_abs": 1.13431,
+                  "psnr_db": 43.71
+                }
+              }
+            },
+            "frame": {
+              "difference": {
+                "differing": 0.750794,
+                "max_abs": 40,
+                "mean_abs": 1.39029,
+                "psnr_db": 42.38
+              },
+              "generated": {
+                "gpu_ms": 0.567,
+                "lit_opaque_ms": 0.117
+              },
+              "ktx2_rgba8": {
+                "gpu_ms": 0.567,
+                "lit_opaque_ms": 0.117
+              },
+              "workload": "swatch"
+            },
+            "generated": {
+              "cold_ms": 2.916,
+              "fnv1a64": {
+                "baseColor": "9220cd8d5d90b958",
+                "normal": "d941adef8e758fcb",
+                "orm": "f13ee1a7d84e0ca0"
+              },
+              "gpu_generate_ms": 0.461,
+              "gpu_mips_ms": 0.083,
+              "gpu_ms": 0.566,
+              "gpu_normal_ms": 0.024,
+              "resident_bytes": 16777212,
+              "runs": 20,
+              "transient_bytes": 4194304,
+              "warm_ms": 1.215
+            },
+            "ktx2": {
+              "download_bytes": 1277017,
+              "resident_bc7_bytes": 4194303,
+              "resident_rgba8_bytes": 16777212,
+              "transcode_bc7_ms": 40.434,
+              "transcode_rgba8_ms": 28.486,
+              "upload_rgba8_ms": 2.144
+            },
+            "material": "procedural.stone.cobble",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 1.175,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 1024,
+            "variant": "1024"
+          },
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000054,
+                  "max_abs": 1,
+                  "mean_abs": 0.00005,
+                  "psnr_db": 90.8
+                },
+                "ktx2": {
+                  "differing": 0.768805,
+                  "max_abs": 26,
+                  "mean_abs": 1.58617,
+                  "psnr_db": 41.37
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.00025,
+                  "max_abs": 1,
+                  "mean_abs": 0.00025,
+                  "psnr_db": 84.15
+                },
+                "ktx2": {
+                  "differing": 0.274853,
+                  "max_abs": 77,
+                  "mean_abs": 0.76868,
+                  "psnr_db": 40.33
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0.000003,
+                  "max_abs": 1,
+                  "mean_abs": 0.0,
+                  "psnr_db": 103.69
+                },
+                "ktx2": {
+                  "differing": 0.664387,
+                  "max_abs": 13,
+                  "mean_abs": 1.05288,
+                  "psnr_db": 44.99
+                }
+              }
+            },
+            "frame": {
+              "difference": {
+                "differing": 0.756904,
+                "max_abs": 41,
+                "mean_abs": 1.44737,
+                "psnr_db": 41.91
+              },
+              "generated": {
+                "gpu_ms": 0.567,
+                "lit_opaque_ms": 0.117
+              },
+              "ktx2_rgba8": {
+                "gpu_ms": 0.568,
+                "lit_opaque_ms": 0.117
+              },
+              "workload": "swatch"
+            },
+            "generated": {
+              "cold_ms": 3.182,
+              "fnv1a64": {
+                "baseColor": "dce10403a24421dd",
+                "normal": "3e3ddcbf0463363e",
+                "orm": "0a837c98870e6356"
+              },
+              "gpu_generate_ms": 1.819,
+              "gpu_mips_ms": 0.136,
+              "gpu_ms": 2.04,
+              "gpu_normal_ms": 0.085,
+              "resident_bytes": 67108860,
+              "runs": 20,
+              "transient_bytes": 16777216,
+              "warm_ms": 2.749
+            },
+            "ktx2": {
+              "download_bytes": 4245741,
+              "resident_bc7_bytes": 16777215,
+              "resident_rgba8_bytes": 67108860,
+              "transcode_bc7_ms": 154.612,
+              "transcode_rgba8_ms": 122.341,
+              "upload_rgba8_ms": 18.895
+            },
+            "material": "procedural.stone.cobble",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 1.176,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 2048,
+            "variant": "2048-normal"
+          }
+        ],
+        "timestamps": true
+      },
+      {
+        "id": "native-fallback-adapter",
+        "fallback": true,
+        "load_before": "4.04 7.00 8.42",
+        "adapter": "llvmpipe (LLVM 21.1.8, 256 bits)",
+        "backend": "Vulkan",
+        "device_type": "Cpu",
+        "driver": "llvmpipe Mesa 26.0.8-1ubuntu0.3 (LLVM 21.1.8)",
+        "pipeline_ms": 371.899,
+        "platform": "native",
+        "results": [
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000024,
+                  "max_abs": 1,
+                  "mean_abs": 0.00002,
+                  "psnr_db": 94.36
+                },
+                "ktx2": {
+                  "differing": 0.87,
+                  "max_abs": 12,
+                  "mean_abs": 1.54943,
+                  "psnr_db": 42.71
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.000119,
+                  "max_abs": 1,
+                  "mean_abs": 0.00012,
+                  "psnr_db": 87.38
+                },
+                "ktx2": {
+                  "differing": 0.272907,
+                  "max_abs": 35,
+                  "mean_abs": 0.44564,
+                  "psnr_db": 46.53
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0.0,
+                  "max_abs": 0,
+                  "mean_abs": 0.0,
+                  "psnr_db": null
+                },
+                "ktx2": {
+                  "differing": 0.666667,
+                  "max_abs": 2,
+                  "mean_abs": 1.0,
+                  "psnr_db": 45.91
+                }
+              }
+            },
+            "frame": {
+              "difference": {
+                "differing": 0.808405,
+                "max_abs": 12,
+                "mean_abs": 1.28919,
+                "psnr_db": 44.23
+              },
+              "generated": {
+                "gpu_ms": 46.707,
+                "lit_opaque_ms": 20.584
+              },
+              "ktx2_rgba8": {
+                "gpu_ms": 46.578,
+                "lit_opaque_ms": 20.586
+              },
+              "workload": "swatch"
+            },
+            "generated": {
+              "cold_ms": 82.256,
+              "fnv1a64": {
+                "baseColor": "5ffe19d55ad1f071",
+                "normal": "7b24a0ce7d624b1d",
+                "orm": "9f9acc2b7ac22325"
+              },
+              "gpu_generate_ms": 17.231,
+              "gpu_mips_ms": 8.477,
+              "gpu_ms": 28.926,
+              "gpu_normal_ms": 2.899,
+              "resident_bytes": 16777212,
+              "runs": 20,
+              "transient_bytes": 4194304,
+              "warm_ms": 30.568
+            },
+            "ktx2": {
+              "download_bytes": 1101369,
+              "resident_bc7_bytes": 4194303,
+              "resident_rgba8_bytes": 16777212,
+              "transcode_bc7_ms": 48.453,
+              "transcode_rgba8_ms": 31.578,
+              "upload_rgba8_ms": 9.829
+            },
+            "material": "procedural.stone.rock",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 37.124,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 1024,
+            "variant": "1024"
+          },
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000022,
+                  "max_abs": 1,
+                  "mean_abs": 0.00002,
+                  "psnr_db": 94.77
+                },
+                "ktx2": {
+                  "differing": 0.870802,
+                  "max_abs": 10,
+                  "mean_abs": 1.49383,
+                  "psnr_db": 43.13
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.000233,
+                  "max_abs": 1,
+                  "mean_abs": 0.00023,
+                  "psnr_db": 84.46
+                },
+                "ktx2": {
+                  "differing": 0.15553,
+                  "max_abs": 33,
+                  "mean_abs": 0.23281,
+                  "psnr_db": 50.18
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0.0,
+                  "max_abs": 0,
+                  "mean_abs": 0.0,
+                  "psnr_db": null
+                },
+                "ktx2": {
+                  "differing": 0.666667,
+                  "max_abs": 2,
+                  "mean_abs": 1.0,
+                  "psnr_db": 45.91
+                }
+              }
+            },
+            "frame": {
+              "difference": {
+                "differing": 0.803494,
+                "max_abs": 17,
+                "mean_abs": 1.29419,
+                "psnr_db": 44.11
+              },
+              "generated": {
+                "gpu_ms": 46.261,
+                "lit_opaque_ms": 20.594
+              },
+              "ktx2_rgba8": {
+                "gpu_ms": 46.391,
+                "lit_opaque_ms": 20.797
+              },
+              "workload": "swatch"
+            },
+            "generated": {
+              "cold_ms": 111.445,
+              "fnv1a64": {
+                "baseColor": "0b0e1706391a23e8",
+                "normal": "f2e4784590d5c535",
+                "orm": "fb4b1a005ea22325"
+              },
+              "gpu_generate_ms": 63.857,
+              "gpu_mips_ms": 10.523,
+              "gpu_ms": 86.379,
+              "gpu_normal_ms": 11.361,
+              "resident_bytes": 67108860,
+              "runs": 20,
+              "transient_bytes": 16777216,
+              "warm_ms": 88.208
+            },
+            "ktx2": {
+              "download_bytes": 3532225,
+              "resident_bc7_bytes": 16777215,
+              "resident_rgba8_bytes": 67108860,
+              "transcode_bc7_ms": 140.201,
+              "transcode_rgba8_ms": 115.507,
+              "upload_rgba8_ms": 55.65
+            },
+            "material": "procedural.stone.rock",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 37.419,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 2048,
+            "variant": "2048-normal"
+          },
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000038,
+                  "max_abs": 1,
+                  "mean_abs": 0.00004,
+                  "psnr_db": 92.39
+                },
+                "ktx2": {
+                  "differing": 0.786256,
+                  "max_abs": 26,
+                  "mean_abs": 1.81001,
+                  "psnr_db": 39.98
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.000118,
+                  "max_abs": 1,
+                  "mean_abs": 0.00012,
+                  "psnr_db": 87.43
+                },
+                "ktx2": {
+                  "differing": 0.426737,
+                  "max_abs": 60,
+                  "mean_abs": 1.38645,
+                  "psnr_db": 37.56
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0.000002,
+                  "max_abs": 1,
+                  "mean_abs": 0.0,
+                  "psnr_db": 104.66
+                },
+                "ktx2": {
+                  "differing": 0.664877,
+                  "max_abs": 14,
+                  "mean_abs": 1.13431,
+                  "psnr_db": 43.71
+                }
+              }
+            },
+            "frame": {
+              "difference": {
+                "differing": 0.750134,
+                "max_abs": 99,
+                "mean_abs": 1.36785,
+                "psnr_db": 42.55
+              },
+              "generated": {
+                "gpu_ms": 46.967,
+                "lit_opaque_ms": 21.043
+              },
+              "ktx2_rgba8": {
+                "gpu_ms": 47.059,
+                "lit_opaque_ms": 21.22
+              },
+              "workload": "swatch"
+            },
+            "generated": {
+              "cold_ms": 23.963,
+              "fnv1a64": {
+                "baseColor": "aa1bd9e8b397a6ee",
+                "normal": "361f587d24749a45",
+                "orm": "95f8f2f5d11356c1"
+              },
+              "gpu_generate_ms": 15.093,
+              "gpu_mips_ms": 4.967,
+              "gpu_ms": 22.745,
+              "gpu_normal_ms": 2.621,
+              "resident_bytes": 16777212,
+              "runs": 20,
+              "transient_bytes": 4194304,
+              "warm_ms": 24.095
+            },
+            "ktx2": {
+              "download_bytes": 1277017,
+              "resident_bc7_bytes": 4194303,
+              "resident_rgba8_bytes": 16777212,
+              "transcode_bc7_ms": 41.274,
+              "transcode_rgba8_ms": 29.62,
+              "upload_rgba8_ms": 4.534
+            },
+            "material": "procedural.stone.cobble",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 39.391,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 1024,
+            "variant": "1024"
+          },
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000038,
+                  "max_abs": 1,
+                  "mean_abs": 0.00004,
+                  "psnr_db": 92.33
+                },
+                "ktx2": {
+                  "differing": 0.768805,
+                  "max_abs": 26,
+                  "mean_abs": 1.58617,
+                  "psnr_db": 41.37
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.000164,
+                  "max_abs": 1,
+                  "mean_abs": 0.00016,
+                  "psnr_db": 85.99
+                },
+                "ktx2": {
+                  "differing": 0.274853,
+                  "max_abs": 77,
+                  "mean_abs": 0.76868,
+                  "psnr_db": 40.33
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0.000002,
+                  "max_abs": 1,
+                  "mean_abs": 0.0,
+                  "psnr_db": 105.7
+                },
+                "ktx2": {
+                  "differing": 0.664387,
+                  "max_abs": 13,
+                  "mean_abs": 1.05288,
+                  "psnr_db": 44.99
+                }
+              }
+            },
+            "frame": {
+              "difference": {
+                "differing": 0.757632,
+                "max_abs": 99,
+                "mean_abs": 1.43263,
+                "psnr_db": 41.99
+              },
+              "generated": {
+                "gpu_ms": 46.888,
+                "lit_opaque_ms": 20.902
+              },
+              "ktx2_rgba8": {
+                "gpu_ms": 46.941,
+                "lit_opaque_ms": 20.92
+              },
+              "workload": "swatch"
+            },
+            "generated": {
+              "cold_ms": 89.566,
+              "fnv1a64": {
+                "baseColor": "e4907a02c7ad0b15",
+                "normal": "f2a9bde254488947",
+                "orm": "67a9b64618616225"
+              },
+              "gpu_generate_ms": 59.728,
+              "gpu_mips_ms": 10.434,
+              "gpu_ms": 81.708,
+              "gpu_normal_ms": 11.25,
+              "resident_bytes": 67108860,
+              "runs": 20,
+              "transient_bytes": 16777216,
+              "warm_ms": 83.351
+            },
+            "ktx2": {
+              "download_bytes": 4245741,
+              "resident_bc7_bytes": 16777215,
+              "resident_rgba8_bytes": 67108860,
+              "transcode_bc7_ms": 152.379,
+              "transcode_rgba8_ms": 117.342,
+              "upload_rgba8_ms": 32.479
+            },
+            "material": "procedural.stone.cobble",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 39.399,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 2048,
+            "variant": "2048-normal"
+          }
+        ],
+        "timestamps": true
+      },
+      {
+        "id": "webgpu-chromium",
+        "fallback": false,
+        "load_before": "10.56 8.20 8.74",
+        "browser": "chromium 159.0.8154.6",
+        "adapter": "NVIDIA GeForce RTX 3060 Ti",
+        "backend": "BrowserWebGpu",
+        "device_type": "Other",
+        "driver": "",
+        "pipeline_ms": 0.235,
+        "platform": "webgpu",
+        "results": [
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000028,
+                  "max_abs": 1,
+                  "mean_abs": 0.00003,
+                  "psnr_db": 93.71
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.000127,
+                  "max_abs": 1,
+                  "mean_abs": 0.00013,
+                  "psnr_db": 87.11
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0,
+                  "max_abs": 0,
+                  "mean_abs": 0,
+                  "psnr_db": null
+                }
+              }
+            },
+            "generated": {
+              "cold_ms": 592.485,
+              "fnv1a64": {
+                "baseColor": "17f60d18fe477849",
+                "normal": "4b47afdea6001fd9",
+                "orm": "9f9acc2b7ac22325"
+              },
+              "gpu_generate_ms": 0.453,
+              "gpu_mips_ms": 0.079,
+              "gpu_ms": 0.56,
+              "gpu_normal_ms": 0.028,
+              "resident_bytes": 16777212,
+              "runs": 20,
+              "transient_bytes": 4194304,
+              "warm_ms": 4.805
+            },
+            "material": "procedural.stone.rock",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 1.101,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 1024,
+            "variant": "1024"
+          },
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000026,
+                  "max_abs": 1,
+                  "mean_abs": 0.00003,
+                  "psnr_db": 94.04
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.00023,
+                  "max_abs": 1,
+                  "mean_abs": 0.00023,
+                  "psnr_db": 84.51
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0,
+                  "max_abs": 0,
+                  "mean_abs": 0,
+                  "psnr_db": null
+                }
+              }
+            },
+            "generated": {
+              "cold_ms": 6.205,
+              "fnv1a64": {
+                "baseColor": "5b1693d6042a8722",
+                "normal": "f00ee2e537163710",
+                "orm": "fb4b1a005ea22325"
+              },
+              "gpu_generate_ms": 1.769,
+              "gpu_mips_ms": 0.127,
+              "gpu_ms": 1.989,
+              "gpu_normal_ms": 0.095,
+              "resident_bytes": 67108860,
+              "runs": 20,
+              "transient_bytes": 16777216,
+              "warm_ms": 5.855
+            },
+            "material": "procedural.stone.rock",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 1.101,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 2048,
+            "variant": "2048-normal"
+          },
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000051,
+                  "max_abs": 1,
+                  "mean_abs": 0.00005,
+                  "psnr_db": 91.04
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.000179,
+                  "max_abs": 1,
+                  "mean_abs": 0.00018,
+                  "psnr_db": 85.6
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0.000003,
+                  "max_abs": 1,
+                  "mean_abs": 0,
+                  "psnr_db": 104.08
+                }
+              }
+            },
+            "generated": {
+              "cold_ms": 5.555,
+              "fnv1a64": {
+                "baseColor": "a8a14d0523b2ba89",
+                "normal": "d941adef8e758fcb",
+                "orm": "f13ee1a7d84e0ca0"
+              },
+              "gpu_generate_ms": 0.374,
+              "gpu_mips_ms": 0.081,
+              "gpu_ms": 0.483,
+              "gpu_normal_ms": 0.028,
+              "resident_bytes": 16777212,
+              "runs": 20,
+              "transient_bytes": 4194304,
+              "warm_ms": 4.725
+            },
+            "material": "procedural.stone.cobble",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 0.981,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 1024,
+            "variant": "1024"
+          },
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000054,
+                  "max_abs": 1,
+                  "mean_abs": 0.00005,
+                  "psnr_db": 90.78
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.00025,
+                  "max_abs": 1,
+                  "mean_abs": 0.00025,
+                  "psnr_db": 84.15
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0.000003,
+                  "max_abs": 1,
+                  "mean_abs": 0,
+                  "psnr_db": 103.69
+                }
+              }
+            },
+            "generated": {
+              "cold_ms": 6.03,
+              "fnv1a64": {
+                "baseColor": "3fc667ada7d565ee",
+                "normal": "3e3ddcbf0463363e",
+                "orm": "0a837c98870e6356"
+              },
+              "gpu_generate_ms": 1.465,
+              "gpu_mips_ms": 0.136,
+              "gpu_ms": 1.696,
+              "gpu_normal_ms": 0.094,
+              "resident_bytes": 67108860,
+              "runs": 20,
+              "transient_bytes": 16777216,
+              "warm_ms": 5.575
+            },
+            "material": "procedural.stone.cobble",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 0.981,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 2048,
+            "variant": "2048-normal"
+          }
+        ],
+        "timestamps": true
+      },
+      {
+        "id": "webgpu-firefox",
+        "fallback": false,
+        "load_before": "9.53 8.06 8.69",
+        "browser": "firefox 159.0",
+        "adapter": "",
+        "backend": "BrowserWebGpu",
+        "device_type": "Other",
+        "driver": "",
+        "pipeline_ms": 0.14,
+        "platform": "webgpu",
+        "results": [
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000028,
+                  "max_abs": 1,
+                  "mean_abs": 0.00003,
+                  "psnr_db": 93.71
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.000127,
+                  "max_abs": 1,
+                  "mean_abs": 0.00013,
+                  "psnr_db": 87.11
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0,
+                  "max_abs": 0,
+                  "mean_abs": 0,
+                  "psnr_db": null
+                }
+              }
+            },
+            "generated": {
+              "cold_ms": 105.98,
+              "fnv1a64": {
+                "baseColor": "17f60d18fe477849",
+                "normal": "4b47afdea6001fd9",
+                "orm": "9f9acc2b7ac22325"
+              },
+              "gpu_generate_ms": 0.522,
+              "gpu_mips_ms": 0.085,
+              "gpu_ms": 0.634,
+              "gpu_normal_ms": 0.026,
+              "resident_bytes": 16777212,
+              "runs": 20,
+              "transient_bytes": 4194304,
+              "warm_ms": 100.08
+            },
+            "material": "procedural.stone.rock",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 10.507,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 1024,
+            "variant": "1024"
+          },
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000026,
+                  "max_abs": 1,
+                  "mean_abs": 0.00003,
+                  "psnr_db": 94.04
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.00023,
+                  "max_abs": 1,
+                  "mean_abs": 0.00023,
+                  "psnr_db": 84.51
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0,
+                  "max_abs": 0,
+                  "mean_abs": 0,
+                  "psnr_db": null
+                }
+              }
+            },
+            "generated": {
+              "cold_ms": 100.18,
+              "fnv1a64": {
+                "baseColor": "5b1693d6042a8722",
+                "normal": "f00ee2e537163710",
+                "orm": "fb4b1a005ea22325"
+              },
+              "gpu_generate_ms": 17.124,
+              "gpu_mips_ms": 1.705,
+              "gpu_ms": 20.161,
+              "gpu_normal_ms": 1.333,
+              "resident_bytes": 67108860,
+              "runs": 20,
+              "transient_bytes": 16777216,
+              "warm_ms": 100.14
+            },
+            "material": "procedural.stone.rock",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 10.497,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 2048,
+            "variant": "2048-normal"
+          },
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000052,
+                  "max_abs": 1,
+                  "mean_abs": 0.00005,
+                  "psnr_db": 90.96
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.000179,
+                  "max_abs": 1,
+                  "mean_abs": 0.00018,
+                  "psnr_db": 85.6
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0.000003,
+                  "max_abs": 1,
+                  "mean_abs": 0,
+                  "psnr_db": 104.08
+                }
+              }
+            },
+            "generated": {
+              "cold_ms": 100.02,
+              "fnv1a64": {
+                "baseColor": "9220cd8d5d90b958",
+                "normal": "d941adef8e758fcb",
+                "orm": "f13ee1a7d84e0ca0"
+              },
+              "gpu_generate_ms": 4.187,
+              "gpu_mips_ms": 0.851,
+              "gpu_ms": 5.442,
+              "gpu_normal_ms": 0.403,
+              "resident_bytes": 16777212,
+              "runs": 20,
+              "transient_bytes": 4194304,
+              "warm_ms": 100.1
+            },
+            "material": "procedural.stone.cobble",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 10.72,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 1024,
+            "variant": "1024"
+          },
+          {
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000054,
+                  "max_abs": 1,
+                  "mean_abs": 0.00005,
+                  "psnr_db": 90.8
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.00025,
+                  "max_abs": 1,
+                  "mean_abs": 0.00025,
+                  "psnr_db": 84.15
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0.000003,
+                  "max_abs": 1,
+                  "mean_abs": 0,
+                  "psnr_db": 103.69
+                }
+              }
+            },
+            "generated": {
+              "cold_ms": 100.14,
+              "fnv1a64": {
+                "baseColor": "dce10403a24421dd",
+                "normal": "3e3ddcbf0463363e",
+                "orm": "0a837c98870e6356"
+              },
+              "gpu_generate_ms": 16.516,
+              "gpu_mips_ms": 2.03,
+              "gpu_ms": 19.982,
+              "gpu_normal_ms": 1.435,
+              "resident_bytes": 67108860,
+              "runs": 20,
+              "transient_bytes": 16777216,
+              "warm_ms": 100.1
+            },
+            "material": "procedural.stone.cobble",
+            "per_pixel": {
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 10.718,
+              "height": 720,
+              "width": 1280
+            },
+            "size": 2048,
+            "variant": "2048-normal"
+          }
+        ],
+        "timestamps": true
+      },
+      {
+        "id": "webgl2-chromium",
+        "fallback": true,
+        "load_before": "5.25 7.11 8.31",
+        "browser": "chromium 159.0.8154.6",
+        "platform": "webgl2",
+        "adapter": "ANGLE (NVIDIA, Vulkan 1.4.329 (NVIDIA NVIDIA GeForce RTX 3060 Ti (0x00002489)), NVIDIA)",
+        "backend": "Gl",
+        "device_type": null,
+        "driver": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+        "timestamps": true,
+        "pipeline_ms": 16.835,
+        "results": [
+          {
+            "material": "procedural.stone.rock",
+            "size": 1024,
+            "variant": "1024",
+            "generated": {
+              "cold_ms": 6.125,
+              "warm_ms": 2.065,
+              "gpu_ms": 0.509,
+              "gpu_generate_ms": null,
+              "gpu_normal_ms": null,
+              "gpu_mips_ms": null,
+              "runs": 20,
+              "resident_bytes": 16777212,
+              "transient_bytes": 4194304,
+              "fnv1a64": {
+                "baseColor": "17f60d18fe477849",
+                "normal": "4b47afdea6001fd9",
+                "orm": "9f9acc2b7ac22325"
+              }
+            },
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000028,
+                  "max_abs": 1,
+                  "mean_abs": 0.00003,
+                  "psnr_db": 93.71
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.000127,
+                  "max_abs": 1,
+                  "mean_abs": 0.00013,
+                  "psnr_db": 87.11
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0,
+                  "max_abs": 0,
+                  "mean_abs": 0,
+                  "psnr_db": null
+                }
+              }
+            },
+            "per_pixel": {
+              "width": 1280,
+              "height": 720,
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 0.93
+            }
+          },
+          {
+            "material": "procedural.stone.rock",
+            "size": 2048,
+            "variant": "2048-normal",
+            "generated": {
+              "cold_ms": 3.465,
+              "warm_ms": 4.14,
+              "gpu_ms": 1.723,
+              "gpu_generate_ms": null,
+              "gpu_normal_ms": null,
+              "gpu_mips_ms": null,
+              "runs": 20,
+              "resident_bytes": 67108860,
+              "transient_bytes": 16777216,
+              "fnv1a64": {
+                "baseColor": "5b1693d6042a8722",
+                "normal": "f00ee2e537163710",
+                "orm": "fb4b1a005ea22325"
+              }
+            },
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000026,
+                  "max_abs": 1,
+                  "mean_abs": 0.00003,
+                  "psnr_db": 94.04
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.00023,
+                  "max_abs": 1,
+                  "mean_abs": 0.00023,
+                  "psnr_db": 84.51
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0,
+                  "max_abs": 0,
+                  "mean_abs": 0,
+                  "psnr_db": null
+                }
+              }
+            },
+            "per_pixel": {
+              "width": 1280,
+              "height": 720,
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 0.932
+            }
+          },
+          {
+            "material": "procedural.stone.cobble",
+            "size": 1024,
+            "variant": "1024",
+            "generated": {
+              "cold_ms": 2.98,
+              "warm_ms": 2.7,
+              "gpu_ms": 0.431,
+              "gpu_generate_ms": null,
+              "gpu_normal_ms": null,
+              "gpu_mips_ms": null,
+              "runs": 20,
+              "resident_bytes": 16777212,
+              "transient_bytes": 4194304,
+              "fnv1a64": {
+                "baseColor": "a8a14d0523b2ba89",
+                "normal": "d9d19575c50ae86d",
+                "orm": "f13ee1a7d84e0ca0"
+              }
+            },
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000051,
+                  "max_abs": 1,
+                  "mean_abs": 0.00005,
+                  "psnr_db": 91.04
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.000179,
+                  "max_abs": 1,
+                  "mean_abs": 0.00018,
+                  "psnr_db": 85.61
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0.000003,
+                  "max_abs": 1,
+                  "mean_abs": 0,
+                  "psnr_db": 104.08
+                }
+              }
+            },
+            "per_pixel": {
+              "width": 1280,
+              "height": 720,
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 0.853
+            }
+          },
+          {
+            "material": "procedural.stone.cobble",
+            "size": 2048,
+            "variant": "2048-normal",
+            "generated": {
+              "cold_ms": 3.17,
+              "warm_ms": 3.815,
+              "gpu_ms": 1.432,
+              "gpu_generate_ms": null,
+              "gpu_normal_ms": null,
+              "gpu_mips_ms": null,
+              "runs": 20,
+              "resident_bytes": 67108860,
+              "transient_bytes": 16777216,
+              "fnv1a64": {
+                "baseColor": "68088cb8c15f1bb5",
+                "normal": "7b230344c6324aab",
+                "orm": "0a837c98870e6356"
+              }
+            },
+            "equivalence": {
+              "baseColor": {
+                "generated": {
+                  "differing": 0.000054,
+                  "max_abs": 1,
+                  "mean_abs": 0.00005,
+                  "psnr_db": 90.77
+                }
+              },
+              "normal": {
+                "generated": {
+                  "differing": 0.000249,
+                  "max_abs": 1,
+                  "mean_abs": 0.00025,
+                  "psnr_db": 84.16
+                }
+              },
+              "orm": {
+                "generated": {
+                  "differing": 0.000003,
+                  "max_abs": 1,
+                  "mean_abs": 0,
+                  "psnr_db": 103.69
+                }
+              }
+            },
+            "per_pixel": {
+              "width": 1280,
+              "height": 720,
+              "evaluations_per_pixel": 3,
+              "gpu_ms": 0.854
+            }
+          }
+        ]
+      }
+    ],
+    "unmeasured": [],
+    "decision": {
+      "verdict": "keep-prebuilt-ktx2",
+      "summary": "Keep shipping asset-tooling's prebuilt KTX2 maps; do not adopt GPU-side generation or per-pixel evaluation of procedural materials now.",
+      "reasons": [
+        "Generation is fast but saves little that matters: on the RTX 3060 Ti a 2048 px material generates in about 2 ms of GPU time against about 0.1 s to transcode its KTX2 maps on the CPU, yet the KTX2 path loads once per material and its transcode can run off the main thread.",
+        "Residency is worse: the GPU writes uncompressed RGBA8 (4 bytes a texel) where the KTX2 path uploads BC7 (1 byte a texel), and getting back to BC7 would need a GPU BC7 encoder, another implementation to own.",
+        "The download saving is real (a few hundred bytes of parameters against 1–4 MiB of KTX2 per material), but the kit's whole default variant is 7.7 MiB and is not the bottleneck any consumer has reported.",
+        "Per-pixel evaluation is the expensive form: about 1.1 ms a 1280 x 720 layer for the stone function with its normal, against about 0.12 ms for the whole lit opaque pass sampling the baked maps, and it would need its own filtering against aliasing in the distance.",
+        "Determinism does not survive the GPU: the port's maps differ from asset-tooling's canonical bytes by one step in a few texels on every backend, and from one backend to another (Chromium's Tint against wgpu's naga, lavapipe against NVIDIA), so the descriptor's canonical SHA-256 pins, which the kit and its consumers rely on, cannot hold for GPU-generated maps.",
+        "A second implementation of the generator (WGSL, plus naga's GLSL for WebGL 2) must track every kernel change in asset-tooling's TypeScript, whose contract is bit-identical output in Bun and the browser; the stone family alone is close to 300 lines of WGSL (port.wgsl_lines), and every kernel change or generator version bump would have to be made in both."
+      ],
+      "revisit_when": [
+        "A consumer needs materials whose parameters change at run time (per-instance wear, seeded variety without new downloads) or a download budget the KTX2 kit cannot meet.",
+        "The engine has a reason to own a GPU BC7 (or ASTC) encoder, which removes the residency penalty.",
+        "asset-tooling moves its generator to a form both sides can share (for example WGSL run headless for the canonical output), so there is one implementation, not two."
+      ]
+    },
+    "limitations": [
+      "One machine (RTX 3060 Ti) shared with other work, each run with its load average: evidence for the decision, never a gate.",
+      "Only the stone family (the kit's rock and cobble) is ported; wood and cloth were not, so their kernels' cost and precision are unmeasured.",
+      "Sizes are the kit's 1024 and 2048-normal variants (all maps at one size); the default variant's 1024 px normal under 2048 px colour would be two generations.",
+      "The GPU mip chains are 2 x 2 box filters (base colour in linear light, normals renormalised; WebGL 2: generateMipmap in the stored encoding) where the kit's KTX2 chains come from ktx's wrapped filter; only level 0 is compared with the CPU reference.",
+      "The rendered comparison draws the generated maps after reading them back and uploading them through World::add_texture: the engine has no API to adopt a texture made elsewhere, which adoption would need.",
+      "Cold times on the browsers include the deferred shader compilation of their first generation; native pipeline_ms is the pipeline creation with whatever shader cache the driver keeps.",
+      "Firefox's WebGPU timings are coarse: its buffer mapping resolves on a timer of about 100 ms, and the GPU drops its clocks between the spaced generations, so its warm and GPU times overstate the work; its texels match the native run.",
+      "The CPU time is asset-tooling's generator in Bun on one core; it builds every channel (height, roughness, metallic too) and was not optimised for speed."
+    ]
+  }
 }

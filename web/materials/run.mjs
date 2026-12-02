@@ -1,12 +1,14 @@
 // Opens web/materials/ (#213) in Playwright's Chromium or Firefox on the hardware GPU and prints
 // the page's JSON result, with the browser and its version.
 //
-//   node web/materials/run.mjs [chromium|firefox] [webgpu|webgl2] [frames]
+//   node web/materials/run.mjs [chromium|firefox] [webgpu|webgl2|gpugen|gpugen-webgl2] [frames]
 //
-// The WebGPU page is index.html, the WebGL 2 fallback webgl2.html. Chromium runs WebGPU with
-// --enable-webgpu-developer-features (unquantised timestamps), as web/scale/run.mjs, and WebGL 2
-// on ANGLE's Vulkan, as examples/kit_web/run.mjs. Serves the repository root, so the kit
-// (target/kits/procedural-materials), three (node_modules) and three-lighting resolve.
+// The WebGPU page is index.html, the WebGL 2 fallback webgl2.html; `gpugen` and `gpugen-webgl2`
+// are the GPU generation evaluation's pages (#214, gpu-gen.html, gpu-gen-webgl2.html). Chromium
+// runs WebGPU with --enable-webgpu-developer-features (unquantised timestamps), as
+// web/scale/run.mjs, and WebGL 2 on ANGLE's Vulkan, as examples/kit_web/run.mjs. Serves the
+// repository root, so the kit (target/kits/procedural-materials), three (node_modules),
+// three-lighting and the evaluation's reference (target/material-gpu-gen) resolve.
 
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
@@ -36,7 +38,7 @@ const server = createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const chromiumArgs =
-  api === 'webgl2'
+  api.endsWith('webgl2')
     ? ['--enable-gpu', '--ignore-gpu-blocklist', '--use-angle=vulkan', '--enable-features=Vulkan', '--use-vulkan=native']
     : ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-vulkan=native', '--ignore-gpu-blocklist', '--enable-gpu', '--use-angle=vulkan', '--enable-webgpu-developer-features'];
 const browser =
@@ -47,7 +49,9 @@ const page = await browser.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-await page.goto(`http://127.0.0.1:${server.address().port}/web/materials/${api === 'webgl2' ? 'webgl2.html' : ''}?frames=${frames}`);
+const pages = { webgpu: '', webgl2: 'webgl2.html', gpugen: 'gpu-gen.html', 'gpugen-webgl2': 'gpu-gen-webgl2.html' };
+if (!(api in pages)) throw new Error(`unknown page ${api}`);
+await page.goto(`http://127.0.0.1:${server.address().port}/web/materials/${pages[api]}?frames=${frames}`);
 await page.waitForFunction(() => globalThis.result !== undefined, null, { timeout: 1_800_000, polling: 1000 });
 const result = await page.evaluate(() => globalThis.result);
 console.log(JSON.stringify({ browser: `${which} ${browser.version()}`, ...result, page_errors: errors }));
