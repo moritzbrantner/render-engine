@@ -256,3 +256,109 @@ fn native_webgpu_and_fallbacks_are_covered() {
         "a WebGPU run on a hardware adapter with GPU timestamps"
     );
 }
+
+/// The GPU generation evaluation (#214, `gpu_generation`): rejected where the schema says so.
+#[test]
+fn the_schema_checks_the_gpu_generation_section() {
+    let (schema, report) = (
+        load("docs/material-bench.schema.json"),
+        load("docs/material-bench.json"),
+    );
+    let broken = |change: &dyn Fn(&mut Json)| {
+        let mut r = report.clone();
+        change(&mut r);
+        errors(&schema, &r)
+    };
+    let e = broken(&|r| r["gpu_generation"]["decision"]["verdict"] = "maybe".into());
+    assert!(e.iter().any(|e| e.contains("verdict")), "{e:?}");
+    let e = broken(&|r| {
+        r["gpu_generation"]["runs"][0]["results"][0]["equivalence"]
+            .as_object_mut()
+            .unwrap()
+            .remove("normal");
+    });
+    assert!(e.iter().any(|e| e.contains("missing normal")), "{e:?}");
+    let e =
+        broken(&|r| r["gpu_generation"]["cpu"]["results"][0]["matches_descriptor"] = false.into());
+    assert!(e.iter().any(|e| e.contains("matches_descriptor")), "{e:?}");
+    let e = broken(&|r| {
+        r["gpu_generation"]["runs"][0]["results"][0]["generated"]["gpu_ms"] = "fast".into();
+    });
+    assert!(e.iter().any(|e| e.contains("gpu_ms: string")), "{e:?}");
+}
+
+/// The issue's acceptance: the evaluation measured every evaluated material and size on native,
+/// WebGPU and the WebGL 2 fallback (or says why a backend was not measured), against the CPU
+/// reference the kit pins, the prebuilt KTX2 path natively, and records its decision.
+#[test]
+fn gpu_generation_covers_the_backends_and_records_a_decision() {
+    let report = load("docs/material-bench.json");
+    let g = &report["gpu_generation"];
+    assert!(g.is_object(), "docs/material-bench.json has gpu_generation");
+    let keys: Vec<&str> = report["kit"]["materials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["key"].as_str().unwrap())
+        .collect();
+    let materials: Vec<&str> = g["materials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.as_str().unwrap())
+        .collect();
+    assert!(materials.iter().all(|m| keys.contains(m)), "{materials:?}");
+    assert_eq!(g["cpu"]["generator"], report["kit"]["generator"]);
+    let sizes: Vec<u64> = g["sizes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["size"].as_u64().unwrap())
+        .collect();
+    let cases = materials.len() * sizes.len();
+    assert_eq!(g["cpu"]["results"].as_array().unwrap().len(), cases);
+
+    let runs = g["runs"].as_array().unwrap();
+    let unmeasured: Vec<&str> = g["unmeasured"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["id"].as_str().unwrap())
+        .collect();
+    for id in [
+        "native",
+        "native-fallback-adapter",
+        "webgpu-chromium",
+        "webgpu-firefox",
+        "webgl2-chromium",
+    ] {
+        assert!(
+            runs.iter().any(|r| r["id"] == id) || unmeasured.contains(&id),
+            "{id} neither measured nor listed as unmeasured"
+        );
+    }
+    for platform in ["native", "webgpu", "webgl2"] {
+        assert!(
+            runs.iter().any(|r| r["platform"] == platform),
+            "a {platform} run"
+        );
+    }
+    for run in runs {
+        let id = run["id"].as_str().unwrap();
+        let results = run["results"].as_array().unwrap();
+        assert_eq!(results.len(), cases, "{id}: every material and size");
+        for r in results {
+            for map in ["baseColor", "normal", "orm"] {
+                assert!(
+                    r["generated"]["fnv1a64"][map].is_string(),
+                    "{id}: {map} hash"
+                );
+            }
+            if run["platform"] == "native" {
+                assert!(r["ktx2"].is_object() && r["frame"].is_object(), "{id}");
+                assert!(r["equivalence"]["baseColor"]["ktx2"].is_object(), "{id}");
+            }
+        }
+    }
+    assert!(!g["decision"]["reasons"].as_array().unwrap().is_empty());
+}

@@ -108,6 +108,8 @@ EOF
 )
 
 pin=$(grep -o 'procedural-materials procedural-materials.tar [0-9a-f]*' scripts/fetch-kits.sh | cut -d' ' -f3)
+# The GPU generation evaluation (#214, scripts/material-gpu-gen.sh) keeps its section.
+gpu_generation=$(jq -c '.gpu_generation // null' docs/material-bench.json 2>/dev/null || echo null)
 runs=() unmeasured=()
 for id in native native-fallback-adapter webgpu-chromium webgpu-firefox webgl2-chromium; do
   [[ -f "$out/$id.json" ]] && runs+=("$out/$id.json")
@@ -123,6 +125,7 @@ jq -n \
   --slurpfile unmeasured <(cat "${unmeasured[@]}" /dev/null) \
   --argjson frames "$frames" \
   --argjson meta "$meta" \
+  --argjson gpu_generation "$gpu_generation" \
   '{
     schema: "render-engine-material-bench-v1",
     commit: $commit,
@@ -143,5 +146,6 @@ jq -n \
     runs: $runs,
     unmeasured: $unmeasured,
     limitations: $meta.limitations
-  }' >docs/material-bench.json
+  } + (if $gpu_generation == null then {} else {gpu_generation: $gpu_generation} end)' >"$out/report.json"
+mv "$out/report.json" docs/material-bench.json
 echo "recorded docs/material-bench.json"

@@ -3,9 +3,13 @@
 //! native `material_bench` example. Its page is `web/materials/`; `scripts/material-bench.sh`
 //! runs it. The same module also serves the WebGL 2 fallback page (`web/materials/webgl2.html`):
 //! the kit's maps transcoded by the same `basisu` ([`transcode`]) and each workload's camera,
-//! lights and placements ([`layouts`]), so both browser backends draw the same content.
+//! lights and placements ([`layouts`]), so both browser backends draw the same content. The GPU
+//! generation evaluation (#214) runs here too: [`gpu_gen`] on WebGPU (`web/materials/gpu-gen.html`)
+//! and [`gen_params`], [`gen_diff`] and [`gen_fnv`] for its WebGL 2 page.
 #![cfg(target_arch = "wasm32")]
 
+#[path = "../../../examples/material_bench/gpu_gen.rs"]
+mod gpu_gen;
 #[path = "../../../examples/material_bench/scene.rs"]
 mod scene;
 
@@ -254,4 +258,245 @@ pub fn layouts(files: js_sys::Map, variant: &str) -> String {
         "workloads": workloads,
     })
     .to_string()
+}
+
+/// Waits until the GPU has run everything submitted before.
+async fn gpu_done(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), JsValue> {
+    let fence = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("fence"),
+        size: 4,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    // A copy into the fence orders its mapping after the work queued so far.
+    let source = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("fence source"),
+        size: 4,
+        usage: wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(&source, 0, &fence, 0, 4);
+    queue.submit([encoder.finish()]);
+    timing::read_buffer(&fence).await.map(|_| ())
+}
+
+/// The GPU generation evaluation (#214) on WebGPU: for each evaluated stone material and size,
+/// the generation timed cold and warm, its maps compared with asset-tooling's CPU output
+/// (`reference` maps `<key>.<size>.<map>` to its RGBA8 texels), and the per-pixel evaluation
+/// timed; one JSON object shaped like a native `material_bench --gpu-gen` run, without the frame
+/// comparison.
+#[wasm_bindgen]
+pub async fn gpu_gen(descriptor: String, reference: js_sys::Map) -> Result<String, JsValue> {
+    std::panic::set_hook(Box::new(|info| {
+        web_sys::console::error_1(&JsValue::from_str(&info.to_string()))
+    }));
+    let descriptor: Json = serde_json::from_str(&descriptor).expect("the kit's descriptor");
+    let gpu = Gpu::new(&Options::default()).await?;
+    let (device, queue) = (&gpu.device, &gpu.queue);
+    let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+    let t0 = now();
+    let generator = gpu_gen::Generator::new(device);
+    let pipeline_ms = now() - t0;
+    let size = u64::from(gpu_gen::QUERIES) * 8;
+    let stamps = timestamps.then(|| {
+        (
+            device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("generation timestamps"),
+                ty: wgpu::QueryType::Timestamp,
+                count: gpu_gen::QUERIES,
+            }),
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("generation resolve"),
+                size,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+        )
+    });
+    let period = f64::from(queue.get_timestamp_period());
+    // Resolves `queries` timestamps into a fresh buffer (mapping one buffer per read keeps the
+    // reads independent) and returns their spans.
+    let spans = |encoder: &mut wgpu::CommandEncoder, queries: u32| {
+        stamps.as_ref().map(|(query_set, resolve)| {
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("generation readback"),
+                size: u64::from(queries) * 8,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.resolve_query_set(query_set, 0..queries, resolve, 0);
+            encoder.copy_buffer_to_buffer(resolve, 0, &readback, 0, u64::from(queries) * 8);
+            readback
+        })
+    };
+    let read_spans = |bytes: Vec<u8>| -> Vec<f64> {
+        let ticks: Vec<u64> = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| u64::from_le_bytes(*b))
+            .collect();
+        ticks
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| p[1].wrapping_sub(p[0]) as f64 * period / 1e6)
+            .collect()
+    };
+    let eval_target = gpu_gen::eval_target(device);
+    let eval_view = eval_target.create_view(&Default::default());
+    let mut results = Vec::new();
+    for key in gpu_gen::KEYS {
+        for (size, variant) in gpu_gen::SIZES {
+            let params = gpu_gen::params(&descriptor, key, size);
+            let t = now();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let first = generator.generate(device, &mut encoder, &params, None);
+            queue.submit([encoder.finish()]);
+            gpu_done(device, queue).await?;
+            let cold_ms = now() - t;
+            drop(first);
+            let (mut wall, mut runs) = (Vec::new(), Vec::new());
+            let mut maps = None;
+            for _ in 0..20 {
+                let t = now();
+                let mut encoder = device.create_command_encoder(&Default::default());
+                let generated = generator.generate(
+                    device,
+                    &mut encoder,
+                    &params,
+                    stamps.as_ref().map(|(q, _)| (q, 0)),
+                );
+                let readback = spans(&mut encoder, gpu_gen::QUERIES);
+                queue.submit([encoder.finish()]);
+                match readback {
+                    Some(b) => runs.push(read_spans(timing::read_buffer(&b).await?)),
+                    None => gpu_done(device, queue).await?,
+                }
+                wall.push(now() - t);
+                maps = Some(generated);
+            }
+            let maps = maps.expect("generated");
+            let span = |i: usize| {
+                (!runs.is_empty())
+                    .then(|| gpu_gen::median_p95(runs.iter().map(|s| s[i]).collect()).0)
+                    .map_or(Json::Null, round3)
+            };
+            let total = (!runs.is_empty())
+                .then(|| gpu_gen::median_p95(runs.iter().map(|s| s.iter().sum()).collect()).0)
+                .map_or(Json::Null, round3);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let readbacks: Vec<gpu_gen::Readback> = maps
+                .textures()
+                .into_iter()
+                .flat_map(|t| gpu_gen::read_levels(device, &mut encoder, t, 0..1))
+                .collect();
+            queue.submit([encoder.finish()]);
+            let (mut equivalence, mut hashes) = (serde_json::Map::new(), serde_json::Map::new());
+            for (r, map) in readbacks.iter().zip(gpu_gen::MAPS) {
+                let texels = r.texels(&timing::read_buffer(&r.buffer).await?);
+                let name = format!("{key}.{size}.{map}");
+                let cpu = reference.get(&JsValue::from_str(&name));
+                if cpu.is_undefined() {
+                    return Err(format!("the page did not fetch {name}").into());
+                }
+                let cpu = js_sys::Uint8Array::new(&cpu).to_vec();
+                equivalence.insert(
+                    map.to_owned(),
+                    json!({ "generated": gpu_gen::diff(&texels, &cpu) }),
+                );
+                hashes.insert(map.to_owned(), json!(gpu_gen::fnv(&texels)));
+            }
+            let mut evaluate = Vec::new();
+            if let Some((query_set, _)) = &stamps {
+                for _ in 0..100 {
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    generator.evaluate(
+                        device,
+                        &mut encoder,
+                        &params,
+                        &eval_view,
+                        Some((query_set, 0)),
+                    );
+                    let readback = spans(&mut encoder, 2).expect("timestamps");
+                    queue.submit([encoder.finish()]);
+                    evaluate.push(read_spans(timing::read_buffer(&readback).await?)[0]);
+                }
+            }
+            results.push(json!({
+                "material": key,
+                "size": size,
+                "variant": variant,
+                "generated": {
+                    "cold_ms": round3(cold_ms),
+                    "warm_ms": round3(gpu_gen::median_p95(wall).0),
+                    "gpu_ms": total,
+                    "gpu_generate_ms": span(0),
+                    "gpu_normal_ms": span(1),
+                    "gpu_mips_ms": span(2),
+                    "runs": 20,
+                    "resident_bytes": maps.resident_bytes(),
+                    "transient_bytes": maps.transient_bytes(),
+                    "fnv1a64": hashes,
+                },
+                "equivalence": equivalence,
+                "per_pixel": {
+                    "width": gpu_gen::EVAL_SIZE.0,
+                    "height": gpu_gen::EVAL_SIZE.1,
+                    "evaluations_per_pixel": 3,
+                    "gpu_ms": if evaluate.is_empty() { Json::Null } else { round3(gpu_gen::median_p95(evaluate).0) },
+                },
+            }));
+        }
+    }
+    let info = gpu.adapter.get_info();
+    let (errors, first_error) = gpu.errors();
+    gpu.device.destroy();
+    if errors > 0 {
+        return Err(format!("{errors} WebGPU errors, the first: {first_error:?}").into());
+    }
+    Ok(json!({
+        "platform": "webgpu",
+        "adapter": info.name,
+        "backend": format!("{:?}", info.backend),
+        "device_type": format!("{:?}", info.device_type),
+        "driver": format!("{} {}", info.driver, info.driver_info).trim(),
+        "timestamps": timestamps,
+        "pipeline_ms": round3(pipeline_ms),
+        "results": results,
+    })
+    .to_string())
+}
+
+/// For the WebGL 2 generation page: the evaluated materials and sizes, as
+/// `[[key, size, variant], …]`.
+#[wasm_bindgen]
+pub fn gen_cases() -> String {
+    json!(
+        gpu_gen::KEYS
+            .iter()
+            .flat_map(|k| gpu_gen::SIZES.map(|(s, v)| json!([k, s, v])))
+            .collect::<Vec<_>>()
+    )
+    .to_string()
+}
+
+/// For the WebGL 2 generation page: `stone.wgsl`'s `Params` for `key` at `size`.
+#[wasm_bindgen]
+pub fn gen_params(descriptor: &str, key: &str, size: u32) -> Vec<u8> {
+    let descriptor: Json = serde_json::from_str(descriptor).expect("the kit's descriptor");
+    gpu_gen::params(&descriptor, key, size)
+}
+
+/// For the WebGL 2 generation page: [`gpu_gen::diff`] as JSON.
+#[wasm_bindgen]
+pub fn gen_diff(a: &[u8], b: &[u8]) -> String {
+    gpu_gen::diff(a, b).to_string()
+}
+
+/// For the WebGL 2 generation page: [`gpu_gen::fnv`].
+#[wasm_bindgen]
+pub fn gen_fnv(bytes: &[u8]) -> String {
+    gpu_gen::fnv(bytes)
 }
