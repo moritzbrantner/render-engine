@@ -4,7 +4,7 @@
 //!
 //! The instance buffer's first rows mirror the world's instance slots, one row per slot. Each
 //! `prepare` derives again only the slots edited since the last one (and those whose mesh or
-//! material changed) and writes those rows alone. Static instances are culled by grid cell
+//! material changed). Static instances are culled by grid cell
 //! (#183), the others one by one: blended instances are ordered by depth and skinned ones posed
 //! every frame, as on the listed path. Every structure here changes by the edited instances
 //! alone: an added, removed or moved instance joins or leaves its cell, its draw and its list,
@@ -48,7 +48,7 @@ fn caster(radius: f32, shadow: &ShadowCasting) -> Caster {
     }
 }
 
-/// Rows closer than this are written together with the clean rows between them, in one write.
+/// Bridge small clean gaps to reduce queue writes without uploading a whole sparse world.
 const MERGE_GAP: usize = 16;
 
 /// The grid is rebuilt tight once this many instances left a cell since it was last built,
@@ -311,48 +311,63 @@ impl RetainedInstances {
         }
     }
 
-    /// Writes the stale rows into the start of `buffer`; `replaced` says the buffer is new.
-    /// Returns the rows written.
+    /// Batches adjacent dirty rows, including the listed tail. Wide clean gaps stay on the GPU.
     pub(super) fn upload(
         &mut self,
         buffer: &Growable,
         replaced: bool,
+        listed: &[InstanceData],
         queue: &wgpu::Queue,
         work: &mut PrepareWork,
     ) -> u32 {
-        let stride = size_of::<InstanceData>() as u64;
-        let mut write = |rows: std::ops::Range<usize>| {
-            let bytes: &[u8] = bytemuck::cast_slice(&self.data[rows.clone()]);
-            queue.write_buffer(&buffer.buffer, rows.start as u64 * stride, bytes);
+        let mut write = |start: usize, rows: &[InstanceData]| {
+            let bytes: &[u8] = bytemuck::cast_slice(rows);
+            queue.write_buffer(
+                &buffer.buffer,
+                (start * size_of::<InstanceData>()) as u64,
+                bytes,
+            );
             work.upload_bytes += bytes.len() as u64;
+            work.instance_uploads += 1;
         };
+        let retained_len = self.data.len();
+        let mut last: Option<std::ops::Range<usize>> = None;
         let written = if std::mem::take(&mut self.all_dirty) || replaced {
-            if !self.data.is_empty() {
-                write(0..self.data.len());
+            if retained_len > 0 {
+                last = Some(0..retained_len);
             }
-            self.data.len() as u32
+            retained_len
         } else {
             self.dirty.sort_unstable();
             self.dirty.dedup();
-            let mut run: Option<std::ops::Range<usize>> = None;
             for &slot in &self.dirty {
                 let slot = slot as usize;
-                run = match run {
-                    Some(r) if slot <= r.end + MERGE_GAP => Some(r.start..slot + 1),
-                    Some(r) => {
-                        write(r);
-                        Some(slot..slot + 1)
+                if let Some(run) = &mut last {
+                    if slot <= run.end + MERGE_GAP {
+                        run.end = slot + 1;
+                        continue;
                     }
-                    None => Some(slot..slot + 1),
-                };
+                    write(run.start, &self.data[run.clone()]);
+                }
+                last = Some(slot..slot + 1);
             }
-            if let Some(r) = run {
-                write(r);
-            }
-            self.dirty.len() as u32
+            self.dirty.len()
         };
         self.dirty.clear();
-        written
+
+        if let Some(run) = last {
+            if !listed.is_empty() && retained_len - run.end <= MERGE_GAP {
+                self.data.extend_from_slice(listed);
+                write(run.start, &self.data[run.start..]);
+                self.data.truncate(retained_len);
+                return written as u32;
+            }
+            write(run.start, &self.data[run]);
+        }
+        if !listed.is_empty() {
+            write(retained_len, listed);
+        }
+        written as u32
     }
 
     /// CPU memory this copy holds.

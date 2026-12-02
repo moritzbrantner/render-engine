@@ -112,6 +112,8 @@ pub struct Viewport {
     pub(super) draw_keys: Vec<DrawKey>,
     /// Scratch for the keys sorted each frame (listed and retained blended instances), likewise.
     pub(super) frame_keys: Vec<DrawKey>,
+    pub(super) grouped: super::prepare::Grouped,
+    pub(super) cull_scratch: super::prepare::CullScratch,
     /// Scratch for the listed instances' rows of the instance buffer, likewise.
     pub(super) instance_data: Vec<InstanceData>,
     /// The world's retained instances as this viewport last derived and uploaded them.
@@ -192,7 +194,7 @@ pub struct ViewportMemory {
     /// GPU buffers only [`LightAssignment::Clustered`] adds: its uniform, cluster table and
     /// index list.
     pub clustered_lighting_bytes: u64,
-    /// CPU scratch vectors kept between frames (draw keys, instance data, draws, shadow passes,
+    /// CPU scratch vectors kept between frames (draw keys, instance data, culling, draws, shadow passes,
     /// overlay vertices, the retained instances' copy and the cluster assignment's).
     pub cpu_scratch_bytes: u64,
     /// The resolved scene colour the water part reads (Rgba16Float, the viewport's size),
@@ -206,17 +208,19 @@ pub struct ViewportMemory {
 ///
 /// With `N` instances (retained plus listed), `V` views (the camera plus every shadow view)
 /// and `L` shadowed point or spot lights, `prepare` tests `N · V` boxes plus `N · L` light
-/// spheres every frame. It writes every listed instance, but a retained instance only when it
-/// was added or changed since this viewport's last `prepare` (`instance_writes`). What the
+/// spheres every frame. Changed retained rows and every listed instance (`instance_writes`)
+/// upload in runs (`instance_uploads`), which can span small gaps between edits. What the
 /// views keep only drives the visible-index upload and the draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PrepareWork {
     /// Instances drawn: the world's retained instances plus the listed ones (`N`).
     pub instances: u32,
-    /// Instances written to the instance buffer: every listed one, plus the retained ones
+    /// Changed instance rows included in the upload: every listed one, plus the retained ones
     /// added, changed or removed since this viewport's last `prepare` (all of them after the
     /// buffer grows or the viewport is given another world) and skinned ones, posed each frame.
     pub instance_writes: u32,
+    /// Queue writes to the instance buffer. Nearby retained and listed rows share a write.
+    pub instance_uploads: u32,
     /// Views culled: the camera plus every sun cascade, spot map and point-light cube face.
     pub views: u32,
     /// Instance bounds tested on the CPU, one by one: per view, the listed, skinned, blended
@@ -593,6 +597,8 @@ impl Viewport {
             main_draws: 0..0,
             draw_keys: Vec::new(),
             frame_keys: Vec::new(),
+            grouped: Default::default(),
+            cull_scratch: Default::default(),
             instance_data: Vec::new(),
             retained: RetainedInstances::default(),
             staggered: Default::default(),
@@ -839,6 +845,8 @@ impl Viewport {
                 + self.shadow_passes.capacity() * std::mem::size_of::<ShadowPass>()
                 + self.overlay_data.capacity() * std::mem::size_of::<OverlayVertex>())
                 as u64
+                + self.grouped.memory()
+                + self.cull_scratch.memory()
                 + self.retained.memory()
                 + self
                     .clustered
