@@ -671,6 +671,31 @@ about how close a frame is to its budget.
 - The three.js port (WebGL 2) has no render scale yet.
 - Timing is evidence, never a correctness gate.
 
+## Hardware calibration (#211)
+
+`render_engine::calibration` measures the CPU and GPU paths of culling (`Culling`) and of virtual
+geometry cut selection (`CutSelection`) **once per adapter, driver and engine version**, and
+keeps the result as a small versioned text profile. Later launches select paths from it.
+
+What the game owns:
+- when calibration runs, and its time budget (`Calibrator::cancel`);
+- the scenes it measures;
+- where the profile is stored (`Profile::to_text` / `from_text`);
+- the opt-in to each GPU experiment (`Allow`) and explicit overrides (`Overrides`).
+
+What the engine guarantees:
+- `select` keeps the CPU defaults without a profile, with a stale one (`Profile::check`: another
+  adapter, driver, engine, benchmark or capability set, or a cancelled run), or without the
+  opt-in.
+- It never enables an experiment the game did not allow.
+- Select once per loaded scene, not per frame.
+
+In the browser the page owns the profile the same way (`web/scale/calibrate.html` keeps it in
+`localStorage`); WebGPU measures culling only, since it has no GPU cut selection.
+
+The protocol, the decision rules, the examples (`examples/calibrate.rs`, `scale_bench`'s
+`calibrate`) and the measured evidence are in [calibration.md](calibration.md).
+
 ## Native and browser targets
 
 The crate runs natively, and in the browser on WebGPU through `render-engine-web`

@@ -1018,3 +1018,50 @@ fn many_small_meshes_added_after_rendering_draw() {
     let count = lit(&frame);
     assert!(count > 1000, "{count} lit pixels");
 }
+
+/// Calibration frames (#211): one sample per frame, CPU time always and GPU time exactly when the
+/// device has timestamps, on both culling paths where the device has the GPU one.
+#[test]
+fn calibration_frames_time_each_frame_on_the_cpu_and_gpu() {
+    use render_engine::{calibration::Support, renderer::Culling};
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let renderer = gpu.renderer();
+    let support = Support::of(&renderer.capabilities());
+    let mut world = World::new(renderer);
+    let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
+    let white = world.add_material(&StandardMaterial::default());
+    for i in 0..64 {
+        world.add_instance(at(
+            cube,
+            white,
+            Vec3::new((i % 8) as f32 * 2.0 - 8.0, 0.0, (i / 8) as f32 * -2.0),
+        ));
+    }
+    let mut cullings = vec![Culling::Cpu];
+    if support.gpu_culling {
+        cullings.push(Culling::GpuIndirect);
+    }
+    for culling in cullings {
+        let mut viewport = Viewport::new(renderer, 64, 36);
+        viewport.set_culling(renderer, culling).unwrap();
+        let frames = gpu
+            .calibration_frames(
+                &mut viewport,
+                &world,
+                &scene(true, Tonemapping::default()),
+                &[],
+                70,
+            )
+            .unwrap();
+        assert_eq!(frames.len(), 70, "{culling:?}");
+        for f in &frames {
+            assert!(f.cpu_ms.is_finite() && f.cpu_ms > 0.0, "{culling:?} {f:?}");
+            assert_eq!(f.gpu_ms.is_some(), support.timestamps, "{culling:?} {f:?}");
+            assert!(
+                f.gpu_ms.is_none_or(|g| g.is_finite() && g >= 0.0),
+                "{culling:?} {f:?}"
+            );
+        }
+        assert_eq!(viewport.work().instances, 64);
+    }
+}
