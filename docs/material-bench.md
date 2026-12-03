@@ -5,7 +5,8 @@ What asset-tooling's procedural PBR materials cost render-engine (#213): the pin
 swatch quads in three texture variants) transcoded, uploaded and drawn natively, on WebGPU and on
 the WebGL 2 fallback, with the results published on the report site as machine-readable JSON.
 Evidence for picking a texture budget, not a gate: it changes no renderer default and no oracle
-scenario. The visual showcase of these materials and their Bevy parity are #210's.
+scenario. The visual showcase of these materials and their Bevy parity (#210) are
+[below](#showcase-and-bevy-parity-210).
 
 ```sh
 bun install --frozen-lockfile                        # Playwright for the browser pages
@@ -110,7 +111,8 @@ GPU time of the `field` workload (frame / lit opaque pass, median):
 
 Not measured anywhere: ETC2 and ASTC transcodes (the desktop adapters here offer BC only),
 render-engine on wgpu's WebGL 2 backend (it does not run there, [WebGL 2 fallback](webgl2-fallback.md)),
-Safari, mobile GPUs, and a Bevy-side timing of these swatches (#210).
+Safari and mobile GPUs. Bevy draws the same materials in the oracle's `procedural_materials`
+scenarios ([below](#showcase-and-bevy-parity-210)), timed by its GPU-time gate.
 
 ## GPU generation against prebuilt KTX2 (#214)
 
@@ -192,3 +194,50 @@ The decision, its reasons and when to revisit it are in the report (`gpu_generat
 and [ADR 0002](adr/0002-procedural-materials-keep-prebuilt-ktx2.md). Not measured: wood and cloth
 (not ported), the default variant's mixed sizes, a mip filter matching ktx's, Safari and mobile
 GPUs, and the engine adopting a GPU-made texture without a read-back (it has no API for that).
+
+## Showcase and Bevy parity (#210)
+
+How the kit's materials look under fixed light, kept apart from whether render-engine draws them
+correctly. All six materials the issue asks for are in the pinned kit: stone (`stone.rock`,
+`stone.cobble`), bark (`wood.bark.oak`), wood (`wood.planks.oak`) and cloth (`cloth.linen`,
+`cloth.wool`). The kit has no alpha modes to show: every map is opaque (its descriptor: "sRGB
+colour, opaque"), so masked and blended textured materials stay covered by `textured_props`.
+
+```sh
+bash scripts/material-showcase.sh    # the kit, the shots, JPEG + showcase.json → docs/material-showcase/
+cargo run --release --locked --manifest-path oracle/Cargo.toml -- --only procedural_materials --only procedural_materials_low_sun
+```
+
+The board: each material on a 1.4 × 1.0 m slab with a 0.32 m ball on it, stone, wood and cloth
+from the left, its UVs in metres over the material's `metresPerTile` (the kit's physical scale),
+MikkTSpace tangents.
+
+**Visual quality** ([`examples/material_showcase.rs`](../examples/material_showcase.rs), evidence,
+not a gate). The board at full kit resolution (`default` variant, RGBA8) under three lights:
+`studio`, a raking 10 000 lx sun at 25° with the Tiergarten environment map; `noon`, the sun at
+60° under Bevy's atmosphere; `low_sun`, the sun at 10°, where the normal maps' relief shows. And
+`closeup.<variant>`: the wool, the finest weave of the kit, from 1 m under the studio light in
+each variant. At 1280 × 720 the three close-ups are hard to tell apart: against `default`,
+`2048-normal` is 40.9 dB PSNR (15.5 % of pixels differ by more than 2 of 255) and `1024` 41.9 dB
+(32.5 %); a texel of the 1024 px wool (0.7 m a repeat) is already about one pixel there. The
+report site shows the shots on the materials page (`materials/showcase/`).
+
+![Studio light](material-showcase/studio.jpg)
+![Low sun](material-showcase/low_sun.jpg)
+![Wool close-up, default variant](material-showcase/closeup.default.jpg)
+
+**Renderer correctness** (the oracle, gated). The same board with each map at 256 px, level 2 of
+the `1024` variant's own mip chain transcoded to RGBA8 and committed with its provenance
+([`assets/materials/`](../assets/materials/README.md)), since CI has neither the kit nor a KTX2
+transcoder. The oracle loads it as it loads `textured_props` (`content.rs`, Bevy's glTF loader
+mapping) for render-engine, Bevy and the three.js side. Two scenarios: `procedural_materials`
+under the studio light and `procedural_materials_low_sun` under the low sun. On 2026-12-03:
+
+| Scenario | Adapter | FLIP mean / p99 | three.js mean / p99 | GPU ms render-engine / Bevy |
+| --- | --- | --- | --- | --- |
+| `procedural_materials` | RTX 3060 Ti | 0.0000 / 0.0002 | 0.0000 / 0.0006 | 0.247 / 0.488 (0.51×) |
+| `procedural_materials_low_sun` | RTX 3060 Ti | 0.0002 / 0.0047 | 0.0003 / 0.0052 | 0.643 / 1.693 (0.38×) |
+| `procedural_materials` | lavapipe | 0.0000 / 0.0006 | 0.0000 / 0.0007 | – |
+| `procedural_materials_low_sun` | lavapipe | 0.0002 / 0.0035 | 0.0002 / 0.0038 | – |
+
+Gates: FLIP mean ≤ 0.005, p99 ≤ 0.05; GPU time ≤ 1.10× Bevy on the hardware adapter.

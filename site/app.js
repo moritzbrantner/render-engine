@@ -318,8 +318,8 @@ export function renderScenario({ ci, gpu, build }) {
 // stable URLs are what asset-tooling's Material Studio links to and reads.
 
 export async function loadMaterials() {
-  const [report, build] = await Promise.all([json('materials/report.json'), json('build.json')]);
-  return { report, build };
+  const [report, build, shots, ci] = await Promise.all([json('materials/report.json'), json('build.json'), json('materials/showcase/showcase.json'), json('oracle/report.json')]);
+  return { report, build, shots, ci };
 }
 
 const mib = b => (b == null ? '–' : `${(b / 2 ** 20).toFixed(1)} MiB`);
@@ -374,7 +374,29 @@ function gpuGeneration(g) {
     </section>`;
 }
 
-export function renderMaterials({ report, build }) {
+// The showcase (#210): materials/showcase/showcase.json and its JPEG shots
+// (scripts/material-showcase.sh, docs/material-showcase/), visual quality only; beside it the
+// renderer's correctness on the same board, the oracle's procedural_materials scenarios against
+// Bevy from this site's own CI run.
+function showcase(shots, ci) {
+  const parity = ci?.scenarios.filter(s => s.scenario.startsWith('procedural_materials')) ?? [];
+  return `${shots ? `<section class="section" id="showcase">
+      <h2>Showcase: visual quality</h2>
+      <p>The kit's ${shots.materials.length} materials at full resolution on a material board (each on a slab with a ball, stone, wood and cloth from the left, at the kit's physical scale) under fixed lights, drawn by render-engine natively (${esc(shots.adapter)}; kit tar <code>${esc(shots.kit.tar_sha256.slice(0, 12))}</code>). How the materials look, not a gate.</p>
+      <div class="grid">${shots.shots.map(s => `<figure class="card"><a class="thumb" href="materials/showcase/${esc(s.image)}"><img loading="lazy" src="materials/showcase/${esc(s.image)}" alt="${esc(s.title)}"></a>
+        <figcaption class="body"><h3>${esc(s.id)}</h3><p class="cap">${esc(s.title)}</p></figcaption></figure>`).join('')}</div>
+    </section>` : ''}
+    <section class="section" id="parity">
+      <h2>Renderer correctness: Bevy parity</h2>
+      <p>The same board with the kit's maps at 256 px (<code>assets/materials/</code>), rendered by render-engine and by Bevy in this site's oracle run and judged by the image gate, like every <a href="./">lighting scenario</a>. A pass says render-engine draws these materials as Bevy does; it says nothing about how good they look.</p>
+      ${parity.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>Scenario</th><th>vs Bevy</th><th>FLIP mean</th><th>FLIP p99</th><th>three.js</th></tr></thead>
+        <tbody>${parity.map(s => `<tr><td><a href="scenario.html?s=${encodeURIComponent(s.scenario)}">${esc(s.scenario)}</a></td><td>${status(s)}</td><td class="num">${fmt(s.flip_mean)}</td><td class="num">${fmt(s.flip_p99)}</td><td>${threeStatus(s.three)}</td></tr>`).join('')}</tbody>
+      </table></div>` : '<p class="empty">This site has no oracle run with the procedural_materials scenarios.</p>'}
+    </section>`;
+}
+
+export function renderMaterials({ report, build, shots, ci }) {
   const main = document.querySelector('main');
   if (!report) {
     main.innerHTML = '<div class="wrap"><p class="empty">No material benchmark is recorded yet. Run <code>bash scripts/material-bench.sh</code> on a GPU machine and commit <code>docs/material-bench.json</code>.</p></div>';
@@ -398,6 +420,7 @@ export function renderMaterials({ report, build }) {
     <p class="lede">asset-tooling's pinned <code>${esc(report.kit.release)}</code> kit (${report.kit.materials.length} materials, ${report.kit.variants.length} variants; tar <code>${esc(report.kit.tar_sha256.slice(0, 12))}</code>) transcoded, uploaded and drawn by render-engine natively and on WebGPU, and by three-lighting on WebGL 2. Evidence for choosing a texture budget, not a gate. Machine-readable: <a href="materials/report.json">report.json</a> against <a href="materials/schema.json">schema.json</a>.</p>
   </div></section>
   <div class="wrap">
+    ${showcase(shots, ci)}
     <section class="section" id="runs">
       <h2>Backends</h2>
       <p>${esc(report.protocol.statistic)}; ${report.protocol.frames} frames at ${report.protocol.width}×${report.protocol.height} after ${report.protocol.warmup_ms} ms of warm-up. GPU time: ${esc(report.protocol.gpu_time)}. Recorded ${esc(report.date)} at <a href="${REPO}/commit/${esc(report.commit)}">${esc(report.commit.slice(0, 7))}</a>.</p>
