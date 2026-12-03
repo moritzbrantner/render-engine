@@ -58,6 +58,7 @@ fn spark(texture: render_engine::world::TextureId, seed: u32) -> Emitter {
         lighting: None,
         fog: false,
         active: true,
+        cosmetic: false,
     }
 }
 

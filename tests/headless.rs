@@ -409,6 +409,7 @@ fn gpu_particles_spawn_age_die_and_draw() {
         lighting: None,
         fog: false,
         active: true,
+        cosmetic: false,
     };
     let gpu = Headless::new().expect("a wgpu adapter");
     let mut world = World::new(gpu.renderer());
@@ -466,6 +467,7 @@ fn particle_snapshots_and_triggered_bursts() {
         lighting: None,
         fog: false,
         active: false,
+        cosmetic: false,
     };
     let fed = world.add_emitter(&emitter);
     let bursts = world.add_emitter(&emitter);
@@ -632,6 +634,7 @@ fn soft_particles_fade_in_front_of_geometry_only() {
         lighting: None,
         fog: false,
         active: true,
+        cosmetic: false,
     };
     let (w, h) = (160, 90);
     let render = |fade: [f32; 3]| {
@@ -741,6 +744,7 @@ fn lit_and_fogged_particles_follow_the_scene() {
             fog,
             blend: ParticleBlend::Alpha,
             active: true,
+            cosmetic: false,
         });
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         world.step_particles(&mut encoder, 1.0 / 64.0, None);

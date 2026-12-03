@@ -700,6 +700,7 @@ impl ParticlePool {
         encoder: &mut wgpu::CommandEncoder,
         emitters: impl Iterator<Item = (u32, &'a mut EmitterState)>,
         dt: f32,
+        cosmetic_scale: f32,
         timestamps: Option<FrameTimestamps<'_>>,
     ) {
         let mut emitters: Vec<(u32, &mut EmitterState)> = emitters.collect();
@@ -725,7 +726,7 @@ impl ParticlePool {
         let mut steps = Vec::with_capacity(entries);
         let mut total_spawn = 0;
         for (id, e) in &mut emitters {
-            let (spawn, seed) = e.tick(dt);
+            let (spawn, seed) = e.tick(dt, cosmetic_scale);
             let mut row_offset = 0;
             for (count, transform) in std::mem::take(&mut e.bursts) {
                 let mut s = emitter_step(*id, e, count, total_spawn, seed);

@@ -24,7 +24,16 @@ pub async fn run(width: u32, height: u32, frames: u32) -> Result<String, JsValue
     let world_ms = now() - start;
     let mut viewport = Viewport::new(&gpu.renderer, width, height);
     let units = built.units(0);
-    let t = timing::frame_times(&gpu, &mut viewport, &world, &built.scene, &units, frames).await?;
+    let t = timing::frame_times(
+        &gpu,
+        &mut viewport,
+        &mut world,
+        &built.scene,
+        &units,
+        frames,
+        None,
+    )
+    .await?;
     let w = viewport.work();
     let info = gpu.adapter.get_info();
     let (errors, first_error) = gpu.errors();

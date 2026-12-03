@@ -1,7 +1,7 @@
 /** Quality profile names, lowest first. */
 export type QualityProfile = 'low' | 'medium' | 'high';
 
-/** The shadow options a profile sets (render-engine `QualitySettings`). */
+/** The shadow options and budgets a profile sets (render-engine `QualitySettings`). */
 export interface QualitySettings {
   /** `Lighting` constructor `shadowMapSize`. */
   shadowMapSize: number;
@@ -12,6 +12,12 @@ export interface QualitySettings {
   shadowFilter: 'gaussian' | 'hardware2x2';
   cascadeUpdateIntervals: number[];
   minCasterTexels: number;
+  /** Point lights that keep their shadows, nearest the camera first; `null`: the device's limit. */
+  maxShadowedPointLights: number | null;
+  /** Spot lights that keep their shadows, likewise. */
+  maxShadowedSpotLights: number | null;
+  /** The share (0 to 1) of their spawns `cosmetic` particle emitters keep. */
+  cosmeticParticles: number;
 }
 
 /** What the device offers (render-engine `Capabilities`). */
@@ -24,10 +30,15 @@ export interface Capabilities {
   sky: boolean;
   unclippedDepth: boolean;
   timestamps: boolean;
+  /** Most point lights with shadows (`WEBGL2_SHADOWED_LIGHTS` on WebGL 2). */
+  maxShadowedPointLights: number;
+  /** Most spot lights with shadows. */
+  maxShadowedSpotLights: number;
 }
 
 export type Degradation =
   | { kind: 'shadowMapSize'; map: 'directional' | 'point'; asked: number; got: number }
+  | { kind: 'shadowedLights'; light: 'point' | 'spot'; asked: number; got: number }
   | { kind: 'perFragmentLights' }
   | { kind: 'msaa'; asked: number; got: number }
   | { kind: 'noSky' };
@@ -46,6 +57,8 @@ export const QUALITY_PROFILES: Readonly<Record<QualityProfile, Readonly<QualityS
 export const PROFILES: readonly QualityProfile[];
 /** MSAA samples of the HDR pass. */
 export const MSAA_SAMPLES: 4;
+/** Shadowed point lights, and shadowed spot lights, the WebGL 2 port draws at most. */
+export const WEBGL2_SHADOWED_LIGHTS: 4;
 
 /** What a WebGL 2 context (three's `renderer.getContext()`) offers the port. */
 export function webgl2Capabilities(gl: WebGL2RenderingContext): Capabilities;
@@ -62,7 +75,33 @@ export function lightingOptions(
 /**
  * Limits a `Lighting` to `resolved` (render-engine `ResolvedQuality::apply`): at most `sunCascades`
  * cascades, cascades redrawn no more often and casters dropped no smaller than the profile asks,
- * the hardware filter where it asks; what is already cheaper stays, and `high` changes nothing.
+ * the hardware filter where it asks, and its shadowed-light budgets (the device's limit where the
+ * profile sets none); what is already cheaper stays, and `high` changes nothing but that limit.
  * Again after replacing `lighting.sun`.
  */
-export function applyQuality(lighting: { shadowFilter: string; cascadeUpdateIntervals: number[]; minCasterTexels: number; sun: { shadows: { numCascades: number } | null } | null }, resolved: ResolvedQuality): void;
+export function applyQuality(
+  lighting: {
+    shadowFilter: string;
+    cascadeUpdateIntervals: number[];
+    minCasterTexels: number;
+    maxShadowedPointLights: number;
+    maxShadowedSpotLights: number;
+    sun: { shadows: { numCascades: number } | null } | null;
+  },
+  resolved: ResolvedQuality,
+): void;
+/**
+ * Sets a `ParticleEmitter`'s cosmetic particle budget to the profile's (render-engine
+ * `ResolvedQuality::apply_particles`); only emitters described `cosmetic: true` spawn fewer.
+ */
+export function applyParticleQuality(emitter: { cosmeticScale: number }, resolved: ResolvedQuality): void;
+/**
+ * `lights` with the shadows of all but the `max` shadowed ones nearest to `eye` left out (equally
+ * near ones in list order); `lights` itself when every shadow stays. `Lighting` applies its
+ * budgets with it.
+ */
+export function shadowBudget<L extends { position: [number, number, number]; shadows?: unknown }>(
+  lights: L[],
+  max: number,
+  eye: [number, number, number],
+): L[];

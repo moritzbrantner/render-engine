@@ -5,7 +5,7 @@
 use crate::{Gpu, now};
 use render_engine::{
     renderer::{FrameTimestamps, Viewport},
-    scene::Scene,
+    scene::{MAX_CASCADES, Scene},
     wgpu,
     world::{Instance, World},
 };
@@ -31,9 +31,13 @@ pub struct FrameTimes {
     /// process and the GPU).
     pub wall_ms: f64,
     /// Per timed frame, each of the viewport's passes' GPU time in the order of
-    /// `Viewport::pass_labels` (empty without timestamps), as `Headless::gpu_frame_times`
-    /// gives them natively.
+    /// `Viewport::pass_labels` after that frame's `prepare` (empty without timestamps), as
+    /// `Headless::gpu_frame_times` gives them natively. Staggered cascades vary the number of
+    /// shadow passes from frame to frame.
     pub passes: Vec<Vec<f64>>,
+    /// With `particle_dt`, the particle simulation pass's GPU time (median), which `gpu_ms`
+    /// includes; else `None`.
+    pub particles_ms: Option<f64>,
 }
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -64,14 +68,18 @@ pub async fn read_buffer(buffer: &wgpu::Buffer) -> Result<Vec<u8>, JsValue> {
 /// Renders `frames` frames of `world` under `scene` into an offscreen target of the viewport's
 /// size, one submission per frame in back-to-back batches after a warm-up, as natively. GPU time
 /// is the sum of the frame's pass timestamp spans; CPU times are `performance.now()` around
-/// `prepare`, `encode` plus `finish`, and `submit`.
+/// `prepare`, `encode` plus `finish`, and `submit`. With `particle_dt`, every frame (warm-up
+/// included) first steps the world's particles by that many seconds, as
+/// `Headless::gpu_frame_times` does natively: the step counts towards `encode` and its pass
+/// towards the GPU time.
 pub async fn frame_times(
     gpu: &Gpu,
     viewport: &mut Viewport,
-    world: &World,
+    world: &mut World,
     scene: &Scene,
     instances: &[Instance],
     frames: u32,
+    particle_dt: Option<f32>,
 ) -> Result<FrameTimes, JsValue> {
     let renderer = &gpu.renderer;
     let device = &gpu.device;
@@ -93,7 +101,11 @@ pub async fn frame_times(
     });
     let view = target.create_view(&Default::default());
     let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-    let per_frame = viewport.timestamp_queries();
+    let sim = if particle_dt.is_some() { 2 } else { 0 };
+    // Room per frame for every pass: staggered sun cascades
+    // (`SunShadows::cascade_update_intervals`) change how many shadow passes a frame draws, so
+    // each frame's own count is kept.
+    let per_frame = viewport.timestamp_queries() + sim + 2 * MAX_CASCADES as u32;
     let batch = (wgpu::QUERY_SET_MAX_QUERIES / per_frame).clamp(1, BATCH_FRAMES);
     let size = u64::from(per_frame * batch) * 8;
     let stamps = timestamps.then(|| {
@@ -123,6 +135,9 @@ pub async fn frame_times(
     while now() - warmup < WARMUP_MS {
         for _ in 0..batch {
             let mut encoder = device.create_command_encoder(&Default::default());
+            if let Some(dt) = particle_dt {
+                world.step_particles(&mut encoder, dt, None);
+            }
             renderer.encode(&mut encoder, viewport, world, &view, None);
             gpu.queue.submit([encoder.finish()]);
         }
@@ -138,19 +153,32 @@ pub async fn frame_times(
     let (mut gpu_ms, mut prepare, mut encode, mut submit) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut passes = Vec::new();
+    let mut particles = Vec::new();
     let timed = now();
     while (prepare.len() as u32) < frames {
         let n = batch.min(frames - prepare.len() as u32);
+        let mut used = Vec::with_capacity(n as usize);
         for f in 0..n {
             let t0 = now();
             renderer.prepare(viewport, world, scene, instances);
             let t1 = now();
+            used.push(viewport.timestamp_queries() + sim);
+            if used[f as usize] > per_frame {
+                return Err(JsValue::from_str(
+                    "a frame has more passes than the timing has room for",
+                ));
+            }
             let mut encoder = device.create_command_encoder(&Default::default());
-            let frame_stamps = stamps.as_ref().map(|(query_set, _)| FrameTimestamps {
-                query_set,
-                first: f * per_frame,
-            });
-            renderer.encode(&mut encoder, viewport, world, &view, frame_stamps);
+            let frame_stamps = |offset| {
+                stamps.as_ref().map(|(query_set, _)| FrameTimestamps {
+                    query_set,
+                    first: f * per_frame + offset,
+                })
+            };
+            if let Some(dt) = particle_dt {
+                world.step_particles(&mut encoder, dt, frame_stamps(0));
+            }
+            renderer.encode(&mut encoder, viewport, world, &view, frame_stamps(sim));
             if f + 1 == n
                 && let Some((query_set, resolve)) = &stamps
             {
@@ -173,20 +201,24 @@ pub async fn frame_times(
                 .iter()
                 .map(|b| u64::from_le_bytes(*b))
                 .collect();
-            for f in ticks.chunks_exact(per_frame as usize).take(n as usize) {
-                let spans: Vec<f64> = f
+            for (f, used) in ticks.chunks_exact(per_frame as usize).zip(used) {
+                let spans: Vec<f64> = f[..used as usize]
                     .as_chunks::<2>()
                     .0
                     .iter()
                     .map(|p| p[1].wrapping_sub(p[0]) as f64 * period / 1e6)
                     .collect();
                 gpu_ms.push(spans.iter().sum());
-                passes.push(spans);
+                if sim > 0 {
+                    particles.push(spans[0]);
+                }
+                passes.push(spans[sim as usize / 2..].to_vec());
             }
         }
     }
     Ok(FrameTimes {
         passes,
+        particles_ms: (timestamps && sim > 0).then(|| median(particles)),
         frames,
         gpu_ms: timestamps.then(|| median(gpu_ms)),
         prepare_ms: median(prepare),

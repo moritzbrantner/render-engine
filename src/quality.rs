@@ -6,31 +6,40 @@
 //! [`QualityProfile::settings`].
 //!
 //! [`QualityProfile::High`] is the default and changes nothing: Bevy's defaults, the frames the
-//! oracle gates. Medium and low trade shadow detail for GPU time; game LOD, vegetation density
-//! and other content policy stay the consumer's (D7).
+//! oracle gates. Medium and low trade shadow detail for GPU time and set explicit budgets (#204):
+//! how many point and spot lights keep their shadows, and what share of their spawns the emitters
+//! the consumer marks cosmetic keep. Game LOD, vegetation density and which effects are cosmetic
+//! stay the consumer's (D7).
 //!
 //! ```no_run
-//! # use render_engine::{quality::QualityProfile, renderer::Renderer, scene::Scene};
-//! # fn frame(renderer: &Renderer, scene: &mut Scene) {
+//! # use render_engine::{quality::QualityProfile, renderer::Renderer, scene::Scene, world::World};
+//! # fn frame(renderer: &Renderer, world: &mut World, scene: &mut Scene) {
 //! let quality = QualityProfile::Medium.resolve(&renderer.capabilities());
 //! for d in &quality.degradations {
 //!     eprintln!("quality: {d}");
 //! }
+//! quality.apply_particles(world); // once: the cosmetic particle budget
 //! quality.apply(scene); // each frame, after building the scene
 //! # }
 //! ```
 
-use crate::scene::{MAX_CASCADES, Scene, ShadowFilter};
+use crate::{
+    scene::{LightShadows, MAX_CASCADES, Scene, ShadowFilter},
+    world::World,
+};
+use glam::Vec3;
 
 /// A named set of [`QualitySettings`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum QualityProfile {
     /// Integrated and older GPUs: half the cascade map size, a quarter of the point map size,
     /// two cascades, one hardware PCF tap, the far cascade redrawn every other frame, casters
-    /// under 2 texels dropped.
+    /// under 2 texels dropped; shadows on the nearest point light and two nearest spot lights, a
+    /// quarter of the cosmetic particles.
     Low,
     /// Mid-range GPUs: full-size cascade maps, half-size point maps, three cascades, the far
-    /// ones redrawn every other frame, casters under one texel dropped.
+    /// ones redrawn every other frame, casters under one texel dropped; shadows on the two
+    /// nearest point lights and four nearest spot lights, half the cosmetic particles.
     Medium,
     /// The scene as built: the renderer's defaults (Bevy's) unless the scene sets its own.
     #[default]
@@ -64,6 +73,9 @@ impl QualityProfile {
                 shadow_filter: ShadowFilter::Hardware2x2,
                 cascade_update_intervals: [1, 2, 2, 2],
                 min_caster_texels: 2.0,
+                max_shadowed_point_lights: Some(1),
+                max_shadowed_spot_lights: Some(2),
+                cosmetic_particles: 0.25,
             },
             Self::Medium => QualitySettings {
                 directional_shadow_map: 2048,
@@ -72,6 +84,9 @@ impl QualityProfile {
                 shadow_filter: ShadowFilter::Gaussian,
                 cascade_update_intervals: [1, 1, 2, 2],
                 min_caster_texels: 1.0,
+                max_shadowed_point_lights: Some(2),
+                max_shadowed_spot_lights: Some(4),
+                cosmetic_particles: 0.5,
             },
             Self::High => QualitySettings::default(),
         }
@@ -98,6 +113,31 @@ impl QualityProfile {
                 *size = max;
             }
         }
+        for (budget, kind, max) in [
+            (
+                &mut settings.max_shadowed_point_lights,
+                LocalLightKind::Point,
+                capabilities.max_shadowed_point_lights,
+            ),
+            (
+                &mut settings.max_shadowed_spot_lights,
+                LocalLightKind::Spot,
+                capabilities.max_shadowed_spot_lights,
+            ),
+        ] {
+            // An unlimited budget meets the device's limit when applied, without a degradation:
+            // that limit is the renderer's own.
+            if let Some(asked) = *budget
+                && asked > max
+            {
+                degradations.push(Degradation::ShadowedLights {
+                    kind,
+                    asked,
+                    got: max,
+                });
+                *budget = Some(max);
+            }
+        }
         if !capabilities.clustered_lighting {
             degradations.push(Degradation::PerFragmentLights);
         }
@@ -119,7 +159,8 @@ impl QualityProfile {
     }
 }
 
-/// What a profile sets: shadow detail and cost, all existing [`Scene`] options.
+/// What a profile sets: shadow detail and cost, all existing [`Scene`] options, and the budgets
+/// for shadowed local lights and cosmetic particles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QualitySettings {
     /// [`ShadowMapSizes::directional`](crate::scene::ShadowMapSizes::directional).
@@ -135,6 +176,17 @@ pub struct QualitySettings {
     pub cascade_update_intervals: [u32; MAX_CASCADES],
     /// [`SunShadows::min_caster_texels`](crate::scene::SunShadows::min_caster_texels).
     pub min_caster_texels: f32,
+    /// Point lights that keep their shadows
+    /// ([`PointLight::shadows`](crate::scene::PointLight)), the nearest to the camera first;
+    /// `None` keeps every one the device can shadow
+    /// ([`Capabilities::max_shadowed_point_lights`]). Each costs six cube-face passes.
+    pub max_shadowed_point_lights: Option<u32>,
+    /// Spot lights that keep their shadows ([`SpotLight::shadows`](crate::scene::SpotLight)),
+    /// likewise.
+    pub max_shadowed_spot_lights: Option<u32>,
+    /// The share of their spawns emitters marked [`cosmetic`](crate::particles::Emitter::cosmetic)
+    /// keep ([`World::set_cosmetic_particle_scale`]), 0 to 1.
+    pub cosmetic_particles: f32,
 }
 
 impl Default for QualitySettings {
@@ -149,6 +201,9 @@ impl Default for QualitySettings {
             shadow_filter: ShadowFilter::default(),
             cascade_update_intervals: sun.cascade_update_intervals,
             min_caster_texels: sun.min_caster_texels,
+            max_shadowed_point_lights: None,
+            max_shadowed_spot_lights: None,
+            cosmetic_particles: 1.0,
         }
     }
 }
@@ -156,8 +211,11 @@ impl Default for QualitySettings {
 impl QualitySettings {
     /// Limits a frame's scene to these: shadow maps no larger, at most `sun_cascades` cascades,
     /// each redrawn no more often and dropping casters no smaller than these ask, and the
-    /// hardware filter where these ask for it. A scene already cheaper on a setting keeps its
-    /// own; the scene's other values, the cascades' distances among them, stay.
+    /// hardware filter where these ask for it; beyond the shadowed-light budgets, the shadows of
+    /// the lights farthest from the camera are turned off (the lights stay). A scene already
+    /// cheaper on a setting keeps its own; the scene's other values, the cascades' distances
+    /// among them, stay. The particle budget is the world's
+    /// ([`ResolvedQuality::apply_particles`]).
     pub fn apply(&self, scene: &mut Scene) {
         let maps = &mut scene.shadow_maps;
         maps.directional = maps.directional.min(self.directional_shadow_map);
@@ -176,22 +234,83 @@ impl QualitySettings {
             }
             shadows.min_caster_texels = shadows.min_caster_texels.max(self.min_caster_texels);
         }
+        let eye = scene.camera.eye;
+        if let Some(max) = self.max_shadowed_point_lights {
+            keep_nearest_shadows(&mut scene.point_lights, max, eye);
+        }
+        if let Some(max) = self.max_shadowed_spot_lights {
+            keep_nearest_shadows(&mut scene.spot_lights, max, eye);
+        }
     }
 }
 
 impl ResolvedQuality {
     /// Applies the profile to a frame's scene, each frame after building it.
-    /// [`QualityProfile::High`] keeps the scene as built, within the device's texture limit;
-    /// the others limit it to their [`settings`](QualitySettings::apply).
+    /// [`QualityProfile::High`] keeps the scene as built, within the device's texture and
+    /// shadowed-light limits; the others limit it to their [`settings`](QualitySettings::apply).
     pub fn apply(&self, scene: &mut Scene) {
         if self.profile == QualityProfile::High {
             let maps = &mut scene.shadow_maps;
             let max = self.capabilities.max_texture_size;
             maps.directional = maps.directional.min(max);
             maps.point = maps.point.min(max);
-            return;
+        } else {
+            self.settings.apply(scene);
         }
-        self.settings.apply(scene);
+        let eye = scene.camera.eye;
+        let caps = &self.capabilities;
+        keep_nearest_shadows(&mut scene.point_lights, caps.max_shadowed_point_lights, eye);
+        keep_nearest_shadows(&mut scene.spot_lights, caps.max_shadowed_spot_lights, eye);
+    }
+
+    /// Sets the world's cosmetic particle budget to the profile's
+    /// ([`World::set_cosmetic_particle_scale`]): once, or again after changing profile.
+    pub fn apply_particles(&self, world: &mut World) {
+        world.set_cosmetic_particle_scale(self.settings.cosmetic_particles);
+    }
+}
+
+/// A point or spot light, for [`keep_nearest_shadows`].
+trait LocalLight {
+    fn position(&self) -> Vec3;
+    fn shadows(&mut self) -> &mut Option<LightShadows>;
+}
+
+impl LocalLight for crate::scene::PointLight {
+    fn position(&self) -> Vec3 {
+        self.position
+    }
+    fn shadows(&mut self) -> &mut Option<LightShadows> {
+        &mut self.shadows
+    }
+}
+
+impl LocalLight for crate::scene::SpotLight {
+    fn position(&self) -> Vec3 {
+        self.position
+    }
+    fn shadows(&mut self) -> &mut Option<LightShadows> {
+        &mut self.shadows
+    }
+}
+
+/// Keeps the shadows of the `max` shadowed lights nearest to `eye` (equally near ones in the
+/// scene's order) and turns off the others'. three-lighting's `Lighting` picks the same lights.
+fn keep_nearest_shadows<L: LocalLight>(lights: &mut [L], max: u32, eye: Vec3) {
+    let mut shadowed: Vec<(f32, usize)> = lights
+        .iter_mut()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let d = l.position().distance_squared(eye);
+            l.shadows().is_some().then_some((d, i))
+        })
+        .collect();
+    if shadowed.len() <= max as usize {
+        return;
+    }
+    shadowed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for &(_, i) in &shadowed[max as usize..] {
+        *lights[i].shadows() = None;
     }
 }
 
@@ -219,6 +338,11 @@ pub struct Capabilities {
     pub unclipped_depth: bool,
     /// GPU timestamps (`TIMESTAMP_QUERY`), for [`Headless`](crate::headless::Headless) timings.
     pub timestamps: bool,
+    /// Most point lights with shadows: six cube-array layers each. Beyond it
+    /// [`ResolvedQuality::apply`] keeps the nearest, whatever the profile.
+    pub max_shadowed_point_lights: u32,
+    /// Most spot lights with shadows: a layer each after the sun cascades.
+    pub max_shadowed_spot_lights: u32,
 }
 
 /// A profile within the device's limits.
@@ -240,12 +364,24 @@ pub enum ShadowMapKind {
     Point,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalLightKind {
+    Point,
+    Spot,
+}
+
 /// One way a device makes a profile give.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Degradation {
     /// A shadow map clamped to the largest texture.
     ShadowMapSize {
         kind: ShadowMapKind,
+        asked: u32,
+        got: u32,
+    },
+    /// Fewer shadowed point or spot lights than the profile's budget.
+    ShadowedLights {
+        kind: LocalLightKind,
         asked: u32,
         got: u32,
     },
@@ -264,6 +400,12 @@ impl std::fmt::Display for Degradation {
                 write!(
                     f,
                     "{kind:?} shadow maps {got}² instead of {asked}² (texture limit)"
+                )
+            }
+            Self::ShadowedLights { kind, asked, got } => {
+                write!(
+                    f,
+                    "{got} shadowed {kind:?} lights instead of {asked} (shadow map layers)"
                 )
             }
             Self::PerFragmentLights => {
@@ -292,6 +434,11 @@ impl crate::renderer::Renderer {
             sky: features.contains(wgpu::Features::FLOAT32_FILTERABLE),
             unclipped_depth: features.contains(wgpu::Features::DEPTH_CLIP_CONTROL),
             timestamps: features.contains(wgpu::Features::TIMESTAMP_QUERY),
+            // Point maps are a cube array; spot maps follow the cascades in one 2D array.
+            max_shadowed_point_lights: limits.max_texture_array_layers / 6,
+            max_shadowed_spot_lights: limits
+                .max_texture_array_layers
+                .saturating_sub(MAX_CASCADES as u32),
         }
     }
 }
@@ -310,7 +457,14 @@ mod tests {
             sky: true,
             unclipped_depth: true,
             timestamps: true,
+            max_shadowed_point_lights: 42,
+            max_shadowed_spot_lights: 252,
         }
+    }
+
+    /// `None` is no limit.
+    fn at_most(budget: Option<u32>) -> u32 {
+        budget.unwrap_or(u32::MAX)
     }
 
     #[test]
@@ -331,11 +485,127 @@ mod tests {
             {
                 assert!(l >= h);
             }
+            assert!(
+                at_most(lower.max_shadowed_point_lights)
+                    <= at_most(higher.max_shadowed_point_lights)
+            );
+            assert!(
+                at_most(lower.max_shadowed_spot_lights) <= at_most(higher.max_shadowed_spot_lights)
+            );
+            assert!(lower.cosmetic_particles <= higher.cosmetic_particles);
         }
         for p in QualityProfile::ALL {
             assert_eq!(QualityProfile::from_name(p.name()), Some(p));
-            assert!((1..=MAX_CASCADES).contains(&p.settings().sun_cascades));
+            let s = p.settings();
+            assert!((1..=MAX_CASCADES).contains(&s.sun_cascades));
+            assert!((0.0..=1.0).contains(&s.cosmetic_particles));
+            // Every profile keeps at least one shadowed light of each kind.
+            assert!(at_most(s.max_shadowed_point_lights) >= 1);
+            assert!(at_most(s.max_shadowed_spot_lights) >= 1);
         }
+        assert_eq!(high.max_shadowed_point_lights, None);
+        assert_eq!(high.max_shadowed_spot_lights, None);
+        assert_eq!(high.cosmetic_particles, 1.0);
+    }
+
+    #[test]
+    fn shadowed_light_budgets_meet_the_device_limit() {
+        // WebGL 2's port: four of each.
+        let caps = Capabilities {
+            max_shadowed_point_lights: 4,
+            max_shadowed_spot_lights: 3,
+            ..full()
+        };
+        let medium = QualityProfile::Medium.resolve(&caps);
+        assert_eq!(medium.settings.max_shadowed_point_lights, Some(2));
+        assert_eq!(medium.settings.max_shadowed_spot_lights, Some(3));
+        assert_eq!(
+            medium.degradations,
+            [Degradation::ShadowedLights {
+                kind: LocalLightKind::Spot,
+                asked: 4,
+                got: 3
+            }]
+        );
+        // High asks for no limit: the device's own applies without a degradation.
+        let high = QualityProfile::High.resolve(&caps);
+        assert_eq!(high.settings, QualitySettings::default());
+        assert!(high.degradations.is_empty());
+        let mut scene = lit_scene(6, 6);
+        high.apply(&mut scene);
+        assert_eq!(shadowed(&scene), (vec![2, 3, 4, 5], vec![3, 4, 5]));
+    }
+
+    #[test]
+    fn budgets_keep_the_nearest_shadowed_lights() {
+        // Lights 1 m, 2 m, … from the eye, listed farthest first; light 2 casts none.
+        let mut scene = lit_scene(5, 5);
+        scene.point_lights[2].shadows = None;
+        scene.spot_lights[2].shadows = None;
+        QualityProfile::Low.resolve(&full()).apply(&mut scene);
+        assert_eq!(shadowed(&scene), (vec![4], vec![3, 4]));
+        // Equally near lights keep the scene's order.
+        let mut tied = lit_scene(3, 0);
+        for l in &mut tied.point_lights {
+            l.position = tied.camera.eye + Vec3::X;
+        }
+        QualityProfile::Medium.resolve(&full()).apply(&mut tied);
+        assert_eq!(shadowed(&tied).0, [0, 1]);
+        // High keeps them all.
+        let mut all = lit_scene(5, 5);
+        QualityProfile::High.resolve(&full()).apply(&mut all);
+        assert_eq!(shadowed(&all), (vec![0, 1, 2, 3, 4], vec![0, 1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn particles_take_the_profile_budget() {
+        for (p, scale) in [
+            (QualityProfile::Low, 0.25),
+            (QualityProfile::Medium, 0.5),
+            (QualityProfile::High, 1.0),
+        ] {
+            assert_eq!(p.resolve(&full()).settings.cosmetic_particles, scale);
+        }
+    }
+
+    /// `points` point and `spots` spot lights with shadows, the `i`-th `points − i` (or
+    /// `spots − i`) metres in front of the eye.
+    fn lit_scene(points: usize, spots: usize) -> Scene {
+        use crate::scene::{PointLight, SpotLight};
+        let mut scene = test_scene();
+        let eye = scene.camera.eye;
+        scene.point_lights = (0..points)
+            .map(|i| PointLight {
+                position: eye - Vec3::Z * (points - i) as f32,
+                shadows: Some(LightShadows::POINT),
+                ..PointLight::default()
+            })
+            .collect();
+        scene.spot_lights = (0..spots)
+            .map(|i| SpotLight {
+                position: eye - Vec3::Z * (spots - i) as f32,
+                shadows: Some(LightShadows::SPOT),
+                ..SpotLight::default()
+            })
+            .collect();
+        scene
+    }
+
+    /// The indices of the point and spot lights that keep their shadows.
+    fn shadowed(scene: &Scene) -> (Vec<usize>, Vec<usize>) {
+        let on = |v: Vec<bool>| (0..v.len()).filter(|&i| v[i]).collect();
+        (
+            on(scene
+                .point_lights
+                .iter()
+                .map(|l| l.shadows.is_some())
+                .collect()),
+            on(scene
+                .spot_lights
+                .iter()
+                .map(|l| l.shadows.is_some())
+                .collect()),
+        )
     }
 
     #[test]
@@ -444,7 +714,7 @@ mod tests {
 
     #[test]
     fn high_keeps_the_scene_as_built_within_the_texture_limit() {
-        let mut built = test_scene();
+        let mut built = lit_scene(3, 3);
         built.shadow_maps.directional = 4096;
         built.camera.shadow_filter = ShadowFilter::Hardware2x2;
         let before = format!("{built:?}");
@@ -478,6 +748,9 @@ mod tests {
                 "shadowFilter": filter,
                 "cascadeUpdateIntervals": s.cascade_update_intervals,
                 "minCasterTexels": s.min_caster_texels,
+                "maxShadowedPointLights": s.max_shadowed_point_lights,
+                "maxShadowedSpotLights": s.max_shadowed_spot_lights,
+                "cosmeticParticles": s.cosmetic_particles,
             });
             assert_eq!(json[p.name()], expected, "{}", p.name());
         }

@@ -287,6 +287,7 @@ impl Emitter {
             lighting: self.lighting,
             fog: self.fog,
             active: false,
+            cosmetic: false,
         }
     }
 }

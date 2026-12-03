@@ -59,6 +59,7 @@ import { cascadeRanges, fitCascade, StaggeredCascades } from './cascades.js';
 import { ShadowCulling } from './culling.js';
 import { FrameBlock, frameBlockBytes } from './frame-block.js';
 import { PassLists } from './pass-lists.js';
+import { shadowBudget } from './quality.js';
 import { ENVIRONMENT_MIPS, INNER_RADIUS, NO_SKY_REUSE, OUTER_RADIUS, SkyPasses, worldToAtmosphere } from './sky.js';
 import {
   fullscreenVertex,
@@ -971,6 +972,14 @@ export class Lighting {
      */
     this.minCasterTexels = 0;
     /**
+     * Shadowed-light budgets (render-engine#204; `applyQuality` sets them): at most this many
+     * point and spot lights keep their shadows, the nearest to the camera first (equally near ones
+     * in list order), and the others light the scene unshadowed. The defaults keep every one;
+     * more shadowed lights than the port has maps for (`WEBGL2_SHADOWED_LIGHTS`) are then an error.
+     */
+    this.maxShadowedPointLights = Infinity;
+    this.maxShadowedSpotLights = Infinity;
+    /**
      * The presentation time in seconds on the consumer's clock (any origin): `WaterMaterial`
      * ripples move with it (render-engine `Scene::time`). Keep it running rather than wrapping it.
      */
@@ -1588,7 +1597,13 @@ export class Lighting {
    */
   #renderPasses(renderer, scene, camera, target, width, height, compile) {
     const cascades = this.#frameCascades(camera, width / height, scene, compile);
-    const local = packLocalLights(this.pointLights, this.spotLights, this.shadowMapSize, this.pointShadowMapSize);
+    const eye = camera.getWorldPosition(new Vector3()).toArray();
+    const local = packLocalLights(
+      shadowBudget(this.pointLights, this.maxShadowedPointLights, eye),
+      shadowBudget(this.spotLights, this.maxShadowedSpotLights, eye),
+      this.shadowMapSize,
+      this.pointShadowMapSize,
+    );
     while (this.spotShadowTargets.length < local.spotViews.length) {
       this.spotShadowTargets.push(spotShadowTarget(this.shadowMapSize));
     }
