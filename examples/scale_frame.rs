@@ -1,7 +1,8 @@
 //! Native frame cost of the Greyhaven-sized scene (`scale_scene/scene.rs`, #172), by the protocol
 //! the browser's `scale_bench` uses (`render_engine_web::timing::frame_times`): medians over 300
 //! frames at 1280×720 of `prepare` (the moving units listed each frame), `encode` plus `finish`,
-//! `submit`, the wall time per frame with the waits for the GPU, and the passes' GPU time, with the frame's `PrepareWork`. Prints one JSON line.
+//! `submit`, the wall time per frame with the waits for the GPU, and the passes' GPU time, with the frame's
+//! `PrepareWork` and the calls `encode` made (`EncodeWork`, #221). Prints one JSON line.
 //!
 //! `cargo run --release --example scale_frame [-- --quality low|medium|high]`: with a quality
 //! profile (#202), resolved on the device, applied to the scene; the line names it and counts
@@ -78,6 +79,7 @@ fn main() {
     let view = target.create_view(&Default::default());
     let (mut prepare, mut encode, mut submit) = (Vec::new(), Vec::new(), Vec::new());
     let mut timed = Instant::now();
+    let mut encoded = Default::default();
     for f in 0..FRAMES + BATCH {
         if f == BATCH {
             timed = Instant::now();
@@ -87,7 +89,7 @@ fn main() {
         renderer.prepare(&mut viewport, &world, &built.scene, &units);
         let t1 = Instant::now();
         let mut encoder = device.create_command_encoder(&Default::default());
-        renderer.encode(&mut encoder, &viewport, &world, &view, None);
+        encoded = renderer.encode(&mut encoder, &viewport, &world, &view, None);
         let buffer = encoder.finish();
         let t2 = Instant::now();
         queue.submit([buffer]);
@@ -107,7 +109,7 @@ fn main() {
     let wall_ms = timed.elapsed().as_secs_f64() * 1e3 / FRAMES as f64;
     let w = viewport.work();
     println!(
-        "{{\"adapter\":\"{}\",\"quality\":\"{}\",\"degradations\":{},\"renderScale\":{},\"frames\":{FRAMES},\"gpuMs\":{},\"prepareMs\":{:.3},\"encodeMs\":{:.3},\"submitMs\":{:.3},\"wallMs\":{wall_ms:.3},\"instances\":{},\"views\":{},\"visible\":{},\"shadowVisible\":{},\"draws\":{},\"shadowDraws\":{},\"triangles\":{},\"shadowTriangles\":{}}}",
+        "{{\"adapter\":\"{}\",\"quality\":\"{}\",\"degradations\":{},\"renderScale\":{},\"frames\":{FRAMES},\"gpuMs\":{},\"prepareMs\":{:.3},\"encodeMs\":{:.3},\"submitMs\":{:.3},\"wallMs\":{wall_ms:.3},\"instances\":{},\"views\":{},\"visible\":{},\"shadowVisible\":{},\"draws\":{},\"shadowDraws\":{},\"triangles\":{},\"shadowTriangles\":{},\"encodeCalls\":{}}}",
         gpu.adapter.name,
         quality.as_ref().map_or("default", |q| q.profile.name()),
         quality.as_ref().map_or(0, |q| q.degradations.len()),
@@ -124,5 +126,20 @@ fn main() {
         w.shadow_draws,
         w.cpu_triangles,
         w.cpu_shadow_triangles,
+        encode_calls(&encoded),
     );
+}
+
+/// The calls `encode` made into the frame's render passes, as JSON (`web/scale/` counts the
+/// browser's calls into WebGPU besides).
+fn encode_calls(e: &render_engine::renderer::EncodeWork) -> String {
+    format!(
+        "{{\"draws\":{},\"pipelines\":{},\"bindGroups\":{},\"vertexBuffers\":{},\"indexBuffers\":{},\"skipped\":{}}}",
+        e.draws,
+        e.set.pipelines,
+        e.set.bind_groups,
+        e.set.vertex_buffers,
+        e.set.index_buffers,
+        e.skipped.total(),
+    )
 }

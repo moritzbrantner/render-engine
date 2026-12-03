@@ -10,7 +10,7 @@
 //! sun and moon light.
 
 use crate::{
-    renderer::Stamps,
+    renderer::{Stamps, TrackedPass},
     scene::{Camera, Scene, Sky},
 };
 use bytemuck::{Pod, Zeroable};
@@ -1317,9 +1317,9 @@ impl SkyTargets {
 
     /// Blends the sky and aerial perspective into the HDR frame; `pass` targets the MSAA colour
     /// with the depth written by the opaque draws.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, p: &SkyPipelines) {
-        pass.set_pipeline(&p.render);
-        pass.set_bind_group(0, self.render_group.as_ref(), &[]);
+    pub(crate) fn draw<'r>(&'r self, pass: &mut TrackedPass<'_, 'r, '_>, p: &'r SkyPipelines) {
+        pass.pipeline(&p.render);
+        pass.bind_group(0, self.render_group.as_ref(), &[]);
         pass.draw(0..3, 0..1);
     }
 }

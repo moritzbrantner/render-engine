@@ -9,6 +9,7 @@
 //! [`Renderer::prepare`] writes the frame's camera, lights and instances into the viewport, then
 //! [`Renderer::encode`] records the passes into the consumer's encoder, ending in its target.
 
+mod bindings;
 mod clustered;
 mod encode;
 mod gpu;
@@ -24,6 +25,8 @@ mod stagger;
 mod textures;
 mod viewport;
 
+pub(crate) use bindings::TrackedPass;
+pub use bindings::{EncodeWork, StateCalls};
 pub use clustered::{ClusterConfig, ClusteredLightingUnsupported, LightAssignment};
 pub use encode::FrameTimestamps;
 pub(crate) use encode::Stamps;

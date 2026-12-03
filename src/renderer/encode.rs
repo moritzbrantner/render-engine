@@ -1,7 +1,9 @@
 //! Records a prepared frame's passes into the consumer's encoder.
 
 use super::{
-    Renderer, gpu_culling,
+    Renderer,
+    bindings::{EncodeWork, TrackedPass},
+    gpu_culling,
     gpu_culling::GpuCulling,
     pipelines::{lit_pipeline_index, shadow_pipeline_index, tonemap_index},
     viewport::{Draw, Phase, SHADOW_VIEW_STRIDE, Targets, Viewport},
@@ -52,10 +54,94 @@ impl<'a> Stamps<'a> {
     }
 }
 
+/// What the scene's draws read, borrowed for the frame.
+struct SceneDraws<'a> {
+    viewport: &'a Viewport,
+    world: &'a World,
+    frame_group: &'a wgpu::BindGroup,
+    indirect: Option<&'a wgpu::Buffer>,
+}
+
+impl<'a> SceneDraws<'a> {
+    /// Records `draws` of `phases` with `pipelines[index(d)]`. Each draw sets what its pipeline
+    /// reads (#174): an opaque caster's shadow pipeline (`shadow`) takes neither the material
+    /// nor the normal and surface streams. A draw of the same material and mesh slab as the
+    /// draw before it binds nothing (#197); otherwise the pass leaves out what it has bound
+    /// already (#221), such as the position stream and indices of a slab an opaque caster's
+    /// shadow bound before a masked one's, or the frame group a pass part had.
+    fn draw(
+        &self,
+        pass: &mut TrackedPass<'_, 'a, '_>,
+        pipelines: &'a [wgpu::RenderPipeline],
+        draws: Range<usize>,
+        phases: Range<Phase>,
+        shadow: bool,
+        index: impl Fn(&Draw) -> usize,
+    ) {
+        let world = self.world;
+        pass.bind_group(0, Some(self.frame_group), &[]);
+        let (mut pipeline_bound, mut material_bound) = (None, None);
+        // The mesh slab whose buffers are bound, and whether all its streams are.
+        let mut slab_bound = None;
+        for d in self.viewport.draws[draws]
+            .iter()
+            .filter(|d| phases.contains(&d.phase))
+        {
+            let pipeline = index(d);
+            if pipeline_bound != Some(pipeline) {
+                pass.pipeline(&pipelines[pipeline]);
+                pipeline_bound = Some(pipeline);
+            }
+            let surface = !shadow || d.phase != Phase::Opaque;
+            if surface && material_bound != Some(d.material) {
+                pass.bind_group(2, Some(&world.material(d.material).group), &[]);
+                material_bound = Some(d.material);
+            }
+            let at = world.mesh(d.mesh).at;
+            if slab_bound != Some((at.slab, true)) && slab_bound != Some((at.slab, surface)) {
+                let slab = world.mesh_pool.slab(at.slab);
+                pass.vertex_buffer(0, slab.positions.slice(..));
+                if surface {
+                    pass.vertex_buffer(1, slab.normals.slice(..));
+                    pass.vertex_buffer(2, slab.surface.slice(..));
+                }
+                if let Some(skin) = &slab.skin {
+                    pass.vertex_buffer(3, skin.slice(..));
+                }
+                pass.index_buffer(slab.indices.slice(..), wgpu::IndexFormat::Uint32);
+                slab_bound = Some((at.slab, surface));
+            }
+            match (d.cut, &self.viewport.gpu_cut, d.gpu, self.indirect) {
+                // A GPU-selected cut: the draws its compute pass counted.
+                (Some(cut), Some(gpu), ..) => pass.multi_draw_indexed_indirect_count(
+                    gpu.args_buffer(),
+                    u64::from(cut.args) * gpu_culling::INDIRECT_STRIDE,
+                    gpu.counts_buffer(),
+                    u64::from(cut.count) * 4,
+                    cut.max,
+                ),
+                (_, _, Some(slot), Some(buffer)) => pass
+                    .draw_indexed_indirect(buffer, u64::from(slot) * gpu_culling::INDIRECT_STRIDE),
+                _ => {
+                    let indices = d.indices(world);
+                    pass.draw_indexed(
+                        at.first_index + indices.start..at.first_index + indices.end,
+                        at.base_vertex as i32,
+                        d.instances.clone(),
+                    );
+                }
+            }
+        }
+    }
+}
+
 impl Renderer {
     /// Records the frame last prepared into `viewport`, ending in `target`: a view of the colour
     /// format the renderer was created with, `viewport`-sized, fully overwritten, overlay
     /// quads included. Draw other UI into `target` afterwards (`LoadOp::Load`).
+    ///
+    /// Returns what it recorded into the render passes: their draws and state calls, and the
+    /// state calls it left out because the pass had that state bound already.
     pub fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -63,80 +149,19 @@ impl Renderer {
         world: &World,
         target: &wgpu::TextureView,
         timestamps: Option<FrameTimestamps<'_>>,
-    ) {
-        let frame_group = viewport
-            .frame_group
-            .as_ref()
-            .expect("Renderer::prepare before encode");
-        let indirect = viewport
-            .gpu_culling
-            .as_ref()
-            .map(GpuCulling::indirect_buffer);
-        // Each draw sets only what changed since the last one and what its pipeline reads (#174):
-        // an opaque caster's shadow pipeline (`shadow`) takes neither the material nor the normal
-        // and surface streams.
-        let draw = |pass: &mut wgpu::RenderPass<'_>,
-                    pipelines: &[wgpu::RenderPipeline],
-                    draws: Range<usize>,
-                    phases: Range<Phase>,
-                    shadow: bool,
-                    index: &dyn Fn(&Draw) -> usize| {
-            pass.set_bind_group(0, frame_group, &[]);
-            let (mut pipeline_bound, mut material_bound) = (None, None);
-            // The mesh slab whose buffers are bound, and whether all its streams are: meshes
-            // sharing a slab draw one after another without binding anything (#197).
-            let mut slab_bound = None;
-            for d in viewport.draws[draws]
-                .iter()
-                .filter(|d| phases.contains(&d.phase))
-            {
-                let pipeline = index(d);
-                if pipeline_bound != Some(pipeline) {
-                    pass.set_pipeline(&pipelines[pipeline]);
-                    pipeline_bound = Some(pipeline);
-                }
-                let surface = !shadow || d.phase != Phase::Opaque;
-                if surface && material_bound != Some(d.material) {
-                    pass.set_bind_group(2, &world.material(d.material).group, &[]);
-                    material_bound = Some(d.material);
-                }
-                let at = world.mesh(d.mesh).at;
-                if slab_bound != Some((at.slab, true)) && slab_bound != Some((at.slab, surface)) {
-                    let slab = world.mesh_pool.slab(at.slab);
-                    pass.set_vertex_buffer(0, slab.positions.slice(..));
-                    if surface {
-                        pass.set_vertex_buffer(1, slab.normals.slice(..));
-                        pass.set_vertex_buffer(2, slab.surface.slice(..));
-                    }
-                    if let Some(skin) = &slab.skin {
-                        pass.set_vertex_buffer(3, skin.slice(..));
-                    }
-                    pass.set_index_buffer(slab.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    slab_bound = Some((at.slab, surface));
-                }
-                match (d.cut, &viewport.gpu_cut, d.gpu, indirect) {
-                    // A GPU-selected cut: the draws its compute pass counted.
-                    (Some(cut), Some(gpu), ..) => pass.multi_draw_indexed_indirect_count(
-                        gpu.args_buffer(),
-                        u64::from(cut.args) * gpu_culling::INDIRECT_STRIDE,
-                        gpu.counts_buffer(),
-                        u64::from(cut.count) * 4,
-                        cut.max,
-                    ),
-                    (_, _, Some(slot), Some(buffer)) => pass.draw_indexed_indirect(
-                        buffer,
-                        u64::from(slot) * gpu_culling::INDIRECT_STRIDE,
-                    ),
-                    _ => {
-                        let indices = d.indices(world);
-                        pass.draw_indexed(
-                            at.first_index + indices.start..at.first_index + indices.end,
-                            at.base_vertex as i32,
-                            d.instances.clone(),
-                        );
-                    }
-                }
-            }
+    ) -> EncodeWork {
+        let mut work = EncodeWork::default();
+        let scene = SceneDraws {
+            viewport,
+            world,
+            frame_group: viewport
+                .frame_group
+                .as_ref()
+                .expect("Renderer::prepare before encode"),
+            indirect: viewport
+                .gpu_culling
+                .as_ref()
+                .map(GpuCulling::indirect_buffer),
         };
         let stamps = Stamps {
             query_set: timestamps.as_ref().map(|t| t.query_set),
@@ -158,7 +183,7 @@ impl Renderer {
             } else {
                 &viewport.directional_shadows
             };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -173,18 +198,19 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(
+            let mut pass = TrackedPass::new(pass, &mut work);
+            pass.bind_group(
                 1,
                 viewport.shadow_view_group.as_ref(),
                 &[shadow.view * SHADOW_VIEW_STRIDE as u32],
             );
-            draw(
+            scene.draw(
                 &mut pass,
                 &self.shadow_pipelines,
                 shadow.draws.clone(),
                 Phase::Opaque..Phase::End,
                 true,
-                &|d: &Draw| {
+                |d: &Draw| {
                     shadow_pipeline_index(d.skinned, shadow.local, d.face, d.phase != Phase::Opaque)
                 },
             );
@@ -220,51 +246,46 @@ impl Renderer {
                 None,
             ),
         };
-        let bind_lighting = |pass: &mut wgpu::RenderPass<'_>, group: Option<&wgpu::BindGroup>| {
-            pass.set_bind_group(1, group, &[]);
-            if let Some(group) = cluster_group {
-                pass.set_bind_group(3, group, &[]);
-            }
-        };
         let lighting_group = viewport.lighting_group.as_ref();
         let stats = viewport.fragment_statistics.as_ref();
         let water = viewport.water.as_ref();
         if viewport.sky.is_none() && water.is_none() {
-            let mut pass = begin_main_pass(
+            let pass = begin_main_pass(
                 encoder,
                 targets,
                 clear_color,
                 part("lit", true, true, last),
                 stamps.render(),
             );
-            bind_lighting(&mut pass, lighting_group);
+            let mut pass = TrackedPass::new(pass, &mut work);
+            bind_lighting(&mut pass, lighting_group, cluster_group);
             if let Some(q) = stats {
-                pass.begin_pipeline_statistics_query(q, 0);
+                pass.raw().begin_pipeline_statistics_query(q, 0);
             }
-            draw(
+            scene.draw(
                 &mut pass,
                 lit_pipelines,
                 viewport.main_draws.clone(),
                 Phase::Opaque..Phase::End,
                 false,
-                &lit_index,
+                lit_index,
             );
             if !soft {
                 viewport.particles.draw(
                     &mut pass,
                     &self.particles,
                     world,
-                    frame_group,
-                    viewport.lighting_group.as_ref(),
+                    scene.frame_group,
+                    lighting_group,
                 );
             }
             if stats.is_some() {
-                pass.end_pipeline_statistics_query();
+                pass.raw().end_pipeline_statistics_query();
             }
         } else {
             // The colour behind the water: resolved after the opaque draws, or after the sky.
             let snapshot = water.map_or(Resolve::Keep, |w| Resolve::Snapshot(&w.scene_color));
-            let mut pass = begin_main_pass(
+            let pass = begin_main_pass(
                 encoder,
                 targets,
                 clear_color,
@@ -280,35 +301,36 @@ impl Renderer {
                 ),
                 stamps.render(),
             );
-            bind_lighting(&mut pass, lighting_group);
+            let mut pass = TrackedPass::new(pass, &mut work);
+            bind_lighting(&mut pass, lighting_group, cluster_group);
             if let Some(q) = stats {
-                pass.begin_pipeline_statistics_query(q, 0);
+                pass.raw().begin_pipeline_statistics_query(q, 0);
             }
-            draw(
+            scene.draw(
                 &mut pass,
                 lit_pipelines,
                 viewport.main_draws.clone(),
                 Phase::Opaque..Phase::Water,
                 false,
-                &lit_index,
+                lit_index,
             );
             if stats.is_some() {
-                pass.end_pipeline_statistics_query();
+                pass.raw().end_pipeline_statistics_query();
             }
             drop(pass);
             if let Some(sky) = &viewport.sky {
-                let mut pass = begin_main_pass(
+                let pass = begin_main_pass(
                     encoder,
                     targets,
                     clear_color,
                     part("render sky", false, false, snapshot),
                     stamps.render(),
                 );
-                sky.draw(&mut pass, &self.sky);
+                sky.draw(&mut TrackedPass::new(pass, &mut work), &self.sky);
             }
             if let Some(w) = water {
                 // Depth attached read-only, so the water also reads it as a texture.
-                let mut pass = begin_main_pass(
+                let pass = begin_main_pass(
                     encoder,
                     targets,
                     clear_color,
@@ -321,51 +343,53 @@ impl Renderer {
                     },
                     stamps.render(),
                 );
-                bind_lighting(&mut pass, w.lighting_group.as_ref());
-                draw(
+                let mut pass = TrackedPass::new(pass, &mut work);
+                bind_lighting(&mut pass, w.lighting_group.as_ref(), cluster_group);
+                scene.draw(
                     &mut pass,
                     water_pipelines,
                     viewport.main_draws.clone(),
                     Phase::Water..Phase::Blend,
                     false,
-                    &|d: &Draw| d.face,
+                    |d: &Draw| d.face,
                 );
             }
-            let mut pass = begin_main_pass(
+            let pass = begin_main_pass(
                 encoder,
                 targets,
                 clear_color,
                 part("lit transparent", false, true, last),
                 stamps.render(),
             );
-            bind_lighting(&mut pass, lighting_group);
+            let mut pass = TrackedPass::new(pass, &mut work);
+            bind_lighting(&mut pass, lighting_group, cluster_group);
             if let Some(q) = stats {
-                pass.begin_pipeline_statistics_query(q, 1);
+                pass.raw().begin_pipeline_statistics_query(q, 1);
             }
-            draw(
+            scene.draw(
                 &mut pass,
                 lit_pipelines,
                 viewport.main_draws.clone(),
                 Phase::Blend..Phase::End,
                 false,
-                &lit_index,
+                lit_index,
             );
             if !soft {
                 viewport.particles.draw(
                     &mut pass,
                     &self.particles,
                     world,
-                    frame_group,
-                    viewport.lighting_group.as_ref(),
+                    scene.frame_group,
+                    lighting_group,
                 );
             }
             if stats.is_some() {
-                pass.end_pipeline_statistics_query();
+                pass.raw().end_pipeline_statistics_query();
             }
         }
 
         if soft {
-            let mut pass = begin_main_pass(
+            let pass = begin_main_pass(
                 encoder,
                 targets,
                 clear_color,
@@ -379,14 +403,14 @@ impl Renderer {
                 stamps.render(),
             );
             viewport.particles.draw(
-                &mut pass,
+                &mut TrackedPass::new(pass, &mut work),
                 &self.particles,
                 world,
-                frame_group,
-                viewport.lighting_group.as_ref(),
+                scene.frame_group,
+                lighting_group,
             );
         }
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("tonemap"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &targets.post_view,
@@ -402,25 +426,24 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(
-            &self.tonemap_pipelines[tonemap_index(viewport.tonemapping, targets.scaled)],
-        );
-        pass.set_bind_group(0, viewport.tonemap.as_ref().map(|(_, g)| g), &[]);
+        let mut pass = TrackedPass::new(pass, &mut work);
+        pass.pipeline(&self.tonemap_pipelines[tonemap_index(viewport.tonemapping, targets.scaled)]);
+        pass.bind_group(0, viewport.tonemap.as_ref().map(|(_, g)| g), &[]);
         pass.draw(0..3, 0..1);
         // The screen-space overlay over the tone-mapped frame, before the blit, like Bevy UI
         // over its main texture: blended in Rgba16Float, unexposed and not tone mapped.
         if viewport.overlay_vertices > 0 {
-            pass.set_pipeline(&self.overlay_pipeline);
-            pass.set_vertex_buffer(0, viewport.overlay_buffer.buffer.slice(..));
+            pass.pipeline(&self.overlay_pipeline);
+            pass.vertex_buffer(0, viewport.overlay_buffer.buffer.slice(..));
             // One draw per run of quads with the same image, in list order.
             for batch in &viewport.overlay_batches {
-                pass.set_bind_group(0, world.particle_texture(batch.texture), &[]);
+                pass.bind_group(0, Some(world.particle_texture(batch.texture)), &[]);
                 pass.draw(batch.vertices.clone(), 0..1);
             }
         }
         drop(pass);
 
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("blit"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
@@ -436,9 +459,24 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.blit_pipeline);
-        pass.set_bind_group(0, &targets.blit_group, &[]);
+        let mut pass = TrackedPass::new(pass, &mut work);
+        pass.pipeline(&self.blit_pipeline);
+        pass.bind_group(0, Some(&targets.blit_group), &[]);
         pass.draw(0..3, 0..1);
+        drop(pass);
+        work
+    }
+}
+
+/// Binds the main pass's lighting group, and with clustered light assignment its clusters.
+fn bind_lighting<'r>(
+    pass: &mut TrackedPass<'_, 'r, '_>,
+    lighting: Option<&'r wgpu::BindGroup>,
+    clusters: Option<&'r wgpu::BindGroup>,
+) {
+    pass.bind_group(1, lighting, &[]);
+    if clusters.is_some() {
+        pass.bind_group(3, clusters, &[]);
     }
 }
 
@@ -513,4 +551,204 @@ fn begin_main_pass<'a>(
         occlusion_query_set: None,
         multiview_mask: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::bindings::SKIP;
+    use crate::{
+        headless::Headless,
+        material::{AlphaMode, StandardMaterial},
+        mesh::{MeshData, Shape},
+        particles::*,
+        renderer::{EncodeWork, Viewport},
+        scene::*,
+        world::{Instance, World},
+    };
+    use glam::{Mat4, Vec2, Vec3, Vec4};
+
+    /// Encodes the frame last prepared into `viewport` once more, for what it recorded.
+    fn encode(gpu: &Headless, viewport: &Viewport, world: &World) -> EncodeWork {
+        let (width, height) = viewport.size();
+        let view = gpu
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: crate::headless::COLOR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let work = gpu
+            .renderer()
+            .encode(&mut encoder, viewport, world, &view, None);
+        gpu.queue.submit([encoder.finish()]);
+        work
+    }
+
+    /// Every draw path in one frame: opaque, alpha-masked and blended casters of shared mesh
+    /// slabs, unskinned and skinned (two meshes of each), a sun's cascades and a point light's
+    /// cube faces, and a lit particle emitter in the main pass. Leaving out the state calls a
+    /// pass has bound already (#221) changes no pixel and no draw.
+    #[test]
+    fn leaving_out_bound_state_changes_no_draw_and_no_pixel() {
+        let gpu = Headless::new().expect("a wgpu adapter");
+        let mut world = World::new(gpu.renderer());
+        let cube = MeshData::shape(Shape::Cuboid(Vec3::splat(0.8)));
+        let mut skinned = MeshData::shape(Shape::Sphere {
+            radius: 0.5,
+            sectors: 12,
+            stacks: 8,
+        });
+        skinned.joints = vec![[1, 0, 0, 0]; skinned.positions.len()];
+        skinned.weights = vec![Vec4::X; skinned.positions.len()];
+        let meshes = [
+            world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(12.0)))),
+            world.add_mesh(&cube),
+            world.add_mesh(&skinned),
+            world.add_mesh(&skinned),
+        ];
+        let material = |alpha_mode, alpha: f32| StandardMaterial {
+            base_color: Vec4::new(0.8, 0.6, 0.4, alpha),
+            alpha_mode,
+            ..StandardMaterial::default()
+        };
+        let materials = [
+            world.add_material(&material(AlphaMode::Opaque, 1.0)),
+            world.add_material(&material(AlphaMode::Mask(0.5), 0.8)),
+            world.add_material(&material(AlphaMode::Blend, 0.5)),
+            world.add_material(&material(AlphaMode::Mask(0.4), 0.8)),
+        ];
+        let skin = world.add_skin(&[Mat4::IDENTITY, Mat4::from_translation(Vec3::Y * 0.3)]);
+        let mut instances = vec![Instance {
+            mesh: meshes[0],
+            material: materials[0],
+            world_from_local: Mat4::IDENTITY,
+            skin: None,
+            shadow: Default::default(),
+        }];
+        // (mesh, material): within a phase, draws go by material, then mesh. Each shadow pass
+        // ends its opaque casters with a skinned mesh's and starts its masked ones with another
+        // of the same slab; the main pass changes slab and kind back and forth.
+        let pairs = [(1, 0), (1, 2), (2, 0), (3, 1), (2, 2), (3, 0), (1, 3)];
+        for (i, (mesh, material)) in pairs.into_iter().enumerate() {
+            let (mesh, x) = (meshes[mesh], i as f32 - 3.0);
+            instances.push(Instance {
+                mesh,
+                material: materials[material],
+                world_from_local: Mat4::from_translation(Vec3::new(x, 0.6, (i % 2) as f32)),
+                skin: (mesh != meshes[1]).then_some(skin),
+                shadow: Default::default(),
+            });
+        }
+        world.add_emitter(&Emitter {
+            capacity: 32,
+            spawner: Spawner::once(32.0),
+            seed: 5,
+            init: vec![
+                InitModifier::PositionSphere {
+                    center: Vec3::new(0.0, 1.5, 0.0),
+                    radius: 0.6,
+                    dimension: ShapeDimension::Volume,
+                },
+                InitModifier::Lifetime(Value::Const(10.0)),
+                InitModifier::Size(Value::Const(0.15)),
+                InitModifier::Color(Value::Const(Vec4::new(1.0, 1.0, 1.0, 0.7))),
+            ],
+            accel: Vec3::ZERO,
+            size_over_life: None,
+            color_over_life: None,
+            orient: Orient::CameraPlane,
+            texture: None,
+            roundness: 0.0,
+            depth_fade: 0.0,
+            blend: ParticleBlend::Alpha,
+            lighting: Some(ParticleLighting {
+                perceptual_roughness: 0.8,
+                metallic: 0.0,
+                reflectance: 0.5,
+            }),
+            fog: false,
+            active: true,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        world.step_particles(&mut encoder, 1.0 / 64.0, None);
+        gpu.queue.submit([encoder.finish()]);
+        let scene = Scene {
+            camera: Camera {
+                eye: Vec3::new(0.0, 4.0, 7.0),
+                target: Vec3::ZERO,
+                fov_y: 45f32.to_radians(),
+                near: 0.1,
+                ev100: 10.0,
+                shadow_filter: ShadowFilter::Gaussian,
+                tonemapping: Tonemapping::default(),
+            },
+            clear_color: Vec3::new(0.1, 0.2, 0.4),
+            sun: Some(Sun {
+                direction: Vec3::new(0.3, -1.0, -0.4),
+                color: Vec3::ONE,
+                illuminance: 10_000.0,
+                shadows: Some(SunShadows::default()),
+            }),
+            moon: None,
+            sky: None,
+            ambient: Ambient {
+                color: Vec3::ONE,
+                brightness: 200.0,
+            },
+            point_lights: vec![PointLight {
+                position: Vec3::new(1.0, 3.0, 1.0),
+                range: 15.0,
+                shadows: Some(LightShadows::POINT),
+                ..PointLight::default()
+            }],
+            spot_lights: Vec::new(),
+            shadow_maps: ShadowMapSizes::default(),
+            environment: None,
+            fog: None,
+            overlay: Vec::new(),
+            time: 0.0,
+        };
+        let mut viewport = Viewport::new(gpu.renderer(), 96, 64);
+        let mut run = |skip: bool| {
+            SKIP.set(skip);
+            let frame = gpu
+                .render(&mut viewport, &world, &scene, &instances)
+                .expect("a frame");
+            let work = encode(&gpu, &viewport, &world);
+            SKIP.set(true);
+            (frame.rgba, work)
+        };
+        let (all, every_call) = run(false);
+        let (left_out, fewer_calls) = run(true);
+        let colours: std::collections::HashSet<_> = all.chunks(4).collect();
+        assert!(
+            colours.len() > 100,
+            "a lit scene: {} colours",
+            colours.len()
+        );
+        assert!(all == left_out, "the same image");
+        assert_eq!(every_call.skipped.total(), 0);
+        assert_eq!(fewer_calls.draws, every_call.draws);
+        assert_eq!(fewer_calls.passes, every_call.passes);
+        assert_eq!(
+            fewer_calls.set.total() + fewer_calls.skipped.total(),
+            every_call.set.total()
+        );
+        // A masked caster after an opaque one of the same slab keeps its positions, skin and
+        // indices bound; the particles keep the main pass's frame and lighting groups.
+        assert!(fewer_calls.skipped.vertex_buffers > 0, "{fewer_calls:?}");
+        assert!(fewer_calls.skipped.index_buffers > 0, "{fewer_calls:?}");
+        assert!(fewer_calls.skipped.bind_groups >= 2, "{fewer_calls:?}");
+    }
 }

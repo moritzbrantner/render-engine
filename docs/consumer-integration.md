@@ -242,6 +242,17 @@ frame.present();
 
 - **Order of draws.** `prepare` sorts the instances: opaque, then alpha-masked, then blended
   from back to front by instance origin (Bevy's phases). The consumer does not sort them.
+- **Calls into the GPU (#221).** `encode` returns `EncodeWork`: the render passes it began, their
+  draws, the state calls it made (`set`: pipelines, bind groups, vertex and index buffers) and
+  those it left out because the pass had that state bound already (`skipped`). Each pass starts
+  with nothing bound; within it a call is left out only for the same pipeline, the same bind
+  group with the same dynamic offsets, or the same buffer at the same offset and size (and index
+  format). A pipeline change keeps what is bound, as WebGPU's `setPipeline` does. Meshes share
+  vertex and index buffers by kind, unskinned and skinned, so consecutive draws of different
+  meshes mostly bind nothing. The same calls are made natively and in the browser, so a profile's
+  call counts can be read from `EncodeWork` natively. Adopting it is a dependency update with no
+  code change (`cargo update -p render-engine`, plus `-p render-engine-web` for the browser
+  build); compare `EncodeWork` and `encode` times at the same views before and after.
 - **Culling.** `prepare` frustum-culls every instance per view (the camera, each sun cascade,
   spot map and point-light cube face) against its mesh's bounds, which the `World` computes
   from the positions on `add_mesh`, `set_mesh` and `set_mesh_positions_normals` (skinned
@@ -452,7 +463,8 @@ shadowed point or spot lights and `C` grid cells over the static retained instan
 | Moved listed instance | The same `prepare` work as an unchanged frame (no extra cost, no saving). |
 | `add_instance`, `set_instance`, `remove_instance` | One `instance_edits` each and no upload in the `World`; the next `prepare` of each viewport writes an isolated edit in 128 bytes, independent of how many instances the world retains. It places that instance alone in its cell, draw or list (`regrouped` 1 for an added one or one moved to another cell or draw, 0 for a removed one or one that stays in its cell), except when the cells are rebuilt (`regrouped` then counts all). Setting an unchanged value is no edit. A viewport's first `prepare` on a world, or one whose instance buffer grows, writes every retained row once. |
 | `set_mesh`, `set_mesh_positions_normals`, `set_material` | That mesh's or material's bytes alone, independent of what else the world holds. `prepare` never re-uploads content; it derives and writes again the retained instances that use the edited mesh or material. |
-| `add_mesh`, and `set_mesh` of another size (#197) | Unskinned meshes share one set of vertex and index buffers, so draws of different meshes bind nothing in between. A mesh that does not fit the free space grows them: new buffers twice the size, the old contents copied on the GPU (`mesh_buffer_growths`; no upload), so growth is amortised over the meshes added. Skinned meshes, and meshes too large for the shared buffers (2 M vertices or 16 M indices, or the device's buffer limit), get buffers of their own. `remove_mesh` frees its ranges for later meshes. |
+| `add_mesh`, and `set_mesh` of another size (#197, #221) | Meshes share sets of vertex and index buffers (slabs), unskinned and skinned meshes each their own kind, so draws of different meshes in a slab bind nothing in between. A mesh goes into the first slab of its kind with room; when none has, the last one grows: new buffers twice the size, the old contents copied on the GPU (`mesh_buffer_growths`; no upload), so growth is amortised over the meshes added. A slab grows up to 2 M vertices and 16 M indices (or the device's buffer limit); a kind whose slabs are all full opens another. Only a mesh too large for a slab gets buffers of its own. `remove_mesh` frees its ranges for later meshes. |
+| `encode` (#221) | `EncodeWork` counts the frame's render passes, draws and state calls. An unchanged frame records the same calls. Per pass, a slab's buffers are bound once however many of its meshes draw in a row, and a state call that sets what the pass has bound already is left out (`skipped`). |
 | Mutation, removal, mesh bounds, camera cut | Nothing culled is kept between frames, so each shows in the next `prepare`, for retained and listed instances alike. |
 | `prepare` with `SunShadows::min_caster_texels` or `cascade_update_intervals` (opt-in, #184) | The size limit adds no test: an instance inside a cascade but too small there is counted in `shadow_size_culled` and left out of `shadow_visible`, the draws and the triangles. A kept cascade is not a view that frame: `views` is lower by `cascades_kept`, its tests are not made, and nothing of it is drawn. |
 | `prepare` with `Culling::GpuIndirect` (opt-in) | The CPU tests only blended and skinned instances; the rest cost `gpu_bounds_tests` (`N · V`) on the GPU, with no sphere tests on the CPU. `visible` and `shadow_visible` count CPU-culled instances only (`read_gpu_culled` has the rest). One indirect draw per eligible run and view, emptied by culling or not. Upload drops the visible indices and adds the group and view tables and the indirect arguments. |

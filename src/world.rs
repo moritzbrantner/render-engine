@@ -356,9 +356,10 @@ pub struct WorldWork {
     /// different value, `remove_instance`). They upload nothing here: the next
     /// [`Renderer::prepare`] of each viewport writes the edited instances alone.
     pub instance_edits: u64,
-    /// Times the buffer the meshes share grew (doubling) and copied its contents over on the
-    /// GPU, uploading nothing (#197). A mesh that does not fit it, or a skinned one, gets
-    /// buffers of its own instead.
+    /// Times buffers the meshes share grew (doubling) and copied their contents over on the GPU,
+    /// uploading nothing (#197). Unskinned and skinned meshes share buffers of their kind (#221);
+    /// a kind whose buffers are full opens new ones, and only a mesh too large for them gets
+    /// buffers of its own.
     pub mesh_buffer_growths: u64,
     /// Bytes written to the GPU by all of the above.
     pub upload_bytes: u64,

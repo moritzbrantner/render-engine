@@ -4,7 +4,7 @@
 
 use crate::{Gpu, now};
 use render_engine::{
-    renderer::{FrameTimestamps, Viewport},
+    renderer::{EncodeWork, FrameTimestamps, Viewport},
     scene::Scene,
     wgpu,
     world::{Instance, World},
@@ -34,6 +34,8 @@ pub struct FrameTimes {
     /// `Viewport::pass_labels` (empty without timestamps), as `Headless::gpu_frame_times`
     /// gives them natively.
     pub passes: Vec<Vec<f64>>,
+    /// What the last timed frame's `encode` recorded: its draws and state calls.
+    pub encoded: EncodeWork,
 }
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -138,6 +140,7 @@ pub async fn frame_times(
     let (mut gpu_ms, mut prepare, mut encode, mut submit) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut passes = Vec::new();
+    let mut encoded = EncodeWork::default();
     let timed = now();
     while (prepare.len() as u32) < frames {
         let n = batch.min(frames - prepare.len() as u32);
@@ -150,7 +153,7 @@ pub async fn frame_times(
                 query_set,
                 first: f * per_frame,
             });
-            renderer.encode(&mut encoder, viewport, world, &view, frame_stamps);
+            encoded = renderer.encode(&mut encoder, viewport, world, &view, frame_stamps);
             if f + 1 == n
                 && let Some((query_set, resolve)) = &stamps
             {
@@ -187,6 +190,7 @@ pub async fn frame_times(
     }
     Ok(FrameTimes {
         passes,
+        encoded,
         frames,
         gpu_ms: timestamps.then(|| median(gpu_ms)),
         prepare_ms: median(prepare),
