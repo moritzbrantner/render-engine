@@ -41,9 +41,17 @@ run() {
 
 # Fail fast when the browser offers no WebGPU adapter (every scenario would fail the same way).
 # Firefox without a display reports "WebGPU is disabled by blocklist": run it under xvfb-run.
+# On CI the first Firefox start on a fresh runner sometimes reports the same with a display (about
+# half the runs in December 2026, Azure and AWS runners alike), while every later start in that
+# job gets lavapipe; so the probe tries three fresh launches before giving up.
 echo "== WebGPU adapter (${SMOKE_BROWSER:-chromium})"
-if ! probe=$(node oracle/webgpu-smoke/run.mjs "$out" render sun_shadows 2>&1); then
+probe_ok=0
+for attempt in 1 2 3; do
+  if probe=$(node oracle/webgpu-smoke/run.mjs "$out" render sun_shadows 2>&1); then probe_ok=1; break; fi
   reason=$(grep -oE 'WebGPU is disabled by blocklist|found no adapters|navigator\.gpu is missing|no WebGPU adapter' <<<"$probe" | head -1)
+  echo "attempt $attempt: no working WebGPU adapter (${reason:-see below})"
+done
+if [[ $probe_ok == 0 ]]; then
   echo "browser gate: ${SMOKE_BROWSER:-chromium} gave no working WebGPU adapter (${reason:-see below}); nothing else was run."
   echo "Firefox needs a display for WebGPU (xvfb-run) and a Vulkan driver (lavapipe on CI)."
   head -c 4000 <<<"$probe"
