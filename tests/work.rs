@@ -631,5 +631,10 @@ fn encode_binds_shared_mesh_buffers_once_per_pass_however_many_meshes() {
             many.set.index_buffers <= many.passes - 2,
             "{kind}: {many:?}"
         );
+        // A pass starts with nothing bound: each binds its own pipeline and groups again,
+        // whatever the pass before it left bound.
+        assert!(many.set.pipelines >= many.passes, "{kind}: {many:?}");
+        assert!(many.set.bind_groups >= many.passes, "{kind}: {many:?}");
+        assert_eq!(many.skipped.pipelines, 0, "{kind}: {many:?}");
     }
 }
