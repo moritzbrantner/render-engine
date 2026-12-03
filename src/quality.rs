@@ -212,6 +212,9 @@ pub struct Capabilities {
     pub clustered_lighting: bool,
     /// [`Culling::GpuIndirect`](crate::renderer::Culling::GpuIndirect), the opt-in experiment.
     pub gpu_culling: bool,
+    /// [`CutSelection::Gpu`](crate::virtual_geometry::CutSelection::Gpu), the opt-in virtual
+    /// geometry experiment's GPU cut (counted multi-draw: never in browsers' WebGPU).
+    pub gpu_cut: bool,
     /// [`Scene::sky`] (`FLOAT32_FILTERABLE`): without it a scene must leave the sky out.
     pub sky: bool,
     /// Sun shadow depth unclipped in hardware (`DEPTH_CLIP_CONTROL`), else clamped in the shader:
@@ -289,6 +292,7 @@ impl crate::renderer::Renderer {
             msaa_samples: crate::renderer::SAMPLE_COUNT,
             clustered_lighting: self.supports_clustered_lighting(),
             gpu_culling: self.supports_gpu_culling(),
+            gpu_cut: self.supports_gpu_cut(),
             sky: features.contains(wgpu::Features::FLOAT32_FILTERABLE),
             unclipped_depth: features.contains(wgpu::Features::DEPTH_CLIP_CONTROL),
             timestamps: features.contains(wgpu::Features::TIMESTAMP_QUERY),
@@ -307,6 +311,7 @@ mod tests {
             msaa_samples: 4,
             clustered_lighting: true,
             gpu_culling: true,
+            gpu_cut: true,
             sky: true,
             unclipped_depth: true,
             timestamps: true,

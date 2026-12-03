@@ -1,7 +1,9 @@
 // Opens web/scale/ (#172) in Playwright's Chromium or Firefox on the hardware GPU and prints the
-// page's JSON result.
+// page's JSON result. `calibrate` opens web/scale/calibrate.html instead (#211): the first load
+// measures, the reload reuses the profile the page stored.
 //
 //   node web/scale/run.mjs [chromium|firefox] [frames]
+//   node web/scale/run.mjs [chromium|firefox] calibrate
 //
 // Chromium runs with --enable-webgpu-developer-features (unquantised timestamps), as
 // scripts/web-showcase.sh times it.
@@ -44,10 +46,26 @@ const page = await browser.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-await page.goto(`http://127.0.0.1:${server.address().port}/web/scale/?frames=${frames}`);
-await page.waitForFunction(() => globalThis.result !== undefined, null, { timeout: 300_000 });
-const result = await page.evaluate(() => globalThis.result);
-console.log(JSON.stringify({ browser: which, version: browser.version(), ...result, pageErrors: errors }));
+const origin = `http://127.0.0.1:${server.address().port}`;
+const load = async (url) => {
+  await page.goto(url);
+  await page.waitForFunction(() => globalThis.result !== undefined, null, { timeout: 600_000 });
+  return page.evaluate(() => globalThis.result);
+};
+let result;
+if (frames === 'calibrate') {
+  // The first load measures (no stored profile); the reload reuses what the page stored.
+  const t0 = performance.now();
+  const measured = await load(`${origin}/web/scale/calibrate.html`);
+  const t1 = performance.now();
+  const reused = measured.error ? measured : await load(`${origin}/web/scale/calibrate.html`);
+  const t2 = performance.now();
+  result = { ...reused, error: measured.error ?? reused.error };
+  console.log(JSON.stringify({ browser: which, version: browser.version(), measured, measuredPageMs: Math.round(t1 - t0), reused, reusedPageMs: Math.round(t2 - t1), pageErrors: errors }));
+} else {
+  result = await load(`${origin}/web/scale/?frames=${frames}`);
+  console.log(JSON.stringify({ browser: which, version: browser.version(), ...result, pageErrors: errors }));
+}
 await browser.close();
 server.close();
 process.exit(result.error ? 1 : 0);

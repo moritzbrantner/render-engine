@@ -26,7 +26,13 @@ pub struct Built {
 }
 
 /// Adds the scenery to `world` as retained instances and returns the scene.
+#[allow(dead_code)] // `calibrate` sizes its own.
 pub fn build(world: &mut World) -> Built {
+    build_with(world, SCENERY)
+}
+
+/// [`build`] with `scenery` retained instances over the same 400 × 400 m (#211's sweep).
+pub fn build_with(world: &mut World, scenery: u32) -> Built {
     let kinds: Vec<_> = (0..KINDS)
         .map(|k| {
             let shape = if k % 2 == 0 {
@@ -47,8 +53,8 @@ pub fn build(world: &mut World) -> Built {
         })
         .collect();
     // A jittered grid, hashed so neighbours are different kinds.
-    let side = (SCENERY as f32).sqrt().ceil() as u32;
-    for i in 0..SCENERY {
+    let side = (scenery as f32).sqrt().ceil() as u32;
+    for i in 0..scenery {
         let h = i.wrapping_mul(2_654_435_761);
         let (x, z) = (i % side, i / side);
         let pos = Vec3::new(
