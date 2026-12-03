@@ -4,7 +4,7 @@
 
 use crate::{Gpu, now};
 use render_engine::{
-    renderer::{EncodeWork, FrameTimestamps, Viewport},
+    renderer::{EncodeWork, FrameTimestamps, StateCalls, Viewport},
     scene::Scene,
     wgpu,
     world::{Instance, World},
@@ -36,6 +36,28 @@ pub struct FrameTimes {
     pub passes: Vec<Vec<f64>>,
     /// What the last timed frame's `encode` recorded: its draws and state calls.
     pub encoded: EncodeWork,
+}
+
+/// What `encode` recorded, as JSON: draws, and the state calls made and left out by kind, as
+/// `examples/scale_frame.rs` prints them natively (#221).
+pub fn encode_calls(e: &EncodeWork) -> String {
+    let kinds = |c: &StateCalls| {
+        format!(
+            "{{\"pipelines\":{},\"bindGroups\":{},\"vertexBuffers\":{},\"indexBuffers\":{},\"total\":{}}}",
+            c.pipelines,
+            c.bind_groups,
+            c.vertex_buffers,
+            c.index_buffers,
+            c.total()
+        )
+    };
+    format!(
+        "{{\"passes\":{},\"draws\":{},\"set\":{},\"skipped\":{}}}",
+        e.passes,
+        e.draws,
+        kinds(&e.set),
+        kinds(&e.skipped)
+    )
 }
 
 fn median(mut v: Vec<f64>) -> f64 {

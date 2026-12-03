@@ -29,7 +29,7 @@ pub async fn run(width: u32, height: u32, frames: u32) -> Result<String, JsValue
     let info = gpu.adapter.get_info();
     let (errors, first_error) = gpu.errors();
     Ok(format!(
-        "{{\"adapter\":{:?},\"backend\":\"{:?}\",\"frames\":{},\"gpuMs\":{},\"prepareMs\":{:.3},\"encodeMs\":{:.3},\"submitMs\":{:.3},\"wallMs\":{:.3},\"worldMs\":{:.1},\"instances\":{},\"views\":{},\"visible\":{},\"shadowVisible\":{},\"draws\":{},\"shadowDraws\":{},\"triangles\":{},\"shadowTriangles\":{},\"errors\":{},\"firstError\":{:?},\"encodeCalls\":{{\"draws\":{},\"pipelines\":{},\"bindGroups\":{},\"vertexBuffers\":{},\"indexBuffers\":{},\"skipped\":{}}}}}",
+        "{{\"adapter\":{:?},\"backend\":\"{:?}\",\"frames\":{},\"gpuMs\":{},\"prepareMs\":{:.3},\"encodeMs\":{:.3},\"submitMs\":{:.3},\"wallMs\":{:.3},\"worldMs\":{:.1},\"instances\":{},\"views\":{},\"visible\":{},\"shadowVisible\":{},\"draws\":{},\"shadowDraws\":{},\"triangles\":{},\"shadowTriangles\":{},\"errors\":{},\"firstError\":{:?},\"encodeCalls\":{}}}",
         format!("{} {}", info.name, info.driver).trim(),
         info.backend,
         t.frames,
@@ -49,11 +49,6 @@ pub async fn run(width: u32, height: u32, frames: u32) -> Result<String, JsValue
         w.cpu_shadow_triangles,
         errors,
         first_error.unwrap_or_default(),
-        t.encoded.draws,
-        t.encoded.set.pipelines,
-        t.encoded.set.bind_groups,
-        t.encoded.set.vertex_buffers,
-        t.encoded.set.index_buffers,
-        t.encoded.skipped.total(),
+        timing::encode_calls(&t.encoded),
     ))
 }

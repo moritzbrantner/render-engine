@@ -15,7 +15,11 @@
 mod scene;
 
 use render_engine::{
-    headless::Headless, quality::QualityProfile, renderer::Viewport, wgpu, world::World,
+    headless::Headless,
+    quality::QualityProfile,
+    renderer::{EncodeWork, StateCalls, Viewport},
+    wgpu,
+    world::World,
 };
 use std::time::Instant;
 
@@ -130,16 +134,25 @@ fn main() {
     );
 }
 
-/// The calls `encode` made into the frame's render passes, as JSON (`web/scale/` counts the
-/// browser's calls into WebGPU besides).
-fn encode_calls(e: &render_engine::renderer::EncodeWork) -> String {
+/// What `encode` recorded into the frame's render passes, as JSON: draws, and the state calls
+/// made and left out by kind, as `render_engine_web::timing::encode_calls` prints them in the
+/// browser (`web/scale/` counts the browser's calls into WebGPU besides).
+fn encode_calls(e: &EncodeWork) -> String {
+    let kinds = |c: &StateCalls| {
+        format!(
+            "{{\"pipelines\":{},\"bindGroups\":{},\"vertexBuffers\":{},\"indexBuffers\":{},\"total\":{}}}",
+            c.pipelines,
+            c.bind_groups,
+            c.vertex_buffers,
+            c.index_buffers,
+            c.total()
+        )
+    };
     format!(
-        "{{\"draws\":{},\"pipelines\":{},\"bindGroups\":{},\"vertexBuffers\":{},\"indexBuffers\":{},\"skipped\":{}}}",
+        "{{\"passes\":{},\"draws\":{},\"set\":{},\"skipped\":{}}}",
+        e.passes,
         e.draws,
-        e.set.pipelines,
-        e.set.bind_groups,
-        e.set.vertex_buffers,
-        e.set.index_buffers,
-        e.skipped.total(),
+        kinds(&e.set),
+        kinds(&e.skipped)
     )
 }
