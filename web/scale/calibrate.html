@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>render-engine: one-time calibration</title>
+<pre id="out">calibrating…</pre>
+<script type="module">
+  // #211's browser run (`node web/scale/run.mjs <browser> calibrate`): the page is the consumer.
+  // It keeps the profile in localStorage, hands it back on the next load (reused while it still
+  // applies) and decides when to measure again. ?recalibrate=1&budget-s=300
+  import init, { calibrate } from './pkg/scale_bench.js';
+
+  const KEY = 'render-engine-calibration';
+  const q = new URLSearchParams(location.search);
+  const out = document.getElementById('out');
+  try {
+    await init();
+    const stored = localStorage.getItem(KEY) ?? undefined;
+    const budgetMs = Number(q.get('budget-s') ?? 300) * 1000;
+    const result = JSON.parse(await calibrate(stored, budgetMs, q.get('recalibrate') === '1'));
+    localStorage.setItem(KEY, result.profile);
+    result.userAgent = navigator.userAgent;
+    globalThis.result = result;
+    out.textContent = JSON.stringify(result, null, 2);
+  } catch (error) {
+    globalThis.result = { error: String(error) };
+    out.textContent = String(error);
+  }
+</script>

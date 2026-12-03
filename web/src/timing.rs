@@ -38,6 +38,9 @@ pub struct FrameTimes {
     /// With `particle_dt`, the particle simulation pass's GPU time (median), which `gpu_ms`
     /// includes; else `None`.
     pub particles_ms: Option<f64>,
+    /// Per timed frame, its CPU milliseconds: `prepare`, `encode` with `finish`, and `submit`
+    /// (what `calibration::FrameSample::cpu_ms` records).
+    pub frame_cpu_ms: Vec<f64>,
 }
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -154,6 +157,7 @@ pub async fn frame_times(
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut passes = Vec::new();
     let mut particles = Vec::new();
+    let mut frame_cpu_ms = Vec::new();
     let timed = now();
     while (prepare.len() as u32) < frames {
         let n = batch.min(frames - prepare.len() as u32);
@@ -192,6 +196,7 @@ pub async fn frame_times(
             prepare.push(t1 - t0);
             encode.push(t2 - t1);
             submit.push(t3 - t2);
+            frame_cpu_ms.push(t3 - t0);
         }
         let bytes = read_buffer(&readback).await?;
         if stamps.is_some() {
@@ -219,6 +224,7 @@ pub async fn frame_times(
     Ok(FrameTimes {
         passes,
         particles_ms: (timestamps && sim > 0).then(|| median(particles)),
+        frame_cpu_ms,
         frames,
         gpu_ms: timestamps.then(|| median(gpu_ms)),
         prepare_ms: median(prepare),
