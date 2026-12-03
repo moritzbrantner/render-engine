@@ -366,6 +366,7 @@ fn retained_instances_are_written_once_and_again_only_when_edited() {
         assert_eq!(
             PrepareWork {
                 instance_writes: n,
+                instance_uploads: 1,
                 upload_bytes: steady.upload_bytes + stride * u64::from(n),
                 bounds_tests: listed.bounds_tests,
                 cell_tests: 0,
@@ -415,6 +416,28 @@ fn retained_instances_are_written_once_and_again_only_when_edited() {
         // A second viewport writes every row once.
         let mut other = f.viewport();
         assert_eq!(f.prepare(&mut other, &scene, &[]).instance_writes, n);
+
+        // A listed tail and an edited first row upload only their two rows across a wide gap.
+        let listed_tail = &all[n as usize - 1..];
+        f.prepare(&mut viewport, &scene, listed_tail);
+        let tail_only = f.prepare(&mut viewport, &scene, listed_tail);
+        f.world.set_instance(ids[3], all[3]);
+        let sparse = f.prepare(&mut viewport, &scene, listed_tail);
+        assert_eq!(
+            (tail_only.instance_uploads, sparse.instance_uploads),
+            (1, 2)
+        );
+        assert_eq!(sparse.upload_bytes, tail_only.upload_bytes + stride);
+        // An edited final retained row joins that same listed tail in a single upload.
+        let last = n as usize - 1;
+        let mut shifted = all[last];
+        shifted.world_from_local *= Mat4::from_translation(Vec3::new(0.1, 0.0, 0.0));
+        f.world.set_instance(ids[last], shifted);
+        let adjacent = f.prepare(&mut viewport, &scene, listed_tail);
+        assert_eq!(
+            (adjacent.instance_writes, adjacent.instance_uploads),
+            (2, 1)
+        );
     }
     assert_eq!(edits[0], edits[1], "edits cost the same in a larger world");
 }

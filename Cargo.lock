@@ -901,6 +901,7 @@ dependencies = [
  "gltf",
  "image",
  "ktx2",
+ "naga",
  "pollster",
  "rand",
  "ruzstd 0.9.1",

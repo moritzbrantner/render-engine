@@ -32,8 +32,7 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 impl Renderer {
     /// Writes one frame's camera, lights and instances into `viewport`. The frame draws the
     /// world's retained instances ([`World::add_instance`]) and `instances`, listed for this
-    /// frame alone; a retained instance is written to the viewport only when it was added or
-    /// changed since the viewport's last `prepare`, listed ones every frame. Only buffers whose
+    /// frame alone. Changed retained rows and each frame's listed rows upload in contiguous runs. Only buffers whose
     /// contents changed size are reallocated; meshes, textures and materials stay in `world`.
     pub fn prepare(
         &self,
@@ -125,7 +124,7 @@ impl Renderer {
             on_gpu: viewport.gpu_cut.is_some() && views <= gpu_cut::MAX_VIEWS as usize,
             ..CutFrame::default()
         };
-        let grouped = write_instances(
+        let mut grouped = write_instances(
             viewport,
             device,
             queue,
@@ -185,6 +184,10 @@ impl Renderer {
             &grouped,
             world,
         );
+        // Release this frame's cluster tables and their per-instance selection data.
+        grouped.virtual_instances.clear();
+        grouped.cut = CutFrame::default();
+        viewport.grouped = grouped;
         // A replaced instance or visible buffer clears `frame_group`; the GPU pass binds both.
         if viewport.frame_group.is_none()
             && let Some(gpu) = &mut viewport.gpu_culling
@@ -582,7 +585,8 @@ fn frame_uniform(
 }
 
 /// The frame's draws in draw order, grouped for culling.
-struct Grouped {
+#[derive(Default)]
+pub(super) struct Grouped {
     /// Per pipeline, material and mesh, in draw order: `instances` is its range of `rows`,
     /// the instances it culls one by one (listed, blended, skinned or large ones).
     groups: Vec<Draw>,
@@ -607,6 +611,18 @@ struct Grouped {
     /// With `Culling::GpuIndirect`, the groups the compute pass culls; each group's `gpu` is
     /// its row here.
     gpu_rows: Vec<GroupRow>,
+}
+
+impl Grouped {
+    pub(super) fn memory(&self) -> u64 {
+        (self.groups.capacity() * size_of::<Draw>()
+            + (self.draw_groups.capacity() + self.rows.capacity()) * size_of::<u32>()
+            + self.listed_obbs.capacity() * size_of::<Obb>()
+            + self.listed_shadows.capacity() * size_of::<ShadowCasting>()
+            + self.proxied.capacity() * size_of::<Proxied>()
+            + self.virtual_instances.capacity() * size_of::<VirtualInstance>()
+            + self.gpu_rows.capacity() * size_of::<GroupRow>()) as u64
+    }
 }
 
 /// An instance's key (`index` set, `view_z` not), box and GPU row (`flags.w` zero). A skinned
@@ -688,6 +704,7 @@ fn write_instances(
     instances: &[Instance],
     mut cut_frame: CutFrame,
 ) -> Grouped {
+    let mut grouped = std::mem::take(&mut viewport.grouped);
     let cut = cut_frame.view;
     let retained = &mut viewport.retained;
     retained.sync(world);
@@ -730,8 +747,10 @@ fn write_instances(
     }
     let listed_data = &mut viewport.instance_data;
     listed_data.clear();
-    let mut listed_obbs: Vec<Obb> = Vec::with_capacity(instances.len());
-    let mut listed_shadows: Vec<ShadowCasting> = Vec::with_capacity(instances.len());
+    let listed_obbs = &mut grouped.listed_obbs;
+    listed_obbs.clear();
+    let listed_shadows = &mut grouped.listed_shadows;
+    listed_shadows.clear();
     for (i, instance) in instances.iter().enumerate() {
         let (mut key, obb, data) = derive_instance(
             world,
@@ -749,16 +768,21 @@ fn write_instances(
     let keys = &mut viewport.draw_keys;
     merge_sorted(&retained.loose, frame_keys, keys);
     let shadow_of = |retained: &RetainedInstances, index: u32| {
-        shadow_at(&retained.shadows, &listed_shadows, first_listed, index)
+        shadow_at(&retained.shadows, listed_shadows, first_listed, index)
     };
 
     // Rows of the compute pass's group table (empty on the CPU path); the instance data
     // carries `row + 1`, zero for instances the pass skips.
     let gpu_on = viewport.gpu_culling.is_some();
-    let mut gpu_rows: Vec<GroupRow> = Vec::new();
-    let mut groups: Vec<Draw> = Vec::new();
-    let mut draw_groups: Vec<u32> = vec![0; retained.draws.len()];
-    let mut rows: Vec<u32> = Vec::with_capacity(keys.len());
+    let gpu_rows = &mut grouped.gpu_rows;
+    gpu_rows.clear();
+    let groups = &mut grouped.groups;
+    groups.clear();
+    let draw_groups = &mut grouped.draw_groups;
+    draw_groups.clear();
+    draw_groups.resize(retained.draws.len(), 0);
+    let rows = &mut grouped.rows;
+    rows.clear();
     // Instances with a shadow proxy, culled on their own: (own group, row, own key).
     let mut proxied_keys: Vec<(u32, u32, DrawKey)> = Vec::new();
     // Instances of cluster meshes drawn at a cut.
@@ -798,7 +822,7 @@ fn write_instances(
         };
         if draw_first {
             let (id, draw) = draws.next().expect("peeked");
-            new_group(&mut groups, &draw.key, rows.len() as u32);
+            new_group(groups, &draw.key, rows.len() as u32);
             draw_groups[id as usize] = groups.len() as u32 - 1;
             continue;
         }
@@ -816,7 +840,7 @@ fn write_instances(
         let at = rows.len() as u32;
         match groups.last_mut() {
             Some(g) if g.phase == key.phase && (g.face, g.material, g.mesh) == key.group() => {}
-            _ => new_group(&mut groups, &key, at),
+            _ => new_group(groups, &key, at),
         }
         if shadow_of(retained, key.index).has_proxy() {
             proxied_keys.push((groups.len() as u32 - 1, key.index, key));
@@ -829,7 +853,7 @@ fn write_instances(
     // instances (an instanced draw per cluster), after the other groups. Each view draws the
     // camera's cut, walking its tree of groups (`Culler::cull`).
     let mut virtual_work = (0u32, 0u64, 0u64, 0u32);
-    let mut virtual_instances: Vec<VirtualInstance> = Vec::with_capacity(virtual_keys.len());
+    let virtual_instances = &mut grouped.virtual_instances;
     let ordinary = groups.len();
     if let Some(cut) = &cut {
         let mut entries: Vec<(DrawKey, u32, u32)> = Vec::new();
@@ -938,7 +962,8 @@ fn write_instances(
     }
     // A proxy draws in the group of its mesh under the instance's material and face, made for
     // the shadow views when no instance draws that way.
-    let mut proxied: Vec<Proxied> = Vec::with_capacity(proxied_keys.len());
+    let proxied = &mut grouped.proxied;
+    proxied.clear();
     if !proxied_keys.is_empty() {
         let mut by_draw: HashMap<(Phase, usize, MaterialId, MeshId), u32> = groups
             .iter()
@@ -1022,16 +1047,13 @@ fn write_instances(
     let total = u64::from(first_listed) + listed_data.len() as u64;
     let replaced = viewport.instance_buffer.reserve(device, total * stride);
     let work = &mut viewport.work;
-    let retained_written = retained.upload(&viewport.instance_buffer, replaced, queue, work);
-    let listed_bytes: &[u8] = bytemuck::cast_slice(listed_data);
-    if !listed_bytes.is_empty() {
-        queue.write_buffer(
-            &viewport.instance_buffer.buffer,
-            u64::from(first_listed) * stride,
-            listed_bytes,
-        );
-    }
-    work.upload_bytes += listed_bytes.len() as u64;
+    let retained_written = retained.upload(
+        &viewport.instance_buffer,
+        replaced,
+        listed_data,
+        queue,
+        work,
+    );
     work.allocations += u32::from(replaced);
     work.instances = retained.count() + instances.len() as u32;
     work.instance_writes = retained_written + instances.len() as u32;
@@ -1059,18 +1081,9 @@ fn write_instances(
     ) {
         viewport.frame_group = None;
     }
-    Grouped {
-        groups,
-        draw_groups,
-        rows,
-        listed_obbs,
-        listed_shadows,
-        proxied,
-        first_listed,
-        virtual_instances,
-        cut: cut_frame,
-        gpu_rows,
-    }
+    grouped.first_listed = first_listed;
+    grouped.cut = cut_frame;
+    grouped
 }
 
 /// How the instance at `index` (an instance row) casts shadows.
@@ -1321,27 +1334,25 @@ fn cull_views(
     let gpu_instances: u32 = grouped.gpu_rows.iter().map(|r| r.count).sum();
     let gpu_region = views * gpu_instances;
     viewport.draws.clear();
+    let mut scratch = std::mem::take(&mut viewport.cull_scratch);
+    scratch.visible.clear();
+    scratch.reached.clear();
+    scratch.cut_views.clear();
+    scratch
+        .cut_views
+        .resize(grouped.cut.instances.len(), [0; 4]);
     let mut culler = Culler {
         grouped,
         retained: &viewport.retained,
         gpu_region,
-        visible: Vec::new(),
-        kept: Vec::new(),
-        in_cells: Vec::new(),
-        next: Vec::new(),
-        per_group: Vec::new(),
+        scratch: &mut scratch,
         sphere: None,
-        sphere_sides: Vec::new(),
-        near: Vec::new(),
         tests: 0,
         sphere_tests: 0,
         cell_tests: 0,
         small: 0,
         merged: 0,
-        reached: Vec::new(),
         stamp: 0,
-        cut_views: vec![[0; 4]; grouped.cut.instances.len()],
-        cut_batches: Vec::new(),
     };
     let camera = Frustum::camera(clip_from_world);
     viewport.main_draws = culler.cull(&mut viewport.draws, 0, ViewKind::Camera, &camera, None, 0.0);
@@ -1361,15 +1372,14 @@ fn cull_views(
         );
     }
     let Culler {
-        mut visible,
         tests,
         sphere_tests,
         cell_tests,
         small,
         merged,
-        cut_views,
         ..
     } = culler;
+    let visible = &mut scratch.visible;
     let gpu_rows = &grouped.gpu_rows;
     // The camera's kept indices come first among those culled here.
     let main_visible: u32 = viewport.draws[viewport.main_draws.clone()]
@@ -1406,7 +1416,7 @@ fn cull_views(
     if visible.is_empty() && gpu_region == 0 {
         visible.push(0);
     }
-    let bytes: &[u8] = bytemuck::cast_slice(&visible);
+    let bytes: &[u8] = bytemuck::cast_slice(visible);
     work.upload_bytes += bytes.len() as u64;
     let offset = u64::from(gpu_region) * 4;
     let size = offset + bytes.len() as u64;
@@ -1428,12 +1438,13 @@ fn cull_views(
             world,
             &grouped.cut,
             CutCulled {
-                views: &cut_views,
+                views: &scratch.cut_views,
                 visible_base: cut_base,
             },
             clip_from_world,
         );
     }
+    viewport.cull_scratch = scratch;
 }
 
 /// One frame's culling state across its views (`cull_views`).
@@ -1441,6 +1452,19 @@ struct Culler<'a> {
     grouped: &'a Grouped,
     retained: &'a RetainedInstances,
     gpu_region: u32,
+    scratch: &'a mut CullScratch,
+    sphere: Option<(Vec3, f32)>,
+    tests: u64,
+    sphere_tests: u64,
+    cell_tests: u64,
+    small: u32,
+    merged: u32,
+    stamp: u32,
+}
+
+/// Per-view temporary storage reused by the next frame on the same viewport.
+#[derive(Default)]
+pub(super) struct CullScratch {
     /// The rows each view keeps, view after view.
     visible: Vec<u32>,
     /// The view being culled: what it keeps of the instances in cells, as (group, row).
@@ -1451,26 +1475,31 @@ struct Culler<'a> {
     in_cells: Vec<u32>,
     /// Scratch for the counting sort.
     next: Vec<u32>,
-    /// The light range `sphere_sides` and `near` are for: a light's range is tested once for
-    /// all its views (six cube faces).
-    sphere: Option<(Vec3, f32)>,
     sphere_sides: Vec<Side>,
     /// Per instance row: 0 untested against `sphere`, 1 in range, 2 out.
     near: Vec<u8>,
-    tests: u64,
-    sphere_tests: u64,
-    cell_tests: u64,
-    /// Casters inside a cascade but too small to cast there (`SunShadows::min_caster_texels`).
-    small: u32,
-    /// Cluster draws of a cut merged into the draw before them.
-    merged: u32,
     /// Per row position, the view whose walk of a cut last reached that cluster (`stamp`).
     reached: Vec<u32>,
-    stamp: u32,
     /// Per instance of a GPU-selected cut, a bit per view it draws into.
     cut_views: Vec<[u32; 4]>,
     /// The view being culled: per batch of a GPU-selected cut, whether an instance draws.
     cut_batches: Vec<bool>,
+}
+
+impl CullScratch {
+    pub(super) fn memory(&self) -> u64 {
+        ((self.visible.capacity()
+            + self.per_group.capacity()
+            + self.in_cells.capacity()
+            + self.next.capacity()
+            + self.reached.capacity())
+            * size_of::<u32>()
+            + self.kept.capacity() * size_of::<(u32, u32)>()
+            + self.sphere_sides.capacity() * size_of::<Side>()
+            + self.near.capacity()
+            + self.cut_views.capacity() * size_of::<[u32; 4]>()
+            + self.cut_batches.capacity() * size_of::<bool>()) as u64
+    }
 }
 
 /// What one instance must pass in a view, besides what its cell already settled.
@@ -1516,12 +1545,12 @@ impl Culler<'_> {
             }
         }
         if let Some((centre, radius)) = checks.sphere {
-            if self.near[row as usize] == 0 {
+            if self.scratch.near[row as usize] == 0 {
                 self.sphere_tests += 1;
                 let near = self.obb(row).intersects_sphere(centre, radius);
-                self.near[row as usize] = if near { 1 } else { 2 };
+                self.scratch.near[row as usize] = if near { 1 } else { 2 };
             }
-            if self.near[row as usize] == 2 {
+            if self.scratch.near[row as usize] == 2 {
                 return false;
             }
         }
@@ -1565,22 +1594,24 @@ impl Culler<'_> {
         if let Some((centre, radius)) = sphere
             && self.sphere != sphere
         {
-            self.sphere_sides.clear();
-            self.sphere_sides
+            self.scratch.sphere_sides.clear();
+            self.scratch
+                .sphere_sides
                 .extend(cells.iter().map(|c| c.sphere_side(centre, radius)));
             self.cell_tests += cells.len() as u64;
-            self.near.clear();
-            self.near
+            self.scratch.near.clear();
+            self.scratch
+                .near
                 .resize(grouped.first_listed as usize + grouped.listed_obbs.len(), 0);
             self.sphere = sphere;
         }
 
         // The instances in cells, cell by cell.
-        self.kept.clear();
+        self.scratch.kept.clear();
         self.cell_tests += cells.len() as u64;
         for (c, cell) in cells.iter().enumerate() {
             let in_frustum = cell.frustum_side(frustum);
-            let in_range = sphere.map_or(Side::In, |_| self.sphere_sides[c]);
+            let in_range = sphere.map_or(Side::In, |_| self.scratch.sphere_sides[c]);
             let large_enough = cell.size_side(min_radius);
             let casting = cell.casting_side(kind);
             if in_frustum == Side::Out || in_range == Side::Out || casting == Side::Out {
@@ -1608,7 +1639,7 @@ impl Culler<'_> {
                 if whole && large_enough == Side::Out {
                     self.small += 1;
                 } else if whole && large_enough == Side::In || self.passes(member.slot, checks) {
-                    self.kept.push((group, member.slot));
+                    self.scratch.kept.push((group, member.slot));
                 }
             }
         }
@@ -1626,35 +1657,35 @@ impl Culler<'_> {
                 ViewKind::Local => p.targets[0],
             };
             if self.passes(p.row, checks) {
-                self.kept.push((group, p.row));
+                self.scratch.kept.push((group, p.row));
             }
         }
 
         // Sorted into their groups (a counting sort: stable, so cell order within a group):
         // group `g`'s kept rows in cells are `in_cells[per_group[g]..per_group[g + 1]]`.
-        self.per_group.clear();
-        self.per_group.resize(grouped.groups.len() + 1, 0);
-        for &(group, _) in &self.kept {
-            self.per_group[group as usize + 1] += 1;
+        self.scratch.per_group.clear();
+        self.scratch.per_group.resize(grouped.groups.len() + 1, 0);
+        for &(group, _) in &self.scratch.kept {
+            self.scratch.per_group[group as usize + 1] += 1;
         }
         for g in 0..grouped.groups.len() {
-            self.per_group[g + 1] += self.per_group[g];
+            self.scratch.per_group[g + 1] += self.scratch.per_group[g];
         }
-        self.in_cells.clear();
-        self.in_cells.resize(self.kept.len(), 0);
-        self.next.clear();
-        self.next.extend_from_slice(&self.per_group);
-        for &(group, row) in &self.kept {
-            let at = &mut self.next[group as usize];
-            self.in_cells[*at as usize] = row;
+        self.scratch.in_cells.clear();
+        self.scratch.in_cells.resize(self.scratch.kept.len(), 0);
+        self.scratch.next.clear();
+        self.scratch.next.extend_from_slice(&self.scratch.per_group);
+        for &(group, row) in &self.scratch.kept {
+            let at = &mut self.scratch.next[group as usize];
+            self.scratch.in_cells[*at as usize] = row;
             *at += 1;
         }
 
         // The cuts: each instance checked once for this view (`ShadowCasting`, size), then its
         // tree of groups walked with the view's bounds, marking the clusters it reaches.
         self.stamp += 1;
-        if self.reached.len() < grouped.rows.len() {
-            self.reached.resize(grouped.rows.len(), 0);
+        if self.scratch.reached.len() < grouped.rows.len() {
+            self.scratch.reached.resize(grouped.rows.len(), 0);
         }
         let own = Checks {
             frustum: None,
@@ -1663,12 +1694,14 @@ impl Culler<'_> {
         };
         // A cut the compute pass selects: the instance's own checks alone, as a bit for the
         // view; the pass then tests its groups against the view.
-        self.cut_batches.clear();
-        self.cut_batches.resize(grouped.cut.batches.len(), false);
+        self.scratch.cut_batches.clear();
+        self.scratch
+            .cut_batches
+            .resize(grouped.cut.batches.len(), false);
         for (i, instance) in grouped.cut.instances.iter().enumerate() {
             if self.passes(instance.row, own) {
-                self.cut_views[i][view as usize / 32] |= 1 << (view % 32);
-                self.cut_batches[instance.batch as usize] = true;
+                self.scratch.cut_views[i][view as usize / 32] |= 1 << (view % 32);
+                self.scratch.cut_batches[instance.batch as usize] = true;
             }
         }
         for instance in &grouped.virtual_instances {
@@ -1677,7 +1710,7 @@ impl Culler<'_> {
             }
             let m = instance.world_from_local;
             let scale = crate::virtual_geometry::largest_scale(&m);
-            let (reached, stamp) = (&mut self.reached, self.stamp);
+            let (reached, stamp) = (&mut self.scratch.reached, self.stamp);
             self.tests += u64::from(instance.table.visible(
                 &instance.selected,
                 |bounds| {
@@ -1712,7 +1745,7 @@ impl Culler<'_> {
             // A GPU-selected cut's batch: the draws the compute pass counts for this view.
             if let Some(CutDraw { args: batch, .. }) = group.cut {
                 let CutBatch { first, max } = grouped.cut.batches[batch as usize];
-                if self.cut_batches[batch as usize] {
+                if self.scratch.cut_batches[batch as usize] {
                     draws.push(Draw {
                         cut: Some(CutDraw {
                             args: view * grouped.cut.args_per_view() + first,
@@ -1731,23 +1764,25 @@ impl Culler<'_> {
                     ..group.clone()
                 });
             }
-            let first = self.visible.len() as u32;
-            let cells = self.per_group[g] as usize..self.per_group[g + 1] as usize;
-            self.visible.extend_from_slice(&self.in_cells[cells]);
+            let first = self.scratch.visible.len() as u32;
+            let cells = self.scratch.per_group[g] as usize..self.scratch.per_group[g + 1] as usize;
+            self.scratch
+                .visible
+                .extend_from_slice(&self.scratch.in_cells[cells]);
             for position in group.instances.clone() {
                 let row = grouped.rows[position as usize];
                 // A cut's cluster: whether this view's walk of the cut reached it.
                 let passes = if group.indices.is_some() {
-                    self.reached[position as usize] == self.stamp
+                    self.scratch.reached[position as usize] == self.stamp
                 } else {
                     let on_cpu = group.gpu.is_none() || self.shadow(row) != ShadowCasting::ALL;
                     on_cpu && self.passes(row, checks)
                 };
                 if passes {
-                    self.visible.push(row);
+                    self.scratch.visible.push(row);
                 }
             }
-            let end = self.visible.len() as u32;
+            let end = self.scratch.visible.len() as u32;
             if end > first {
                 // A cluster of the same instance and draw right after the previous one's indices
                 // extends that draw.
@@ -1761,11 +1796,11 @@ impl Culler<'_> {
                         .is_some_and(|r| r.end == indices.start)
                     && (last.phase, last.face, last.material, last.mesh)
                         == (group.phase, group.face, group.material, group.mesh)
-                    && self.visible[(last.instances.start - self.gpu_region) as usize]
-                        == self.visible[first as usize]
+                    && self.scratch.visible[(last.instances.start - self.gpu_region) as usize]
+                        == self.scratch.visible[first as usize]
                 {
                     last.indices.as_mut().expect("checked").end = indices.end;
-                    self.visible.pop();
+                    self.scratch.visible.pop();
                     self.merged += 1;
                 } else {
                     draws.push(Draw {

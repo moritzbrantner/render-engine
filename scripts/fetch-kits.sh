@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Downloads the asset-tooling bundles `examples/kit_showcase.rs` renders into target/kits/:
-# Greyhaven terrain and nature, the crag kit, and the combat and zoo particle flipbooks. They are
+# Greyhaven terrain and nature, the crag kit, and the combat and zoo particle flipbooks; and the
+# procedural PBR materials `examples/material_bench.rs` measures (asset-tooling #866). They are
 # asset-tooling's rolling releases (its Decision 7.1.5), so each tar is pinned here by SHA-256
 # and the script fails when a release has been replaced; update a pin deliberately.
 #
-#   bash scripts/fetch-kits.sh            # needs gh (authenticated) and sha256sum
+#   bash scripts/fetch-kits.sh                        # needs gh (authenticated) and sha256sum
+#   bash scripts/fetch-kits.sh procedural-materials   # only the named releases
 set -euo pipefail
 
 repo=moritzbrantner/asset-tooling
@@ -18,10 +20,14 @@ pins=(
   "crag-kit crag.kit.tar 6c35ac100bde54a02134e528dd74c64011c10fe630c45299b04d35218d217e9a"
   "combat-effects combat-effects.tar e02110b26d2a01a13b2bad3500537511408aa4278492cc226b292cf5babc68f4"
   "zoo-effects zoo-effects.tar c80955de8bde3ccdf4f83e04664310cfa8f9095e87f4f440e08d1d8ec5f86bcf"
+  "procedural-materials procedural-materials.tar 3f465825c0bc822139cb69633c4aea3d4960a5648564ec4ab821f05e6fc57315"
 )
 
 for pin in "${pins[@]}"; do
   read -r release tar sha <<<"$pin"
+  if (($# > 0)) && [[ " $* " != *" $release "* ]]; then
+    continue
+  fi
   out="$dir/$release"
   if [[ -f "$out/.sha256" && "$(cat "$out/.sha256")" == "$sha" ]]; then
     continue

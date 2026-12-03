@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Assembles pages-dist/: the site, the latest oracle output (target/oracle: images and
-# report.json) and the latest committed local GPU run (docs/oracle-local-gpu.json).
+# report.json), the latest committed local GPU run (docs/oracle-local-gpu.json) and the latest
+# committed material benchmark (docs/material-bench.json) with its schema.
 # Run the oracle first: cargo run --release --locked --manifest-path oracle/Cargo.toml
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -13,6 +14,13 @@ if [[ -d "$root/target/oracle" ]]; then
 fi
 if [[ -f "$root/docs/oracle-local-gpu.json" ]]; then
   cp "$root/docs/oracle-local-gpu.json" "$out/gpu/report.json"
+fi
+# The procedural material benchmark (#213, scripts/material-bench.sh) at stable URLs that
+# asset-tooling's Material Studio links to and reads: materials/report.json and its schema.
+mkdir -p "$out/materials"
+cp "$root/docs/material-bench.schema.json" "$out/materials/schema.json"
+if [[ -f "$root/docs/material-bench.json" ]]; then
+  cp "$root/docs/material-bench.json" "$out/materials/report.json"
 fi
 sha="${GITHUB_SHA:-$(git -C "$root" rev-parse HEAD 2>/dev/null || true)}"
 run_url=""

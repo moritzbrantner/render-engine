@@ -43,9 +43,19 @@ name = "scale_bench"
 path = "examples/scale_bench/main.rs"
 crate-type = ["cdylib"]
 
+# The procedural material benchmark (#213, `web/materials/`, `scripts/material-bench.sh`):
+# `examples/material_bench/scene.rs` timed like the native `material_bench`, and its transcoder
+# and layouts for the WebGL 2 page.
+[[example]]
+name = "material_bench"
+path = "examples/material_bench/main.rs"
+crate-type = ["cdylib"]
+
 [dev-dependencies]
 glam = "=0.34.3"
 serde_json = "=1.0.154"
+# `material_bench` only: the kit's KTX2 maps, as the native example transcodes them.
+basisu = "=0.1.0"
 
 [lints.rust]
 unsafe_code = "forbid"

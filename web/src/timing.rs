@@ -19,7 +19,7 @@ const BATCH_FRAMES: u32 = 64;
 
 /// Medians over the timed frames, in milliseconds. `gpu_ms` is `None` without the
 /// `timestamp-query` feature.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct FrameTimes {
     pub frames: u32,
     pub gpu_ms: Option<f64>,
@@ -30,6 +30,10 @@ pub struct FrameTimes {
     /// frames submitted back to back cost the whole pipeline (main thread, the browser's GPU
     /// process and the GPU).
     pub wall_ms: f64,
+    /// Per timed frame, each of the viewport's passes' GPU time in the order of
+    /// `Viewport::pass_labels` (empty without timestamps), as `Headless::gpu_frame_times`
+    /// gives them natively.
+    pub passes: Vec<Vec<f64>>,
 }
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -133,6 +137,7 @@ pub async fn frame_times(
 
     let (mut gpu_ms, mut prepare, mut encode, mut submit) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut passes = Vec::new();
     let timed = now();
     while (prepare.len() as u32) < frames {
         let n = batch.min(frames - prepare.len() as u32);
@@ -169,17 +174,19 @@ pub async fn frame_times(
                 .map(|b| u64::from_le_bytes(*b))
                 .collect();
             for f in ticks.chunks_exact(per_frame as usize).take(n as usize) {
-                let spans: u64 = f
+                let spans: Vec<f64> = f
                     .as_chunks::<2>()
                     .0
                     .iter()
-                    .map(|p| p[1].wrapping_sub(p[0]))
-                    .sum();
-                gpu_ms.push(spans as f64 * period / 1e6);
+                    .map(|p| p[1].wrapping_sub(p[0]) as f64 * period / 1e6)
+                    .collect();
+                gpu_ms.push(spans.iter().sum());
+                passes.push(spans);
             }
         }
     }
     Ok(FrameTimes {
+        passes,
         frames,
         gpu_ms: timestamps.then(|| median(gpu_ms)),
         prepare_ms: median(prepare),

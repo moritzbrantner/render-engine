@@ -311,3 +311,133 @@ export function renderScenario({ ci, gpu, build }) {
   try { saved = localStorage.getItem('compare') || 'side'; } catch {}
   pick(modes[saved] ? saved : 'side');
 }
+
+// ---------------------------------------------------------------------------------------------
+// Procedural material benchmark (#213): materials/report.json, recorded by
+// scripts/material-bench.sh (docs/material-bench.json) against materials/schema.json. Its
+// stable URLs are what asset-tooling's Material Studio links to and reads.
+
+export async function loadMaterials() {
+  const [report, build] = await Promise.all([json('materials/report.json'), json('build.json')]);
+  return { report, build };
+}
+
+const mib = b => (b == null ? '–' : `${(b / 2 ** 20).toFixed(1)} MiB`);
+const runLabel = r => `${r.browser ? esc(r.browser.split(' ')[0]) + ' ' : ''}${esc(r.platform)}${r.fallback ? ' (fallback)' : ''}`;
+const lit = x => x?.gpu_pass_ms?.['lit opaque'];
+
+function combos(report) {
+  const out = [];
+  for (const v of report.kit.variants.map(v => v.variant)) for (const e of report.encodings.map(e => e.id)) out.push([v, e]);
+  return out;
+}
+
+// GPU generation against prebuilt KTX2 (#214, scripts/material-gpu-gen.sh): the report's
+// `gpu_generation` section, with its decision first.
+const db = d => (d == null ? '–' : d.psnr_db == null ? 'identical' : `${d.psnr_db} dB<br><span class="cap">${(d.differing * 100).toPrecision(2)} % differ, max ${d.max_abs}</span>`);
+
+function gpuGeneration(g) {
+  const cases = g.runs[0]?.results.map(r => [r.material, r.size]) ?? [];
+  const native = g.runs.find(r => r.platform === 'native' && !r.fallback);
+  const result = (run, m, s) => run.results.find(r => r.material === m && r.size === s);
+  const cpu = (m, s) => g.cpu.results.find(r => r.material === m && r.size === s);
+  const short = m => esc(m.replace('procedural.', ''));
+  return `<section class="section" id="gpu-generation">
+      <h2>GPU generation against prebuilt KTX2 (#214)</h2>
+      <p><strong>${esc(g.decision.verdict)}</strong>: ${esc(g.decision.summary)}</p>
+      <ul>${g.decision.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>
+      <p>asset-tooling's ${esc(g.port.family)} generator ported to WGSL (<a href="${REPO}/blob/main/${esc(g.port.shader)}">${esc(g.port.shader)}</a>, ${g.port.wgsl_lines} lines; WebGL 2: ${esc(g.port.webgl2)}), against the same generator in ${esc(g.cpu.runtime)}. Recorded ${esc(g.date)} at <a href="${REPO}/commit/${esc(g.commit)}">${esc(g.commit.slice(0, 7))}</a>.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Material</th><th>CPU (Bun)</th>${g.runs.map(r => `<th>${runLabel(r)}<br>GPU / cold</th>`).join('')}${native ? '<th>KTX2 download / transcode RGBA8 / BC7</th>' : ''}</tr></thead>
+        <tbody>${cases.map(([m, s]) => { const n = native && result(native, m, s); return `<tr><td>${short(m)} ${s}</td><td>${ms(cpu(m, s)?.warm_ms)}</td>
+          ${g.runs.map(r => { const x = result(r, m, s); return `<td>${x ? `${ms(x.generated.gpu_ms)}<br><span class="cap">cold ${ms(x.generated.cold_ms)}</span>` : '–'}</td>`; }).join('')}
+          ${native ? `<td>${n ? `${mib(n.ktx2.download_bytes)}<br><span class="cap">${ms(n.ktx2.transcode_rgba8_ms)} / ${ms(n.ktx2.transcode_bc7_ms)}</span>` : '–'}</td>` : ''}</tr>`; }).join('')}</tbody>
+      </table></div>
+      <p>Level 0 against asset-tooling's CPU texels (PSNR over the colour channels), generated on each backend and, natively, the shipped KTX2 maps transcoded.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Material</th><th>Map</th>${g.runs.map(r => `<th>${runLabel(r)}</th>`).join('')}${native ? '<th>KTX2</th>' : ''}</tr></thead>
+        <tbody>${cases.flatMap(([m, s]) => ['baseColor', 'normal', 'orm'].map(map => `<tr><td>${short(m)} ${s}</td><td>${map}</td>
+          ${g.runs.map(r => `<td>${db(result(r, m, s)?.equivalence[map]?.generated)}</td>`).join('')}
+          ${native ? `<td>${db(result(native, m, s)?.equivalence[map]?.ktx2)}</td>` : ''}</tr>`)).join('')}</tbody>
+      </table></div>
+      ${native ? `<p>Natively: the swatch drawn with each set of maps, and the same function evaluated per pixel instead of baked (${native.results[0].per_pixel.width}×${native.results[0].per_pixel.height}, ${native.results[0].per_pixel.evaluations_per_pixel} evaluations a pixel for the normal).</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Material</th><th>Lit opaque, KTX2 / generated</th><th>Frame difference</th><th>Per-pixel evaluation</th><th>Resident RGBA8 / BC7</th></tr></thead>
+        <tbody>${native.results.map(r => `<tr><td>${short(r.material)} ${r.size}</td><td>${ms(r.frame.ktx2_rgba8?.lit_opaque_ms)} / ${ms(r.frame.generated?.lit_opaque_ms)}</td><td>${db(r.frame.difference)}</td><td>${ms(r.per_pixel.gpu_ms)}</td><td>${mib(r.ktx2.resident_rgba8_bytes)} / ${mib(r.ktx2.resident_bc7_bytes)}</td></tr>`).join('')}</tbody>
+      </table></div>` : ''}
+      <p>Identical texels across backends (FNV-1a of level 0): ${cases.map(([m, s]) => { const groups = new Set(g.runs.map(r => ['baseColor', 'normal', 'orm'].map(map => result(r, m, s)?.generated.fnv1a64[map]).join())); return `${short(m)} ${s}: ${groups.size === 1 ? 'all equal' : `${groups.size} distinct outputs`}`; }).join('; ')}.</p>
+      <h3>Revisit when</h3>
+      <ul>${g.decision.revisit_when.map(r => `<li>${esc(r)}</li>`).join('')}</ul>
+      <h3>Limitations</h3>
+      <ul>${g.limitations.map(l => `<li>${esc(l)}</li>`).join('')}</ul>
+      ${g.unmeasured.length ? `<p>Not measured: ${g.unmeasured.map(u => `${esc(u.id)} (${esc(u.reason)})`).join('; ')}.</p>` : ''}
+    </section>`;
+}
+
+export function renderMaterials({ report, build }) {
+  const main = document.querySelector('main');
+  if (!report) {
+    main.innerHTML = '<div class="wrap"><p class="empty">No material benchmark is recorded yet. Run <code>bash scripts/material-bench.sh</code> on a GPU machine and commit <code>docs/material-bench.json</code>.</p></div>';
+    return;
+  }
+  const runs = report.runs;
+  const find = (r, v, e, w, m = null) => r.results.find(x => x.variant === v && x.encoding === e && x.workload === w && x.material === m);
+  const measured = (v, e) => runs.some(r => r.results.some(x => x.variant === v && x.encoding === e));
+  const native = runs.find(r => r.platform === 'native' && !r.fallback);
+  const grid = (v, e) => runs.map(r => find(r, v, e, 'grid')).find(Boolean);
+  const transcode = (r, v, e) => r.transcodes.find(t => t.variant === v && t.encoding === e);
+  const ktx2 = (v) => {
+    const t = native && transcode(native, v, 'rgba8');
+    return t?.maps ? t.maps.reduce((n, m) => n + m.ktx2_bytes, 0) : null;
+  };
+  const cell = (x) => (x ? `${ms(x.gpu_ms)}${lit(x) != null ? `<br><span class="cap">lit ${ms(lit(x))}</span>` : ''}` : '–');
+
+  main.innerHTML = `
+  <section class="hero"><div class="wrap">
+    <h1 class="verdict">Procedural materials <span class="of">on ${runs.length} backends</span></h1>
+    <p class="lede">asset-tooling's pinned <code>${esc(report.kit.release)}</code> kit (${report.kit.materials.length} materials, ${report.kit.variants.length} variants; tar <code>${esc(report.kit.tar_sha256.slice(0, 12))}</code>) transcoded, uploaded and drawn by render-engine natively and on WebGPU, and by three-lighting on WebGL 2. Evidence for choosing a texture budget, not a gate. Machine-readable: <a href="materials/report.json">report.json</a> against <a href="materials/schema.json">schema.json</a>.</p>
+  </div></section>
+  <div class="wrap">
+    <section class="section" id="runs">
+      <h2>Backends</h2>
+      <p>${esc(report.protocol.statistic)}; ${report.protocol.frames} frames at ${report.protocol.width}×${report.protocol.height} after ${report.protocol.warmup_ms} ms of warm-up. GPU time: ${esc(report.protocol.gpu_time)}. Recorded ${esc(report.date)} at <a href="${REPO}/commit/${esc(report.commit)}">${esc(report.commit.slice(0, 7))}</a>.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Run</th><th>Adapter</th><th>Backend</th><th>GPU timestamps</th><th>Combinations</th><th>Load before</th></tr></thead>
+        <tbody>${runs.map(r => `<tr><td>${runLabel(r)}</td><td>${esc(r.adapter || '–')}</td><td>${esc(r.backend)}</td><td>${r.timestamps ? 'yes' : 'no'}</td>
+          <td>${new Set(r.results.map(x => `${x.variant}/${x.encoding}`)).size} measured${r.skipped.length ? `, ${r.skipped.length} not` : ''}</td><td>${esc(r.load_before)}</td></tr>`).join('')}
+        ${report.unmeasured.map(u => `<tr><td>${esc(u.id)}</td><td colspan="5">Not measured: ${esc(u.reason)}</td></tr>`).join('')}</tbody>
+      </table></div>
+    </section>
+    <section class="section" id="residency">
+      <h2>Residency and loading</h2>
+      <p>Texture memory of all ${report.kit.materials.length} materials as uploaded (mip chains), the KTX2 download, and per run the time to transcode (basisu) and upload the maps.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Variant</th><th>Encoding</th><th>GPU texture memory</th><th>KTX2 files</th>${runs.map(r => `<th>${runLabel(r)}<br>transcode / upload</th>`).join('')}</tr></thead>
+        <tbody>${combos(report).filter(([v, e]) => measured(v, e)).map(([v, e]) => `<tr><td>${esc(v)}</td><td>${esc(e)}</td><td>${mib(grid(v, e)?.texture_bytes)}</td><td>${mib(ktx2(v))}</td>
+          ${runs.map(r => { const t = transcode(r, v, e); return `<td>${t ? `${ms(t.transcode_ms)} / ${ms(t.upload_ms)}` : '–'}</td>`; }).join('')}</tr>`).join('')}</tbody>
+      </table></div>
+    </section>
+    ${report.workloads.filter(w => w.id !== 'swatch').map(w => `<section class="section" id="${esc(w.id)}">
+      <h2>GPU time: ${esc(w.id)}</h2>
+      <p>${esc(w.description)}. Frame GPU time, and the lit opaque pass where the backend times passes.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Variant</th><th>Encoding</th>${runs.map(r => `<th>${runLabel(r)}</th>`).join('')}</tr></thead>
+        <tbody>${combos(report).filter(([v, e]) => measured(v, e)).map(([v, e]) => `<tr><td>${esc(v)}</td><td>${esc(e)}</td>${runs.map(r => `<td>${cell(find(r, v, e, w.id))}</td>`).join('')}</tr>`).join('')}</tbody>
+      </table></div>
+    </section>`).join('')}
+    ${native ? `<section class="section" id="swatch">
+      <h2>Per material: ${esc(native.adapter)}</h2>
+      <p>${esc(report.workloads.find(w => w.id === 'swatch')?.description ?? '')}. Lit opaque pass time natively, per variant and encoding.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Material</th>${combos(report).filter(([v, e]) => native.results.some(x => x.variant === v && x.encoding === e)).map(([v, e]) => `<th>${esc(v)}<br>${esc(e)}</th>`).join('')}</tr></thead>
+        <tbody>${report.kit.materials.map(m => `<tr><td>${esc(m.key)}</td>${combos(report).filter(([v, e]) => native.results.some(x => x.variant === v && x.encoding === e)).map(([v, e]) => { const x = find(native, v, e, 'swatch', m.key); return `<td>${x ? `${ms(lit(x) ?? x.gpu_ms)}<br><span class="cap">${mib(x.texture_bytes)}</span>` : '–'}</td>`; }).join('')}</tr>`).join('')}</tbody>
+      </table></div>
+    </section>` : ''}
+    <section class="section" id="limitations">
+      <h2>Limitations</h2>
+      <ul>${report.limitations.map(l => `<li>${esc(l)}</li>`).join('')}</ul>
+    </section>
+    ${report.gpu_generation ? gpuGeneration(report.gpu_generation) : ''}
+    <footer>${build?.sha ? `Site built from <a href="${REPO}/commit/${esc(build.sha)}">${esc(build.sha.slice(0, 7))}</a>. ` : ''}<a href="${REPO}/blob/main/docs/material-bench.md">How it is measured</a>. <a href="${REPO}">Source</a>.</footer>
+  </div>`;
+}
