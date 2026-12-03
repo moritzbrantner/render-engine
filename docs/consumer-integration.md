@@ -678,8 +678,11 @@ What the engine guarantees:
 - It never enables an experiment the game did not allow.
 - Select once per loaded scene, not per frame.
 
-The protocol, the decision rules and the example (`examples/calibrate.rs`) are in
-[calibration.md](calibration.md).
+In the browser the page owns the profile the same way (`web/scale/calibrate.html` keeps it in
+`localStorage`); WebGPU measures culling only, since it has no GPU cut selection.
+
+The protocol, the decision rules, the examples (`examples/calibrate.rs`, `scale_bench`'s
+`calibrate`) and the measured evidence are in [calibration.md](calibration.md).
 
 ## Native and browser targets
 

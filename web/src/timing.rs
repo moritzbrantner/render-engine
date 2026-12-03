@@ -34,6 +34,9 @@ pub struct FrameTimes {
     /// `Viewport::pass_labels` (empty without timestamps), as `Headless::gpu_frame_times`
     /// gives them natively.
     pub passes: Vec<Vec<f64>>,
+    /// Per timed frame, its CPU milliseconds: `prepare`, `encode` with `finish`, and `submit`
+    /// (what `calibration::FrameSample::cpu_ms` records).
+    pub frame_cpu_ms: Vec<f64>,
 }
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -138,6 +141,7 @@ pub async fn frame_times(
     let (mut gpu_ms, mut prepare, mut encode, mut submit) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut passes = Vec::new();
+    let mut frame_cpu_ms = Vec::new();
     let timed = now();
     while (prepare.len() as u32) < frames {
         let n = batch.min(frames - prepare.len() as u32);
@@ -164,6 +168,7 @@ pub async fn frame_times(
             prepare.push(t1 - t0);
             encode.push(t2 - t1);
             submit.push(t3 - t2);
+            frame_cpu_ms.push(t3 - t0);
         }
         let bytes = read_buffer(&readback).await?;
         if stamps.is_some() {
@@ -187,6 +192,7 @@ pub async fn frame_times(
     }
     Ok(FrameTimes {
         passes,
+        frame_cpu_ms,
         frames,
         gpu_ms: timestamps.then(|| median(gpu_ms)),
         prepare_ms: median(prepare),

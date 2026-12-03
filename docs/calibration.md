@@ -27,7 +27,7 @@ selection.
 | Engine (`render_engine::calibration`) | Consumer |
 |---|---|
 | `Plan`, `Calibrator`: the interleaved steps; `record`, `cancel`, `progress`, `finish` | When calibration runs (first launch, a settings button), its time budget and the loading UI |
-| `Headless::calibration_frames` (native): per-frame CPU (`prepare` + `encode` + `submit`) and GPU timestamps of the same frames | The scenes measured: representative of the game (the example uses `scale_scene` and the virtual-geometry terrain) |
+| `Headless::calibration_frames` (native): per-frame CPU (`prepare` + `encode` + `submit`) and GPU timestamps of the same frames; in the browser `render_engine_web::timing::frame_times` (`frame_cpu_ms`, `passes`) | The scenes measured: representative of the game (the example uses `scale_scene` and the virtual-geometry terrain) |
 | `Rules`, `Policy`, `Trial`: noise rejection, percentiles, thresholds | Storing the profile (`Profile::to_text` / `from_text`), where and when |
 | `Profile::check`: whether a stored profile still applies (`Stale`) | Recalibrating when it is stale or on the player's request |
 | `select`, `Selection::apply`: the paths for a viewport | The opt-in (`Allow`), explicit overrides (`Overrides`), the scene's size (`Work`) |
@@ -219,26 +219,120 @@ All of them use fixed inputs and no GPU.
 A software adapter runs "GPU" work on the same CPU, so this shows only that the protocol works
 end to end. It says nothing about crossovers.
 
-### Hardware: not measured yet
+### RTX 3060 Ti, native (2026-12-03)
 
-The issue's report needs a hardware GPU: calibration duration, profile size, per-path CPU/GPU
-p50/p95, memory and the resulting selections on the RTX 3060 Ti and an integrated GPU (#121).
-It is **not measured yet**: this machine has only lavapipe. To produce it on a hardware machine,
-run:
+`cargo run --release --example calibrate -- --recalibrate --allow-gpu-culling --allow-gpu-cut`
+on an NVIDIA GeForce RTX 3060 Ti (Vulkan, driver 595.99.02, Linux), at 1280 × 720. The full
+sweep: 7 workloads, 3 rounds of 60 frames, 42 steps. The desktop's Chrome shared the GPU
+(56 % utilisation when checked right after the first run).
+
+- **Duration:** 29.3 s (a second `--recalibrate` run: 32.8 s), within the 300 s budget.
+- **Profile size:** 1 546 bytes (second run: 1 542).
+- **Result:** both choices stay on the CPU path, in both runs. Culling: `measured` (the GPU path
+  never won). Cut: `inconclusive` (every workload where the GPU path might win had a noisy
+  measurement on one side).
+- **Selected** for the 22 016-instance scene and the 21 845-cluster terrain: `Culling::Cpu` and
+  `CutSelection::Cpu`, both from the profile (`Source::Profile`).
+- **Second launch** (no `--recalibrate`): reused the profile.
+- **Parity:** at those sizes each GPU path drew a frame identical to its CPU reference: 0
+  differing pixels, for culling and for the cut.
+- **Memory** only the GPU path holds: GPU culling 164 880 bytes at every size (its tables are
+  per group and view, not per instance); GPU cut 134 704, 534 064 and 2 131 504 bytes at 1 365,
+  5 461 and 21 845 clusters.
+
+Per path, first run, in milliseconds (frame = `max(cpu, gpu)` per frame; 180 frames each):
+
+| Workload | Path | CPU p50 / p95 | GPU p50 / p95 | Frame p50 / p95 | Rejected |
+|---|---|---|---|---|---|
+| culling 2 016 × 5 | CPU | 0.721 / 1.257 | 0.596 / 0.725 | **0.741** / 1.257 | |
+| | GPU | 1.677 / 2.391 | 0.643 / 0.766 | 1.677 / 2.391 | |
+| culling 8 016 × 5 | CPU | 1.086 / 1.481 | 0.758 / 0.882 | **1.086** / 1.481 | |
+| | GPU | 2.017 / 2.833 | 0.816 / 0.938 | 2.017 / 2.833 | |
+| culling 22 016 × 5 | CPU | 1.171 / 1.504 | 1.024 / 1.407 | **1.180** / 1.582 | |
+| | GPU | 2.487 / 7.241 | 1.094 / 1.857 | 2.547 / 7.241 | noisy |
+| culling 44 016 × 5 | CPU | 1.651 / 4.691 | 1.448 / 1.785 | 1.663 / 4.691 | noisy |
+| | GPU | 3.373 / 4.814 | 1.653 / 4.469 | 3.580 / 4.969 | |
+| cut 1 365 × 5 | CPU | 0.414 / 0.533 | 0.896 / 2.283 | 0.896 / 2.329 | noisy |
+| | GPU | 0.290 / 0.435 | 0.953 / 2.357 | 0.953 / 2.357 | noisy |
+| cut 5 461 × 5 | CPU | 0.635 / 0.927 | 1.069 / 2.325 | 1.069 / 2.328 | noisy |
+| | GPU | 0.281 / 0.411 | 1.145 / 1.156 | 1.145 / 1.167 | |
+| cut 21 845 × 5 | CPU | 0.883 / 1.282 | 1.315 / 3.135 | 1.315 / 3.135 | noisy |
+| | GPU | 0.281 / 0.510 | 1.375 / 2.707 | 1.375 / 2.707 | |
+
+**The selected policy against fixed baselines** (frame p50, ms): wherever both were measured
+cleanly, the selected CPU path is the faster one. Fixed GPU culling costs 0.93–1.37 ms more per
+frame than the selected policy at 2 016–22 016 instances (1.68, 2.02, 2.55 against 0.74, 1.09,
+1.18), and 1.9 ms more at 44 016 against the CPU path's (noisy) 1.66. For the cut, no workload
+has both paths clean in the first run; their frame p50s are within 0.06–0.08 ms of each other
+(CPU 0.90, 1.07, 1.32 against GPU 0.95, 1.15, 1.38), so fixed GPU cut selection would gain
+nothing here.
+
+What the numbers say:
+
+- **GPU culling costs this scene CPU time.** Its CPU side is about twice the CPU path's at every
+  size, and its GPU time is no lower. This matches #71's finding for scenes with many runs
+  (`docs/gpu-driven-experiment.md`), where the GPU path encodes more indirect draws than the
+  CPU path draws and the sort and instance upload stay in `prepare`; the per-phase split was not
+  measured here.
+- **GPU cut selection takes the cut walk off the CPU** (CPU p50 0.28–0.34 ms against
+  0.41–0.99 ms across both runs), but this terrain is GPU-bound on both paths, so the pipelined frame is not faster. In the second run
+  the GPU path was faster at 21 845 clusters (1.40 against 2.60 ms frame p50) but its p95 was
+  over 2× its p50 and was rejected: on a shared, noisy GPU the CPU reference stays, as the rules
+  intend.
+
+**No integrated GPU is available on this machine**, so the issue's integrated-GPU row (#121) is
+not measured. Run the same command on one and record it here.
+
+### Browser: WebGPU in Chromium and Firefox (2026-12-03)
+
+The browser run is `scale_bench`'s `calibrate` export (`web/examples/scale_bench/main.rs`), the
+page `web/scale/calibrate.html`, run by:
 
 ```sh
-cargo run --release --example calibrate -- --recalibrate --allow-gpu-culling --allow-gpu-cut
+bash scripts/web-scale.sh chromium                 # builds web/scale/pkg (then times the scene)
+node web/scale/run.mjs chromium calibrate          # measures, then reloads and reuses
+xvfb-run -a node web/scale/run.mjs firefox calibrate
 ```
 
-Then record the JSON line here. Pick the GPU with `WGPU_ADAPTER_NAME=<part of its name>` if it
-has more than one.
+- **The page is the consumer.** It keeps the profile text in `localStorage`, hands it back on
+  the next load and decides when to measure (`?recalibrate=1`, `?budget-s=`). The engine stores
+  nothing (D7).
+- **What it measures.** Culling on the same scale scene at the same four sizes, 3 rounds of 60
+  frames, through `render_engine_web::timing::frame_times` (per-frame `performance.now()` CPU
+  times and timestamp-query GPU times).
+- **Only supported paths.** WebGPU has no `MULTI_DRAW_INDIRECT_COUNT`, so `Support::gpu_cut` is
+  false and the cut is not measured. The profile records the cut policy as `unsupported`. A GPU
+  cut override resolves to `CutSelection::Cpu` with `Source::Unsupported` (reported as
+  `gpuCutOverride`).
+- **Parity** of GPU culling in the browser stays with `scripts/browser-gate.sh`, which runs the
+  GPU culling scenario against the oracle's images.
 
-### Browser: not built yet
+Results on the same RTX 3060 Ti (frame p50 / p95 in ms; CPU path, then GPU path):
 
-The `calibration` module compiles for wasm32, and `select` already resolves WebGPU's lack of
-`CutSelection::Gpu` (`Source::Unsupported`, tested). A browser calibration run needs a
-`render-engine-web` measuring loop with the browser's timestamp queries (`GpuFrameTimer`) and the
-page's own storage; it isn't built yet.
+| | Chromium 159 (Vulkan, unquantised timestamps) | Firefox 159 (Xvfb) |
+|---|---|---|
+| Adapter identity | "NVIDIA GeForce RTX 3060 Ti" | empty: Firefox reports no adapter name or driver |
+| Duration, profile size | 59.9 s, 946 bytes | 47.6 s, 895 bytes |
+| Reload | reused the profile (page 0.7 s) | reused the profile (page 1.8 s) |
+| culling 2 016 × 5 | 1.41 / 2.50; GPU 0.83 / 2.83, noisy | 1.38 / 2.51; GPU 1.06 / 2.53, noisy |
+| culling 8 016 × 5 | 2.01 / 2.90; GPU 2.11 / 3.22 | 2.07 / 2.79; GPU 1.70 / 2.89 |
+| culling 22 016 × 5 | 2.27 / 3.12; GPU 2.68 / 25.95, noisy | 2.39 / 3.23; GPU 2.66 / 3.37 |
+| culling 44 016 × 5 | 3.22 / 5.06; GPU 3.64 / 54.27, noisy | 3.09 / 5.03; GPU 3.33 / 5.37 |
+| GPU culling memory | 164 880 bytes | 164 880 bytes |
+| Policies | culling `measured`, cut `unsupported` | culling `measured`, cut `unsupported` |
+| Selected (22 016 instances) | `Culling::Cpu`, `CutSelection::Cpu` (`Profile`) | same |
+
+In both browsers the scene is GPU-bound (GPU 0.7–3.4 ms against CPU 0.35–1.5 ms), so the
+pipelined frame barely depends on the culling path. Firefox's GPU culling at 8 016 instances was
+18 % faster at p50 but worse at p95, so the CPU reference stays. In Chromium the GPU path's CPU
+p95 rose to 26 and 54 ms at 22 016 and 44 016 instances; Firefox shows no such tail on the same
+workloads, and natively the largest was 7.2 ms (GPU path, 22 016 instances). The cause is not
+established; Chromium's command transfer to its GPU process blocking under back-to-back
+submission is the likely one. The rules reject those measurements as noisy.
+
+Firefox gives no adapter name or driver, so its profile is matched on the backend, vendor and
+device ids and device type that it does report: a change of GPU within those does not invalidate
+it.
 
 WebGL 2 keeps its existing three-lighting path and capability fallback: there are no GPU paths to
 choose between there.
