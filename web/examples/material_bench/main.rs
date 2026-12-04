@@ -127,9 +127,16 @@ pub async fn run(
                 };
                 let placed = scene::place_all(&mut world, &added, &layout.placements);
                 let mut viewport = Viewport::new(&gpu.renderer, scene::WIDTH, scene::HEIGHT);
-                let t =
-                    timing::frame_times(&gpu, &mut viewport, &world, &layout.scene, &[], frames)
-                        .await?;
+                let t = timing::frame_times(
+                    &gpu,
+                    &mut viewport,
+                    &mut world,
+                    &layout.scene,
+                    &[],
+                    frames,
+                    None,
+                )
+                .await?;
                 let w = viewport.work();
                 let mut totals: Vec<f64> = t.passes.iter().map(|p| p.iter().sum()).collect();
                 totals.sort_by(f64::total_cmp);

@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>render-engine: quality budgets on WebGPU</title>
+<pre id="out">running…</pre>
+<script type="module">
+  // The WebGPU page of scripts/budget-bench.sh (#204): times examples/budget_scene/scene.rs at
+  // one quality profile. ?profile=low|medium|high&frames=300
+  import init, { run } from './pkg/budget_bench.js';
+
+  const q = new URLSearchParams(location.search);
+  const out = document.getElementById('out');
+  try {
+    await init();
+    const result = JSON.parse(await run(q.get('profile') ?? 'high', Number(q.get('frames') ?? 300)));
+    result.userAgent = navigator.userAgent;
+    globalThis.result = result;
+    out.textContent = JSON.stringify(result, null, 2);
+  } catch (error) {
+    globalThis.result = { error: String(error) };
+    out.textContent = String(error);
+  }
+</script>

@@ -197,3 +197,38 @@ describe('simulation', () => {
     expect(() => sparks({ blend: 'multiply' })).toThrow(TypeError);
   });
 });
+
+describe('cosmetic particle budget', () => {
+  // render-engine `the_cosmetic_budget_thins_bursts_then_the_spawner`: change both together.
+  const emitter = (cosmetic) => new ParticleEmitter({ capacity: 64, spawner: Spawner.rate(64), init: [{ kind: 'lifetime', value: 100 }], cosmetic });
+
+  test('thins bursts, then the spawner, of cosmetic emitters only', () => {
+    const gameplay = emitter(false);
+    gameplay.cosmeticScale = 0.25;
+    gameplay.step(DT);
+    expect(gameplay.spawnCount).toBe(1);
+    const cosmetic = emitter(true);
+    cosmetic.cosmeticScale = 0.25;
+    expect(Array.from({ length: 8 }, () => (cosmetic.step(DT), cosmetic.spawnCount))).toEqual([0, 0, 0, 1, 0, 0, 0, 1]);
+    cosmetic.cosmeticScale = 0.5;
+    cosmetic.burst(10);
+    cosmetic.burst(3);
+    cosmetic.step(DT);
+    // 5 + 1 from the bursts, 1 from the spawner.
+    expect(cosmetic.spawnCount).toBe(7);
+    expect(cosmetic.aliveCount).toBe(2 + 7);
+  });
+
+  test('at full scale, and for the seed chain, nothing changes', () => {
+    const [a, b] = [emitter(true), emitter(false)];
+    for (const e of [a, b]) {
+      e.burst(10);
+      e.step(DT);
+    }
+    expect([a.spawnCount, a.seed, a.aliveCount]).toEqual([b.spawnCount, b.seed, b.aliveCount]);
+    const thinned = emitter(true);
+    thinned.cosmeticScale = 0;
+    thinned.step(DT);
+    expect([thinned.spawnCount, thinned.seed]).toEqual([0, a.seed]);
+  });
+});

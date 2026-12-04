@@ -6,11 +6,15 @@ import {
   MSAA_SAMPLES,
   PROFILES,
   QUALITY_PROFILES,
+  WEBGL2_SHADOWED_LIGHTS,
+  applyParticleQuality,
   applyQuality,
   lightingOptions,
   resolveQuality,
+  shadowBudget,
   webgl2Capabilities,
 } from './quality.js';
+import { MAX_POINT_SHADOWS, MAX_SPOT_SHADOWS } from './shaders.js';
 
 const shared = JSON.parse(readFileSync(new URL('./quality-profiles.json', import.meta.url), 'utf8'));
 
@@ -23,6 +27,8 @@ const full = {
   sky: true,
   unclippedDepth: true,
   timestamps: true,
+  maxShadowedPointLights: 42,
+  maxShadowedSpotLights: 252,
 };
 
 function gl({ maxTexture = 4096, layers = 256, samples = [8, 4, 2], extensions = ['OES_texture_float_linear'] } = {}) {
@@ -73,7 +79,10 @@ describe('WebGL 2', () => {
       sky: true,
       unclippedDepth: false,
       timestamps: false,
+      maxShadowedPointLights: 4,
+      maxShadowedSpotLights: 4,
     });
+    expect([MAX_POINT_SHADOWS, MAX_SPOT_SHADOWS]).toEqual([WEBGL2_SHADOWED_LIGHTS, WEBGL2_SHADOWED_LIGHTS]);
     expect(webgl2Capabilities(gl({ samples: [2], extensions: [] }))).toMatchObject({ msaaSamples: 2, sky: false });
   });
 
@@ -129,7 +138,56 @@ describe('applying', () => {
     });
     const lighting = { sun: { shadows: { numCascades: 4 } }, shadowFilter: 'gaussian', cascadeUpdateIntervals: [], minCasterTexels: 0 };
     const before = JSON.stringify(lighting);
+    applyQuality(lighting, resolveQuality('high', webgl2Capabilities(gl())));
+    // Only the port's own shadowed-light limit.
+    const { maxShadowedPointLights, maxShadowedSpotLights, ...rest } = lighting;
+    expect(JSON.stringify(rest)).toBe(before);
+    expect([maxShadowedPointLights, maxShadowedSpotLights]).toEqual([4, 4]);
+  });
+});
+
+describe('budgets (render-engine#204)', () => {
+  test('shadowed-light budgets meet the device limit', () => {
+    // render-engine `shadowed_light_budgets_meet_the_device_limit`.
+    const caps = { ...full, maxShadowedPointLights: 4, maxShadowedSpotLights: 3 };
+    const medium = resolveQuality('medium', caps);
+    expect([medium.settings.maxShadowedPointLights, medium.settings.maxShadowedSpotLights]).toEqual([2, 3]);
+    expect(medium.degradations).toEqual([{ kind: 'shadowedLights', light: 'spot', asked: 4, got: 3 }]);
+    const high = resolveQuality('high', caps);
+    expect(high.degradations).toEqual([]);
+    expect(high.settings.maxShadowedPointLights).toBeNull();
+    const lighting = { sun: null, cascadeUpdateIntervals: [], minCasterTexels: 0, maxShadowedPointLights: Infinity, maxShadowedSpotLights: Infinity };
     applyQuality(lighting, high);
-    expect(JSON.stringify(lighting)).toBe(before);
+    expect([lighting.maxShadowedPointLights, lighting.maxShadowedSpotLights]).toEqual([4, 3]);
+    applyQuality(lighting, resolveQuality('low', caps));
+    expect([lighting.maxShadowedPointLights, lighting.maxShadowedSpotLights]).toEqual([1, 2]);
+  });
+
+  // render-engine `budgets_keep_the_nearest_shadowed_lights`: the `i`-th of `n` lights `n − i` m in
+  // front of the eye, so listed farthest first.
+  const eye = [0, 2, 5];
+  const lights = (n) => Array.from({ length: n }, (_, i) => ({ position: [0, 2, 5 - (n - i)], shadows: { nearZ: 0.1 } }));
+  const shadowed = (ls) => ls.flatMap((l, i) => (l.shadows ? [i] : []));
+
+  test('keep the nearest shadowed lights, without changing any in place', () => {
+    const points = lights(5);
+    points[2] = { ...points[2], shadows: null };
+    const kept = shadowBudget(points, 1, eye);
+    expect(shadowed(kept)).toEqual([4]);
+    expect(shadowed(points)).toEqual([0, 1, 3, 4]);
+    expect(shadowed(shadowBudget(points, 2, eye))).toEqual([3, 4]);
+    // Equally near lights keep the list order; within budget the list itself comes back.
+    const tied = lights(3).map((l) => ({ ...l, position: [1, 2, 5] }));
+    expect(shadowed(shadowBudget(tied, 2, eye))).toEqual([0, 1]);
+    expect(shadowBudget(tied, 3, eye)).toBe(tied);
+    expect(shadowBudget(tied, Infinity, eye)).toBe(tied);
+  });
+
+  test('particles take the profile share', () => {
+    const emitter = { cosmeticScale: 1 };
+    for (const [p, scale] of [['low', 0.25], ['medium', 0.5], ['high', 1]]) {
+      applyParticleQuality(emitter, resolveQuality(p, full));
+      expect(emitter.cosmeticScale).toBe(scale);
+    }
   });
 });

@@ -1,11 +1,12 @@
-// Rendering quality profiles (render-engine#202): low, medium and high settings over the existing
-// shadow options, resolved against what the WebGL 2 context supports. The same three profiles,
-// with the same values, drive render-engine's wgpu renderer (`render_engine::quality`); both are
-// checked against `quality-profiles.json`. `high` is the default and changes nothing. Game LOD,
-// vegetation density and other content policy stay the game's. Imports nothing, like
-// `backend.js`, so a page can pick a profile before it loads a renderer.
+// Rendering quality profiles (render-engine#202, #204): low, medium and high settings over the
+// existing shadow options, with budgets for shadowed point and spot lights and for cosmetic
+// particles, resolved against what the WebGL 2 context supports. The same three profiles, with the
+// same values, drive render-engine's wgpu renderer (`render_engine::quality`); both are checked
+// against `quality-profiles.json`. `high` is the default and changes nothing. Game LOD, vegetation
+// density, which effects are cosmetic and other content policy stay the game's. Imports nothing,
+// like `backend.js`, so a page can pick a profile before it loads a renderer.
 
-/** Per profile: the shadow options it sets (`quality-profiles.json`). */
+/** Per profile: the shadow options and budgets it sets (`quality-profiles.json`). */
 export const QUALITY_PROFILES = Object.freeze({
   low: Object.freeze({
     shadowMapSize: 1024,
@@ -14,6 +15,9 @@ export const QUALITY_PROFILES = Object.freeze({
     shadowFilter: 'hardware2x2',
     cascadeUpdateIntervals: Object.freeze([1, 2, 2, 2]),
     minCasterTexels: 2,
+    maxShadowedPointLights: 1,
+    maxShadowedSpotLights: 2,
+    cosmeticParticles: 0.25,
   }),
   medium: Object.freeze({
     shadowMapSize: 2048,
@@ -22,6 +26,9 @@ export const QUALITY_PROFILES = Object.freeze({
     shadowFilter: 'gaussian',
     cascadeUpdateIntervals: Object.freeze([1, 1, 2, 2]),
     minCasterTexels: 1,
+    maxShadowedPointLights: 2,
+    maxShadowedSpotLights: 4,
+    cosmeticParticles: 0.5,
   }),
   high: Object.freeze({
     shadowMapSize: 2048,
@@ -30,6 +37,9 @@ export const QUALITY_PROFILES = Object.freeze({
     shadowFilter: 'gaussian',
     cascadeUpdateIntervals: Object.freeze([1, 1, 1, 1]),
     minCasterTexels: 0,
+    maxShadowedPointLights: null,
+    maxShadowedSpotLights: null,
+    cosmeticParticles: 1,
   }),
 });
 
@@ -38,6 +48,12 @@ export const PROFILES = Object.freeze(['low', 'medium', 'high']);
 
 /** MSAA samples of the HDR pass (render-engine `SAMPLE_COUNT`). */
 export const MSAA_SAMPLES = 4;
+
+/**
+ * Shadow maps the port's lit shader samples per kind (`shaders.js` `MAX_POINT_SHADOWS` and
+ * `MAX_SPOT_SHADOWS`): at most this many point and this many spot lights cast shadows on WebGL 2.
+ */
+export const WEBGL2_SHADOWED_LIGHTS = 4;
 
 /**
  * What a WebGL 2 context offers the port, in render-engine's `Capabilities` shape. `gl` is a
@@ -55,14 +71,18 @@ export function webgl2Capabilities(gl) {
     sky: Boolean(gl.getExtension('OES_texture_float_linear')),
     unclippedDepth: false,
     timestamps: Boolean(gl.getExtension('EXT_disjoint_timer_query_webgl2')),
+    maxShadowedPointLights: WEBGL2_SHADOWED_LIGHTS,
+    maxShadowedSpotLights: WEBGL2_SHADOWED_LIGHTS,
   };
 }
 
 /**
  * The settings of `profile` (`'low'`, `'medium'` or `'high'`) within `capabilities`, with what had
- * to give, in render-engine's order: `{ profile, settings, degradations, capabilities }`. Each degradation is
- * `{ kind: 'shadowMapSize', map: 'directional' | 'point', asked, got }`,
- * `{ kind: 'perFragmentLights' }`, `{ kind: 'msaa', asked, got }` or `{ kind: 'noSky' }`.
+ * to give, in render-engine's order: `{ profile, settings, degradations, capabilities }`. Each
+ * degradation is `{ kind: 'shadowMapSize', map: 'directional' | 'point', asked, got }`,
+ * `{ kind: 'shadowedLights', light: 'point' | 'spot', asked, got }`, `{ kind: 'perFragmentLights' }`,
+ * `{ kind: 'msaa', asked, got }` or `{ kind: 'noSky' }`. A budget of `null` (no limit) meets the
+ * device's limit when applied, without a degradation.
  */
 export function resolveQuality(profile, capabilities) {
   const asked = QUALITY_PROFILES[profile];
@@ -77,6 +97,16 @@ export function resolveQuality(profile, capabilities) {
     if (settings[key] > max) {
       degradations.push({ kind: 'shadowMapSize', map, asked: settings[key], got: max });
       settings[key] = max;
+    }
+  }
+  for (const [key, light] of [
+    ['maxShadowedPointLights', 'point'],
+    ['maxShadowedSpotLights', 'spot'],
+  ]) {
+    const limit = capabilities[key];
+    if (settings[key] !== null && settings[key] > limit) {
+      degradations.push({ kind: 'shadowedLights', light, asked: settings[key], got: limit });
+      settings[key] = limit;
     }
   }
   if (!capabilities.clusteredLighting) degradations.push({ kind: 'perFragmentLights' });
@@ -108,13 +138,18 @@ export function lightingOptions(resolved, own = {}) {
 /**
  * Limits a `Lighting` (made with `lightingOptions(resolved)`) to `resolved`, like render-engine's
  * `ResolvedQuality::apply`: at most `sunCascades` cascades on its sun, each redrawn no more often
- * and dropping casters no smaller than the profile asks, and the hardware filter where it asks for
- * it. What is already cheaper stays; `high` changes nothing. Call it again after replacing
- * `lighting.sun`.
+ * and dropping casters no smaller than the profile asks, the hardware filter where it asks for it,
+ * and its shadowed-light budgets (`maxShadowedPointLights`, `maxShadowedSpotLights`; the device's
+ * limit where the profile sets none). What is already cheaper stays; `high` changes nothing but
+ * the shadowed-light limit. Call it again after replacing `lighting.sun`.
  */
 export function applyQuality(lighting, resolved) {
-  if (resolved.profile === 'high') return;
   const s = resolved.settings;
+  const caps = resolved.capabilities;
+  for (const key of ['maxShadowedPointLights', 'maxShadowedSpotLights']) {
+    lighting[key] = Math.min(lighting[key] ?? Infinity, s[key] ?? Infinity, caps[key] ?? Infinity);
+  }
+  if (resolved.profile === 'high') return;
   if (s.shadowFilter === 'hardware2x2') lighting.shadowFilter = 'hardware2x2';
   lighting.cascadeUpdateIntervals = s.cascadeUpdateIntervals.map((k, i) => Math.max(k, lighting.cascadeUpdateIntervals?.[i] ?? 1));
   lighting.minCasterTexels = Math.max(lighting.minCasterTexels ?? 0, s.minCasterTexels);
@@ -122,4 +157,31 @@ export function applyQuality(lighting, resolved) {
   if (shadows && shadows.numCascades > s.sunCascades) {
     lighting.sun = { ...lighting.sun, shadows: { ...shadows, numCascades: s.sunCascades } };
   }
+}
+
+/**
+ * Sets a `ParticleEmitter`'s cosmetic particle budget to the profile's (render-engine
+ * `ResolvedQuality::apply_particles`): an emitter described `cosmetic: true` then keeps
+ * `cosmeticParticles` of its spawns; the others are untouched. For every emitter, once, or again
+ * after changing profile.
+ */
+export function applyParticleQuality(emitter, resolved) {
+  emitter.cosmeticScale = resolved.settings.cosmeticParticles;
+}
+
+/**
+ * `lights` with the shadows of all but the `max` shadowed lights nearest to `eye` (`[x, y, z]`;
+ * equally near ones in list order) left out, as render-engine's `ResolvedQuality::apply` leaves
+ * them out. Returns `lights` itself when every shadow stays; never changes a light in place.
+ * `Lighting` applies its budgets with it each frame.
+ */
+export function shadowBudget(lights, max, eye) {
+  const shadowed = lights.flatMap((l, i) => (l.shadows ? [i] : []));
+  if (shadowed.length <= max) return lights;
+  const distance = (i) => {
+    const p = lights[i].position;
+    return (p[0] - eye[0]) ** 2 + (p[1] - eye[1]) ** 2 + (p[2] - eye[2]) ** 2;
+  };
+  const kept = new Set(shadowed.sort((a, b) => distance(a) - distance(b) || a - b).slice(0, max));
+  return lights.map((l, i) => (l.shadows && !kept.has(i) ? { ...l, shadows: null } : l));
 }
