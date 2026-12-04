@@ -155,7 +155,11 @@ upgrade that changes a default shows up as a deliberate scenario change:
   and tangents per vertex and leaves the interpolated normal unnormalised for the shadow
   biases, as Bevy does. Mirrored instances get a clockwise pipeline instead of Bevy's
   `winding_corrected_front_facing`; for double-sided materials the two agree, and single-sided
-  mirrored meshes keep their outside faces;
+  mirrored meshes keep their outside faces. `procedural_materials` and
+  `procedural_materials_low_sun` ([#210](https://github.com/moritzbrantner/render-engine/issues/210))
+  load asset-tooling's procedural PBR materials the same way: a material board
+  (`assets/materials/`) whose base colour, normal and ORM maps are the pinned kit's own mip level
+  at 256 px, under the `textured_props` light and under a low sun in the atmosphere;
 - time-of-day sky: an `Atmosphere::earth` with `ScatteringMedium::earth(256, 256)` (placed by
   Bevy's hook 6 360 km below the origin), `AtmosphereSettings::default()` (LUT mode) and an
   `AtmosphereEnvironmentMapLight` (128², intensity 1) on the camera, a `SunDisk` on each

@@ -1,0 +1,76 @@
+{
+  "adapter": "NVIDIA GeForce RTX 3060 Ti (Vulkan)",
+  "kit": {
+    "release": "procedural-materials",
+    "tar_sha256": "3f465825c0bc822139cb69633c4aea3d4960a5648564ec4ab821f05e6fc57315"
+  },
+  "materials": [
+    "procedural.stone.rock",
+    "procedural.stone.cobble",
+    "procedural.wood.bark.oak",
+    "procedural.wood.planks.oak",
+    "procedural.cloth.linen",
+    "procedural.cloth.wool"
+  ],
+  "oracle_scenarios": [
+    "procedural_materials",
+    "procedural_materials_low_sun"
+  ],
+  "schema": "render-engine-material-showcase-v1",
+  "shots": [
+    {
+      "encoding": "rgba8",
+      "height": 720,
+      "id": "studio",
+      "image": "studio.jpg",
+      "title": "Studio: a raking 10 000 lx sun at 25° and the Tiergarten environment map (the oracle's procedural_materials)",
+      "variant": "default",
+      "width": 1280
+    },
+    {
+      "encoding": "rgba8",
+      "height": 720,
+      "id": "noon",
+      "image": "noon.jpg",
+      "title": "Noon: the sun at 60° under Bevy's atmosphere and its environment light",
+      "variant": "default",
+      "width": 1280
+    },
+    {
+      "encoding": "rgba8",
+      "height": 720,
+      "id": "low_sun",
+      "image": "low_sun.jpg",
+      "title": "Low sun: 10° under Bevy's atmosphere, the relief of the normal maps (the oracle's procedural_materials_low_sun)",
+      "variant": "default",
+      "width": 1280
+    },
+    {
+      "encoding": "rgba8",
+      "height": 720,
+      "id": "closeup.default",
+      "image": "closeup.default.jpg",
+      "title": "Close-up, variant default: the wool from 1 m, studio light",
+      "variant": "default",
+      "width": 1280
+    },
+    {
+      "encoding": "rgba8",
+      "height": 720,
+      "id": "closeup.2048-normal",
+      "image": "closeup.2048-normal.jpg",
+      "title": "Close-up, variant 2048-normal: the wool from 1 m, studio light",
+      "variant": "2048-normal",
+      "width": 1280
+    },
+    {
+      "encoding": "rgba8",
+      "height": 720,
+      "id": "closeup.1024",
+      "image": "closeup.1024.jpg",
+      "title": "Close-up, variant 1024: the wool from 1 m, studio light",
+      "variant": "1024",
+      "width": 1280
+    }
+  ]
+}
