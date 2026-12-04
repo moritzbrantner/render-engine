@@ -679,6 +679,7 @@ mod tests {
             }),
             fog: false,
             active: true,
+            cosmetic: false,
         });
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         world.step_particles(&mut encoder, 1.0 / 64.0, None);

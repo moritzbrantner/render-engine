@@ -358,10 +358,11 @@ impl ShooterShowcase {
                 render_engine_web::timing::frame_times(
                     gpu,
                     &mut viewport,
-                    &state.world,
+                    &mut state.world,
                     &scene,
                     &[],
                     frames,
+                    None,
                 )
                 .await
             })

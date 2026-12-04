@@ -516,6 +516,7 @@ let sparks = world.add_emitter(&Emitter {
     fog: false,                              // true: the scene's distance fog applies
     blend: ParticleBlend::Add,               // or ParticleBlend::Alpha (emitters back to front)
     active: true,
+    cosmetic: true,                          // ambient effect: thinned by a quality profile's budget
 });
 world.set_emitter_transform(sparks, torch.world_from_local);   // where new particles spawn
 
@@ -538,6 +539,10 @@ world.step_particles(&mut encoder, dt, None);
   `Renderer::read_cluster_diagnostic`: natively the future completes on its first poll
   (`pollster::block_on`), in the browser once the GPU has written the counts (#129).
 - **Limits.** At most 8 init modifiers per emitter and 8 keys per gradient.
+- **Cosmetic budget.** `cosmetic: true` marks an effect the game does not depend on. Such an
+  emitter spawns only `World::set_cosmetic_particle_scale` (a quality profile's
+  `cosmetic_particles`, [Quality profiles](#quality-profiles-202)) of what its spawner and bursts
+  ask for; the others always spawn everything.
 - **Velocity cones.** `InitModifier::VelocityCone { direction, spread, speed }` throws each
   particle in a direction uniform over a cone of half-angle `spread` radians around
   `direction` (up to π, the whole sphere) at `speed`. asset-tooling's burst presets
@@ -733,16 +738,18 @@ both reasons for the page to show.
 
 ### Quality profiles (#202)
 
-Three profiles (`low`, `medium`, `high`) limit existing shadow options. A profile is chosen
-independently of the backend and resolved against the device: native and WebGPU through
+Three profiles (`low`, `medium`, `high`) limit existing shadow options and set budgets for
+shadowed lights and cosmetic particles (#204, [Quality budgets](quality-budgets.md)). A profile is
+chosen independently of the backend and resolved against the device: native and WebGPU through
 `render_engine::quality`, WebGL 2 through `@moritzbrantner/three-lighting/quality`. Both read the
 same values (`packages/three-lighting/quality-profiles.json`; a test on each side keeps them equal).
 
 - **High** is the default and keeps the scene as built. With the renderer's defaults, those are
   Bevy's, the frames the oracle gates; its column lists those defaults.
-- **Medium and low** trade shadow detail for GPU time.
-- **Not here:** game LOD, vegetation density, draw distance and particle budgets stay the game's
-  (D7). MSAA stays 4× on every profile.
+- **Medium and low** trade shadow detail, shadows of far lights and cosmetic particles for GPU
+  time (and, on WebGL 2, CPU time).
+- **Not here:** game LOD, vegetation density, draw distance and which effects are cosmetic stay
+  the game's (D7). MSAA stays 4× on every profile.
 
 | Setting | Low | Medium | High |
 | --- | --- | --- | --- |
@@ -752,6 +759,9 @@ same values (`packages/three-lighting/quality-profiles.json`; a test on each sid
 | Shadow filter (`Camera::shadow_filter`) | `Hardware2x2` | `Gaussian` | `Gaussian` |
 | Redraw every k frames, per cascade (`SunShadows::cascade_update_intervals`) | 1, 2, 2, 2 | 1, 1, 2, 2 | 1, 1, 1, 1 |
 | Smallest caster, in cascade texels (`SunShadows::min_caster_texels`) | 2 | 1 | 0 |
+| Point lights keeping their shadows, nearest first (`max_shadowed_point_lights`) | 1 | 2 | no limit |
+| Spot lights keeping their shadows, nearest first (`max_shadowed_spot_lights`) | 2 | 4 | no limit |
+| Share of spawns cosmetic emitters keep (`cosmetic_particles`) | 0.25 | 0.5 | 1 |
 
 ```rust
 use render_engine::quality::QualityProfile;
@@ -760,17 +770,19 @@ let quality = QualityProfile::Medium.resolve(&renderer.capabilities());
 for d in &quality.degradations {
     log::info!("render quality: {d}"); // what this device could not do
 }
+quality.apply_particles(&mut world); // once: emitters with `cosmetic: true` spawn fewer
 // Each frame, after building the scene:
 quality.apply(&mut scene);
 ```
 
 ```js
-import { applyQuality, lightingOptions, resolveQuality, webgl2Capabilities } from '@moritzbrantner/three-lighting/quality';
+import { applyParticleQuality, applyQuality, lightingOptions, resolveQuality, webgl2Capabilities } from '@moritzbrantner/three-lighting/quality';
 
 const quality = resolveQuality('medium', webgl2Capabilities(renderer.getContext()));
 const lighting = new Lighting(luts, lightingOptions(quality)); // or lightingOptions(quality, ownSizes)
 lighting.sun = sun;
 applyQuality(lighting, quality); // again after replacing lighting.sun
+for (const emitter of emitters) applyParticleQuality(emitter, quality); // `cosmetic: true` ones spawn fewer
 ```
 
 `Renderer::capabilities()` (and `webgl2Capabilities` on WebGL 2) reports what the profiles and the
@@ -778,28 +790,35 @@ renderer depend on:
 - the largest texture and texture array;
 - MSAA samples for the HDR target;
 - clustered lights, GPU culling and the sky;
-- unclipped shadow depth and timestamps.
+- unclipped shadow depth and timestamps;
+- how many point and spot lights can cast shadows: from the texture array layers natively and on
+  WebGPU, 4 of each on WebGL 2.
 
 Resolving names every way the device makes a profile give, in the same order on both sides:
 
 | Degradation | When | What happens |
 | --- | --- | --- |
 | Shadow map size | It exceeds the largest texture | The map is clamped to that limit. |
+| Shadowed lights | A budget exceeds what the device can shadow | The budget is that limit. `high` asks for no limit, so the limit applies without a degradation. |
 | Per-fragment lights | Clustered assignment is unsupported | Always the case on WebGL 2. |
 | MSAA | The device offers fewer than 4 samples for half-float targets | WebGL 2 only; three.js clamps the samples. |
 | No sky | No filterable 32-bit float textures | The scene must leave `sky` out. |
 
 Applying only limits the options above, and a scene already cheaper on one keeps its own value.
 That means maps no larger, no more cascades, cascades redrawn no more often, casters dropped from
-no smaller a size, and the hardware filter where the profile asks for it. `high` changes nothing
-but clamping shadow maps to the texture limit. The cascades' distances and every other value stay
-the scene's.
+no smaller a size, and the hardware filter where the profile asks for it. Shadows are turned off
+on the lights beyond the budgets, farthest from the camera first; the lights stay. `high` changes
+nothing but clamping shadow maps to the texture limit and shadowed lights to the device's limit.
+The cascades' distances and every other value stay the scene's. The cosmetic particle budget
+applies to the world (three-lighting: each emitter), not to the scene, so it is set once.
 
 Evidence:
 - `cargo run --release --example scale_frame -- --quality low` times a profile at Greyhaven's
   scale.
 - `oracle -- --quality-bench` writes each lighting scenario at each profile, with its FLIP
   against Bevy and its GPU time. It is captures, not a gate.
+- `scripts/budget-bench.sh` times the budgets per profile natively, on WebGPU and on WebGL 2
+  ([Quality budgets](quality-budgets.md), with the visual differences).
 - `scripts/browser-backends.sh` starts each backend forced at `low`.
 
 ## Browser (WebGPU)

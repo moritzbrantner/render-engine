@@ -51,6 +51,13 @@ name = "material_bench"
 path = "examples/material_bench/main.rs"
 crate-type = ["cdylib"]
 
+# The quality profiles' budgets (#204, `web/budget/`, `scripts/budget-bench.sh`):
+# `examples/budget_scene/scene.rs` timed like the native `budget_frame`.
+[[example]]
+name = "budget_bench"
+path = "examples/budget_bench/main.rs"
+crate-type = ["cdylib"]
+
 [dev-dependencies]
 glam = "=0.34.3"
 serde_json = "=1.0.154"

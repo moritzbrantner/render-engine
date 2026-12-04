@@ -32,7 +32,16 @@ pub async fn run(width: u32, height: u32, frames: u32) -> Result<String, JsValue
     let world_ms = now() - start;
     let mut viewport = Viewport::new(&gpu.renderer, width, height);
     let units = built.units(0);
-    let t = timing::frame_times(&gpu, &mut viewport, &world, &built.scene, &units, frames).await?;
+    let t = timing::frame_times(
+        &gpu,
+        &mut viewport,
+        &mut world,
+        &built.scene,
+        &units,
+        frames,
+        None,
+    )
+    .await?;
     let w = viewport.work();
     let info = gpu.adapter.get_info();
     let (errors, first_error) = gpu.errors();
@@ -95,7 +104,7 @@ pub async fn calibrate(
             })
     });
 
-    let benches: Vec<_> = SIZES
+    let mut benches: Vec<_> = SIZES
         .iter()
         .map(|&n| {
             let mut world = World::new(renderer);
@@ -134,7 +143,7 @@ pub async fn calibrate(
                     break;
                 }
                 let (_, world, scene, units) = benches
-                    .iter()
+                    .iter_mut()
                     .find(|b| b.0 == step.workload)
                     .expect("a bench per workload");
                 let mut viewport = Viewport::new(renderer, width, height);
@@ -145,8 +154,8 @@ pub async fn calibrate(
                 viewport
                     .set_culling(renderer, culling)
                     .map_err(|e| JsValue::from_str(&e.to_string()))?;
-                let t =
-                    timing::frame_times(&gpu, &mut viewport, world, scene, units, FRAMES).await?;
+                let t = timing::frame_times(&gpu, &mut viewport, world, scene, units, FRAMES, None)
+                    .await?;
                 let frames: Vec<FrameSample> = t
                     .frame_cpu_ms
                     .iter()
