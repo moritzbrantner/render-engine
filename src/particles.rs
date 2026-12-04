@@ -320,6 +320,11 @@ pub struct Emitter {
     pub blend: ParticleBlend,
     /// Whether the spawner runs; an inactive emitter keeps simulating its particles.
     pub active: bool,
+    /// Cosmetic (#204): the consumer marks effects the game does not depend on (ambient dust,
+    /// embers, mist), and only these spawn fewer under a quality profile's particle budget
+    /// ([`World::set_cosmetic_particle_scale`](crate::world::World::set_cosmetic_particle_scale)).
+    /// `false` always spawns what the spawner and bursts ask for.
+    pub cosmetic: bool,
 }
 
 impl Emitter {
@@ -491,6 +496,8 @@ pub(crate) struct EmitterState {
     pub bursts: Vec<(u32, Mat4)>,
     /// First slot of the emitter's range in the pool, once a step has allocated it.
     pub base: Option<u32>,
+    /// The fraction of a spawn the cosmetic particle budget has not yet let through.
+    budget_carry: f32,
 }
 
 impl EmitterState {
@@ -503,18 +510,27 @@ impl EmitterState {
             spawn_count: 0,
             bursts: Vec::new(),
             base: None,
+            budget_carry: 0.0,
         }
     }
 
     /// The CPU half of a step of `dt` seconds: the spawner's count and the seed the GPU step
     /// uses, after which the seed chain moves on (active or not, as hanabi's). The triggered
-    /// bursts count towards [`EmitterState::spawn_count`]; the caller takes them.
-    pub fn tick(&mut self, dt: f32) -> (u32, u32) {
-        let spawn = if self.desc.active {
+    /// bursts count towards [`EmitterState::spawn_count`]; the caller takes them. A cosmetic
+    /// emitter keeps `cosmetic_scale` of each burst and then of the spawner's count
+    /// ([`EmitterState::thin`]).
+    pub fn tick(&mut self, dt: f32, cosmetic_scale: f32) -> (u32, u32) {
+        let mut spawn = if self.desc.active {
             self.spawner.tick(&self.desc.spawner, dt)
         } else {
             0
         };
+        if self.desc.cosmetic && cosmetic_scale < 1.0 {
+            for burst in &mut self.bursts {
+                burst.0 = thin(&mut self.budget_carry, burst.0, cosmetic_scale);
+            }
+            spawn = thin(&mut self.budget_carry, spawn, cosmetic_scale);
+        }
         self.spawn_count = spawn + self.bursts.iter().map(|b| b.0).sum::<u32>();
         let seed = self.seed;
         self.seed = next_seed(seed);
@@ -522,11 +538,56 @@ impl EmitterState {
     }
 }
 
+/// `scale` of `count` spawns, the fraction left over carried to the next (in f32, as
+/// three-lighting's `ParticleEmitter`): over many steps a cosmetic emitter spawns `scale` of
+/// what it asks for, as evenly as whole particles allow.
+fn thin(carry: &mut f32, count: u32, scale: f32) -> u32 {
+    *carry += count as f32 * scale.max(0.0);
+    let kept = carry.floor();
+    *carry -= kept;
+    kept as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const DT: f32 = 1.0 / 64.0;
+
+    #[test]
+    fn the_cosmetic_budget_thins_bursts_then_the_spawner() {
+        let mut desc = emitter(64, Spawner::rate(64.0));
+        let mut gameplay = EmitterState::new(&desc);
+        desc.cosmetic = true;
+        let mut cosmetic = EmitterState::new(&desc);
+        // A gameplay emitter ignores the budget.
+        assert_eq!(gameplay.tick(DT, 0.25).0, 1);
+        // One spawn a step at a quarter: one every fourth step.
+        let spawned: Vec<u32> = (0..8).map(|_| cosmetic.tick(DT, 0.25).0).collect();
+        assert_eq!(spawned, [0, 0, 0, 1, 0, 0, 0, 1]);
+        // Bursts first, in order, sharing the carry with the spawner.
+        cosmetic.bursts = vec![(10, Mat4::IDENTITY), (3, Mat4::IDENTITY)];
+        let (spawn, _) = cosmetic.tick(DT, 0.5);
+        assert_eq!(
+            cosmetic.bursts.iter().map(|b| b.0).collect::<Vec<_>>(),
+            [5, 1]
+        );
+        assert_eq!((spawn, cosmetic.spawn_count), (1, 7));
+        // At full scale nothing changes, and the seed chain never does.
+        let mut full = EmitterState::new(&desc);
+        full.bursts = vec![(10, Mat4::IDENTITY)];
+        desc.cosmetic = false;
+        assert_eq!(full.tick(DT, 1.0), EmitterState::new(&desc).tick(DT, 1.0));
+        assert_eq!(full.spawn_count, 11);
+    }
+
+    #[test]
+    fn thinning_keeps_the_share_over_many_steps() {
+        let mut carry = 0.0;
+        let kept: u32 = (0..1000).map(|_| thin(&mut carry, 7, 0.25)).sum();
+        assert_eq!(kept, 1750);
+        assert_eq!(thin(&mut 0.0, 100, 0.0), 0);
+    }
 
     #[test]
     fn pcg_hash_matches_hanabi() {
@@ -581,6 +642,7 @@ mod tests {
             fog: false,
             blend: ParticleBlend::Alpha,
             active: true,
+            cosmetic: false,
         }
     }
 

@@ -471,6 +471,12 @@ export class Lighting {
    * is below this many of the cascade's texels casts nothing there (default 0: every caster).
    */
   minCasterTexels: number;
+  /**
+   * Shadowed-light budgets (render-engine#204, set by `applyQuality`): at most this many point and
+   * spot lights keep their shadows, the nearest to the camera first (default `Infinity`).
+   */
+  maxShadowedPointLights: number;
+  maxShadowedSpotLights: number;
   /** Presentation time in seconds (render-engine `Scene::time`): WaterMaterial ripples move with it. */
   time: number;
   /**

@@ -181,6 +181,7 @@ export function emitterDescription(desc) {
     fog: false,
     blend: 'alpha',
     active: true,
+    cosmetic: false,
     ...desc,
   };
   // A repeating spawner whose cycles take no time would never finish its tick.
@@ -511,6 +512,13 @@ export class ParticleEmitter extends Mesh {
     this.bursts = [];
     /** Particles the spawner and bursts asked for in the last step. */
     this.spawnCount = 0;
+    /**
+     * The cosmetic particle budget (render-engine `World::set_cosmetic_particle_scale`; see
+     * `applyParticleQuality`): with `cosmetic: true` the emitter keeps this share (0 to 1) of its
+     * spawns, the fraction carried from step to step. 1 keeps every one.
+     */
+    this.cosmeticScale = 1;
+    this.budgetCarry = 0;
     this.setEmitter(desc);
     this.seed = this.desc.seed >>> 0;
   }
@@ -648,6 +656,16 @@ export class ParticleEmitter extends Mesh {
     // A burst per entry at its transform, then the spawner's, each taking the next dead rows.
     const entries = [...this.bursts, [spawn, this.transform]];
     this.bursts = [];
+    // The cosmetic particle budget (render-engine `EmitterState::tick`): bursts, then the spawner.
+    const scale = f32(this.cosmeticScale);
+    if (d.cosmetic && scale < 1) {
+      for (const entry of entries) {
+        this.budgetCarry = f32(this.budgetCarry + f32(f32(entry[0]) * Math.max(scale, 0)));
+        const kept = Math.floor(this.budgetCarry);
+        this.budgetCarry = f32(this.budgetCarry - kept);
+        entry[0] = kept;
+      }
+    }
     this.spawnCount = entries.reduce((n, [count]) => n + count, 0);
     let rowOffset = 0;
     for (const [count, transform] of entries) {

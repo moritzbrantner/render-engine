@@ -63,6 +63,8 @@ export interface EmitterDescription {
   fog?: boolean;
   blend?: 'add' | 'alpha';
   active?: boolean;
+  /** Cosmetic: spawns only `cosmeticScale` of what it asks for (render-engine#204, `applyParticleQuality`). */
+  cosmetic?: boolean;
 }
 
 /** render-engine `ParticleState`, world space. */
@@ -99,6 +101,8 @@ export class ParticleEmitter extends Mesh {
   readonly seed: number;
   /** Particles the spawner and bursts asked for in the last step. */
   readonly spawnCount: number;
+  /** The share (0 to 1) of its spawns a `cosmetic` emitter keeps (default 1; `applyParticleQuality`). */
+  cosmeticScale: number;
   readonly aliveCount: number;
   setEmitter(desc: EmitterDescription): void;
   setTransform(worldFromEmitter: Matrix4): void;

@@ -488,6 +488,7 @@ fn burst(
         lighting: None,
         fog: false,
         active: true,
+        cosmetic: false,
     }
 }
 
@@ -571,6 +572,7 @@ fn fire(puff: TextureId, seed: u32) -> Emitter {
         lighting: None,
         fog: true,
         active: true,
+        cosmetic: false,
     }
 }
 
@@ -611,6 +613,7 @@ fn embers(seed: u32) -> Emitter {
         lighting: None,
         fog: true,
         active: true,
+        cosmetic: false,
     }
 }
 
@@ -654,6 +657,7 @@ fn smoke(puff: TextureId, seed: u32) -> Emitter {
         lighting: Some(ParticleLighting::diffuse()),
         fog: true,
         active: true,
+        cosmetic: false,
     }
 }
 
@@ -719,6 +723,7 @@ fn precipitation(
         lighting: Some(ParticleLighting::diffuse()),
         fog: true,
         active: true,
+        cosmetic: false,
     }
 }
 
@@ -764,6 +769,7 @@ fn mist(puff: TextureId, count: u32, half: Vec3, color: Vec4, size: f32, seed: u
         lighting: Some(ParticleLighting::diffuse()),
         fog: true,
         active: true,
+        cosmetic: false,
     }
 }
 
@@ -805,6 +811,7 @@ fn waterfall(puff: TextureId, width: f32, seed: u32) -> Emitter {
         lighting: Some(ParticleLighting::diffuse()),
         fog: true,
         active: true,
+        cosmetic: false,
     }
 }
 
@@ -854,6 +861,7 @@ fn magic_cloud(count: u32, radius: f32, seed: u32) -> Emitter {
         lighting: None,
         fog: true,
         active: true,
+        cosmetic: false,
     }
 }
 

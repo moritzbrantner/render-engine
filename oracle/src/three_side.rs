@@ -533,6 +533,7 @@ fn emitter_json(d: &particles::Emitter, textures: &[TextureId]) -> Value {
             particles::ParticleBlend::Alpha => "alpha",
         },
         "active": d.active,
+        "cosmetic": d.cosmetic,
     })
 }
 

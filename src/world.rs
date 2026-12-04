@@ -318,6 +318,8 @@ pub struct World {
     skins: Slots<Vec<Mat4>>,
     emitters: Slots<EmitterState>,
     particles: ParticlePool,
+    /// [`World::set_cosmetic_particle_scale`].
+    cosmetic_particle_scale: f32,
     /// The cluster meshes' hierarchies as the GPU reads them (`CutSelection::Gpu`).
     cut_tables: crate::cut_tables::CutTables,
     instances: Slots<Instance>,
@@ -417,6 +419,7 @@ impl World {
                 renderer.queue(),
                 renderer.sim_pipelines(),
             ),
+            cosmetic_particle_scale: 1.0,
             instances: Slots::new(),
             instance_ticks: Vec::new(),
             tick: 0,
@@ -894,6 +897,24 @@ impl World {
         self.particles.set_particles(encoder, id.0, e, particles);
     }
 
+    /// The cosmetic particle budget (#204): from the next [`World::step_particles`], emitters
+    /// marked [`Emitter::cosmetic`] spawn `scale` (0 to 1) of what their spawners and bursts ask
+    /// for, the fraction carried from step to step; the others are untouched. 1, the default,
+    /// spawns everything. A quality profile sets it
+    /// ([`ResolvedQuality::apply_particles`](crate::quality::ResolvedQuality::apply_particles)).
+    pub fn set_cosmetic_particle_scale(&mut self, scale: f32) {
+        self.cosmetic_particle_scale = if scale.is_nan() {
+            1.0
+        } else {
+            scale.clamp(0.0, 1.0)
+        };
+    }
+
+    /// [`World::set_cosmetic_particle_scale`].
+    pub fn cosmetic_particle_scale(&self) -> f32 {
+        self.cosmetic_particle_scale
+    }
+
     /// Particles the emitter's spawner and triggered bursts asked for in the last step (hanabi
     /// `EffectSpawner::spawn_count`); spawns beyond its capacity are dropped on the GPU.
     pub fn spawn_count(&self, id: EmitterId) -> u32 {
@@ -935,7 +956,13 @@ impl World {
             .iter_mut()
             .enumerate()
             .filter_map(|(i, e)| Some((i as u32, e.as_mut()?)));
-        self.particles.step(encoder, emitters, dt, timestamps);
+        self.particles.step(
+            encoder,
+            emitters,
+            dt,
+            self.cosmetic_particle_scale,
+            timestamps,
+        );
     }
 
     fn emitters_mut(&mut self, id: EmitterId) -> &mut EmitterState {
