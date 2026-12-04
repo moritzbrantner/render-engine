@@ -17,7 +17,7 @@
 use crate::{
     particle_sim::{COUNTER_BYTES, QUAD_BYTES},
     particles::{Emitter, Orient, ParticleBlend, TextureMapping},
-    renderer::{DEPTH_FORMAT, Growable, HDR_FORMAT, SAMPLE_COUNT},
+    renderer::{DEPTH_FORMAT, Growable, HDR_FORMAT, SAMPLE_COUNT, TrackedPass},
     world::{TextureId, World},
 };
 use bytemuck::{Pod, Zeroable};
@@ -485,13 +485,13 @@ impl ParticleFrame {
     /// Draws the prepared emitters' particles into the main pass (MSAA HDR colour and depth), or,
     /// with a soft emitter, into the particle pass (depth read-only). Shaded emitters bind the
     /// lit pass's `frame` and `lighting` groups.
-    pub fn draw(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        pipelines: &ParticlePipelines,
-        world: &World,
-        frame: &wgpu::BindGroup,
-        lighting: Option<&wgpu::BindGroup>,
+    pub(crate) fn draw<'r>(
+        &'r self,
+        pass: &mut TrackedPass<'_, 'r, '_>,
+        pipelines: &'r ParticlePipelines,
+        world: &'r World,
+        frame: &'r wgpu::BindGroup,
+        lighting: Option<&'r wgpu::BindGroup>,
     ) {
         let (quads, args) = world.particle_pool().draw_buffers();
         // Emitters are drawn in depth order; consecutive ones often share a pipeline and a
@@ -503,10 +503,10 @@ impl ParticleFrame {
             // Shaded pipelines put the particle groups after the lit pass's two.
             let first = if v.shaded { 2 } else { 0 };
             if pipeline != Some(v) {
-                pass.set_pipeline(&pipelines.pipelines[v.index()]);
+                pass.pipeline(&pipelines.pipelines[v.index()]);
                 if v.shaded {
-                    pass.set_bind_group(0, frame, &[]);
-                    pass.set_bind_group(1, lighting, &[]);
+                    pass.bind_group(0, Some(frame), &[]);
+                    pass.bind_group(1, lighting, &[]);
                 }
                 if pipeline.is_none_or(|p: Variant| p.shaded != v.shaded) {
                     texture = None;
@@ -518,13 +518,13 @@ impl ParticleFrame {
             } else {
                 &self.group
             };
-            pass.set_bind_group(first, view.as_ref(), &[(i as u64 * EMITTER_STRIDE) as u32]);
+            pass.bind_group(first, view.as_ref(), &[(i as u64 * EMITTER_STRIDE) as u32]);
             if texture != Some(d.texture) {
-                pass.set_bind_group(first + 1, world.particle_texture(d.texture), &[]);
+                pass.bind_group(first + 1, Some(world.particle_texture(d.texture)), &[]);
                 texture = Some(d.texture);
             }
             let start = u64::from(d.base) * QUAD_BYTES;
-            pass.set_vertex_buffer(
+            pass.vertex_buffer(
                 0,
                 quads.slice(start..start + u64::from(d.capacity) * QUAD_BYTES),
             );

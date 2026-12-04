@@ -4,7 +4,7 @@
 
 use crate::{Gpu, now};
 use render_engine::{
-    renderer::{FrameTimestamps, Viewport},
+    renderer::{EncodeWork, FrameTimestamps, StateCalls, Viewport},
     scene::{MAX_CASCADES, Scene},
     wgpu,
     world::{Instance, World},
@@ -35,12 +35,36 @@ pub struct FrameTimes {
     /// `Headless::gpu_frame_times` gives them natively. Staggered cascades vary the number of
     /// shadow passes from frame to frame.
     pub passes: Vec<Vec<f64>>,
+    /// What the last timed frame's `encode` recorded: its draws and state calls.
+    pub encoded: EncodeWork,
     /// With `particle_dt`, the particle simulation pass's GPU time (median), which `gpu_ms`
     /// includes; else `None`.
     pub particles_ms: Option<f64>,
     /// Per timed frame, its CPU milliseconds: `prepare`, `encode` with `finish`, and `submit`
     /// (what `calibration::FrameSample::cpu_ms` records).
     pub frame_cpu_ms: Vec<f64>,
+}
+
+/// What `encode` recorded, as JSON: draws, and the state calls made and left out by kind, as
+/// `examples/scale_frame.rs` prints them natively (#221).
+pub fn encode_calls(e: &EncodeWork) -> String {
+    let kinds = |c: &StateCalls| {
+        format!(
+            "{{\"pipelines\":{},\"bindGroups\":{},\"vertexBuffers\":{},\"indexBuffers\":{},\"total\":{}}}",
+            c.pipelines,
+            c.bind_groups,
+            c.vertex_buffers,
+            c.index_buffers,
+            c.total()
+        )
+    };
+    format!(
+        "{{\"passes\":{},\"draws\":{},\"set\":{},\"skipped\":{}}}",
+        e.passes,
+        e.draws,
+        kinds(&e.set),
+        kinds(&e.skipped)
+    )
 }
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -156,6 +180,7 @@ pub async fn frame_times(
     let (mut gpu_ms, mut prepare, mut encode, mut submit) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut passes = Vec::new();
+    let mut encoded = EncodeWork::default();
     let mut particles = Vec::new();
     let mut frame_cpu_ms = Vec::new();
     let timed = now();
@@ -182,7 +207,7 @@ pub async fn frame_times(
             if let Some(dt) = particle_dt {
                 world.step_particles(&mut encoder, dt, frame_stamps(0));
             }
-            renderer.encode(&mut encoder, viewport, world, &view, frame_stamps(sim));
+            encoded = renderer.encode(&mut encoder, viewport, world, &view, frame_stamps(sim));
             if f + 1 == n
                 && let Some((query_set, resolve)) = &stamps
             {
@@ -223,6 +248,7 @@ pub async fn frame_times(
     }
     Ok(FrameTimes {
         passes,
+        encoded,
         particles_ms: (timestamps && sim > 0).then(|| median(particles)),
         frame_cpu_ms,
         frames,

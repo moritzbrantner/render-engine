@@ -540,3 +540,101 @@ fn set_material_rebuilds_only_for_new_textures() {
         "a new texture behind the handle"
     );
 }
+
+/// What `Renderer::encode` records (#221), counted by the `EncodeWork` it returns: draws of
+/// different meshes bind nothing in between, because unskinned and skinned meshes each share
+/// mesh buffers; each pass binds the state its draws read once; an unchanged frame records the
+/// same calls.
+#[test]
+fn encode_binds_shared_mesh_buffers_once_per_pass_however_many_meshes() {
+    let mut f = Fixture::new();
+    let scene = scene(Lights::SunShadows);
+    let mut skinned = MeshData::shape(Shape::Cuboid(Vec3::ONE));
+    skinned.joints = vec![[0; 4]; skinned.positions.len()];
+    skinned.weights = vec![glam::Vec4::X; skinned.positions.len()];
+    let plain = MeshData::shape(Shape::Cuboid(Vec3::ONE));
+    let skin = f.world.add_skin(&[Mat4::IDENTITY]);
+    let view = f
+        .gpu
+        .device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: render_engine::headless::COLOR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    let mut viewport = f.viewport();
+    let mut encode = |f: &Fixture, instances: &[Instance]| {
+        f.prepare(&mut viewport, &scene, instances);
+        let mut encoder = f.gpu.device.create_command_encoder(&Default::default());
+        let work = f
+            .gpu
+            .renderer()
+            .encode(&mut encoder, &viewport, &f.world, &view, None);
+        f.gpu.queue.submit([encoder.finish()]);
+        work
+    };
+    for (data, skin) in [(&plain, None), (&skinned, Some(skin))] {
+        let mut by_meshes = Vec::new();
+        for meshes in [1, 32] {
+            let ids: Vec<MeshId> = (0..meshes).map(|_| f.world.add_mesh(data)).collect();
+            let instances: Vec<Instance> = f
+                .instances(64, 64)
+                .into_iter()
+                .enumerate()
+                .map(|(i, instance)| Instance {
+                    mesh: ids[i % ids.len()],
+                    skin,
+                    ..instance
+                })
+                .collect();
+            let work = encode(&f, &instances);
+            assert_eq!(encode(&f, &instances), work, "an unchanged frame");
+            by_meshes.push(work);
+            for id in ids {
+                f.world.remove_mesh(id);
+            }
+        }
+        let [one, many] = by_meshes[..] else {
+            unreachable!()
+        };
+        let kind = if skin.is_some() {
+            "skinned"
+        } else {
+            "unskinned"
+        };
+        assert!(
+            many.draws > one.draws,
+            "{kind}: a draw per mesh and material"
+        );
+        assert_eq!(
+            (many.passes, many.set, many.skipped),
+            (one.passes, one.set, one.skipped),
+            "{kind}: the same state calls for 1 and 32 meshes"
+        );
+        // Per pass at most the four streams and the indices; the tone mapping and blit
+        // passes bind no mesh.
+        assert!(
+            many.set.vertex_buffers <= 4 * (many.passes - 2),
+            "{kind}: {many:?}"
+        );
+        assert!(
+            many.set.index_buffers <= many.passes - 2,
+            "{kind}: {many:?}"
+        );
+        // A pass starts with nothing bound: each binds its own pipeline and groups again,
+        // whatever the pass before it left bound.
+        assert!(many.set.pipelines >= many.passes, "{kind}: {many:?}");
+        assert!(many.set.bind_groups >= many.passes, "{kind}: {many:?}");
+        assert_eq!(many.skipped.pipelines, 0, "{kind}: {many:?}");
+    }
+}

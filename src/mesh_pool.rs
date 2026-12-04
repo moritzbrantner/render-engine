@@ -1,9 +1,10 @@
 //! Shared vertex and index buffers for a world's meshes (#197; Bevy's `MeshAllocator` slabs).
-//! Unskinned meshes share one slab, a set of buffers per vertex stream plus one for indices,
-//! each mesh a range of vertices and of indices in it. Consecutive draws of different meshes then
-//! bind their buffers once, not per draw. Skinned meshes, which have a stream more, and meshes
-//! too large for the shared slab get a slab of their own. The shared slab grows by doubling:
-//! new buffers, the old contents copied over on the GPU.
+//! Meshes share slabs, a set of buffers per vertex stream plus one for indices, each mesh a
+//! range of vertices and of indices in one. Consecutive draws of different meshes in a slab then
+//! bind its buffers once, not per draw. Unskinned and skinned meshes (a stream more) share slabs
+//! of their own kind (#221). A slab grows by doubling, new buffers with the old contents copied
+//! over on the GPU, up to a limit; a kind whose slabs are all full opens another. Only a mesh too
+//! large for a slab gets one of its own.
 
 use crate::world::{SkinVertex, SurfaceVertex};
 use glam::Vec3;
@@ -25,6 +26,8 @@ pub(crate) struct Slab {
     /// Skinned meshes' slabs only.
     pub skin: Option<wgpu::Buffer>,
     pub indices: wgpu::Buffer,
+    /// Whether meshes share it (else it holds one mesh, too large to share).
+    shared: bool,
     vertex_capacity: u32,
     index_capacity: u32,
     free_vertices: Free,
@@ -36,15 +39,21 @@ const SURFACE: u64 = size_of::<SurfaceVertex>() as u64;
 const SKIN: u64 = size_of::<SkinVertex>() as u64;
 const INDEX: u64 = size_of::<u32>() as u64;
 
-/// The shared slab's first size, and its largest: the surface stream (the widest) stays
-/// within 80 MB, the indices within 64 MB, or the device's buffer limit when smaller.
+/// A shared slab's first size, and its largest: the surface stream (the widest) stays within
+/// 80 MB, the indices within 64 MB, or the device's buffer limit when smaller.
 const FIRST_VERTICES: u32 = 4096;
 const FIRST_INDICES: u32 = 16_384;
 const MAX_VERTICES: u32 = 1 << 21;
 const MAX_INDICES: u32 = 1 << 24;
 
 impl Slab {
-    fn new(device: &wgpu::Device, vertices: u32, indices: u32, skinned: bool) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        vertices: u32,
+        indices: u32,
+        skinned: bool,
+        shared: bool,
+    ) -> Self {
         let usage = |u| u | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
         let buffer = |label, bytes: u64, u| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -66,11 +75,28 @@ impl Slab {
                 u64::from(indices) * INDEX,
                 wgpu::BufferUsages::INDEX,
             ),
+            shared,
             vertex_capacity: vertices,
             index_capacity: indices,
             free_vertices: Free(std::iter::once(0..vertices).collect()),
             free_indices: Free(std::iter::once(0..indices).collect()),
         }
+    }
+}
+
+impl Slab {
+    /// Takes room for a mesh in this slab (slot `at`), or nothing when either range is full.
+    fn take(&mut self, at: u32, vertices: u32, indices: u32) -> Option<Placement> {
+        let base_vertex = self.free_vertices.take(vertices)?;
+        let Some(first_index) = self.free_indices.take(indices) else {
+            self.free_vertices.give(base_vertex..base_vertex + vertices);
+            return None;
+        };
+        Some(Placement {
+            slab: at,
+            base_vertex,
+            first_index,
+        })
     }
 }
 
@@ -108,26 +134,47 @@ impl Free {
     }
 }
 
-/// A world's slabs: the shared one (slot 0, once a mesh needs it) and each mesh's own.
-#[derive(Default)]
+/// A world's slabs: the shared ones of each kind and the meshes' own.
 pub(crate) struct MeshPool {
     slabs: Vec<Option<Slab>>,
     /// Slots of removed slabs, to reuse.
     vacant: Vec<u32>,
-    /// Times the shared slab grew.
+    /// The shared slabs of unskinned and of skinned meshes, in the order they were opened.
+    shared: [Vec<u32>; 2],
+    /// A shared slab's largest vertex and index counts.
+    max_vertices: u32,
+    max_indices: u32,
+    /// Times a shared slab grew.
     pub growths: u64,
 }
 
-/// The slot of the shared slab.
-const SHARED: u32 = 0;
+impl Default for MeshPool {
+    fn default() -> Self {
+        Self::with_limits(MAX_VERTICES, MAX_INDICES)
+    }
+}
 
 impl MeshPool {
+    /// A pool whose shared slabs hold at most `max_vertices` and `max_indices` (or the device's
+    /// buffer limit when smaller).
+    pub(crate) fn with_limits(max_vertices: u32, max_indices: u32) -> Self {
+        Self {
+            slabs: Vec::new(),
+            vacant: Vec::new(),
+            shared: Default::default(),
+            max_vertices,
+            max_indices,
+            growths: 0,
+        }
+    }
+
     pub fn slab(&self, slab: u32) -> &Slab {
         self.slabs[slab as usize].as_ref().expect("a live slab")
     }
 
-    /// Places a mesh of `vertices` and `indices`: in the shared slab, grown when needed, unless
-    /// it is skinned or too large for it.
+    /// Places a mesh of `vertices` and `indices` in a shared slab of its kind: the first with
+    /// room, else the last one grown, else a new one. A mesh too large for a shared slab gets
+    /// one of its own.
     pub fn place(
         &mut self,
         device: &wgpu::Device,
@@ -137,105 +184,103 @@ impl MeshPool {
         skinned: bool,
     ) -> Placement {
         let max_bytes = device.limits().max_buffer_size;
-        let max_vertices = MAX_VERTICES.min((max_bytes / SURFACE) as u32);
-        let max_indices = MAX_INDICES.min((max_bytes / INDEX) as u32);
-        if skinned || vertices > max_vertices || indices > max_indices {
-            let slab = Slab::new(device, vertices, indices, skinned);
-            return self.own(slab, vertices, indices);
+        let max_vertices = self.max_vertices.min((max_bytes / SURFACE) as u32);
+        let max_indices = self.max_indices.min((max_bytes / INDEX) as u32);
+        if vertices > max_vertices || indices > max_indices {
+            let slab = Slab::new(device, vertices, indices, skinned, false);
+            let at = self.insert(slab);
+            let slab = self.slabs[at as usize].as_mut().expect("just inserted");
+            slab.free_vertices.take(vertices);
+            slab.free_indices.take(indices);
+            return Placement {
+                slab: at,
+                base_vertex: 0,
+                first_index: 0,
+            };
         }
-        if self.slabs.is_empty() {
-            self.slabs.push(None);
-        }
-        if self.slabs[SHARED as usize].is_none() {
-            self.slabs[SHARED as usize] = Some(Slab::new(
-                device,
-                FIRST_VERTICES.max(vertices),
-                FIRST_INDICES.max(indices),
-                false,
-            ));
-        }
-        loop {
-            let shared = self.slabs[SHARED as usize].as_mut().expect("shared slab");
-            let base_vertex = shared.free_vertices.take(vertices);
-            let first_index = shared.free_indices.take(indices);
-            match (base_vertex, first_index) {
-                (Some(base_vertex), Some(first_index)) => {
-                    return Placement {
-                        slab: SHARED,
-                        base_vertex,
-                        first_index,
-                    };
-                }
-                (v, i) => {
-                    // Give back what fitted, then grow.
-                    if let Some(v) = v {
-                        shared.free_vertices.give(v..v + vertices);
-                    }
-                    if let Some(i) = i {
-                        shared.free_indices.give(i..i + indices);
-                    }
-                    let grown = (
-                        grow(shared.vertex_capacity, vertices, max_vertices),
-                        grow(shared.index_capacity, indices, max_indices),
-                    );
-                    match grown {
-                        (Some(v), Some(i)) => self.grow_shared(device, queue, v, i),
-                        // Full for good: a slab of its own.
-                        _ => {
-                            let slab = Slab::new(device, vertices, indices, false);
-                            return self.own(slab, vertices, indices);
-                        }
-                    }
-                }
+        let kind = usize::from(skinned);
+        for &at in &self.shared[kind] {
+            if let Some(placement) = self.slabs[at as usize]
+                .as_mut()
+                .expect("a live slab")
+                .take(at, vertices, indices)
+            {
+                return placement;
             }
         }
+        // None has room: grow the last one, or open another.
+        let last = self.shared[kind].last().copied();
+        let grown = last.and_then(|at| {
+            let slab = self.slab(at);
+            Some((
+                at,
+                grow(slab.vertex_capacity, vertices, max_vertices)?,
+                grow(slab.index_capacity, indices, max_indices)?,
+            ))
+        });
+        let at = match grown {
+            Some((at, v, i)) => {
+                self.grow_shared(device, queue, at, v, i);
+                at
+            }
+            None => {
+                let slab = Slab::new(
+                    device,
+                    FIRST_VERTICES.max(vertices),
+                    FIRST_INDICES.max(indices),
+                    skinned,
+                    true,
+                );
+                let at = self.insert(slab);
+                self.shared[kind].push(at);
+                at
+            }
+        };
+        self.slabs[at as usize]
+            .as_mut()
+            .expect("a live slab")
+            .take(at, vertices, indices)
+            .expect("grown or new to fit")
     }
 
-    /// Puts a slab holding one mesh into a slot.
-    fn own(&mut self, mut slab: Slab, vertices: u32, indices: u32) -> Placement {
-        slab.free_vertices.take(vertices);
-        slab.free_indices.take(indices);
-        let slab_index = match self.vacant.pop() {
+    /// Puts a slab into a slot.
+    fn insert(&mut self, slab: Slab) -> u32 {
+        match self.vacant.pop() {
             Some(i) => {
                 self.slabs[i as usize] = Some(slab);
                 i
             }
             None => {
-                // Slot 0 is the shared slab's, even before it exists.
-                if self.slabs.is_empty() {
-                    self.slabs.push(None);
-                }
                 self.slabs.push(Some(slab));
                 self.slabs.len() as u32 - 1
             }
-        };
-        Placement {
-            slab: slab_index,
-            base_vertex: 0,
-            first_index: 0,
         }
     }
 
-    /// Replaces the shared slab's buffers with larger ones, its contents copied over.
+    /// Replaces a shared slab's buffers with larger ones, its contents copied over.
     fn grow_shared(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        at: u32,
         vertices: u32,
         indices: u32,
     ) {
-        let old = self.slabs[SHARED as usize].take().expect("shared slab");
-        let mut new = Slab::new(device, vertices, indices, false);
+        let old = self.slabs[at as usize].take().expect("a live slab");
+        let mut new = Slab::new(device, vertices, indices, old.skin.is_some(), true);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("grow mesh slab"),
         });
         for (from, to) in [
-            (&old.positions, &new.positions),
-            (&old.normals, &new.normals),
-            (&old.surface, &new.surface),
-            (&old.indices, &new.indices),
+            (Some(&old.positions), Some(&new.positions)),
+            (Some(&old.normals), Some(&new.normals)),
+            (Some(&old.surface), Some(&new.surface)),
+            (old.skin.as_ref(), new.skin.as_ref()),
+            (Some(&old.indices), Some(&new.indices)),
         ] {
-            encoder.copy_buffer_to_buffer(from, 0, to, 0, from.size());
+            if let (Some(from), Some(to)) = (from, to) {
+                encoder.copy_buffer_to_buffer(from, 0, to, 0, from.size());
+            }
         }
         // Writes still queued into the old buffers land before this copy (`write_buffer` runs
         // at the start of the next submission).
@@ -244,24 +289,30 @@ impl MeshPool {
         new.free_vertices.give(old.vertex_capacity..vertices);
         new.free_indices = old.free_indices;
         new.free_indices.give(old.index_capacity..indices);
-        self.slabs[SHARED as usize] = Some(new);
+        self.slabs[at as usize] = Some(new);
         self.growths += 1;
     }
 
     /// Frees a mesh's ranges (its whole slab when it has its own).
     pub fn free(&mut self, at: Placement, vertices: u32, indices: u32) {
-        if at.slab != SHARED {
+        let slab = self.slabs[at.slab as usize].as_mut().expect("a live slab");
+        if !slab.shared {
             self.slabs[at.slab as usize] = None;
             self.vacant.push(at.slab);
             return;
         }
-        let shared = self.slabs[SHARED as usize].as_mut().expect("shared slab");
-        shared
-            .free_vertices
+        slab.free_vertices
             .give(at.base_vertex..at.base_vertex + vertices);
-        shared
-            .free_indices
+        slab.free_indices
             .give(at.first_index..at.first_index + indices);
+    }
+
+    /// The slabs in use: shared ones of unskinned and of skinned meshes, and the meshes' own.
+    #[cfg(test)]
+    fn slab_counts(&self) -> [usize; 3] {
+        let live = self.slabs.iter().flatten().count();
+        let shared = self.shared.each_ref().map(Vec::len);
+        [shared[0], shared[1], live - shared[0] - shared[1]]
     }
 
     /// Writes vertex data from vertex `at.base_vertex + first` on (`None` leaves a stream).
@@ -338,5 +389,51 @@ mod tests {
         assert_eq!(grow(4096, 10_000, 1 << 21), Some(14_096));
         assert_eq!(grow(1 << 20, 10, 1 << 21), Some(1 << 21));
         assert_eq!(grow(1 << 21, 1, 1 << 21), None);
+    }
+
+    /// Unskinned and skinned meshes each share slabs of their kind; a kind whose slabs are
+    /// full opens another, and only a mesh too large for one gets a slab of its own.
+    #[test]
+    fn meshes_share_slabs_of_their_kind_and_open_another_when_full() {
+        let gpu = crate::headless::Headless::new().expect("a wgpu adapter");
+        let (device, queue) = (gpu.renderer().device(), gpu.renderer().queue());
+        // Slabs of at most 3 × 4096 vertices.
+        let mut pool = MeshPool::with_limits(3 * FIRST_VERTICES, 3 * FIRST_INDICES);
+        let place = |pool: &mut MeshPool, vertices, skinned| {
+            pool.place(device, queue, vertices, 3 * vertices, skinned)
+        };
+        let plain: Vec<_> = (0..4).map(|_| place(&mut pool, 1000, false)).collect();
+        let skinned: Vec<_> = (0..4).map(|_| place(&mut pool, 1000, true)).collect();
+        assert_eq!(pool.slab_counts(), [1, 1, 0]);
+        assert!(plain.iter().all(|at| at.slab == plain[0].slab));
+        assert!(skinned.iter().all(|at| at.slab == skinned[0].slab));
+        assert_ne!(plain[0].slab, skinned[0].slab);
+        assert!(pool.slab(skinned[0].slab).skin.is_some());
+        assert!(pool.slab(plain[0].slab).skin.is_none());
+        assert_eq!(
+            plain.iter().map(|at| at.base_vertex).collect::<Vec<_>>(),
+            [0, 1000, 2000, 3000]
+        );
+        // Grown to 8192 vertices, then to its limit (12 meshes), then full: a second shared slab.
+        let more: Vec<_> = (0..9).map(|_| place(&mut pool, 1000, false)).collect();
+        assert_eq!(pool.growths, 2);
+        assert_eq!(pool.slab_counts(), [2, 1, 0]);
+        assert!(more[..8].iter().all(|at| at.slab == plain[0].slab));
+        assert_ne!(more[8].slab, plain[0].slab);
+        // Room freed in the first one is taken first.
+        pool.free(plain[1], 1000, 3000);
+        assert_eq!(
+            place(&mut pool, 500, false),
+            Placement {
+                slab: plain[0].slab,
+                base_vertex: 1000,
+                first_index: 3000
+            }
+        );
+        // Too large for a shared slab: its own, freed whole.
+        let large = place(&mut pool, 4 * FIRST_VERTICES, true);
+        assert_eq!(pool.slab_counts(), [2, 1, 1]);
+        pool.free(large, 4 * FIRST_VERTICES, 12 * FIRST_VERTICES);
+        assert_eq!(pool.slab_counts(), [2, 1, 0]);
     }
 }
