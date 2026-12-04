@@ -117,6 +117,7 @@ pub fn all() -> Vec<Scenario> {
     all.extend(point_spot());
     all.push(many_lights());
     all.push(textured_props());
+    all.extend(procedural_materials());
     all.push(skinned_figure());
     all.extend(sky_day_cycle());
     all.push(hud_overlay());
@@ -435,6 +436,118 @@ pub fn textured_props() -> Scenario {
         objects,
         assets,
     }
+}
+
+/// asset-tooling's procedural PBR materials (#210, its pinned `procedural-materials` kit): rough
+/// rock and cobbles, oak bark and planks, linen and wool, each on a 1.4 × 1.0 m slab with a ball
+/// resting on it, at the kit's physical scale (`assets/materials/`, written by
+/// `examples/material_showcase.rs --export-oracle`: base colour, tangent-space normal and ORM
+/// maps at 256 px from the kit's own mip chain), on a wide ground under two fixed lights, the
+/// showcase's `studio` and `low_sun` (it draws the same board from the full-resolution kit):
+///
+/// - `procedural_materials`: a raking 10 000 lx sun from the left at 25° with cascaded shadows
+///   and the Tiergarten environment map.
+/// - `procedural_materials_low_sun`: the sun 10° above the horizon under Bevy's atmosphere, its
+///   environment light the only ambient light: the normal maps' relief.
+pub fn procedural_materials() -> [Scenario; 2] {
+    // Each scenario owns its assets.
+    let content = || {
+        let mut assets = Assets::default();
+        let mut objects = vec![MeshInstance::new(
+            Shape::Plane(Vec2::splat(60.0)),
+            Vec3::ZERO,
+            Material {
+                base_color: rgb(0.32, 0.30, 0.26),
+                perceptual_roughness: 0.9,
+                ..Material::default()
+            },
+        )];
+        for p in assets.load_gltf("materials/showcase.gltf") {
+            let (scale, rotation, translation) = p.node_transform.to_scale_rotation_translation();
+            objects.push(MeshInstance {
+                geometry: Geometry::Mesh(p.mesh),
+                translation,
+                rotation,
+                scale,
+                material: p.material,
+                skin: None,
+            });
+        }
+        (assets, objects)
+    };
+    let studio = Scene {
+        camera: Camera {
+            eye: Vec3::new(0.0, 2.45, 3.75),
+            target: Vec3::new(0.0, 0.1, -0.05),
+            fov_y: 45f32.to_radians(),
+            near: 0.1,
+            ev100: 12.0,
+            shadow_filter: ShadowFilter::Gaussian,
+            tonemapping: Tonemapping::TonyMcMapface,
+        },
+        clear_color: rgb(0.45, 0.50, 0.55),
+        sun: Some(Sun {
+            direction: Vec3::new(1.0, -0.5, -0.35).normalize(),
+            color: rgb(1.0, 0.95, 0.88),
+            illuminance: 10_000.0,
+            shadows: Some(SunShadows::default()),
+        }),
+        ambient: Ambient {
+            color: Vec3::ONE,
+            brightness: 0.0,
+        },
+        point_lights: Vec::new(),
+        spot_lights: Vec::new(),
+        shadow_maps: ShadowMapSizes::default(),
+        environment: Some(tiergarten(IBL_INTENSITY)),
+        fog: None,
+        overlay: Vec::new(),
+        time: 0.0,
+        moon: None,
+        sky: None,
+    };
+    let e = 10f32.to_radians();
+    let low_sun = Scene {
+        camera: Camera {
+            ev100: 13.0,
+            ..studio.camera
+        },
+        clear_color: Vec3::ZERO,
+        sun: Some(Sun {
+            direction: -Vec3::new(-0.8 * e.cos(), e.sin(), 0.6 * e.cos()).normalize(),
+            color: Vec3::ONE,
+            illuminance: RAW_SUNLIGHT,
+            shadows: Some(SunShadows::default()),
+        }),
+        sky: Some(Sky::default()),
+        environment: None,
+        ..studio.clone()
+    };
+    let board = |name, capability, scene| {
+        let (assets, objects) = content();
+        Scenario {
+            name,
+            capability,
+            feature: Feature::TexturedProps,
+            width: 1280,
+            height: 720,
+            scene,
+            objects,
+            assets,
+        }
+    };
+    [
+        board(
+            "procedural_materials",
+            "procedural PBR materials (stone, wood, cloth)",
+            studio,
+        ),
+        board(
+            "procedural_materials_low_sun",
+            "procedural PBR materials under a low sun (atmosphere)",
+            low_sun,
+        ),
+    ]
 }
 
 /// A dusk courtyard under low ambient light: a shadow-casting lantern hanging among PBR boxes, a

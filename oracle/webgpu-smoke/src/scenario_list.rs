@@ -9,6 +9,12 @@ pub fn find(name: &str) -> Option<Scenario> {
         "many_instances" => return Some(scenarios::many_instances()),
         "many_lights" => return Some(scenarios::many_lights()),
         "textured_props" => return Some(scenarios::textured_props()),
+        // Both load the material board, which only they get from the page.
+        "procedural_materials" | "procedural_materials_low_sun" => {
+            return scenarios::procedural_materials()
+                .into_iter()
+                .find(|s| s.name == name);
+        }
         "skinned_figure" => return Some(scenarios::skinned_figure()),
         "hud_overlay" => return Some(scenarios::hud_overlay()),
         "hud_overlay_shapes" => return Some(scenarios::hud_overlay_shapes()),
@@ -51,6 +57,30 @@ const FIGURE: &[&str] = &[
     "figure/textures/T_Superhero_Male_Roughness.png",
 ];
 
+/// The procedural material board of `procedural_materials` (`assets/materials/`).
+const MATERIALS: &[&str] = &[
+    "materials/showcase.gltf",
+    "materials/showcase.bin",
+    "materials/textures/cloth.linen.baseColor.png",
+    "materials/textures/cloth.linen.normal.png",
+    "materials/textures/cloth.linen.orm.png",
+    "materials/textures/cloth.wool.baseColor.png",
+    "materials/textures/cloth.wool.normal.png",
+    "materials/textures/cloth.wool.orm.png",
+    "materials/textures/stone.cobble.baseColor.png",
+    "materials/textures/stone.cobble.normal.png",
+    "materials/textures/stone.cobble.orm.png",
+    "materials/textures/stone.rock.baseColor.png",
+    "materials/textures/stone.rock.normal.png",
+    "materials/textures/stone.rock.orm.png",
+    "materials/textures/wood.bark.oak.baseColor.png",
+    "materials/textures/wood.bark.oak.normal.png",
+    "materials/textures/wood.bark.oak.orm.png",
+    "materials/textures/wood.planks.oak.baseColor.png",
+    "materials/textures/wood.planks.oak.normal.png",
+    "materials/textures/wood.planks.oak.orm.png",
+];
+
 /// The files under `assets/` a scenario reads (`content::asset`): the page fetches them and
 /// hands them to the wasm before building it, since the engine and the wasm read no files.
 pub fn files(name: &str) -> Vec<&'static str> {
@@ -58,6 +88,7 @@ pub fn files(name: &str) -> Vec<&'static str> {
         "textured_props" => PROPS.to_vec(),
         // It reuses `textured_props`' scene, which loads the props.
         "skinned_figure" => [PROPS, FIGURE].concat(),
+        "procedural_materials" | "procedural_materials_low_sun" => MATERIALS.to_vec(),
         _ => Vec::new(),
     }
 }

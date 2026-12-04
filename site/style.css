@@ -112,6 +112,7 @@ img { display: block; max-width: 100%; height: auto; }
 .card:hover { border-color: var(--muted); }
 .thumb { position: relative; aspect-ratio: 16 / 9; background: var(--sunken); }
 .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+a.thumb { display: block; }
 .thumb .heat { opacity: 0; transition: opacity 160ms ease; }
 .card:hover .heat, .card:focus-visible .heat { opacity: 1; }
 .card .body { padding: 12px 14px 14px; display: grid; gap: 8px; }
