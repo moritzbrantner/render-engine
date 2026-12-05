@@ -51,6 +51,53 @@ Per fragment of the water surface (`src/shaders/water.wgsl`, ported term for ter
   its whole colour (no blending) and no depth. Blended draws and particles follow, so they draw
   over the water unattenuated. three.js: `main opaque` → sky → `main water` → `main blended`.
 
+### Water v2 (#229)
+
+Four effects on top of the above, in the same material and the same `water` part (no new pass,
+texture or pipeline), each off when its parameter is zero (the default) and each switched per
+viewport by `WaterEffects` (`Viewport::set_water_effects`; three.js `Lighting.waterEffects`),
+the quality profiles' water tier: none on low (the shading above, the cheap fallback), all but
+caustics on medium, all on high. Every input is deterministic: the consumer's mesh, vertex
+colour, parameters and `Scene::time`; the renderer infers no geography.
+
+- **Depth.** The water's vertical depth at a fragment is the view ray's thickness × N·V
+  (the bed point's depth under the flat surface), or `fallback_depth` × vertex alpha where
+  nothing is behind. Its screen derivatives over the surface position's give the depth's slope,
+  and depth / slope how far the fragment is from where the water meets the bed (a shore, a
+  stone), along the surface.
+- **Local currents** (`vertex_inputs`, `WaterEffects::local_flow`). The vertex colour's `r` is
+  the local current as a factor of `flow` (`g` the foam allowed, below). A current that varies
+  over the surface would shear a translated pattern without bound, so with local currents the
+  ripples move by a flow map: two phases half a cycle apart, each displaced by
+  `v · phase · cycle` and crossfaded with a triangle weight that is zero as it jumps back, the
+  cycle `0.4 · ripple_scale / |flow|` (0.25–8 s), staggered over the surface by a coarse noise so
+  nothing pulses in step, each restart jumping to a fresh part of the lattice. Where the local
+  current is zero both phases sample the same point: the water stands still but for the drift.
+  Off, the uniform translation above.
+- **Waves** (`waves`, `wave_length`, `wave_direction`). Four wavelets around the wave direction
+  (else downstream), ±0.5 rad apart, 1, 0.71, 0.53 and 0.37 × `wave_length` long, weights 0.4,
+  0.3, 0.2, 0.1 of the slope `waves`, each travelling at its capillary-gravity phase speed
+  (ω² = g·k + σ/ρ·k³, σ/ρ = 7.28·10⁻⁵ m³/s²) and carried by the current, their phases broken by a
+  coarse noise so crests do not form a regular pattern. Normals only, no displacement. Each
+  fades out like a ripple scale (its slope going into roughness) and they die out in the last
+  6 cm of depth, so no waves cross a shore or a stone.
+- **Foam** (`foam`, `foam_depth`, `foam_width`, vertex `g`). Where the depth is under
+  `foam_depth` and the distance under `foam_width` (both up to 1.6× where the local current runs
+  at 0.8 m/s), a band whose coverage is `smoothstep(0.3, 0.75, shore · breakup)`: two scales of
+  noise carried by the current (0.6 and 0.18 × `ripple_scale`) break it into patches with gaps
+  even at the waterline, filtered to its mean where a patch is under a pixel. Foam is a diffuse
+  layer (albedo 0.7, roughness 0.85) lit in the same `lit_radiance` call and covers the bed.
+- **Caustics** (`caustics`, `caustic_scale`). The bed point behind the fragment (along the view
+  ray), the sun refracted into the water at the flat surface (IOR 1.333) back up to where it
+  entered, and that point in the flow plane through the surface gradients: there, the lines
+  where two noise scales drifting apart cancel make a wandering network. The bed's colour is
+  multiplied by `1 + caustics · sun · fade · (lines / mean − 1)`, with the network's mean
+  measured over the plane (0.163), so caustics move the light around without adding any. `sun`
+  is the sun's elevation over the surface (0 below 1°, full above 17°) times its shadow at the
+  bed point; `fade` rises over the first 1–8 cm of water and falls from 4 to 12 ×
+  `caustic_scale` deep, where the focus blurs. Filtered to the mean where a line is under a
+  pixel.
+
 Not a Bevy term: Bevy has no water material, so there is no oracle scenario. The contract is
 checked analytically instead (below).
 
@@ -62,9 +109,18 @@ checked analytically instead (below).
   absorbed most, darkens most. With a sun: the water adds one draw and no shadow draw, its
   ripples move with `Scene::time`, under both light assignments (per fragment and clustered),
   and the frame lists the `water` part and its texture.
+- Water v2, `tests/water.rs`: with `WaterEffects::NONE` a material with every v2 parameter set
+  renders exactly as the same material with them at zero, which renders the same under
+  `WaterEffects::ALL` (the low tier is the v1 water); foam adds nothing over a bed deeper than
+  `foam_depth` and whitens a bed 1 cm down; caustics over a sunlit shallow bed keep the frame's
+  mean within 4 % while its spread grows, and change nothing without a sun; slack water
+  (vertex `r` = 0) stands still between two times (within one step) while the full current and
+  the uniform translation move; waves change the surface, move with time and switch off with
+  their bit.
 - `packages/three-lighting/water.test.js` (headless Chromium, SwiftShader): the same analytical
   check through `WaterMaterial` (exact match on SwiftShader), the `main water` pass, no water in
-  any cascade, and motion with `Lighting.time`.
+  any cascade, and motion with `Lighting.time`; the v2 off/on and slack-water checks;
+  `quality.test.js` the profiles' water tiers.
 - Existing FLIP gates are untouched: frames without water draw exactly the passes and shaders
   they drew before (the water entry point is appended to the lit module but only its own
   pipelines use it).
@@ -77,39 +133,50 @@ exported meshes, texture, materials and shots with three-lighting into `<shot>.w
 
 - **stream**: a channel 0.15–0.45 m deep over a procedural gravel texture, banks rising beside
   it, four exposed stones and one just under the surface; `FlowSpace::Uv` along a curving
-  ribbon, 0.45 m/s.
+  ribbon, 0.45 m/s; v2: the ribbon's vertex colour carries the local current (1.3 × mid-channel,
+  0.3 × at the margins), waves 0.035 at 0.25 m, foam 0.6 (5 cm deep, 0.35 m wide), caustics 0.2
+  at 0.3 m.
 - **lake**: an irregular shore, a shallow shelf, then 3 m deep; still water with 0.05 m/s wind
-  drift; shore boulders.
+  drift; shore boulders; v2: waves 0.006 at 0.5 m (glassy), foam 0.35 (3 cm, 0.25 m), caustics
+  0.15 at 0.45 m.
 
 Fixed cameras close to and grazing the water, mid-morning and dusk under Bevy's atmosphere, at
-`time` 0 and 2 s.
+`time` 0 and 2 s, each with every water effect (`<shot>.native.png`) and with none, the low
+tier's water (`<shot>.low.png`); `--sequence` adds 48 frames of a camera moving down the stream
+and around the lake's shore at 12 frames a second of scene time (`<scene>_moving_NNN.png`).
 
 | | Day | Dusk |
 | --- | --- | --- |
 | Stream, close and grazing | ![stream close, day](water/stream_close_day.jpg) | ![stream close, dusk](water/stream_close_dusk.jpg) |
-| Stream from above | ![stream from above](water/stream_above_day.jpg) | |
+| Stream from above | ![stream from above](water/stream_above_day.jpg) | ![the same, low tier](water/stream_above_day_low.jpg) (low tier: no v2 effects) |
 | Lake from the shore | ![lake shore, day](water/lake_shore_day.jpg) | ![lake shore, dusk](water/lake_shore_dusk.jpg) |
 | Lake from above | ![lake from above](water/lake_above_day.jpg) | |
 
 The same shots on WebGL 2 (three-lighting, ANGLE on Vulkan):
 [stream](water/stream_close_day_webgl2.jpg), [lake](water/lake_shore_day_webgl2.jpg).
-Between `time` 0 and 2 s, 10.6 % of the close stream view's pixels change by more than 2 steps
-(the current moving the ripples); the frames are otherwise identical.
+Between `time` 0 and 2 s, 16.3 % of the close stream view's pixels and 9.6 % of the lake shore
+view's change by more than 2 steps (the current, waves, foam and caustics moving); the frames
+are otherwise identical.
 
 Native against WebGL 2 (`run.mjs`, RTX 3060 Ti; ANGLE on Vulkan), every shot's mean
-max-channel difference and the share of pixels more than 8 of 255 apart:
+max-channel difference and the share of pixels more than 8 of 255 apart, with every effect on.
+The pixels apart are the caustics' thin lines and the foam patches' edges, shifted by a fraction
+of a pixel: three.js derives depth from the resolved depth buffer (render-engine from the nearest
+MSAA sample behind) and its own screen derivatives, and both features are sharp. Before #229 the
+same shots were 0.07–0.54 steps and at most 0.08 % apart.
 
 | Shot | Mean difference (steps) | Pixels > 8 steps |
 | --- | --- | --- |
-| stream_close_day (and t = 2 s) | 0.12 | 0.02 % |
-| stream_close_dusk | 0.07 | 0.01 % |
-| stream_above_day | 0.26 | 0.08 % |
-| lake_shore_day (and t = 2 s) | 0.21 | 0.08 % |
-| lake_shore_dusk | 0.14 | 0.06 % |
-| lake_above_day | 0.54 | 0.01 % |
+| stream_close_day (and t = 2 s) | 0.43 | 1.30 % |
+| stream_close_dusk | 0.13 | 0.18 % |
+| stream_above_day | 0.94 | 3.15 % |
+| lake_shore_day (and t = 2 s) | 0.66 | 2.32 % |
+| lake_shore_dusk | 0.27 | 0.38 % |
+| lake_above_day | 1.47 | 4.18 % |
 
 Cost (`--time`, 1920×1080, RTX 3060 Ti, Vulkan; median of 200 frames each, the same view with
-and without its water instance; CPU = `prepare` + `encode`, averaged over 300 frames):
+and without its water instance; CPU = `prepare` + `encode`, averaged over 300 frames). Measured
+before #229 (the low tier's water costs the same):
 
 | View | GPU ms with water | without | Water | CPU µs with / without | Memory |
 | --- | --- | --- | --- | --- | --- |
@@ -122,14 +189,33 @@ each, one more for refraction) and one extra MSAA resolve; the memory is the res
 held only while water is in view. Synthetic scenes, so no adoption claim: the consumer's own
 frames (mmorpg#1342) are the measure against its 60 FPS budget.
 
+The v2 effects, each alone and the tiers (`--time`'s second table, the same machine, one run;
+GPU p50 / p95 of 200 frames, against none of them). They add no pass, texture, buffer or CPU
+work: only the water's fragments, about 2 % (lake) to 9 % (stream from above) of the frame for
+all of them.
+
+| View | None (low) | Local flow | Waves | Foam | Caustics | Medium | All (high) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| stream_close_day | 1.189 / 1.305 | +0.021 | +0.015 | +0.014 | +0.033 | +0.056 | +0.089 (1.278 / 1.394) |
+| stream_above_day | 1.341 / 1.473 | +0.028 | +0.021 | +0.019 | +0.052 | +0.077 | +0.128 (1.469 / 1.601) |
+| lake_shore_day | 1.265 / 1.383 | 0.000 (no vertex inputs) | +0.018 | +0.017 | +0.049 | +0.037 | +0.094 (1.358 / 1.477) |
+
 ## Gaps
 
-- No reflections of nearby objects (banks, trees, stones): environment and sky reflections only.
-  Planar reflections or SSR would need a new pass; a separate, evidence-driven follow-up.
-- No foam, caustics, waves or underwater view; the surface is the consumer's mesh, displaced by
-  nothing.
-- Blended draws and particles behind or under the water are not attenuated by it (they draw
-  after it, over it).
+- No reflections of nearby objects (banks, trees, stones): environment and sky reflections only
+  (#228). The v2 effects only change the normal, roughness and bed colour a reflection pass would
+  read, so they need nothing from it.
+- No underwater view or waterline; blended draws and particles behind or under the water are
+  not attenuated by it (they draw after it, over it) (#230). The surface is the consumer's mesh,
+  displaced by nothing: the waves are normals only.
+- Caustics follow the sun only (not the moon or local lights) and assume a flat surface and the
+  bed seen along the view ray; foam comes from depth alone, so it does not trail downstream of a
+  stone (a consumer can paint more with the vertex `g`).
+- Foam's reach from the shore uses screen derivatives of the depth: across a 2×2 pixel quad that
+  straddles a stone's silhouette it reads as close to the shore (a thin rim of foam there).
+- The flow map halves the ripples' contrast at worst where the two phases are equally weighted
+  and differ (only where the local current is not zero), and a pattern restarts every cycle
+  (staggered, so never in step).
 - three.js reads the resolved (one sample per pixel) depth, render-engine every MSAA sample: at
   silhouettes of objects standing in the water the two can differ by a pixel.
 - Ripple time is f32 seconds: smooth for many hours of `time`; a consumer that wraps its clock

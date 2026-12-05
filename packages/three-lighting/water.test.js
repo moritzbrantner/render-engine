@@ -1,7 +1,9 @@
 // WaterMaterial (render-engine `WaterMaterial`, #200) in headless Chromium (SwiftShader): the bed
 // seen through still, unlit water matches the analytical Beer–Lambert and Fresnel value (the
 // same check as render-engine's tests/water.rs), the water draws in its own part of the main
-// pass, casts into no shadow view, and its ripples move with `Lighting.time`.
+// pass, casts into no shadow view, and its ripples move with `Lighting.time`; Water v2 (#229)
+// switches off to the water without its effects, and slack water from the vertex colour stands
+// still.
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
@@ -95,7 +97,46 @@ const page = String.raw`<!doctype html>
     for (let i = 0; i < early.length; i += 4) {
       if (early[i] !== later[i] || early[i + 1] !== later[i + 1] || early[i + 2] !== later[i + 2]) moved++;
     }
-    return { got, want, passes, cascades, moved, error: renderer.getContext().getError() };
+    // Water v2 (#229): switched off, a v2 material is the material without its effects; on, it
+    // differs; and where the vertex colour's current is zero the ripples stand still.
+    const differing = (a, b) => {
+      let n = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) n++;
+      }
+      return n;
+    };
+    const coloured = (material, y, colour) => {
+      const mesh = plane(material, y);
+      const count = mesh.geometry.attributes.position.count;
+      mesh.geometry.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: count }, () => colour).flat(), 4));
+      return mesh;
+    };
+    const v1Params = { flow: [0.4, 0], rippleScale: 0.8, rippleStrength: 0.1 };
+    const v2Params = { ...v1Params, waves: 0.04, waveLength: 0.3, foam: 0.8, foamDepth: 0.05, foamWidth: 0.4, caustics: 0.4, causticScale: 0.4, vertexInputs: true };
+    const shore = (water, colour = [0.3, 1, 1, 1]) => {
+      const s = new THREE.Scene();
+      s.add(plane(new LitMaterial({ baseColor: [0.35, 0.3, 0.25] }), -0.3));
+      s.add(cube.clone());
+      s.add(coloured(water, 0, colour));
+      return s;
+    };
+    lighting.time = 2.3;
+    lighting.waterEffects = [];
+    const v2Off = frame(shore(new WaterMaterial(v2Params)));
+    const v1Off = frame(shore(new WaterMaterial(v1Params)));
+    lighting.waterEffects = ['localFlow', 'waves', 'foam', 'caustics'];
+    const v1On = frame(shore(new WaterMaterial(v1Params)));
+    const v2On = frame(shore(new WaterMaterial(v2Params)));
+    const slack = shore(new WaterMaterial({ ...v1Params, rippleStrength: 0.12, rippleDrift: 0, vertexInputs: true }), [0, 1, 1, 1]);
+    lighting.time = 0.4;
+    const slackEarly = frame(slack);
+    lighting.time = 3.1;
+    const slackLater = frame(slack);
+    let slackLargest = 0;
+    for (let i = 0; i < slackEarly.length; i++) slackLargest = Math.max(slackLargest, Math.abs(slackEarly[i] - slackLater[i]));
+    const v2 = { offVsV1: differing(v2Off, v1Off), v1OnVsOff: differing(v1On, v1Off), onVsOff: differing(v2On, v2Off), slackLargest };
+    return { got, want, passes, cascades, moved, v2, error: renderer.getContext().getError() };
   };
   window.ready = true;
 </script>`;
@@ -144,4 +185,8 @@ test.skipIf(!browser)('water transmits the bed by Beer–Lambert and Fresnel, ca
   expect(r.cascades.length).toBeGreaterThan(0);
   for (const objects of r.cascades) expect(objects).toBeLessThanOrEqual(2);
   expect(r.moved).toBeGreaterThan((96 * 64) / 10);
+  expect(r.v2.offVsV1).toBe(0);
+  expect(r.v2.v1OnVsOff).toBe(0);
+  expect(r.v2.onVsOff).toBeGreaterThan((96 * 64) / 10);
+  expect(r.v2.slackLargest).toBeLessThanOrEqual(1);
 }, 180_000);

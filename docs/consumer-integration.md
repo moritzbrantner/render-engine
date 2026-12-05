@@ -1322,6 +1322,27 @@ scene.time = clock.seconds();
 - The frame gains a `water` part of the main pass (`Viewport::pass_labels`) and one
   Rgba16Float texture of the viewport's size while water is in view
   (`ViewportMemory::water_texture_bytes`).
+- Water v2 (#229), each effect off at zero: `waves` (slope; `wave_length`, `wave_direction`,
+  zero meaning with the current), `foam` (0 to 1; `foam_depth` and `foam_width` bound the band
+  along shores and stones), `caustics` (0 to 1; `caustic_scale`), and `vertex_inputs`, which reads
+  the surface's vertex colour as the consumer's per-vertex inputs: `r` the local current as a
+  factor of `flow` (0 slack water, above 1 riffles; the ripples then move by a flow map), `g` the
+  foam allowed (0 none). The game owns the presets (a stream with waves, foam and caustics; a
+  calm lake with waves near zero) and the inputs from its own geography.
+- `Viewport::set_water_effects(WaterEffects)` switches the effects per viewport (all by
+  default); `ResolvedQuality::apply_water` sets the profile's tier: none on low (the water as
+  before #229), all but caustics on medium, all on high.
+
+```rust,ignore
+let stream = world.add_water_material(&WaterMaterial {
+    waves: 0.035, wave_length: 0.25,        // small wavelets riding the current
+    foam: 0.6, foam_depth: 0.05, foam_width: 0.35,
+    caustics: 0.2, caustic_scale: 0.3,       // restrained, so the gravel stays readable
+    vertex_inputs: true,                     // colour.r = local current factor, .g = foam allowed
+    ..stream_v1
+});
+quality.apply_water(&mut viewport);
+```
 
 On the web, `@moritzbrantner/three-lighting` has the same material:
 
@@ -1336,7 +1357,11 @@ lighting.time = clock.getElapsedTime(); // every frame, before lighting.render
 ```
 
 `setWater(params)` changes it in place. `Lighting` draws it in a `main water` part between the
-opaque draws (and sky) and the blended ones (`Lighting.frameWork`).
+opaque draws (and sky) and the blended ones (`Lighting.frameWork`). The v2 parameters are the
+same in camel case (`waves`, `waveLength`, `waveDirection`, `foam`, `foamDepth`, `foamWidth`,
+`caustics`, `causticScale`, `vertexInputs`; a `color` attribute of four components), and
+`Lighting.waterEffects` (any of `localFlow`, `waves`, `foam`, `caustics`; `applyQuality` sets the
+profile's) switches them.
 
 ## Not covered yet
 

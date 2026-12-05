@@ -192,8 +192,13 @@ struct MaterialUniform {
     water_scattering: Vec4,
     /// xy current (m/s), z ripple scale (m), w 1 for [`FlowSpace::Uv`].
     water_flow: Vec4,
-    /// x fallback depth (m), y refraction.
+    /// x fallback depth (m), y refraction, z 1 for [`WaterMaterial::vertex_inputs`], w foam
+    /// width (m).
     water_params: Vec4,
+    /// x wave slope, y longest wavelength (m), zw wave direction (unit; zero: downstream).
+    water_waves: Vec4,
+    /// x foam, y foam depth (m), z caustics, w caustic cell (m).
+    water_effects: Vec4,
 }
 
 /// The reflectance that gives water's F0: (1.333 − 1)² / (1.333 + 1)² ≈ 0.02 = 0.16 · r².
@@ -1119,7 +1124,29 @@ impl World {
                     })
             }),
             water_params: water.map_or(Vec4::ZERO, |w| {
-                Vec4::new(w.fallback_depth.max(0.0), w.refraction.max(0.0), 0.0, 0.0)
+                Vec4::new(
+                    w.fallback_depth.max(0.0),
+                    w.refraction.max(0.0),
+                    f32::from(u8::from(w.vertex_inputs)),
+                    w.foam_width.clamp(0.02, 4.0),
+                )
+            }),
+            water_waves: water.map_or(Vec4::ZERO, |w| {
+                let direction = w.wave_direction.normalize_or_zero();
+                Vec4::new(
+                    w.waves.max(0.0),
+                    w.wave_length.clamp(0.02, 8.0),
+                    direction.x,
+                    direction.y,
+                )
+            }),
+            water_effects: water.map_or(Vec4::ZERO, |w| {
+                Vec4::new(
+                    w.foam.clamp(0.0, 1.0),
+                    w.foam_depth.clamp(0.01, 1.0),
+                    w.caustics.clamp(0.0, 1.0),
+                    w.caustic_scale.clamp(0.05, 4.0),
+                )
             }),
         };
         (uniform, textures)

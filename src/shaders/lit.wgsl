@@ -50,7 +50,8 @@ struct Frame {
     // x: planet radius, y: atmosphere radius (m), z: 1 with a sky, w: 1 when the moon is
     // shaded before the sun (Bevy's directional-light order).
     atmosphere: vec4<f32>,
-    // x: sun disc, y: moon disc angular size (radians), z: presentation time (s; water ripples).
+    // x: sun disc, y: moon disc angular size (radians), z: presentation time (s; water ripples),
+    // w: the viewport's `WaterEffects` bits (#229).
     disks: vec4<f32>,
 }
 
@@ -96,11 +97,16 @@ struct Material {
     flags: u32,
     // A water material's parameters (`water.wgsl`; zero for others): xyz absorption (1/m), w
     // ripple strength; rgb scattering albedo, w ripple drift (m/s); xy current (m/s), z ripple
-    // scale (m), w 1 when the current follows TEXCOORD_0; x fallback depth (m), y refraction.
+    // scale (m), w 1 when the current follows TEXCOORD_0; x fallback depth (m), y refraction, z 1
+    // when the vertex colour holds the local current and foam (#229), w foam width (m); x wave
+    // slope, y longest wavelength (m), zw wave direction (zero: downstream); x foam, y foam depth
+    // (m), z caustics, w caustic cell (m).
     water_absorption: vec4<f32>,
     water_scattering: vec4<f32>,
     water_flow: vec4<f32>,
     water_params: vec4<f32>,
+    water_waves: vec4<f32>,
+    water_effects: vec4<f32>,
 }
 
 const MATERIAL_BASE_COLOR_TEXTURE: u32 = 1u;

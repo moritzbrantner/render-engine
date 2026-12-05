@@ -100,6 +100,7 @@ impl Renderer {
             &cascades,
             &lights,
             moon_first,
+            viewport.water_effects,
         );
         queue.write_buffer(&viewport.frame_buffer, 0, bytemuck::bytes_of(&frame));
         viewport.work.upload_bytes += std::mem::size_of::<FrameUniform>() as u64;
@@ -501,6 +502,7 @@ fn frame_uniform(
     cascades: &[(f32, Cascade)],
     lights: &LocalLights,
     moon_first: bool,
+    water_effects: crate::material::WaterEffects,
 ) -> FrameUniform {
     let cam = &scene.camera;
     let shadows = scene.sun.and_then(|s| s.shadows);
@@ -579,7 +581,7 @@ fn frame_uniform(
             let (sun, moon) = scene.sky.map_or((0.0, 0.0), |s| {
                 (s.sun_disk.angular_size, s.moon_disk.angular_size)
             });
-            Vec4::new(sun, moon, scene.time, 0.0)
+            Vec4::new(sun, moon, scene.time, water_effects.bits() as f32)
         },
     }
 }

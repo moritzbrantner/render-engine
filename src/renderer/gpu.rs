@@ -42,7 +42,8 @@ pub(super) struct FrameUniform {
     pub(super) world_to_atmosphere: Mat4,
     /// x planet radius, y atmosphere radius, z 1 with a sky, w 1 when the moon is shaded first.
     pub(super) atmosphere: Vec4,
-    /// x sun disc, y moon disc angular size, z the scene's presentation time (s).
+    /// x sun disc, y moon disc angular size, z the scene's presentation time (s), w the
+    /// viewport's `WaterEffects` bits.
     pub(super) disks: Vec4,
 }
 

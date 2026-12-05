@@ -1,11 +1,17 @@
-// ---------------------------------------------------------------- water surface (#200)
+// ---------------------------------------------------------------- water surface (#200, #229)
 //
 // Appended to `lit.wgsl` (and its clustered variant): `water_fs` shades a `WaterMaterial`'s
 // surface with the lit pass's lights, shadows, environment and fog, and composites what is
 // behind it itself. Its part of the main pass runs after the opaque draws and the sky, with the
 // depth attached read-only, so it reads the opaque scene's depth (multisampled) and its colour
-// (resolved once the sky is drawn), point-sampled like the GLSL port's. Not a Bevy term: Bevy has no water material. The GLSL port
-// is `waterFragment` in packages/three-lighting/shaders.js; keep the two in step.
+// (resolved once the sky is drawn), point-sampled like the GLSL port's. Not a Bevy term: Bevy has
+// no water material. The GLSL port is `waterFragment` in packages/three-lighting/shaders.js; keep
+// the two in step.
+//
+// Water v2 (#229) adds four effects, each off when its material parameter is zero and each
+// switched by the frame's `WaterEffects` bits (`frame.disks.w`, the quality profile's): local
+// currents from the mesh's vertex colour (a flow map), small directional waves, shore and
+// obstacle foam from the water's depth, and sun caustics on the visible bed.
 
 @group(1) @binding(11) var water_scene_depth: texture_depth_multisampled_2d;
 @group(1) @binding(12) var water_scene_color: texture_2d<f32>;
@@ -18,6 +24,22 @@ const WATER_REFLECTANCE: f32 = 0.35355339;
 const WATER_SMALL_SCALE: f32 = 0.31;
 // The ripple lattice repeats every 256 cells.
 const WATER_LATTICE: i32 = 255;
+// `WaterEffects` bits in `frame.disks.w`.
+const WATER_LOCAL_FLOW: u32 = 1u;
+const WATER_WAVES: u32 = 2u;
+const WATER_FOAM: u32 = 4u;
+const WATER_CAUSTICS: u32 = 8u;
+// Capillary-gravity dispersion: g (m/s²) and water's surface tension over its density (m³/s²).
+const WATER_GRAVITY: f32 = 9.81;
+const WATER_TENSION: f32 = 7.28e-5;
+// Water's index of refraction.
+const WATER_IOR: f32 = 1.333;
+// Foam's diffuse albedo and roughness.
+const WATER_FOAM_ALBEDO: f32 = 0.7;
+const WATER_FOAM_ROUGHNESS: f32 = 0.85;
+// The caustic pattern's mean over the plane (`water_caustic_lines`), so the caustics only move
+// light around: their mean modulation of the bed is zero.
+const WATER_CAUSTIC_MEAN: f32 = 0.163;
 
 // A unit gradient per lattice cell (integer hash, the same bits in GLSL ES 3.0).
 fn water_hash(cell: vec2<i32>) -> vec2<f32> {
@@ -29,9 +51,9 @@ fn water_hash(cell: vec2<i32>) -> vec2<f32> {
     return vec2(cos(angle), sin(angle));
 }
 
-// The gradient (d/dq) of 2D gradient noise with a quintic fade: smooth, so normals built from it
-// have no creases.
-fn water_noise_gradient(q: vec2<f32>) -> vec2<f32> {
+// 2D gradient noise with a quintic fade: its value (x, about ±0.7) and its gradient d/dq (yz),
+// smooth, so normals built from it have no creases.
+fn water_noise(q: vec2<f32>) -> vec3<f32> {
     let i = vec2<i32>(floor(q));
     let f = q - floor(q);
     let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
@@ -44,34 +66,173 @@ fn water_noise_gradient(q: vec2<f32>) -> vec2<f32> {
     let vb = dot(gb, f - vec2(1.0, 0.0));
     let vc = dot(gc, f - vec2(0.0, 1.0));
     let vd = dot(gd, f - vec2(1.0, 1.0));
-    return ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd)
+    let value = va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * (va - vb - vc + vd);
+    let gradient = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd)
         + du * (u.yx * (va - vb - vc + vd) + vec2(vb, vc) - va);
+    return vec3(value, gradient);
+}
+
+fn water_effect(bit: u32) -> bool {
+    return (u32(frame.disks.w) & bit) != 0u;
+}
+
+// The two ripple scales' height gradient with the larger at `x1` and the smaller at `x2` (flow
+// plane metres), each faded by its own filter weight.
+fn water_ripple_pair(x1: vec2<f32>, x2: vec2<f32>, fade: vec2<f32>) -> vec2<f32> {
+    let large = material.water_flow.z;
+    let small = large * WATER_SMALL_SCALE;
+    // The small scale's lattice is turned by ~37° so the two never line up.
+    let turn = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+    let g1 = water_noise(x1 / large).yz * (0.6 * fade.x);
+    let g2 = transpose(turn) * water_noise(turn * x2 / small).yz * (0.4 * fade.y);
+    return g1 + g2;
+}
+
+// A local current's flow-map cycle in seconds: within one, the pattern moves at most about 0.4
+// of the larger ripples' wavelength at the material's current.
+fn water_flow_cycle() -> f32 {
+    return clamp(0.4 * material.water_flow.z / max(length(material.water_flow.xy), 0.05), 0.25, 8.0);
 }
 
 // The ripples' height gradient in the flow plane at `p` and `time` (xy), and how much of the
 // ripple slope was filtered out as smaller than a pixel (z, 0 to 1). Two scales of noise, each
-// moved by the current plus a drift of its own, so the pattern advects smoothly forever (no
-// flow-map phase to reset) and still water keeps shimmering. `footprint` is a pixel's size in
-// the flow plane.
-fn water_ripples(p: vec2<f32>, time: f32, footprint: f32) -> vec3<f32> {
+// moved by the current plus a drift of its own, and still water keeps shimmering. `footprint` is
+// a pixel's size in the flow plane.
+//
+// With a uniform current (`speed` < 0) the current translates the pattern forever: no flow-map
+// phase to reset. With a local one (`speed` ≥ 0, the vertex colour's factor of the material's
+// current) the current varies over the surface, so a translation would shear the pattern without
+// bound: the pattern then moves by a flow map instead, two phases half a cycle apart crossfaded
+// (each fading out as it jumps back), the cycle start staggered over the surface by a coarse
+// noise so nothing pulses in step. Where the local current is zero both phases coincide and the
+// water stands still (but for the drift).
+fn water_ripples(p: vec2<f32>, time: f32, footprint: f32, speed: f32) -> vec3<f32> {
     let strength = material.water_absorption.w;
     let drift = material.water_scattering.w;
     let flow = material.water_flow.xy;
     let large = material.water_flow.z;
     let small = large * WATER_SMALL_SCALE;
-    let v1 = flow + drift * vec2(0.8, 0.6);
-    let v2 = flow * 1.15 + drift * vec2(-0.6, 0.8);
-    // The small scale's lattice is turned by ~37° so the two never line up.
-    let turn = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
-    let q1 = (p - v1 * time) / large;
-    let q2 = turn * (p - v2 * time) / small;
+    let d1 = drift * vec2(0.8, 0.6);
+    let d2 = drift * vec2(-0.6, 0.8);
     // Each scale fades out where a pixel spans more than a third of its wavelength.
-    let fade1 = 1.0 - smoothstep(0.12, 0.35, footprint / large);
-    let fade2 = 1.0 - smoothstep(0.12, 0.35, footprint / small);
-    let g1 = water_noise_gradient(q1) * (0.6 * fade1);
-    let g2 = transpose(turn) * water_noise_gradient(q2) * (0.4 * fade2);
-    let lost = 0.6 * (1.0 - fade1) + 0.4 * (1.0 - fade2);
-    return vec3((g1 + g2) * strength, lost);
+    let fade = vec2(
+        1.0 - smoothstep(0.12, 0.35, footprint / large),
+        1.0 - smoothstep(0.12, 0.35, footprint / small),
+    );
+    let lost = 0.6 * (1.0 - fade.x) + 0.4 * (1.0 - fade.y);
+    var g: vec2<f32>;
+    if (speed < 0.0) {
+        g = water_ripple_pair(p - (flow + d1) * time, p - (flow * 1.15 + d2) * time, fade);
+    } else {
+        let v = flow * speed;
+        let cycle = water_flow_cycle();
+        let phase = time / cycle + 0.7 * water_noise(p / (3.0 * large)).x;
+        let pa = fract(phase);
+        let pb = fract(phase + 0.5);
+        let wa = 1.0 - abs(2.0 * pa - 1.0);
+        // Each restart jumps to a fresh part of the pattern (none where the water stands).
+        let jump = vec2(0.37, 0.61) * large * saturate(length(v) / 0.05);
+        let ja = jump * floor(phase);
+        let jb = jump * floor(phase + 0.5) + vec2(0.5, 0.5) * large * saturate(length(v) / 0.05);
+        let ga = water_ripple_pair(
+            p - d1 * time - v * (pa * cycle) - ja,
+            p - d2 * time - v * (1.15 * pa * cycle) - ja,
+            fade,
+        );
+        let gb = water_ripple_pair(
+            p - d1 * time - v * (pb * cycle) - jb,
+            p - d2 * time - v * (1.15 * pb * cycle) - jb,
+            fade,
+        );
+        g = wa * ga + (1.0 - wa) * gb;
+    }
+    return vec3(g * strength, lost);
+}
+
+// Small directional waves (#229): four capillary-gravity wavelets around the wave direction
+// (`water_waves.zw`, else downstream), their wavelengths from `water_waves.y` down to 0.37 of it,
+// each with its own phase speed (ω² = g·k + σ/ρ·k³) and carried by the current, their crests broken
+// up by a coarse noise. Their slope sums to `water_waves.x`. Returns the height gradient (xy)
+// and the slope filtered out as smaller than a pixel (z), like `water_ripples`.
+fn water_waves(p: vec2<f32>, time: f32, footprint: f32) -> vec3<f32> {
+    let slope = material.water_waves.x;
+    let length0 = material.water_waves.y;
+    var dir = material.water_waves.zw;
+    if (dot(dir, dir) < 1e-6) {
+        let flow = material.water_flow.xy;
+        dir = select(vec2(1.0, 0.0), normalize(flow), dot(flow, flow) > 1e-8);
+    }
+    let side = vec2(-dir.y, dir.x);
+    let x = p - material.water_flow.xy * time;
+    // The crests' breakup: a coarse noise added to every wavelet's phase.
+    let warp = water_noise(x / (2.0 * length0));
+    let warp_gradient = 2.2 * warp.yz / (2.0 * length0);
+    let spread = array<f32, 4>(-0.45, 0.3, -0.15, 0.5);
+    let ratio = array<f32, 4>(1.0, 0.71, 0.53, 0.37);
+    let weight = array<f32, 4>(0.4, 0.3, 0.2, 0.1);
+    var g = vec2(0.0);
+    var lost = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let wavelength = length0 * ratio[i];
+        let k = 6.283185307 / wavelength;
+        let omega = sqrt(WATER_GRAVITY * k + WATER_TENSION * k * k * k);
+        let d = dir * cos(spread[i]) + side * sin(spread[i]);
+        let phase = k * dot(d, x) - omega * time + 2.2 * warp.x + 1.7 * f32(i);
+        let fade = 1.0 - smoothstep(0.12, 0.35, footprint / wavelength);
+        // Height (slope / k) · sin(phase): its gradient is slope / k · cos(phase) · ∇phase.
+        let amplitude = slope * weight[i] * fade / k;
+        g += amplitude * cos(phase) * (k * d + warp_gradient);
+        lost += weight[i] * (1.0 - fade);
+    }
+    return vec3(g, lost * slope);
+}
+
+// How much of the surface foam covers (0 to 1) at flow-plane `p`, with `depth` metres of water
+// above the bed about `reach` metres from where it meets the bed (`water_foam_reach`), and the
+// local current `v` (m/s): a band along shores and around exposed stones no deeper than
+// `water_effects.y` and no wider than `water_params.w` (both up to 1.6× where the water runs
+// fast), broken into patches by two scales of noise carried by the current, so it never draws an
+// unbroken ring, and filtered to its mean where a patch is smaller than a pixel. `allow` is the
+// vertex's foam factor.
+fn water_foam(p: vec2<f32>, time: f32, footprint: f32, depth: f32, reach: f32, v: vec2<f32>, allow: f32) -> f32 {
+    let fast = mix(1.0, 1.6, saturate(length(v) / 0.8));
+    let shore = (1.0 - smoothstep(0.0, material.water_effects.y * fast, depth))
+        * (1.0 - smoothstep(0.0, material.water_params.w * fast, reach));
+    let cell = 0.6 * material.water_flow.z;
+    let x = p - (material.water_flow.xy + material.water_scattering.w * vec2(0.8, 0.6)) * time;
+    let turn = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+    let n1 = water_noise(x / cell).x;
+    let n2 = water_noise(turn * x / (0.3 * cell)).x;
+    let breakup = saturate(0.5 + 1.4 * n1 + 0.6 * n2);
+    let near = smoothstep(0.3, 0.75, shore * breakup);
+    let far = 0.4 * shore * shore;
+    let sharp = 1.0 - smoothstep(0.15, 0.5, footprint / cell);
+    return saturate(material.water_effects.x * allow * mix(far, near, sharp));
+}
+
+// How far, in metres along the surface, the water at this fragment is from where it meets the
+// bed: its depth over how fast the depth grows across the surface (from the quad's screen
+// derivatives of `depth` and the surface position). Large on a deep or flat bed, so a wide, very
+// shallow shelf foams only at its edge.
+fn water_foam_reach(depth: f32, d_dx: f32, d_dy: f32, dp_dx: vec3<f32>, dp_dy: vec3<f32>) -> f32 {
+    let slope = max(abs(d_dx) / max(length(dp_dx), 1e-5), abs(d_dy) / max(length(dp_dy), 1e-5));
+    return depth / max(slope, 0.02);
+}
+
+// The caustic network at flow-plane `c` (0 to 1; `WATER_CAUSTIC_MEAN` on average): the lines
+// where two scales of noise, drifting apart, cancel, so they wander and reconnect like the
+// focused light under a rippled surface. Filtered to its mean where a line is smaller than a
+// pixel.
+fn water_caustic_lines(c: vec2<f32>, time: f32, footprint: f32) -> f32 {
+    let cell = material.water_effects.w;
+    let flow = material.water_flow.xy;
+    let wobble = 0.25 * cell;
+    let turn = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+    let a = water_noise((c - (flow + wobble * vec2(0.8, 0.6)) * time) / cell).x;
+    let b = water_noise(turn * (c - (flow * 1.1 + wobble * vec2(-0.6, 0.8)) * time) / (0.83 * cell)).x;
+    let line = 1.0 - smoothstep(0.0, 0.13, abs(a + b));
+    let sharp = 1.0 - smoothstep(0.1, 0.4, footprint / cell);
+    return mix(WATER_CAUSTIC_MEAN, line, sharp);
 }
 
 // The view distance to the nearest opaque surface behind the water's fragment at `pixel` (its
@@ -121,24 +282,46 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
     let grad_u = (r1 * dq_dx.x + r2 * dq_dy.x) * inv_det;
     let grad_v = (r1 * dq_dx.y + r2 * dq_dy.y) * inv_det;
     let footprint = max(length(dq_dx), length(dq_dy));
-    let ripples = water_ripples(p, frame.disks.z, footprint);
-    let N = normalize(world_normal - (ripples.x * grad_u + ripples.y * grad_v));
+    let time = frame.disks.z;
+
+    // The consumer's per-vertex inputs (`WaterMaterial::vertex_inputs`): r the local current as
+    // a factor of the material's, g the foam the vertex allows; a is the fallback depth's.
+    let vertex_inputs = material.water_params.z > 0.5;
+    let speed = select(1.0, max(in.color.r, 0.0), vertex_inputs);
+    let foam_allowed = select(1.0, max(in.color.g, 0.0), vertex_inputs);
+    let local_flow = vertex_inputs && water_effect(WATER_LOCAL_FLOW);
 
     let to_eye = frame.eye.xyz - in.world;
     let distance = length(to_eye);
     let V = to_eye / distance;
     let NdotV_geometric = max(dot(world_normal, V), 1e-4);
-    let NdotV = max(dot(N, V), 1e-4);
 
-    // What is behind the surface, and how much water the light crosses: along the view ray to
-    // the bed, plus the bed's depth again for the light coming down to it.
+    // What is behind the surface, and how deep the water is there: the view ray's length through
+    // it to the bed, or the fallback depth where nothing is drawn behind.
     let pixel = vec2<i32>(in.clip.xy);
     let behind = water_behind(pixel, in.clip.z);
     let has_bed = behind >= 0.0;
+    let thickness = distance * max(behind, 0.0);
+    let depth = select(material.water_params.x * in.color.a, thickness * NdotV_geometric, has_bed);
+    // Its screen derivatives, here in uniform control flow, for the foam's reach from the shore.
+    let depth_dx = dpdx(depth);
+    let depth_dy = dpdy(depth);
+
+    var ripples = water_ripples(p, time, footprint, select(-1.0, speed, local_flow));
+    var roughening = ripples.z * material.water_absorption.w;
+    if (water_effect(WATER_WAVES) && material.water_waves.x > 0.0) {
+        let waves = water_waves(p, time, footprint);
+        // Waves die out where the water thins to nothing at a shore or a stone.
+        let calm = smoothstep(0.005, 0.06, depth);
+        ripples = vec3(ripples.xy + waves.xy * calm, ripples.z);
+        roughening += waves.z * calm;
+    }
+    let N = normalize(world_normal - (ripples.x * grad_u + ripples.y * grad_v));
+    let NdotV = max(dot(N, V), 1e-4);
+
     var path: f32;
     var bed = vec3(0.0);
     if (has_bed) {
-        let thickness = distance * behind;
         path = thickness * (1.0 + NdotV_geometric);
         // Modest refraction: the ripples bend the view of the bed by up to a metre of water's
         // worth; a bent lookup that lands in front of the surface keeps the straight one.
@@ -152,30 +335,60 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
             at = bent;
         }
         bed = textureLoad(water_scene_color, vec2<i32>(at), 0).rgb;
+
+        // Caustics: the sunlight reaching the bed point, refracted at the flat surface, focused
+        // into a moving network by the ripples above it. They move light around (zero mean), only
+        // where the sun reaches the bed (its shadow there), fading in over the first centimetres
+        // of water and out with depth, where the focus blurs.
+        let L = frame.direction_to_light.xyz;
+        if (water_effect(WATER_CAUSTICS) && material.water_effects.z > 0.0 && frame.flags.z > 0.5
+            && dot(L, world_normal) > 0.0) {
+            let bed_point = in.world - V * thickness;
+            let down = refract(-L, world_normal, 1.0 / WATER_IOR);
+            let entry = bed_point - down * (depth / max(-dot(down, world_normal), 0.05));
+            let d = entry - in.world;
+            let c = p + vec2(dot(d, grad_u), dot(d, grad_v));
+            let cell = material.water_effects.w;
+            let lines = water_caustic_lines(c, time, footprint);
+            var sun = smoothstep(0.02, 0.3, dot(L, world_normal));
+            if (frame.flags.y > 0.5) {
+                sun *= sun_shadow(bed_point, world_normal);
+            }
+            let fade = smoothstep(0.01, 0.08, depth) * (1.0 - smoothstep(4.0 * cell, 12.0 * cell, depth));
+            bed *= max(1.0 + material.water_effects.z * sun * fade * (lines / WATER_CAUSTIC_MEAN - 1.0), 0.0);
+        }
     } else {
-        let depth = material.water_params.x * in.color.a;
         path = depth / NdotV_geometric + depth;
     }
     let transmittance = exp(-material.water_absorption.xyz * path);
 
+    var foam = 0.0;
+    if (water_effect(WATER_FOAM) && material.water_effects.x > 0.0) {
+        let reach = water_foam_reach(depth, depth_dx, depth_dy, dp_dx, dp_dy);
+        foam = water_foam(p, time, footprint, depth, reach, material.water_flow.xy * speed, foam_allowed);
+    }
+
     // The surface: the lit BRDF with water's F0, its roughness raised by the ripples filtered
-    // out, over the water body's diffuse scattering in proportion to the light it absorbed.
+    // out, over the water body's diffuse scattering in proportion to the light it absorbed;
+    // foam is a rough, white diffuse layer over the share it covers.
     var m: MaterialSample;
-    m.base_color = vec4(material.water_scattering.rgb * (1.0 - transmittance), 1.0);
+    m.base_color = vec4(mix(material.water_scattering.rgb * (1.0 - transmittance), vec3(WATER_FOAM_ALBEDO), foam), 1.0);
     m.emissive = vec3(0.0);
     m.metallic = 0.0;
-    m.perceptual_roughness = min(
-        material.perceptual_roughness + ripples.z * material.water_absorption.w * 1.5,
-        1.0,
+    m.perceptual_roughness = mix(
+        min(material.perceptual_roughness + roughening * 1.5, 1.0),
+        WATER_FOAM_ROUGHNESS,
+        foam,
     );
     m.reflectance = WATER_REFLECTANCE;
     m.diffuse_occlusion = 1.0;
     let surface = lit_radiance(in, world_normal, N, m);
 
-    // The bed seen through the surface: what the surface does not reflect, attenuated. It is
-    // already fogged to its own distance, so fog adds only over the share the water covers.
+    // The bed seen through the surface: what the surface does not reflect or the foam cover,
+    // attenuated. It is already fogged to its own distance, so fog adds only over the share the
+    // water covers.
     let fresnel = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - NdotV, 5.0);
-    let through = (1.0 - fresnel) * transmittance * f32(has_bed);
+    let through = (1.0 - fresnel) * (1.0 - foam) * transmittance * f32(has_bed);
     if (frame.fog_bi.w > 0.5) {
         let fog_alone = apply_fog(vec3(0.0), in.world);
         let fogged = apply_fog(surface, in.world) + through * (bed - fog_alone);

@@ -83,6 +83,8 @@ pub struct Viewport {
     pub(super) render_scale: f32,
     pub(super) render_width: u32,
     pub(super) render_height: u32,
+    /// Which water effects (#229) the frame draws (`set_water_effects`).
+    pub(super) water_effects: crate::material::WaterEffects,
     pub(super) targets: Targets,
     /// The tone-mapping bind group for the operator it was built for.
     pub(super) tonemap: Option<(Tonemapping, wgpu::BindGroup)>,
@@ -572,6 +574,7 @@ impl Viewport {
             render_scale: 1.0,
             render_width: width,
             render_height: height,
+            water_effects: crate::material::WaterEffects::ALL,
             targets: Targets::new(renderer, (width, height), (width, height)),
             tonemap: None,
             frame_buffer: device.create_buffer(&wgpu::BufferDescriptor {
@@ -739,6 +742,19 @@ impl Viewport {
     /// [`RenderScaleController`](crate::render_scale::RenderScaleController) decide when.
     pub fn set_render_scale(&mut self, renderer: &Renderer, scale: f32) {
         self.retarget(renderer, (self.width, self.height), scale);
+    }
+
+    /// Which of the water effects (#229) this viewport draws: all of them by default, none for the
+    /// cheapest water (as before them). The quality profiles hold a tier
+    /// ([`QualitySettings::water`](crate::quality::QualitySettings::water)); takes effect at the
+    /// next [`Renderer::prepare`].
+    pub fn set_water_effects(&mut self, effects: crate::material::WaterEffects) {
+        self.water_effects = effects;
+    }
+
+    /// The water effects [`Viewport::set_water_effects`] set.
+    pub fn water_effects(&self) -> crate::material::WaterEffects {
+        self.water_effects
     }
 
     /// The render scale [`Viewport::set_render_scale`] set, after clamping.
