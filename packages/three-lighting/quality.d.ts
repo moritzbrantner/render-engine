@@ -18,6 +18,8 @@ export interface QualitySettings {
   maxShadowedSpotLights: number | null;
   /** The share (0 to 1) of their spawns `cosmetic` particle emitters keep. */
   cosmeticParticles: number;
+  /** The water effects to draw (`Lighting.waterEffects`, render-engine#229): none on low, all but caustics on medium, all on high. */
+  waterEffects: ('localFlow' | 'waves' | 'foam' | 'caustics')[];
 }
 
 /** What the device offers (render-engine `Capabilities`). */
