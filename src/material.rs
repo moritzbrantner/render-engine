@@ -161,6 +161,12 @@ pub enum FlowSpace {
 /// scales), so still water shimmers and a stream flows without a visible reset. They fade into
 /// roughness where they are smaller than a pixel. Water casts no shadow and writes no depth.
 /// Blended instances draw over it (it draws first among them), and the particles after it.
+///
+/// Water v2 (#229) adds bounded, independent effects, all off by default (zero): small
+/// directional [`waves`](Self::waves), shore and obstacle [`foam`](Self::foam) from the water's
+/// depth, sun [`caustics`](Self::caustics) on the bed, and local currents and foam masks from
+/// the vertex colour ([`vertex_inputs`](Self::vertex_inputs)). The consumer owns which of them a
+/// stream or a lake uses; [`WaterEffects`] switches them per viewport for quality.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaterMaterial {
     /// Absorption coefficients in 1/m, linear RGB (Beer–Lambert σₐ). Clear fresh water absorbs
@@ -193,8 +199,94 @@ pub struct WaterMaterial {
     /// or the sky), times the mesh's vertex colour alpha: coarse bathymetry for a bed that is
     /// not drawn.
     pub fallback_depth: f32,
+    /// Slope of the small directional waves on top of the ripples (#229; summed surface
+    /// gradient, 0 off): four capillary-gravity wavelets travelling along
+    /// [`Self::wave_direction`], carried by the current, their crests broken up. A clear stream
+    /// ≈ 0.04, a calm lake 0 to 0.01. Normals only: the surface is not displaced.
+    pub waves: f32,
+    /// The longest wavelet's wavelength in metres (0.02 to 8); the others are 0.71, 0.53 and
+    /// 0.37 of it.
+    pub wave_length: f32,
+    /// Which way the waves travel in [`Self::flow_space`]'s plane; zero: with the current (and
+    /// along +x where there is none).
+    pub wave_direction: Vec2,
+    /// How much of the surface foam may cover (#229; 0 off, at most 1): a band along shores and
+    /// around stones where the water is shallower than [`Self::foam_depth`], broken into
+    /// patches that the current carries. Restrained values (≈ 0.3 to 0.6) keep it to the
+    /// shallowest margins.
+    pub foam: f32,
+    /// The water depth in metres under which foam forms (0.01 to 1); up to 1.6× deeper where the
+    /// local current runs at 0.8 m/s or more.
+    pub foam_depth: f32,
+    /// How far in metres from where the water meets the bed (a shore, a stone) foam reaches across
+    /// the surface (0.02 to 4); up to 1.6× where the local current runs fast. With
+    /// [`Self::foam_depth`] it keeps a wide, very shallow shelf from foaming all over.
+    pub foam_width: f32,
+    /// Contrast of the sun's caustics on the visible bed (#229; 0 off, at most 1): a moving
+    /// network that moves light around without adding any (its mean is zero), only where the
+    /// sun reaches the bed, fading in over the first centimetres and out below about
+    /// 4 × [`Self::caustic_scale`] of water.
+    pub caustics: f32,
+    /// The caustic network's cell size in metres (0.05 to 4).
+    pub caustic_scale: f32,
+    /// Reads the mesh's vertex colour as per-vertex inputs (#229): `r` the local current as a
+    /// factor of [`Self::flow`] (0 slack water, 1 the current, above 1 a riffle), `g` the foam
+    /// the vertex allows as a factor of [`Self::foam`] (0 none). The alpha is
+    /// [`Self::fallback_depth`]'s factor either way. With a local current the ripples move by a
+    /// flow map (two crossfaded phases) instead of a uniform translation; off, `r` and `g` are
+    /// ignored.
+    pub vertex_inputs: bool,
     /// Draws the underside too, its normal flipped.
     pub double_sided: bool,
+}
+
+/// Which of the water's #229 effects a viewport draws
+/// ([`Viewport::set_water_effects`](crate::renderer::Viewport::set_water_effects)), each switched
+/// independently: the quality profiles' water tier
+/// ([`QualitySettings::water`](crate::quality::QualitySettings::water)). With none of them the
+/// water shades as before them (the low tier's cheap fallback); a material whose parameter for
+/// an effect is zero skips it whatever this says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WaterEffects {
+    /// Local currents from the vertex colour ([`WaterMaterial::vertex_inputs`]); off, the
+    /// material's current translates the ripples everywhere.
+    pub local_flow: bool,
+    /// [`WaterMaterial::waves`].
+    pub waves: bool,
+    /// [`WaterMaterial::foam`].
+    pub foam: bool,
+    /// [`WaterMaterial::caustics`].
+    pub caustics: bool,
+}
+
+impl WaterEffects {
+    pub const ALL: Self = Self {
+        local_flow: true,
+        waves: true,
+        foam: true,
+        caustics: true,
+    };
+    pub const NONE: Self = Self {
+        local_flow: false,
+        waves: false,
+        foam: false,
+        caustics: false,
+    };
+
+    /// The shader's bits (`water.wgsl`'s `WATER_*` constants).
+    pub(crate) fn bits(self) -> u32 {
+        u32::from(self.local_flow)
+            | u32::from(self.waves) << 1
+            | u32::from(self.foam) << 2
+            | u32::from(self.caustics) << 3
+    }
+}
+
+impl Default for WaterEffects {
+    /// All of them.
+    fn default() -> Self {
+        Self::ALL
+    }
 }
 
 impl Default for WaterMaterial {
@@ -211,6 +303,15 @@ impl Default for WaterMaterial {
             perceptual_roughness: 0.06,
             refraction: 0.02,
             fallback_depth: 4.0,
+            waves: 0.0,
+            wave_length: 0.3,
+            wave_direction: Vec2::ZERO,
+            foam: 0.0,
+            foam_depth: 0.06,
+            foam_width: 0.3,
+            caustics: 0.0,
+            caustic_scale: 0.35,
+            vertex_inputs: false,
             double_sided: false,
         }
     }

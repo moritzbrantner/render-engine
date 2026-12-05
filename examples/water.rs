@@ -148,7 +148,11 @@ fn stream_ribbon(z0: f32, z1: f32, segments: u32) -> MeshData {
             mesh.positions.push(Vec3::new(p.x, 0.0, p.y));
             mesh.normals.push(Vec3::Y);
             mesh.uvs.push(Vec2::new(arc, v));
-            mesh.colors.push(Vec4::ONE);
+            // Water v2 inputs (#229): r the local current, fastest mid-channel and slack at the
+            // margins; g foam allowed everywhere; a the fallback depth's factor.
+            let across_share = (v / half).clamp(-1.0, 1.0);
+            let speed = 0.3 + (1.3 - 0.3) * (1.0 - across_share * across_share);
+            mesh.colors.push(Vec4::new(speed, 1.0, 1.0, 1.0));
         }
     }
     let row = across + 1;
@@ -436,6 +440,18 @@ fn main() {
             perceptual_roughness: 0.08,
             refraction: 0.035,
             fallback_depth: 0.5,
+            // Water v2 (#229): small wavelets riding the current, foam in the shallowest
+            // margins and around the stones, caustics on the gravel, the current from the
+            // ribbon's vertex colour.
+            waves: 0.035,
+            wave_length: 0.25,
+            wave_direction: Vec2::ZERO,
+            foam: 0.6,
+            foam_depth: 0.05,
+            foam_width: 0.35,
+            caustics: 0.2,
+            caustic_scale: 0.3,
+            vertex_inputs: true,
             double_sided: false,
         }),
         // A calm lake: clear water that darkens and reflects with depth, faint wind ripples.
@@ -449,6 +465,15 @@ fn main() {
             perceptual_roughness: 0.05,
             refraction: 0.015,
             fallback_depth: 3.0,
+            // Glassy: barely any waves, a thin broken line of foam at the water's edge,
+            // caustics on the shelf.
+            waves: 0.006,
+            wave_length: 0.5,
+            foam: 0.35,
+            foam_depth: 0.03,
+            foam_width: 0.25,
+            caustics: 0.15,
+            caustic_scale: 0.45,
             ..WaterMaterial::default()
         }),
     ];
@@ -511,26 +536,71 @@ fn main() {
             .collect()
     };
 
+    // Every shot with all the water effects (`<shot>.native.png`) and with none of them, the low
+    // quality tier's water (`<shot>.low.png`, #229).
     let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
-    for shot in SHOTS {
-        let frame = gpu
-            .render(
-                &mut viewport,
-                &world,
-                &scene(shot),
-                &instances(objects(shot.scene), true),
-            )
-            .unwrap();
-        let path = out.join(format!("{}.native.png", shot.name));
-        image::save_buffer(
-            &path,
-            &frame.rgba,
-            WIDTH,
-            HEIGHT,
-            image::ExtendedColorType::Rgba8,
-        )
-        .unwrap();
+    let save = |path: &Path, rgba: &[u8]| {
+        image::save_buffer(path, rgba, WIDTH, HEIGHT, image::ExtendedColorType::Rgba8).unwrap();
         println!("{}", path.display());
+    };
+    for shot in SHOTS {
+        for (effects, suffix) in [(WaterEffects::ALL, "native"), (WaterEffects::NONE, "low")] {
+            viewport.set_water_effects(effects);
+            let frame = gpu
+                .render(
+                    &mut viewport,
+                    &world,
+                    &scene(shot),
+                    &instances(objects(shot.scene), true),
+                )
+                .unwrap();
+            save(
+                &out.join(format!("{}.{suffix}.png", shot.name)),
+                &frame.rgba,
+            );
+        }
+    }
+    viewport.set_water_effects(WaterEffects::ALL);
+
+    // `--sequence`: a moving camera down the stream and over the lake's shore, 12 frames a second
+    // of scene time, for recordings (`<scene>_moving_NNN.png`).
+    if std::env::args().any(|a| a == "--sequence") {
+        let frames = 48;
+        for (name, scene_name) in [("stream_moving", "stream"), ("lake_moving", "lake")] {
+            for i in 0..frames {
+                let t = i as f32 / 12.0;
+                let shot = if scene_name == "stream" {
+                    let z = -9.0 + 1.1 * t;
+                    Shot {
+                        name,
+                        scene: scene_name,
+                        eye: Vec3::new(stream_centre(z) + 1.4, 0.9, z),
+                        target: Vec3::new(stream_centre(z + 5.0), -0.2, z + 5.0),
+                        dusk: false,
+                        time: t,
+                    }
+                } else {
+                    let a = 1.2 + 0.08 * t;
+                    Shot {
+                        name,
+                        scene: scene_name,
+                        eye: Vec3::new(14.0 * a.cos(), 1.4, 14.0 * a.sin()),
+                        target: Vec3::new(4.0 * a.cos(), -0.4, 4.0 * a.sin()),
+                        dusk: false,
+                        time: t,
+                    }
+                };
+                let frame = gpu
+                    .render(
+                        &mut viewport,
+                        &world,
+                        &scene(&shot),
+                        &instances(objects(scene_name), true),
+                    )
+                    .unwrap();
+                save(&out.join(format!("{name}_{i:03}.png")), &frame.rgba);
+            }
+        }
     }
 
     export(
@@ -606,6 +676,75 @@ fn main() {
                 cpu[1],
                 memory as f64 / (1024.0 * 1024.0)
             );
+        }
+
+        // Each water effect (#229) on its own against none of them (the low tier's water) and all
+        // of them, the same views: GPU p50 / p95 of 200 frames.
+        let tiers = [
+            ("none (low)", WaterEffects::NONE),
+            (
+                "local flow",
+                WaterEffects {
+                    local_flow: true,
+                    ..WaterEffects::NONE
+                },
+            ),
+            (
+                "waves",
+                WaterEffects {
+                    waves: true,
+                    ..WaterEffects::NONE
+                },
+            ),
+            (
+                "foam",
+                WaterEffects {
+                    foam: true,
+                    ..WaterEffects::NONE
+                },
+            ),
+            (
+                "caustics",
+                WaterEffects {
+                    caustics: true,
+                    ..WaterEffects::NONE
+                },
+            ),
+            (
+                "medium (all but caustics)",
+                WaterEffects {
+                    caustics: false,
+                    ..WaterEffects::ALL
+                },
+            ),
+            ("all (high)", WaterEffects::ALL),
+        ];
+        println!("\n| view | water effects | GPU ms p50 | p95 | vs none p50 |");
+        println!("| --- | --- | --- | --- | --- |");
+        for name in ["stream_close_day", "stream_above_day", "lake_shore_day"] {
+            let shot = SHOTS.iter().find(|s| s.name == name).unwrap();
+            let s = scene(shot);
+            let list = instances(objects(shot.scene), true);
+            let mut none = 0.0;
+            for (label, effects) in tiers {
+                viewport.set_water_effects(effects);
+                let Ok(times) =
+                    gpu.gpu_frame_times(&mut viewport, &mut world, &s, &list, 200, None)
+                else {
+                    return;
+                };
+                let mut total = times.total;
+                total.sort_by(f64::total_cmp);
+                let p50 = total[total.len() / 2];
+                let p95 = total[total.len() * 95 / 100];
+                if effects == WaterEffects::NONE {
+                    none = p50;
+                }
+                println!(
+                    "| {name} | {label} | {p50:.3} | {p95:.3} | {:+.3} ms |",
+                    p50 - none
+                );
+            }
         }
     }
 }
@@ -705,6 +844,15 @@ fn export(
                 "perceptualRoughness": w.perceptual_roughness,
                 "refraction": w.refraction,
                 "fallbackDepth": w.fallback_depth,
+                "waves": w.waves,
+                "waveLength": w.wave_length,
+                "waveDirection": [w.wave_direction.x, w.wave_direction.y],
+                "foam": w.foam,
+                "foamDepth": w.foam_depth,
+                "foamWidth": w.foam_width,
+                "caustics": w.caustics,
+                "causticScale": w.caustic_scale,
+                "vertexInputs": w.vertex_inputs,
                 "doubleSided": w.double_sided,
             }),
         })

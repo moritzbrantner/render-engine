@@ -12,18 +12,20 @@
 //! stay the consumer's (D7).
 //!
 //! ```no_run
-//! # use render_engine::{quality::QualityProfile, renderer::Renderer, scene::Scene, world::World};
-//! # fn frame(renderer: &Renderer, world: &mut World, scene: &mut Scene) {
+//! # use render_engine::{quality::QualityProfile, renderer::{Renderer, Viewport}, scene::Scene, world::World};
+//! # fn frame(renderer: &Renderer, world: &mut World, viewport: &mut Viewport, scene: &mut Scene) {
 //! let quality = QualityProfile::Medium.resolve(&renderer.capabilities());
 //! for d in &quality.degradations {
 //!     eprintln!("quality: {d}");
 //! }
 //! quality.apply_particles(world); // once: the cosmetic particle budget
+//! quality.apply_water(viewport); // once: the water effects
 //! quality.apply(scene); // each frame, after building the scene
 //! # }
 //! ```
 
 use crate::{
+    material::WaterEffects,
     scene::{LightShadows, MAX_CASCADES, Scene, ShadowFilter},
     world::World,
 };
@@ -76,6 +78,7 @@ impl QualityProfile {
                 max_shadowed_point_lights: Some(1),
                 max_shadowed_spot_lights: Some(2),
                 cosmetic_particles: 0.25,
+                water: WaterEffects::NONE,
             },
             Self::Medium => QualitySettings {
                 directional_shadow_map: 2048,
@@ -87,6 +90,10 @@ impl QualityProfile {
                 max_shadowed_point_lights: Some(2),
                 max_shadowed_spot_lights: Some(4),
                 cosmetic_particles: 0.5,
+                water: WaterEffects {
+                    caustics: false,
+                    ..WaterEffects::ALL
+                },
             },
             Self::High => QualitySettings::default(),
         }
@@ -187,6 +194,9 @@ pub struct QualitySettings {
     /// The share of their spawns emitters marked [`cosmetic`](crate::particles::Emitter::cosmetic)
     /// keep ([`World::set_cosmetic_particle_scale`]), 0 to 1.
     pub cosmetic_particles: f32,
+    /// The water effects (#229) to draw ([`Viewport::set_water_effects`](crate::renderer::Viewport::set_water_effects)):
+    /// none on low (the water as before them), all but the caustics on medium, all on high.
+    pub water: WaterEffects,
 }
 
 impl Default for QualitySettings {
@@ -204,6 +214,7 @@ impl Default for QualitySettings {
             max_shadowed_point_lights: None,
             max_shadowed_spot_lights: None,
             cosmetic_particles: 1.0,
+            water: WaterEffects::ALL,
         }
     }
 }
@@ -267,6 +278,12 @@ impl ResolvedQuality {
     /// ([`World::set_cosmetic_particle_scale`]): once, or again after changing profile.
     pub fn apply_particles(&self, world: &mut World) {
         world.set_cosmetic_particle_scale(self.settings.cosmetic_particles);
+    }
+
+    /// Sets the viewport's water effects to the profile's ([`Viewport::set_water_effects`]): once,
+    /// or again after changing profile.
+    pub fn apply_water(&self, viewport: &mut crate::renderer::Viewport) {
+        viewport.set_water_effects(self.settings.water);
     }
 }
 
@@ -733,6 +750,19 @@ mod tests {
         assert_eq!(built.shadow_maps.directional, 2048);
     }
 
+    /// The water tier as `quality-profiles.json` lists it: the effects it keeps.
+    fn water_effects(w: WaterEffects) -> Vec<&'static str> {
+        [
+            (w.local_flow, "localFlow"),
+            (w.waves, "waves"),
+            (w.foam, "foam"),
+            (w.caustics, "caustics"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect()
+    }
+
     /// The profiles three-lighting reads (`quality.js`) are these.
     #[test]
     fn the_shared_profiles_file_matches() {
@@ -756,6 +786,7 @@ mod tests {
                 "maxShadowedPointLights": s.max_shadowed_point_lights,
                 "maxShadowedSpotLights": s.max_shadowed_spot_lights,
                 "cosmeticParticles": s.cosmetic_particles,
+                "waterEffects": water_effects(s.water),
             });
             assert_eq!(json[p.name()], expected, "{}", p.name());
         }

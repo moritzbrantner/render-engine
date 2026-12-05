@@ -18,6 +18,7 @@ export const QUALITY_PROFILES = Object.freeze({
     maxShadowedPointLights: 1,
     maxShadowedSpotLights: 2,
     cosmeticParticles: 0.25,
+    waterEffects: Object.freeze([]),
   }),
   medium: Object.freeze({
     shadowMapSize: 2048,
@@ -29,6 +30,7 @@ export const QUALITY_PROFILES = Object.freeze({
     maxShadowedPointLights: 2,
     maxShadowedSpotLights: 4,
     cosmeticParticles: 0.5,
+    waterEffects: Object.freeze(['localFlow', 'waves', 'foam']),
   }),
   high: Object.freeze({
     shadowMapSize: 2048,
@@ -40,6 +42,7 @@ export const QUALITY_PROFILES = Object.freeze({
     maxShadowedPointLights: null,
     maxShadowedSpotLights: null,
     cosmeticParticles: 1,
+    waterEffects: Object.freeze(['localFlow', 'waves', 'foam', 'caustics']),
   }),
 });
 
@@ -87,7 +90,7 @@ export function webgl2Capabilities(gl) {
 export function resolveQuality(profile, capabilities) {
   const asked = QUALITY_PROFILES[profile];
   if (!asked) throw new Error(`unknown quality profile ${JSON.stringify(profile)}; one of ${PROFILES.join(', ')}`);
-  const settings = { ...asked, cascadeUpdateIntervals: [...asked.cascadeUpdateIntervals] };
+  const settings = { ...asked, cascadeUpdateIntervals: [...asked.cascadeUpdateIntervals], waterEffects: [...asked.waterEffects] };
   const degradations = [];
   const max = capabilities.maxTextureSize;
   for (const [key, map] of [
@@ -140,12 +143,15 @@ export function lightingOptions(resolved, own = {}) {
  * `ResolvedQuality::apply`: at most `sunCascades` cascades on its sun, each redrawn no more often
  * and dropping casters no smaller than the profile asks, the hardware filter where it asks for it,
  * and its shadowed-light budgets (`maxShadowedPointLights`, `maxShadowedSpotLights`; the device's
- * limit where the profile sets none). What is already cheaper stays; `high` changes nothing but
- * the shadowed-light limit. Call it again after replacing `lighting.sun`.
+ * limit where the profile sets none), and the water effects to the profile's tier
+ * (`lighting.waterEffects`, render-engine#229: none on low, all but caustics on medium, all on
+ * high). What is already cheaper stays; `high` changes nothing else but the shadowed-light limit.
+ * Call it again after replacing `lighting.sun`.
  */
 export function applyQuality(lighting, resolved) {
   const s = resolved.settings;
   const caps = resolved.capabilities;
+  lighting.waterEffects = [...s.waterEffects];
   for (const key of ['maxShadowedPointLights', 'maxShadowedSpotLights']) {
     lighting[key] = Math.min(lighting[key] ?? Infinity, s[key] ?? Infinity, caps[key] ?? Infinity);
   }

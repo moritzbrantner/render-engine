@@ -374,6 +374,8 @@ function frameValues() {
     disks: { value: new Vector2() },
     // The presentation time (s): water ripples move with it.
     time: { value: 0 },
+    // The water effects drawn (#229), as bits: Lighting.waterEffects.
+    waterEffectBits: { value: 15 },
   };
 }
 
@@ -697,10 +699,33 @@ export const DEFAULT_WATER = Object.freeze({
   perceptualRoughness: 0.06,
   refraction: 0.02,
   fallbackDepth: 4,
+  waves: 0,
+  waveLength: 0.3,
+  waveDirection: [0, 0],
+  foam: 0,
+  foamDepth: 0.06,
+  foamWidth: 0.3,
+  caustics: 0,
+  causticScale: 0.35,
+  vertexInputs: false,
   doubleSided: false,
 });
 
 const FLOW_SPACES = ['world', 'uv'];
+
+/** The water effects (render-engine#229, `WaterEffects`) in the shader's bit order. */
+export const WATER_EFFECTS = Object.freeze(['localFlow', 'waves', 'foam', 'caustics']);
+
+/** The shader's bits for a list of water effect names (an unknown name is an error). */
+export function waterEffectBits(effects) {
+  let bits = 0;
+  for (const name of effects) {
+    const i = WATER_EFFECTS.indexOf(name);
+    if (i < 0) throw new Error(`unknown water effect ${name}`);
+    bits |= 1 << i;
+  }
+  return bits;
+}
 
 /**
  * A water surface (render-engine `WaterMaterial`, #200): fresh water over a bed the scene draws.
@@ -714,6 +739,14 @@ const FLOW_SPACES = ['world', 'uv'];
  * they advance with `Lighting.time`. `refraction` bends the view of the bed (0 off). Where
  * nothing is drawn behind it the water is `fallbackDepth` metres deep (times the mesh's vertex
  * colour alpha) over a black bed.
+ *
+ * Water v2 (render-engine#229), each off at zero and each switched by `Lighting.waterEffects`:
+ * `waves` (slope) of four capillary-gravity wavelets from `waveLength` metres down, along
+ * `waveDirection` (zero: with the current); `foam` (0 to 1) where the water is shallower than
+ * `foamDepth` and within `foamWidth` metres of where it meets the bed, broken into patches;
+ * `caustics` (0 to 1) of the sun on the visible bed, `causticScale` metres a cell, moving light
+ * around without adding any; `vertexInputs` reads the vertex colour's r as the local current's
+ * factor of `flow` (a flow map) and g as the foam allowed.
  *
  * `Lighting` draws it after the opaque draws and the sky, whose resolved depth and colour it
  * reads, and before the blended ones; it casts no shadow and writes no depth. The mesh needs
@@ -738,6 +771,8 @@ export class WaterMaterial extends ShaderMaterial {
         waterScattering: { value: new Vector4() },
         waterFlow: { value: new Vector4() },
         waterParams: { value: new Vector4() },
+        waterWaves: { value: new Vector4() },
+        waterEffects: { value: new Vector4() },
         ...frameUniforms(),
       },
       defines,
@@ -768,7 +803,22 @@ export class WaterMaterial extends ShaderMaterial {
     u.waterAbsorption.value.set(...p.absorption.map(nonNegative), p.rippleStrength);
     u.waterScattering.value.set(...p.scattering.map(nonNegative), p.rippleDrift);
     u.waterFlow.value.set(p.flow[0], p.flow[1], Math.max(p.rippleScale, 1e-3), p.flowSpace === 'uv' ? 1 : 0);
-    u.waterParams.value.set(nonNegative(p.fallbackDepth), nonNegative(p.refraction), 0, 0);
+    const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+    u.waterParams.value.set(
+      nonNegative(p.fallbackDepth),
+      nonNegative(p.refraction),
+      p.vertexInputs ? 1 : 0,
+      clamp(p.foamWidth, 0.02, 4),
+    );
+    const [dx, dz] = p.waveDirection;
+    const dl = Math.hypot(dx, dz);
+    u.waterWaves.value.set(nonNegative(p.waves), clamp(p.waveLength, 0.02, 8), dl > 0 ? dx / dl : 0, dl > 0 ? dz / dl : 0);
+    u.waterEffects.value.set(
+      clamp(p.foam, 0, 1),
+      clamp(p.foamDepth, 0.01, 1),
+      clamp(p.caustics, 0, 1),
+      clamp(p.causticScale, 0.05, 4),
+    );
     this.water = Object.freeze({ ...p, doubleSided: this.doubleSided });
   }
 }
@@ -985,6 +1035,13 @@ export class Lighting {
      */
     this.time = 0;
     /**
+     * The water effects (render-engine#229) `WaterMaterial`s draw, like render-engine's
+     * `Viewport::set_water_effects`: any of `localFlow`, `waves`, `foam` and `caustics`; all of
+     * them by default, none for the cheapest water (as before them). `applyQuality` sets the
+     * profile's.
+     */
+    this.waterEffects = [...WATER_EFFECTS];
+    /**
      * The scene work of the last `render`: `nodes` the frame's one walk of the scene visited, and
      * per scene pass in drawing order (`cascade 0`, `spot 0`, `point 0 face 0`, `main opaque`,
      * `main blended`, or `main` without a sky) how many `objects` it handed three.js to draw and
@@ -1141,6 +1198,7 @@ export class Lighting {
     u.atmosphere.value.w = sun?.shadows ? 1 : 0;
     u.disks.value.set(sky?.sunDisk.angularSize ?? 0, sky?.moonDisk.angularSize ?? 0);
     u.time.value = this.time;
+    u.waterEffectBits.value = waterEffectBits(this.waterEffects);
     const projection = camera.projectionMatrix.elements;
     u.sceneDepthToDistance.value.set(projection[10], projection[14]);
     u.atmosphereTransmittance.value = sky ? this.skyPasses.transmittance.texture : null;

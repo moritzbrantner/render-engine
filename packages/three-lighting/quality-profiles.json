@@ -8,7 +8,8 @@
     "minCasterTexels": 2.0,
     "maxShadowedPointLights": 1,
     "maxShadowedSpotLights": 2,
-    "cosmeticParticles": 0.25
+    "cosmeticParticles": 0.25,
+    "waterEffects": []
   },
   "medium": {
     "shadowMapSize": 2048,
@@ -19,7 +20,8 @@
     "minCasterTexels": 1.0,
     "maxShadowedPointLights": 2,
     "maxShadowedSpotLights": 4,
-    "cosmeticParticles": 0.5
+    "cosmeticParticles": 0.5,
+    "waterEffects": ["localFlow", "waves", "foam"]
   },
   "high": {
     "shadowMapSize": 2048,
@@ -30,6 +32,7 @@
     "minCasterTexels": 0.0,
     "maxShadowedPointLights": null,
     "maxShadowedSpotLights": null,
-    "cosmeticParticles": 1.0
+    "cosmeticParticles": 1.0,
+    "waterEffects": ["localFlow", "waves", "foam", "caustics"]
   }
 }

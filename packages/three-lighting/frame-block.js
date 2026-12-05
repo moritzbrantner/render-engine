@@ -29,7 +29,7 @@ const SUN_COLOR = DIRECTION_TO_LIGHT + 4; // + hasSun
 const AMBIENT_COLOR = SUN_COLOR + 4; // + sunShadows
 const ENVIRONMENT = AMBIENT_COLOR + 4; // + gaussianFilter
 const MOON_COLOR = ENVIRONMENT + 4; // + shadowMapSize
-const DISKS = MOON_COLOR + 4; // a vec2 + time, padded to 16 bytes by the array after it
+const DISKS = MOON_COLOR + 4; // a vec2 + time + the water effect bits
 /** Where the local lights' vec4s start, in floats. */
 export const LOCAL_LIGHTS = DISKS + 4;
 /** The block's name in GLSL. */
@@ -86,6 +86,7 @@ export class FrameBlock {
     f[MOON_COLOR + 3] = v.shadowMapSize.value;
     v.disks.value.toArray(f, DISKS);
     f[DISKS + 2] = v.time.value;
+    f[DISKS + 3] = v.waterEffectBits.value;
     f.set(lights, LOCAL_LIGHTS);
   }
 

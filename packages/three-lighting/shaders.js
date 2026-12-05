@@ -187,9 +187,11 @@ layout(std140) uniform LitFrame {
     // The moon's colour × illuminance (lux).
     vec3 moonColor;
     float shadowMapSize;
-    // The sun and moon disc sizes (radians); the presentation time (s; water ripples).
+    // The sun and moon disc sizes (radians); the presentation time (s; water ripples); the
+    // water effects drawn (Lighting.waterEffects as bits, #229).
     vec2 disks;
     float time;
+    float waterEffectBits;
 #if LIT_LOCAL_LIGHTS > 0
     vec4 localLights[LIT_LOCAL_LIGHTS * LIGHT_STRIDE];
 #endif
@@ -1087,14 +1089,29 @@ uniform highp sampler2D sceneColor;
 uniform vec2 sceneDepthToDistance;
 // xyz absorption (1/m), w ripple strength; rgb scattering albedo, w ripple drift (m/s); xy current
 // (m/s), z ripple scale (m), w 1 when the current follows TEXCOORD_0; x fallback depth (m),
-// y refraction.
+// y refraction, z 1 when the vertex colour holds the local current and foam (#229), w foam width
+// (m); x wave slope, y longest wavelength (m), zw wave direction (zero: downstream); x foam,
+// y foam depth (m), z caustics, w caustic cell (m).
 uniform vec4 waterAbsorption;
 uniform vec4 waterScattering;
 uniform vec4 waterFlow;
 uniform vec4 waterParams;
+uniform vec4 waterWaves;
+uniform vec4 waterEffects;
 
 #define WATER_F0 0.02
 #define WATER_SMALL_SCALE 0.31
+// Lighting.waterEffects bits (waterEffects in the frame block).
+#define WATER_LOCAL_FLOW 1u
+#define WATER_WAVES 2u
+#define WATER_FOAM 4u
+#define WATER_CAUSTICS 8u
+#define WATER_GRAVITY 9.81
+#define WATER_TENSION 7.28e-5
+#define WATER_IOR 1.333
+#define WATER_FOAM_ALBEDO 0.7
+#define WATER_FOAM_ROUGHNESS 0.85
+#define WATER_CAUSTIC_MEAN 0.163
 
 // A unit gradient per lattice cell (the same integer hash as water.wgsl's).
 vec2 waterHash(ivec2 cell) {
@@ -1106,8 +1123,8 @@ vec2 waterHash(ivec2 cell) {
     return vec2(cos(angle), sin(angle));
 }
 
-// The gradient of 2D gradient noise with a quintic fade.
-vec2 waterNoiseGradient(vec2 q) {
+// 2D gradient noise with a quintic fade: its value (x) and gradient (yz).
+vec3 waterNoise(vec2 q) {
     ivec2 i = ivec2(floor(q));
     vec2 f = q - floor(q);
     vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
@@ -1120,28 +1137,131 @@ vec2 waterNoiseGradient(vec2 q) {
     float vb = dot(gb, f - vec2(1.0, 0.0));
     float vc = dot(gc, f - vec2(0.0, 1.0));
     float vd = dot(gd, f - vec2(1.0, 1.0));
-    return ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd)
+    float value = va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * (va - vb - vc + vd);
+    vec2 gradient = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd)
         + du * (u.yx * (va - vb - vc + vd) + vec2(vb, vc) - va);
+    return vec3(value, gradient);
 }
 
-// The ripples' height gradient in the flow plane (xy) and the share filtered out (z).
-vec3 waterRipples(vec2 p, float t, float footprint) {
+bool waterEffect(uint bit) {
+    return (uint(waterEffectBits + 0.5) & bit) != 0u;
+}
+
+// The two ripple scales' height gradient, the larger at x1 and the smaller at x2.
+vec2 waterRipplePair(vec2 x1, vec2 x2, vec2 fade) {
+    float large = waterFlow.z;
+    float small = large * WATER_SMALL_SCALE;
+    mat2 turn = mat2(0.8, 0.6, -0.6, 0.8);
+    vec2 g1 = waterNoise(x1 / large).yz * (0.6 * fade.x);
+    vec2 g2 = transpose(turn) * waterNoise(turn * x2 / small).yz * (0.4 * fade.y);
+    return g1 + g2;
+}
+
+float waterFlowCycle() {
+    return clamp(0.4 * waterFlow.z / max(length(waterFlow.xy), 0.05), 0.25, 8.0);
+}
+
+// The ripples' height gradient in the flow plane (xy) and the share filtered out (z); a uniform
+// current (speed < 0) translates them, a local one moves them by a flow map (water.wgsl).
+vec3 waterRipples(vec2 p, float t, float footprint, float speed) {
     float strength = waterAbsorption.w;
     float drift = waterScattering.w;
     vec2 flow = waterFlow.xy;
     float large = waterFlow.z;
     float small = large * WATER_SMALL_SCALE;
-    vec2 v1 = flow + drift * vec2(0.8, 0.6);
-    vec2 v2 = flow * 1.15 + drift * vec2(-0.6, 0.8);
+    vec2 d1 = drift * vec2(0.8, 0.6);
+    vec2 d2 = drift * vec2(-0.6, 0.8);
+    vec2 fade = vec2(
+        1.0 - smoothstep(0.12, 0.35, footprint / large),
+        1.0 - smoothstep(0.12, 0.35, footprint / small));
+    float lost = 0.6 * (1.0 - fade.x) + 0.4 * (1.0 - fade.y);
+    vec2 g;
+    if (speed < 0.0) {
+        g = waterRipplePair(p - (flow + d1) * t, p - (flow * 1.15 + d2) * t, fade);
+    } else {
+        vec2 v = flow * speed;
+        float cycle = waterFlowCycle();
+        float phase = t / cycle + 0.7 * waterNoise(p / (3.0 * large)).x;
+        float pa = fract(phase);
+        float pb = fract(phase + 0.5);
+        float wa = 1.0 - abs(2.0 * pa - 1.0);
+        float moving = clamp(length(v) / 0.05, 0.0, 1.0);
+        vec2 jump = vec2(0.37, 0.61) * large * moving;
+        vec2 ja = jump * floor(phase);
+        vec2 jb = jump * floor(phase + 0.5) + vec2(0.5, 0.5) * large * moving;
+        vec2 ga = waterRipplePair(p - d1 * t - v * (pa * cycle) - ja, p - d2 * t - v * (1.15 * pa * cycle) - ja, fade);
+        vec2 gb = waterRipplePair(p - d1 * t - v * (pb * cycle) - jb, p - d2 * t - v * (1.15 * pb * cycle) - jb, fade);
+        g = wa * ga + (1.0 - wa) * gb;
+    }
+    return vec3(g * strength, lost);
+}
+
+// Small directional waves: four capillary-gravity wavelets (water.wgsl's water_waves).
+vec3 waterWavelets(vec2 p, float t, float footprint) {
+    float slope = waterWaves.x;
+    float length0 = waterWaves.y;
+    vec2 dir = waterWaves.zw;
+    if (dot(dir, dir) < 1e-6) {
+        vec2 flow = waterFlow.xy;
+        dir = dot(flow, flow) > 1e-8 ? normalize(flow) : vec2(1.0, 0.0);
+    }
+    vec2 side = vec2(-dir.y, dir.x);
+    vec2 x = p - waterFlow.xy * t;
+    vec3 warp = waterNoise(x / (2.0 * length0));
+    vec2 warpGradient = 2.2 * warp.yz / (2.0 * length0);
+    float spread[4] = float[4](-0.45, 0.3, -0.15, 0.5);
+    float ratio[4] = float[4](1.0, 0.71, 0.53, 0.37);
+    float weight[4] = float[4](0.4, 0.3, 0.2, 0.1);
+    vec2 g = vec2(0.0);
+    float lost = 0.0;
+    for (int i = 0; i < 4; i++) {
+        float wavelength = length0 * ratio[i];
+        float k = 6.283185307 / wavelength;
+        float omega = sqrt(WATER_GRAVITY * k + WATER_TENSION * k * k * k);
+        vec2 d = dir * cos(spread[i]) + side * sin(spread[i]);
+        float phase = k * dot(d, x) - omega * t + 2.2 * warp.x + 1.7 * float(i);
+        float fade = 1.0 - smoothstep(0.12, 0.35, footprint / wavelength);
+        float amplitude = slope * weight[i] * fade / k;
+        g += amplitude * cos(phase) * (k * d + warpGradient);
+        lost += weight[i] * (1.0 - fade);
+    }
+    return vec3(g, lost * slope);
+}
+
+// Foam's coverage: a broken band along shores and stones (water.wgsl's water_foam).
+float waterFoam(vec2 p, float t, float footprint, float depth, float reach, vec2 v, float allow) {
+    float fast = mix(1.0, 1.6, clamp(length(v) / 0.8, 0.0, 1.0));
+    float shore = (1.0 - smoothstep(0.0, waterEffects.y * fast, depth))
+        * (1.0 - smoothstep(0.0, waterParams.w * fast, reach));
+    float cell = 0.6 * waterFlow.z;
+    vec2 x = p - (waterFlow.xy + waterScattering.w * vec2(0.8, 0.6)) * t;
     mat2 turn = mat2(0.8, 0.6, -0.6, 0.8);
-    vec2 q1 = (p - v1 * t) / large;
-    vec2 q2 = turn * (p - v2 * t) / small;
-    float fade1 = 1.0 - smoothstep(0.12, 0.35, footprint / large);
-    float fade2 = 1.0 - smoothstep(0.12, 0.35, footprint / small);
-    vec2 g1 = waterNoiseGradient(q1) * (0.6 * fade1);
-    vec2 g2 = transpose(turn) * waterNoiseGradient(q2) * (0.4 * fade2);
-    float lost = 0.6 * (1.0 - fade1) + 0.4 * (1.0 - fade2);
-    return vec3((g1 + g2) * strength, lost);
+    float n1 = waterNoise(x / cell).x;
+    float n2 = waterNoise(turn * x / (0.3 * cell)).x;
+    float breakup = clamp(0.5 + 1.4 * n1 + 0.6 * n2, 0.0, 1.0);
+    float near = smoothstep(0.3, 0.75, shore * breakup);
+    float far = 0.4 * shore * shore;
+    float sharp = 1.0 - smoothstep(0.15, 0.5, footprint / cell);
+    return clamp(waterEffects.x * allow * mix(far, near, sharp), 0.0, 1.0);
+}
+
+// How far along the surface the water is from where it meets the bed (water_foam_reach).
+float waterFoamReach(float depth, float ddx, float ddy, vec3 dpdx, vec3 dpdy) {
+    float slope = max(abs(ddx) / max(length(dpdx), 1e-5), abs(ddy) / max(length(dpdy), 1e-5));
+    return depth / max(slope, 0.02);
+}
+
+// The caustic network (water_caustic_lines): 0 to 1, WATER_CAUSTIC_MEAN on average.
+float waterCausticLines(vec2 c, float t, float footprint) {
+    float cell = waterEffects.w;
+    vec2 flow = waterFlow.xy;
+    float wobble = 0.25 * cell;
+    mat2 turn = mat2(0.8, 0.6, -0.6, 0.8);
+    float a = waterNoise((c - (flow + wobble * vec2(0.8, 0.6)) * t) / cell).x;
+    float b = waterNoise(turn * (c - (flow * 1.1 + wobble * vec2(-0.6, 0.8)) * t) / (0.83 * cell)).x;
+    float line = 1.0 - smoothstep(0.0, 0.13, abs(a + b));
+    float sharp = 1.0 - smoothstep(0.1, 0.4, footprint / cell);
+    return mix(WATER_CAUSTIC_MEAN, line, sharp);
 }
 
 // three's depth as view distance (soft particles' formula); the sky (cleared to 1) is infinitely far.
@@ -1171,26 +1291,46 @@ void main() {
     vec3 gradU = (r1 * dqdx.x + r2 * dqdy.x) * invDet;
     vec3 gradV = (r1 * dqdx.y + r2 * dqdy.y) * invDet;
     float footprint = max(length(dqdx), length(dqdy));
-    vec3 ripples = waterRipples(p, time, footprint);
-    vec3 N = normalize(worldNormal - (ripples.x * gradU + ripples.y * gradV));
+
+    // The per-vertex inputs (vertexInputs): r the local current's factor, g the foam allowed.
+    bool vertexInputs = waterParams.z > 0.5;
+    float speed = vertexInputs ? max(vColor.r, 0.0) : 1.0;
+    float foamAllowed = vertexInputs ? max(vColor.g, 0.0) : 1.0;
+    bool localFlow = vertexInputs && waterEffect(WATER_LOCAL_FLOW);
 
     vec3 toEye = cameraPosition - vWorld;
     float distance = length(toEye);
     vec3 V = toEye / distance;
     float NdotVGeometric = max(dot(worldNormal, V), 1e-4);
-    float NdotV = max(dot(N, V), 1e-4);
 
     // The main pass renders upside down (Lighting.render), so gl_FragCoord is wgpu's (y down) and
     // matches the resolved textures' rows.
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     float sceneDepthHere = texelFetch(sceneDepth, pixel, 0).r;
     bool hasBed = sceneDepthHere < 1.0;
+    // Behind the surface, or (a foreground edge in the resolved depth) touching it.
+    float behind = hasBed
+        ? max(waterViewDistance(sceneDepthHere) / waterViewDistance(gl_FragCoord.z) - 1.0, 0.0)
+        : 0.0;
+    float thickness = distance * behind;
+    float depth = hasBed ? thickness * NdotVGeometric : waterParams.x * vColor.a;
+    float depthDx = dFdx(depth);
+    float depthDy = dFdy(depth);
+
+    vec3 ripples = waterRipples(p, time, footprint, localFlow ? speed : -1.0);
+    float roughening = ripples.z * waterAbsorption.w;
+    if (waterEffect(WATER_WAVES) && waterWaves.x > 0.0) {
+        vec3 waves = waterWavelets(p, time, footprint);
+        float calm = smoothstep(0.005, 0.06, depth);
+        ripples = vec3(ripples.xy + waves.xy * calm, ripples.z);
+        roughening += waves.z * calm;
+    }
+    vec3 N = normalize(worldNormal - (ripples.x * gradU + ripples.y * gradV));
+    float NdotV = max(dot(N, V), 1e-4);
+
     float path;
     vec3 bed = vec3(0.0);
     if (hasBed) {
-        // Behind the surface, or (a foreground edge in the resolved depth) touching it.
-        float behind = max(waterViewDistance(sceneDepthHere) / waterViewDistance(gl_FragCoord.z) - 1.0, 0.0);
-        float thickness = distance * behind;
         path = thickness * (1.0 + NdotVGeometric);
         vec2 size = vec2(textureSize(sceneColor, 0));
         vec2 at = gl_FragCoord.xy;
@@ -1202,23 +1342,46 @@ void main() {
             at = bent;
         }
         bed = texelFetch(sceneColor, ivec2(at), 0).rgb;
+
+        // Caustics: the sun refracted onto the bed point, moved around by the ripples above it.
+        vec3 L = directionToLight;
+        if (waterEffect(WATER_CAUSTICS) && waterEffects.z > 0.0 && hasSun > 0.5 && dot(L, worldNormal) > 0.0) {
+            vec3 bedPoint = vWorld - V * thickness;
+            vec3 down = refract(-L, worldNormal, 1.0 / WATER_IOR);
+            vec3 entry = bedPoint - down * (depth / max(-dot(down, worldNormal), 0.05));
+            vec3 d = entry - vWorld;
+            vec2 c = p + vec2(dot(d, gradU), dot(d, gradV));
+            float cell = waterEffects.w;
+            float lines = waterCausticLines(c, time, footprint);
+            float sun = smoothstep(0.02, 0.3, dot(L, worldNormal));
+            if (sunShadows > 0.5) {
+                sun *= sunShadow(bedPoint, worldNormal);
+            }
+            float fade = smoothstep(0.01, 0.08, depth) * (1.0 - smoothstep(4.0 * cell, 12.0 * cell, depth));
+            bed *= max(1.0 + waterEffects.z * sun * fade * (lines / WATER_CAUSTIC_MEAN - 1.0), 0.0);
+        }
     } else {
-        float depth = waterParams.x * vColor.a;
         path = depth / NdotVGeometric + depth;
     }
     vec3 transmittance = exp(-waterAbsorption.xyz * path);
 
+    float foam = 0.0;
+    if (waterEffect(WATER_FOAM) && waterEffects.x > 0.0) {
+        float reach = waterFoamReach(depth, depthDx, depthDy, dpdx, dpdy);
+        foam = waterFoam(p, time, footprint, depth, reach, waterFlow.xy * speed, foamAllowed);
+    }
+
     MaterialSample m;
-    m.baseColor = vec4(waterScattering.rgb * (1.0 - transmittance), 1.0);
+    m.baseColor = vec4(mix(waterScattering.rgb * (1.0 - transmittance), vec3(WATER_FOAM_ALBEDO), foam), 1.0);
     m.emissive = vec3(0.0);
     m.metallic = 0.0;
-    m.perceptualRoughness = min(perceptualRoughness + ripples.z * waterAbsorption.w * 1.5, 1.0);
+    m.perceptualRoughness = mix(min(perceptualRoughness + roughening * 1.5, 1.0), WATER_FOAM_ROUGHNESS, foam);
     m.diffuseOcclusion = 1.0;
     m.Nt = vec3(0.0, 0.0, 1.0);
     vec3 surface = litRadiance(worldNormal, N, m);
 
     float fresnel = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - NdotV, 5.0);
-    vec3 through = (1.0 - fresnel) * transmittance * (hasBed ? 1.0 : 0.0);
+    vec3 through = (1.0 - fresnel) * (1.0 - foam) * transmittance * (hasBed ? 1.0 : 0.0);
     if (fogBi.w > 0.5) {
         vec3 fogAlone = applyFog(vec3(0.0), vWorld);
         fragColor = vec4(applyFog(surface, vWorld) + through * (bed - fogAlone), 1.0);

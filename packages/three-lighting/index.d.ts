@@ -420,8 +420,32 @@ export interface WaterParameters {
   refraction?: number;
   /** Vertical depth (m) assumed where nothing is drawn behind the surface, times the vertex colour alpha. */
   fallbackDepth?: number;
+  /** Slope of the small directional waves (render-engine#229); 0 off. */
+  waves?: number;
+  /** The longest wavelet's wavelength in metres (0.02 to 8). */
+  waveLength?: number;
+  /** Which way the waves travel in the flow plane; [0, 0] with the current. */
+  waveDirection?: [number, number];
+  /** How much of the surface foam may cover near shores and stones (0 off, at most 1). */
+  foam?: number;
+  /** The water depth (m) under which foam forms. */
+  foamDepth?: number;
+  /** How far (m) from where the water meets the bed foam reaches. */
+  foamWidth?: number;
+  /** Contrast of the sun's caustics on the visible bed (0 off, at most 1). */
+  caustics?: number;
+  /** The caustic network's cell size in metres. */
+  causticScale?: number;
+  /** Reads the vertex colour: r the local current as a factor of `flow`, g the foam allowed. */
+  vertexInputs?: boolean;
   doubleSided?: boolean;
 }
+
+/** The water effects (render-engine `WaterEffects`, #229) in the shader's bit order. */
+export type WaterEffect = 'localFlow' | 'waves' | 'foam' | 'caustics';
+export const WATER_EFFECTS: readonly WaterEffect[];
+/** The shader's bits for a list of water effects. */
+export function waterEffectBits(effects: readonly WaterEffect[]): number;
 
 /** WaterMaterial's defaults: clear, calm fresh water. */
 export const DEFAULT_WATER: Readonly<Required<WaterParameters>>;
@@ -479,6 +503,8 @@ export class Lighting {
   maxShadowedSpotLights: number;
   /** Presentation time in seconds (render-engine `Scene::time`): WaterMaterial ripples move with it. */
   time: number;
+  /** The water effects WaterMaterials draw (render-engine `Viewport::set_water_effects`); all by default, `applyQuality` sets the profile's. */
+  waterEffects: WaterEffect[];
   /**
    * The scene work of the last `render`: `nodes` the frame's one walk of the scene visited, and
    * per scene pass in drawing order (`cascade 0`, `spot 0`, `point 0 face 0`, `main opaque`,

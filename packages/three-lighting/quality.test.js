@@ -139,10 +139,22 @@ describe('applying', () => {
     const lighting = { sun: { shadows: { numCascades: 4 } }, shadowFilter: 'gaussian', cascadeUpdateIntervals: [], minCasterTexels: 0 };
     const before = JSON.stringify(lighting);
     applyQuality(lighting, resolveQuality('high', webgl2Capabilities(gl())));
-    // Only the port's own shadowed-light limit.
-    const { maxShadowedPointLights, maxShadowedSpotLights, ...rest } = lighting;
+    // Only the port's own shadowed-light limit, and every water effect (the Lighting default).
+    const { maxShadowedPointLights, maxShadowedSpotLights, waterEffects, ...rest } = lighting;
     expect(JSON.stringify(rest)).toBe(before);
     expect([maxShadowedPointLights, maxShadowedSpotLights]).toEqual([4, 4]);
+    expect(waterEffects).toEqual(['localFlow', 'waves', 'foam', 'caustics']);
+  });
+
+  test('sets the water tier (render-engine#229)', () => {
+    const tier = (profile) => {
+      const lighting = { cascadeUpdateIntervals: [], minCasterTexels: 0 };
+      applyQuality(lighting, resolveQuality(profile, full));
+      return lighting.waterEffects;
+    };
+    expect(tier('low')).toEqual([]);
+    expect(tier('medium')).toEqual(['localFlow', 'waves', 'foam']);
+    expect(tier('high')).toEqual(['localFlow', 'waves', 'foam', 'caustics']);
   });
 });
 
