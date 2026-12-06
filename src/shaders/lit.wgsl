@@ -108,6 +108,8 @@ struct Material {
     water_params: vec4<f32>,
     water_waves: vec4<f32>,
     water_effects: vec4<f32>,
+    // x the wear in [0, 1] when `MATERIAL_WEAR` is set (#215).
+    wear: vec4<f32>,
 }
 
 const MATERIAL_BASE_COLOR_TEXTURE: u32 = 1u;
@@ -118,6 +120,9 @@ const MATERIAL_NORMAL_MAP: u32 = 16u;
 const MATERIAL_DOUBLE_SIDED: u32 = 32u;
 const MATERIAL_UNLIT: u32 = 64u;
 const MATERIAL_ALPHA_BLEND: u32 = 256u;
+// A wear mask is bound (#215); bits 10 and 11 hold its kind (`WEAR_*`).
+const MATERIAL_WEAR: u32 = 512u;
+const MATERIAL_WEAR_KIND_SHIFT: u32 = 10u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
@@ -155,6 +160,8 @@ const MATERIAL_ALPHA_BLEND: u32 = 256u;
 @group(2) @binding(8) var occlusion_sampler: sampler;
 @group(2) @binding(9) var normal_map_texture: texture_2d<f32>;
 @group(2) @binding(10) var normal_map_sampler: sampler;
+@group(2) @binding(11) var wear_mask: texture_2d<f32>;
+@group(2) @binding(12) var wear_mask_sampler: sampler;
 
 struct VertexIn {
     @builtin(instance_index) instance: u32,
@@ -946,7 +953,138 @@ fn sample_material(in: VertexOut) -> MaterialSample {
     if ((material.flags & MATERIAL_NORMAL_MAP) != 0u) {
         m.Nt = textureSample(normal_map_texture, normal_map_sampler, in.uv).rgb * 2.0 - 1.0;
     }
+    if ((material.flags & MATERIAL_WEAR) != 0u) {
+        apply_wear(&m, in);
+    }
     return m;
+}
+
+// ---------------------------------------------------------------- wear (#215)
+
+// asset-tooling's Outpost kit wear masks (its docs/outpost-kit.md#wear-masks), aged as mmorpg's
+// browser client ages them (`web/src/world/outpost-wear.ts`, the reference): plaster stains and
+// shows a subdued clay undercoat, timber and planks grey, stone and roofs gather moss, and roofs
+// lose units to a dark brown recess. `material::roof_wear` computes the roof's drop on the CPU.
+const WEAR_PLASTER: u32 = 0u;
+const WEAR_WOOD: u32 = 1u;
+const WEAR_ROOF: u32 = 3u;
+// The share of roof units missing at full wear (asset-tooling's MISSING_SHARE), the ids a mask
+// holds, and the A from which a missing unit is a hole rather than the broken piece that stays
+// (RECESS_HOLE).
+const WEAR_MISSING_SHARE: f32 = 0.07;
+const WEAR_UNIT_IDS: f32 = 64.0;
+const WEAR_RECESS_HOLE: f32 = 0.75;
+
+// Chris Wellons' lowbias32, an avalanching 32-bit integer hash.
+fn lowbias32(x: u32) -> u32 {
+    var v = x;
+    v ^= v >> 16u;
+    v *= 0x7feb352du;
+    v ^= v >> 15u;
+    v *= 0x846ca68bu;
+    v ^= v >> 16u;
+    return v;
+}
+
+// A roof unit's id (R, unfiltered, from the first level; the mask repeats).
+fn roof_unit_id(t: vec2<i32>, size: vec2<i32>) -> u32 {
+    // t is at most 2 texels outside the mask.
+    return u32(textureLoad(wear_mask, (t + size) % size, 0).r * WEAR_UNIT_IDS);
+}
+
+// UASTC blurs R across joints, so a pixel or two there decodes to a foreign id (1-3 % of the
+// pixels, which would drop stray specks): a pixel that no neighbour 2 texels away agrees with
+// takes the id two of them share.
+fn roof_unit_at(t: vec2<i32>, size: vec2<i32>) -> u32 {
+    let c = roof_unit_id(t, size);
+    let l = roof_unit_id(t - vec2(2, 0), size);
+    let r = roof_unit_id(t + vec2(2, 0), size);
+    let d = roof_unit_id(t - vec2(0, 2), size);
+    let up = roof_unit_id(t + vec2(0, 2), size);
+    if (c == l || c == r || c == d || c == up) {
+        return c;
+    }
+    if (l == r || l == d || l == up) {
+        return l;
+    }
+    if (r == d || r == up) {
+        return r;
+    }
+    return select(c, d, d == up);
+}
+
+// The instance's origin to the centimetre, mixed: its roof units go missing independently of
+// other instances'.
+fn wear_placement(index: u32) -> u32 {
+    let placed = vec3<u32>(vec3<i32>(floor(instances[index].world_from_local[3].xyz * 100.0 + 0.5)));
+    return (placed.x * 73856093u) ^ (placed.y * 19349663u) ^ (placed.z * 83492791u);
+}
+
+// Ages a sampled material by `material.wear.x` from its mask: R where plaster reveals its
+// undercoat or a roof unit's id, G how much full wear darkens it, B the undercoat tone or the
+// wear at which moss settles, and A (roofs) how far a pixel turns to the recess when its unit is
+// gone.
+fn apply_wear(m: ptr<function, MaterialSample>, in: VertexOut) {
+    let wear = material.wear.x;
+    if (wear <= 0.0) {
+        return;
+    }
+    let kind = (material.flags >> MATERIAL_WEAR_KIND_SHIFT) & 3u;
+    let mask = textureSample(wear_mask, wear_mask_sampler, in.uv);
+    var base = (*m).base_color.rgb;
+    let lum = dot(base, vec3(0.2126, 0.7152, 0.0722));
+    if (kind == WEAR_PLASTER) {
+        // Dulled towards ochre with stains and a visible, but not almost black, clay undercoat.
+        let reveal = clamp((wear - mask.r) * 20.0, 0.0, 1.0);
+        let rim = clamp((wear - mask.r) * 20.0 + 1.5, 0.0, 1.0) - reveal;
+        base = mix(base, vec3(1.2, 0.975, 0.655) * lum, 0.35 * wear) * (1.0 - wear * mask.g)
+            * (1.0 - 0.25 * rim);
+        let daub = mix(vec3(0.22, 0.16, 0.12), vec3(0.36, 0.30, 0.23), mask.b);
+        base = mix(base, daub, 0.45 * reveal);
+        (*m).perceptual_roughness = mix((*m).perceptual_roughness, 0.95, 0.5 * reveal);
+    } else if (kind == WEAR_WOOD) {
+        // Greyed and grimy.
+        base = mix(base, lum * vec3(1.012, 1.023, 1.056), 0.55 * wear) * (1.0 - wear * mask.g);
+    } else {
+        // Stone and roofs: grime, then moss from the joints out.
+        base *= 1.0 - wear * mask.g;
+        var moss = clamp((wear - mask.b) * 3.0, 0.0, 1.0) * wear;
+        if (kind == WEAR_ROOF) {
+            // Each occurrence of a unit (its id, its 1 m tile, its instance) goes missing at its
+            // own random wear, so the holes scatter instead of repeating with the tile, and more
+            // wear only adds holes.
+            let size = vec2<i32>(textureDimensions(wear_mask, 0));
+            let texel = clamp(vec2<i32>(fract(in.uv) * vec2<f32>(size)), vec2(0), size - 1);
+            let unit = roof_unit_at(texel, size);
+            // The unit at the row's u = 0 straddles the 1 m seam: both its halves are keyed by
+            // the seam's tile, or they drop apart. The kit's roofs run V on down the slope
+            // (asset-tooling#898), so floor(uv) tells a roof's tiles apart.
+            let seam = unit == roof_unit_at(vec2(0, texel.y), size);
+            let u = select(floor(in.uv.x), floor(in.uv.x + 0.5), seam);
+            let tile = vec2<u32>(vec2(i32(u), i32(floor(in.uv.y))) + 32768);
+            // Nested, not XORed products: a linear mix of the keys drops units in lattices.
+            let h = lowbias32(
+                unit ^ lowbias32(tile.x ^ lowbias32(tile.y ^ lowbias32(wear_placement(in.instance)))),
+            );
+            if (f32(h >> 8u) / 16777216.0 < WEAR_MISSING_SHARE * wear) {
+                // Towards the recess (the shadowed underlayment) by A, filtered so its edges stay
+                // soft: 0.3-0.46 × the kit's shingle colour, darker or lighter per occurrence.
+                // Up to 0.3 is the broken stub that stays; the hole is flat and rough, with only
+                // a trace of moss.
+                let tone = mix(0.39, 1.0, f32(lowbias32(h) & 255u) / 255.0);
+                base = mix(base, vec3(0.044, 0.031, 0.022) * tone, mask.a);
+                let hole = smoothstep(WEAR_RECESS_HOLE - 0.1, WEAR_RECESS_HOLE, mask.a);
+                if ((material.flags & MATERIAL_NORMAL_MAP) != 0u) {
+                    (*m).Nt = normalize(mix((*m).Nt, vec3(0.0, 0.0, 1.0), hole));
+                }
+                (*m).perceptual_roughness = mix((*m).perceptual_roughness, 0.95, hole);
+                moss *= 1.0 - 0.7 * mask.a;
+            }
+        }
+        base = mix(base, vec3(0.047, 0.073, 0.015), 0.85 * moss);
+        (*m).perceptual_roughness = clamp((*m).perceptual_roughness + 0.1 * moss, 0.0, 1.0);
+    }
+    (*m).base_color = vec4(base, (*m).base_color.a);
 }
 
 // Opaque and blended materials.

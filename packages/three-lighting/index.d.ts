@@ -15,6 +15,7 @@ import type {
 
 export * from './backend.js';
 export * from './particles.js';
+export * from './wear.js';
 
 export type Vec3 = [number, number, number];
 export type Vec4 = [number, number, number, number];
@@ -369,6 +370,8 @@ export interface LitMaterialParameters {
   doubleSided?: boolean;
   /** Outputs the base colour as is, without lighting or exposure (glTF `KHR_materials_unlit`). */
   unlit?: boolean;
+  /** Ages the material from a wear mask (#215); none by default. */
+  wear?: import('./wear.js').Wear | null;
 }
 
 /**
@@ -395,6 +398,8 @@ export class LitMaterial extends ShaderMaterial {
   readonly alphaMode: AlphaMode;
   readonly doubleSided: boolean;
   readonly unlit: boolean;
+  /** The wear mask's kind, or null without wear. */
+  readonly wearKind: import('./wear.js').WearKind | null;
 }
 
 /** Which plane a WaterMaterial's ripples and current live in (render-engine `FlowSpace`). */

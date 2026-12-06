@@ -1416,6 +1416,30 @@ same in camel case (`waves`, `waveLength`, `waveDirection`, `foam`, `foamDepth`,
 `Lighting.waterEffects` (any of `localFlow`, `waves`, `foam`, `caustics`; `applyQuality` sets the
 profile's) switches them.
 
+## Outpost kit wear (#215)
+
+Worn Outpost buildings: load the kit's `outpost.kit.wear-masks` entry (each `outpost-wear-<texture>`
+material's base colour is a mask) as data, `Rgba8Unorm`, and give each kit material the mask of
+its texture with its kind and the building's wear:
+
+```rust
+let kind = match name {
+    "outpost-plaster" => (WearKind::Plaster, "plaster"),
+    "outpost-timber" | "outpost-wood" => (WearKind::Wood, "wood"),
+    "outpost-stone" => (WearKind::Stone, "stone"),
+    "outpost-shingle" => (WearKind::Roof, "shingle"),
+    "outpost-slate" => (WearKind::Roof, "slate"),
+    _ => return material,
+};
+StandardMaterial { wear: Some(Wear { mask: masks[kind.1], kind: kind.0, amount }), ..material }
+```
+
+The wear is per material (draw), so buildings at different wear take different materials; a few
+quantised levels keep the draws batched. Each instance's roof units go missing by its own
+placement, so modules repeated along a roof or across a town do not repeat their holes. On the
+web: `new LitMaterial({ ...params, wear: { mask, kind: 'roof', amount } })`. The model and its
+checks: [Outpost wear](outpost-wear.md).
+
 ## Not covered yet
 
 - Stars, clouds and moon phases: the sky is Bevy's clear atmosphere; the moon is a full disc.

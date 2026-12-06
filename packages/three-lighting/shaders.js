@@ -6,6 +6,8 @@
 // cube maps are looked up with z negated (Bevy's left-handed cube maps); everything is linear
 // exposed HDR until the tone-mapping pass.
 
+import { wearShading, wearVertexDeclarations, wearVertexMain } from './wear.js';
+
 export const MAX_CASCADES = 4;
 /** Shadow-casting point and spot lights per frame (each takes texture units). */
 export const MAX_POINT_SHADOWS = 4;
@@ -59,6 +61,7 @@ out vec4 vTangent;
 out vec4 vColor;
 // 1 when the mesh has tangents (render-engine's per-instance flag).
 flat out float vHasTangents;
+${wearVertexDeclarations}
 
 // Bevy inverse_transpose_3x3m.
 mat3 inverseTranspose3x3(mat3 m) {
@@ -99,6 +102,7 @@ void main() {
     // BatchedMesh.setColorAt: likewise, per instance.
     vColor.rgb *= getBatchingColor(getIndirectIndex(gl_DrawID)).rgb;
 #endif
+${wearVertexMain}
     gl_Position = projectionMatrix * viewMatrix * world;
 }
 `;
@@ -869,6 +873,7 @@ struct MaterialSample {
     vec3 Nt;
 };
 
+${wearShading}
 MaterialSample sampleMaterial() {
     MaterialSample m;
     // Bevy: vertex colour, times the material colour, times the texture.
@@ -894,6 +899,9 @@ MaterialSample sampleMaterial() {
     m.Nt = vec3(0.0, 0.0, 1.0);
 #ifdef LIT_NORMAL_MAP
     m.Nt = texture(normalMapTexture, vUv).rgb * 2.0 - 1.0;
+#endif
+#ifdef LIT_WEAR
+    applyWear(m);
 #endif
     return m;
 }
