@@ -699,6 +699,35 @@ off the frame is bit-identical to a viewport that never had it.
 
 Settings, evidence and the comparison with Bevy are in [bloom](bloom.md).
 
+## Screen-space ambient occlusion (#232)
+
+`Viewport::set_ambient_occlusion(&renderer, Some(AmbientOcclusion::DEFAULT))` darkens the
+environment and ambient light where nearby geometry hides the sky: creases, corners, the foot of a
+rock or a crate, foliage interiors. `None`, the default, turns it off and frees its textures; with
+it off the frame is bit-identical to a viewport that never had it. It returns
+`Err(AmbientOcclusionUnsupported)` and stays off where the device cannot run it
+(`Renderer::supports_ambient_occlusion`).
+
+- **Device.** It needs compute, 5 storage textures per shader stage (WebGPU's default limit is 4:
+  ask for `renderer::renderer_limits(&adapter.limits())`, as `Headless` and the browser smoke
+  do) and R16Float storage (`TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`, native) or filterable
+  R32Float (`FLOAT32_FILTERABLE`).
+- **Quality control.** `AmbientOcclusionQuality` from `Low` (4 samples a pixel, about 0.14 ms
+  at 720p on an RTX 3060 Ti) to `Ultra` (54); `High` (18, about 0.31 ms) is Bevy's default.
+  `radius` (0.73 m) and `thickness` (0.25 m) are Bevy's too.
+- **What it touches.** Only indirect light of opaque and alpha-masked materials, never the sun,
+  moon or local lights, and not blended materials, water or particles. With an occlusion texture
+  the darker of the two applies, not both.
+- **Draws.** It adds a single-sampled depth and normal prepass of the camera's opaque and masked
+  draws: as many draw calls again as the main pass's opaque part.
+- **Render scale and resize.** Its targets follow the render size.
+- **Cost.** `pass_labels()` lists `ssao prepass`, `ssao depth`, `ssao` and `ssao denoise`, and
+  `memory().ambient_occlusion_texture_bytes` its textures (16.4 MiB at 1280×720).
+- **Backends.** Natively and on WebGPU it is the same code. The three.js port (WebGL 2) does not
+  have it: `ambientOcclusionSupport(backend)` from three-lighting says so.
+
+Settings, evidence and the comparison with Bevy are in [ambient occlusion](ssao.md).
+
 ## Hardware calibration (#211)
 
 `render_engine::calibration` measures the CPU and GPU paths of culling (`Culling`) and of virtual
@@ -741,6 +770,7 @@ same GPU). "Ran in Chromium" below means those, on that adapter.
 | `TIMESTAMP_QUERY` | GPU timing only, at pass begin and end | adapter-dependent | optional `timestamp-query`; ran in Chromium on NVIDIA, present on SwiftShader | advisory timing through `EXT_disjoint_timer_query_webgl2` |
 | Compute and write-only storage textures | The sky's environment filter, particle simulation | available | core; ran in Chromium | none in WebGL 2 |
 | `draw_indirect` | Particle draws | available | core; ran in Chromium | none in WebGL 2 |
+| 5 storage textures per shader stage, R16Float storage or filterable R32Float | The opt-in screen-space ambient occlusion (#232, [ambient occlusion](ssao.md)); `set_ambient_occlusion` reports it unsupported without them | `renderer_limits`; R16Float storage with `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` | the limit where the adapter has it, R32Float with `float32-filterable`; ran in Chromium on NVIDIA and in Firefox on lavapipe | none in WebGL 2 |
 | A read-only depth attachment also bound as a multisampled depth texture | Soft particles (`Emitter::depth_fade`), opt-in | available | core; ran in Chromium and Firefox (#129), on NVIDIA and in Firefox on lavapipe | the opaque depth resolved into a texture after the opaque draws (#130) |
 | Indirect draws with a non-zero `first_instance` | Required by the opt-in `Culling::GpuIndirect`; it stays on the CPU path without it. Measured on the RTX 3060 Ti ([experiment](gpu-driven-experiment.md)) | `INDIRECT_FIRST_INSTANCE` | optional `indirect-first-instance`, present in Chromium on both adapters and in Firefox; the path ran in Chromium and Firefox (#129) with the same images and per-view counts as native | none in WebGL 2 |
 | A fourth bind group and 4 fragment-stage storage buffers | Required by the default `LightAssignment::Clustered`; the viewport falls back to per-fragment without them. Measured on the RTX 3060 Ti ([experiment](forward-plus-experiment.md)) | adapter/limits-dependent | within the WebGPU defaults, 16 on NVIDIA and 10 on SwiftShader in Chromium; the showcase (#128) runs it in Chromium and Firefox on NVIDIA, byte-identical to native; the oracle's `many_lights` (64 lights) passes against Bevy in both (#129), and the async diagnostic readback runs (its counts differ from native, which has `SHADER_EARLY_DEPTH_TEST`) | none in WebGL 2 (no fragment storage buffers) |

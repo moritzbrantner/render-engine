@@ -114,3 +114,16 @@ export function bloomSupport(backend) {
     ? { supported: true }
     : { supported: false, reason: `HDR bloom is not ported to ${LABEL[backend] ?? backend}; the frame renders without it` };
 }
+
+/**
+ * Whether screen-space ambient occlusion (render-engine#232, `Viewport::set_ambient_occlusion`)
+ * runs on `backend`: on WebGPU it is render-engine's own prepass and compute passes (where the
+ * adapter allows 5 storage textures per stage, `Renderer::supports_ambient_occlusion`); WebGL 2
+ * has neither compute nor storage textures, so a page there renders the same frame without it.
+ * `{ supported: true }` or `{ supported: false, reason }`.
+ */
+export function ambientOcclusionSupport(backend) {
+  return backend === 'webgpu'
+    ? { supported: true }
+    : { supported: false, reason: `ambient occlusion needs compute shaders, which ${LABEL[backend] ?? backend} does not have; the frame renders without it` };
+}
