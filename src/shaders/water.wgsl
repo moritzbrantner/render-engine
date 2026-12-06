@@ -410,12 +410,13 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
 //
 // The consumer's water volume (`Viewport::set_water_volume`, `water_volume.wgsl`) seen from
 // inside. The `underwater` part of the main pass runs after the opaque draws and the sky and
-// before the water part, with the depth attached read-only, in two fullscreen draws: the first,
-// per MSAA sample, multiplies the frame by the water's transmittance along each sample's view ray
-// (from the near plane to its depth, inside the box) and darkens a thin waterline where the near
-// plane meets the surface; the second, per pixel, adds the water's in-scattered light times one
-// minus the pixel's mean transmittance. Both are linear in the frame, so the resolved pixel is
-// what one draw per sample would give, while the lighting is evaluated once per pixel. Blended
+// before the water part, with the depth attached read-only. Where the device has dual-source
+// blending it is one fullscreen draw per MSAA sample (`underwater_dual.wgsl`): the frame times the
+// water's transmittance along the sample's view ray (from the near plane to its depth, inside the
+// box), plus its in-scattered light over what it absorbed, and a thin darkened waterline where
+// the near plane meets the surface. Otherwise two draws: the transmittance per sample, then the
+// in-scattered light times one minus the pixel's mean transmittance per pixel; both blends are
+// linear in the frame, so the resolved pixel is the same. Blended
 // draws and particles attenuate themselves (`water_volume_shade`), and the surface seen from
 // below composites what is above it (`water_from_below`).
 

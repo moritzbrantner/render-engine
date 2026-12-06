@@ -298,11 +298,12 @@ pub(super) fn water_pipelines(
         .collect()
 }
 
-/// The underwater part's two fullscreen draws (#230, `water.wgsl`): the frame times the water's
-/// transmittance per MSAA sample, then plus its in-scattered light per pixel.
+/// The underwater part's fullscreen draws (#230, `water.wgsl`), in order: with dual-source
+/// blending one draw per MSAA sample (the frame times the water's transmittance plus its
+/// in-scattered light); without it the transmittance per sample, then the in-scattered light per
+/// pixel.
 pub(super) struct UnderwaterPipelines {
-    pub(super) transmit: wgpu::RenderPipeline,
-    pub(super) scatter: wgpu::RenderPipeline,
+    pub(super) draws: Vec<wgpu::RenderPipeline>,
 }
 
 impl UnderwaterPipelines {
@@ -311,11 +312,19 @@ impl UnderwaterPipelines {
     /// viewports use them too.
     fn new(renderer: &Renderer) -> Self {
         let device = &renderer.device;
+        let dual = device
+            .features()
+            .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
+        let mut source = lit_source(include_str!("../shaders/lit.wgsl"));
+        if dual {
+            source = format!(
+                "enable dual_source_blending;\n{source}\n{}",
+                include_str!("../shaders/underwater_dual.wgsl")
+            );
+        }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("underwater"),
-            source: wgpu::ShaderSource::Wgsl(
-                lit_source(include_str!("../shaders/lit.wgsl")).into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("underwater"),
@@ -325,7 +334,7 @@ impl UnderwaterPipelines {
             ],
             immediate_size: 0,
         });
-        let pipeline = |entry_point: &str, blend: wgpu::BlendState| {
+        let pipeline = |entry_point: &str, src_factor, dst_factor| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("underwater"),
                 layout: Some(&layout),
@@ -351,7 +360,19 @@ impl UnderwaterPipelines {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: HDR_FORMAT,
-                        blend: Some(blend),
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor,
+                                dst_factor,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            // The frame's alpha stays.
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::Zero,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -359,35 +380,16 @@ impl UnderwaterPipelines {
                 cache: None,
             })
         };
-        let keep_alpha = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Zero,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
+        use wgpu::BlendFactor::{One, Src, Src1, Zero};
+        let draws = if dual {
+            vec![pipeline("underwater_dual_fs", One, Src1)]
+        } else {
+            vec![
+                pipeline("underwater_transmit_fs", Zero, Src),
+                pipeline("underwater_scatter_fs", One, One),
+            ]
         };
-        Self {
-            transmit: pipeline(
-                "underwater_transmit_fs",
-                wgpu::BlendState {
-                    color: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::Zero,
-                        dst_factor: wgpu::BlendFactor::Src,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                    alpha: keep_alpha,
-                },
-            ),
-            scatter: pipeline(
-                "underwater_scatter_fs",
-                wgpu::BlendState {
-                    color: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::One,
-                        dst_factor: wgpu::BlendFactor::One,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                    alpha: keep_alpha,
-                },
-            ),
-        }
+        Self { draws }
     }
 }
 

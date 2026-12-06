@@ -362,7 +362,7 @@ impl Renderer {
             }
             if let Some(u) = underwater {
                 // The camera looks from inside the water volume (#230): the opaque scene and the
-                // sky seen through the water, per sample, then its in-scattered light; the depth
+                // sky seen through the water per sample, plus its in-scattered light; the depth
                 // attached read-only, as for the water part.
                 let p = self.underwater_pipelines();
                 let pass = begin_main_pass(
@@ -381,10 +381,10 @@ impl Renderer {
                 let mut pass = TrackedPass::new(pass, &mut work);
                 pass.bind_group(0, Some(scene.frame_group), &[]);
                 pass.bind_group(1, u.lighting_group.as_ref(), &[]);
-                pass.pipeline(&p.transmit);
-                pass.draw(0..3, 0..1);
-                pass.pipeline(&p.scatter);
-                pass.draw(0..3, 0..1);
+                for pipeline in &p.draws {
+                    pass.pipeline(pipeline);
+                    pass.draw(0..3, 0..1);
+                }
             }
             if let Some(w) = water {
                 // Depth attached read-only, so the water also reads it as a texture.

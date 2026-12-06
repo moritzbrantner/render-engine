@@ -1262,8 +1262,9 @@ fn water_scatter_point(origin: vec3<f32>, end: vec3<f32>, sight: WaterSight) -> 
 // The exposed radiance deep water tends to at `at` (the water material's scattering term from
 // inside): the volume's scattering albedo lit as a diffuse surface facing up by the sun (its
 // shadow at `at` and its light refracted into the water and absorbed on the way down), the moon
-// and the environment and ambient light (absorbed over the depth). Local lights do not light
-// the water body.
+// and the environment's irradiance from above and the ambient light (absorbed over the depth).
+// Local lights do not light the water body. Cheap enough to evaluate per MSAA sample: one
+// shadow tap, one environment sample.
 fn water_inscattering(at: vec3<f32>) -> vec3<f32> {
     let a = frame.water_absorption.xyz;
     let depth = max(frame.water_max.y - at.y, 0.0);
@@ -1283,7 +1284,7 @@ fn water_inscattering(at: vec3<f32>) -> vec3<f32> {
     if (frame.flags.z > 0.5) {
         var shadow = 1.0;
         if (frame.flags.y > 0.5) {
-            shadow = sun_shadow(at, up);
+            shadow = water_sun_shadow(at);
         }
         direct += directional_light(
             frame.direction_to_light.xyz, frame.sun_color.rgb, frame.disks.x, s)
@@ -1294,13 +1295,33 @@ fn water_inscattering(at: vec3<f32>) -> vec3<f32> {
             frame.moon_direction_to_light.xyz, frame.moon_color.rgb, frame.disks.y, s)
             * water_light_down(frame.moon_direction_to_light.xyz, a, depth);
     }
-    var indirect = env_brdf_approx(s.diffuse_color, s.f_ab) * frame.ambient_color.rgb;
+    var irradiance = frame.ambient_color.rgb;
     if (frame.environment.z > 0.5) {
-        let env = environment_map_light(
-            up, up, 1.0, 1.0, s.diffuse_color, 0.0, vec3(0.0), s.diffuse_color, s.f_ab);
-        indirect += env.diffuse;
+        // Cube maps are left-handed (`environment_map_light`); straight up is unchanged.
+        irradiance += textureSampleLevel(
+            diffuse_environment_map, environment_map_sampler, up, 0.0).rgb * frame.environment.x;
     }
+    let indirect = s.diffuse_color * irradiance;
     return frame.flags.x * (direct + indirect * exp(-a * depth));
+}
+
+// The sun's shadow at a point in the water body: the nearest cascade that holds it, one
+// hardware-filtered tap (the in-scattered light is soft; no cascade blend).
+fn water_sun_shadow(at: vec3<f32>) -> f32 {
+    let depth = -(frame.view_from_world * vec4(at, 1.0)).z;
+    let count = u32(frame.shadow.w);
+    for (var i = 0u; i < count; i++) {
+        if (depth < frame.cascade_params[i].x) {
+            let clip = frame.cascade_clip_from_world[i]
+                * vec4(at + frame.shadow.x * frame.direction_to_light.xyz, 1.0);
+            let ndc = clip.xyz / clip.w;
+            if (clip.w <= 0.0 || any(ndc.xy < vec2(-1.0)) || ndc.z < 0.0 || any(ndc > vec3(1.0))) {
+                return 1.0;
+            }
+            return sample_hardware(ndc.xy * vec2(0.5, -0.5) + vec2(0.5), ndc.z, i);
+        }
+    }
+    return 1.0;
 }
 
 // The share of a directional light towards `L` that crosses the surface and reaches `depth`
