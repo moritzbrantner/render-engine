@@ -76,9 +76,16 @@ pub struct Frame {
 /// names an object crashed in the loader. One instance, enumerated before it is handed out,
 /// does that unload once, before any device exists.
 ///
-/// The lock serializes adapter selection and device creation on it: enumerating the GL backend
-/// makes the instance's one EGL context current, which fails with `BadAccess` when two threads
-/// do it at once.
+/// It leaves out the GL backend unless `WGPU_BACKEND` names it (#238). The renderer needs
+/// Vulkan, Metal or DX12 natively, and enumerating GL makes the instance's EGL context current
+/// on whichever thread selects an adapter. On NVIDIA's driver (595.99) a thread that had it
+/// current tears its EGL state down when it exits, under a driver lock that `vkDestroyDevice`
+/// on another thread also takes while it joins a driver thread spinning in its own exit:
+/// parallel tests, each on its own device, deadlocked there with one thread spinning and the
+/// GPU idle.
+///
+/// The lock serializes adapter selection and device creation on it: with `WGPU_BACKEND=gl`,
+/// making the one EGL context current fails with `BadAccess` when two threads do it at once.
 ///
 /// Native only: wgpu's handles are not `Send` on wasm32, so the static does not compile there.
 #[cfg(not(target_arch = "wasm32"))]
@@ -87,9 +94,9 @@ fn instance() -> std::sync::MutexGuard<'static, wgpu::Instance> {
         std::sync::OnceLock::new();
     INSTANCE
         .get_or_init(|| {
-            let instance = wgpu::Instance::new(
-                wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
-            );
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+            descriptor.backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+            let instance = wgpu::Instance::new(descriptor);
             pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
             std::sync::Mutex::new(instance)
         })

@@ -61,17 +61,6 @@ struct Fixture {
     instances: Vec<Instance>,
 }
 
-/// The tests run one at a time. Run in parallel, each on its own device, about every other
-/// run of this file stalled on an RTX 3060 Ti (driver 595.99) while other jobs loaded the
-/// machine: one test thread spinning with the GPU idle and the others waiting (#233). Under that
-/// load `headless.rs`, `render_scale.rs`, `shadow_controls.rs` and `work.rs` stalled once each too; one at a
-/// time, this file never did.
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 fn fixture() -> Option<Fixture> {
     let Ok(gpu) = Headless::new() else {
         eprintln!("skipped: no wgpu adapter");
@@ -136,7 +125,6 @@ fn halo(frame: &Frame, exclude: &Frame) -> u64 {
 
 #[test]
 fn off_and_zero_intensity_leave_the_frame_unchanged() {
-    let _serial = serial();
     let Some(f) = fixture() else { return };
     let renderer = f.gpu.renderer();
     let mut plain = Viewport::new(renderer, SIZE.0, SIZE.1);
@@ -167,7 +155,6 @@ fn off_and_zero_intensity_leave_the_frame_unchanged() {
 
 #[test]
 fn emissive_light_glows_more_with_more_intensity() {
-    let _serial = serial();
     let Some(f) = fixture() else { return };
     let renderer = f.gpu.renderer();
     let mut plain = Viewport::new(renderer, SIZE.0, SIZE.1);
@@ -207,7 +194,6 @@ fn emissive_light_glows_more_with_more_intensity() {
 
 #[test]
 fn a_threshold_leaves_a_scene_without_bright_light_alone() {
-    let _serial = serial();
     let Some(mut f) = fixture() else { return };
     let renderer = f.gpu.renderer();
     // Without the emissive cube only the dim floor is left: nothing exposed reaches the knee.
@@ -233,7 +219,6 @@ fn a_threshold_leaves_a_scene_without_bright_light_alone() {
 
 #[test]
 fn the_overlay_never_blooms() {
-    let _serial = serial();
     let Some(f) = fixture() else { return };
     let renderer = f.gpu.renderer();
     let mut plain = Viewport::new(renderer, SIZE.0, SIZE.1);
@@ -264,7 +249,6 @@ fn the_overlay_never_blooms() {
 
 #[test]
 fn the_chain_follows_resizes_and_render_scales() {
-    let _serial = serial();
     let Some(f) = fixture() else { return };
     let renderer = f.gpu.renderer();
     let mut viewport = Viewport::new(renderer, 1920, 1080);
@@ -308,7 +292,6 @@ fn the_chain_follows_resizes_and_render_scales() {
 #[test]
 fn without_rg11b10_renderable_the_chain_falls_back_to_rgba16float() {
     use render_engine::wgpu;
-    let _serial = serial();
     let Ok(gpu) = Headless::without(wgpu::Features::RG11B10UFLOAT_RENDERABLE) else {
         eprintln!("skipped: no wgpu adapter");
         return;
