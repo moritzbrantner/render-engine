@@ -1397,6 +1397,21 @@ let stream = world.add_water_material(&WaterMaterial {
 quality.apply_water(&mut viewport);
 ```
 
+- Underwater (#230): `Viewport::set_water_volume(Some(WaterVolume::new(min, max, &lake)))` each
+  frame the camera is in or next to a body of water, from the consumer's own geography (the
+  engine infers none and owns no swimming or breath): a box whose top `max.y` is the lake's flat
+  surface. While the camera's near plane reaches into it the frame gains an `underwater` part
+  (the scene seen through the water, per pixel from the near plane, so a camera crossing the
+  surface sees a moving waterline), the surface seen from below transmits by Fresnel (total
+  internal reflection past 48.6°), and blended draws and particles in or behind the water are
+  attenuated by it from either side; `None` (the default) draws exactly as before. WebGPU too;
+  WebGL 2 reports it unsupported (`underwaterSupport`). [Details](water.md#underwater-230).
+
+```rust,ignore
+let lake_volume = WaterVolume::new(Vec3::new(-17.0, -3.2, -17.0), Vec3::new(17.0, 0.0, 17.0), &lake);
+viewport.set_water_volume(camera_near_lake.then_some(lake_volume));
+```
+
 On the web, `@moritzbrantner/three-lighting` has the same material:
 
 ```js

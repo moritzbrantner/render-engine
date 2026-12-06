@@ -48,8 +48,9 @@ Per fragment of the water surface (`src/shaders/water.wgsl`, ported term for ter
   retained in the grid or GPU-culled. The main pass gains a `water` part after the opaque part
   and the sky, with the depth attached read-only (as soft particles do); the part before it
   resolves its MSAA colour into a scene-colour texture as well as keeping it. The water writes
-  its whole colour (no blending) and no depth. Blended draws and particles follow, so they draw
-  over the water unattenuated. three.js: `main opaque` → sky → `main water` → `main blended`.
+  its whole colour (no blending) and no depth. Blended draws and particles follow, over the
+  water, attenuated by it only with a water volume (#230, below). three.js: `main opaque` → sky →
+  `main water` → `main blended`.
 
 ### Water v2 (#229)
 
@@ -98,6 +99,66 @@ colour, parameters and `Scene::time`; the renderer infers no geography.
   `caustic_scale` deep, where the focus blurs. Filtered to the mean where a line is under a
   pixel.
 
+### Underwater (#230)
+
+The view from inside a body of water, its waterline and the transparent draws in and behind it,
+switched on by the consumer per viewport: `Viewport::set_water_volume(Some(WaterVolume))`
+(off by default, and a frame without a volume is drawn exactly as before). The consumer owns the
+geography and the camera, so it says which body the camera is in or next to, from its own
+authoritative water data; the engine infers no volume from meshes and owns no swimming, breath or
+physics. A `WaterVolume` is an axis-aligned box whose top face is the flat surface, with the
+water's absorption and scattering (`WaterVolume::new(min, max, &water_material)` copies them, so
+the view from inside matches the surface from above). The helpers are
+`src/shaders/water_volume.wgsl`.
+
+- **Where a view ray starts.** On the camera's near plane, per pixel (per MSAA sample in the
+  underwater part), not at the eye: a camera half under water sees a waterline across the frame
+  exactly where the near plane cuts the surface mesh, and as the camera crosses the surface the
+  line sweeps across the frame over the near plane's height (±0.036 m at a 0.1 m near plane and
+  40° field of view) instead of the whole frame switching at once. A thin line (≈ 0.2 % of the
+  frame height, at least 1.5 px) where the near plane meets the surface is darkened by up to half,
+  the meniscus, which also hides the per-sample seam between the two media.
+- **The underwater part.** While the near plane may reach into the box (tested on the CPU each
+  `prepare`), the main pass gains an `underwater` part after the opaque draws and the sky and
+  before the water part, with the depth attached read-only: one fullscreen draw per MSAA sample,
+  the frame times `T = exp(-absorption · d)`, `d` the metres of the sample's view ray inside the
+  box between the near plane and its depth (the sky: followed out of the box), plus the water's
+  in-scattered light `S · (1 − T)`, with dual-source blending (per-channel `T`, as the sky's
+  pass). Per sample, so no light from one medium leaks across an MSAA edge. Without dual-source
+  blending it is two draws: `T` per sample, then `S` times one minus the pixel's mean `T` per
+  pixel, which resolves to the same pixel (both blends are linear in the frame). The water's scene
+  colour is resolved after this part.
+- **In-scattered light.** `S` is the volume's scattering albedo lit as a diffuse surface facing
+  up: the sun (its shadow at the point and its light refracted into the water, through the
+  surface's Fresnel transmission and absorbed on its way down), the moon, and the environment and
+  ambient light absorbed over the depth; taken halfway along the ray's way through the water, at
+  most one mean absorption length in. At the surface it is the water material's scattering term,
+  so deep water looks the same colour from just under the surface as from above. Local lights do
+  not light the water body.
+- **No double fog.** The underwater part covers the water on a ray; distance fog covers only the
+  ray's way through air (`apply_fog_over`), for opaque draws seen from inside, blended draws and
+  shaded particles. The sky's aerial perspective over geometry still counts the whole distance (a
+  few per cent over a lake's tens of metres).
+- **The surface from below.** The water pipelines draw both faces; without a volume
+  `water_fs` discards a single-sided surface's underside (as when it was culled). From inside, the
+  surface shows what is above it (already attenuated by the water up to the surface) through its
+  Fresnel transmission, with Schlick's term at the refracted angle on the air side, and nothing
+  past the critical angle (48.6°: total internal reflection); the rest is `S`, deep water's colour
+  from inside, which is exactly what the attenuated frame tends to, so mirror and transmission add
+  up for a mirror of infinitely deep water. The ripples bend the view through it like the view of
+  the bed from above, a bent lookup landing in front of the surface keeping the straight one.
+- **Blended draws and particles.** Each attenuates itself by the water on its own view ray, from
+  either side, like fog: lit blended draws and shaded particles `c · T + S · (1 − T)` (additive
+  particles only `c · T`), unshaded particles `c · T`, an alpha-blended one also fading by the
+  mean transmittance into what is behind it (they ignore the scene's light, as they ignore fog).
+  Where the ray crosses the top face the alpha takes the surface's Fresnel transmission (none
+  past the critical angle from below). A draw straddling the surface is split per fragment.
+- **Costs and fallbacks.** No new texture or buffer: four vec4s in the frame uniform and three in
+  the particle view. Native and WebGPU; three-lighting reports it unsupported on WebGL 2
+  (`underwaterSupport`): the water is drawn from above only and blended draws and particles over it
+  unattenuated, as before. Every quality tier keeps it (it is correctness, and cheap; numbers
+  below).
+
 Not a Bevy term: Bevy has no water material, so there is no oracle scenario. The contract is
 checked analytically instead (below).
 
@@ -121,9 +182,21 @@ checked analytically instead (below).
   check through `WaterMaterial` (exact match on SwiftShader), the `main water` pass, no water in
   any cascade, and motion with `Lighting.time`; the v2 off/on and slack-water checks;
   `quality.test.js` the profiles' water tiers.
+- Underwater, `tests/underwater.rs` (any adapter): a volume the camera is outside (a lit,
+  fogged, shadowed scene with water, a bed and a blended pane above the surface) gives the same
+  bytes as no volume and no `underwater` part; from inside, an unlit wall 4 m away matches
+  `wall · exp(−absorption · (4 − near))` within 2 of 255, and dense distance fog changes nothing
+  (no air on the ray); with in-scattering, a wall 45 m away is the open water's colour and one
+  0.5 m away shows through; looking up inside Snell's window the ceiling matches
+  `(1 − F) · exp(−absorption · d)` with Schlick's `F` at the refracted angle, and past the
+  critical angle nothing of it comes through; a blended pane and additive and alpha-blended
+  particles 0.5 m under the surface seen from above match `(1 − F) · exp(−absorption · path)`;
+  and the eye crossing from 6 cm above to 6 cm under the surface in 5 mm steps changes under a
+  fifth of the frame per step while the first and last frames differ in over a third.
 - Existing FLIP gates are untouched: frames without water draw exactly the passes and shaders
   they drew before (the water entry point is appended to the lit module but only its own
-  pipelines use it).
+  pipelines use it; without a volume the lit and particle shaders take one uniform branch, and
+  the water's underside, now rasterised, is discarded as it was culled).
 
 ## Evidence
 
@@ -200,14 +273,67 @@ all of them.
 | stream_above_day | 1.341 / 1.473 | +0.028 | +0.021 | +0.019 | +0.052 | +0.077 | +0.128 (1.469 / 1.601) |
 | lake_shore_day | 1.265 / 1.383 | 0.000 (no vertex inputs) | +0.018 | +0.017 | +0.049 | +0.037 | +0.094 (1.358 / 1.477) |
 
+### Underwater evidence (#230)
+
+The same example renders the lake from inside its volume (a box over the 34 m surface, 3.2 m
+deep), with a translucent lit pane straddling the surface and one under it, a column of lit,
+alpha-blended bubbles rising through the surface and additive sparks above and below it: under
+water towards the shelf (day, dusk), up at the surface (Snell's window, total internal
+reflection beyond it) and half in, half out (the waterline; day, dusk), each with the volume
+(`<shot>.native.png`) and without it, as before #230 (`<shot>.before.png`). `--dive` adds 192
+frames (12 a second) of the camera swimming towards the deep water, crossing the surface four
+times at up to 2.3 cm a frame (`lake_dive_NNN.png`, and `lake_dive_before_NNN.png`).
+
+| | Before #230 | With the volume |
+| --- | --- | --- |
+| Under water, day | ![before](water/lake_under_day_before.jpg) | ![under water](water/lake_under_day.jpg) |
+| Up at the surface | ![before](water/lake_up_day_before.jpg) | ![Snell's window](water/lake_up_day.jpg) |
+| Waterline, day | ![before](water/lake_waterline_day_before.jpg) | ![waterline](water/lake_waterline_day.jpg) |
+| Under water, dusk | | ![dusk](water/lake_under_dusk.jpg) |
+
+Before, the camera under the surface saw the scene as if in air: the bed unattenuated, the
+surface culled from below, the panes and particles at full strength. With the volume, the bed and
+stones fade into the water's own colour with distance, the sky shows only inside Snell's window,
+past it the surface mirrors the water body (deep water's colour), the pane straddling the surface
+is split at it, and bubbles and sparks under it fade with depth.
+
+Frame continuity over the dive (`--dive`, frame to frame, the share of pixels changing by more
+than 8 of 255): median 14.5 %, p95 34.5 %, largest 45.0 % with the volume, against 21.8 %,
+37.1 % and 47.2 % for the same camera without it: the camera's own motion, with no jump where it
+crosses the surface (the waterline sweeps across the frame over about four frames).
+`tests/underwater.rs` checks the same in 5 mm steps.
+
+Cost (`--time`, 1920×1080, RTX 3060 Ti, Vulkan; GPU p50 / p95 of 200 frames with the volume and
+without it, the `underwater` part's own p50, CPU `prepare` + `encode` averaged over 300 frames).
+The part is one fullscreen draw per MSAA sample (dual-source), so it costs about the same whatever
+is in view; it adds no texture or buffer and nothing while the camera is out of the water.
+
+| View | GPU ms with volume | without | `underwater` part | CPU µs with / without |
+| --- | --- | --- | --- | --- |
+| lake_under_day | 1.740 / 1.850 | 1.048 / 1.158 | 0.575 | 192 / 182 |
+| lake_up_day | 1.727 / 1.827 | 0.932 / 1.031 | 0.558 | 193 / 183 |
+| lake_waterline_day (half the frame in water) | 1.750 / 1.863 | 1.255 / 1.369 | 0.488 | 203 / 188 |
+
+The rest of the difference is the water surface seen from below (drawn now, culled before) and
+the blended draws and particles attenuating themselves. A first version with two draws (the
+transmittance per sample, the in-scattered light per pixel with the sun's 13-tap shadow) cost
+1.05 ms for the part: two passes over the 4× HDR target. Two draws remain the path for devices
+without dual-source blending (not timed).
+
 ## Gaps
 
 - No reflections of nearby objects (banks, trees, stones): environment and sky reflections only
   (#228). The v2 effects only change the normal, roughness and bed colour a reflection pass would
   read, so they need nothing from it.
-- No underwater view or waterline; blended draws and particles behind or under the water are
-  not attenuated by it (they draw after it, over it) (#230). The surface is the consumer's mesh,
-  displaced by nothing: the waves are normals only.
+- Underwater (#230): one volume per viewport, a box with a flat top, so a sloping stream has no
+  view from inside (nobody dives in one) and blended draws or particles under a second body of
+  water in view are not attenuated; the consumer passes the body the camera is in or next to.
+  Blended draws are fogged by the water like by distance fog: exact over a background at their
+  own depth, approximate over a nearer or farther one, and the Fresnel share they cover at the
+  surface (at most F · (1 − F) of the difference) is not exact. Under water the surface mirrors
+  deep water's colour past the critical angle, not the underwater scene; local lights do not light
+  the water body; there are no god rays or bubbles of the engine's own. Not on WebGL 2.
+  The surface is the consumer's mesh, displaced by nothing: the waves are normals only.
 - Caustics follow the sun only (not the moon or local lights) and assume a flat surface and the
   bed seen along the view ray; foam comes from depth alone, so it does not trail downstream of a
   stone (a consumer can paint more with the vertex `g`).

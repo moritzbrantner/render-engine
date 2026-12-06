@@ -342,6 +342,51 @@ const SHOTS: &[Shot] = &[
     },
 ];
 
+/// The lake from inside its water volume (#230): under water towards the shelf and its stones,
+/// up at the surface (Snell's window and the reflection beyond it), and half in, half out.
+const UNDERWATER_SHOTS: &[Shot] = &[
+    Shot {
+        name: "lake_under_day",
+        scene: "lake",
+        eye: Vec3::new(-0.4, -1.1, 10.5),
+        target: Vec3::new(0.0, -1.0, 4.0),
+        dusk: false,
+        time: 0.0,
+    },
+    Shot {
+        name: "lake_under_dusk",
+        scene: "lake",
+        eye: Vec3::new(-0.4, -1.1, 10.5),
+        target: Vec3::new(0.0, -1.0, 4.0),
+        dusk: true,
+        time: 0.0,
+    },
+    Shot {
+        name: "lake_up_day",
+        scene: "lake",
+        eye: Vec3::new(0.2, -2.0, 8.5),
+        target: Vec3::new(0.0, 0.6, 5.0),
+        dusk: false,
+        time: 0.0,
+    },
+    Shot {
+        name: "lake_waterline_day",
+        scene: "lake",
+        eye: Vec3::new(-0.4, 0.01, 10.5),
+        target: Vec3::new(0.0, -0.4, 4.0),
+        dusk: false,
+        time: 0.0,
+    },
+    Shot {
+        name: "lake_waterline_dusk",
+        scene: "lake",
+        eye: Vec3::new(-0.4, 0.01, 10.5),
+        target: Vec3::new(0.0, -0.4, 4.0),
+        dusk: true,
+        time: 0.0,
+    },
+];
+
 /// The shot's scene: Bevy's atmosphere and its sun, mid-morning or low at dusk.
 fn scene(shot: &Shot) -> Scene {
     let hour = if shot.dusk { 17.4 } else { 10.5 };
@@ -562,6 +607,140 @@ fn main() {
     }
     viewport.set_water_effects(WaterEffects::ALL);
 
+    // Under the lake's surface (#230): the lake's water volume, a translucent pane straddling the
+    // surface and one under it, and a column of bubbles (alpha-blended, lit) rising through the
+    // surface beside additive sparks above and below it; each shot with the volume
+    // (`<shot>.native.png`) and without it, as before #230 (`<shot>.before.png`).
+    let lake_volume = match &materials[lake_material] {
+        Material::Water(w) => {
+            WaterVolume::new(Vec3::new(-17.0, -3.2, -17.0), Vec3::new(17.0, 0.0, 17.0), w)
+        }
+        Material::Lit(_) => unreachable!(),
+    };
+    let pane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::new(1.2, 1.6))));
+    let tinted = world.add_material(&StandardMaterial {
+        alpha_mode: AlphaMode::Blend,
+        perceptual_roughness: 0.3,
+        double_sided: true,
+        ..StandardMaterial {
+            base_color: Vec4::new(0.35, 0.75, 0.3, 0.45),
+            ..StandardMaterial::default()
+        }
+    });
+    let mut underwater_instances = instances(&lake, true);
+    for (x, y, z) in [(-1.6, -0.1, 6.5), (1.2, -1.3, 5.0)] {
+        underwater_instances.push(Instance {
+            mesh: pane,
+            material: tinted,
+            world_from_local: Mat4::from_rotation_translation(
+                Quat::from_rotation_y(0.5) * Quat::from_rotation_x(90f32.to_radians()),
+                Vec3::new(x, y, z),
+            ),
+            skin: None,
+            shadow: Default::default(),
+        });
+    }
+    let particle_emitter = |blend, lighting| render_engine::particles::Emitter {
+        capacity: 64,
+        spawner: render_engine::particles::Spawner::rate(64.0),
+        seed: 1,
+        init: vec![],
+        accel: Vec3::ZERO,
+        size_over_life: None,
+        color_over_life: None,
+        orient: render_engine::particles::Orient::CameraPlane,
+        texture: None,
+        roundness: 1.0,
+        depth_fade: 0.0,
+        blend,
+        lighting,
+        fog: false,
+        active: false,
+        cosmetic: false,
+    };
+    let bubbles = world.add_emitter(&particle_emitter(
+        render_engine::particles::ParticleBlend::Alpha,
+        Some(Default::default()),
+    ));
+    let sparks = world.add_emitter(&particle_emitter(
+        render_engine::particles::ParticleBlend::Add,
+        None,
+    ));
+    let feed = |world: &mut World| {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let state =
+            |position: Vec3, size: f32, color: Vec4| render_engine::particles::ParticleState {
+                position,
+                age: 0.0,
+                lifetime: 1.0e6,
+                size,
+                color,
+                ..Default::default()
+            };
+        let column: Vec<_> = (0..24)
+            .map(|i| {
+                let y = -2.4 + 0.12 * i as f32;
+                let x = 0.15 * (1.7 * i as f32).sin();
+                state(
+                    Vec3::new(x - 0.2, y, 6.0),
+                    0.08,
+                    Vec4::new(0.8, 0.9, 0.95, 0.6),
+                )
+            })
+            .collect();
+        world.set_particles(&mut encoder, bubbles, &column);
+        let lights: Vec<_> = (0..12)
+            .map(|i| {
+                let y = -0.9 + 0.18 * i as f32;
+                let x = 2.0 + 0.3 * (2.3 * i as f32).cos();
+                state(Vec3::new(x, y, 6.8), 0.06, Vec4::new(6.0, 3.0, 0.8, 1.0))
+            })
+            .collect();
+        world.set_particles(&mut encoder, sparks, &lights);
+        gpu.queue.submit([encoder.finish()]);
+    };
+    feed(&mut world);
+    for shot in UNDERWATER_SHOTS {
+        for (volume, suffix) in [(Some(lake_volume), "native"), (None, "before")] {
+            viewport.set_water_volume(volume);
+            let frame = gpu
+                .render(&mut viewport, &world, &scene(shot), &underwater_instances)
+                .unwrap();
+            save(
+                &out.join(format!("{}.{suffix}.png", shot.name)),
+                &frame.rgba,
+            );
+        }
+    }
+    // `--dive`: the camera swims along the lake, crossing its surface four times, 12 frames a
+    // second of scene time, with the volume and without it (`lake_dive[_before]_NNN.png`).
+    if std::env::args().any(|a| a == "--dive") {
+        for (volume, name) in [(Some(lake_volume), "lake_dive"), (None, "lake_dive_before")] {
+            viewport.set_water_volume(volume);
+            for i in 0..192 {
+                let t = i as f32 / 12.0;
+                let z = 11.0 - 0.55 * t;
+                // At most 2.3 cm a frame, so a crossing (the near plane's ±5 cm) takes several frames.
+                let y = -0.15 + 0.35 * (t * std::f32::consts::TAU / 8.0).sin();
+                let shot = Shot {
+                    name,
+                    scene: "lake",
+                    eye: Vec3::new(-0.6, y, z),
+                    target: Vec3::new(0.0, y - 0.35, z - 4.0),
+                    dusk: false,
+                    time: t,
+                };
+                let frame = gpu
+                    .render(&mut viewport, &world, &scene(&shot), &underwater_instances)
+                    .unwrap();
+                save(&out.join(format!("{name}_{i:03}.png")), &frame.rgba);
+            }
+        }
+    }
+    viewport.set_water_volume(None);
+    world.remove_emitter(bubbles);
+    world.remove_emitter(sparks);
+
     // `--sequence`: a moving camera down the stream and over the lake's shore, 12 frames a second
     // of scene time, for recordings (`<scene>_moving_NNN.png`).
     if std::env::args().any(|a| a == "--sequence") {
@@ -677,6 +856,79 @@ fn main() {
                 memory as f64 / (1024.0 * 1024.0)
             );
         }
+
+        // The view from inside the lake (#230): each view with its water volume and without it
+        // (as before #230), GPU p50 / p95 of 200 frames, the underwater part's own p50, and
+        // the CPU's prepare + encode.
+        println!(
+            "\n| view | GPU ms p50 / p95 with volume | without | underwater part p50 | CPU µs with / without |"
+        );
+        println!("| --- | --- | --- | --- | --- |");
+        for shot in UNDERWATER_SHOTS.iter().filter(|s| !s.dusk) {
+            let s = scene(shot);
+            let mut cells = Vec::new();
+            let mut part = 0.0;
+            let mut cpu = Vec::new();
+            for volume in [Some(lake_volume), None] {
+                viewport.set_water_volume(volume);
+                let Ok(times) = gpu.gpu_frame_times(
+                    &mut viewport,
+                    &mut world,
+                    &s,
+                    &underwater_instances,
+                    200,
+                    None,
+                ) else {
+                    return;
+                };
+                let mut total = times.total.clone();
+                total.sort_by(f64::total_cmp);
+                cells.push(format!(
+                    "{:.3} / {:.3}",
+                    total[total.len() / 2],
+                    total[total.len() * 95 / 100]
+                ));
+                if let Some(i) = viewport
+                    .pass_labels()
+                    .iter()
+                    .position(|l| *l == "underwater")
+                {
+                    let mut own: Vec<f64> = times.passes.iter().map(|p| p[i]).collect();
+                    own.sort_by(f64::total_cmp);
+                    part = own[own.len() / 2];
+                }
+                let renderer = gpu.renderer();
+                let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: render_engine::headless::COLOR_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let view = target.create_view(&Default::default());
+                let runs = 300;
+                let start = Instant::now();
+                for _ in 0..runs {
+                    renderer.prepare(&mut viewport, &world, &s, &underwater_instances);
+                    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                    renderer.encode(&mut encoder, &viewport, &world, &view, None);
+                    drop(encoder.finish());
+                }
+                cpu.push(start.elapsed().as_secs_f64() * 1e6 / f64::from(runs));
+            }
+            println!(
+                "| {} | {} | {} | {part:.3} | {:.0} / {:.0} |",
+                shot.name, cells[0], cells[1], cpu[0], cpu[1]
+            );
+        }
+        viewport.set_water_volume(None);
 
         // Each water effect (#229) on its own against none of them (the low tier's water) and all
         // of them, the same views: GPU p50 / p95 of 200 frames.
