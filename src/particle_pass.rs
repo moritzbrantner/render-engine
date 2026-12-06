@@ -22,6 +22,7 @@ use crate::{
 };
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec4};
+use std::sync::OnceLock;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -116,8 +117,13 @@ impl Variant {
     }
 }
 
-/// Every [`Variant`]'s pipeline, by [`Variant::index`].
+/// Every [`Variant`]'s pipeline, by [`Variant::index`], each compiled when an emitter first
+/// draws with it or a warm-up asks for it (#245), with its module.
 pub(crate) struct ParticlePipelines {
+    device: wgpu::Device,
+    /// The lit pass's groups 0 and 1, which shaded particles bind too.
+    frame_layout: wgpu::BindGroupLayout,
+    lighting_layout: wgpu::BindGroupLayout,
     /// The view and emitter uniforms (group 0 unshaded, 2 shaded).
     layout: wgpu::BindGroupLayout,
     /// `layout` plus the scene depth, for soft emitters.
@@ -125,8 +131,13 @@ pub(crate) struct ParticlePipelines {
     /// Each world texture's particle bind group is built with this layout (`World`); group 1
     /// unshaded, 3 shaded.
     pub texture_layout: wgpu::BindGroupLayout,
-    pipelines: Vec<wgpu::RenderPipeline>,
+    /// The unshaded and shaded modules.
+    shaders: [OnceLock<wgpu::ShaderModule>; 2],
+    pipelines: [OnceLock<wgpu::RenderPipeline>; VARIANTS],
 }
+
+/// Soft or not × shaded or not × two blends.
+const VARIANTS: usize = 8;
 
 fn blend_index(b: ParticleBlend) -> usize {
     match b {
@@ -161,20 +172,12 @@ fn unshaded_source() -> String {
 
 impl ParticlePipelines {
     /// `frame_layout` and `lighting_layout` are the lit pass's groups 0 and 1, which shaded
-    /// particles bind too.
+    /// particles bind too. Compiles nothing: see [`ParticlePipelines::pipeline`].
     pub fn new(
         device: &wgpu::Device,
         frame_layout: &wgpu::BindGroupLayout,
         lighting_layout: &wgpu::BindGroupLayout,
     ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("particles"),
-            source: wgpu::ShaderSource::Wgsl(unshaded_source().into()),
-        });
-        let shaded_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("shaded particles"),
-            source: wgpu::ShaderSource::Wgsl(shaded_source().into()),
-        });
         let uniform = |binding, has_dynamic_offset, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -231,6 +234,79 @@ impl ParticlePipelines {
                 },
             ],
         });
+        Self {
+            device: device.clone(),
+            frame_layout: frame_layout.clone(),
+            lighting_layout: lighting_layout.clone(),
+            layout,
+            soft_layout,
+            texture_layout,
+            shaders: Default::default(),
+            pipelines: Default::default(),
+        }
+    }
+
+    /// Variant `index`'s pipeline, compiled now if this is its first use.
+    fn pipeline(&self, index: usize) -> &wgpu::RenderPipeline {
+        self.pipelines[index].get_or_init(|| self.create(index))
+    }
+
+    /// Compiles every variant that is not yet; how many it compiled (`Renderer::warm_up`).
+    pub(crate) fn warm_up(&self) -> usize {
+        let mut compiled = 0;
+        for (index, slot) in self.pipelines.iter().enumerate() {
+            slot.get_or_init(|| {
+                compiled += 1;
+                self.create(index)
+            });
+        }
+        compiled
+    }
+
+    /// How many variants are compiled.
+    pub(crate) fn compiled(&self) -> usize {
+        self.pipelines.iter().filter(|p| p.get().is_some()).count()
+    }
+
+    fn create(&self, index: usize) -> wgpu::RenderPipeline {
+        let device = &self.device;
+        let (soft, shaded, blend) = (index / 4 == 1, index / 2 % 2 == 1, index % 2);
+        let module = self.shaders[usize::from(shaded)].get_or_init(|| {
+            let (label, source) = if shaded {
+                ("shaded particles", shaded_source())
+            } else {
+                ("particles", unshaded_source())
+            };
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            })
+        });
+        let view = if soft {
+            &self.soft_layout
+        } else {
+            &self.layout
+        };
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("particles"),
+            bind_group_layouts: &if shaded {
+                vec![
+                    Some(&self.frame_layout),
+                    Some(&self.lighting_layout),
+                    Some(view),
+                    Some(&self.texture_layout),
+                ]
+            } else {
+                vec![Some(view), Some(&self.texture_layout)]
+            },
+            immediate_size: 0,
+        });
+        let fragment = match (shaded, soft) {
+            (false, false) => "fragment",
+            (false, true) => "fragment_soft",
+            (true, false) => "fragment_shaded",
+            (true, true) => "fragment_shaded_soft",
+        };
         // `Quad` in `particle_sim.wgsl`.
         let attributes = [
             wgpu::VertexAttribute {
@@ -259,97 +335,63 @@ impl ParticlePipelines {
                 shader_location: 4,
             },
         ];
-        // hanabi `AlphaMode::Add`: colour scaled by alpha onto the target, alpha kept.
-        let add = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::SrcAlpha,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-        let blends = [add, wgpu::BlendState::ALPHA_BLENDING];
-        let mut pipelines = Vec::with_capacity(8);
-        for soft in [false, true] {
-            let view = if soft { &soft_layout } else { &layout };
-            for shaded in [false, true] {
-                let pipeline_layout =
-                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("particles"),
-                        bind_group_layouts: &if shaded {
-                            vec![
-                                Some(frame_layout),
-                                Some(lighting_layout),
-                                Some(view),
-                                Some(&texture_layout),
-                            ]
-                        } else {
-                            vec![Some(view), Some(&texture_layout)]
-                        },
-                        immediate_size: 0,
-                    });
-                let module = if shaded { &shaded_shader } else { &shader };
-                let fragment = match (shaded, soft) {
-                    (false, false) => "fragment",
-                    (false, true) => "fragment_soft",
-                    (true, false) => "fragment_shaded",
-                    (true, true) => "fragment_shaded_soft",
-                };
-                for blend in blends {
-                    pipelines.push(device.create_render_pipeline(
-                        &wgpu::RenderPipelineDescriptor {
-                            label: Some(fragment),
-                            layout: Some(&pipeline_layout),
-                            vertex: wgpu::VertexState {
-                                module,
-                                entry_point: Some("vertex"),
-                                compilation_options: Default::default(),
-                                buffers: &[Some(wgpu::VertexBufferLayout {
-                                    array_stride: QUAD_BYTES,
-                                    step_mode: wgpu::VertexStepMode::Instance,
-                                    attributes: &attributes,
-                                })],
-                            },
-                            primitive: wgpu::PrimitiveState::default(),
-                            // Like hanabi's transparent particles: test depth, never write it.
-                            depth_stencil: Some(wgpu::DepthStencilState {
-                                format: DEPTH_FORMAT,
-                                depth_write_enabled: Some(false),
-                                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                                stencil: wgpu::StencilState::default(),
-                                bias: wgpu::DepthBiasState::default(),
-                            }),
-                            multisample: wgpu::MultisampleState {
-                                count: SAMPLE_COUNT,
-                                ..Default::default()
-                            },
-                            fragment: Some(wgpu::FragmentState {
-                                module,
-                                entry_point: Some(fragment),
-                                compilation_options: Default::default(),
-                                targets: &[Some(wgpu::ColorTargetState {
-                                    format: HDR_FORMAT,
-                                    blend: Some(blend),
-                                    write_mask: wgpu::ColorWrites::ALL,
-                                })],
-                            }),
-                            multiview_mask: None,
-                            cache: None,
-                        },
-                    ));
-                }
+        // hanabi `AlphaMode::Add`: colour scaled by alpha onto the target, alpha kept; then
+        // `AlphaMode::Blend`.
+        let blend = if blend == 0 {
+            wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
             }
-        }
-        Self {
-            layout,
-            soft_layout,
-            texture_layout,
-            pipelines,
-        }
+        } else {
+            wgpu::BlendState::ALPHA_BLENDING
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(fragment),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vertex"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: QUAD_BYTES,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &attributes,
+                })],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            // Like hanabi's transparent particles: test depth, never write it.
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLE_COUNT,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(fragment),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
     }
 }
 
@@ -532,7 +574,7 @@ impl ParticleFrame {
             // Shaded pipelines put the particle groups after the lit pass's two.
             let first = if v.shaded { 2 } else { 0 };
             if pipeline != Some(v) {
-                pass.pipeline(&pipelines.pipelines[v.index()]);
+                pass.pipeline(pipelines.pipeline(v.index()));
                 if v.shaded {
                     pass.bind_group(0, Some(frame), &[]);
                     pass.bind_group(1, lighting, &[]);
