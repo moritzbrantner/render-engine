@@ -56,6 +56,11 @@ pub(super) struct FrameUniform {
     pub(super) water_scattering: Vec4,
     /// xyz the camera's unit forward axis.
     pub(super) camera_forward: Vec4,
+    /// Water reflections (#228): x 1 in a reflection pass, y its plane's height (what is below
+    /// is clipped), z the planes the water reads, w how far (m) a surface may lie from one.
+    pub(super) water_reflection: Vec4,
+    /// The heights of the planes the water reads.
+    pub(super) water_reflection_heights: Vec4,
 }
 
 /// One point or spot light, laid out like Bevy's `GpuClusteredLight`.

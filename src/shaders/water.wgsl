@@ -398,12 +398,102 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
     // water covers.
     let fresnel = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - NdotV, 5.0);
     let through = (1.0 - fresnel) * (1.0 - foam) * transmittance * f32(has_bed);
+    // Local reflections (#228): the mirrored scene, where it has something, in place of the
+    // environment's reflection the surface took. It is already fogged over its whole path.
+    var local: WaterLocalReflection;
+    if (frame.water_reflection.z > 0.5) {
+        local = water_local_reflection(in, N, world_normal, V, NdotV, m.perceptual_roughness, foam);
+    }
     if (frame.fog_bi.w > 0.5) {
         let fog_alone = apply_fog(vec3(0.0), in.world);
-        let fogged = apply_fog(surface, in.world) + through * (bed - fog_alone);
+        let fogged = apply_fog(surface, in.world) + through * (bed - fog_alone)
+            + local.image - (apply_fog(local.environment, in.world) - fog_alone);
         return vec4(fogged, 1.0);
     }
-    return vec4(surface + through * bed, 1.0);
+    return vec4(surface + through * bed + local.image - local.environment, 1.0);
+}
+
+// ---------------------------------------------------------------- local reflections (#228)
+//
+// The mirrored scene of the plane nearest the fragment (`renderer/reflection.rs`), drawn from
+// the camera's own view through the mirror, so the fragment finds it at its own screen position,
+// bent by the ripples' tilt and blurred a little with the roughness. Its alpha is how much of
+// the pixel the mirrored scene covers (0 where it saw only sky): there the environment's
+// specular reflection, which `lit_radiance` added, is taken out again, weighted the same way
+// (water's F0 and the split-sum terms at the surface's roughness), and the mirrored scene put in.
+
+@group(1) @binding(14) var water_reflection_texture: texture_2d_array<f32>;
+@group(1) @binding(15) var water_reflection_sampler: sampler;
+
+// How far the ripples' tilt moves the reflection lookup, per unit of view-space tilt, as a share
+// of the frame.
+const WATER_REFLECTION_BEND: f32 = 0.06;
+
+struct WaterLocalReflection {
+    // The mirrored scene's light the surface reflects (exposed, fogged).
+    image: vec3<f32>,
+    // The environment's reflection it replaces (exposed, unfogged).
+    environment: vec3<f32>,
+}
+
+fn water_local_reflection(
+    in: VertexOut,
+    N: vec3<f32>,
+    world_normal: vec3<f32>,
+    V: vec3<f32>,
+    NdotV: f32,
+    perceptual_roughness: f32,
+    foam: f32,
+) -> WaterLocalReflection {
+    var out: WaterLocalReflection;
+    // The nearest plane within the tolerance.
+    var layer = -1;
+    var nearest = frame.water_reflection.w;
+    let count = i32(frame.water_reflection.z + 0.5);
+    for (var i = 0; i < count; i++) {
+        let d = abs(in.world.y - frame.water_reflection_heights[i]);
+        if (d <= nearest) {
+            nearest = d;
+            layer = i;
+        }
+    }
+    if (layer < 0) {
+        return out;
+    }
+    let size = vec2<f32>(textureDimensions(water_scene_color));
+    let bend = (frame.view_from_world * vec4(N - world_normal, 0.0)).xy;
+    let uv = clamp(
+        in.clip.xy / size + vec2(bend.x, -bend.y) * WATER_REFLECTION_BEND,
+        vec2(0.0),
+        vec2(1.0),
+    );
+    // Five taps, spread with the roughness (a calm surface: one texel of the target).
+    let spread = (1.0 + 40.0 * perceptual_roughness * perceptual_roughness)
+        / vec2<f32>(textureDimensions(water_reflection_texture));
+    var image = 0.4 * textureSampleLevel(water_reflection_texture, water_reflection_sampler, uv, layer, 0.0);
+    for (var t = 0; t < 4; t++) {
+        let corner = vec2(f32(t & 1), f32(t >> 1u)) * 2.0 - 1.0;
+        image += 0.15 * textureSampleLevel(
+            water_reflection_texture, water_reflection_sampler, uv + corner * spread, layer, 0.0);
+    }
+    if (image.a <= 0.0) {
+        return out;
+    }
+    let weight = env_brdf_approx(vec3(WATER_F0), F_AB(perceptual_roughness, NdotV)) * (1.0 - foam);
+    var environment = vec3(0.0);
+    if (frame.environment.z > 0.5) {
+        var R = reflect(-V, N);
+        R.z = -R.z;
+        environment = textureSampleLevel(
+            specular_environment_map, environment_map_sampler, R,
+            perceptual_roughness * frame.environment.y).rgb
+            * frame.environment.x * frame.flags.x;
+    }
+    // The target's colour is the mirrored scene times its coverage (cleared to zero), so the
+    // filtered colour is already weighted by the filtered alpha.
+    out.image = weight * image.rgb;
+    out.environment = weight * image.a * environment;
+    return out;
 }
 
 // ---------------------------------------------------------------- underwater (#230)

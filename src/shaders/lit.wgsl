@@ -64,6 +64,11 @@ struct Frame {
     water_scattering: vec4<f32>,
     // xyz: the camera's unit forward axis.
     camera_forward: vec4<f32>,
+    // Water reflections (#228): x 1 in a reflection pass, y its plane's height (what is below is
+    // clipped), z the planes the water reads, w how far (m) a surface may lie from one.
+    water_reflection: vec4<f32>,
+    // The heights of the planes the water reads.
+    water_reflection_heights: vec4<f32>,
 }
 
 // A point or spot light, laid out like Bevy's `ClusteredLight`.
@@ -1106,6 +1111,7 @@ fn lit_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) 
         // Blended surfaces are not in the prepass: what is behind them made the occlusion.
         screen_space_occlusion(&m, in);
     }
+    // water-reflection-clip (`renderer/reflection.rs` discards what is under a reflection's plane)
     return shade(in, is_front, m);
 }
 
@@ -1118,6 +1124,7 @@ fn lit_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locat
     }
     m.base_color.a = 1.0;
     screen_space_occlusion(&m, in);
+    // water-reflection-clip (`renderer/reflection.rs` discards what is under a reflection's plane)
     return shade(in, is_front, m);
 }
 

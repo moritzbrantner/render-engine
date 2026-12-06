@@ -169,6 +169,9 @@ pub struct Viewport {
     /// While the camera's near plane reaches into the water volume: the underwater part's
     /// lighting group (`None` after the lighting or the targets changed).
     pub(super) underwater: Option<UnderwaterPart>,
+    /// The water reflections' settings, targets and planes while they are on
+    /// (`set_water_reflections`, #228).
+    pub(super) reflections: Option<super::reflection::Reflections>,
 }
 
 /// Where a viewport's frustum culling runs. The reference path is [`Culling::Cpu`]; see
@@ -228,6 +231,9 @@ pub struct ViewportMemory {
     /// ([`Viewport::set_ambient_occlusion`]): the prepass's depth and normals, the five-level
     /// depth chain, the noisy and denoised occlusion and the depth differences.
     pub ambient_occlusion_texture_bytes: u64,
+    /// The water reflections' layers (Rgba16Float, one per plane) and depth at their size, held
+    /// while they are on ([`Viewport::set_water_reflections`]).
+    pub water_reflection_texture_bytes: u64,
 }
 
 /// The CPU-side work the last [`Renderer::prepare`] did for a viewport, counted where it is
@@ -651,6 +657,7 @@ impl Viewport {
             ssao: None,
             water_volume: None,
             underwater: None,
+            reflections: None,
         }
     }
 
@@ -801,6 +808,35 @@ impl Viewport {
         self.water_volume = volume;
     }
 
+    /// Local reflections on water (#228): `None` (the default) keeps the environment-only
+    /// reflection and draws the frame exactly as without this. On, each frame draws the opaque
+    /// scene mirrored in the planes of the nearest visible water surfaces (a `water reflection`
+    /// pass each, before the main pass) into textures the water reads in place of the
+    /// environment where they have something; see
+    /// [`WaterReflections`](crate::material::WaterReflections). Not with
+    /// [`Culling::GpuIndirect`] or a GPU-selected cut (opt-in experiments): the water then keeps
+    /// the environment. Takes effect at the next [`Renderer::prepare`].
+    pub fn set_water_reflections(
+        &mut self,
+        renderer: &Renderer,
+        reflections: Option<crate::material::WaterReflections>,
+    ) {
+        self.reflections = reflections.map(|r| {
+            super::reflection::Reflections::new(
+                renderer,
+                r,
+                (self.render_width, self.render_height),
+            )
+        });
+        // The water's lighting group binds the reflections.
+        self.water = None;
+    }
+
+    /// The water reflections [`Viewport::set_water_reflections`] set (clamped).
+    pub fn water_reflections(&self) -> Option<crate::material::WaterReflections> {
+        self.reflections.as_ref().map(|r| r.settings())
+    }
+
     /// The water volume [`Viewport::set_water_volume`] set.
     pub fn water_volume(&self) -> Option<crate::material::WaterVolume> {
         self.water_volume
@@ -840,6 +876,14 @@ impl Viewport {
             // The water pass reads the old depth and colour targets.
             self.water = None;
             self.underwater = None;
+            // The reflections follow the render size; the water's lighting group binds them.
+            if let Some(r) = self.reflections.take() {
+                self.reflections = Some(super::reflection::Reflections::new(
+                    renderer,
+                    r.settings(),
+                    render,
+                ));
+            }
             // The bloom chain follows the render size and reads the HDR target.
             if let Some(bloom) = self.bloom.take() {
                 self.set_bloom(renderer, Some(bloom.settings()));
@@ -891,6 +935,9 @@ impl Viewport {
         labels.extend(self.shadow_passes.iter().map(|_| "shadow"));
         if self.ssao.is_some() {
             labels.extend(["ssao prepass", "ssao depth", "ssao", "ssao denoise"]);
+        }
+        if let Some(r) = &self.reflections {
+            labels.extend(r.planes.iter().map(|_| "water reflection"));
         }
         if self.sky.is_none() && self.water.is_none() && self.underwater.is_none() {
             labels.push("lit");
@@ -956,6 +1003,10 @@ impl Viewport {
                 .ssao
                 .as_ref()
                 .map_or(0, super::ssao::SsaoTargets::memory),
+            water_reflection_texture_bytes: self
+                .reflections
+                .as_ref()
+                .map_or(0, super::reflection::Reflections::memory),
         }
     }
 }

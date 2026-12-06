@@ -130,6 +130,27 @@ impl Renderer {
             ssao.prepare(queue, clip_from_view, view_from_world);
             viewport.work.upload_bytes += ssao.upload_bytes();
         }
+        // Water reflections (#228): this frame's planes, each mirrored view's frame uniform, and
+        // what the water reads. Not with the GPU culling or cut experiments, whose compute
+        // passes know only the camera's and the shadow views.
+        let gpu_views = viewport.gpu_culling.is_some() || viewport.gpu_cut.is_some();
+        if let Some(r) = &mut viewport.reflections {
+            if gpu_views {
+                r.planes.clear();
+                r.read.clear();
+            } else {
+                let clip_from_world = clip_from_view * view_from_world;
+                r.choose_planes(
+                    world,
+                    instances,
+                    cam.eye,
+                    &crate::cull::Frustum::camera(clip_from_world),
+                    clip_from_world,
+                );
+            }
+            (frame.water_reflection, frame.water_reflection_heights) = r.water_fields();
+            viewport.work.upload_bytes += r.write_frames(queue, &frame);
+        }
         queue.write_buffer(&viewport.frame_buffer, 0, bytemuck::bytes_of(&frame));
         viewport.work.upload_bytes += std::mem::size_of::<FrameUniform>() as u64;
 
@@ -282,6 +303,11 @@ impl Renderer {
             viewport.lighting_group = Some(self.lighting_group(viewport));
         }
         self.prepare_water(viewport, lighting_dirty);
+        if viewport.frame_group.is_none()
+            && let Some(r) = &mut viewport.reflections
+        {
+            r.frame_groups.iter_mut().for_each(|g| *g = None);
+        }
         if viewport.frame_group.is_none() {
             viewport.frame_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("frame"),
@@ -305,6 +331,25 @@ impl Renderer {
                     },
                 ],
             }));
+        }
+        if let Some(r) = &mut viewport.reflections {
+            let rest = [
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: viewport.instance_buffer.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: viewport.visible_buffer.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: viewport.joint_buffer.buffer.as_entire_binding(),
+                },
+            ];
+            for k in 0..r.planes.len() {
+                r.ensure_frame_group(device, &self.frame_layout, k, &rest);
+            }
         }
         if viewport.shadow_view_group.is_none() {
             viewport.shadow_view_group =
@@ -385,6 +430,14 @@ impl Renderer {
                         binding: 12,
                         resource: wgpu::BindingResource::TextureView(&self.no_transmittance),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 14,
+                        resource: wgpu::BindingResource::TextureView(&self.no_reflection),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: wgpu::BindingResource::Sampler(&self.lut_sampler),
+                    },
                 ],
             );
             viewport
@@ -439,6 +492,19 @@ impl Renderer {
                     wgpu::BindGroupEntry {
                         binding: 12,
                         resource: wgpu::BindingResource::TextureView(&water.scene_color),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 14,
+                        resource: wgpu::BindingResource::TextureView(
+                            viewport
+                                .reflections
+                                .as_ref()
+                                .map_or(&self.no_reflection, |r| &r.array_view),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: wgpu::BindingResource::Sampler(&self.lut_sampler),
                     },
                 ],
             );
@@ -652,6 +718,8 @@ fn frame_uniform(
         water_absorption: Vec4::ZERO,
         water_scattering: Vec4::ZERO,
         camera_forward: Vec4::ZERO,
+        water_reflection: Vec4::ZERO,
+        water_reflection_heights: Vec4::ZERO,
     }
 }
 
@@ -1401,7 +1469,8 @@ fn cull_views(
     grouped: &Grouped,
     world: &World,
 ) {
-    let views = 1 + viewport.shadow_passes.len() as u32;
+    let reflection_views = viewport.reflections.as_ref().map_or(0, |r| r.planes.len()) as u32;
+    let views = 1 + viewport.shadow_passes.len() as u32 + reflection_views;
     let gpu_instances: u32 = grouped.gpu_rows.iter().map(|r| r.count).sum();
     let gpu_region = views * gpu_instances;
     viewport.draws.clear();
@@ -1441,6 +1510,20 @@ fn cull_views(
             pass.sphere,
             pass.min_radius,
         );
+    }
+    // The water reflections' mirrored views (#228), after the shadow views.
+    if let Some(r) = &mut viewport.reflections {
+        let first = 1 + viewport.shadow_passes.len() as u32;
+        for (k, plane) in r.planes.iter_mut().enumerate() {
+            plane.draws = culler.cull(
+                &mut viewport.draws,
+                first + k as u32,
+                ViewKind::Camera,
+                &plane.frustum,
+                None,
+                0.0,
+            );
+        }
     }
     let Culler {
         tests,

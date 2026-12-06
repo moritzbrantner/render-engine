@@ -141,3 +141,16 @@ export function underwaterSupport(backend) {
     ? { supported: true }
     : { supported: false, reason: `the view from inside water volumes is not ported to ${LABEL[backend] ?? backend}; the frame renders the water from above only` };
 }
+
+/**
+ * Whether local reflections on water (render-engine#228, `Viewport::set_water_reflections`: the
+ * opaque scene mirrored in each water plane, read by the water in place of the environment) run
+ * on `backend`: on WebGPU they are render-engine's own passes; this WebGL 2 port keeps the
+ * environment-only reflection, as render-engine's low tier does. `{ supported: true }` or
+ * `{ supported: false, reason }`.
+ */
+export function waterReflectionSupport(backend) {
+  return backend === 'webgpu'
+    ? { supported: true }
+    : { supported: false, reason: `local water reflections are not ported to ${LABEL[backend] ?? backend}; the water reflects the environment only` };
+}

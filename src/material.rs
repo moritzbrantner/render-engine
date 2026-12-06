@@ -402,6 +402,44 @@ impl WaterVolume {
     }
 }
 
+/// Local reflections on water (#228), switched on per viewport with
+/// [`Viewport::set_water_reflections`](crate::renderer::Viewport::set_water_reflections): the
+/// opaque scene mirrored in each visible water surface's plane, rendered into a texture the water
+/// reads in place of the environment's reflection wherever the mirrored scene has something; the
+/// environment (or sky) stays the reflection of everything else. Off by default: the low quality
+/// tier keeps the environment-only reflection.
+///
+/// Planes come from the water surfaces in view: an instance of a
+/// [`WaterMaterial`] reflects in the horizontal plane through the middle of its bounds, and
+/// surfaces whose planes lie within [`Self::plane_tolerance`] of one another share one (a lake
+/// and the stream that feeds it at the same level). The nearest [`Self::max_planes`] planes are
+/// drawn; a water fragment farther than the tolerance from every drawn plane (a steep stream far
+/// from its plane's height) keeps the environment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterReflections {
+    /// The reflection textures' size as a share of the render size per axis (0.25 to 1).
+    pub scale: f32,
+    /// Planes drawn per frame, at most 4: each is one more pass over the opaque scene.
+    pub max_planes: u32,
+    /// Draws the reflections every this many frames (1: every frame); in between, the water reads
+    /// the last ones, which lag a moving camera.
+    pub update_interval: u32,
+    /// How far in metres a water surface may lie from a plane to use it.
+    pub plane_tolerance: f32,
+}
+
+impl Default for WaterReflections {
+    /// Half resolution, two planes, every frame, 0.25 m.
+    fn default() -> Self {
+        Self {
+            scale: 0.5,
+            max_planes: 2,
+            update_interval: 1,
+            plane_tolerance: 0.25,
+        }
+    }
+}
+
 /// Which of the water's #229 effects a viewport draws
 /// ([`Viewport::set_water_effects`](crate::renderer::Viewport::set_water_effects)), each switched
 /// independently: the quality profiles' water tier

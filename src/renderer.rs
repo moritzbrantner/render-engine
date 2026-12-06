@@ -23,6 +23,7 @@ mod lights;
 mod pipelines;
 mod prepare;
 mod projection;
+mod reflection;
 mod retained;
 mod ssao;
 mod stagger;
@@ -107,6 +108,10 @@ pub struct Renderer {
     sky: SkyPipelines,
     /// A 1² transmittance LUT bound when the scene has no sky.
     no_transmittance: wgpu::TextureView,
+    /// A 1² one-layer array bound for the water reflections while a viewport has none (#228).
+    no_reflection: wgpu::TextureView,
+    /// The water reflections' pipelines, compiled by the first viewport that turns them on.
+    reflection_pipelines: std::sync::OnceLock<reflection::ReflectionPipelines>,
     /// Camera-facing particle quads (`particle_pass`).
     particles: ParticlePipelines,
     /// The particle simulation's compute pipelines, shared by its worlds (`particle_sim`).

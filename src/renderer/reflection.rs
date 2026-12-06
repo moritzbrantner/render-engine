@@ -1,0 +1,340 @@
+//! Local reflections on water (#228, `Viewport::set_water_reflections`): clipped planar
+//! reflections. Each frame (or every `update_interval` frames) the opaque and alpha-masked scene
+//! is drawn mirrored in the plane of each of the nearest visible water surfaces (shared by
+//! surfaces at the same height, at most `max_planes`), from the camera's own view through the
+//! mirror, at `scale` of the render size, single-sampled, into one layer of an Rgba16Float array:
+//! what is under the plane is culled and discarded, there is no sky (alpha 0, where the water
+//! keeps its environment reflection), and no water, blended draws or particles (no recursion).
+//! Because the camera's projection is kept, a water fragment finds its reflection at its own
+//! screen position (bent by its ripples); `water.wgsl` swaps the environment's specular
+//! reflection for it there.
+//!
+//! The mirrored view shades with the lit pass's own shader and lighting (shadow maps, the
+//! environment, every light through the per-fragment loop, fog over the mirrored path), the sun's
+//! cascades chosen by the real camera's view depth; it keeps no ambient occlusion and no water
+//! volume.
+
+use super::{
+    DEPTH_FORMAT, HDR_FORMAT, Renderer,
+    gpu::FrameUniform,
+    pipelines::{lit_pipelines, lit_source},
+};
+use crate::{
+    cull::{Frustum, Obb},
+    material::WaterReflections,
+    world::{Instance, World},
+};
+use glam::{Mat4, Vec3, Vec4};
+use std::ops::Range;
+
+/// The most planes a viewport draws.
+pub const MAX_PLANES: u32 = 4;
+
+/// The lit pipelines of the mirrored views: `lit.wgsl` with its clip hook, single-sampled, the
+/// reference light loop (their views have no clusters of their own).
+pub(super) struct ReflectionPipelines {
+    pub(super) lit: Vec<wgpu::RenderPipeline>,
+}
+
+impl ReflectionPipelines {
+    fn new(renderer: &Renderer) -> Self {
+        let device = &renderer.device;
+        let source = lit_source(include_str!("../shaders/lit.wgsl")).replace(
+            "// water-reflection-clip",
+            "if (in.world.y < frame.water_reflection.y) { discard; } //",
+        );
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("water reflection"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("water reflection"),
+            bind_group_layouts: &[
+                Some(&renderer.frame_layout),
+                Some(&renderer.lighting_layout),
+                Some(&renderer.material_layout),
+            ],
+            immediate_size: 0,
+        });
+        Self {
+            lit: lit_pipelines(device, &layout, &shader, 1),
+        }
+    }
+}
+
+impl Renderer {
+    /// The water reflections' pipelines, compiled by the first viewport that turns them on.
+    pub(super) fn reflection_pipelines(&self) -> &ReflectionPipelines {
+        self.reflection_pipelines
+            .get_or_init(|| ReflectionPipelines::new(self))
+    }
+}
+
+/// One plane the frame draws: its height, the mirrored view's frustum and its draws.
+pub(super) struct ReflectionPlane {
+    pub(super) height: f32,
+    pub(super) frustum: Frustum,
+    pub(super) draws: Range<usize>,
+}
+
+/// A viewport's water reflections: their settings, targets, per-plane frame uniforms and the
+/// planes the frame draws and the water reads.
+pub(super) struct Reflections {
+    pub(super) settings: WaterReflections,
+    pub(super) size: (u32, u32),
+    /// Every layer, as the water samples them.
+    pub(super) array_view: wgpu::TextureView,
+    layer_views: Vec<wgpu::TextureView>,
+    depth_view: wgpu::TextureView,
+    frame_buffers: Vec<wgpu::Buffer>,
+    /// Group 0 of each plane's pass (its frame uniform and the frame's instances); `None` after
+    /// the frame group was rebuilt.
+    pub(super) frame_groups: Vec<Option<wgpu::BindGroup>>,
+    /// The planes drawn this frame (none between updates).
+    pub(super) planes: Vec<ReflectionPlane>,
+    /// The heights of the planes in the layers, which the water reads.
+    pub(super) read: Vec<f32>,
+    frames: u64,
+}
+
+impl Reflections {
+    /// Targets for `settings` (clamped) at `render` size.
+    pub(super) fn new(renderer: &Renderer, settings: WaterReflections, render: (u32, u32)) -> Self {
+        let settings = WaterReflections {
+            scale: settings.scale.clamp(0.25, 1.0),
+            max_planes: settings.max_planes.clamp(1, MAX_PLANES),
+            update_interval: settings.update_interval.max(1),
+            plane_tolerance: settings.plane_tolerance.max(0.0),
+        };
+        let size = (
+            ((render.0 as f32 * settings.scale).round() as u32).max(1),
+            ((render.1 as f32 * settings.scale).round() as u32).max(1),
+        );
+        let device = &renderer.device;
+        let extent = |layers| wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: layers,
+        };
+        let color = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("water reflections"),
+            size: extent(settings.max_planes),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("water reflection depth"),
+            size: extent(1),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let layer_views = (0..settings.max_planes)
+            .map(|layer| {
+                color.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let frame_buffers = (0..settings.max_planes)
+            .map(|_| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("water reflection frame"),
+                    size: std::mem::size_of::<FrameUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+            .collect();
+        Self {
+            settings,
+            size,
+            array_view: color.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            }),
+            layer_views,
+            depth_view: depth.create_view(&Default::default()),
+            frame_buffers,
+            frame_groups: vec![None; settings.max_planes as usize],
+            planes: Vec::new(),
+            read: Vec::new(),
+            frames: 0,
+        }
+    }
+
+    pub(super) fn settings(&self) -> WaterReflections {
+        self.settings
+    }
+
+    /// Bytes held: every layer (8 per pixel) and the depth target (4).
+    pub(super) fn memory(&self) -> u64 {
+        let pixels = u64::from(self.size.0) * u64::from(self.size.1);
+        pixels * (8 * u64::from(self.settings.max_planes) + 4)
+    }
+
+    /// Chooses this frame's planes from the water instances `camera` sees from `eye` (none
+    /// between updates, when the water reads the last ones): the plane through the middle of
+    /// each one's bounds, nearest first, one per `plane_tolerance`, at most `max_planes`, and
+    /// none the camera is under.
+    pub(super) fn choose_planes(
+        &mut self,
+        world: &World,
+        instances: &[Instance],
+        eye: Vec3,
+        camera: &Frustum,
+        clip_from_world: Mat4,
+    ) {
+        self.planes.clear();
+        let update = self.frames % u64::from(self.settings.update_interval) == 0;
+        self.frames += 1;
+        if !update {
+            return;
+        }
+        let mut candidates: Vec<(f32, f32)> = instances
+            .iter()
+            .filter(|i| world.material(i.material).water)
+            .filter_map(|i| {
+                let obb = Obb::new(world.mesh(i.mesh).aabb, i.world_from_local);
+                if !camera.intersects(&obb) {
+                    return None;
+                }
+                let (lo, hi) = obb.bounds();
+                let height = 0.5 * (lo.y + hi.y);
+                (eye.y > height).then(|| (eye.clamp(lo, hi).distance(eye), height))
+            })
+            .collect();
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let tolerance = self.settings.plane_tolerance;
+        let mut heights: Vec<f32> = Vec::new();
+        for (_, height) in candidates {
+            if heights.len() == self.settings.max_planes as usize {
+                break;
+            }
+            if heights.iter().all(|h| (h - height).abs() > tolerance) {
+                heights.push(height);
+            }
+        }
+        self.planes = heights
+            .iter()
+            .map(|&height| ReflectionPlane {
+                height,
+                frustum: Frustum::reflection(clip_from_world * mirror(height), height),
+                draws: 0..0,
+            })
+            .collect();
+        self.read = heights;
+    }
+
+    /// The mirrored views' frame uniforms, from the camera's `frame`: the projection through the
+    /// mirror, the mirrored eye, the clip height; no ambient occlusion, water volume or
+    /// reflections of their own. The real camera's view stays for the sun's cascades.
+    pub(super) fn write_frames(&self, queue: &wgpu::Queue, frame: &FrameUniform) -> u64 {
+        for (plane, buffer) in self.planes.iter().zip(&self.frame_buffers) {
+            let m = mirror(plane.height);
+            let mut f = *frame;
+            f.clip_from_world = frame.clip_from_world * m;
+            f.eye = m.transform_point3(frame.eye.truncate()).extend(1.0);
+            f.camera_forward = m
+                .transform_vector3(frame.camera_forward.truncate())
+                .extend(0.0);
+            f.light_counts.z = 0;
+            f.water_min = Vec4::ZERO;
+            f.water_absorption = Vec4::ZERO;
+            f.water_reflection = Vec4::new(1.0, plane.height, 0.0, 0.0);
+            f.water_reflection_heights = Vec4::ZERO;
+            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&f));
+        }
+        self.planes.len() as u64 * std::mem::size_of::<FrameUniform>() as u64
+    }
+
+    /// The camera frame's fields for the water: how many planes it reads, their tolerance and
+    /// their heights.
+    pub(super) fn water_fields(&self) -> (Vec4, Vec4) {
+        let mut heights = [0.0; 4];
+        for (h, read) in heights.iter_mut().zip(&self.read) {
+            *h = *read;
+        }
+        (
+            Vec4::new(
+                0.0,
+                0.0,
+                self.read.len() as f32,
+                self.settings.plane_tolerance,
+            ),
+            Vec4::from_array(heights),
+        )
+    }
+
+    /// Plane `k`'s frame group, built on `layout` from its uniform and the frame's other
+    /// entries (`rest`: the instances, visible indices and joints).
+    pub(super) fn ensure_frame_group(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        k: usize,
+        rest: &[wgpu::BindGroupEntry<'_>],
+    ) {
+        if self.frame_groups[k].is_some() {
+            return;
+        }
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: self.frame_buffers[k].as_entire_binding(),
+        }];
+        entries.extend_from_slice(rest);
+        self.frame_groups[k] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("water reflection frame"),
+            layout,
+            entries: &entries,
+        }));
+    }
+
+    /// Plane `k`'s pass: its layer cleared to transparent black (no reflection) and the depth.
+    pub(super) fn begin_pass<'e>(
+        &'e self,
+        encoder: &'e mut wgpu::CommandEncoder,
+        k: usize,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'e>>,
+    ) -> wgpu::RenderPass<'e> {
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("water reflection"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.layer_views[k],
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
+    }
+}
+
+/// The mirror in the horizontal plane at `height`: y → 2·height − y.
+pub(super) fn mirror(height: f32) -> Mat4 {
+    Mat4::from_translation(Vec3::new(0.0, 2.0 * height, 0.0))
+        * Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0))
+}
