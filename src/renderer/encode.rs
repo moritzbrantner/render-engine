@@ -8,6 +8,7 @@ use super::{
     pipelines::{lit_pipeline_index, shadow_pipeline_index, tonemap_index},
     ssao::prepass_index,
     viewport::{Draw, Phase, SHADOW_VIEW_STRIDE, Targets, Viewport},
+    warm_up::LazyPipelines,
 };
 use crate::world::World;
 use std::ops::Range;
@@ -73,7 +74,7 @@ impl<'a> SceneDraws<'a> {
     fn draw(
         &self,
         pass: &mut TrackedPass<'_, 'a, '_>,
-        pipelines: &'a [wgpu::RenderPipeline],
+        pipelines: &'a LazyPipelines,
         draws: Range<usize>,
         phases: Range<Phase>,
         shadow: bool,
@@ -90,7 +91,7 @@ impl<'a> SceneDraws<'a> {
         {
             let pipeline = index(d);
             if pipeline_bound != Some(pipeline) {
-                pass.pipeline(&pipelines[pipeline]);
+                pass.pipeline(pipelines.get(pipeline));
                 pipeline_bound = Some(pipeline);
             }
             let surface = !shadow || d.phase != Phase::Opaque;
@@ -169,7 +170,7 @@ impl Renderer {
             next: timestamps.as_ref().map_or(0, |t| t.first).into(),
         };
         if let Some(sky) = &viewport.sky {
-            sky.encode_luts(encoder, &self.sky, &stamps);
+            sky.encode_luts(encoder, self.sky(), &stamps);
         }
         if let Some(gpu) = &viewport.gpu_culling {
             gpu.encode(encoder, &stamps);
@@ -282,15 +283,11 @@ impl Renderer {
         let lit_index = |d: &Draw| lit_pipeline_index(d.skinned, d.face, d.phase);
         let (lit_pipelines, water_pipelines, cluster_group) = match &viewport.clustered {
             Some(c) => (
-                c.pipelines.as_slice(),
-                c.water_pipelines.as_slice(),
+                &*c.pipelines,
+                &*c.water_pipelines,
                 Some(c.group.as_ref().expect("prepared")),
             ),
-            None => (
-                self.lit_pipelines.as_slice(),
-                self.water_pipelines.as_slice(),
-                None,
-            ),
+            None => (&self.lit_pipelines, &self.water_pipelines, None),
         };
         let lighting_group = viewport.lighting_group.as_ref();
         let stats = viewport.fragment_statistics.as_ref();
@@ -383,7 +380,7 @@ impl Renderer {
                     ),
                     stamps.render(),
                 );
-                sky.draw(&mut TrackedPass::new(pass, &mut work), &self.sky);
+                sky.draw(&mut TrackedPass::new(pass, &mut work), self.sky());
             }
             if let Some(u) = underwater {
                 // The camera looks from inside the water volume (#230): the opaque scene and the
@@ -514,7 +511,10 @@ impl Renderer {
             multiview_mask: None,
         });
         let mut pass = TrackedPass::new(pass, &mut work);
-        pass.pipeline(&self.tonemap_pipelines[tonemap_index(viewport.tonemapping, targets.scaled)]);
+        pass.pipeline(
+            self.tonemap_pipelines
+                .get(tonemap_index(viewport.tonemapping, targets.scaled)),
+        );
         pass.bind_group(0, viewport.tonemap.as_ref().map(|(_, g)| g), &[]);
         pass.draw(0..3, 0..1);
         // The screen-space overlay over the tone-mapped frame, before the blit, like Bevy UI

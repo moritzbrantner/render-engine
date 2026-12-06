@@ -18,6 +18,7 @@ use super::{
     DEPTH_FORMAT, HDR_FORMAT, Renderer,
     gpu::FrameUniform,
     pipelines::{lit_pipelines, lit_source},
+    warm_up::LazyPipelines,
 };
 use crate::{
     cull::{Frustum, Obb},
@@ -33,7 +34,7 @@ pub const MAX_PLANES: u32 = 4;
 /// The lit pipelines of the mirrored views: `lit.wgsl` with its clip hook, single-sampled, the
 /// reference light loop (their views have no clusters of their own).
 pub(super) struct ReflectionPipelines {
-    pub(super) lit: Vec<wgpu::RenderPipeline>,
+    pub(super) lit: LazyPipelines,
 }
 
 impl ReflectionPipelines {
@@ -63,7 +64,8 @@ impl ReflectionPipelines {
 }
 
 impl Renderer {
-    /// The water reflections' pipelines, compiled by the first viewport that turns them on.
+    /// The water reflections' module and layout, created by the first viewport that turns them
+    /// on; each pipeline compiles on first use (#245).
     pub(super) fn reflection_pipelines(&self) -> &ReflectionPipelines {
         self.reflection_pipelines
             .get_or_init(|| ReflectionPipelines::new(self))

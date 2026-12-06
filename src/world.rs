@@ -1021,6 +1021,29 @@ impl World {
             .expect("instance uses a removed material")
     }
 
+    /// Every material, for `Warmup::of`.
+    pub(crate) fn materials(&self) -> impl Iterator<Item = &GpuMaterial> {
+        self.materials.items.iter().flatten()
+    }
+
+    /// Whether the world has particle emitters, for `Warmup::of`.
+    pub(crate) fn has_emitters(&self) -> bool {
+        self.emitters.items.iter().any(Option::is_some)
+    }
+
+    /// Whether any mesh is skinned, and whether any retained instance mirrors it (a negative
+    /// determinant), for `Warmup::of`.
+    pub(crate) fn skinned_and_mirrored(&self) -> (bool, bool) {
+        let skinned = self.meshes.items.iter().flatten().any(|m| m.skinned);
+        let mirrored = self
+            .instances
+            .items
+            .iter()
+            .flatten()
+            .any(|i| glam::Mat3::from_mat4(i.world_from_local).determinant() < 0.0);
+        (skinned, mirrored)
+    }
+
     /// Builds a material, counting it and stamping it with a new content tick.
     fn gpu_material(&mut self, m: &StandardMaterial, water: Option<&WaterMaterial>) -> GpuMaterial {
         self.work.material_builds += 1;
