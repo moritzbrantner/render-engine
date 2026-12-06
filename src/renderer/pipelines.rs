@@ -498,8 +498,8 @@ impl Renderer {
                 label: Some("water lighting"),
                 entries: &water_lighting_entries(&lighting_entries),
             });
-        // A material: its uniform, then five texture/sampler pairs (base colour, emissive,
-        // metallic-roughness, occlusion, normal map).
+        // A material: its uniform, then six texture/sampler pairs (base colour, emissive,
+        // metallic-roughness, occlusion, normal map, wear mask).
         let mut material_entries = vec![wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -510,7 +510,7 @@ impl Renderer {
             },
             count: None,
         }];
-        for i in 0..5 {
+        for i in 0..6 {
             material_entries.push(wgpu::BindGroupLayoutEntry {
                 binding: 1 + 2 * i,
                 visibility: wgpu::ShaderStages::FRAGMENT,

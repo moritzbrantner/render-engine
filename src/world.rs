@@ -170,6 +170,10 @@ pub(crate) mod flags {
     pub const UNLIT: u32 = 64;
     pub const ALPHA_MASK: u32 = 128;
     pub const ALPHA_BLEND: u32 = 256;
+    /// A [`Wear`](crate::material::Wear) mask is bound (#215); its kind is in [`WEAR_KIND_SHIFT`]'s
+    /// two bits.
+    pub const WEAR: u32 = 512;
+    pub const WEAR_KIND_SHIFT: u32 = 10;
 }
 
 #[repr(C)]
@@ -199,6 +203,8 @@ struct MaterialUniform {
     water_waves: Vec4,
     /// x foam, y foam depth (m), z caustics, w caustic cell (m).
     water_effects: Vec4,
+    /// x the [`Wear`](crate::material::Wear) amount in [0, 1] (zero without a mask).
+    wear: Vec4,
 }
 
 /// The reflectance that gives water's F0: (1.333 − 1)² / (1.333 + 1)² ≈ 0.02 = 0.16 · r².
@@ -264,7 +270,7 @@ pub(crate) struct GpuMaterial {
     /// textures stay the same.
     uniform: wgpu::Buffer,
     /// [`GpuTexture::serial`] of each texture slot the bind group holds.
-    textures: [u64; 5],
+    textures: [u64; 6],
     /// The [`World`] tick of its last build or rewrite, like [`GpuMesh::changed`].
     pub changed: u64,
 }
@@ -1062,7 +1068,7 @@ impl World {
         &self,
         m: &StandardMaterial,
         water: Option<&WaterMaterial>,
-    ) -> (MaterialUniform, [&GpuTexture; 5]) {
+    ) -> (MaterialUniform, [&GpuTexture; 6]) {
         let mut f = 0;
         let mut slot = |texture: Option<TextureId>, flag: u32| match texture {
             Some(id) => {
@@ -1082,9 +1088,13 @@ impl World {
             ),
             slot(m.occlusion_texture, flags::OCCLUSION_TEXTURE),
             slot(m.normal_map_texture, flags::NORMAL_MAP),
+            slot(m.wear.map(|w| w.mask), flags::WEAR),
         ];
         if m.double_sided {
             f |= flags::DOUBLE_SIDED;
+        }
+        if let Some(w) = m.wear {
+            f |= w.kind.index() << flags::WEAR_KIND_SHIFT;
         }
         if m.unlit {
             f |= flags::UNLIT;
@@ -1148,6 +1158,15 @@ impl World {
                     w.caustic_scale.clamp(0.05, 4.0),
                 )
             }),
+            // A NaN amount is no wear.
+            wear: Vec4::new(
+                m.wear
+                    .filter(|w| !w.amount.is_nan())
+                    .map_or(0.0, |w| w.amount.clamp(0.0, 1.0)),
+                0.0,
+                0.0,
+                0.0,
+            ),
         };
         (uniform, textures)
     }

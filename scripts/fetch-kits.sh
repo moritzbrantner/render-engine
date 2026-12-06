@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Downloads the asset-tooling bundles `examples/kit_showcase.rs` renders into target/kits/:
 # Greyhaven terrain and nature, the crag kit, and the combat and zoo particle flipbooks; and the
-# procedural PBR materials `examples/material_bench.rs` measures (asset-tooling #866). They are
+# procedural PBR materials `examples/material_bench.rs` measures (asset-tooling #866); and the
+# Outpost kit, whose roofs and wear masks `examples/outpost_wear.rs` draws (#215). They are
 # asset-tooling's rolling releases (its Decision 7.1.5), so each tar is pinned here by SHA-256
 # and the script fails when a release has been replaced; update a pin deliberately.
 #
@@ -21,6 +22,7 @@ pins=(
   "combat-effects combat-effects.tar e02110b26d2a01a13b2bad3500537511408aa4278492cc226b292cf5babc68f4"
   "zoo-effects zoo-effects.tar c80955de8bde3ccdf4f83e04664310cfa8f9095e87f4f440e08d1d8ec5f86bcf"
   "procedural-materials procedural-materials.tar 3f465825c0bc822139cb69633c4aea3d4960a5648564ec4ab821f05e6fc57315"
+  "outpost-kit outpost.kit.tar 9dd6a025a37324ea4632dc11df13ca2368fcdd44dc7aa4a90e91fbf893271c4c"
 )
 
 for pin in "${pins[@]}"; do

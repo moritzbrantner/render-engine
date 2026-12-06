@@ -59,6 +59,7 @@ import { cascadeRanges, fitCascade, StaggeredCascades } from './cascades.js';
 import { ShadowCulling } from './culling.js';
 import { FrameBlock, frameBlockBytes } from './frame-block.js';
 import { PassLists } from './pass-lists.js';
+import { WEAR_KINDS } from './wear.js';
 import { shadowBudget } from './quality.js';
 import { ENVIRONMENT_MIPS, INNER_RADIUS, NO_SKY_REUSE, OUTER_RADIUS, SkyPasses, worldToAtmosphere } from './sky.js';
 import {
@@ -91,6 +92,7 @@ export {
 export { NO_SKY_REUSE } from './sky.js';
 export * from './backend.js';
 export * from './particles.js';
+export * from './wear.js';
 
 /** Bevy `Exposure::exposure()` for an EV100. */
 export function exposureFromEv100(ev100) {
@@ -612,6 +614,7 @@ export class LitMaterial extends ShaderMaterial {
     alphaCutoff = 0.5,
     doubleSided = false,
     unlit = false,
+    wear = null,
   } = {}) {
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     const textures = { baseColorTexture, emissiveTexture, metallicRoughnessTexture, normalMapTexture, occlusionTexture };
@@ -623,6 +626,12 @@ export class LitMaterial extends ShaderMaterial {
     if (alphaMode === 'blend') defines.LIT_ALPHA_BLEND = '';
     if (doubleSided) defines.LIT_DOUBLE_SIDED = '';
     if (unlit) defines.LIT_UNLIT = '';
+    if (wear) {
+      if (!(wear.kind in WEAR_KINDS)) throw new Error(`unknown wear kind ${wear.kind}`);
+      if (!wear.mask) throw new Error('wear needs its mask');
+      defines.LIT_WEAR = '';
+      defines.LIT_WEAR_KIND = WEAR_KINDS[wear.kind];
+    }
     super({
       glslVersion: GLSL3,
       vertexShader: litVertex,
@@ -636,6 +645,8 @@ export class LitMaterial extends ShaderMaterial {
         // Masked: the material's cutoff. Blended: the shadow pass's (Bevy's 0.05).
         alphaCutoff: { value: alphaMode === 'blend' ? 0.05 : alphaMode === 'mask' ? alphaCutoff : 0 },
         ...Object.fromEntries(Object.entries(textures).map(([name, t]) => [name, { value: t }])),
+        // Wear (#215): the mask, as data (no sRGB decode), and the draw's wear in [0, 1].
+        ...(wear ? { wearMask: { value: wear.mask }, wearAmount: { value: wear.amount ?? 0 } } : {}),
         ...frameUniforms(),
       },
       defines,
@@ -653,6 +664,7 @@ export class LitMaterial extends ShaderMaterial {
     this.alphaMode = alphaMode;
     this.doubleSided = doubleSided;
     this.unlit = unlit;
+    this.wearKind = wear ? wear.kind : null;
   }
 
   /**

@@ -100,6 +100,124 @@ pub struct StandardMaterial {
     pub double_sided: bool,
     /// Outputs the base colour as is, without lighting or exposure (glTF `KHR_materials_unlit`).
     pub unlit: bool,
+    /// Ages the material from a wear mask (#215; `None`, the default, draws it exactly as
+    /// without).
+    pub wear: Option<Wear>,
+}
+
+/// How a material ages from its texture's wear mask (#215): asset-tooling's Outpost kit wear
+/// masks (`docs/outpost-kit.md#wear-masks`, the kit's `outpost.kit.wear-masks` entry), drawn as
+/// mmorpg's browser client draws them (`web/src/world/outpost-wear.ts`). The wear is per draw,
+/// that is per material: instances at another wear take another material
+/// ([`World::set_material`](crate::world::World::set_material) only rewrites its uniform).
+///
+/// A roof ([`WearKind::Roof`]) loses units: each occurrence of a unit (its id in the mask, its
+/// 1 m texture tile and the instance's placement) goes missing at its own random wear, 7 % of
+/// them at full wear, so the holes scatter instead of repeating with the texture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wear {
+    /// The mask, as data (`Rgba8Unorm`, not sRGB), sampled with the material's `TEXCOORD_0` on
+    /// its own sampler; a roof's unit ids are read unfiltered from its first level, and the
+    /// mask repeats.
+    pub mask: TextureId,
+    pub kind: WearKind,
+    /// How worn, in [0, 1]; 0 draws the material as without wear.
+    pub amount: f32,
+}
+
+/// What a wear mask's channels mean, by the Outpost kit material that reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WearKind {
+    /// `outpost-plaster`: dulled towards ochre, stained (G) and showing a subdued clay undercoat
+    /// where R is below the wear (B its tone).
+    Plaster,
+    /// `outpost-timber`, `outpost-wood`: greyed and grimy (G).
+    Wood,
+    /// `outpost-stone`: grime (G), then moss from B, the wear at which it settles.
+    #[default]
+    Stone,
+    /// `outpost-shingle`, `outpost-slate`: as stone, and units go missing. R is the unit id
+    /// `(k + 0.5) / 64`, A how far a pixel turns to the dark recess when its unit is gone (below
+    /// 0.3 the broken stub that stays, from 0.75 the hole, flat and rough).
+    Roof,
+}
+
+impl WearKind {
+    /// The shader's kind (`lit.wgsl`'s `WEAR_*`).
+    pub(crate) fn index(self) -> u32 {
+        match self {
+            Self::Plaster => 0,
+            Self::Wood => 1,
+            Self::Stone => 2,
+            Self::Roof => 3,
+        }
+    }
+}
+
+/// The roof shader's drop of one unit occurrence, on the CPU (#215): the same integer hash the
+/// shader computes, for consumers that place by it and for tests. `lit.wgsl` and
+/// three-lighting's `wear` chunk compute the same numbers.
+pub mod roof_wear {
+    use glam::{Vec2, Vec3};
+
+    /// The share of a roof's units missing at full wear (asset-tooling's `MISSING_SHARE`).
+    pub const MISSING_SHARE: f32 = 0.07;
+    /// How many unit ids a mask holds: R is `(k + 0.5) / 64`.
+    pub const UNIT_IDS: u32 = 64;
+
+    /// Chris Wellons' lowbias32, an avalanching 32-bit integer hash.
+    pub const fn lowbias32(mut v: u32) -> u32 {
+        v ^= v >> 16;
+        v = v.wrapping_mul(0x7feb_352d);
+        v ^= v >> 15;
+        v = v.wrapping_mul(0x846c_a68b);
+        v ^= v >> 16;
+        v
+    }
+
+    /// An instance's placement key: its origin (the model matrix's translation) to the
+    /// centimetre, mixed as mmorpg's shader mixes it, so its units go missing independently of
+    /// other instances'.
+    pub fn placement(origin: Vec3) -> u32 {
+        let c = |x: f32| (x * 100.0 + 0.5).floor() as i32 as u32;
+        c(origin.x).wrapping_mul(73_856_093)
+            ^ c(origin.y).wrapping_mul(19_349_663)
+            ^ c(origin.z).wrapping_mul(83_492_791)
+    }
+
+    /// The tile a unit occurrence is keyed by: `floor(uv)`, but `floor(u + 0.5)` for the unit
+    /// that straddles the row's 1 m seam (the one at the row's u = 0), so its two halves drop
+    /// together; offset by 32768 into unsigned.
+    pub fn tile(uv: Vec2, straddles_seam: bool) -> [u32; 2] {
+        let u = if straddles_seam {
+            (uv.x + 0.5).floor()
+        } else {
+            uv.x.floor()
+        };
+        [
+            (u as i32 + 32768) as u32,
+            (uv.y.floor() as i32 + 32768) as u32,
+        ]
+    }
+
+    /// The hash of one occurrence of `unit` in `tile` of the instance with `placement`, nested
+    /// so the keys avalanche into each other (a linear mix drops units in lattices).
+    pub const fn hash(unit: u32, tile: [u32; 2], placement: u32) -> u32 {
+        lowbias32(unit ^ lowbias32(tile[0] ^ lowbias32(tile[1] ^ lowbias32(placement))))
+    }
+
+    /// Whether the occurrence with hash `h` is missing at `wear`: the top 24 bits against
+    /// [`MISSING_SHARE`] × wear, so more wear only adds holes.
+    pub fn gone(h: u32, wear: f32) -> bool {
+        ((h >> 8) as f32) / 16_777_216.0 < MISSING_SHARE * wear
+    }
+
+    /// How light the recess of a missing occurrence is, in [0.39, 1] of its darkest: from
+    /// bits decorrelated from [`gone`]'s.
+    pub fn recess_tone(h: u32) -> f32 {
+        let t = (lowbias32(h) & 255) as f32 / 255.0;
+        0.39 + (1.0 - 0.39) * t
+    }
 }
 
 impl Default for StandardMaterial {
@@ -119,6 +237,7 @@ impl Default for StandardMaterial {
             blend_shadow_alpha_cutoff: 0.05,
             double_sided: false,
             unlit: false,
+            wear: None,
         }
     }
 }
