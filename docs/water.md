@@ -99,6 +99,52 @@ colour, parameters and `Scene::time`; the renderer infers no geography.
   `caustic_scale` deep, where the focus blurs. Filtered to the mean where a line is under a
   pixel.
 
+### Local reflections (#228)
+
+The water reflects the banks, trees, props and characters around it, not only the sky or
+environment map, switched on per viewport: `Viewport::set_water_reflections(Some(WaterReflections))`
+(off by default; the frame is then drawn exactly as before, and the low tier keeps it off: the
+environment-only reflection is the cheap fallback). `src/renderer/reflection.rs`.
+
+- **Clipped planar reflections.** Each frame (or every `update_interval` frames) the engine
+  takes the water instances the camera sees and is above, the horizontal plane through the
+  middle of each one's bounds, nearest first; planes within `plane_tolerance` (0.25 m) share one
+  (a lake and the stream feeding it at its level), and at most `max_planes` (2, at most 4) are
+  drawn. For each, a `water reflection` pass before the main pass draws the opaque and
+  alpha-masked scene through the camera's own projection times the mirror in the plane, culled
+  against that mirrored frustum and the half space above the plane (so trees behind the camera or
+  above the frame are drawn), at `scale` (½) of the render size, single-sampled, into one layer
+  of an Rgba16Float array. What is under the plane is culled and its fragments discarded, so
+  nothing under the water shows in it. No sky (alpha 0), water, blended draws or particles are
+  drawn into it: no recursion, and the sky's reflection stays the environment's. The mirrored
+  view shades with the lit pass's shader, lights (per-fragment loop), shadow maps (cascades chosen
+  by the real camera's depth) and environment; fog covers the whole mirrored path.
+- **On the water.** Because the camera's projection is kept, a water fragment finds what it
+  reflects at its own screen position in the layer of the plane nearest it (within the
+  tolerance), moved by its ripples' tilt and blurred over five taps with its roughness. Where the
+  layer has something (its alpha), the environment's specular reflection that the lit BRDF
+  added is taken out again and the mirrored scene put in, both weighted by water's F0 and the
+  split-sum terms at the surface's roughness and N·V, less the foam's share. The rest of the
+  surface (Fresnel, sun glints, ripples, refraction, foam, caustics) is unchanged.
+- **Why not screen-space reflections.** SSR could reuse the water part's scene depth and colour
+  without a pass, but a stream or lake seen from above reflects what is above the frame or
+  behind the camera (the trees along a stream looked down on, the far bank from a shore), which
+  is not on screen, so SSR would fall back to the environment over most of the water in exactly
+  the views that matter; it also needs a depth march per fragment with its own holes at
+  silhouettes. The planar pass reflects everything above the plane that the mirrored camera
+  sees, at a bounded, measured cost (below); SSR was not built.
+- **Fallbacks.** Not with `Culling::GpuIndirect` or a GPU-selected cut (opt-in experiments whose
+  compute passes know only the camera's and the shadow views): the water keeps the
+  environment. three-lighting reports it unsupported on WebGL 2 (`waterReflectionSupport`).
+  Surfaces the camera is under, and fragments farther than the tolerance from every drawn plane
+  (a steep stream away from its plane's height), keep the environment.
+- **Memory.** `ViewportMemory::water_reflection_texture_bytes`: `max_planes` layers of 8 bytes
+  and one depth target of 4 per pixel at the scaled size (1080p at ½ with two planes: 9.9 MiB),
+  held while reflections are on; they follow the render scale.
+
+Not a Bevy term either (Bevy 0.20 has no planar or water reflections): `tests/reflections.rs`
+checks it analytically (below).
+
 ### Underwater (#230)
 
 The view from inside a body of water, its waterline and the transparent draws in and behind it,
@@ -194,6 +240,15 @@ checked analytically instead (below).
   and the eye crossing from 6 cm above to 6 cm under the surface in 5 mm steps changes under a
   fifth of the frame per step while the first and last frames differ in over a third; the two-draw
   path of a device without dual-source blending matches the single draw within 2 of 255.
+- Local reflections, `tests/reflections.rs` (any adapter): with nothing above the water but the
+  sky, the frame with reflections is byte for byte the frame without them (one `water reflection`
+  pass, its memory reported); an unlit wall on the bank seen in mirror-flat water at N·V = 0.16
+  matches `wall · (F0 · A + B)` (the split-sum terms at the water's roughness) within 2 of 255,
+  where the environment-only water is black; a bright block just under the surface changes no
+  pixel (clipped); a figure above the top of the frame, seen only in the water, moves in it
+  (and changes nothing without reflections); a pond and a pool 1 m higher take a plane each
+  (one with `max_planes` 1, one shared within a 1.5 m tolerance), and at render scale ½ the
+  targets shrink with it.
 - Existing FLIP gates are untouched: frames without water draw exactly the passes and shaders
   they drew before (the water entry point is appended to the lit module but only its own
   pipelines use it; without a volume the lit and particle shaders take one uniform branch, and
@@ -274,6 +329,52 @@ all of them.
 | stream_above_day | 1.341 / 1.473 | +0.028 | +0.021 | +0.019 | +0.052 | +0.077 | +0.128 (1.469 / 1.601) |
 | lake_shore_day | 1.265 / 1.383 | 0.000 (no vertex inputs) | +0.018 | +0.017 | +0.049 | +0.037 | +0.094 (1.358 / 1.477) |
 
+### Local reflection evidence (#228)
+
+The same example adds trees along the stream's banks and around the lake, a figure walking along
+the lake's shore and a raised stone pool beside the lake whose water is 0.75 m up (a second
+plane), and renders every shot at time 0 with reflections (`<shot>.reflect.png`) and with the
+environment-only reflection (`<shot>.props.png`); `--reflections` adds 48 frames (12 a second)
+of a camera moving over the lake towards the shore while the figure walks, both ways
+(`lake_reflect_NNN.png`, `lake_reflect_env_NNN.png`).
+
+| | Environment only | Local reflections |
+| --- | --- | --- |
+| Lake from the shore | ![environment](water/lake_shore_day_env.jpg) | ![reflections](water/lake_shore_day_reflect.jpg) |
+| Stream, close, dusk | ![environment](water/stream_close_dusk_env.jpg) | ![reflections](water/stream_close_dusk_reflect.jpg) |
+| Lake from above | ![environment](water/lake_above_day_env.jpg) | ![reflections](water/lake_above_day_reflect.jpg) |
+
+Near grazing the trees and the far bank stand in the water, broken up by its ripples; from
+above, Fresnel keeps them faint (restrained, freshwater); the stones in the stream mirror at
+their waterline; a tree beside the camera, outside the frame, shows at its edge in the water.
+Over the moving sequence, the walking figure's reflection follows it. Frame to frame, the water
+(the frame's lower half) changes by 7.77 steps on average with reflections against 7.55
+without (the ripples moving), and departs from its neighbours' mean by 6.21 against 6.04, at
+most 6.60 against 6.41: no flicker of its own.
+
+Cost (`--time`, 1920×1080, RTX 3060 Ti, Vulkan; GPU p50 / p95 of 200 frames, the reflection
+passes' summed p50, CPU `prepare` + `encode` averaged over 300 frames, memory):
+
+| View | Reflections | GPU ms | Reflection passes | Planes | CPU µs | Memory |
+| --- | --- | --- | --- | --- | --- | --- |
+| stream_close_day | environment only | 1.361 / 1.476 | | 0 | 178 | |
+| | default (½ size) | 1.410 / 1.525 | 0.038 | 1 | 205 | 9.9 MiB |
+| | ¼ size | 1.394 / 1.509 | 0.024 | 1 | 193 | 2.5 MiB |
+| stream_above_day | environment only | 1.568 / 1.703 | | 0 | 179 | |
+| | default (½ size) | 1.619 / 1.753 | 0.037 | 1 | 191 | 9.9 MiB |
+| | ¼ size | 1.606 / 1.617 | 0.026 | 1 | 194 | 2.5 MiB |
+| lake_shore_day | environment only | 1.438 / 1.556 | | 0 | 182 | |
+| | default (½ size) | 1.503 / 1.620 | 0.053 | 2 | 213 | 9.9 MiB |
+| | ¼ size | 1.485 / 1.604 | 0.036 | 2 | 209 | 2.5 MiB |
+| lake_above_day | environment only | 1.758 / 1.772 | | 0 | 180 | |
+| | default (½ size) | 1.829 / 1.846 | 0.045 | 2 | 217 | 9.9 MiB |
+| | ¼ size | 1.815 / 1.829 | 0.035 | 2 | 212 | 2.5 MiB |
+
+Each plane is one more pass over the opaque scene its mirror sees, so its cost grows with the
+consumer's scene: these synthetic scenes have a few dozen draws. The rest of the difference is
+the water's five extra taps. Synthetic scenes, so no adoption claim: the Greyhaven capture comes
+once its ground is adopted.
+
 ### Underwater evidence (#230)
 
 The same example renders the lake from inside its volume (a box over the 34 m surface, 3.2 m
@@ -323,9 +424,14 @@ without dual-source blending (not timed).
 
 ## Gaps
 
-- No reflections of nearby objects (banks, trees, stones): environment and sky reflections only
-  (#228). The v2 effects only change the normal, roughness and bed colour a reflection pass would
-  read, so they need nothing from it.
+- Local reflections (#228): planes are horizontal and one per surface's bounds, so a stream
+  that drops more than the tolerance along its length keeps the environment where it is far from
+  its plane's height (more planes or a consumer-split mesh help); the reflected image is the
+  mirror at the plane, not at the rippled surface, and its bending by the ripples is a screen-space
+  approximation; blended draws, particles, the sky's disc and other water are not reflected (the
+  environment stands in for the sky); the reflection target is single-sampled at reduced size,
+  so thin far objects alias in it; with `update_interval` > 1 the reflection lags a moving camera.
+  Not on WebGL 2.
 - Underwater (#230): one volume per viewport, a box with a flat top, so a sloping stream has no
   view from inside (nobody dives in one) and blended draws or particles under a second body of
   water in view are not attenuated; the consumer passes the body the camera is in or next to.
