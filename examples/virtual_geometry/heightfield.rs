@@ -38,14 +38,65 @@ pub fn height(x: f32, z: f32) -> f32 {
 /// The hierarchy over `tile · 2^levels` quads per side, `spacing` metres apart, centred on the
 /// origin.
 pub fn build(tile: u32, levels: u32, spacing: f32) -> ClusterMeshData {
+    // Heights stay within 0 to 12 m: every group's sphere spans that slab over its region.
+    build_grid(
+        tile,
+        levels,
+        spacing,
+        |x, z| height(x as f32 * spacing, z as f32 * spacing),
+        Some((6.0, 6.5)),
+    )
+}
+
+/// The same hierarchy over any heights: `sample(x, z)` in metres at source grid coordinates
+/// (`0..=tile · 2^levels` each). With `slab` (a centre height and a half height), every group's
+/// sphere spans that slab over its region; without, it spans the heights inside the region
+/// (#216: Greyhaven's relief spans 480 m, and a slab that wide would keep its cuts far too fine).
+pub fn build_grid(
+    tile: u32,
+    levels: u32,
+    spacing: f32,
+    sample: impl Fn(u32, u32) -> f32,
+    slab: Option<(f32, f32)>,
+) -> ClusterMeshData {
     let n = tile << levels;
     let side = n + 1;
     let origin = -0.5 * n as f32 * spacing;
     let at = |x: u32, z: u32| (z * side + x) as usize;
     let heights: Vec<f32> = (0..side * side)
-        .map(|i| height((i % side) as f32 * spacing, (i / side) as f32 * spacing))
+        .map(|i| sample(i % side, i / side))
         .collect();
     let h = |x: u32, z: u32| heights[at(x, z)];
+    // Per level, the lowest and highest height inside each node's region, row-major.
+    let mut ranges: Vec<Vec<(f32, f32)>> = Vec::new();
+    for level in 0..=levels {
+        let width = tile << level;
+        let count = n / width;
+        let range = (0..count * count)
+            .map(|i| {
+                let (nx, nz) = (i % count, i / count);
+                if level > 0 {
+                    let below = &ranges[level as usize - 1];
+                    let children = count * 2;
+                    return [(0, 0), (0, 1), (1, 0), (1, 1)].iter().fold(
+                        (f32::INFINITY, f32::NEG_INFINITY),
+                        |(lo, hi), (dz, dx)| {
+                            let child = below[((nz * 2 + dz) * children + nx * 2 + dx) as usize];
+                            (lo.min(child.0), hi.max(child.1))
+                        },
+                    );
+                }
+                let mut out = (f32::INFINITY, f32::NEG_INFINITY);
+                for z in nz * width..=(nz + 1) * width {
+                    for x in nx * width..=(nx + 1) * width {
+                        out = (out.0.min(h(x, z)), out.1.max(h(x, z)));
+                    }
+                }
+                out
+            })
+            .collect();
+        ranges.push(range);
+    }
     let positions: Vec<Vec3> = (0..side * side)
         .map(|i| {
             let (x, z) = (i % side, i / side);
@@ -172,13 +223,20 @@ pub fn build(tile: u32, levels: u32, spacing: f32) -> ClusterMeshData {
     // itself).
     let region = |level: u32, nx: u32, nz: u32| {
         let width = (tile << level) as f32 * spacing;
-        // Heights stay within 0 to 12 m: the sphere spans that slab over the region.
+        let (middle, half) = slab.unwrap_or_else(|| {
+            let count = n / (tile << level);
+            let (lo, hi) = ranges[level as usize][(nz * count + nx) as usize];
+            (0.5 * (lo + hi), 0.5 * (hi - lo) + 0.5)
+        });
         let centre = Vec3::new(
             origin + (nx as f32 + 0.5) * width,
-            6.0,
+            middle,
             origin + (nz as f32 + 0.5) * width,
         );
-        (centre, (width * std::f32::consts::FRAC_1_SQRT_2).hypot(6.5))
+        (
+            centre,
+            (width * std::f32::consts::FRAC_1_SQRT_2).hypot(half),
+        )
     };
     let group_bounds = |level: u32, nx: u32, nz: u32| -> LodBounds {
         if level == levels {
