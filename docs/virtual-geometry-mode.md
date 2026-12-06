@@ -23,6 +23,30 @@ render-engine's side alone, measured on a synthetic terrain.
 
   It cannot check what keeps a cut crack-free: each group's outer border unchanged through its
   simplification.
+- `ClusterMeshData::from_grid(mesh, cells, GridClusters { cluster_cells, diagonal })` builds
+  such a hierarchy for a surface on a regular grid of `cells × cells` cells
+  (`src/virtual_geometry/grid.rs`): a heightfield, or a grid whose vertices lean off it
+  (ledges, overhangs), as worldgen's geological valley detail chunks do. It is the one
+  hierarchy builder in the engine, for the format it draws; meshes of any other topology still
+  bring their own (D7).
+  - `mesh` holds the `(cells + 1)²` vertices row by row with their normals and any other
+    attributes (no skin); its indices are replaced. The source clusters cut each cell along
+    `Diagonal::Main` or `Diagonal::Anti` (worldgen's), so with virtual geometry off the mesh
+    draws exactly the consumer's grid.
+  - A quadtree: source clusters of at most `cluster_cells` cells a side (default 8, up to 128
+    triangles), then nodes of at most `cluster_cells` coarser cells a side, each a fan from a
+    grid vertex near its centre, every node's outer border kept at the source resolution. So
+    every cut is crack-free by construction, every level reuses the source's vertices (the
+    hierarchy adds indices only), and any grid size works (a level's columns differ by at
+    most one cell; worldgen's 88, 280 and 884 cells a chunk need no padding).
+  - A node's error is the farthest any source vertex inside it lies from its fans at the same
+    grid position (3D distance, so leaning vertices count), and strictly above its children's;
+    its sphere holds its vertices and its children's spheres, so the walk's pruning holds.
+    Each level's nodes follow a Z-order curve (#196).
+  - Its unit tests check, on grids from 1 to 88 cells with leaning vertices, that every cut
+    sampled from several eyes and budgets tiles the grid exactly: the areas add up and every
+    edge inside it is shared by two triangles turning opposite ways (a T-junction control
+    fails the check).
 - `Viewport::set_virtual_geometry(VirtualGeometry::Cut { pixels })`, default
   `VirtualGeometry::Off`. Off, a cluster mesh is an ordinary mesh of its source clusters (the
   conventional path, the same image). With a cut, each frame and instance draws the clusters
@@ -99,6 +123,12 @@ ordinary instances; the cut is selected and culled as `CutSelection` says, besid
   quad heightfield, 2.1 M source triangles over 512 m, heights scaled to 0–60 m. It is
   crack-free by construction: node borders stay at the source resolution.
 - 21 845 clusters and 3.8 M triangles over all levels; built in 0.37 s, uploaded in 70 ms.
+- The tables below were measured with the example's own builder, before `from_grid` replaced
+  it. That one bounded the synthetic terrain's groups by a fixed 0–12 m slab and estimated
+  errors from each cell's corner fans; `from_grid` bounds them by their vertices and measures
+  every fan, so the same budgets now pick somewhat finer cuts (close view at 1 px: 6 592
+  clusters, 0.67 ms of GPU against the source's 1.23 ms; built in 0.63 s), at the same image
+  error.
 - 1280×720, a shadowed sun (four cascades), RTX 3060 Ti, 2026-11-29, medians over 120 frames.
 - Image error is measured against the source frame.
 

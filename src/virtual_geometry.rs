@@ -21,6 +21,9 @@ use crate::mesh::MeshData;
 use glam::{Mat4, Vec3};
 use std::ops::Range;
 
+mod grid;
+pub use grid::{Diagonal, GridClusters, GridError, MAX_GRID_CELLS};
+
 /// The error a group of clusters was simplified with and the sphere it is measured from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LodBounds {
