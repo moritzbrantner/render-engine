@@ -5,7 +5,7 @@ use crate::content::{Assets, Geometry, Material, MeshInstance, OverlayImageRef};
 use render_engine::glam::{Quat, Vec2, Vec3, Vec4};
 use render_engine::material::{AlphaMode, Sampler, TextureData};
 use render_engine::mesh::Shape;
-use render_engine::renderer::Bloom;
+use render_engine::renderer::{AmbientOcclusion, AmbientOcclusionQuality, Bloom};
 use render_engine::scene::{
     Ambient, Camera, Cubemap, DayCycle, EnvironmentMap, Fog, FogFalloff, LightShadows, Moon,
     OverlayQuad, PointLight, RAW_SUNLIGHT, Scene, ShadowFilter, ShadowMapSizes, Sky, SpotLight,
@@ -124,6 +124,7 @@ pub fn all() -> Vec<Scenario> {
     all.push(hud_overlay());
     all.push(hud_overlay_shapes());
     all.extend(bloom());
+    all.extend(ssao());
     all
 }
 
@@ -1126,6 +1127,153 @@ pub fn bloom() -> [Scenario; 2] {
         name,
         capability: "HDR bloom",
         feature: Feature::Tonemap,
+        width: 1280,
+        height: 720,
+        objects: objects(),
+        assets: Default::default(),
+        scene: scene.clone(),
+    })
+}
+
+/// D3's FLIP gate of a lighting scenario against Bevy: mean and 99th percentile at most. Every
+/// scenario has D3's 0.005 / 0.05 but the `ssao` ones, loosened when they were added (#232) to
+/// 0.02 / 0.08: Bevy runs its ambient occlusion only without MSAA, so its silhouettes are
+/// aliased against render-engine's 4× MSAA ones (the same scene without ambient occlusion on
+/// either side, Bevy still without MSAA, scores 0.0017 / 0.0551 on the RTX 3060 Ti), and where
+/// the depth chain is R32Float (the browser; no R16Float storage there) its fixed noise falls
+/// ±1 level differently from Bevy's R16Float (0.0138 / 0.0625 natively on that path; 0.0056 /
+/// 0.0520 on the R16Float one, with the pixels off the silhouettes within 0.11 levels on
+/// average). Without ambient occlusion render-engine scores 0.12 / 0.31 against Bevy's.
+pub fn flip_limits(name: &str) -> (f32, f32) {
+    if ssao_settings(name).is_some() {
+        (0.02, 0.08)
+    } else {
+        (0.005, 0.05)
+    }
+}
+
+/// The viewport's screen-space ambient occlusion per scenario (`Viewport::set_ambient_occlusion`,
+/// Bevy's `ScreenSpaceAmbientOcclusion` on a camera without MSAA): only the `ssao` scenarios
+/// have one.
+pub fn ssao_settings(name: &str) -> Option<AmbientOcclusion> {
+    match name {
+        "ssao_courtyard" => Some(AmbientOcclusion::DEFAULT),
+        "ssao_courtyard_low" => Some(AmbientOcclusion {
+            quality: AmbientOcclusionQuality::Low,
+            ..AmbientOcclusion::DEFAULT
+        }),
+        _ => None,
+    }
+}
+
+/// `ssao_courtyard` and `ssao_courtyard_low` (#232): a stone corner under the Tiergarten
+/// environment map and a low sun, the kind of place where contact shading matters: three steps
+/// against the back wall, a crate in the corner and one on the floor, a ball resting on the
+/// floor and a slab leaning against the side wall, with Bevy's default ambient occlusion (High)
+/// and its cheapest (Low). Bevy runs it without MSAA, render-engine under its 4× MSAA main pass.
+pub fn ssao() -> [Scenario; 2] {
+    let stone = |base_color, perceptual_roughness| Material {
+        base_color,
+        perceptual_roughness,
+        ..Material::default()
+    };
+    let wall = stone(rgb(0.45, 0.42, 0.38), 0.85);
+    let objects = || {
+        let mut objects = vec![
+            MeshInstance::new(
+                Shape::Plane(Vec2::splat(16.0)),
+                Vec3::ZERO,
+                stone(rgb(0.35, 0.33, 0.30), 0.9),
+            ),
+            // The back wall and the side wall: the corner.
+            MeshInstance::new(
+                Shape::Cuboid(Vec3::new(8.0, 3.0, 0.4)),
+                Vec3::new(0.0, 1.5, -2.2),
+                wall,
+            ),
+            MeshInstance::new(
+                Shape::Cuboid(Vec3::new(0.4, 3.0, 5.0)),
+                Vec3::new(-2.6, 1.5, 0.1),
+                wall,
+            ),
+            // A crate in the corner and one on the open floor, turned.
+            MeshInstance::new(
+                Shape::Cuboid(Vec3::splat(0.8)),
+                Vec3::new(-1.95, 0.4, -1.55),
+                stone(rgb(0.50, 0.36, 0.22), 0.8),
+            ),
+            MeshInstance::new(
+                Shape::Cuboid(Vec3::new(0.7, 0.5, 0.7)),
+                Vec3::new(-0.4, 0.25, 0.9),
+                stone(rgb(0.50, 0.36, 0.22), 0.8),
+            )
+            .rotated(Quat::from_rotation_y(30f32.to_radians())),
+            // A ball resting on the floor.
+            MeshInstance::new(
+                Shape::Sphere {
+                    radius: 0.35,
+                    sectors: 48,
+                    stacks: 24,
+                },
+                Vec3::new(1.1, 0.35, 0.8),
+                stone(rgb(0.62, 0.60, 0.56), 0.6),
+            ),
+            // A slab leaning against the side wall.
+            MeshInstance::new(
+                Shape::Cuboid(Vec3::new(0.12, 1.6, 0.9)),
+                Vec3::new(-2.2, 0.75, 0.9),
+                stone(rgb(0.40, 0.40, 0.42), 0.9),
+            )
+            .rotated(Quat::from_rotation_z(-12f32.to_radians())),
+        ];
+        // Three steps against the back wall.
+        objects.extend((0..3).map(|i| {
+            let h = 0.2 * (i + 1) as f32;
+            MeshInstance::new(
+                Shape::Cuboid(Vec3::new(1.6, h, 0.4)),
+                Vec3::new(1.4, h * 0.5, -1.8 + 0.4 * (2 - i) as f32),
+                wall,
+            )
+        }));
+        objects
+    };
+    let scene = Scene {
+        camera: Camera {
+            eye: Vec3::new(1.2, 2.4, 4.6),
+            target: Vec3::new(-0.3, 0.5, -0.8),
+            fov_y: 45f32.to_radians(),
+            near: 0.1,
+            ev100: 11.5,
+            shadow_filter: ShadowFilter::Gaussian,
+            tonemapping: Tonemapping::TonyMcMapface,
+        },
+        clear_color: rgb(0.45, 0.50, 0.55),
+        // From behind the back wall's right end, so the corner lies in its shadow and only the
+        // environment lights it.
+        sun: Some(Sun {
+            direction: Vec3::new(-0.45, -0.55, 0.7).normalize(),
+            color: rgb(1.0, 0.92, 0.82),
+            illuminance: 10_000.0,
+            shadows: Some(SunShadows::single_cascade(20.0)),
+        }),
+        moon: None,
+        sky: None,
+        ambient: Ambient {
+            color: Vec3::ONE,
+            brightness: 0.0,
+        },
+        point_lights: Vec::new(),
+        spot_lights: Vec::new(),
+        shadow_maps: ShadowMapSizes::default(),
+        environment: Some(tiergarten(IBL_INTENSITY)),
+        fog: None,
+        overlay: Vec::new(),
+        time: 0.0,
+    };
+    ["ssao_courtyard", "ssao_courtyard_low"].map(|name| Scenario {
+        name,
+        capability: "screen-space ambient occlusion",
+        feature: Feature::Ibl,
         width: 1280,
         height: 720,
         objects: objects(),

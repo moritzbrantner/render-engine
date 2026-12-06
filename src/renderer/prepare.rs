@@ -93,7 +93,7 @@ impl Renderer {
             "a sky with environment light replaces Scene::environment; set one of them"
         );
         let (sky_lights, moon_first) = crate::sky::directional_lights(scene);
-        let frame = frame_uniform(
+        let mut frame = frame_uniform(
             scene,
             clip_from_view * view_from_world,
             view_from_world,
@@ -102,6 +102,12 @@ impl Renderer {
             moon_first,
             viewport.water_effects,
         );
+        // Screen-space ambient occlusion (#232): the lit pass reads its texture.
+        if let Some(ssao) = &viewport.ssao {
+            frame.light_counts.z = 1;
+            ssao.prepare(queue, clip_from_view, view_from_world);
+            viewport.work.upload_bytes += ssao.upload_bytes();
+        }
         queue.write_buffer(&viewport.frame_buffer, 0, bytemuck::bytes_of(&frame));
         viewport.work.upload_bytes += std::mem::size_of::<FrameUniform>() as u64;
 
@@ -456,6 +462,15 @@ impl Renderer {
             wgpu::BindGroupEntry {
                 binding: 10,
                 resource: wgpu::BindingResource::Sampler(&self.sky.lut_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 13,
+                resource: wgpu::BindingResource::TextureView(
+                    viewport
+                        .ssao
+                        .as_ref()
+                        .map_or(&self.no_ambient_occlusion, |s| &s.ao_view),
+                ),
             },
         ];
         let mut entries = entries.to_vec();

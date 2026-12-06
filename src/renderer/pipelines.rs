@@ -163,6 +163,74 @@ pub(super) fn lit_pipelines(
     pipelines
 }
 
+/// The ambient occlusion prepass's pipelines (#232), indexed by `ssao::prepass_index`: the lit
+/// vertex stages, single-sampled, writing depth and the world normal (Bevy's depth and normal
+/// prepass). Group 1 is `empty_layout`: the prepass reads no lighting.
+pub(super) fn prepass_pipelines(
+    renderer: &Renderer,
+    empty_layout: &wgpu::BindGroupLayout,
+) -> Vec<wgpu::RenderPipeline> {
+    let device = &renderer.device;
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ssao prepass"),
+        source: wgpu::ShaderSource::Wgsl(lit_source(include_str!("../shaders/lit.wgsl")).into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("ssao prepass"),
+        bind_group_layouts: &[
+            Some(&renderer.frame_layout),
+            Some(empty_layout),
+            Some(&renderer.material_layout),
+        ],
+        immediate_size: 0,
+    });
+    let (unskinned, skinned_buffers) = (unskinned_streams(), skinned_streams());
+    let mut pipelines = Vec::new();
+    for skinned in [false, true] {
+        for face in 0..FACE_VARIANTS {
+            for masked in [false, true] {
+                let buffers: &[Option<wgpu::VertexBufferLayout<'_>>] = if skinned {
+                    &skinned_buffers
+                } else {
+                    &unskinned
+                };
+                pipelines.push(
+                    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some("ssao prepass"),
+                        layout: Some(&layout),
+                        vertex: wgpu::VertexState {
+                            module: &shader,
+                            entry_point: Some(if skinned { "lit_skinned_vs" } else { "lit_vs" }),
+                            compilation_options: Default::default(),
+                            buffers,
+                        },
+                        primitive: primitive(face),
+                        depth_stencil: Some(depth(true)),
+                        multisample: wgpu::MultisampleState::default(),
+                        fragment: Some(wgpu::FragmentState {
+                            module: &shader,
+                            entry_point: Some(if masked {
+                                "prepass_masked_fs"
+                            } else {
+                                "prepass_fs"
+                            }),
+                            compilation_options: Default::default(),
+                            targets: &[Some(wgpu::ColorTargetState {
+                                format: super::ssao::NORMAL_FORMAT,
+                                blend: None,
+                                write_mask: wgpu::ColorWrites::ALL,
+                            })],
+                        }),
+                        multiview_mask: None,
+                        cache: None,
+                    }),
+                );
+            }
+        }
+    }
+    pipelines
+}
+
 /// The main pass's module: `lit` (`lit.wgsl`, or its clustered variant) followed by the water
 /// surface's entry point (`water.wgsl`), which shades with its functions. Lit pipelines never
 /// touch the water's bindings, so their layouts need not have them.
@@ -405,6 +473,18 @@ impl Renderer {
                 binding: 10,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            // The screen-space ambient occlusion (#232), loaded per pixel; a 1×1 texture the
+            // shader never reads while it is off.
+            wgpu::BindGroupLayoutEntry {
+                binding: 13,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
                 count: None,
             },
         ];
@@ -815,6 +895,25 @@ impl Renderer {
             sim: SimPipelines::new(device),
             clustered_pipelines: std::sync::OnceLock::new(),
             bloom_pipelines: std::sync::OnceLock::new(),
+            ssao_format: std::sync::OnceLock::new(),
+            ssao_pipelines: std::sync::OnceLock::new(),
+            no_ambient_occlusion: device
+                .create_texture_with_data(
+                    queue,
+                    &wgpu::TextureDescriptor {
+                        label: Some("no ambient occlusion"),
+                        size: wgpu::Extent3d::default(),
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::R32Float,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    },
+                    wgpu::util::TextureDataOrder::LayerMajor,
+                    &1f32.to_le_bytes(),
+                )
+                .create_view(&Default::default()),
             no_transmittance: device
                 .create_texture_with_data(
                     queue,

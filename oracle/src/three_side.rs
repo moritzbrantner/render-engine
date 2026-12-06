@@ -44,9 +44,18 @@ pub fn gap_issue(name: &str) -> Option<u32> {
 /// adopted by a game only on evidence, and on WebGL 2 three-lighting reports it unsupported
 /// (`bloomSupport`), so a page there renders without it. Porting it waits for a game that wants
 /// it on WebGL 2.
+///
+/// Screen-space ambient occlusion (`Viewport::set_ambient_occlusion`, #232) likewise: optional,
+/// and three-lighting reports it unsupported on WebGL 2 (`ambientOcclusionSupport`: no compute
+/// or storage textures there).
 pub fn unsupported(s: &Scenario) -> Option<&'static str> {
     if crate::scenarios::bloom_settings(s.name).is_some() {
         return Some("HDR bloom: unsupported on WebGL 2 (three-lighting `bloomSupport`)");
+    }
+    if crate::scenarios::ssao_settings(s.name).is_some() {
+        return Some(
+            "ambient occlusion: unsupported on WebGL 2 (three-lighting `ambientOcclusionSupport`)",
+        );
     }
     (!s.scene.overlay.is_empty()).then_some("HUD overlay: the web client draws it in CSS")
 }

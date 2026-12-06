@@ -3,7 +3,10 @@
 //! `LightAssignment::PerFragment` against `LightAssignment::Clustered` (evidence, not a gate).
 //! With `--bloom` it renders each frame again under HDR bloom (#233, `Bloom::EMISSIVE` and
 //! `Bloom::NATURAL`) next to the plain one, and with `--bloom --time` times the frame with and
-//! without it, the bloom passes on their own, and the chain's memory.
+//! without it, the bloom passes on their own, and the chain's memory. `--ssao` does the same for
+//! screen-space ambient occlusion (#232, `AmbientOcclusion` at Bevy's default High quality and at
+//! Low), and `--ssao --motion` renders a moving camera (a sidestep with a slow turn) with and
+//! without it as numbered frames for a video.
 //!
 //! The fixtures in `tests/fixtures/shooter/` are real frames of a deterministic scripted bot
 //! match (nothing from real players), recorded and promoted with the shooter's own tool at
@@ -23,13 +26,20 @@
 //! cargo run --release --example shooter_frame -- --time            # and the light-assignment timing table
 //! cargo run --release --example shooter_frame -- --bloom           # and <name>.bloom-{emissive,natural}.png
 //! cargo run --release --example shooter_frame -- --bloom --time    # and the bloom timing and memory table
+//! cargo run --release --example shooter_frame -- --ssao            # and <name>.ssao-{high,low}.png
+//! cargo run --release --example shooter_frame -- --ssao --time     # and the ambient occlusion timing and memory table
+//! cargo run --release --example shooter_frame -- --ssao --motion   # and motion/<name>.{off,high}.NNN.png
 //! ```
 
 mod fixture;
 
 use render_engine::{
+    glam::Vec3,
     headless::Headless,
-    renderer::{Bloom, ClusterConfig, LightAssignment, Viewport},
+    renderer::{
+        AmbientOcclusion, AmbientOcclusionQuality, Bloom, ClusterConfig, LightAssignment, Viewport,
+    },
+    scene::Scene,
     world::World,
 };
 use std::path::{Path, PathBuf};
@@ -48,10 +58,52 @@ fn p95(mut v: Vec<f64>) -> f64 {
     v[(v.len() * 95 / 100).min(v.len() - 1)]
 }
 
+/// The ambient occlusion variants `--ssao` renders and times.
+const SSAO_VARIANTS: [(&str, AmbientOcclusion); 2] = [
+    ("high", AmbientOcclusion::DEFAULT),
+    (
+        "low",
+        AmbientOcclusion {
+            quality: AmbientOcclusionQuality::Low,
+            ..AmbientOcclusion::DEFAULT
+        },
+    ),
+];
+
+/// Frames of the `--motion` camera path.
+const MOTION_FRAMES: usize = 90;
+
+/// The frame's camera `i` frames into the `--motion` path: a 1.5 m sidestep to the right and a
+/// 12° turn to the left over [`MOTION_FRAMES`] frames, as a player strafing past cover.
+fn moving(scene: &Scene, i: usize) -> Scene {
+    let t = i as f32 / (MOTION_FRAMES - 1) as f32;
+    let mut s = scene.clone();
+    let cam = &mut s.camera;
+    let forward = (cam.target - cam.eye).normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    let yaw = render_engine::glam::Quat::from_rotation_y((12.0 * t).to_radians());
+    cam.eye += right * 1.5 * t;
+    cam.target = cam.eye + yaw * forward;
+    s
+}
+
+fn save_png(path: &Path, image: &render_engine::headless::Frame) {
+    image::save_buffer(
+        path,
+        &image.rgba,
+        image.width,
+        image.height,
+        image::ColorType::Rgba8,
+    )
+    .expect("PNG written");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let time = args.iter().any(|a| a == "--time");
     let bloom = args.iter().any(|a| a == "--bloom");
+    let ssao = args.iter().any(|a| a == "--ssao");
+    let motion = args.iter().any(|a| a == "--motion");
     let frames: Vec<(String, String)> = match args.iter().find(|a| !a.starts_with("--")) {
         Some(path) => vec![(
             Path::new(path)
@@ -69,7 +121,12 @@ fn main() {
 
     let gpu = Headless::new().expect("a wgpu adapter");
     println!("adapter: {} ({:?})", gpu.adapter.name, gpu.adapter.backend);
-    if time && !bloom {
+    if time && ssao {
+        println!(
+            "\n{WIDTH}×{HEIGHT}, {TIMED_FRAMES} frames each, GPU ms p50 / p95\n\n| frame | ssao | frame | prepass | depth chain | occlusion | denoise | textures MiB |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"
+        );
+    }
+    if time && !bloom && !ssao {
         println!(
             "\n| frame | instances | point lights | per-fragment ms | clustered ms |\n| --- | ---: | ---: | ---: | ---: |"
         );
@@ -101,6 +158,41 @@ fn main() {
             path
         };
         let path = save(format!("{name}.png"), None);
+        if ssao && !time {
+            let render = |settings: Option<AmbientOcclusion>, scene: &Scene| {
+                let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+                viewport
+                    .set_ambient_occlusion(gpu.renderer(), settings)
+                    .expect("ambient occlusion supported");
+                gpu.render(&mut viewport, &world, scene, &[])
+                    .expect("frame")
+            };
+            for (variant, settings) in SSAO_VARIANTS {
+                let path = out.join(format!("{name}.ssao-{variant}.png"));
+                save_png(&path, &render(Some(settings), &frame.scene));
+                println!("{name}: ssao {variant} → {}", path.display());
+            }
+            if motion {
+                let dir = out.join("motion");
+                std::fs::create_dir_all(&dir).expect("motion directory");
+                // One viewport per variant across the path, as a game keeps its viewport.
+                for (variant, settings) in
+                    [("off", None), ("high", Some(AmbientOcclusion::DEFAULT))]
+                {
+                    let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+                    viewport
+                        .set_ambient_occlusion(gpu.renderer(), settings)
+                        .expect("ambient occlusion supported");
+                    for i in 0..MOTION_FRAMES {
+                        let image = gpu
+                            .render(&mut viewport, &world, &moving(&frame.scene, i), &[])
+                            .expect("frame");
+                        save_png(&dir.join(format!("{name}.{variant}.{i:03}.png")), &image);
+                    }
+                }
+                println!("{name}: motion → {}", dir.display());
+            }
+        }
         if bloom {
             for (variant, settings) in variants {
                 let path = save(format!("{name}.bloom-{variant}.png"), Some(settings));
@@ -116,6 +208,37 @@ fn main() {
                 frame.scene.point_lights.len(),
                 path.display()
             );
+            continue;
+        }
+        if ssao {
+            let off = [("off", None)];
+            let on = SSAO_VARIANTS.map(|(v, s)| (v, Some(s)));
+            for (variant, settings) in off.into_iter().chain(on) {
+                let mut v = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+                v.set_ambient_occlusion(gpu.renderer(), settings)
+                    .expect("ambient occlusion supported");
+                let times = gpu
+                    .gpu_frame_times(&mut v, &mut world, &frame.scene, &[], TIMED_FRAMES, None)
+                    .expect("GPU timestamps");
+                let labels = v.pass_labels();
+                let pass = |label| {
+                    let Some(i) = labels.iter().position(|l| *l == label) else {
+                        return "–".to_string();
+                    };
+                    let t: Vec<f64> = times.passes.iter().map(|p| p[i]).collect();
+                    format!("{:.3} / {:.3}", median(t.clone()), p95(t))
+                };
+                println!(
+                    "| {name} | {variant} | {:.3} / {:.3} | {} | {} | {} | {} | {:.2} |",
+                    median(times.total.clone()),
+                    p95(times.total),
+                    pass("ssao prepass"),
+                    pass("ssao depth"),
+                    pass("ssao"),
+                    pass("ssao denoise"),
+                    v.memory().ambient_occlusion_texture_bytes as f64 / (1 << 20) as f64
+                );
+            }
             continue;
         }
         if bloom {

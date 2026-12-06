@@ -40,3 +40,6 @@ export function selectBackend<G, W>(
 
 /** Whether HDR bloom (render-engine's `Viewport::set_bloom`) runs on `backend`: WebGPU only. */
 export function bloomSupport(backend: Backend): { supported: true } | { supported: false; reason: string };
+
+/** Whether screen-space ambient occlusion (render-engine's `Viewport::set_ambient_occlusion`) runs on `backend`: WebGPU only. */
+export function ambientOcclusionSupport(backend: Backend): { supported: true } | { supported: false; reason: string };

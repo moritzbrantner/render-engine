@@ -123,7 +123,8 @@ fn images(out: &Path, specs: &[String]) -> bool {
         let cell =
             |v: Option<(f32, f32)>| v.map_or("-".to_string(), |(m, p)| format!("{m:.4} / {p:.4}"));
         let bevy = against("bevy", &rgba);
-        let pass = bevy.is_some_and(|(m, p)| m <= FLIP_MEAN_MAX && p <= FLIP_P99_MAX);
+        let (mean_max, p99_max) = scenarios::flip_limits(name);
+        let pass = bevy.is_some_and(|(m, p)| m <= mean_max && p <= p99_max);
         ok &= pass;
         println!(
             "{name} | {tag} | {m:.4} / {p:.4} / {differing} | {} {} | {} | {}",

@@ -176,11 +176,19 @@ impl Gpu {
             .map_err(|e| Error::NoAdapter(e.to_string()))?;
         let adapter_ms = now() - start;
         let start = now();
+        // Plus the storage textures the opt-in ambient occlusion needs, where the adapter has
+        // them (#232).
+        let mut limits = options.limits.clone();
+        limits.max_storage_textures_per_shader_stage =
+            limits.max_storage_textures_per_shader_stage.max(
+                render_engine::renderer::renderer_limits(&adapter.limits())
+                    .max_storage_textures_per_shader_stage,
+            );
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("render-engine-web"),
                 required_features: adapter.features() & options.optional_features,
-                required_limits: options.limits.clone(),
+                required_limits: limits,
                 ..Default::default()
             })
             .await

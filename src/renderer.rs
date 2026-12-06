@@ -1,5 +1,6 @@
-//! The wgpu renderer: one shadow pass per sun cascade, spot light and point-light cube face, one
-//! forward PBR pass with 4× MSAA into an HDR target (opaque, then alpha-masked, then blended
+//! The wgpu renderer: one shadow pass per sun cascade, spot light and point-light cube face,
+//! optional screen-space ambient occlusion (`Viewport::set_ambient_occlusion`: a single-sampled
+//! depth and normal prepass and three compute passes), one forward PBR pass with 4× MSAA into an HDR target (opaque, then alpha-masked, then blended
 //! instances back to front, then particles), optional HDR bloom (`Viewport::set_bloom`), a
 //! tone-mapping pass into an Rgba16Float target that then draws the scene's screen-space overlay
 //! quads (Bevy UI), and a blit into the consumer's colour target (Bevy's bloom, tonemapping, UI
@@ -23,6 +24,7 @@ mod pipelines;
 mod prepare;
 mod projection;
 mod retained;
+mod ssao;
 mod stagger;
 mod textures;
 mod viewport;
@@ -37,6 +39,7 @@ pub use gpu_cut::{GpuCutUnsupported, GpuCutView};
 #[cfg(test)]
 pub(crate) use projection::perspective_infinite_reverse;
 pub use projection::{Cascade, look_at};
+pub use ssao::{AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionUnsupported};
 pub(crate) use viewport::Growable;
 pub use viewport::{
     Culling, GpuCullingUnsupported, MIN_RENDER_SCALE, PrepareWork, Viewport, ViewportMemory,
@@ -49,6 +52,19 @@ pub const SAMPLE_COUNT: u32 = 4;
 /// Format of the main pass (Bevy's `ViewTarget::TEXTURE_FORMAT_HDR`).
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// The device limits to ask an adapter with `adapter` limits for: WebGPU's defaults, plus the
+/// storage textures per shader stage that screen-space ambient occlusion needs (#232) where the
+/// adapter has them (`Limits::default` allows 4, the depth chain writes 5).
+pub fn renderer_limits(adapter: &wgpu::Limits) -> wgpu::Limits {
+    let mut limits = wgpu::Limits::default();
+    limits.max_storage_textures_per_shader_stage =
+        adapter.max_storage_textures_per_shader_stage.clamp(
+            limits.max_storage_textures_per_shader_stage,
+            ssao::STORAGE_TEXTURES,
+        );
+    limits
+}
 
 /// Fixed GPU state on the consumer's device: pipelines, layouts and samplers.
 pub struct Renderer {
@@ -98,6 +114,12 @@ pub struct Renderer {
     clustered_pipelines: std::sync::OnceLock<clustered::ClusteredPipelines>,
     /// The bloom pipelines, compiled by the first viewport that turns bloom on (#233).
     bloom_pipelines: std::sync::OnceLock<bloom::BloomPipelines>,
+    /// The storage format of the ambient occlusion's textures, probed once (#232).
+    ssao_format: std::sync::OnceLock<Option<wgpu::TextureFormat>>,
+    /// The ambient occlusion's pipelines, compiled by the first viewport that turns it on.
+    ssao_pipelines: std::sync::OnceLock<ssao::SsaoPipelines>,
+    /// A 1² texture bound in the lighting group while a viewport has no ambient occlusion.
+    no_ambient_occlusion: wgpu::TextureView,
 }
 
 impl Renderer {

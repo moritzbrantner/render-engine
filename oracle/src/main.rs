@@ -1,7 +1,8 @@
 //! Bevy oracle (technical decisions D4). For every parity scenario it renders the scene on Bevy
 //! and on render-engine headless, compares the images with NVIDIA FLIP and compares GPU frame
 //! time. It fails when the mean FLIP error exceeds `FLIP_MEAN_MAX` or its 99th percentile exceeds
-//! `FLIP_P99_MAX`, or — on a hardware adapter — when render-engine's GPU frame time is more than
+//! `FLIP_P99_MAX` (a lighting scenario's own `scenarios::flip_limits`, loosened only for the
+//! `ssao` ones), or — on a hardware adapter — when render-engine's GPU frame time is more than
 //! `GPU_MARGIN` × Bevy's.
 //!
 //! GPU frame time is the sum of a frame's pass spans on both sides (Bevy's top-level render
@@ -1247,6 +1248,16 @@ fn main() -> ExitCode {
             content::upload(gpu.renderer(), &s.assets, &s.objects);
         let mut viewport = Viewport::new(gpu.renderer(), s.width, s.height);
         viewport.set_bloom(gpu.renderer(), scenarios::bloom_settings(s.name));
+        if let Err(e) =
+            viewport.set_ambient_occlusion(gpu.renderer(), scenarios::ssao_settings(s.name))
+        {
+            println!(
+                "{:<24} {:<20} render-engine failed: {e}",
+                s.name, s.capability
+            );
+            failed = true;
+            continue;
+        }
         let scene = content::engine_scene(&s.scene, &s.assets, &textures);
         let ours = match gpu.render(&mut viewport, &world, &scene, &instances) {
             Ok(f) => f,
@@ -1315,11 +1326,12 @@ fn main() -> ExitCode {
         } else {
             None
         };
-        let image_ok = f.mean <= FLIP_MEAN_MAX && f.p99 <= FLIP_P99_MAX;
+        let (mean_max, p99_max) = scenarios::flip_limits(s.name);
+        let image_ok = f.mean <= mean_max && f.p99 <= p99_max;
         let slow = is_slow(engine_ms, bevy_ms);
         let timing_missing = gate_timing && (engine_ms.is_none() || bevy_ms.is_none());
         let result = if !image_ok {
-            format!("IMAGE DIFFERS (FLIP mean > {FLIP_MEAN_MAX} or p99 > {FLIP_P99_MAX})")
+            format!("IMAGE DIFFERS (FLIP mean > {mean_max} or p99 > {p99_max})")
         } else if timing_missing {
             "NO GPU TIMESTAMPS".into()
         } else if slow && gate_timing {
@@ -1354,6 +1366,7 @@ fn main() -> ExitCode {
             "height": ours.height,
             "flip_mean": f.mean,
             "flip_p99": f.p99,
+            "flip_limits": [mean_max, p99_max],
             "engine_gpu_ms": engine_ms,
             "bevy_gpu_ms": bevy_ms,
             "timing_rounds": rounds,

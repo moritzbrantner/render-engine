@@ -6,6 +6,7 @@ use super::{
     gpu_culling,
     gpu_culling::GpuCulling,
     pipelines::{lit_pipeline_index, shadow_pipeline_index, tonemap_index},
+    ssao::prepass_index,
     viewport::{Draw, Phase, SHADOW_VIEW_STRIDE, Targets, Viewport},
 };
 use crate::world::World;
@@ -35,7 +36,7 @@ impl<'a> Stamps<'a> {
         })
     }
 
-    fn render(&self) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+    pub(super) fn render(&self) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
         self.pair()
             .map(|(query_set, i)| wgpu::RenderPassTimestampWrites {
                 query_set,
@@ -214,6 +215,26 @@ impl Renderer {
                     shadow_pipeline_index(d.skinned, shadow.local, d.face, d.phase != Phase::Opaque)
                 },
             );
+        }
+
+        // Screen-space ambient occlusion (#232): the camera's opaque and alpha-masked draws into
+        // a single-sampled depth and normal prepass, then the compute passes that turn it into
+        // the AO texture the main pass reads.
+        if let Some(ssao) = &viewport.ssao {
+            let p = self.ssao_pipelines();
+            let pass = ssao.begin_prepass(encoder, &stamps);
+            let mut pass = TrackedPass::new(pass, &mut work);
+            pass.bind_group(1, Some(&p.empty_group), &[]);
+            scene.draw(
+                &mut pass,
+                &p.prepass,
+                viewport.main_draws.clone(),
+                Phase::Opaque..Phase::Water,
+                false,
+                |d: &Draw| prepass_index(d.skinned, d.face, d.phase == Phase::Mask),
+            );
+            drop(pass);
+            ssao.encode_compute(encoder, self, &stamps);
         }
 
         // The main pass. With a sky it is split like Bevy's: opaque and alpha-masked draws, the

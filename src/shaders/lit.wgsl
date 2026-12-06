@@ -39,7 +39,8 @@ struct Frame {
     fog_directional_light_color: vec4<f32>,
     fog_be: vec4<f32>,
     fog_bi: vec4<f32>,
-    // x: point lights, y: spot lights (after the point lights in `lights`).
+    // x: point lights, y: spot lights (after the point lights in `lights`), z: 1 with screen-space
+    // ambient occlusion (#232).
     light_counts: vec4<u32>,
     // xyz: unit direction towards the moon, w: 1 when there is a moon.
     moon_direction_to_light: vec4<f32>,
@@ -137,6 +138,9 @@ const MATERIAL_ALPHA_BLEND: u32 = 256u;
 // The sky's transmittance LUT (a 1² placeholder without a sky).
 @group(1) @binding(9) var atmosphere_transmittance_texture: texture_2d<f32>;
 @group(1) @binding(10) var atmosphere_transmittance_sampler: sampler;
+// Screen-space ambient occlusion (#232): the visibility per pixel of the scene's targets, read
+// only while `frame.light_counts.z` is 1.
+@group(1) @binding(13) var ambient_occlusion_texture: texture_2d<f32>;
 // Shadow pass only: the cascade being rendered (dynamic offset).
 @group(1) @binding(2) var<uniform> cascade_clip_from_world: mat4x4<f32>;
 // Both passes: the draw's material. Empty texture slots hold a white texel and are not sampled.
@@ -891,6 +895,29 @@ struct MaterialSample {
     diffuse_occlusion: f32,
     // Tangent-space normal in [-1, 1], when the material has a normal map.
     Nt: vec3<f32>,
+    // Screen-space ambient occlusion (#232): the visibility at the fragment's pixel, used only
+    // when `ssao_applies` (opaque and alpha-masked materials with it on; false when a caller
+    // leaves it zero-initialised, as water and lit particles do).
+    ssao: f32,
+    ssao_applies: bool,
+}
+
+// The screen-space ambient occlusion at the fragment's pixel, when the viewport has it.
+fn screen_space_occlusion(m: ptr<function, MaterialSample>, in: VertexOut) {
+    if (frame.light_counts.z != 0u) {
+        (*m).ssao = textureLoad(ambient_occlusion_texture, vec2<i32>(in.clip.xy), 0i).r;
+        (*m).ssao_applies = true;
+    }
+}
+
+// Bevy `ssao_multibounce`: single-bounce visibility to multi-bounce occlusion of the base colour
+// (Jimenez et al. 2016, "Practical Real-Time Strategies for Accurate Indirect Occlusion").
+fn ssao_multibounce(visibility: f32, base_color: vec3<f32>) -> vec3<f32> {
+    let a = 2.0404 * base_color - 0.3324;
+    let b = -4.7951 * base_color + 0.6417;
+    let c = 2.7552 * base_color + 0.6903;
+    let x = vec3<f32>(visibility);
+    return max(x, ((x * a + b) * x + c) * x);
 }
 
 fn sample_material(in: VertexOut) -> MaterialSample {
@@ -928,6 +955,8 @@ fn lit_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) 
     var m = sample_material(in);
     if ((material.flags & MATERIAL_ALPHA_BLEND) == 0u) {
         m.base_color.a = 1.0;
+        // Blended surfaces are not in the prepass: what is behind them made the occlusion.
+        screen_space_occlusion(&m, in);
     }
     return shade(in, is_front, m);
 }
@@ -940,7 +969,56 @@ fn lit_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locat
         discard;
     }
     m.base_color.a = 1.0;
+    screen_space_occlusion(&m, in);
     return shade(in, is_front, m);
+}
+
+// ---------------------------------------------------------------- ambient occlusion prepass
+
+// Bevy `pbr_prepass` with its normal prepass (#232): the world normal the lit pass shades with,
+// encoded to [0, 1] (`Rgb10a2Unorm`), into a single-sampled target with its own depth. Lit
+// materials flip it on back faces and apply their normal map like `shade`, but do not
+// renormalise an unmapped one; unlit ones write the vertex normal.
+fn prepass_normal(in: VertexOut, is_front: bool) -> vec4<f32> {
+    var Nt = vec3(0.0);
+    if ((material.flags & MATERIAL_NORMAL_MAP) != 0u) {
+        Nt = textureSample(normal_map_texture, normal_map_sampler, in.uv).rgb * 2.0 - 1.0;
+    }
+    if ((material.flags & MATERIAL_UNLIT) != 0u) {
+        return vec4(in.normal * 0.5 + vec3(0.5), 1.0);
+    }
+    let double_sided = (material.flags & MATERIAL_DOUBLE_SIDED) != 0u;
+    let has_tangents = instances[in.instance].flags.x != 0u;
+    var world_normal = in.normal;
+    if (double_sided && !is_front && !has_tangents && (material.flags & MATERIAL_NORMAL_MAP) == 0u) {
+        world_normal = -world_normal;
+    }
+    var normal = world_normal;
+    if (has_tangents && (material.flags & MATERIAL_NORMAL_MAP) != 0u) {
+        let T = in.tangent.xyz;
+        let B = in.tangent.w * cross(world_normal, T);
+        if (double_sided && !is_front) {
+            Nt = -Nt;
+        }
+        normal = normalize(Nt.x * T + Nt.y * B + Nt.z * world_normal);
+    }
+    return vec4(normal * 0.5 + vec3(0.5), 1.0);
+}
+
+@fragment
+fn prepass_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    return prepass_normal(in, is_front);
+}
+
+// Alpha-masked materials cut out like the main pass (vertex colour × material × texture).
+@fragment
+fn prepass_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    let alpha = in.color.a * textured_base_color(in.uv).a;
+    let normal = prepass_normal(in, is_front);
+    if (alpha < material.alpha_cutoff) {
+        discard;
+    }
+    return normal;
 }
 
 // Bevy `pbr_fragment` + `apply_pbr_lighting` + `main_pass_post_lighting_processing`. Front faces
@@ -1056,17 +1134,29 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
     let diffuse_ambient = env_brdf_approx(diffuse_color, F_AB(1.0, NdotV));
     let specular_ambient = env_brdf_approx(F0, f_ab);
     let specular_occlusion = saturate(dot(F0, vec3(50.0 * 0.33)));
+    // Bevy `pbr_fragment`: screen-space ambient occlusion (#232) as multi-bounce occlusion, the
+    // darker of it and the occlusion texture, and specular occlusion from it (Lagarde and
+    // Rousiers 2014) against the unmapped normal.
+    var diffuse_occlusion = vec3(m.diffuse_occlusion);
+    var environment_specular_occlusion = 1.0;
+    if (m.ssao_applies) {
+        diffuse_occlusion = min(diffuse_occlusion, ssao_multibounce(m.ssao, base));
+        let geometric_NdotV = max(dot(normalize(world_normal), V), 0.0001);
+        environment_specular_occlusion = saturate(
+            pow(geometric_NdotV + m.ssao, exp2(-16.0 * roughness - 1.0)) - 1.0 + m.ssao);
+    }
     // Bevy's order: environment diffuse, environment specular, then the uniform ambient light.
-    // The occlusion texture darkens the diffuse environment light and all of the ambient light.
+    // The occlusion darkens the diffuse environment light and all of the ambient light, and the
+    // screen-space one the specular environment light too.
     var indirect = vec3(0.0);
     if (frame.environment.z > 0.5) {
         let env = environment_map_light(
             N, V, perceptual_roughness, roughness, diffuse_color, metallic, f0_dielectric, base, f_ab);
-        indirect += env.diffuse * m.diffuse_occlusion;
-        indirect += env.specular;
+        indirect += env.diffuse * diffuse_occlusion;
+        indirect += env.specular * environment_specular_occlusion;
     }
     indirect += (diffuse_ambient + specular_ambient * specular_occlusion) * frame.ambient_color.rgb
-        * m.diffuse_occlusion;
+        * diffuse_occlusion;
 
     return frame.flags.x * (direct + indirect);
 }
