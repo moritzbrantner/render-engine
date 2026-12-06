@@ -37,3 +37,6 @@ export function selectBackend<G, W>(
   | { backend: 'webgpu'; value: G; attempts: Attempt[] }
   | { backend: 'webgl2'; value: W; attempts: Attempt[] }
 >;
+
+/** Whether HDR bloom (render-engine's `Viewport::set_bloom`) runs on `backend`: WebGPU only. */
+export function bloomSupport(backend: Backend): { supported: true } | { supported: false; reason: string };

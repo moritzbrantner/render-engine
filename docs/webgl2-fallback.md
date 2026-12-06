@@ -100,6 +100,7 @@ On WebGL 2 it uses the paths that exist without compute or storage buffers:
 | Culling | CPU: three.js frustum culling, plus `culling.js` per shadow view for instanced meshes. No `Culling::GpuIndirect`. |
 | Particles | CPU-simulated: `ParticleEmitter` replays the engine's emitters on the CPU and draws instanced quads (#126); every bevy_hanabi scenario passes against Bevy, and so do lit, fogged and soft particles (#130). |
 | HUD overlay | Not drawn: the web client draws its HUD in CSS (D8). |
+| HDR bloom | Not ported (#233, [bloom](bloom.md)): `bloomSupport('webgl2')` reports it unsupported and the frame renders without the glow. |
 
 Limitations: it is a second implementation of the shading, so a shading change in the engine is
 ported by hand (the D8 rule), and its CPU cost is three.js's, not measured here.

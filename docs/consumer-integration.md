@@ -676,6 +676,29 @@ about how close a frame is to its budget.
 - The three.js port (WebGL 2) has no render scale yet.
 - Timing is evidence, never a correctness gate.
 
+## HDR bloom (#233)
+
+`Viewport::set_bloom(&renderer, Some(Bloom::EMISSIVE))` adds a glow around bright light before
+tone mapping; `None`, the default, turns it off and frees its textures. It is optional: with it
+off the frame is bit-identical to a viewport that never had it.
+
+- **Presets.** `Bloom::EMISSIVE` is the restrained one for games: only exposed light above 1
+  (emissive surfaces, spells, torches, muzzle flashes) glows, and it is added, so lit surfaces
+  neither haze nor dim. `Bloom::NATURAL` is Bevy's default: everything glows a little, energy
+  conserving.
+- **Quality control.** `max_mip_dimension` (default 512) is the height of the chain's first level,
+  whatever the render size; halving it quarters the chain's memory and drops a level. The chain
+  has `ilog2(max_mip_dimension) − 1` levels, at most 10.
+- **HUD.** The overlay is drawn after tone mapping at the output's size, so it never blooms.
+- **Render scale and resize.** The chain reads the scene at its render size; a resize or a render
+  scale change rebuilds it with the targets.
+- **Cost.** `pass_labels()` lists `bloom downsample` and `bloom upsample` (one timed span each) and
+  `memory().bloom_texture_bytes` the chain.
+- **Backends.** Natively and on WebGPU it is the same pass. The three.js port (WebGL 2) does not
+  have it: `bloomSupport(backend)` from three-lighting says so.
+
+Settings, evidence and the comparison with Bevy are in [bloom](bloom.md).
+
 ## Hardware calibration (#211)
 
 `render_engine::calibration` measures the CPU and GPU paths of culling (`Culling`) and of virtual
