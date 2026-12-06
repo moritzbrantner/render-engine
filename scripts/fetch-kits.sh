@@ -21,7 +21,7 @@ pins=(
   "crag-kit crag.kit.tar 6c35ac100bde54a02134e528dd74c64011c10fe630c45299b04d35218d217e9a"
   "combat-effects combat-effects.tar e02110b26d2a01a13b2bad3500537511408aa4278492cc226b292cf5babc68f4"
   "zoo-effects zoo-effects.tar c80955de8bde3ccdf4f83e04664310cfa8f9095e87f4f440e08d1d8ec5f86bcf"
-  "procedural-materials procedural-materials.tar 3f465825c0bc822139cb69633c4aea3d4960a5648564ec4ab821f05e6fc57315"
+  "procedural-materials procedural-materials.tar b9fddc04945ba188c2b6d5ce1668a968f0ad7ddd46e31f419915f4fbf83db1e1"
   "outpost-kit outpost.kit.tar 9dd6a025a37324ea4632dc11df13ca2368fcdd44dc7aa4a90e91fbf893271c4c"
 )
 
