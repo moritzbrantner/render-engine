@@ -762,8 +762,7 @@ fn main() {
         };
         assert_eq!(tile << levels, terrain.cells);
         let built = Instant::now();
-        let data =
-            heightfield::build_grid(tile, levels, terrain.spacing, |x, z| terrain.h(x, z), None);
+        let data = heightfield::build_grid(tile, levels, terrain.spacing, |x, z| terrain.h(x, z));
         let build_ms = built.elapsed().as_secs_f64() * 1e3;
         let before = world.work().upload_bytes;
         let cluster = world.add_cluster_mesh(&data).expect("a valid hierarchy");
