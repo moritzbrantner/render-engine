@@ -127,3 +127,17 @@ export function ambientOcclusionSupport(backend) {
     ? { supported: true }
     : { supported: false, reason: `ambient occlusion needs compute shaders, which ${LABEL[backend] ?? backend} does not have; the frame renders without it` };
 }
+
+/**
+ * Whether the view from inside a water volume (render-engine#230, `Viewport::set_water_volume`:
+ * the underwater part, the surface seen from below and blended draws and particles attenuated
+ * by the water) runs on `backend`: on WebGPU it is render-engine's own main-pass part and
+ * shaders; this WebGL 2 port does not have it, so a page there draws the water surface from
+ * above only (its underside culled) and blended draws and particles over it unattenuated, as
+ * before #230. `{ supported: true }` or `{ supported: false, reason }`.
+ */
+export function underwaterSupport(backend) {
+  return backend === 'webgpu'
+    ? { supported: true }
+    : { supported: false, reason: `the view from inside water volumes is not ported to ${LABEL[backend] ?? backend}; the frame renders the water from above only` };
+}

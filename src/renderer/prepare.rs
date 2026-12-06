@@ -102,6 +102,28 @@ impl Renderer {
             moon_first,
             viewport.water_effects,
         );
+        // The water volume (#230): the frame gains an underwater part while the near plane, a
+        // rectangle within `reach` of the eye, may have a corner inside it.
+        frame.camera_forward = (cam.target - cam.eye).normalize_or_zero().extend(0.0);
+        let underwater = viewport.water_volume.is_some_and(|v| {
+            let half_height = (cam.fov_y * 0.5).tan();
+            let reach =
+                cam.near * (1.0 + half_height * half_height * (1.0 + aspect * aspect)).sqrt();
+            cam.eye.cmpge(v.min - reach).all() && cam.eye.cmple(v.max + reach).all()
+        });
+        if let Some(v) = viewport.water_volume {
+            frame.water_min = v.min.extend(1.0);
+            frame.water_max = v.max.extend(cam.near);
+            frame.water_absorption = v.absorption.extend(f32::from(u8::from(underwater)));
+            frame.water_scattering = v.scattering.extend(0.0);
+        }
+        if !underwater {
+            viewport.underwater = None;
+        } else if viewport.underwater.is_none() {
+            viewport.underwater = Some(super::viewport::UnderwaterPart {
+                lighting_group: None,
+            });
+        }
         // Screen-space ambient occlusion (#232): the lit pass reads its texture.
         if let Some(ssao) = &viewport.ssao {
             frame.light_counts.z = 1;
@@ -329,6 +351,7 @@ impl Renderer {
             world_from_view,
             cam.near,
             &viewport.targets.depth_view,
+            viewport.water_volume.as_ref(),
         );
         prepare_overlay(viewport, device, queue, &scene.overlay);
         let c = scene.clear_color;
@@ -344,6 +367,32 @@ impl Renderer {
     /// its lighting group (the lighting group plus the scene depth and colour); dropped when
     /// none is.
     fn prepare_water(&self, viewport: &mut Viewport, lighting_dirty: bool) {
+        // The underwater part (#230) reads the scene depth like the water part, but not the scene
+        // colour, which it may be resolving into: a 1² placeholder takes its binding.
+        if let Some(part) = &viewport.underwater
+            && (lighting_dirty || part.lighting_group.is_none())
+        {
+            let group = self.lighting_group_with(
+                viewport,
+                &self.water_lighting_layout,
+                "underwater lighting",
+                &[
+                    wgpu::BindGroupEntry {
+                        binding: 11,
+                        resource: wgpu::BindingResource::TextureView(&viewport.targets.depth_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 12,
+                        resource: wgpu::BindingResource::TextureView(&self.no_transmittance),
+                    },
+                ],
+            );
+            viewport
+                .underwater
+                .as_mut()
+                .expect("checked above")
+                .lighting_group = Some(group);
+        }
         let visible = viewport.draws[viewport.main_draws.clone()]
             .iter()
             .any(|d| d.phase == Phase::Water);
@@ -598,6 +647,11 @@ fn frame_uniform(
             });
             Vec4::new(sun, moon, scene.time, water_effects.bits() as f32)
         },
+        water_min: Vec4::ZERO,
+        water_max: Vec4::ZERO,
+        water_absorption: Vec4::ZERO,
+        water_scattering: Vec4::ZERO,
+        camera_forward: Vec4::ZERO,
     }
 }
 

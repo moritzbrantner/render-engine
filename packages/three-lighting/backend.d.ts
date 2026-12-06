@@ -43,3 +43,6 @@ export function bloomSupport(backend: Backend): { supported: true } | { supporte
 
 /** Whether screen-space ambient occlusion (render-engine's `Viewport::set_ambient_occlusion`) runs on `backend`: WebGPU only. */
 export function ambientOcclusionSupport(backend: Backend): { supported: true } | { supported: false; reason: string };
+
+/** Whether the view from inside a water volume (render-engine's `Viewport::set_water_volume`) runs on `backend`: WebGPU only. */
+export function underwaterSupport(backend: Backend): { supported: true } | { supported: false; reason: string };

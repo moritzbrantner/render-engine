@@ -26,8 +26,27 @@ fn shaded_color(in: VertexOutput) -> vec4<f32> {
         m.Nt = vec3(0.0);
         color = vec4(lit_radiance(v, in.normal, normalize(in.normal), m), color.a);
     }
+    // The water volume (#230): attenuated by the water on the view ray, plus its in-scattered
+    // light for alpha-blended particles (additive ones only add light), losing the Fresnel
+    // reflection where the ray crosses the surface; fog covers the ray's way through air.
+    var fog_distance = length(in.world - frame.eye.xyz);
+    if (frame.water_min.w > 0.5) {
+        let origin = water_view_origin(in.world);
+        let sight = water_sight(
+            origin, in.world, frame.water_min.xyz, frame.water_max.xyz, frame.water_absorption.xyz);
+        if (sight.length > 0.0) {
+            var inscattered = vec3(0.0);
+            if ((emitter.flags & EMITTER_ALPHA) != 0u) {
+                inscattered = water_inscattering(water_scatter_point(origin, in.world, sight))
+                    * (1.0 - sight.transmittance);
+            }
+            color = vec4(color.rgb * sight.transmittance + inscattered, color.a);
+        }
+        color.a *= sight.crossing;
+        fog_distance -= sight.length;
+    }
     if ((emitter.flags & EMITTER_FOG) != 0u && frame.fog_bi.w > 0.5) {
-        color = vec4(apply_fog(color.rgb, in.world), color.a);
+        color = vec4(apply_fog_over(color.rgb, in.world, max(fog_distance, 0.0)), color.a);
     }
     return color;
 }

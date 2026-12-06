@@ -236,12 +236,19 @@ pub(super) fn prepass_pipelines(
 /// touch the water's bindings, so their layouts need not have them.
 pub(super) fn lit_source(lit: &str) -> String {
     let water = include_str!("../shaders/water.wgsl");
-    let mut out = String::with_capacity(lit.len() + water.len() + 1);
+    let volume = WATER_VOLUME_SOURCE;
+    let mut out = String::with_capacity(lit.len() + water.len() + volume.len() + 2);
     out.push_str(lit);
     out.push('\n');
     out.push_str(water);
+    out.push('\n');
+    out.push_str(volume);
     out
 }
+
+/// The water volume's helpers (#230), which every module with `lit.wgsl` or `particles.wgsl`
+/// appends once.
+pub(crate) const WATER_VOLUME_SOURCE: &str = include_str!("../shaders/water_volume.wgsl");
 
 /// The water part's pipelines over `layout` (the lit layout with the water lighting group as
 /// group 1) and `shader` ([`lit_source`]), indexed by face variant: depth tested but not
@@ -263,7 +270,12 @@ pub(super) fn water_pipelines(
                     compilation_options: Default::default(),
                     buffers: &buffers,
                 },
-                primitive: primitive(face),
+                // Both faces: the underside is the surface seen from inside a water volume
+                // (#230); without one `water_fs` discards it unless the material is double-sided.
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..primitive(face)
+                },
                 depth_stencil: Some(depth(false)),
                 multisample: wgpu::MultisampleState {
                     count: SAMPLE_COUNT,
@@ -284,6 +296,108 @@ pub(super) fn water_pipelines(
             })
         })
         .collect()
+}
+
+/// The underwater part's two fullscreen draws (#230, `water.wgsl`): the frame times the water's
+/// transmittance per MSAA sample, then plus its in-scattered light per pixel.
+pub(super) struct UnderwaterPipelines {
+    pub(super) transmit: wgpu::RenderPipeline,
+    pub(super) scatter: wgpu::RenderPipeline,
+}
+
+impl UnderwaterPipelines {
+    /// Over the frame and water lighting groups (the water part's layout without a material),
+    /// on the reference path's module: the draws loop over no local lights, so clustered
+    /// viewports use them too.
+    fn new(renderer: &Renderer) -> Self {
+        let device = &renderer.device;
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("underwater"),
+            source: wgpu::ShaderSource::Wgsl(
+                lit_source(include_str!("../shaders/lit.wgsl")).into(),
+            ),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("underwater"),
+            bind_group_layouts: &[
+                Some(&renderer.frame_layout),
+                Some(&renderer.water_lighting_layout),
+            ],
+            immediate_size: 0,
+        });
+        let pipeline = |entry_point: &str, blend: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("underwater"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("underwater_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                // The depth is attached read-only, so the draws read it as a texture.
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    ..depth(false)
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLE_COUNT,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let keep_alpha = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        Self {
+            transmit: pipeline(
+                "underwater_transmit_fs",
+                wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::Zero,
+                        dst_factor: wgpu::BlendFactor::Src,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: keep_alpha,
+                },
+            ),
+            scatter: pipeline(
+                "underwater_scatter_fs",
+                wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: keep_alpha,
+                },
+            ),
+        }
+    }
+}
+
+impl Renderer {
+    /// The underwater part's pipelines, compiled by the first frame that looks from inside a
+    /// water volume.
+    pub(super) fn underwater_pipelines(&self) -> &UnderwaterPipelines {
+        self.underwater_pipelines
+            .get_or_init(|| UnderwaterPipelines::new(self))
+    }
 }
 
 /// Group 1 of the water part: the lighting group's `entries` plus the scene depth (binding 11,
@@ -897,6 +1011,7 @@ impl Renderer {
             bloom_pipelines: std::sync::OnceLock::new(),
             ssao_format: std::sync::OnceLock::new(),
             ssao_pipelines: std::sync::OnceLock::new(),
+            underwater_pipelines: std::sync::OnceLock::new(),
             no_ambient_occlusion: device
                 .create_texture_with_data(
                     queue,

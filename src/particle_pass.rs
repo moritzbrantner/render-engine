@@ -32,11 +32,17 @@ struct ViewUniform {
     eye: Vec4,
     /// The camera's near plane (x): reverse-Z infinite depth `d` is `near / view distance`.
     params: Vec4,
+    /// The water volume (#230): its box's corners (`water_min.w` 1 with a volume) and its
+    /// absorption.
+    water_min: Vec4,
+    water_max: Vec4,
+    water_absorption: Vec4,
 }
 
-/// `EMITTER_LIT` and `EMITTER_FOG` in `particles.wgsl`.
+/// `EMITTER_LIT`, `EMITTER_FOG` and `EMITTER_ALPHA` in `particles.wgsl`.
 const EMITTER_LIT: u32 = 1;
 const EMITTER_FOG: u32 = 2;
+const EMITTER_ALPHA: u32 = 4;
 
 /// Per drawn emitter, at a dynamic offset of `EMITTER_STRIDE` (`Emitter` in `particles.wgsl`).
 #[repr(C)]
@@ -76,7 +82,12 @@ impl EmitterUniform {
             }),
             depth_fade: e.depth_fade,
             flags: if e.lighting.is_some() { EMITTER_LIT } else { 0 }
-                | if e.fog { EMITTER_FOG } else { 0 },
+                | if e.fog { EMITTER_FOG } else { 0 }
+                | if e.blend == ParticleBlend::Alpha {
+                    EMITTER_ALPHA
+                } else {
+                    0
+                },
             surface: Vec4::new(
                 lighting.perceptual_roughness,
                 lighting.metallic,
@@ -134,6 +145,16 @@ fn shaded_source() -> String {
         include_str!("shaders/lit.wgsl"),
         &particles,
         include_str!("shaders/particles_shaded.wgsl"),
+        crate::renderer::WATER_VOLUME_SOURCE,
+    ]
+    .join("\n")
+}
+
+/// The unshaded particles' module: `particles.wgsl` and the water volume's helpers (#230).
+fn unshaded_source() -> String {
+    [
+        include_str!("shaders/particles.wgsl"),
+        crate::renderer::WATER_VOLUME_SOURCE,
     ]
     .join("\n")
 }
@@ -146,7 +167,10 @@ impl ParticlePipelines {
         frame_layout: &wgpu::BindGroupLayout,
         lighting_layout: &wgpu::BindGroupLayout,
     ) -> Self {
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/particles.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("particles"),
+            source: wgpu::ShaderSource::Wgsl(unshaded_source().into()),
+        });
         let shaded_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shaded particles"),
             source: wgpu::ShaderSource::Wgsl(shaded_source().into()),
@@ -379,7 +403,8 @@ impl ParticleFrame {
 
     /// Orders this frame's emitters of `world` as seen through `clip_from_world` from a camera
     /// whose world-space axes are the columns of `world_from_view`, with its near plane at
-    /// `near`; soft emitters read `depth_view`.
+    /// `near`; soft emitters read `depth_view`, and every emitter is attenuated by the `water`
+    /// volume (#230).
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
@@ -391,6 +416,7 @@ impl ParticleFrame {
         world_from_view: Mat4,
         near: f32,
         depth_view: &wgpu::TextureView,
+        water: Option<&crate::material::WaterVolume>,
     ) {
         self.draws.clear();
         let forward = -world_from_view.z_axis.truncate();
@@ -437,6 +463,9 @@ impl ParticleFrame {
                 up: world_from_view.y_axis,
                 eye: world_from_view.w_axis,
                 params: Vec4::new(near, 0.0, 0.0, 0.0),
+                water_min: water.map_or(Vec4::ZERO, |w| w.min.extend(1.0)),
+                water_max: water.map_or(Vec4::ZERO, |w| w.max.extend(0.0)),
+                water_absorption: water.map_or(Vec4::ZERO, |w| w.absorption.extend(0.0)),
             }),
         );
         if replaced {

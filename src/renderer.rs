@@ -36,6 +36,7 @@ pub use clustered::{ClusterConfig, ClusteredLightingUnsupported, LightAssignment
 pub use encode::FrameTimestamps;
 pub(crate) use encode::Stamps;
 pub use gpu_cut::{GpuCutUnsupported, GpuCutView};
+pub(crate) use pipelines::WATER_VOLUME_SOURCE;
 #[cfg(test)]
 pub(crate) use projection::perspective_infinite_reverse;
 pub use projection::{Cascade, look_at};
@@ -118,6 +119,8 @@ pub struct Renderer {
     ssao_format: std::sync::OnceLock<Option<wgpu::TextureFormat>>,
     /// The ambient occlusion's pipelines, compiled by the first viewport that turns it on.
     ssao_pipelines: std::sync::OnceLock<ssao::SsaoPipelines>,
+    /// The underwater part's pipelines, compiled by the first frame that needs them (#230).
+    underwater_pipelines: std::sync::OnceLock<pipelines::UnderwaterPipelines>,
     /// A 1² texture bound in the lighting group while a viewport has no ambient occlusion.
     no_ambient_occlusion: wgpu::TextureView,
 }

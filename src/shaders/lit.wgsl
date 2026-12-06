@@ -54,6 +54,16 @@ struct Frame {
     // x: sun disc, y: moon disc angular size (radians), z: presentation time (s; water ripples),
     // w: the viewport's `WaterEffects` bits (#229).
     disks: vec4<f32>,
+    // The water volume (#230, `water_volume.wgsl`): xyz its box's corners; `water_min.w` 1 with a
+    // volume, `water_max.w` the camera's near plane (m).
+    water_min: vec4<f32>,
+    water_max: vec4<f32>,
+    // xyz: the volume's absorption (1/m), w: 1 while the frame has an underwater part.
+    water_absorption: vec4<f32>,
+    // xyz: the volume's scattering albedo.
+    water_scattering: vec4<f32>,
+    // xyz: the camera's unit forward axis.
+    camera_forward: vec4<f32>,
 }
 
 // A point or spot light, laid out like Bevy's `ClusteredLight`.
@@ -1194,10 +1204,113 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
         let emissive = m.emissive * m.base_color.a * mix(1.0, frame.flags.x, material.emissive.a);
         color = vec4(lit_radiance(in, world_normal, N, m) + emissive, m.base_color.a);
     }
+    if (frame.water_min.w > 0.5) {
+        return water_volume_shade(in, color);
+    }
     if (frame.fog_bi.w > 0.5) {
         return vec4(apply_fog(color.rgb, in.world), color.a);
     }
     return color;
+}
+
+// ---------------------------------------------------------------- water volume (#230)
+
+// The water volume's view of a lit fragment: a blended one in or behind the water is attenuated
+// by the water along its view ray and loses the Fresnel reflection where the ray crosses the
+// surface (the underwater part did the same to the opaque scene behind it); opaque ones seen
+// from inside the water are left to the underwater part. Fog covers only the ray's way through
+// air, so nothing is fogged twice.
+fn water_volume_shade(in: VertexOut, color_in: vec4<f32>) -> vec4<f32> {
+    var color = color_in;
+    let origin = water_view_origin(in.world);
+    let sight = water_sight(
+        origin, in.world, frame.water_min.xyz, frame.water_max.xyz, frame.water_absorption.xyz);
+    var fog_distance = length(in.world - frame.eye.xyz);
+    if ((material.flags & MATERIAL_ALPHA_BLEND) != 0u) {
+        if (sight.length > 0.0) {
+            let at = water_scatter_point(origin, in.world, sight);
+            color = vec4(
+                color.rgb * sight.transmittance
+                    + water_inscattering(at) * (1.0 - sight.transmittance),
+                color.a,
+            );
+        }
+        color.a *= sight.crossing;
+        fog_distance -= sight.length;
+    } else if (water_box_contains(origin, frame.water_min.xyz, frame.water_max.xyz)) {
+        fog_distance -= sight.length;
+    }
+    if (frame.fog_bi.w > 0.5) {
+        return vec4(apply_fog_over(color.rgb, in.world, max(fog_distance, 0.0)), color.a);
+    }
+    return color;
+}
+
+// Where the view ray towards `world` starts (`water_ray_origin`).
+fn water_view_origin(world: vec3<f32>) -> vec3<f32> {
+    return water_ray_origin(world, frame.eye.xyz, frame.camera_forward.xyz, frame.water_max.w);
+}
+
+// Where along a view ray's way through the water its in-scattered light is taken: halfway
+// through, at most one mean absorption length in.
+fn water_scatter_point(origin: vec3<f32>, end: vec3<f32>, sight: WaterSight) -> vec3<f32> {
+    let a = frame.water_absorption.xyz;
+    let reach = min(sight.length, 3.0 / max(a.x + a.y + a.z, 1e-3));
+    return origin + normalize(end - origin) * (sight.enter + 0.5 * reach);
+}
+
+// The exposed radiance deep water tends to at `at` (the water material's scattering term from
+// inside): the volume's scattering albedo lit as a diffuse surface facing up by the sun (its
+// shadow at `at` and its light refracted into the water and absorbed on the way down), the moon
+// and the environment and ambient light (absorbed over the depth). Local lights do not light
+// the water body.
+fn water_inscattering(at: vec3<f32>) -> vec3<f32> {
+    let a = frame.water_absorption.xyz;
+    let depth = max(frame.water_max.y - at.y, 0.0);
+    let up = vec3(0.0, 1.0, 0.0);
+    var s: Surface;
+    s.P = at;
+    s.N = up;
+    s.V = up;
+    s.R = up;
+    s.NdotV = 1.0;
+    s.roughness = 1.0;
+    s.diffuse_color = frame.water_scattering.xyz;
+    s.F0 = vec3(0.0);
+    s.f_ab = F_AB(1.0, 1.0);
+    var direct = vec3(0.0);
+    let has_moon = frame.moon_direction_to_light.w > 0.5;
+    if (frame.flags.z > 0.5) {
+        var shadow = 1.0;
+        if (frame.flags.y > 0.5) {
+            shadow = sun_shadow(at, up);
+        }
+        direct += directional_light(
+            frame.direction_to_light.xyz, frame.sun_color.rgb, frame.disks.x, s)
+            * shadow * water_light_down(frame.direction_to_light.xyz, a, depth);
+    }
+    if (has_moon) {
+        direct += directional_light(
+            frame.moon_direction_to_light.xyz, frame.moon_color.rgb, frame.disks.y, s)
+            * water_light_down(frame.moon_direction_to_light.xyz, a, depth);
+    }
+    var indirect = env_brdf_approx(s.diffuse_color, s.f_ab) * frame.ambient_color.rgb;
+    if (frame.environment.z > 0.5) {
+        let env = environment_map_light(
+            up, up, 1.0, 1.0, s.diffuse_color, 0.0, vec3(0.0), s.diffuse_color, s.f_ab);
+        indirect += env.diffuse;
+    }
+    return frame.flags.x * (direct + indirect * exp(-a * depth));
+}
+
+// The share of a directional light towards `L` that crosses the surface and reaches `depth`
+// metres down, refracted.
+fn water_light_down(L: vec3<f32>, a: vec3<f32>, depth: f32) -> vec3<f32> {
+    if (L.y <= 0.0) {
+        return vec3(0.0);
+    }
+    let cos_water = sqrt(1.0 - (1.0 - L.y * L.y) / (WATER_VOLUME_IOR * WATER_VOLUME_IOR));
+    return (1.0 - water_surface_fresnel(L.y, false)) * exp(-a * depth / cos_water);
 }
 
 // Exposed radiance of a lit fragment with shading normal `N`, without its emissive light; shadows
@@ -1404,13 +1517,18 @@ fn scattering_adjusted_fog_color(scattering: vec3<f32>) -> vec4<f32> {
 
 // Bevy `apply_fog` (one directional light) and the falloffs of `fog.wesl`, on the exposed colour.
 fn apply_fog(input: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    return apply_fog_over(input, world, length(world - frame.eye.xyz));
+}
+
+// `apply_fog` over `distance` metres of the view ray to `world` (all of it for `apply_fog`; its
+// way through air with a water volume, #230).
+fn apply_fog_over(input: vec3<f32>, world: vec3<f32>, distance: f32) -> vec3<f32> {
     let view_to_world = world - frame.eye.xyz;
-    let distance = length(view_to_world);
 
     var scattering = vec3(0.0);
     if (frame.fog_directional_light_color.a > 0.0 && frame.flags.z > 0.5) {
         let contribution = pow(
-            max(dot(view_to_world / distance, frame.direction_to_light.xyz), 0.0),
+            max(dot(view_to_world / length(view_to_world), frame.direction_to_light.xyz), 0.0),
             frame.fog_be.w,
         ) * frame.sun_color.rgb * frame.flags.x;
         var shadow = 1.0;

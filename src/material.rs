@@ -359,6 +359,49 @@ pub struct WaterMaterial {
     pub double_sided: bool,
 }
 
+/// A body of water the camera may look through from inside (#230), handed to
+/// [`Viewport::set_water_volume`](crate::renderer::Viewport::set_water_volume) by the consumer,
+/// which owns its geography and decides which body the camera is in or next to: the engine
+/// infers no volume from meshes and owns no swimming, breath or physics.
+///
+/// The volume is the axis-aligned box `min`..`max`; its top face (`max.y`) is the flat water
+/// surface, so it should match the consumer's [`WaterMaterial`] surface mesh at that height and
+/// enclose the water under it (banks and the bed may stand inside it; they are drawn and hide
+/// what is behind them). Where a view ray starts inside the box (at the camera's near plane, per
+/// pixel, so a camera half under water sees a waterline across the frame) light along it loses
+/// `exp(-absorption · d)` over the `d` metres it runs inside the box and gains the water's
+/// in-scattered light; blended instances and particles inside it are attenuated the same way
+/// from above or below, and whatever is seen across the top face loses its Fresnel reflection
+/// (total internal reflection from below beyond the critical angle).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterVolume {
+    pub min: Vec3,
+    pub max: Vec3,
+    /// Absorption coefficients in 1/m, linear RGB, as [`WaterMaterial::absorption`].
+    pub absorption: Vec3,
+    /// The in-scattering albedo, as [`WaterMaterial::scattering`]: lit by the sun, moon,
+    /// environment and ambient light, it is the colour deep water tends to from inside.
+    pub scattering: Vec3,
+}
+
+impl WaterVolume {
+    /// The box `min`..`max` filled with `water`'s absorption and scattering, so the view from
+    /// inside matches the surface seen from above.
+    pub fn new(min: Vec3, max: Vec3, water: &WaterMaterial) -> Self {
+        Self {
+            min,
+            max,
+            absorption: water.absorption,
+            scattering: water.scattering,
+        }
+    }
+
+    /// Whether `point` is inside the box (its faces included).
+    pub fn contains(&self, point: Vec3) -> bool {
+        point.cmpge(self.min).all() && point.cmple(self.max).all()
+    }
+}
+
 /// Which of the water's #229 effects a viewport draws
 /// ([`Viewport::set_water_effects`](crate::renderer::Viewport::set_water_effects)), each switched
 /// independently: the quality profiles' water tier

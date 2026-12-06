@@ -46,6 +46,16 @@ pub(super) struct FrameUniform {
     /// x sun disc, y moon disc angular size, z the scene's presentation time (s), w the
     /// viewport's `WaterEffects` bits.
     pub(super) disks: Vec4,
+    /// The water volume (#230): xyz its box's corners; `water_min.w` 1 with a volume,
+    /// `water_max.w` the camera's near plane (m).
+    pub(super) water_min: Vec4,
+    pub(super) water_max: Vec4,
+    /// xyz the volume's absorption (1/m), w 1 while the frame has an underwater part.
+    pub(super) water_absorption: Vec4,
+    /// xyz the volume's scattering albedo.
+    pub(super) water_scattering: Vec4,
+    /// xyz the camera's unit forward axis.
+    pub(super) camera_forward: Vec4,
 }
 
 /// One point or spot light, laid out like Bevy's `GpuClusteredLight`.
