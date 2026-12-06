@@ -1,0 +1,379 @@
+diff --git a/crates/shooter-client/src/gpu.rs b/crates/shooter-client/src/gpu.rs
+index 6325886..20a1434 100644
+--- a/crates/shooter-client/src/gpu.rs
++++ b/crates/shooter-client/src/gpu.rs
+@@ -121,7 +121,13 @@ async fn device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue),
+     adapter
+         .request_device(&wgpu::DeviceDescriptor {
+             label: Some("shooter"),
+-            required_features: adapter.features() & wgpu::Features::DEPTH_CLIP_CONTROL,
++            required_features: adapter.features()
++                & (wgpu::Features::DEPTH_CLIP_CONTROL
++                    | if std::env::var_os("SHOOTER_RENDER_STATS").is_some() {
++                        wgpu::Features::TIMESTAMP_QUERY
++                    } else {
++                        wgpu::Features::empty()
++                    }),
+             ..Default::default()
+         })
+         .await
+@@ -150,9 +156,15 @@ fn engine(
+     width: u32,
+     height: u32,
+ ) -> (Backend, World) {
++    let t = std::time::Instant::now();
+     let renderer = Renderer::new(device, queue, view_format);
++    let t_renderer = t.elapsed().as_secs_f64() * 1e3;
++    let t = std::time::Instant::now();
+     let world = World::engine(render_engine::world::World::new(&renderer));
++    let t_world = t.elapsed().as_secs_f64() * 1e3;
++    let t = std::time::Instant::now();
+     let viewport = Viewport::new(&renderer, width, height);
++    eprintln!("timing Renderer::new {t_renderer:.1} ms, World::new {t_world:.1} ms, Viewport::new {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+     (
+         Backend::Engine {
+             renderer: Box::new(renderer),
+@@ -528,11 +540,52 @@ impl Gpu {
+         let tick = 1.0 / f32::from(shooter_sim::TICK_HZ);
+         match (&mut self.backend, &mut self.world) {
+             (Backend::Engine { renderer, viewport }, World::Engine(world)) => {
++                #[cfg(not(target_arch = "wasm32"))]
++                let stats = crate::render_stats::enabled()
++                    && frame.is_none()
++                    && self
++                        .device
++                        .features()
++                        .contains(wgpu::Features::TIMESTAMP_QUERY);
++                #[cfg(target_arch = "wasm32")]
++                let stats = false;
++                let started = web_time::Instant::now();
+                 renderer.prepare(viewport, &world.world, scene, &[]);
++                let prepare_ms = started.elapsed().as_secs_f64() * 1e3;
++                let started = web_time::Instant::now();
+                 for _ in 0..particle_steps {
+                     world.world.step_particles(&mut encoder, tick, None);
+                 }
+-                renderer.encode(&mut encoder, viewport, &world.world, &view, None);
++                #[cfg(not(target_arch = "wasm32"))]
++                if stats {
++                    crate::render_stats::with(|s| {
++                        let s = s.get_or_insert_with(|| {
++                            crate::render_stats::Stats::new(&self.device, &self.queue)
++                        });
++                        renderer.encode(
++                            &mut encoder,
++                            viewport,
++                            &world.world,
++                            &view,
++                            Some(s.timestamps()),
++                        );
++                        let encode_ms = started.elapsed().as_secs_f64() * 1e3;
++                        s.encoded(
++                            &mut encoder,
++                            viewport,
++                            world.world.work(),
++                            prepare_ms,
++                            encode_ms,
++                        );
++                    });
++                } else {
++                    renderer.encode(&mut encoder, viewport, &world.world, &view, None);
++                }
++                #[cfg(target_arch = "wasm32")]
++                {
++                    let _ = (stats, prepare_ms);
++                    renderer.encode(&mut encoder, viewport, &world.world, &view, None);
++                }
+             }
+             (Backend::Lite(renderer), World::Lite(world)) => {
+                 for _ in 0..particle_steps {
+@@ -553,14 +606,32 @@ impl Gpu {
+             }
+             _ => unreachable!("a world is made with its renderer"),
+         }
++        let submitting = web_time::Instant::now();
+         self.queue.submit([encoder.finish()]);
++        #[cfg(not(target_arch = "wasm32"))]
++        let submit_ms = submitting.elapsed().as_secs_f64() * 1e3;
++        #[cfg(target_arch = "wasm32")]
++        let _ = submitting;
+         match frame {
+             Some(frame) => self.queue.present(frame),
+             // Nothing presents an offscreen frame, so wait for it as presenting would.
+             None => {
++                let waiting = web_time::Instant::now();
+                 self.device
+                     .poll(wgpu::PollType::wait_indefinitely())
+                     .map_err(|error| format!("GPU frame failed: {error}"))?;
++                #[cfg(not(target_arch = "wasm32"))]
++                {
++                    let wait_ms = waiting.elapsed().as_secs_f64() * 1e3;
++                    crate::render_stats::with(|s| {
++                        if let Some(s) = s {
++                            s.submitted(submit_ms);
++                            s.finished(&self.device, wait_ms);
++                        }
++                    });
++                }
++                #[cfg(target_arch = "wasm32")]
++                let _ = waiting;
+             }
+         }
+         Ok(())
+diff --git a/crates/shooter-client/src/lib.rs b/crates/shooter-client/src/lib.rs
+index e1bcfcb..8b72ad5 100644
+--- a/crates/shooter-client/src/lib.rs
++++ b/crates/shooter-client/src/lib.rs
+@@ -20,6 +20,8 @@ pub mod menu;
+ pub mod net;
+ pub mod overlay;
+ pub mod prefs;
++#[cfg(not(target_arch = "wasm32"))]
++pub mod render_stats;
+ pub mod repair_menu;
+ pub mod robots;
+ pub mod scene;
+@@ -218,6 +220,7 @@ pub fn offscreen(
+     capture: Option<&std::path::Path>,
+ ) -> Result<(), String> {
+     let (width, height) = OFFSCREEN_SIZE;
++    let startup = std::time::Instant::now();
+     let gpu = gpu::Gpu::offscreen(width, height)?;
+     let game = if stage.is_some() {
+         game::Game::staged(map)
+@@ -229,6 +232,7 @@ pub fn offscreen(
+         None => game,
+     };
+     let mut app = app::App::scripted(game, gpu).staged(stage);
++    println!("startup (device, renderer, kits, world) {:.1} ms", startup.elapsed().as_secs_f64() * 1e3);
+     if let Some(directory) = capture {
+         std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+     }
+@@ -251,6 +255,8 @@ pub fn offscreen(
+         }
+     }
+     let total = started.elapsed().as_secs_f64();
++    println!("first frames ms: {:.2?}", &times[..times.len().min(5)]);
++    render_stats::write();
+     let stats = FrameStats::of(times);
+     println!(
+         "offscreen {width}x{height} on {map}: {frames} frames in {total:.2} s; frame ms mean {:.2} p50 {:.2} p95 {:.2} max {:.2}",
+diff --git a/crates/shooter-client/src/render_stats.rs b/crates/shooter-client/src/render_stats.rs
+new file mode 100644
+index 0000000..c88180a
+--- /dev/null
++++ b/crates/shooter-client/src/render_stats.rs
+@@ -0,0 +1,213 @@
++//! Local measurement shim for render-engine#231 (not committed to the shooter): with
++//! `SHOOTER_RENDER_STATS=<csv>` the offscreen `--frames` run records, per frame, the CPU time of
++//! render-engine's `prepare`, `encode` (with the particle steps), `submit` and the wait for the
++//! GPU, the GPU time of every pass from timestamps, the viewport's `PrepareWork` and the world's
++//! `WorldWork` since the previous frame.
++
++use render_engine::renderer::{FrameTimestamps, PrepareWork, Viewport};
++use render_engine::world::WorldWork;
++use render_engine::wgpu;
++use std::sync::Mutex;
++
++const QUERIES: u32 = 128;
++
++pub struct Stats {
++    query_set: wgpu::QuerySet,
++    resolve: wgpu::Buffer,
++    read: wgpu::Buffer,
++    period_ns: f64,
++    last_world: Option<WorldWork>,
++    pending: Option<Pending>,
++    rows: Vec<String>,
++    header: Option<String>,
++}
++
++struct Pending {
++    prepare_ms: f64,
++    encode_ms: f64,
++    submit_ms: f64,
++    queries: u32,
++    labels: Vec<&'static str>,
++    work: PrepareWork,
++    world: WorldWork,
++    gpu_buffer_bytes: u64,
++}
++
++static STATS: Mutex<Option<Stats>> = Mutex::new(None);
++
++#[must_use]
++pub fn enabled() -> bool {
++    std::env::var_os("SHOOTER_RENDER_STATS").is_some()
++}
++
++pub fn with<R>(f: impl FnOnce(&mut Option<Stats>) -> R) -> R {
++    f(&mut STATS.lock().expect("stats lock"))
++}
++
++impl Stats {
++    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
++        let size = u64::from(QUERIES) * 8;
++        Self {
++            query_set: device.create_query_set(&wgpu::QuerySetDescriptor {
++                label: Some("stats timestamps"),
++                ty: wgpu::QueryType::Timestamp,
++                count: QUERIES,
++            }),
++            resolve: device.create_buffer(&wgpu::BufferDescriptor {
++                label: Some("stats resolve"),
++                size,
++                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
++                mapped_at_creation: false,
++            }),
++            read: device.create_buffer(&wgpu::BufferDescriptor {
++                label: Some("stats read"),
++                size,
++                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
++                mapped_at_creation: false,
++            }),
++            period_ns: f64::from(queue.get_timestamp_period()),
++            last_world: None,
++            pending: None,
++            rows: Vec::new(),
++            header: None,
++        }
++    }
++
++    pub fn timestamps(&self) -> FrameTimestamps<'_> {
++        FrameTimestamps {
++            query_set: &self.query_set,
++            first: 0,
++        }
++    }
++
++    /// After `encode`: resolve the frame's timestamps and note the CPU side.
++    #[allow(clippy::too_many_arguments)]
++    pub fn encoded(
++        &mut self,
++        encoder: &mut wgpu::CommandEncoder,
++        viewport: &Viewport,
++        world: WorldWork,
++        prepare_ms: f64,
++        encode_ms: f64,
++    ) {
++        let queries = viewport.timestamp_queries().min(QUERIES);
++        encoder.resolve_query_set(&self.query_set, 0..queries, &self.resolve, 0);
++        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, u64::from(queries) * 8);
++        let delta = match self.last_world {
++            Some(last) => world - last,
++            None => world,
++        };
++        self.last_world = Some(world);
++        self.pending = Some(Pending {
++            prepare_ms,
++            encode_ms,
++            submit_ms: 0.0,
++            queries,
++            labels: viewport.pass_labels(),
++            work: viewport.work(),
++            world: delta,
++            gpu_buffer_bytes: viewport.memory().gpu_buffer_bytes,
++        });
++    }
++
++    pub fn submitted(&mut self, submit_ms: f64) {
++        if let Some(p) = &mut self.pending {
++            p.submit_ms = submit_ms;
++        }
++    }
++
++    /// After the GPU finished the frame: read the timestamps and write the row.
++    pub fn finished(&mut self, device: &wgpu::Device, wait_ms: f64) {
++        let Some(p) = self.pending.take() else { return };
++        let bytes = u64::from(p.queries) * 8;
++        let slice = self.read.slice(0..bytes);
++        slice.map_async(wgpu::MapMode::Read, |_| {});
++        let _ = device.poll(wgpu::PollType::wait_indefinitely());
++        let stamps: Vec<u64> = {
++            let mapped = slice.get_mapped_range().expect("mapped");
++            mapped
++                .chunks_exact(8)
++                .map(|c| u64::from_le_bytes(c.try_into().expect("8 bytes")))
++                .collect()
++        };
++        self.read.unmap();
++        let mut passes: Vec<(&str, f64)> = Vec::new();
++        for (i, label) in p.labels.iter().enumerate() {
++            let (Some(a), Some(b)) = (stamps.get(2 * i), stamps.get(2 * i + 1)) else {
++                break;
++            };
++            #[allow(clippy::cast_precision_loss)]
++            let ms = b.saturating_sub(*a) as f64 * self.period_ns / 1e6;
++            match passes.iter_mut().find(|(l, _)| l == label) {
++                Some((_, sum)) => *sum += ms,
++                None => passes.push((label, ms)),
++            }
++        }
++        let gpu_total: f64 = passes.iter().map(|(_, ms)| ms).sum();
++        let header = format!(
++            "prepare_ms,encode_ms,submit_ms,wait_ms,gpu_ms,{},instances,visible,draws,shadow_draws,triangles,shadow_triangles,views,frame_upload_bytes,allocations,world_upload_bytes,mesh_builds,mesh_rewrites,texture_uploads,material_builds,instance_edits,gpu_buffer_bytes",
++            passes
++                .iter()
++                .map(|(l, _)| format!("gpu_{}", l.replace(' ', "_")))
++                .collect::<Vec<_>>()
++                .join(",")
++        );
++        if self.header.is_none() {
++            self.header = Some(header.clone());
++        }
++        let w = &p.work;
++        let d = &p.world;
++        let row = format!(
++            "{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
++            p.prepare_ms,
++            p.encode_ms,
++            p.submit_ms,
++            wait_ms,
++            gpu_total,
++            passes
++                .iter()
++                .map(|(_, ms)| format!("{ms:.4}"))
++                .collect::<Vec<_>>()
++                .join(","),
++            w.instances,
++            w.visible,
++            w.draws,
++            w.shadow_draws,
++            w.cpu_triangles,
++            w.cpu_shadow_triangles,
++            w.views,
++            w.upload_bytes,
++            w.allocations,
++            d.upload_bytes,
++            d.mesh_builds,
++            d.mesh_rewrites,
++            d.texture_uploads,
++            d.material_builds,
++            d.instance_edits,
++            p.gpu_buffer_bytes
++        );
++        // A frame whose passes differ from the first one's gets its own header line.
++        if self.header.as_deref() != Some(header.as_str()) {
++            self.rows.push(format!("#{header}"));
++        }
++        self.rows.push(row);
++    }
++}
++
++/// Writes the CSV to `$SHOOTER_RENDER_STATS`.
++pub fn write() {
++    let Some(path) = std::env::var_os("SHOOTER_RENDER_STATS") else {
++        return;
++    };
++    with(|stats| {
++        if let Some(s) = stats {
++            let mut out = s.header.clone().unwrap_or_default();
++            out.push('\n');
++            for row in &s.rows {
++                out.push_str(row);
++                out.push('\n');
++            }
++            let _ = std::fs::write(&path, out);
++        }
++    });
++}
