@@ -6,7 +6,7 @@
     "release": "procedural-materials",
     "repository": "moritzbrantner/asset-tooling",
     "tar": "procedural-materials.tar",
-    "tar_sha256": "3f465825c0bc822139cb69633c4aea3d4960a5648564ec4ab821f05e6fc57315",
+    "tar_sha256": "b9fddc04945ba188c2b6d5ce1668a968f0ad7ddd46e31f419915f4fbf83db1e1",
     "descriptor_sha256": "ddd14e2d5049aaaeab61c93dc581a8d1ff21f61f1ca637ccc016d30f15675246",
     "generator": {
       "name": "asset-tooling/procedural-materials",
