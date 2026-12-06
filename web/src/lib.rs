@@ -51,12 +51,13 @@ pub fn preferred_canvas_format() -> wgpu::TextureFormat {
 
 /// Optional device features the renderer uses where the adapter has them (as `Headless::new`
 /// asks for them natively): timestamps, unclipped shadow depth, the sky's dual-source blend,
-/// filterable float LUTs and indirect first instance.
+/// filterable float LUTs, indirect first instance and the Rg11b10Ufloat bloom chain.
 pub const RENDERER_FEATURES: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY
     .union(wgpu::Features::DEPTH_CLIP_CONTROL)
     .union(wgpu::Features::DUAL_SOURCE_BLENDING)
     .union(wgpu::Features::FLOAT32_FILTERABLE)
-    .union(wgpu::Features::INDIRECT_FIRST_INSTANCE);
+    .union(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+    .union(wgpu::Features::RG11B10UFLOAT_RENDERABLE);
 
 /// Why the browser build could not start.
 #[derive(Clone, Debug)]

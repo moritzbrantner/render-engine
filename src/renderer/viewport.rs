@@ -2,6 +2,7 @@
 
 use super::{
     DEPTH_FORMAT, HDR_FORMAT, Renderer, SAMPLE_COUNT,
+    bloom::BloomChain,
     clustered::{ClusterConfig, ClusteredLightingUnsupported, ClusteredLights, LightAssignment},
     gpu::{FrameUniform, InstanceData},
     gpu_culling::GpuCulling,
@@ -150,6 +151,8 @@ pub struct Viewport {
     pub(super) fragment_statistics: Option<wgpu::QuerySet>,
     /// While the frame draws water: the scene colour behind it and its lighting group.
     pub(super) water: Option<WaterTargets>,
+    /// The HDR bloom's settings and mip chain while it is on (`set_bloom`, #233).
+    pub(super) bloom: Option<BloomChain>,
 }
 
 /// Where a viewport's frustum culling runs. The reference path is [`Culling::Cpu`]; see
@@ -202,6 +205,9 @@ pub struct ViewportMemory {
     /// The resolved scene colour the water part reads (Rgba16Float, the viewport's size),
     /// held while water is drawn ([`WaterMaterial`](crate::material::WaterMaterial)).
     pub water_texture_bytes: u64,
+    /// The HDR bloom's mip chain (Rgba16Float, every level), held while bloom is on
+    /// ([`Viewport::set_bloom`]).
+    pub bloom_texture_bytes: u64,
 }
 
 /// The CPU-side work the last [`Renderer::prepare`] did for a viewport, counted where it is
@@ -621,6 +627,7 @@ impl Viewport {
             clustered: ClusteredLights::new(renderer, ClusterConfig::default()).ok(),
             fragment_statistics: None,
             water: None,
+            bloom: None,
         }
     }
 
@@ -790,6 +797,10 @@ impl Viewport {
             self.particles.depth_changed();
             // The water pass reads the old depth and colour targets.
             self.water = None;
+            // The bloom chain follows the render size and reads the HDR target.
+            if let Some(bloom) = self.bloom.take() {
+                self.set_bloom(renderer, Some(bloom.settings()));
+            }
         }
     }
 
@@ -811,7 +822,8 @@ impl Viewport {
     /// One label per timed pass, in the order [`Renderer::encode`] writes their timestamps: the
     /// sky's compute passes, the GPU culling pass, the GPU cut's pass, the shadow passes, the main pass (three parts
     /// with a sky, a `water` part before the transparent one when water is visible, then the
-    /// particle pass when a soft emitter draws), tone mapping and the blit.
+    /// particle pass when a soft emitter draws), the bloom's downsamples and upsamples (one span
+    /// each) when bloom is on, tone mapping and the blit.
     pub fn pass_labels(&self) -> Vec<&'static str> {
         let sky_passes = self.sky.as_ref().map_or(0, |s| s.compute_passes()) as usize;
         let mut labels = vec!["sky"; sky_passes];
@@ -832,6 +844,9 @@ impl Viewport {
         }
         if self.particles.soft() {
             labels.push("particles");
+        }
+        if self.bloom.is_some() {
+            labels.extend(["bloom downsample", "bloom upsample"]);
         }
         labels.extend(["tonemap", "blit"]);
         labels
@@ -871,6 +886,7 @@ impl Viewport {
             water_texture_bytes: self.water.as_ref().map_or(0, |_| {
                 u64::from(self.render_width) * u64::from(self.render_height) * 8
             }),
+            bloom_texture_bytes: self.bloom.as_ref().map_or(0, BloomChain::memory),
         }
     }
 }
@@ -927,7 +943,18 @@ impl Targets {
             ),
             // The sky pass reads the depth of the opaque draws.
             depth_view: texture("depth", render, DEPTH_FORMAT, SAMPLE_COUNT, sampled),
-            hdr_view: texture("hdr colour", render, HDR_FORMAT, 1, sampled),
+            // The crate's own tests read the HDR frame back (bloom's energy).
+            hdr_view: texture(
+                "hdr colour",
+                render,
+                HDR_FORMAT,
+                1,
+                if cfg!(test) {
+                    sampled | wgpu::TextureUsages::COPY_SRC
+                } else {
+                    sampled
+                },
+            ),
             scaled: render != output,
             post_view,
             blit_group,
