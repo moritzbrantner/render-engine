@@ -209,7 +209,7 @@ fn a_threshold_leaves_a_scene_without_bright_light_alone() {
     let Some(mut f) = fixture() else { return };
     let renderer = f.gpu.renderer();
     // Without the emissive cube only the dim floor is left: nothing exposed reaches the knee.
-    f.instances.truncate(0);
+    f.instances.clear();
     let ground = f
         .world
         .add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(20.0))));
