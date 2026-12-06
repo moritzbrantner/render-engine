@@ -62,8 +62,10 @@ struct Fixture {
 }
 
 /// The tests run one at a time. Run in parallel, each on its own device, about every other
-/// run of this file stalled on an RTX 3060 Ti (driver 595.99): one test thread spinning with the
-/// GPU idle and the others waiting (#233). One at a time, and the oracle and examples, never did.
+/// run of this file stalled on an RTX 3060 Ti (driver 595.99) while other jobs loaded the
+/// machine: one test thread spinning with the GPU idle and the others waiting (#233). Under that
+/// load `headless.rs`, `render_scale.rs`, `shadow_controls.rs` and `work.rs` stalled once each too; one at a
+/// time, this file never did.
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock()

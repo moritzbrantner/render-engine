@@ -74,10 +74,12 @@ exposure, daylit ground stays below it.
   memory; a device without `RG11B10UFLOAT_RENDERABLE` falls back to `Rgba16Float`.
 - **Blend factors.** They match Bevy's formula.
 
-The test file runs its tests one at a time (`serial()`): run in parallel, each on its own device,
-about every other run stalled on the RTX 3060 Ti with driver 595.99. One test thread spun with the
-GPU idle and the others waited. Neither one at a time, nor the oracle, nor the examples ever did.
-The cause is not known.
+The test file runs its tests one at a time (`serial()`). Run in parallel, each on its own device,
+about every other run stalled on the RTX 3060 Ti with driver 595.99 while other jobs loaded the
+machine: one test thread spun with the GPU idle and the others waited. Under the same load the
+existing `headless.rs`, `render_scale.rs`, `shadow_controls.rs` and `work.rs` stalled once each too, and
+passed on rerun (as did `main`'s, 3 of 3). One at a time this file never stalled, and neither did
+the oracle or the examples. The cause is not known.
 
 ## Evidence
 
