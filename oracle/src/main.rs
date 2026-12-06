@@ -1246,6 +1246,7 @@ fn main() -> ExitCode {
         let (mut world, instances, textures) =
             content::upload(gpu.renderer(), &s.assets, &s.objects);
         let mut viewport = Viewport::new(gpu.renderer(), s.width, s.height);
+        viewport.set_bloom(gpu.renderer(), scenarios::bloom_settings(s.name));
         let scene = content::engine_scene(&s.scene, &s.assets, &textures);
         let ours = match gpu.render(&mut viewport, &world, &scene, &instances) {
             Ok(f) => f,

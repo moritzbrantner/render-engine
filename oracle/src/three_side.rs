@@ -39,7 +39,15 @@ pub fn gap_issue(name: &str) -> Option<u32> {
 ///
 /// The screen-space overlay (`Scene::overlay`) is not lighting and stays unported for good: the
 /// web client draws its HUD in CSS over the canvas, so it has no follow-up issue.
+///
+/// HDR bloom (`Viewport::set_bloom`, #233) is not ported either: it is an optional effect,
+/// adopted by a game only on evidence, and on WebGL 2 three-lighting reports it unsupported
+/// (`bloomSupport`), so a page there renders without it. Porting it waits for a game that wants
+/// it on WebGL 2.
 pub fn unsupported(s: &Scenario) -> Option<&'static str> {
+    if crate::scenarios::bloom_settings(s.name).is_some() {
+        return Some("HDR bloom: unsupported on WebGL 2 (three-lighting `bloomSupport`)");
+    }
     (!s.scene.overlay.is_empty()).then_some("HUD overlay: the web client draws it in CSS")
 }
 

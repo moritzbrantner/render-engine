@@ -1,6 +1,9 @@
 //! Renders frames of moenarch-games/shooter (#105) headless to PNG, and with `--time` uses them
 //! as a fixed workload for the light assignment: GPU time per frame with
 //! `LightAssignment::PerFragment` against `LightAssignment::Clustered` (evidence, not a gate).
+//! With `--bloom` it renders each frame again under HDR bloom (#233, `Bloom::EMISSIVE` and
+//! `Bloom::NATURAL`) next to the plain one, and with `--bloom --time` times the frame with and
+//! without it, the bloom passes on their own, and the chain's memory.
 //!
 //! The fixtures in `tests/fixtures/shooter/` are real frames of a deterministic scripted bot
 //! match (nothing from real players), recorded and promoted with the shooter's own tool at
@@ -18,13 +21,15 @@
 //! cargo run --release --example shooter_frame                      # every fixture → target/shooter_frame/<name>.png
 //! cargo run --release --example shooter_frame -- frame.json        # any promoted frame
 //! cargo run --release --example shooter_frame -- --time            # and the light-assignment timing table
+//! cargo run --release --example shooter_frame -- --bloom           # and <name>.bloom-{emissive,natural}.png
+//! cargo run --release --example shooter_frame -- --bloom --time    # and the bloom timing and memory table
 //! ```
 
 mod fixture;
 
 use render_engine::{
     headless::Headless,
-    renderer::{ClusterConfig, LightAssignment, Viewport},
+    renderer::{Bloom, ClusterConfig, LightAssignment, Viewport},
     world::World,
 };
 use std::path::{Path, PathBuf};
@@ -38,9 +43,15 @@ fn median(mut v: Vec<f64>) -> f64 {
     v[v.len() / 2]
 }
 
+fn p95(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[(v.len() * 95 / 100).min(v.len() - 1)]
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let time = args.iter().any(|a| a == "--time");
+    let bloom = args.iter().any(|a| a == "--bloom");
     let frames: Vec<(String, String)> = match args.iter().find(|a| !a.starts_with("--")) {
         Some(path) => vec![(
             Path::new(path)
@@ -58,27 +69,46 @@ fn main() {
 
     let gpu = Headless::new().expect("a wgpu adapter");
     println!("adapter: {} ({:?})", gpu.adapter.name, gpu.adapter.backend);
-    if time {
+    if time && !bloom {
         println!(
             "\n| frame | instances | point lights | per-fragment ms | clustered ms |\n| --- | ---: | ---: | ---: | ---: |"
         );
     }
+    if time && bloom {
+        println!(
+            "\n{WIDTH}×{HEIGHT}, {TIMED_FRAMES} frames each, GPU ms p50 / p95\n\n| frame | bloom | frame | bloom downsample | bloom upsample | chain MiB |\n| --- | --- | ---: | ---: | ---: | ---: |"
+        );
+    }
+    let variants = [("emissive", Bloom::EMISSIVE), ("natural", Bloom::NATURAL)];
     for (name, json) in frames {
         let mut world = World::new(gpu.renderer());
         let frame = fixture::build(&mut world, &json, WIDTH as f32 / HEIGHT as f32);
-        let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
-        let image = gpu
-            .render(&mut viewport, &world, &frame.scene, &[])
-            .expect("frame");
-        let path = out.join(format!("{name}.png"));
-        image::save_buffer(
-            &path,
-            &image.rgba,
-            image.width,
-            image.height,
-            image::ColorType::Rgba8,
-        )
-        .expect("PNG written");
+        let save = |file: String, bloom: Option<Bloom>| {
+            let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+            viewport.set_bloom(gpu.renderer(), bloom);
+            let image = gpu
+                .render(&mut viewport, &world, &frame.scene, &[])
+                .expect("frame");
+            let path = out.join(file);
+            image::save_buffer(
+                &path,
+                &image.rgba,
+                image.width,
+                image.height,
+                image::ColorType::Rgba8,
+            )
+            .expect("PNG written");
+            path
+        };
+        let path = save(format!("{name}.png"), None);
+        if bloom {
+            for (variant, settings) in variants {
+                let path = save(format!("{name}.bloom-{variant}.png"), Some(settings));
+                if !time {
+                    println!("{name}: bloom {variant} → {}", path.display());
+                }
+            }
+        }
         if !time {
             println!(
                 "{name}: {} instances, {} point lights → {}",
@@ -86,6 +116,34 @@ fn main() {
                 frame.scene.point_lights.len(),
                 path.display()
             );
+            continue;
+        }
+        if bloom {
+            let off = [("off", None)];
+            let on = variants.map(|(v, s)| (v, Some(s)));
+            for (variant, settings) in off.into_iter().chain(on) {
+                let mut v = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+                v.set_bloom(gpu.renderer(), settings);
+                let times = gpu
+                    .gpu_frame_times(&mut v, &mut world, &frame.scene, &[], TIMED_FRAMES, None)
+                    .expect("GPU timestamps");
+                let labels = v.pass_labels();
+                let pass = |label| {
+                    let Some(i) = labels.iter().position(|l| *l == label) else {
+                        return "–".to_string();
+                    };
+                    let t: Vec<f64> = times.passes.iter().map(|p| p[i]).collect();
+                    format!("{:.3} / {:.3}", median(t.clone()), p95(t))
+                };
+                println!(
+                    "| {name} | {variant} | {:.3} / {:.3} | {} | {} | {:.2} |",
+                    median(times.total.clone()),
+                    p95(times.total),
+                    pass("bloom downsample"),
+                    pass("bloom upsample"),
+                    v.memory().bloom_texture_bytes as f64 / (1 << 20) as f64
+                );
+            }
             continue;
         }
         let mut ms = |assignment| {

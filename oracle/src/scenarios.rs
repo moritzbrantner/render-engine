@@ -5,6 +5,7 @@ use crate::content::{Assets, Geometry, Material, MeshInstance, OverlayImageRef};
 use render_engine::glam::{Quat, Vec2, Vec3, Vec4};
 use render_engine::material::{AlphaMode, Sampler, TextureData};
 use render_engine::mesh::Shape;
+use render_engine::renderer::Bloom;
 use render_engine::scene::{
     Ambient, Camera, Cubemap, DayCycle, EnvironmentMap, Fog, FogFalloff, LightShadows, Moon,
     OverlayQuad, PointLight, RAW_SUNLIGHT, Scene, ShadowFilter, ShadowMapSizes, Sky, SpotLight,
@@ -122,6 +123,7 @@ pub fn all() -> Vec<Scenario> {
     all.extend(sky_day_cycle());
     all.push(hud_overlay());
     all.push(hud_overlay_shapes());
+    all.extend(bloom());
     all
 }
 
@@ -993,6 +995,145 @@ const IBL_INTENSITY: f32 = 2000.0;
 /// The `sun_shadows` scene at a noon exposure (EV100 10.5, bright highlights on the gold box)
 /// and three stops dimmer (EV100 13.5, dusk-like shadows near black), each with Tony McMapface and
 /// AgX: the shoulder and the toe of both LUT operators.
+/// The viewport's HDR bloom per scenario (`Viewport::set_bloom`, a Bevy `Bloom` component on the
+/// camera): only the `bloom` scenarios have one.
+pub fn bloom_settings(name: &str) -> Option<Bloom> {
+    match name {
+        "bloom_natural" => Some(Bloom::NATURAL),
+        "bloom_emissive" => Some(Bloom::EMISSIVE),
+        _ => None,
+    }
+}
+
+/// `bloom_natural` and `bloom_emissive` (#233): a dusk courtyard with a torch (a flame over a
+/// post, with its point light), a blue spell orb with its light, glowing runes on the wall and a
+/// pale stone block in the low sun, under Bevy's `Bloom::NATURAL` and the restrained
+/// `Bloom::EMISSIVE` (threshold 1, additive). At the frame's exposure the flame and the orb are
+/// far above 1, the runes a little, and the sunlit block below it, so only the emissive parts
+/// glow under the threshold.
+pub fn bloom() -> [Scenario; 2] {
+    let stone = |base_color, perceptual_roughness| Material {
+        base_color,
+        perceptual_roughness,
+        ..Material::default()
+    };
+    let glow = |emissive| Material {
+        base_color: Vec3::ZERO,
+        emissive,
+        ..Material::default()
+    };
+    let sphere = |radius| Shape::Sphere {
+        radius,
+        sectors: 32,
+        stacks: 16,
+    };
+    let objects = || {
+        let mut objects = vec![
+            MeshInstance::new(
+                Shape::Plane(Vec2::splat(20.0)),
+                Vec3::ZERO,
+                stone(rgb(0.12, 0.11, 0.10), 0.9),
+            ),
+            MeshInstance::new(
+                Shape::Cuboid(Vec3::new(10.0, 4.0, 0.4)),
+                Vec3::new(0.0, 2.0, -3.0),
+                stone(rgb(0.25, 0.23, 0.21), 0.85),
+            ),
+            // The torch: a wooden post and its flame.
+            MeshInstance::new(
+                Shape::Cuboid(Vec3::new(0.12, 1.6, 0.12)),
+                Vec3::new(-2.2, 0.8, 0.0),
+                stone(rgb(0.20, 0.12, 0.06), 0.8),
+            ),
+            MeshInstance::new(
+                sphere(0.16),
+                Vec3::new(-2.2, 1.75, 0.0),
+                glow(rgb(2400.0, 1100.0, 300.0)),
+            ),
+            // The spell orb.
+            MeshInstance::new(
+                sphere(0.25),
+                Vec3::new(1.8, 1.3, 0.6),
+                glow(rgb(300.0, 900.0, 3000.0)),
+            ),
+            // The block in the low sun.
+            MeshInstance::new(
+                Shape::Cuboid(Vec3::ONE),
+                Vec3::new(0.2, 0.5, 1.0),
+                stone(rgb(0.80, 0.78, 0.74), 0.7),
+            )
+            .rotated(Quat::from_rotation_y(25f32.to_radians())),
+        ];
+        // Runes on the wall.
+        objects.extend((0..3).map(|i| {
+            MeshInstance::new(
+                Shape::Cuboid(Vec3::new(0.5, 0.08, 0.02)),
+                Vec3::new(-0.6 + 0.6 * i as f32, 2.6 - 0.25 * i as f32, -2.79),
+                glow(rgb(60.0, 500.0, 400.0)),
+            )
+        }));
+        objects
+    };
+    let scene = Scene {
+        camera: Camera {
+            eye: Vec3::new(0.0, 2.2, 7.5),
+            target: Vec3::new(0.0, 1.1, 0.0),
+            fov_y: 45f32.to_radians(),
+            near: 0.1,
+            ev100: 7.0,
+            shadow_filter: ShadowFilter::Hardware2x2,
+            tonemapping: Tonemapping::TonyMcMapface,
+        },
+        clear_color: rgb(0.02, 0.03, 0.06),
+        sun: Some(Sun {
+            direction: Vec3::new(-0.6, -0.35, -0.5).normalize(),
+            color: rgb(1.0, 0.7, 0.45),
+            illuminance: 600.0,
+            shadows: Some(SunShadows::single_cascade(20.0)),
+        }),
+        moon: None,
+        sky: None,
+        ambient: Ambient {
+            color: rgb(0.6, 0.7, 1.0),
+            brightness: 40.0,
+        },
+        point_lights: vec![
+            PointLight {
+                position: Vec3::new(-2.2, 1.75, 0.0),
+                color: rgb(1.0, 0.55, 0.2),
+                intensity: 2000.0,
+                range: 8.0,
+                radius: 0.16,
+                shadows: None,
+            },
+            PointLight {
+                position: Vec3::new(1.8, 1.3, 0.6),
+                color: rgb(0.3, 0.55, 1.0),
+                intensity: 1500.0,
+                range: 8.0,
+                radius: 0.25,
+                shadows: None,
+            },
+        ],
+        spot_lights: Vec::new(),
+        shadow_maps: ShadowMapSizes::default(),
+        environment: None,
+        fog: None,
+        overlay: Vec::new(),
+        time: 0.0,
+    };
+    ["bloom_natural", "bloom_emissive"].map(|name| Scenario {
+        name,
+        capability: "HDR bloom",
+        feature: Feature::Tonemap,
+        width: 1280,
+        height: 720,
+        objects: objects(),
+        assets: Default::default(),
+        scene: scene.clone(),
+    })
+}
+
 pub fn tonemap_range() -> [Scenario; 4] {
     [
         ("tonemap_range_noon_tony", 10.5, Tonemapping::TonyMcMapface),
