@@ -29,6 +29,7 @@ mod ssao;
 mod stagger;
 mod textures;
 mod viewport;
+mod warm_up;
 
 pub(crate) use bindings::TrackedPass;
 pub use bindings::{EncodeWork, StateCalls};
@@ -46,6 +47,7 @@ pub(crate) use viewport::Growable;
 pub use viewport::{
     Culling, GpuCullingUnsupported, MIN_RENDER_SCALE, PrepareWork, Viewport, ViewportMemory,
 };
+pub use warm_up::Warmup;
 
 use crate::{particle_pass::ParticlePipelines, particle_sim::SimPipelines, sky::SkyPipelines};
 
@@ -86,14 +88,15 @@ pub struct Renderer {
     overlay_pipeline: wgpu::RenderPipeline,
     /// Indexed by [`pipelines::shadow_pipeline_index`]: sun cascades (orthographic, unclipped depth)
     /// and spot/point views (perspective, clipped depth, as in Bevy), per face variant, opaque
-    /// or cut out by alpha.
-    shadow_pipelines: Vec<wgpu::RenderPipeline>,
-    /// Indexed by `face * 3 + phase`.
-    lit_pipelines: Vec<wgpu::RenderPipeline>,
+    /// or cut out by alpha. Like every [`warm_up::LazyPipelines`], each compiles on first use
+    /// or in [`Renderer::warm_up`] (#245).
+    shadow_pipelines: warm_up::LazyPipelines,
+    /// The reference path's, indexed by [`pipelines::lit_pipeline_index`].
+    lit_pipelines: warm_up::LazyPipelines,
     /// The water part's, indexed by face variant (`pipelines::water_pipelines`).
-    water_pipelines: Vec<wgpu::RenderPipeline>,
+    water_pipelines: warm_up::LazyPipelines,
     /// Indexed by [`pipelines::tonemap_index`]: per operator, then the same scaled (#203).
-    tonemap_pipelines: [wgpu::RenderPipeline; 6],
+    tonemap_pipelines: warm_up::LazyPipelines,
     shadow_sampler: wgpu::Sampler,
     /// Bevy's non-comparison shadow sampler for the soft-shadow blocker search.
     shadow_linear_sampler: wgpu::Sampler,
@@ -104,8 +107,12 @@ pub struct Renderer {
     tony_mc_mapface_lut: wgpu::TextureView,
     agx_lut: wgpu::TextureView,
     lut_sampler: wgpu::Sampler,
-    /// The atmosphere's LUT, environment and fullscreen passes.
-    sky: SkyPipelines,
+    /// The atmosphere's LUT, environment and fullscreen passes, compiled by the first frame
+    /// with a sky (#245).
+    sky: std::sync::OnceLock<SkyPipelines>,
+    /// The atmosphere LUTs' sampler (`SkyPipelines::lut_sampler`'s twin), bound in every
+    /// lighting group whether or not the scene has a sky.
+    atmosphere_lut_sampler: wgpu::Sampler,
     /// A 1² transmittance LUT bound when the scene has no sky.
     no_transmittance: wgpu::TextureView,
     /// A 1² one-layer array bound for the water reflections while a viewport has none (#228).
@@ -149,5 +156,11 @@ impl Renderer {
 
     pub(crate) fn sim_pipelines(&self) -> &SimPipelines {
         &self.sim
+    }
+
+    /// The sky's pipelines, compiled on first use.
+    pub(crate) fn sky(&self) -> &SkyPipelines {
+        self.sky
+            .get_or_init(|| SkyPipelines::new(&self.device, &self.queue))
     }
 }

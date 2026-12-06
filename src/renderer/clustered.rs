@@ -30,9 +30,11 @@ use super::{
     lights::LocalLights,
     pipelines,
     viewport::{PrepareWork, Viewport},
+    warm_up::LazyPipelines,
 };
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, UVec4, Vec3, Vec4};
+use std::sync::Arc;
 
 /// The grid and the overflow limit of [`LightAssignment::Clustered`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,9 +125,9 @@ struct ViewLight {
 /// The clustered path's per-viewport state.
 pub(super) struct ClusteredLights {
     pub(super) config: ClusterConfig,
-    pub(super) pipelines: Vec<wgpu::RenderPipeline>,
+    pub(super) pipelines: Arc<LazyPipelines>,
     /// The water part's, by face variant.
-    pub(super) water_pipelines: Vec<wgpu::RenderPipeline>,
+    pub(super) water_pipelines: Arc<LazyPipelines>,
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     table: Growable,
@@ -223,13 +225,14 @@ impl ClusteredLights {
     }
 }
 
-/// The clustered path's bind group layout and lit pipelines. The default (non-diagnostic) set is
-/// compiled once per [`Renderer`], by the first viewport that needs it, and shared.
+/// The clustered path's bind group layout, module and lit pipelines. The default (non-diagnostic)
+/// set is created once per [`Renderer`], by the first viewport that needs it, and shared; its
+/// pipelines compile on first use (#245).
 #[derive(Clone)]
 pub(super) struct ClusteredPipelines {
     layout: wgpu::BindGroupLayout,
-    pipelines: Vec<wgpu::RenderPipeline>,
-    water_pipelines: Vec<wgpu::RenderPipeline>,
+    pub(super) pipelines: Arc<LazyPipelines>,
+    pub(super) water_pipelines: Arc<LazyPipelines>,
 }
 
 impl ClusteredPipelines {
@@ -289,8 +292,12 @@ impl ClusteredPipelines {
             ],
             immediate_size: 0,
         });
-        let pipelines =
-            pipelines::lit_pipelines(device, &pipeline_layout, &shader, super::SAMPLE_COUNT);
+        let pipelines = Arc::new(pipelines::lit_pipelines(
+            device,
+            &pipeline_layout,
+            &shader,
+            super::SAMPLE_COUNT,
+        ));
         let water_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("water clustered"),
             bind_group_layouts: &[
@@ -301,7 +308,7 @@ impl ClusteredPipelines {
             ],
             immediate_size: 0,
         });
-        let water_pipelines = pipelines::water_pipelines(device, &water_layout, &shader);
+        let water_pipelines = Arc::new(pipelines::water_pipelines(device, &water_layout, &shader));
         Self {
             layout,
             pipelines,

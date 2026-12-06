@@ -211,7 +211,7 @@ struct ViewUniform {
 pub(super) struct SsaoPipelines {
     format: wgpu::TextureFormat,
     /// Indexed by [`prepass_index`].
-    pub(super) prepass: Vec<wgpu::RenderPipeline>,
+    pub(super) prepass: super::warm_up::LazyPipelines,
     /// Bound as the prepass's group 1, which its shaders do not read.
     pub(super) empty_group: wgpu::BindGroup,
     common_layout: wgpu::BindGroupLayout,

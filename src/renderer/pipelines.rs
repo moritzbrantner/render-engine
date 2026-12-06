@@ -4,6 +4,7 @@ use super::{
     DEPTH_FORMAT, HDR_FORMAT, Renderer, SAMPLE_COUNT,
     textures::{load_lut, upload_cube},
     viewport::{OverlayVertex, Phase},
+    warm_up::{Family, LazyPipelines},
 };
 use crate::{
     particle_pass::ParticlePipelines,
@@ -46,7 +47,7 @@ pub(super) fn lit_pipeline_index(skinned: bool, face: usize, phase: Phase) -> us
     (usize::from(skinned) * FACE_VARIANTS + face) * 3 + phase
 }
 
-fn primitive(face: usize) -> wgpu::PrimitiveState {
+pub(super) fn primitive(face: usize) -> wgpu::PrimitiveState {
     wgpu::PrimitiveState {
         front_face: if face & 1 != 0 {
             wgpu::FrontFace::Cw
@@ -70,7 +71,7 @@ fn stream(
 }
 
 /// Positions, normals and the surface attributes (see `world::streams`).
-fn unskinned_streams() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
+pub(super) fn unskinned_streams() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
     [
         stream(12, &streams::POSITIONS[..]),
         stream(12, &streams::NORMALS[..]),
@@ -82,7 +83,7 @@ fn unskinned_streams() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
 }
 
 /// The unskinned streams plus the joints and weights.
-fn skinned_streams() -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
+pub(super) fn skinned_streams() -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
     let mut streams_list = unskinned_streams().to_vec();
     streams_list.push(stream(
         std::mem::size_of::<crate::world::SkinVertex>(),
@@ -91,8 +92,23 @@ fn skinned_streams() -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
     streams_list
 }
 
+/// An opaque caster's shadow streams: its positions (and joints and weights), the normal and
+/// surface streams' slots left empty (#174).
+pub(super) fn opaque_shadow_streams(
+    skinned: bool,
+) -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
+    let all = if skinned {
+        skinned_streams()
+    } else {
+        unskinned_streams().to_vec()
+    };
+    let mut streams_list = vec![all[0].clone(), None, None];
+    streams_list.extend(all[3..].iter().cloned());
+    streams_list
+}
+
 /// Reverse Z everywhere: nearer is larger.
-fn depth(write: bool) -> wgpu::DepthStencilState {
+pub(super) fn depth(write: bool) -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {
         format: DEPTH_FORMAT,
         depth_write_enabled: Some(write),
@@ -104,73 +120,31 @@ fn depth(write: bool) -> wgpu::DepthStencilState {
 /// The main-pass pipelines over `layout` and `shader`, indexed by [`lit_pipeline_index`]: the
 /// reference path's (three bind groups) or `LightAssignment::Clustered`'s (a fourth for its
 /// cluster tables), with `samples` per pixel (the main pass's [`SAMPLE_COUNT`]; 1 for the water
-/// reflections, #228).
+/// reflections, #228). Each compiles on first use (#245).
 pub(super) fn lit_pipelines(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     samples: u32,
-) -> Vec<wgpu::RenderPipeline> {
-    let (unskinned, skinned_buffers) = (unskinned_streams(), skinned_streams());
-    let mut pipelines = Vec::new();
-    for (skinned, face) in [false, true]
-        .into_iter()
-        .flat_map(|s| (0..FACE_VARIANTS).map(move |f| (s, f)))
-    {
-        for phase in [Phase::Opaque, Phase::Mask, Phase::Blend] {
-            let blend = phase == Phase::Blend;
-            let buffers: &[Option<wgpu::VertexBufferLayout<'_>>] = if skinned {
-                &skinned_buffers
-            } else {
-                &unskinned
-            };
-            pipelines.push(
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("lit"),
-                    layout: Some(layout),
-                    vertex: wgpu::VertexState {
-                        module: shader,
-                        entry_point: Some(if skinned { "lit_skinned_vs" } else { "lit_vs" }),
-                        compilation_options: Default::default(),
-                        buffers,
-                    },
-                    primitive: primitive(face),
-                    // Blended fragments test depth but do not write it (Bevy).
-                    depth_stencil: Some(depth(!blend)),
-                    multisample: wgpu::MultisampleState {
-                        count: samples,
-                        ..Default::default()
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: shader,
-                        entry_point: Some(if phase == Phase::Mask {
-                            "lit_masked_fs"
-                        } else {
-                            "lit_fs"
-                        }),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: HDR_FORMAT,
-                            blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                }),
-            );
-        }
-    }
-    pipelines
+) -> LazyPipelines {
+    LazyPipelines::new(
+        device,
+        shader,
+        Family::Lit {
+            layout: layout.clone(),
+            samples,
+        },
+    )
 }
 
 /// The ambient occlusion prepass's pipelines (#232), indexed by `ssao::prepass_index`: the lit
 /// vertex stages, single-sampled, writing depth and the world normal (Bevy's depth and normal
-/// prepass). Group 1 is `empty_layout`: the prepass reads no lighting.
+/// prepass). Group 1 is `empty_layout`: the prepass reads no lighting. Each compiles on first
+/// use (#245).
 pub(super) fn prepass_pipelines(
     renderer: &Renderer,
     empty_layout: &wgpu::BindGroupLayout,
-) -> Vec<wgpu::RenderPipeline> {
+) -> LazyPipelines {
     let device = &renderer.device;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ssao prepass"),
@@ -185,51 +159,7 @@ pub(super) fn prepass_pipelines(
         ],
         immediate_size: 0,
     });
-    let (unskinned, skinned_buffers) = (unskinned_streams(), skinned_streams());
-    let mut pipelines = Vec::new();
-    for skinned in [false, true] {
-        for face in 0..FACE_VARIANTS {
-            for masked in [false, true] {
-                let buffers: &[Option<wgpu::VertexBufferLayout<'_>>] = if skinned {
-                    &skinned_buffers
-                } else {
-                    &unskinned
-                };
-                pipelines.push(
-                    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                        label: Some("ssao prepass"),
-                        layout: Some(&layout),
-                        vertex: wgpu::VertexState {
-                            module: &shader,
-                            entry_point: Some(if skinned { "lit_skinned_vs" } else { "lit_vs" }),
-                            compilation_options: Default::default(),
-                            buffers,
-                        },
-                        primitive: primitive(face),
-                        depth_stencil: Some(depth(true)),
-                        multisample: wgpu::MultisampleState::default(),
-                        fragment: Some(wgpu::FragmentState {
-                            module: &shader,
-                            entry_point: Some(if masked {
-                                "prepass_masked_fs"
-                            } else {
-                                "prepass_fs"
-                            }),
-                            compilation_options: Default::default(),
-                            targets: &[Some(wgpu::ColorTargetState {
-                                format: super::ssao::NORMAL_FORMAT,
-                                blend: None,
-                                write_mask: wgpu::ColorWrites::ALL,
-                            })],
-                        }),
-                        multiview_mask: None,
-                        cache: None,
-                    }),
-                );
-            }
-        }
-    }
-    pipelines
+    LazyPipelines::new(device, &shader, Family::Prepass { layout })
 }
 
 /// The main pass's module: `lit` (`lit.wgsl`, or its clustered variant) followed by the water
@@ -253,50 +183,20 @@ pub(crate) const WATER_VOLUME_SOURCE: &str = include_str!("../shaders/water_volu
 
 /// The water part's pipelines over `layout` (the lit layout with the water lighting group as
 /// group 1) and `shader` ([`lit_source`]), indexed by face variant: depth tested but not
-/// written, writing the surface's whole colour (it reads what is behind it itself).
+/// written, writing the surface's whole colour (it reads what is behind it itself). Each
+/// compiles on first use (#245).
 pub(super) fn water_pipelines(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
-) -> Vec<wgpu::RenderPipeline> {
-    let buffers = unskinned_streams();
-    (0..FACE_VARIANTS)
-        .map(|face| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("water"),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: shader,
-                    entry_point: Some("lit_vs"),
-                    compilation_options: Default::default(),
-                    buffers: &buffers,
-                },
-                // Both faces: the underside is the surface seen from inside a water volume
-                // (#230); without one `water_fs` discards it unless the material is double-sided.
-                primitive: wgpu::PrimitiveState {
-                    cull_mode: None,
-                    ..primitive(face)
-                },
-                depth_stencil: Some(depth(false)),
-                multisample: wgpu::MultisampleState {
-                    count: SAMPLE_COUNT,
-                    ..Default::default()
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: shader,
-                    entry_point: Some("water_fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: HDR_FORMAT,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        })
-        .collect()
+) -> LazyPipelines {
+    LazyPipelines::new(
+        device,
+        shader,
+        Family::Water {
+            layout: layout.clone(),
+        },
+    )
 }
 
 /// The underwater part's fullscreen draws (#230, `water.wgsl`), in order: with dual-source
@@ -681,15 +581,6 @@ impl Renderer {
                     count: None,
                 }],
             });
-        let (unskinned_streams, skinned_streams) = (unskinned_streams(), skinned_streams());
-        let vertex_streams = |skinned: bool| -> &[Option<wgpu::VertexBufferLayout<'_>>] {
-            if skinned {
-                &skinned_streams
-            } else {
-                &unskinned_streams
-            }
-        };
-
         let shadow_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("shadow"),
@@ -707,75 +598,19 @@ impl Renderer {
             bind_group_layouts: &[Some(&frame_layout), Some(&shadow_view_layout)],
             immediate_size: 0,
         });
-        let opaque_streams = |skinned: bool| -> Vec<Option<wgpu::VertexBufferLayout<'_>>> {
-            let all = vertex_streams(skinned);
-            let mut streams_list = vec![all[0].clone(), None, None];
-            streams_list.extend(all[3..].iter().cloned());
-            streams_list
-        };
         // Unclipped depth like Bevy's directional shadow views: natively where the device has
         // `DEPTH_CLIP_CONTROL`, else clamped in a fragment shader (see `lit.wgsl`).
-        let unclipped_depth = device
-            .features()
-            .contains(wgpu::Features::DEPTH_CLIP_CONTROL);
-        let mut shadow_pipelines = Vec::new();
-        for (skinned, local) in [(false, false), (false, true), (true, false), (true, true)] {
-            for face in 0..FACE_VARIANTS {
-                for masked in [false, true] {
-                    let emulated = !local && !unclipped_depth;
-                    let fragment = match (emulated, masked) {
-                        (false, false) => None,
-                        (false, true) => Some("shadow_masked_fs"),
-                        (true, false) => Some("shadow_emulated_fs"),
-                        (true, true) => Some("shadow_emulated_masked_fs"),
-                    };
-                    let opaque = opaque_streams(skinned);
-                    shadow_pipelines.push(device.create_render_pipeline(
-                        &wgpu::RenderPipelineDescriptor {
-                            label: Some(if local { "local shadow" } else { "sun shadow" }),
-                            layout: Some(if masked {
-                                &shadow_pipeline_layout
-                            } else {
-                                &opaque_shadow_layout
-                            }),
-                            vertex: wgpu::VertexState {
-                                module: &shader,
-                                entry_point: Some(match (masked, emulated, skinned) {
-                                    (true, false, false) => "shadow_vs",
-                                    (true, true, false) => "shadow_emulated_vs",
-                                    (true, false, true) => "shadow_skinned_vs",
-                                    (true, true, true) => "shadow_emulated_skinned_vs",
-                                    (false, false, false) => "shadow_opaque_vs",
-                                    (false, true, false) => "shadow_opaque_emulated_vs",
-                                    (false, false, true) => "shadow_opaque_skinned_vs",
-                                    (false, true, true) => "shadow_opaque_emulated_skinned_vs",
-                                }),
-                                compilation_options: Default::default(),
-                                buffers: if masked {
-                                    vertex_streams(skinned)
-                                } else {
-                                    &opaque
-                                },
-                            },
-                            primitive: wgpu::PrimitiveState {
-                                unclipped_depth: !local && unclipped_depth,
-                                ..primitive(face)
-                            },
-                            depth_stencil: Some(depth(true)),
-                            multisample: wgpu::MultisampleState::default(),
-                            fragment: fragment.map(|entry_point| wgpu::FragmentState {
-                                module: &shader,
-                                entry_point: Some(entry_point),
-                                compilation_options: Default::default(),
-                                targets: &[],
-                            }),
-                            multiview_mask: None,
-                            cache: None,
-                        },
-                    ));
-                }
-            }
-        }
+        let shadow_pipelines = LazyPipelines::new(
+            device,
+            &shader,
+            Family::Shadow {
+                masked: shadow_pipeline_layout,
+                opaque: opaque_shadow_layout,
+                unclipped_depth: device
+                    .features()
+                    .contains(wgpu::Features::DEPTH_CLIP_CONTROL),
+            },
+        );
 
         let lit_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("lit"),
@@ -838,39 +673,15 @@ impl Renderer {
                 bind_group_layouts: &[Some(&tonemap_layout)],
                 immediate_size: 0,
             });
-        // Per operator, at the output's size and then scaled (`tonemap_index`).
-        let tonemap_pipelines = std::array::from_fn(|i| {
-            let constants = [("METHOD", (i % 3) as f64)];
-            let (vs, fs) = if i < 3 {
-                ("tonemap_vs", "tonemap_fs")
-            } else {
-                ("tonemap_scaled_vs", "tonemap_scaled_fs")
-            };
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("tonemap"),
-                layout: Some(&tonemap_pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &tonemap_shader,
-                    entry_point: Some(vs),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &tonemap_shader,
-                    entry_point: Some(fs),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &constants,
-                        ..Default::default()
-                    },
-                    targets: &[Some(HDR_FORMAT.into())],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
+        // Per operator, at the output's size and then scaled (`tonemap_index`), each compiled
+        // on first use (#245).
+        let tonemap_pipelines = LazyPipelines::new(
+            device,
+            &tonemap_shader,
+            Family::Tonemap {
+                layout: tonemap_pipeline_layout,
+            },
+        );
         let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("blit"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -1024,7 +835,8 @@ impl Renderer {
             tony_mc_mapface_lut: load_lut(device, queue, TONY_MC_MAPFACE_LUT),
             agx_lut: load_lut(device, queue, AGX_LUT),
             lut_sampler,
-            sky: SkyPipelines::new(device, queue),
+            sky: std::sync::OnceLock::new(),
+            atmosphere_lut_sampler: SkyPipelines::lut_sampler(device),
             particles,
             sim: SimPipelines::new(device),
             clustered_pipelines: std::sync::OnceLock::new(),

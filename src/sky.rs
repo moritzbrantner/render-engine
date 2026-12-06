@@ -396,6 +396,17 @@ pub(crate) struct SkyPipelines {
 }
 
 impl SkyPipelines {
+    /// The atmosphere LUTs' sampler: linear, clamped, nearest between mips.
+    pub(crate) fn lut_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+        device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("atmosphere lut"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        })
+    }
+
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         use Entry::*;
         let compute_stage = wgpu::ShaderStages::COMPUTE;
@@ -645,13 +656,7 @@ impl SkyPipelines {
             cache: None,
         });
 
-        let lut_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("atmosphere lut"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        let lut_sampler = Self::lut_sampler(device);
         let medium_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("scattering medium"),
             mag_filter: wgpu::FilterMode::Linear,

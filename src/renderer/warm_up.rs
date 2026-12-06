@@ -1,0 +1,491 @@
+//! Pipeline variants compiled on first use, and the warm-up that compiles them ahead (#245).
+//!
+//! Each family of main-pass, water, shadow, prepass and tone-mapping pipelines is a
+//! [`LazyPipelines`] (the particle pass, the sky and the underwater part compile alike, on their
+//! own): creating it compiles nothing, and a variant compiles when a frame first
+//! draws with it or when the consumer names it in a [`Warmup`]. A game that never draws a
+//! skinned, double-sided or water variant never compiles one, and a cold driver shader cache
+//! costs only what the scene uses.
+
+use super::{
+    HDR_FORMAT, Renderer, SAMPLE_COUNT, Viewport,
+    pipelines::{FACE_VARIANTS, lit_pipeline_index, shadow_pipeline_index, tonemap_index},
+    ssao::prepass_index,
+    viewport::Phase,
+};
+use crate::{material::AlphaMode, world::World};
+use std::sync::OnceLock;
+
+/// The pipeline variants [`Renderer::warm_up`] compiles before their first draw. Rigid,
+/// single-sided, opaque draws, the sun's shadows and the viewport's tone mapping are always
+/// included; each flag adds the variants of one kind of draw, crossed with the others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Warmup {
+    /// Skinned meshes (`MeshData::joints`).
+    pub skinned: bool,
+    /// Instances with a mirroring transform (a negative determinant).
+    pub mirrored: bool,
+    /// Double-sided materials.
+    pub double_sided: bool,
+    /// Alpha-masked materials (`AlphaMode::Mask`).
+    pub masked: bool,
+    /// Blended materials (`AlphaMode::Blend`).
+    pub blended: bool,
+    /// Water materials (`World::add_water_material`), and the water reflections' pipelines
+    /// where the viewport has them on.
+    pub water: bool,
+    /// The camera inside a water volume (`Viewport::set_water_volume`).
+    pub underwater: bool,
+    /// Spot and point light shadows as well as the sun's.
+    pub local_shadows: bool,
+    /// Particle emitters: every blend, shaded and soft variant of the particle pass.
+    pub particles: bool,
+    /// A `Scene::sky`: the atmosphere's LUT, environment and sky passes.
+    pub sky: bool,
+}
+
+impl Warmup {
+    /// Every variant: what `Renderer::new` and `Viewport::new` compiled before #245.
+    pub const ALL: Self = Self {
+        skinned: true,
+        mirrored: true,
+        double_sided: true,
+        masked: true,
+        blended: true,
+        water: true,
+        underwater: true,
+        local_shadows: true,
+        particles: true,
+        sky: true,
+    };
+
+    /// The variants `world`'s meshes, materials, emitters and retained instances can draw with:
+    /// skinned meshes, mirrored retained instances, double-sided, masked, blended and water
+    /// materials, particles. Listed instances, the sky, the camera underwater and local shadows
+    /// are the scene's: set `mirrored`, `sky`, `underwater` and `local_shadows` on top where the
+    /// game draws them.
+    pub fn of(world: &World) -> Self {
+        let (skinned, mirrored) = world.skinned_and_mirrored();
+        let mut warmup = Self {
+            skinned,
+            mirrored,
+            particles: world.has_emitters(),
+            ..Self::default()
+        };
+        for gpu in world.materials() {
+            warmup.water |= gpu.water;
+            warmup.double_sided |= gpu.material.double_sided;
+            match gpu.material.alpha_mode {
+                AlphaMode::Opaque => {}
+                AlphaMode::Mask(_) => warmup.masked = true,
+                AlphaMode::Blend => warmup.blended = true,
+            }
+        }
+        warmup
+    }
+}
+
+/// What a [`LazyPipelines`] family compiles, and over which layouts.
+pub(super) enum Family {
+    /// The main pass's draws, indexed by [`lit_pipeline_index`], with `samples` per pixel (the
+    /// main pass's [`SAMPLE_COUNT`]; 1 for the water reflections, #228).
+    Lit {
+        layout: wgpu::PipelineLayout,
+        samples: u32,
+    },
+    /// The water part's draws, indexed by face variant.
+    Water { layout: wgpu::PipelineLayout },
+    /// Shadow casters, indexed by [`shadow_pipeline_index`]: masked casters over `masked`,
+    /// opaque ones over `opaque` (no material group, #174).
+    Shadow {
+        masked: wgpu::PipelineLayout,
+        opaque: wgpu::PipelineLayout,
+        unclipped_depth: bool,
+    },
+    /// The ambient occlusion's depth and normal prepass (#232), indexed by [`prepass_index`].
+    Prepass { layout: wgpu::PipelineLayout },
+    /// Tone mapping, indexed by [`tonemap_index`].
+    Tonemap { layout: wgpu::PipelineLayout },
+}
+
+impl Family {
+    fn len(&self) -> usize {
+        match self {
+            Family::Lit { .. } => 2 * FACE_VARIANTS * 3,
+            Family::Water { .. } => FACE_VARIANTS,
+            Family::Shadow { .. } => 4 * FACE_VARIANTS * 2,
+            Family::Prepass { .. } => 2 * FACE_VARIANTS * 2,
+            Family::Tonemap { .. } => 6,
+        }
+    }
+}
+
+/// A family of render pipelines over one shader module, each compiled on its first
+/// [`LazyPipelines::get`] (a draw) or [`LazyPipelines::warm`] (a warm-up), never before.
+pub(super) struct LazyPipelines {
+    device: wgpu::Device,
+    shader: wgpu::ShaderModule,
+    family: Family,
+    slots: Box<[OnceLock<wgpu::RenderPipeline>]>,
+}
+
+impl LazyPipelines {
+    pub(super) fn new(device: &wgpu::Device, shader: &wgpu::ShaderModule, family: Family) -> Self {
+        Self {
+            device: device.clone(),
+            shader: shader.clone(),
+            slots: (0..family.len()).map(|_| OnceLock::new()).collect(),
+            family,
+        }
+    }
+
+    /// Variant `index`, compiled now if this is its first use.
+    pub(super) fn get(&self, index: usize) -> &wgpu::RenderPipeline {
+        self.slots[index].get_or_init(|| self.create(index))
+    }
+
+    /// Compiles variant `index` unless it is; whether this call compiled it.
+    pub(super) fn warm(&self, index: usize) -> bool {
+        let mut compiled = false;
+        self.slots[index].get_or_init(|| {
+            compiled = true;
+            self.create(index)
+        });
+        compiled
+    }
+
+    /// How many variants are compiled.
+    pub(super) fn compiled(&self) -> usize {
+        self.slots.iter().filter(|s| s.get().is_some()).count()
+    }
+
+    fn create(&self, index: usize) -> wgpu::RenderPipeline {
+        use super::pipelines::{
+            depth, opaque_shadow_streams, primitive, skinned_streams, unskinned_streams,
+        };
+        let device = &self.device;
+        let shader = &self.shader;
+        match &self.family {
+            Family::Lit { layout, samples } => {
+                let (skinned, face, phase) = (index / 12, index / 3 % FACE_VARIANTS, index % 3);
+                let (skinned, blend, masked) = (skinned == 1, phase == 2, phase == 1);
+                let streams = if skinned {
+                    skinned_streams()
+                } else {
+                    unskinned_streams().to_vec()
+                };
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("lit"),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module: shader,
+                        entry_point: Some(if skinned { "lit_skinned_vs" } else { "lit_vs" }),
+                        compilation_options: Default::default(),
+                        buffers: &streams,
+                    },
+                    primitive: primitive(face),
+                    // Blended fragments test depth but do not write it (Bevy).
+                    depth_stencil: Some(depth(!blend)),
+                    multisample: wgpu::MultisampleState {
+                        count: *samples,
+                        ..Default::default()
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: shader,
+                        entry_point: Some(if masked { "lit_masked_fs" } else { "lit_fs" }),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: HDR_FORMAT,
+                            blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            }
+            Family::Water { layout } => {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("water"),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module: shader,
+                        entry_point: Some("lit_vs"),
+                        compilation_options: Default::default(),
+                        buffers: &unskinned_streams(),
+                    },
+                    // Both faces: the underside is the surface seen from inside a water volume
+                    // (#230); without one `water_fs` discards it unless the material is
+                    // double-sided.
+                    primitive: wgpu::PrimitiveState {
+                        cull_mode: None,
+                        ..primitive(index)
+                    },
+                    depth_stencil: Some(depth(false)),
+                    multisample: wgpu::MultisampleState {
+                        count: SAMPLE_COUNT,
+                        ..Default::default()
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: shader,
+                        entry_point: Some("water_fs"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: HDR_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            }
+            Family::Shadow {
+                masked: masked_layout,
+                opaque: opaque_layout,
+                unclipped_depth,
+            } => {
+                let masked = index % 2 == 1;
+                let face = index / 2 % FACE_VARIANTS;
+                let local = index / (2 * FACE_VARIANTS) % 2 == 1;
+                let skinned = index / (4 * FACE_VARIANTS) == 1;
+                let emulated = !local && !unclipped_depth;
+                let fragment = match (emulated, masked) {
+                    (false, false) => None,
+                    (false, true) => Some("shadow_masked_fs"),
+                    (true, false) => Some("shadow_emulated_fs"),
+                    (true, true) => Some("shadow_emulated_masked_fs"),
+                };
+                let streams = match (masked, skinned) {
+                    (true, true) => skinned_streams(),
+                    (true, false) => unskinned_streams().to_vec(),
+                    (false, _) => opaque_shadow_streams(skinned),
+                };
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(if local { "local shadow" } else { "sun shadow" }),
+                    layout: Some(if masked { masked_layout } else { opaque_layout }),
+                    vertex: wgpu::VertexState {
+                        module: shader,
+                        entry_point: Some(match (masked, emulated, skinned) {
+                            (true, false, false) => "shadow_vs",
+                            (true, true, false) => "shadow_emulated_vs",
+                            (true, false, true) => "shadow_skinned_vs",
+                            (true, true, true) => "shadow_emulated_skinned_vs",
+                            (false, false, false) => "shadow_opaque_vs",
+                            (false, true, false) => "shadow_opaque_emulated_vs",
+                            (false, false, true) => "shadow_opaque_skinned_vs",
+                            (false, true, true) => "shadow_opaque_emulated_skinned_vs",
+                        }),
+                        compilation_options: Default::default(),
+                        buffers: &streams,
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        unclipped_depth: !local && *unclipped_depth,
+                        ..primitive(face)
+                    },
+                    depth_stencil: Some(depth(true)),
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: fragment.map(|entry_point| wgpu::FragmentState {
+                        module: shader,
+                        entry_point: Some(entry_point),
+                        compilation_options: Default::default(),
+                        targets: &[],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            }
+            Family::Prepass { layout } => {
+                let masked = index % 2 == 1;
+                let face = index / 2 % FACE_VARIANTS;
+                let skinned = index / (2 * FACE_VARIANTS) == 1;
+                let streams = if skinned {
+                    skinned_streams()
+                } else {
+                    unskinned_streams().to_vec()
+                };
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("ssao prepass"),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module: shader,
+                        entry_point: Some(if skinned { "lit_skinned_vs" } else { "lit_vs" }),
+                        compilation_options: Default::default(),
+                        buffers: &streams,
+                    },
+                    primitive: primitive(face),
+                    depth_stencil: Some(depth(true)),
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: shader,
+                        entry_point: Some(if masked {
+                            "prepass_masked_fs"
+                        } else {
+                            "prepass_fs"
+                        }),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: super::ssao::NORMAL_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            }
+            Family::Tonemap { layout } => {
+                let constants = [("METHOD", (index % 3) as f64)];
+                let (vs, fs) = if index < 3 {
+                    ("tonemap_vs", "tonemap_fs")
+                } else {
+                    ("tonemap_scaled_vs", "tonemap_scaled_fs")
+                };
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("tonemap"),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module: shader,
+                        entry_point: Some(vs),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: shader,
+                        entry_point: Some(fs),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &constants,
+                            ..Default::default()
+                        },
+                        targets: &[Some(HDR_FORMAT.into())],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            }
+        }
+    }
+}
+
+/// The sky's pipelines: eight compute passes and the fullscreen draw, compiled together.
+const SKY_PIPELINES: usize = 9;
+
+impl Renderer {
+    /// Compiles now the pipelines `warmup` names for draws into `viewport`, under its light
+    /// assignment, ambient occlusion, water reflections and tone mapping, and returns how many
+    /// it compiled (none when every one already is). Pipelines otherwise compile on the frame
+    /// that first draws with them (#245): call this behind a loading screen so that a variant
+    /// that first appears mid-play (a skinned figure, water coming into view) does not stall
+    /// that frame. Natively the renderer is `Sync`, so it can run on a thread of its own while
+    /// the game loads; a frame that needs a pipeline the warm-up is compiling waits for it.
+    pub fn warm_up(&self, viewport: &Viewport, warmup: &Warmup) -> usize {
+        // The underwater part: a family of its own, compiled whole.
+        let mut compiled = if warmup.underwater && self.underwater_pipelines.get().is_none() {
+            self.underwater_pipelines().draws.len()
+        } else {
+            0
+        };
+        if warmup.sky && self.sky.get().is_none() {
+            self.sky();
+            compiled += SKY_PIPELINES;
+        }
+        if warmup.particles {
+            compiled += self.particles.warm_up();
+        }
+        let mut warm = |set: &LazyPipelines, index: usize| compiled += usize::from(set.warm(index));
+        let skinned: &[bool] = if warmup.skinned {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        let faces: Vec<usize> = (0..FACE_VARIANTS)
+            .filter(|f| (warmup.mirrored || f & 1 == 0) && (warmup.double_sided || f & 2 == 0))
+            .collect();
+        let mut phases = vec![Phase::Opaque];
+        if warmup.masked {
+            phases.push(Phase::Mask);
+        }
+        if warmup.blended {
+            phases.push(Phase::Blend);
+        }
+        let (lit, water) = match &viewport.clustered {
+            Some(c) => (&*c.pipelines, &*c.water_pipelines),
+            None => (&self.lit_pipelines, &self.water_pipelines),
+        };
+        let cutout = warmup.masked || warmup.blended;
+        for &skinned in skinned {
+            for &face in &faces {
+                for &phase in &phases {
+                    warm(lit, lit_pipeline_index(skinned, face, phase));
+                }
+                for local in [false, warmup.local_shadows] {
+                    for masked in [false, cutout] {
+                        warm(
+                            &self.shadow_pipelines,
+                            shadow_pipeline_index(skinned, local, face, masked),
+                        );
+                    }
+                }
+                if viewport.ssao.is_some() {
+                    for masked in [false, warmup.masked] {
+                        warm(
+                            &self.ssao_pipelines().prepass,
+                            prepass_index(skinned, face, masked),
+                        );
+                    }
+                }
+                if warmup.water && viewport.reflections.is_some() {
+                    // The mirrored views draw the opaque and masked phases with the winding
+                    // flipped (`Renderer::encode`).
+                    for &phase in phases.iter().filter(|p| **p != Phase::Blend) {
+                        warm(
+                            &self.reflection_pipelines().lit,
+                            lit_pipeline_index(skinned, face ^ 1, phase),
+                        );
+                    }
+                }
+            }
+        }
+        if warmup.water {
+            for &face in &faces {
+                warm(water, face);
+            }
+        }
+        for scaled in [false, true] {
+            warm(
+                &self.tonemap_pipelines,
+                tonemap_index(viewport.tonemapping, scaled),
+            );
+        }
+        compiled
+    }
+
+    /// How many of the lazily compiled pipelines (#245) this renderer has compiled so far:
+    /// the main pass's, water, shadow, prepass, particle and tone-mapping variants under either
+    /// light assignment, the water reflections', the underwater part's and the sky's. Evidence
+    /// for startup and first-use costs.
+    pub fn compiled_pipelines(&self) -> usize {
+        let mut sets = vec![
+            &self.lit_pipelines,
+            &self.water_pipelines,
+            &self.shadow_pipelines,
+            &self.tonemap_pipelines,
+        ];
+        if let Some(c) = self.clustered_pipelines.get() {
+            sets.extend([&*c.pipelines, &*c.water_pipelines]);
+        }
+        if let Some(r) = self.reflection_pipelines.get() {
+            sets.push(&r.lit);
+        }
+        if let Some(s) = self.ssao_pipelines.get() {
+            sets.push(&s.prepass);
+        }
+        sets.into_iter().map(LazyPipelines::compiled).sum::<usize>()
+            + self.underwater_pipelines.get().map_or(0, |u| u.draws.len())
+            + self.particles.compiled()
+            + self.sky.get().map_or(0, |_| SKY_PIPELINES)
+    }
+}

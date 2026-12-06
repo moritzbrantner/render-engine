@@ -208,6 +208,14 @@ the view from inside matches the surface from above). The helpers are
 Not a Bevy term: Bevy has no water material, so there is no oracle scenario. The contract is
 checked analytically instead (below).
 
+### Pipelines (#245)
+
+A game that draws no water compiles none of its pipelines. The water part's variants compile on
+the first frame that draws a water surface with them, the underwater part's on the first frame
+inside a volume and the reflections' on the first frame with reflections on. `Warmup { water:
+true, underwater: true, .. }` compiles them behind a loading screen instead
+([pipeline compilation and warm-up](consumer-integration.md#pipeline-compilation-and-warm-up-245)).
+
 ## Checks
 
 - `tests/water.rs` (any adapter, CI on lavapipe): a flat unlit bed 0.5 m under still,

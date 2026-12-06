@@ -46,6 +46,8 @@ pub struct Headless {
     pub adapter: wgpu::AdapterInfo,
     /// Everything the adapter offers, whether or not this device enabled it.
     pub adapter_features: wgpu::Features,
+    /// How long [`Renderer::new`] took on this device: startup evidence (#245).
+    pub renderer_creation: std::time::Duration,
     renderer: Renderer,
     timestamps: bool,
 }
@@ -160,8 +162,11 @@ impl Headless {
         }))
         .map_err(Error::Device)?;
         drop(instance);
+        let started = std::time::Instant::now();
         let renderer = Renderer::new(&device, &queue, COLOR_FORMAT);
+        let renderer_creation = started.elapsed();
         Ok(Self {
+            renderer_creation,
             device,
             queue,
             adapter: adapter.get_info(),

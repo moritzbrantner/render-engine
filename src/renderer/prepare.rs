@@ -273,7 +273,7 @@ impl Renderer {
 
         match (&scene.sky, viewport.sky.is_some()) {
             (Some(_), false) => {
-                viewport.sky = Some(SkyTargets::new(device, queue, &self.sky));
+                viewport.sky = Some(SkyTargets::new(device, queue, self.sky()));
                 viewport.work.allocations += 1;
                 lighting_dirty = true;
             }
@@ -287,7 +287,7 @@ impl Renderer {
             targets.prepare(
                 device,
                 queue,
-                &self.sky,
+                self.sky(),
                 sky,
                 &sky_lights,
                 cam,
@@ -576,7 +576,7 @@ impl Renderer {
             },
             wgpu::BindGroupEntry {
                 binding: 10,
-                resource: wgpu::BindingResource::Sampler(&self.sky.lut_sampler),
+                resource: wgpu::BindingResource::Sampler(&self.atmosphere_lut_sampler),
             },
             wgpu::BindGroupEntry {
                 binding: 13,

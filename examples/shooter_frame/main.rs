@@ -29,20 +29,26 @@
 //! cargo run --release --example shooter_frame -- --ssao            # and <name>.ssao-{high,low}.png
 //! cargo run --release --example shooter_frame -- --ssao --time     # and the ambient occlusion timing and memory table
 //! cargo run --release --example shooter_frame -- --ssao --motion   # and motion/<name>.{off,high}.NNN.png
+//! cargo run --release --example shooter_frame -- --startup         # startup and first frames, wall clock (#245)
+//! cargo run --release --example shooter_frame -- --startup --warm-up # the same after Renderer::warm_up
 //! ```
 
 mod fixture;
 
 use render_engine::{
-    glam::Vec3,
+    glam::{Mat4, Vec2, Vec3},
     headless::Headless,
+    material::WaterMaterial,
+    mesh::{MeshData, Shape},
     renderer::{
         AmbientOcclusion, AmbientOcclusionQuality, Bloom, ClusterConfig, LightAssignment, Viewport,
+        Warmup,
     },
     scene::Scene,
-    world::World,
+    world::{Instance, ShadowCasting, World},
 };
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
@@ -99,7 +105,12 @@ fn save_png(path: &Path, image: &render_engine::headless::Frame) {
 }
 
 fn main() {
+    let started = Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--startup") {
+        startup(started, args.iter().any(|a| a == "--warm-up"));
+        return;
+    }
     let time = args.iter().any(|a| a == "--time");
     let bloom = args.iter().any(|a| a == "--bloom");
     let ssao = args.iter().any(|a| a == "--ssao");
@@ -286,4 +297,115 @@ fn main() {
             frame.scene.point_lights.len()
         );
     }
+}
+
+/// Frames `--startup` renders; the water surface appears at [`STARTUP_WATER_FRAME`].
+const STARTUP_FRAMES: usize = 120;
+const STARTUP_WATER_FRAME: usize = 60;
+
+fn elapsed_ms(since: Instant) -> f64 {
+    since.elapsed().as_secs_f64() * 1e3
+}
+
+/// `--startup` (#245): one process's startup on the first fixture, by the wall clock: the
+/// device with `Renderer::new`, `Viewport::new`, the world, then each frame (prepare, encode,
+/// submit and wait for the GPU). A water surface comes into view at frame
+/// [`STARTUP_WATER_FRAME`], so a pipeline first compiled mid-play shows as that frame's spike.
+/// Run it with an empty driver shader cache for a cold start
+/// (`__GL_SHADER_DISK_CACHE_PATH=<empty dir>` on NVIDIA) and again for a warm one.
+fn startup(started: Instant, warm_up: bool) {
+    let t = Instant::now();
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let device_and_renderer = elapsed_ms(t);
+    let renderer = gpu.renderer();
+    let t = Instant::now();
+    let mut viewport = Viewport::new(renderer, WIDTH, HEIGHT);
+    let viewport_ms = elapsed_ms(t);
+    let t = Instant::now();
+    let mut world = World::new(renderer);
+    let (name, json) = fixture::FIXTURES[0];
+    let frame = fixture::build(&mut world, json, WIDTH as f32 / HEIGHT as f32);
+    let camera = &frame.scene.camera;
+    let water = [Instance {
+        mesh: world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(6.0)))),
+        material: world.add_water_material(&WaterMaterial::default()),
+        world_from_local: Mat4::from_translation(camera.eye.lerp(camera.target, 0.5)),
+        skin: None,
+        shadow: ShadowCasting::default(),
+    }];
+    let world_ms = elapsed_ms(t);
+    // With `--warm-up`, what the world can draw plus the water, compiled before the first frame,
+    // as a game would behind its loading screen.
+    let t = Instant::now();
+    let warmed = warm_up.then(|| {
+        renderer.warm_up(
+            &viewport,
+            &Warmup {
+                water: true,
+                ..Warmup::of(&world)
+            },
+        )
+    });
+    let warm_up_ms = elapsed_ms(t);
+    let target = gpu
+        .device
+        .create_texture(&render_engine::wgpu::TextureDescriptor {
+            label: Some("startup target"),
+            size: render_engine::wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: render_engine::wgpu::TextureDimension::D2,
+            format: render_engine::headless::COLOR_FORMAT,
+            usage: render_engine::wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+    let view = target.create_view(&Default::default());
+    let mut frames = Vec::with_capacity(STARTUP_FRAMES);
+    let mut whole = 0.0;
+    let mut first_pipelines = 0;
+    for i in 0..STARTUP_FRAMES {
+        let t = Instant::now();
+        let instances: &[Instance] = if i >= STARTUP_WATER_FRAME {
+            &water
+        } else {
+            &[]
+        };
+        renderer.prepare(&mut viewport, &world, &frame.scene, instances);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        renderer.encode(&mut encoder, &viewport, &world, &view, None);
+        gpu.queue.submit([encoder.finish()]);
+        gpu.device
+            .poll(render_engine::wgpu::PollType::wait_indefinitely())
+            .expect("GPU done");
+        frames.push(elapsed_ms(t));
+        if i == 0 {
+            whole = elapsed_ms(started);
+            first_pipelines = renderer.compiled_pipelines();
+        }
+    }
+    let water_at = STARTUP_WATER_FRAME;
+    println!(
+        "{name}, {} ({:?}): device + Renderer::new {device_and_renderer:.0} ms (Renderer::new {:.0}), \
+         Viewport::new {viewport_ms:.0} ms, world {world_ms:.0} ms, {}first frame {:.0} ms, \
+         startup to the first frame {whole:.0} ms; frames 2–10 max {:.1} ms, frames 30–59 p50 \
+         {:.2} ms; water appears: frame {} {:.1} ms, then p50 {:.2} ms; pipelines compiled by the \
+         first frame {first_pipelines}, by the last {}",
+        gpu.adapter.name,
+        gpu.adapter.backend,
+        gpu.renderer_creation.as_secs_f64() * 1e3,
+        warmed.map_or(String::new(), |n| format!(
+            "warm-up {warm_up_ms:.0} ms ({n} pipelines), "
+        )),
+        frames[0],
+        frames[1..10].iter().copied().fold(0.0, f64::max),
+        median(frames[30..water_at].to_vec()),
+        water_at + 1,
+        frames[water_at],
+        median(frames[water_at + 1..].to_vec()),
+        renderer.compiled_pipelines(),
+    );
 }
