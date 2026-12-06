@@ -95,9 +95,9 @@ let mut viewport = Viewport::new(&renderer, config.width, config.height);
 variants (rigid or skinned × mirrored × double-sided × opaque, masked or blended, under the
 per-fragment and the clustered light assignment), the water and underwater parts, the water
 reflections, the shadow casters, the ambient occlusion prepass, the particle pass, the sky and
-tone mapping each compile on the frame that first draws with them. A game pays at startup only for what its scene uses, which
-matters with a cold driver shader cache (first launch, or after a driver or engine shader
-change) and on a first visit in the browser.
+tone mapping each compile on the frame that first draws with them. A game pays at startup only
+for what its scene uses, which matters with a cold driver shader cache (first launch, or after a
+driver or engine shader change) and on a first visit in the browser.
 
 A variant that first appears mid-play (a skinned figure spawning, water coming into view, the
 camera diving) compiles on that frame. To keep that off the play, name what the game will draw
@@ -134,6 +134,26 @@ std::thread::scope(|s| {
 A frame that needs a pipeline the warm-up thread is compiling waits for that one pipeline. In
 the browser `warm_up` runs on the page's thread like everything else. `Renderer::compiled_pipelines`
 counts the compiled variants, for startup evidence.
+
+`cargo run --release --example shooter_frame -- --startup [--warm-up]` times it on the
+shooter's first fixture: device and `Renderer::new`, `Viewport::new`, each frame by the wall
+clock, and a water surface coming into view at frame 61. On an RTX 3060 Ti (NVIDIA 595.99.02,
+Vulkan), a cold start emptying the driver's cache for each run
+(`__GL_SHADER_DISK_CACHE_PATH=<empty dir>`), on a machine shared with other builds (load 8–30 on
+16 threads, so the spread is wide), in milliseconds:
+
+| | `Renderer::new` | `Viewport::new` | warm-up | first frame | startup to the first frame | water's first frame |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| before (805fbe9), cold | 2 928–23 909 | 1 856–9 080 | – | 12–79 | 5 123–35 291 | 1–4 |
+| lazy, cold | 140–942 | 13–83 | – | 806–4 400 | 1 432–7 866 | 531–2 179 |
+| lazy with `--warm-up`, cold | 141–254 | 13 | 1 320–1 780 | 7–8 | 1 797–2 823 | 0.7–0.8 |
+| before, warm | 184–260 | 92–140 | – | 7–10 | 563–869 | 0.8–1.0 |
+| lazy, warm | 22–32 | 9–16 | – | 17–23 | 384–432 | 5.7–6.1 |
+| lazy with `--warm-up`, warm | 20–22 | 9–10 | 14–15 | 7 | 351–367 | 0.8–1.0 |
+
+Before, `Renderer::new` and `Viewport::new` compiled all 111 of these pipelines. The shooter's
+frame needs 5, plus 1 for the water; `--warm-up` compiles 7 (`Warmup::of` plus `water`) before the first frame. The
+frames are byte-identical either way (`shooter_frame`'s PNGs before and after).
 
 The engine creates no `wgpu::PipelineCache`. NVIDIA's and Mesa's Vulkan drivers keep their own
 disk caches, which is what a cold start misses; a wgpu pipeline cache would only repeat them,
