@@ -159,6 +159,15 @@ impl Frustum {
         f
     }
 
+    /// A water reflection (#228): the camera's frustum through the mirrored `clip_from_world`,
+    /// plus the half space above the water plane at `height` (what is under the water is not
+    /// reflected).
+    pub fn reflection(clip_from_world: Mat4, height: f32) -> Self {
+        let mut f = Self::sides(clip_from_world, true);
+        f.push(Vec4::new(0.0, 1.0, 0.0, -height));
+        f
+    }
+
     /// A spot map or point-light cube face: far plane at the light's range (Bevy
     /// `from_clip_from_world_custom_far`).
     pub fn light(clip_from_world: Mat4, position: Vec3, forward: Vec3, range: f32) -> Self {

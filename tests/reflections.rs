@@ -1,0 +1,346 @@
+//! Local reflections on water (#228) on whatever adapter is available: off and with nothing to
+//! reflect the frame is unchanged; a wall on the bank is mirrored with water's analytical
+//! reflectance; what is under the water is not reflected; an object out of view moves in the
+//! reflection; surfaces at different heights take a plane each; the targets follow the render
+//! scale.
+
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use render_engine::{
+    headless::{Frame, Headless},
+    material::*,
+    mesh::*,
+    renderer::Viewport,
+    scene::*,
+    world::*,
+};
+
+const WIDTH: u32 = 96;
+const HEIGHT: u32 = 64;
+
+fn scene(eye: Vec3, target: Vec3) -> Scene {
+    Scene {
+        camera: Camera {
+            eye,
+            target,
+            fov_y: 40f32.to_radians(),
+            near: 0.1,
+            ev100: 12.0,
+            shadow_filter: ShadowFilter::Hardware2x2,
+            tonemapping: Tonemapping::TonyMcMapface,
+        },
+        clear_color: Vec3::ZERO,
+        sun: None,
+        moon: None,
+        sky: None,
+        point_lights: Vec::new(),
+        spot_lights: Vec::new(),
+        shadow_maps: ShadowMapSizes::default(),
+        ambient: Ambient {
+            color: Vec3::ONE,
+            brightness: 0.0,
+        },
+        environment: None,
+        fog: None,
+        overlay: Vec::new(),
+        time: 0.0,
+    }
+}
+
+fn placed(mesh: MeshId, material: MaterialId, world_from_local: Mat4) -> Instance {
+    Instance {
+        mesh,
+        material,
+        world_from_local,
+        skin: None,
+        shadow: Default::default(),
+    }
+}
+
+fn pixel(frame: &Frame, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * frame.width + x) * 4) as usize;
+    frame.rgba[i..i + 4].try_into().unwrap()
+}
+
+fn unlit(color: Vec3) -> StandardMaterial {
+    StandardMaterial {
+        unlit: true,
+        ..StandardMaterial::color(color)
+    }
+}
+
+/// Mirror-flat water that shows nothing of what is under it: only its reflection is seen.
+fn mirror_water() -> WaterMaterial {
+    WaterMaterial {
+        absorption: Vec3::splat(100.0),
+        scattering: Vec3::ZERO,
+        ripple_strength: 0.0,
+        ripple_drift: 0.0,
+        refraction: 0.0,
+        perceptual_roughness: 0.2,
+        ..WaterMaterial::default()
+    }
+}
+
+/// A vertical wall facing +z at `z`, its middle at `y`.
+fn wall(z: f32, y: f32) -> Mat4 {
+    Mat4::from_rotation_translation(
+        Quat::from_rotation_x(90f32.to_radians()),
+        Vec3::new(0.0, y, z),
+    )
+}
+
+/// The camera above the water looks at the water 6 m ahead: the centre pixel's reflected ray
+/// meets a wall 4 m beyond that point, 0.67 m above the water.
+const EYE: Vec3 = Vec3::new(0.0, 1.0, 4.0);
+const TARGET: Vec3 = Vec3::new(0.0, 0.0, -2.0);
+
+/// `lit.wgsl`'s `F_AB` (Karis' polynomial split-sum terms).
+fn f_ab(perceptual_roughness: f32, n_dot_v: f32) -> Vec2 {
+    let c0 = Vec4::new(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = Vec4::new(1.0, 0.0425, 1.04, -0.04);
+    let r = c0 * perceptual_roughness + c1;
+    let a004 = (r.x * r.x).min((-9.28 * n_dot_v).exp2()) * r.x + r.y;
+    (Vec2::new(-1.04, 1.04) * a004 + Vec2::new(r.z, r.w)).max(Vec2::splat(0.00005))
+}
+
+#[test]
+fn reflections_with_nothing_to_reflect_change_nothing() {
+    let gpu = Headless::new().expect("an adapter");
+    let mut world = World::new(gpu.renderer());
+    let plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(40.0))));
+    let bed = world.add_material(&StandardMaterial::color(Vec3::new(0.5, 0.45, 0.3)));
+    let water = world.add_water_material(&WaterMaterial::default());
+    let mut lit = scene(EYE, TARGET);
+    lit.sun = Some(Sun {
+        direction: Vec3::new(0.3, -1.0, 0.4).normalize(),
+        color: Vec3::ONE,
+        illuminance: 20_000.0,
+        shadows: Some(SunShadows::default()),
+    });
+    lit.ambient.brightness = 2000.0;
+    let instances = [
+        placed(
+            plane,
+            bed,
+            Mat4::from_translation(Vec3::new(0.0, -0.5, 0.0)),
+        ),
+        placed(plane, water, Mat4::IDENTITY),
+    ];
+    let mut without = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    let a = gpu.render(&mut without, &world, &lit, &instances).unwrap();
+    assert_eq!(without.memory().water_reflection_texture_bytes, 0);
+    let mut with = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    with.set_water_reflections(gpu.renderer(), Some(WaterReflections::default()));
+    let b = gpu.render(&mut with, &world, &lit, &instances).unwrap();
+    let labels = with.pass_labels();
+    assert_eq!(
+        labels.iter().filter(|l| **l == "water reflection").count(),
+        1
+    );
+    // Two half-size layers and their depth.
+    assert_eq!(
+        with.memory().water_reflection_texture_bytes,
+        u64::from(WIDTH / 2 * HEIGHT / 2) * (2 * 8 + 4)
+    );
+    assert_eq!(
+        a.rgba, b.rgba,
+        "only the sky above the water: the environment stays"
+    );
+}
+
+#[test]
+fn a_wall_on_the_bank_is_mirrored_with_waters_reflectance() {
+    let gpu = Headless::new().expect("an adapter");
+    let mut world = World::new(gpu.renderer());
+    let plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(12.0))));
+    let water_plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(40.0))));
+    let color = Vec3::new(0.9, 0.7, 0.5);
+    let painted = world.add_material(&unlit(color));
+    let material = mirror_water();
+    let water = world.add_water_material(&material);
+    let look = scene(EYE, TARGET);
+    let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    viewport.set_water_reflections(gpu.renderer(), Some(WaterReflections::default()));
+    let instances = [
+        placed(water_plane, water, Mat4::IDENTITY),
+        placed(plane, painted, wall(-6.0, 0.0)),
+    ];
+    let seen = gpu
+        .render(&mut viewport, &world, &look, &instances)
+        .unwrap();
+    // No light: the surface reflects nothing but the wall, and shows nothing under it.
+    let n_dot_v = (EYE - TARGET).normalize().y;
+    let ab = f_ab(material.perceptual_roughness, n_dot_v);
+    let expected = color * (0.02 * ab.x + ab.y);
+    let reference = world.add_material(&unlit(expected));
+    let mut plain = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    let analytic = gpu
+        .render(
+            &mut plain,
+            &world,
+            &look,
+            &[placed(water_plane, reference, Mat4::IDENTITY)],
+        )
+        .unwrap();
+    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+    let (got, want) = (pixel(&seen, cx, cy), pixel(&analytic, cx, cy));
+    for k in 0..3 {
+        assert!(
+            got[k].abs_diff(want[k]) <= 2,
+            "channel {k}: reflected {got:?}, analytical {want:?}"
+        );
+    }
+    // Without reflections the water is black here (no environment).
+    let mut off = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    let dark = gpu.render(&mut off, &world, &look, &instances).unwrap();
+    assert!(pixel(&dark, cx, cy)[..3].iter().all(|&c| c <= 1));
+}
+
+#[test]
+fn what_is_under_the_water_is_not_reflected() {
+    let gpu = Headless::new().expect("an adapter");
+    let mut world = World::new(gpu.renderer());
+    let water_plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(40.0))));
+    let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::new(4.0, 0.8, 1.0))));
+    let bright = world.add_material(&unlit(Vec3::ONE));
+    let water = world.add_water_material(&mirror_water());
+    let look = scene(EYE, TARGET);
+    let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    viewport.set_water_reflections(gpu.renderer(), Some(WaterReflections::default()));
+    let mut frame = |cube_under: bool| {
+        let mut instances = vec![placed(water_plane, water, Mat4::IDENTITY)];
+        if cube_under {
+            // Just under the surface where the reflected rays pass: mirrored, it would show.
+            instances.push(placed(
+                cube,
+                bright,
+                Mat4::from_translation(Vec3::new(0.0, -0.45, -4.5)),
+            ));
+        }
+        gpu.render(&mut viewport, &world, &look, &instances)
+            .unwrap()
+    };
+    let empty = frame(false);
+    let with_cube = frame(true);
+    assert_eq!(empty.rgba, with_cube.rgba);
+}
+
+#[test]
+fn an_object_out_of_view_moves_in_the_reflection() {
+    let gpu = Headless::new().expect("an adapter");
+    let mut world = World::new(gpu.renderer());
+    let water_plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(40.0))));
+    let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::new(0.6, 1.8, 0.6))));
+    let figure = world.add_material(&unlit(Vec3::new(0.9, 0.2, 0.1)));
+    let water = world.add_water_material(&mirror_water());
+    // Looking steeply down at the water: the figure standing beyond the frame's top edge is seen
+    // only in the water.
+    let look = scene(Vec3::new(0.0, 3.0, 2.0), Vec3::new(0.0, 0.0, 0.5));
+    let frames = |reflections: bool| {
+        let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+        if reflections {
+            viewport.set_water_reflections(gpu.renderer(), Some(WaterReflections::default()));
+        }
+        [-1.0f32, 0.0, 1.0].map(|x| {
+            let instances = [
+                placed(water_plane, water, Mat4::IDENTITY),
+                placed(
+                    cube,
+                    figure,
+                    Mat4::from_translation(Vec3::new(x, 0.9, -1.6)),
+                ),
+            ];
+            gpu.render(&mut viewport, &world, &look, &instances)
+                .unwrap()
+        })
+    };
+    let still = frames(false);
+    assert_eq!(
+        still[0].rgba, still[1].rgba,
+        "out of view without reflections"
+    );
+    let moving = frames(true);
+    assert_ne!(moving[0].rgba, moving[1].rgba);
+    assert_ne!(moving[1].rgba, moving[2].rgba);
+}
+
+#[test]
+fn surfaces_at_different_heights_take_a_plane_each_and_follow_the_render_scale() {
+    let gpu = Headless::new().expect("an adapter");
+    let mut world = World::new(gpu.renderer());
+    let pool = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(3.0))));
+    let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
+    let stone = world.add_material(&StandardMaterial::color(Vec3::splat(0.5)));
+    let water = world.add_water_material(&mirror_water());
+    let mut look = scene(Vec3::new(0.0, 4.0, 6.0), Vec3::ZERO);
+    look.ambient.brightness = 3000.0;
+    let instances = [
+        // A pond and a raised pool 1 m higher, beside a stone on each bank.
+        placed(
+            pool,
+            water,
+            Mat4::from_translation(Vec3::new(-2.0, 0.0, 0.0)),
+        ),
+        placed(
+            pool,
+            water,
+            Mat4::from_translation(Vec3::new(2.0, 1.0, 0.0)),
+        ),
+        placed(
+            cube,
+            stone,
+            Mat4::from_translation(Vec3::new(-2.0, 0.5, -2.0)),
+        ),
+        placed(
+            cube,
+            stone,
+            Mat4::from_translation(Vec3::new(2.0, 1.5, -2.0)),
+        ),
+    ];
+    let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    viewport.set_water_reflections(gpu.renderer(), Some(WaterReflections::default()));
+    let count = |v: &Viewport| {
+        v.pass_labels()
+            .iter()
+            .filter(|l| **l == "water reflection")
+            .count()
+    };
+    let two = gpu
+        .render(&mut viewport, &world, &look, &instances)
+        .unwrap();
+    assert_eq!(count(&viewport), 2);
+    viewport.set_water_reflections(
+        gpu.renderer(),
+        Some(WaterReflections {
+            max_planes: 1,
+            ..WaterReflections::default()
+        }),
+    );
+    let one = gpu
+        .render(&mut viewport, &world, &look, &instances)
+        .unwrap();
+    assert_eq!(count(&viewport), 1);
+    assert_ne!(two.rgba, one.rgba, "the farther pool keeps the environment");
+    // A shared plane: within the tolerance both use one.
+    viewport.set_water_reflections(
+        gpu.renderer(),
+        Some(WaterReflections {
+            plane_tolerance: 1.5,
+            ..WaterReflections::default()
+        }),
+    );
+    gpu.render(&mut viewport, &world, &look, &instances)
+        .unwrap();
+    assert_eq!(count(&viewport), 1);
+
+    // Dynamic resolution: the targets follow the render size.
+    viewport.set_water_reflections(gpu.renderer(), Some(WaterReflections::default()));
+    viewport.set_render_scale(gpu.renderer(), 0.5);
+    gpu.render(&mut viewport, &world, &look, &instances)
+        .unwrap();
+    assert_eq!(count(&viewport), 2);
+    assert_eq!(
+        viewport.memory().water_reflection_texture_bytes,
+        u64::from(WIDTH / 4 * HEIGHT / 4) * (2 * 8 + 4)
+    );
+}

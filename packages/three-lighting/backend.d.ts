@@ -46,3 +46,6 @@ export function ambientOcclusionSupport(backend: Backend): { supported: true } |
 
 /** Whether the view from inside a water volume (render-engine's `Viewport::set_water_volume`) runs on `backend`: WebGPU only. */
 export function underwaterSupport(backend: Backend): { supported: true } | { supported: false; reason: string };
+
+/** Whether local reflections on water (render-engine's `Viewport::set_water_reflections`) run on `backend`: WebGPU only. */
+export function waterReflectionSupport(backend: Backend): { supported: true } | { supported: false; reason: string };

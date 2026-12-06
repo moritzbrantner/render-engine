@@ -1,7 +1,7 @@
 // Browser backend selection (backend.js): WebGPU, then WebGL 2, then a clear error. Runs without
 // a GPU or a browser: stand-in navigators and canvases.
 import { describe, expect, test } from 'bun:test';
-import { NoGraphicsBackendError, ambientOcclusionSupport, bloomSupport, probeWebGl2, probeWebGpu, selectBackend, underwaterSupport } from './backend.js';
+import { NoGraphicsBackendError, ambientOcclusionSupport, bloomSupport, probeWebGl2, probeWebGpu, selectBackend, underwaterSupport, waterReflectionSupport } from './backend.js';
 
 const webgpu = (requestAdapter = async () => ({})) => ({ gpu: { requestAdapter } });
 const noWebgpu = {};
@@ -149,6 +149,15 @@ describe('underwaterSupport', () => {
   test('the view from inside water runs on WebGPU and is reported unsupported on WebGL 2', () => {
     expect(underwaterSupport('webgpu')).toEqual({ supported: true });
     const webgl2 = underwaterSupport('webgl2');
+    expect(webgl2.supported).toBe(false);
+    expect(webgl2.reason).toContain('WebGL 2');
+  });
+});
+
+describe('waterReflectionSupport', () => {
+  test('local water reflections run on WebGPU and are reported unsupported on WebGL 2', () => {
+    expect(waterReflectionSupport('webgpu')).toEqual({ supported: true });
+    const webgl2 = waterReflectionSupport('webgl2');
     expect(webgl2.supported).toBe(false);
     expect(webgl2.reason).toContain('WebGL 2');
   });

@@ -237,6 +237,31 @@ impl Renderer {
             ssao.encode_compute(encoder, self, &stamps);
         }
 
+        // Water reflections (#228): the opaque and alpha-masked draws of each plane's mirrored
+        // view into its layer, with the lit pass's lighting through the per-fragment loop; the
+        // mirror flips the winding, so each draw takes its other face variant.
+        if let Some(r) = &viewport.reflections {
+            let p = self.reflection_pipelines();
+            for (k, plane) in r.planes.iter().enumerate() {
+                let pass = r.begin_pass(encoder, k, stamps.render());
+                let mut pass = TrackedPass::new(pass, &mut work);
+                let mirrored = SceneDraws {
+                    frame_group: r.frame_groups[k].as_ref().expect("prepared"),
+                    indirect: None,
+                    ..scene
+                };
+                bind_lighting(&mut pass, viewport.lighting_group.as_ref(), None);
+                mirrored.draw(
+                    &mut pass,
+                    &p.lit,
+                    plane.draws.clone(),
+                    Phase::Opaque..Phase::Water,
+                    false,
+                    |d: &Draw| lit_pipeline_index(d.skinned, d.face ^ 1, d.phase),
+                );
+            }
+        }
+
         // The main pass. With a sky it is split like Bevy's: opaque and alpha-masked draws, the
         // sky over them (reading their depth), then the blended draws. Visible water (#200) adds
         // a part before the blended draws that reads the opaque scene's depth and, resolved once
