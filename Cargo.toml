@@ -40,3 +40,6 @@ serde_json = "=1.0.154"
 # `examples/material_bench.rs --emit-glsl` only (#214): the GPU generation prototype's WGSL as
 # GLSL ES 3.00 for the WebGL 2 page, by the naga wgpu already builds.
 naga = { version = "=30.0.2", features = ["wgsl-in", "glsl-out"] }
+# `examples/terrain_lod.rs` only (#216): samples worldgen's geological valley (worldgen#84) as one
+# of the benchmark's terrains. Generation stays in worldgen (D7); followed by branch.
+worldgen-core = { git = "https://github.com/moritzbrantner/worldgen", branch = "main" }

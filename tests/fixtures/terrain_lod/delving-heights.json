@@ -1,0 +1,23 @@
+{
+  "contentRevision": "bfdb690bdb851790",
+  "cropOfWindow": {
+    "column": 36,
+    "row": 1,
+    "windowColumns": 425,
+    "windowRows": 356
+  },
+  "encoding": "16-bit grey PNG, value = height in cm + 8192, relative to Greyhaven's reference elevation (mmorpg content/world/anchors.json)",
+  "firstSampleCm": [
+    35600,
+    -148000
+  ],
+  "fixtureCommand": "uv run content/greyhaven/authoring/geography_fixture.py --area 'Delving Heights' --margin 200",
+  "fixtureFingerprint": "979dc7c89377743953dfb274034adb72999c53f68e31587bb3e387e5c1783a63",
+  "frame": "+x east, +z south (row index), cm; the first sample's zone position below",
+  "samples": [
+    353,
+    353
+  ],
+  "stepCm": 400,
+  "what": "Greyhaven terrain heights round Delving Heights, cropped from mmorpg's geography fixture (mmorpg#1393) for render-engine#216"
+}
