@@ -265,6 +265,8 @@ impl Smoke {
                         | wgpu::Features::FLOAT32_FILTERABLE
                         | wgpu::Features::INDIRECT_FIRST_INSTANCE
                         | wgpu::Features::RG11B10UFLOAT_RENDERABLE),
+                // The ambient occlusion's depth chain writes 5 storage textures at once (#232).
+                required_limits: render_engine::renderer::renderer_limits(&adapter.limits()),
                 ..Default::default()
             })
             .await
@@ -343,6 +345,9 @@ impl Smoke {
         let (world, instances, textures) = content::upload(&self.renderer, &s.assets, &s.objects);
         let mut viewport = Viewport::new(&self.renderer, s.width, s.height);
         viewport.set_bloom(&self.renderer, crate::scenarios::bloom_settings(s.name));
+        viewport
+            .set_ambient_occlusion(&self.renderer, crate::scenarios::ssao_settings(s.name))
+            .map_err(|e| err(e.to_string()))?;
         let mut scene = content::engine_scene(&s.scene, &s.assets, &textures).into_owned();
         self.quality
             .get()

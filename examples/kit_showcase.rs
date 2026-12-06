@@ -8,6 +8,7 @@
 //! cargo run --release --example kit_showcase -- campfire_day   # one scene
 //! cargo run --release --example kit_showcase -- --scaling      # particle-count scaling
 //! cargo run --release --example kit_showcase -- --plain combat_bursts   # emitters only
+//! cargo run --release --example kit_showcase -- --ssao campfire_day [--motion] [--time]  # ambient occlusion on/off (#232)
 //! ```
 //!
 //! `--plain <scene>` draws only the scene's emitters, over a plain background (no terrain, props,
@@ -1524,6 +1525,116 @@ fn scaling(gpu: &Headless, a: &Assets, out: &Path) -> Json {
     serde_json::json!({ "rain_count": rows, "burst_emitters": emitter_rows })
 }
 
+/// `--ssao <scene> [--motion] [--time]`: the scene with and without screen-space ambient
+/// occlusion (#232, Bevy's default settings) into `<scene>.ssao-{off,high}.png`, its particles
+/// frozen after the warmup. `--motion` renders a 90-frame orbit of 16° around the camera's target
+/// instead (`<scene>.motion/{off,high}.NNN.png`), `--time` the frame's GPU time with and without
+/// it, its passes and its textures.
+fn ssao(gpu: &Headless, a: &Assets, out: &Path, args: &[String]) {
+    use render_engine::renderer::AmbientOcclusion;
+    let name = args.first().expect("a scene name").as_str();
+    let motion = args.iter().any(|a| a == "--motion");
+    let time = args.iter().any(|a| a == "--time");
+    let mut b = build(name, a, gpu).expect("a scene name");
+    step(gpu, &mut b.world, b.warmup);
+    let variants = [("off", None), ("high", Some(AmbientOcclusion::DEFAULT))];
+    if time {
+        println!(
+            "\n{name}, {WIDTH}×{HEIGHT}, GPU ms p50 / p95, CPU ms (prepare, encode, submit) p50 / p95\n\n| ssao | frame | prepass | depth chain | occlusion | denoise | textures MiB | CPU | draws |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        );
+    }
+    for (variant, settings) in variants {
+        let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+        viewport
+            .set_ambient_occlusion(gpu.renderer(), settings)
+            .expect("ambient occlusion supported");
+        if time {
+            let times = gpu
+                .gpu_frame_times(
+                    &mut viewport,
+                    &mut b.world,
+                    &b.scene,
+                    &b.instances,
+                    frames(gpu, 300),
+                    None,
+                )
+                .expect("GPU timestamps");
+            let labels = viewport.pass_labels();
+            let ms = |mut v: Vec<f64>| {
+                v.sort_by(f64::total_cmp);
+                let p95 = v[(v.len() * 95 / 100).min(v.len() - 1)];
+                format!("{:.3} / {:.3}", v[v.len() / 2], p95)
+            };
+            let pass = |label| {
+                labels.iter().position(|l| *l == label).map_or_else(
+                    || "–".to_string(),
+                    |i| ms(times.passes.iter().map(|p| p[i]).collect()),
+                )
+            };
+            // The CPU side: prepare, encode and submit, and the draws the frame records.
+            let cpu = cpu_frames(gpu, &mut viewport, &mut b, frames(gpu, 300));
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("showcase target"),
+                size: wgpu::Extent3d {
+                    width: WIDTH,
+                    height: HEIGHT,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: render_engine::headless::COLOR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let work = gpu.renderer().encode(
+                &mut encoder,
+                &viewport,
+                &b.world,
+                &target.create_view(&Default::default()),
+                None,
+            );
+            gpu.queue.submit([encoder.finish()]);
+            println!(
+                "| {variant} | {} | {} | {} | {} | {} | {:.2} | {} | {} |",
+                ms(times.total.clone()),
+                pass("ssao prepass"),
+                pass("ssao depth"),
+                pass("ssao"),
+                pass("ssao denoise"),
+                viewport.memory().ambient_occlusion_texture_bytes as f64 / (1 << 20) as f64,
+                ms(cpu),
+                work.draws,
+            );
+            continue;
+        }
+        if motion {
+            let dir = out.join(format!("{name}.motion"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for i in 0..90 {
+                let t = i as f32 / 89.0;
+                let mut scene = b.scene.clone();
+                let cam = &mut scene.camera;
+                let turn = Quat::from_rotation_y((-8.0 + 16.0 * t).to_radians());
+                cam.eye = cam.target + turn * (cam.eye - cam.target);
+                let frame = gpu
+                    .render(&mut viewport, &b.world, &scene, &b.instances)
+                    .expect("render");
+                save(&frame, &dir.join(format!("{variant}.{i:03}.png")));
+            }
+            println!("{name}: {variant} motion → {}", dir.display());
+        } else {
+            let frame = gpu
+                .render(&mut viewport, &b.world, &b.scene, &b.instances)
+                .expect("render");
+            let path = out.join(format!("{name}.ssao-{variant}.png"));
+            save(&frame, &path);
+            println!("{}", path.display());
+        }
+    }
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--virtual-geometry") {
@@ -1567,6 +1678,10 @@ fn main() {
         let path = out.join(format!("{name}.plain.png"));
         save(&frame, &path);
         println!("{}", path.display());
+        return;
+    }
+    if let Some(at) = args.iter().position(|a| a == "--ssao") {
+        ssao(&gpu, &a, &out, &args[at + 1..]);
         return;
     }
     if let Some(at) = args.iter().position(|a| a == "--record") {

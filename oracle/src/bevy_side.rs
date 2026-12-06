@@ -384,10 +384,19 @@ fn frame_gpu_ms(store: &DiagnosticsStore) -> Option<(f64, Vec<String>)> {
     })
 }
 
+/// The camera's optional effects a scenario turns on (`scenarios::bloom_settings`,
+/// `scenarios::ssao_settings`).
+#[derive(Clone, Copy, Default)]
+struct Effects {
+    bloom: Option<render_engine::renderer::Bloom>,
+    ssao: Option<render_engine::renderer::AmbientOcclusion>,
+}
+
 pub fn run(scenario: Scenario, timed_frames: u32) -> BevyRun {
     let shared = Shared(Arc::new(Mutex::new(BevyRun::default())));
     let (width, height) = (scenario.width, scenario.height);
     let bloom = crate::scenarios::bloom_settings(scenario.name);
+    let ssao = crate::scenarios::ssao_settings(scenario.name);
     let Scenario {
         scene,
         objects,
@@ -402,7 +411,14 @@ pub fn run(scenario: Scenario, timed_frames: u32) -> BevyRun {
     });
     insert_scene_resources(&mut app, &scene);
     app.add_systems(Startup, move |mut set: SceneSet| {
-        set.spawn((width, height), &scene, &objects, &assets, None, bloom);
+        set.spawn(
+            (width, height),
+            &scene,
+            &objects,
+            &assets,
+            None,
+            Effects { bloom, ssao },
+        );
     })
     .add_systems(Update, drive);
 
@@ -443,7 +459,14 @@ pub fn run_occlusion_bench(
         });
     insert_scene_resources(&mut app, &scene);
     app.add_systems(Startup, move |mut set: SceneSet| {
-        set.spawn((width, height), &scene, &objects, &assets, Some(mode), None);
+        set.spawn(
+            (width, height),
+            &scene,
+            &objects,
+            &assets,
+            Some(mode),
+            Effects::default(),
+        );
     })
     .add_systems(Update, (update_bench_camera, drive_bench).chain());
     app.run();
@@ -489,7 +512,7 @@ impl SceneSet<'_, '_> {
         objects: &[crate::content::MeshInstance],
         assets: &crate::content::Assets,
         mode: Option<OcclusionMode>,
-        bloom: Option<render_engine::renderer::Bloom>,
+        Effects { bloom, ssao }: Effects,
     ) -> Vec<Handle<Image>> {
         let SceneSet {
             commands,
@@ -565,6 +588,31 @@ impl SceneSet<'_, '_> {
                 max_mip_dimension: b.max_mip_dimension,
                 scale: Vec2::ONE,
             });
+        }
+        if let Some(a) = ssao {
+            use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
+            use render_engine::renderer::AmbientOcclusionQuality as Q;
+            // Bevy's SSAO runs only without MSAA (it then adds the depth and normal prepasses).
+            camera.insert((
+                Msaa::Off,
+                ScreenSpaceAmbientOcclusion {
+                    quality_level: match a.quality {
+                        Q::Low => ScreenSpaceAmbientOcclusionQualityLevel::Low,
+                        Q::Medium => ScreenSpaceAmbientOcclusionQualityLevel::Medium,
+                        Q::High => ScreenSpaceAmbientOcclusionQualityLevel::High,
+                        Q::Ultra => ScreenSpaceAmbientOcclusionQualityLevel::Ultra,
+                        Q::Custom {
+                            slice_count,
+                            samples_per_slice_side,
+                        } => ScreenSpaceAmbientOcclusionQualityLevel::Custom {
+                            slice_count,
+                            samples_per_slice_side,
+                        },
+                    },
+                    radius: a.radius,
+                    constant_object_thickness: a.thickness,
+                },
+            ));
         }
         let camera_id = camera.id();
         if !scene.overlay.is_empty() && scene.overlay.iter().all(|q| q.corner_radius <= 0.0) {
@@ -1421,7 +1469,7 @@ pub fn run_particles(
                 &scenario.assets,
                 // The depth prepass soft quads read.
                 soft.then_some(OcclusionMode::Depth),
-                None,
+                Effects::default(),
             );
             if quads {
                 spawn_quads(&mut set, &mut soft_materials, &scenario, &images);
