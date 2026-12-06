@@ -196,7 +196,9 @@ impl Reflections {
         clip_from_world: Mat4,
     ) {
         self.planes.clear();
-        let update = self.frames % u64::from(self.settings.update_interval) == 0;
+        let update = self
+            .frames
+            .is_multiple_of(u64::from(self.settings.update_interval));
         self.frames += 1;
         if !update {
             return;
