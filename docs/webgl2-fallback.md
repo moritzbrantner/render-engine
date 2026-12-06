@@ -102,6 +102,7 @@ On WebGL 2 it uses the paths that exist without compute or storage buffers:
 | HUD overlay | Not drawn: the web client draws its HUD in CSS (D8). |
 | HDR bloom | Not ported (#233, [bloom](bloom.md)): `bloomSupport('webgl2')` reports it unsupported and the frame renders without the glow. |
 | Screen-space ambient occlusion | Not ported (#232, [ambient occlusion](ssao.md)): WebGL 2 has no compute or storage textures; `ambientOcclusionSupport('webgl2')` reports it unsupported and the frame renders without it. |
+| Underwater view (water volumes) | Not ported (#230, [water](water.md#underwater-230)): `underwaterSupport('webgl2')` reports it unsupported; the water is drawn from above only and blended draws and particles over it unattenuated, as before #230. |
 
 Limitations: it is a second implementation of the shading, so a shading change in the engine is
 ported by hand (the D8 rule), and its CPU cost is three.js's, not measured here.

@@ -16,6 +16,11 @@ struct ParticleView {
     eye: vec4<f32>,
     // x: the camera's near plane. Reverse-Z infinite depth d is near / view distance.
     params: vec4<f32>,
+    // The water volume (#230, `water_volume.wgsl`, appended to this module): its box's corners
+    // (water_min.w 1 with a volume) and its absorption.
+    water_min: vec4<f32>,
+    water_max: vec4<f32>,
+    water_absorption: vec4<f32>,
 }
 
 const ORIENT_CAMERA_PLANE: u32 = 0u;
@@ -28,6 +33,8 @@ const MAPPING_MODULATE_OPACITY_FROM_R: u32 = 3u;
 
 const EMITTER_LIT: u32 = 1u;
 const EMITTER_FOG: u32 = 2u;
+// Alpha blending (else additive).
+const EMITTER_ALPHA: u32 = 4u;
 
 struct Emitter {
     roundness: f32,
@@ -136,14 +143,36 @@ fn depth_fade(in: VertexOutput) -> f32 {
     return clamp((scene_distance - distance) / emitter.depth_fade, 0.0, 1.0);
 }
 
+// The water volume (#230) between the camera and an unshaded particle: what it leaves of the
+// particle's light (the transmittance over the water on the view ray) and, where the ray crosses
+// the surface, of its alpha (the Fresnel transmission). Unshaded particles take no in-scattered
+// light (they ignore the scene's light, as they ignore fog): an alpha-blended one instead fades
+// by the mean transmittance into what is behind it, itself seen through the water, keeping the
+// water's tint.
+fn particle_water(in: VertexOutput, color: vec4<f32>) -> vec4<f32> {
+    if (view.water_min.w < 0.5) {
+        return color;
+    }
+    let forward = normalize(cross(view.up.xyz, view.right.xyz));
+    let origin = water_ray_origin(in.world, view.eye.xyz, forward, view.params.x);
+    let sight = water_sight(
+        origin, in.world, view.water_min.xyz, view.water_max.xyz, view.water_absorption.xyz);
+    let t = sight.transmittance;
+    if ((emitter.flags & EMITTER_ALPHA) != 0u) {
+        let mean = max((t.r + t.g + t.b) / 3.0, 1e-4);
+        return vec4(color.rgb * t / mean, color.a * mean * sight.crossing);
+    }
+    return vec4(color.rgb * t, color.a * sight.crossing);
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    return particle_color(in);
+    return particle_water(in, particle_color(in));
 }
 
 @fragment
 fn fragment_soft(in: VertexOutput) -> @location(0) vec4<f32> {
-    var color = particle_color(in);
+    var color = particle_water(in, particle_color(in));
     color.a = color.a * depth_fade(in);
     return color;
 }

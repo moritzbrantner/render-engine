@@ -1,7 +1,7 @@
 // Browser backend selection (backend.js): WebGPU, then WebGL 2, then a clear error. Runs without
 // a GPU or a browser: stand-in navigators and canvases.
 import { describe, expect, test } from 'bun:test';
-import { NoGraphicsBackendError, ambientOcclusionSupport, bloomSupport, probeWebGl2, probeWebGpu, selectBackend } from './backend.js';
+import { NoGraphicsBackendError, ambientOcclusionSupport, bloomSupport, probeWebGl2, probeWebGpu, selectBackend, underwaterSupport } from './backend.js';
 
 const webgpu = (requestAdapter = async () => ({})) => ({ gpu: { requestAdapter } });
 const noWebgpu = {};
@@ -140,6 +140,15 @@ describe('ambientOcclusionSupport', () => {
   test('ambient occlusion runs on WebGPU and is reported unsupported on WebGL 2', () => {
     expect(ambientOcclusionSupport('webgpu')).toEqual({ supported: true });
     const webgl2 = ambientOcclusionSupport('webgl2');
+    expect(webgl2.supported).toBe(false);
+    expect(webgl2.reason).toContain('WebGL 2');
+  });
+});
+
+describe('underwaterSupport', () => {
+  test('the view from inside water runs on WebGPU and is reported unsupported on WebGL 2', () => {
+    expect(underwaterSupport('webgpu')).toEqual({ supported: true });
+    const webgl2 = underwaterSupport('webgl2');
     expect(webgl2.supported).toBe(false);
     expect(webgl2.reason).toContain('WebGL 2');
   });

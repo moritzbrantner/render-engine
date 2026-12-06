@@ -74,6 +74,13 @@ pub(super) struct WaterTargets {
     pub(super) lighting_group: Option<wgpu::BindGroup>,
 }
 
+/// What a frame whose camera looks from inside the water volume keeps (#230): the lighting
+/// group of its `underwater` part (the water part's layout, with a placeholder colour).
+pub(super) struct UnderwaterPart {
+    /// `None` after the lighting or the targets changed.
+    pub(super) lighting_group: Option<wgpu::BindGroup>,
+}
+
 /// The engine's own render targets for one output size plus the per-frame GPU state (frame
 /// uniforms, instances, lights, shadow maps), reused and grown as needed from frame to frame.
 pub struct Viewport {
@@ -156,6 +163,12 @@ pub struct Viewport {
     /// The screen-space ambient occlusion's settings and targets while it is on
     /// (`set_ambient_occlusion`, #232).
     pub(super) ssao: Option<super::ssao::SsaoTargets>,
+    /// The body of water the consumer says the camera is in or next to (`set_water_volume`,
+    /// #230).
+    pub(super) water_volume: Option<crate::material::WaterVolume>,
+    /// While the camera's near plane reaches into the water volume: the underwater part's
+    /// lighting group (`None` after the lighting or the targets changed).
+    pub(super) underwater: Option<UnderwaterPart>,
 }
 
 /// Where a viewport's frustum culling runs. The reference path is [`Culling::Cpu`]; see
@@ -636,6 +649,8 @@ impl Viewport {
             water: None,
             bloom: None,
             ssao: None,
+            water_volume: None,
+            underwater: None,
         }
     }
 
@@ -772,6 +787,25 @@ impl Viewport {
         self.water_effects
     }
 
+    /// The body of water the camera is in or next to (#230), from the consumer's own geography;
+    /// `None` (the default) for none, and the frame is drawn exactly as without this. Takes
+    /// effect at the next [`Renderer::prepare`]; set it every frame the camera may move between
+    /// bodies. While the camera's near plane reaches into the volume, the main pass gains an
+    /// `underwater` part after the opaque scene and the sky that attenuates them by the water
+    /// along each view ray (per MSAA sample) and adds its in-scattered light; blended instances
+    /// and particles in or behind the water are attenuated by it from either side, and the
+    /// water surface seen from below shows what is above it through its Fresnel transmission
+    /// (total internal reflection beyond the critical angle). See
+    /// [`WaterVolume`](crate::material::WaterVolume).
+    pub fn set_water_volume(&mut self, volume: Option<crate::material::WaterVolume>) {
+        self.water_volume = volume;
+    }
+
+    /// The water volume [`Viewport::set_water_volume`] set.
+    pub fn water_volume(&self) -> Option<crate::material::WaterVolume> {
+        self.water_volume
+    }
+
     /// The render scale [`Viewport::set_render_scale`] set, after clamping.
     pub fn render_scale(&self) -> f32 {
         self.render_scale
@@ -805,6 +839,7 @@ impl Viewport {
             self.particles.depth_changed();
             // The water pass reads the old depth and colour targets.
             self.water = None;
+            self.underwater = None;
             // The bloom chain follows the render size and reads the HDR target.
             if let Some(bloom) = self.bloom.take() {
                 self.set_bloom(renderer, Some(bloom.settings()));
@@ -840,7 +875,8 @@ impl Viewport {
     /// One label per timed pass, in the order [`Renderer::encode`] writes their timestamps: the
     /// sky's compute passes, the GPU culling pass, the GPU cut's pass, the shadow passes, the
     /// ambient occlusion's prepass and three compute passes when it is on, the main pass (three parts
-    /// with a sky, a `water` part before the transparent one when water is visible, then the
+    /// with a sky, an `underwater` part while the camera looks from inside the water volume, a
+    /// `water` part before the transparent one when water is visible, then the
     /// particle pass when a soft emitter draws), the bloom's downsamples and upsamples (one span
     /// each) when bloom is on, tone mapping and the blit.
     pub fn pass_labels(&self) -> Vec<&'static str> {
@@ -856,13 +892,20 @@ impl Viewport {
         if self.ssao.is_some() {
             labels.extend(["ssao prepass", "ssao depth", "ssao", "ssao denoise"]);
         }
-        match (self.sky.is_some(), self.water.is_some()) {
-            (true, false) => labels.extend(["lit opaque", "render sky", "lit transparent"]),
-            (true, true) => {
-                labels.extend(["lit opaque", "render sky", "water", "lit transparent"]);
+        if self.sky.is_none() && self.water.is_none() && self.underwater.is_none() {
+            labels.push("lit");
+        } else {
+            labels.push("lit opaque");
+            if self.sky.is_some() {
+                labels.push("render sky");
             }
-            (false, true) => labels.extend(["lit opaque", "water", "lit transparent"]),
-            (false, false) => labels.push("lit"),
+            if self.underwater.is_some() {
+                labels.push("underwater");
+            }
+            if self.water.is_some() {
+                labels.push("water");
+            }
+            labels.push("lit transparent");
         }
         if self.particles.soft() {
             labels.push("particles");

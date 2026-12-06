@@ -306,6 +306,12 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
     // Its screen derivatives, here in uniform control flow, for the foam's reach from the shore.
     let depth_dx = dpdx(depth);
     let depth_dy = dpdy(depth);
+    // The pipelines draw both faces (#230); without a water volume a single-sided surface's
+    // underside draws nothing, as when it was culled.
+    let from_below = !is_front && frame.water_min.w > 0.5;
+    if (!is_front && !from_below && (material.flags & MATERIAL_DOUBLE_SIDED) == 0u) {
+        discard;
+    }
 
     var ripples = water_ripples(p, time, footprint, select(-1.0, speed, local_flow));
     var roughening = ripples.z * material.water_absorption.w;
@@ -318,6 +324,9 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
     }
     let N = normalize(world_normal - (ripples.x * grad_u + ripples.y * grad_v));
     let NdotV = max(dot(N, V), 1e-4);
+    if (from_below) {
+        return vec4(water_from_below(in, N, world_normal, NdotV), 1.0);
+    }
 
     var path: f32;
     var bed = vec3(0.0);
@@ -395,4 +404,134 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
         return vec4(fogged, 1.0);
     }
     return vec4(surface + through * bed, 1.0);
+}
+
+// ---------------------------------------------------------------- underwater (#230)
+//
+// The consumer's water volume (`Viewport::set_water_volume`, `water_volume.wgsl`) seen from
+// inside. The `underwater` part of the main pass runs after the opaque draws and the sky and
+// before the water part, with the depth attached read-only. Where the device has dual-source
+// blending it is one fullscreen draw per MSAA sample (`underwater_dual.wgsl`): the frame times the
+// water's transmittance along the sample's view ray (from the near plane to its depth, inside the
+// box), plus its in-scattered light over what it absorbed, and a thin darkened waterline where
+// the near plane meets the surface. Otherwise two draws: the transmittance per sample, then the
+// in-scattered light times one minus the pixel's mean transmittance per pixel; both blends are
+// linear in the frame, so the resolved pixel is the same. Blended
+// draws and particles attenuate themselves (`water_volume_shade`), and the surface seen from
+// below composites what is above it (`water_from_below`).
+
+struct UnderwaterVertex {
+    @builtin(position) position: vec4<f32>,
+    @location(0) ndc: vec2<f32>,
+    @location(1) @interpolate(perspective, sample) ndc_sample: vec2<f32>,
+}
+
+@vertex
+fn underwater_vs(@builtin(vertex_index) vertex_index: u32) -> UnderwaterVertex {
+    let uv = vec2<f32>(f32(vertex_index >> 1u), f32(vertex_index & 1u)) * 2.0;
+    let ndc = uv * vec2(2.0, -2.0) + vec2(-1.0, 1.0);
+    return UnderwaterVertex(vec4(ndc, 0.0, 1.0), ndc, ndc);
+}
+
+// The view ray through `ndc`, one metre long along the camera's forward axis (the projection's
+// scales are the lengths of `clip_from_world`'s first two rows).
+fn underwater_ray(ndc: vec2<f32>) -> vec3<f32> {
+    let v = frame.view_from_world;
+    let c = frame.clip_from_world;
+    let right = vec3(v[0].x, v[1].x, v[2].x);
+    let up = vec3(v[0].y, v[1].y, v[2].y);
+    let sx = length(vec3(c[0].x, c[1].x, c[2].x));
+    let sy = length(vec3(c[0].y, c[1].y, c[2].y));
+    return frame.camera_forward.xyz + right * (ndc.x / sx) + up * (ndc.y / sy);
+}
+
+// Where along `ray` from the near-plane point `origin` it runs inside the volume, up to the
+// scene depth `depth` (reverse Z; 0, the sky, is followed far).
+fn underwater_span(origin: vec3<f32>, ray: vec3<f32>, depth: f32) -> vec2<f32> {
+    let near = frame.water_max.w;
+    let len = length(ray);
+    let reach = select(WATER_VOLUME_FAR, len * (near / max(depth, 1e-30) - near), depth > 0.0);
+    return water_box_span(origin, ray / len, reach, frame.water_min.xyz, frame.water_max.xyz);
+}
+
+// The waterline: how much a thin line where the near plane meets the surface darkens the frame
+// (about 0.2 % of the frame height wide), from the near-plane point's height over the surface
+// in pixels.
+fn underwater_waterline(origin: vec3<f32>) -> f32 {
+    if (any(origin.xz < frame.water_min.xz) || any(origin.xz > frame.water_max.xz)) {
+        return 1.0;
+    }
+    let v = frame.view_from_world;
+    let c = frame.clip_from_world;
+    let size = vec2<f32>(textureDimensions(water_scene_depth));
+    let sx = length(vec3(c[0].x, c[1].x, c[2].x));
+    let sy = length(vec3(c[0].y, c[1].y, c[2].y));
+    // d(origin.y) per pixel across and down the frame.
+    let per_pixel = frame.water_max.w * length(vec2(v[1].x / sx * 2.0 / size.x, v[1].y / sy * 2.0 / size.y));
+    let pixels = abs(origin.y - frame.water_max.y) / max(per_pixel, 1e-9);
+    let line = 1.0 - smoothstep(0.0, max(1.5, 0.002 * size.y), pixels);
+    return 1.0 - 0.5 * line;
+}
+
+// The first draw (per sample): the frame times the transmittance, and the waterline.
+@fragment
+fn underwater_transmit_fs(in: UnderwaterVertex, @builtin(sample_index) sample: u32) -> @location(0) vec4<f32> {
+    let ray = underwater_ray(in.ndc_sample);
+    let origin = frame.eye.xyz + ray * frame.water_max.w;
+    var t = vec3(1.0);
+    if (water_box_contains(origin, frame.water_min.xyz, frame.water_max.xyz)) {
+        let depth = textureLoad(water_scene_depth, vec2<i32>(in.position.xy), i32(sample));
+        let span = underwater_span(origin, ray, depth);
+        t = exp(-frame.water_absorption.xyz * (span.y - span.x));
+    }
+    return vec4(t * underwater_waterline(origin), 1.0);
+}
+
+// The second draw (per pixel): the in-scattered light over what the water absorbed, taken
+// halfway along the first sample's way through the water.
+@fragment
+fn underwater_scatter_fs(in: UnderwaterVertex) -> @location(0) vec4<f32> {
+    let ray = underwater_ray(in.ndc);
+    let origin = frame.eye.xyz + ray * frame.water_max.w;
+    if (!water_box_contains(origin, frame.water_min.xyz, frame.water_max.xyz)) {
+        discard;
+    }
+    let pixel = vec2<i32>(in.position.xy);
+    let samples = i32(textureNumSamples(water_scene_depth));
+    var t = vec3(0.0);
+    var first = vec2(0.0);
+    for (var s = 0; s < samples; s++) {
+        let span = underwater_span(origin, ray, textureLoad(water_scene_depth, pixel, s));
+        if (s == 0) {
+            first = span;
+        }
+        t += exp(-frame.water_absorption.xyz * (span.y - span.x));
+    }
+    t /= f32(samples);
+    var sight: WaterSight;
+    sight.enter = first.x;
+    sight.length = first.y - first.x;
+    let at = water_scatter_point(origin, origin + ray, sight);
+    return vec4(water_inscattering(at) * (1.0 - t), 0.0);
+}
+
+// The surface seen from inside the volume: what is above it (already attenuated by the water up
+// to the surface by the underwater part) through its Fresnel transmission, none beyond the
+// critical angle where it mirrors the water body, the rest the water's own in-scattered light
+// (deep water's colour from inside, which is what the attenuated frame tends to, so the sum is
+// exact for a mirror of infinitely deep water). The ripples bend the view through it as they
+// bend the view of the bed from above; a bent lookup that lands in front of the surface keeps
+// the straight one.
+fn water_from_below(in: VertexOut, N: vec3<f32>, world_normal: vec3<f32>, NdotV: f32) -> vec3<f32> {
+    let fresnel = water_surface_fresnel(NdotV, true);
+    let size = vec2<f32>(textureDimensions(water_scene_color));
+    var at = in.clip.xy;
+    let bend = (frame.view_from_world * vec4(N - world_normal, 0.0)).xy;
+    let offset = vec2(bend.x, -bend.y) * material.water_params.y * size.y;
+    let bent = clamp(in.clip.xy + offset, vec2(0.5), size - 0.5);
+    if (textureLoad(water_scene_depth, vec2<i32>(bent), 0) <= in.clip.z) {
+        at = bent;
+    }
+    let above = textureLoad(water_scene_color, vec2<i32>(at), 0).rgb;
+    return (1.0 - fresnel) * above + fresnel * water_inscattering(in.world);
 }

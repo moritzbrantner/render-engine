@@ -270,7 +270,8 @@ impl Renderer {
         let lighting_group = viewport.lighting_group.as_ref();
         let stats = viewport.fragment_statistics.as_ref();
         let water = viewport.water.as_ref();
-        if viewport.sky.is_none() && water.is_none() {
+        let underwater = viewport.underwater.as_ref();
+        if viewport.sky.is_none() && water.is_none() && underwater.is_none() {
             let pass = begin_main_pass(
                 encoder,
                 targets,
@@ -304,7 +305,8 @@ impl Renderer {
                 pass.raw().end_pipeline_statistics_query();
             }
         } else {
-            // The colour behind the water: resolved after the opaque draws, or after the sky.
+            // The colour behind the water: resolved after the opaque draws, the sky or the
+            // underwater part, whichever is last.
             let snapshot = water.map_or(Resolve::Keep, |w| Resolve::Snapshot(&w.scene_color));
             let pass = begin_main_pass(
                 encoder,
@@ -314,7 +316,7 @@ impl Renderer {
                     "lit opaque",
                     true,
                     true,
-                    if viewport.sky.is_some() {
+                    if viewport.sky.is_some() || underwater.is_some() {
                         Resolve::Keep
                     } else {
                         snapshot
@@ -344,10 +346,45 @@ impl Renderer {
                     encoder,
                     targets,
                     clear_color,
-                    part("render sky", false, false, snapshot),
+                    part(
+                        "render sky",
+                        false,
+                        false,
+                        if underwater.is_some() {
+                            Resolve::Keep
+                        } else {
+                            snapshot
+                        },
+                    ),
                     stamps.render(),
                 );
                 sky.draw(&mut TrackedPass::new(pass, &mut work), &self.sky);
+            }
+            if let Some(u) = underwater {
+                // The camera looks from inside the water volume (#230): the opaque scene and the
+                // sky seen through the water per sample, plus its in-scattered light; the depth
+                // attached read-only, as for the water part.
+                let p = self.underwater_pipelines();
+                let pass = begin_main_pass(
+                    encoder,
+                    targets,
+                    clear_color,
+                    MainPass {
+                        label: "underwater",
+                        clear: false,
+                        depth: true,
+                        resolve: snapshot,
+                        read_only_depth: true,
+                    },
+                    stamps.render(),
+                );
+                let mut pass = TrackedPass::new(pass, &mut work);
+                pass.bind_group(0, Some(scene.frame_group), &[]);
+                pass.bind_group(1, u.lighting_group.as_ref(), &[]);
+                for pipeline in &p.draws {
+                    pass.pipeline(pipeline);
+                    pass.draw(0..3, 0..1);
+                }
             }
             if let Some(w) = water {
                 // Depth attached read-only, so the water also reads it as a texture.
