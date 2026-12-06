@@ -1,7 +1,7 @@
 // Browser backend selection (backend.js): WebGPU, then WebGL 2, then a clear error. Runs without
 // a GPU or a browser: stand-in navigators and canvases.
 import { describe, expect, test } from 'bun:test';
-import { NoGraphicsBackendError, probeWebGl2, probeWebGpu, selectBackend } from './backend.js';
+import { NoGraphicsBackendError, bloomSupport, probeWebGl2, probeWebGpu, selectBackend } from './backend.js';
 
 const webgpu = (requestAdapter = async () => ({})) => ({ gpu: { requestAdapter } });
 const noWebgpu = {};
@@ -124,5 +124,14 @@ describe('probes', () => {
 
   test('WebGL 2 probe survives a throwing getContext', () => {
     expect(probeWebGl2(canvas({ throws: 'blocked' }))).toEqual({ ok: false, reason: "getContext('webgl2') failed: blocked" });
+  });
+});
+
+describe('bloomSupport', () => {
+  test('bloom runs on WebGPU and is reported unsupported on WebGL 2', () => {
+    expect(bloomSupport('webgpu')).toEqual({ supported: true });
+    const webgl2 = bloomSupport('webgl2');
+    expect(webgl2.supported).toBe(false);
+    expect(webgl2.reason).toContain('WebGL 2');
   });
 });

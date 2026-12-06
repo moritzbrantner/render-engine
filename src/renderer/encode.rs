@@ -27,7 +27,7 @@ pub(crate) struct Stamps<'a> {
 }
 
 impl<'a> Stamps<'a> {
-    fn pair(&self) -> Option<(&'a wgpu::QuerySet, u32)> {
+    pub(super) fn pair(&self) -> Option<(&'a wgpu::QuerySet, u32)> {
         self.query_set.map(|q| {
             let i = self.next.get();
             self.next.set(i + 2);
@@ -409,6 +409,10 @@ impl Renderer {
                 scene.frame_group,
                 lighting_group,
             );
+        }
+        // HDR bloom (#233) into the resolved frame, before tone mapping and the overlay.
+        if let Some(bloom) = &viewport.bloom {
+            bloom.encode(encoder, self, &targets.hdr_view, &stamps, &mut work);
         }
         let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("tonemap"),

@@ -133,7 +133,8 @@ impl Headless {
             label: Some("render-engine headless"),
             // Unclipped shadow-map depth, the sky's dual-source blend and filterable float
             // LUTs (see `Renderer::new`) where the adapter has them, as Bevy enables them, and
-            // what the opt-in `Culling::GpuIndirect` and `CutSelection::Gpu` paths need.
+            // what the opt-in `Culling::GpuIndirect` and `CutSelection::Gpu` paths need, and
+            // Bevy's Rg11b10Ufloat bloom chain (`renderer::bloom_format`).
             required_features: offered
                 & (wgpu::Features::TIMESTAMP_QUERY
                     | wgpu::Features::DEPTH_CLIP_CONTROL
@@ -142,7 +143,8 @@ impl Headless {
                     | wgpu::Features::INDIRECT_FIRST_INSTANCE
                     | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
                     | wgpu::Features::PIPELINE_STATISTICS_QUERY
-                    | wgpu::Features::SHADER_EARLY_DEPTH_TEST),
+                    | wgpu::Features::SHADER_EARLY_DEPTH_TEST
+                    | wgpu::Features::RG11B10UFLOAT_RENDERABLE),
             ..Default::default()
         }))
         .map_err(Error::Device)?;
@@ -467,7 +469,7 @@ impl Headless {
         Ok(samples)
     }
 
-    fn read(&self, buffer: &wgpu::Buffer) -> Result<Vec<u8>, Error> {
+    pub(crate) fn read(&self, buffer: &wgpu::Buffer) -> Result<Vec<u8>, Error> {
         let slice = buffer.slice(..);
         let result = std::sync::Arc::new(std::sync::Mutex::new(None));
         let sent = result.clone();

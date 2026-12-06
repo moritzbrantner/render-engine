@@ -263,7 +263,8 @@ impl Smoke {
                         | wgpu::Features::DEPTH_CLIP_CONTROL
                         | wgpu::Features::DUAL_SOURCE_BLENDING
                         | wgpu::Features::FLOAT32_FILTERABLE
-                        | wgpu::Features::INDIRECT_FIRST_INSTANCE),
+                        | wgpu::Features::INDIRECT_FIRST_INSTANCE
+                        | wgpu::Features::RG11B10UFLOAT_RENDERABLE),
                 ..Default::default()
             })
             .await
@@ -340,7 +341,8 @@ impl Smoke {
         let s = scenario_list::find(name).ok_or_else(|| err(format!("no scenario {name}")))?;
         let start = now();
         let (world, instances, textures) = content::upload(&self.renderer, &s.assets, &s.objects);
-        let viewport = Viewport::new(&self.renderer, s.width, s.height);
+        let mut viewport = Viewport::new(&self.renderer, s.width, s.height);
+        viewport.set_bloom(&self.renderer, crate::scenarios::bloom_settings(s.name));
         let mut scene = content::engine_scene(&s.scene, &s.assets, &textures).into_owned();
         self.quality
             .get()

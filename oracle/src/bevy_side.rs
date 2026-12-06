@@ -387,6 +387,7 @@ fn frame_gpu_ms(store: &DiagnosticsStore) -> Option<(f64, Vec<String>)> {
 pub fn run(scenario: Scenario, timed_frames: u32) -> BevyRun {
     let shared = Shared(Arc::new(Mutex::new(BevyRun::default())));
     let (width, height) = (scenario.width, scenario.height);
+    let bloom = crate::scenarios::bloom_settings(scenario.name);
     let Scenario {
         scene,
         objects,
@@ -401,7 +402,7 @@ pub fn run(scenario: Scenario, timed_frames: u32) -> BevyRun {
     });
     insert_scene_resources(&mut app, &scene);
     app.add_systems(Startup, move |mut set: SceneSet| {
-        set.spawn((width, height), &scene, &objects, &assets, None);
+        set.spawn((width, height), &scene, &objects, &assets, None, bloom);
     })
     .add_systems(Update, drive);
 
@@ -442,7 +443,7 @@ pub fn run_occlusion_bench(
         });
     insert_scene_resources(&mut app, &scene);
     app.add_systems(Startup, move |mut set: SceneSet| {
-        set.spawn((width, height), &scene, &objects, &assets, Some(mode));
+        set.spawn((width, height), &scene, &objects, &assets, Some(mode), None);
     })
     .add_systems(Update, (update_bench_camera, drive_bench).chain());
     app.run();
@@ -488,6 +489,7 @@ impl SceneSet<'_, '_> {
         objects: &[crate::content::MeshInstance],
         assets: &crate::content::Assets,
         mode: Option<OcclusionMode>,
+        bloom: Option<render_engine::renderer::Bloom>,
     ) -> Vec<Handle<Image>> {
         let SceneSet {
             commands,
@@ -540,6 +542,29 @@ impl SceneSet<'_, '_> {
                 camera.insert((DepthPrepass, OcclusionCulling));
             }
             _ => {}
+        }
+        if let Some(b) = bloom {
+            use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
+            camera.insert(Bloom {
+                intensity: b.intensity,
+                low_frequency_boost: b.low_frequency_boost,
+                low_frequency_boost_curvature: b.low_frequency_boost_curvature,
+                high_pass_frequency: b.high_pass_frequency,
+                prefilter: BloomPrefilter {
+                    threshold: b.threshold,
+                    threshold_softness: b.threshold_softness,
+                },
+                composite_mode: match b.composite {
+                    render_engine::renderer::BloomComposite::EnergyConserving => {
+                        BloomCompositeMode::EnergyConserving
+                    }
+                    render_engine::renderer::BloomComposite::Additive => {
+                        BloomCompositeMode::Additive
+                    }
+                },
+                max_mip_dimension: b.max_mip_dimension,
+                scale: Vec2::ONE,
+            });
         }
         let camera_id = camera.id();
         if !scene.overlay.is_empty() && scene.overlay.iter().all(|q| q.corner_radius <= 0.0) {
@@ -722,6 +747,9 @@ impl SceneSet<'_, '_> {
                         base_color: Color::linear_rgba(c.x, c.y, c.z, mat.alpha),
                         base_color_texture: texture(mat.base_color_texture),
                         emissive: LinearRgba::rgb(mat.emissive.x, mat.emissive.y, mat.emissive.z),
+                        // render-engine exposes emissive radiance with the frame (cd/m²,
+                        // `StandardMaterial::emissive`); Bevy's default weight 0 would not.
+                        emissive_exposure_weight: 1.0,
                         emissive_texture: texture(mat.emissive_texture),
                         metallic: mat.metallic,
                         perceptual_roughness: mat.perceptual_roughness,
@@ -1393,6 +1421,7 @@ pub fn run_particles(
                 &scenario.assets,
                 // The depth prepass soft quads read.
                 soft.then_some(OcclusionMode::Depth),
+                None,
             );
             if quads {
                 spawn_quads(&mut set, &mut soft_materials, &scenario, &images);

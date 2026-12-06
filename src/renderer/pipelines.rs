@@ -814,6 +814,7 @@ impl Renderer {
             particles,
             sim: SimPipelines::new(device),
             clustered_pipelines: std::sync::OnceLock::new(),
+            bloom_pipelines: std::sync::OnceLock::new(),
             no_transmittance: device
                 .create_texture_with_data(
                     queue,

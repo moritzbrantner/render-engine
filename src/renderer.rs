@@ -1,8 +1,9 @@
 //! The wgpu renderer: one shadow pass per sun cascade, spot light and point-light cube face, one
 //! forward PBR pass with 4× MSAA into an HDR target (opaque, then alpha-masked, then blended
-//! instances back to front, then particles), a tone-mapping pass into an Rgba16Float target that
-//! then draws the scene's screen-space overlay quads (Bevy UI), and a blit into the consumer's
-//! colour target (Bevy's tonemapping, UI and upscaling nodes).
+//! instances back to front, then particles), optional HDR bloom (`Viewport::set_bloom`), a
+//! tone-mapping pass into an Rgba16Float target that then draws the scene's screen-space overlay
+//! quads (Bevy UI), and a blit into the consumer's colour target (Bevy's bloom, tonemapping, UI
+//! and upscaling nodes).
 //!
 //! [`Renderer`] holds the pipelines, a [`World`] the consumer's meshes, textures and materials,
 //! and a [`Viewport`] the per-size targets and per-frame buffers. Each frame:
@@ -10,6 +11,7 @@
 //! [`Renderer::encode`] records the passes into the consumer's encoder, ending in its target.
 
 mod bindings;
+mod bloom;
 mod clustered;
 mod encode;
 mod gpu;
@@ -27,6 +29,7 @@ mod viewport;
 
 pub(crate) use bindings::TrackedPass;
 pub use bindings::{EncodeWork, StateCalls};
+pub use bloom::{Bloom, BloomComposite, bloom_format};
 pub use clustered::{ClusterConfig, ClusteredLightingUnsupported, LightAssignment};
 pub use encode::FrameTimestamps;
 pub(crate) use encode::Stamps;
@@ -93,6 +96,8 @@ pub struct Renderer {
     sim: SimPipelines,
     /// The clustered path's lit pipelines, compiled by the first viewport that uses them.
     clustered_pipelines: std::sync::OnceLock<clustered::ClusteredPipelines>,
+    /// The bloom pipelines, compiled by the first viewport that turns bloom on (#233).
+    bloom_pipelines: std::sync::OnceLock<bloom::BloomPipelines>,
 }
 
 impl Renderer {

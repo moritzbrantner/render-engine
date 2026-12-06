@@ -103,3 +103,14 @@ export async function selectBackend(init, { backends = BACKENDS, navigator = glo
   }
   throw new NoGraphicsBackendError(attempts);
 }
+
+/**
+ * Whether HDR bloom (render-engine#233, `Viewport::set_bloom`) runs on `backend`: on WebGPU it is
+ * render-engine's own pass; this WebGL 2 port does not have it, so a page there renders the same
+ * frame without the glow. `{ supported: true }` or `{ supported: false, reason }`.
+ */
+export function bloomSupport(backend) {
+  return backend === 'webgpu'
+    ? { supported: true }
+    : { supported: false, reason: `HDR bloom is not ported to ${LABEL[backend] ?? backend}; the frame renders without it` };
+}

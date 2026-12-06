@@ -1,0 +1,754 @@
+//! Optional HDR bloom before tone mapping (#233), after Bevy 0.20's `Bloom` (`bevy_post_process`):
+//! the resolved HDR frame is downsampled into a mip chain (13-tap filter, Karis average and an
+//! optional soft threshold on the first level), upsampled back level by level with a 3×3 tent,
+//! and the last level blended into the HDR frame, so tone mapping sees the glow and the overlay
+//! drawn after it does not. Off by default ([`Viewport::set_bloom`]): without it no pass runs and
+//! no texture exists, and the frame is unchanged.
+//!
+//! The chain is sized like Bevy's: its first level is [`Bloom::max_mip_dimension`] high and keeps
+//! the scene's aspect, whatever the render size ([`Viewport::set_render_scale`]), and it has
+//! `ilog2(max_mip_dimension) − 1` levels. It lives in the viewport and is rebuilt with its targets
+//! on a resize or a render-scale change, and dropped by `set_bloom(None)`. Its levels are
+//! Rg11b10Ufloat like Bevy's where the device has `RG11B10UFLOAT_RENDERABLE` (4 bytes a pixel),
+//! else Rgba16Float (8 bytes): [`bloom_format`].
+
+use super::{HDR_FORMAT, Renderer, Viewport, bindings::TrackedPass, encode::Stamps};
+
+/// How the upsampled glow is combined with the level above it and finally with the frame
+/// (Bevy's `BloomCompositeMode`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BloomComposite {
+    /// `glow · c + frame · (1 − c)`: the frame's light is redistributed, not added. Use with no
+    /// threshold ([`Bloom::NATURAL`]); with one it darkens what stays below it.
+    #[default]
+    EnergyConserving,
+    /// `glow · c + frame`: light above the threshold is added as glow ([`Bloom::EMISSIVE`]).
+    Additive,
+}
+
+/// Bloom settings (Bevy's `Bloom`, without the anamorphic `scale`). Values act on the exposed HDR
+/// frame, so a threshold of 1 picks what is brighter than a white surface at the frame's
+/// exposure: emissive surfaces, flashes and lamps, not daylit ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bloom {
+    /// Baseline strength of the glow, 0..=1 (0 changes nothing).
+    pub intensity: f32,
+    /// Extra strength of the coarse (wide) levels, 0..=1.
+    pub low_frequency_boost: f32,
+    /// How that boost falls off towards the fine levels, 0..1.
+    pub low_frequency_boost_curvature: f32,
+    /// Share of the levels that contribute, from the finest, 0..=1 (1: all).
+    pub high_pass_frequency: f32,
+    /// Exposed brightness (largest channel) below which a pixel adds no glow; 0 for none.
+    pub threshold: f32,
+    /// Softness of the threshold's knee, 0..=1.
+    pub threshold_softness: f32,
+    pub composite: BloomComposite,
+    /// Height of the chain's first level in pixels, clamped to 4..=2048: the quality control.
+    /// Halving it quarters the chain's memory and its passes' pixels and drops one level, at
+    /// the cost of a blockier glow.
+    pub max_mip_dimension: u32,
+}
+
+impl Bloom {
+    /// Bevy's `Bloom::NATURAL` (its default): every pixel glows a little, energy conserving.
+    pub const NATURAL: Self = Self {
+        intensity: 0.15,
+        low_frequency_boost: 0.7,
+        low_frequency_boost_curvature: 0.95,
+        high_pass_frequency: 1.0,
+        threshold: 0.0,
+        threshold_softness: 0.0,
+        composite: BloomComposite::EnergyConserving,
+        max_mip_dimension: 512,
+    };
+
+    /// A restrained glow for emissive materials and effects (spells, torches, muzzle flashes):
+    /// only exposed light above 1 blooms, and it is added, so ordinary lit surfaces neither
+    /// glow nor dim, and a frame without such light is unchanged but for the threshold's knee.
+    pub const EMISSIVE: Self = Self {
+        intensity: 0.15,
+        low_frequency_boost: 0.7,
+        low_frequency_boost_curvature: 0.95,
+        high_pass_frequency: 1.0,
+        threshold: 1.0,
+        threshold_softness: 0.5,
+        composite: BloomComposite::Additive,
+        max_mip_dimension: 512,
+    };
+
+    /// The chain's first level's height after clamping.
+    pub fn mip_dimension(&self) -> u32 {
+        self.max_mip_dimension.clamp(4, 2048)
+    }
+
+    /// Levels of the chain: `ilog2(mip_dimension) − 1`, as Bevy halves "until it is not worth it".
+    pub fn mip_count(&self) -> u32 {
+        self.mip_dimension().ilog2().max(2) - 1
+    }
+
+    /// The first level's size for a scene rendered at `render`: [`Bloom::mip_dimension`] high,
+    /// the scene's aspect wide, at most `max_width` (the device's texture limit).
+    pub fn texture_size(&self, (width, height): (u32, u32), max_width: u32) -> (u32, u32) {
+        let mip = self.mip_dimension();
+        let ratio = mip as f32 / height.max(1) as f32;
+        let w = ((width as f32 * ratio).round() as u32).clamp(1, max_width.max(1));
+        (w, mip)
+    }
+
+    /// The constant a level is blended with (Bevy's `compute_blend_factor`): `mip` is the level
+    /// being upsampled into the one above it (0: into the frame), `max_mip` the coarsest.
+    pub fn blend_factor(&self, mip: f32, max_mip: f32) -> f32 {
+        let t = if max_mip > 0.0 { mip / max_mip } else { 0.0 };
+        let mut lf_boost = (1.0 - (1.0 - t).powf(1.0 / (1.0 - self.low_frequency_boost_curvature)))
+            * self.low_frequency_boost;
+        let high_pass_lq =
+            1.0 - ((t - self.high_pass_frequency) / self.high_pass_frequency).clamp(0.0, 1.0);
+        lf_boost *= match self.composite {
+            BloomComposite::EnergyConserving => 1.0 - self.intensity,
+            BloomComposite::Additive => 1.0,
+        };
+        (self.intensity + lf_boost) * high_pass_lq
+    }
+
+    /// Bevy's threshold precomputations: threshold, threshold − knee, 2 · knee, 0.25 / knee.
+    fn uniform(&self) -> [f32; 4] {
+        let knee = self.threshold * self.threshold_softness.clamp(0.0, 1.0);
+        [
+            self.threshold,
+            self.threshold - knee,
+            2.0 * knee,
+            0.25 / (knee + 0.00001),
+        ]
+    }
+}
+
+impl Default for Bloom {
+    /// [`Bloom::NATURAL`], as Bevy.
+    fn default() -> Self {
+        Self::NATURAL
+    }
+}
+
+/// The format of the bloom chain on a device with `features`: Bevy's Rg11b10Ufloat where it is
+/// renderable (`RG11B10UFLOAT_RENDERABLE`), else Rgba16Float, with twice the memory and finer
+/// steps in a faint glow.
+pub fn bloom_format(features: wgpu::Features) -> wgpu::TextureFormat {
+    if features.contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE) {
+        wgpu::TextureFormat::Rg11b10Ufloat
+    } else {
+        HDR_FORMAT
+    }
+}
+
+/// The bloom pipelines, compiled by the first viewport that turns bloom on.
+pub(super) struct BloomPipelines {
+    /// The chain's format on this device ([`bloom_format`]).
+    format: wgpu::TextureFormat,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    /// The first downsample without and with the threshold.
+    downsample_first: [wgpu::RenderPipeline; 2],
+    downsample: wgpu::RenderPipeline,
+    /// The upsample per [`BloomComposite`], into a level and then into the HDR frame.
+    upsample: [[wgpu::RenderPipeline; 2]; 2],
+}
+
+impl BloomPipelines {
+    fn new(device: &wgpu::Device) -> Self {
+        let format = bloom_format(device.features());
+        let shader = device.create_shader_module(wgpu::include_wgsl!("../shaders/bloom.wgsl"));
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bloom"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("bloom"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |label, entry, threshold: bool, blend, target| {
+            let constants = [("USE_THRESHOLD", f64::from(u8::from(threshold)))];
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("fullscreen_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &constants,
+                        ..Default::default()
+                    },
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        // Bevy's upsampling blend: the constant weighs the glow; alpha keeps the target's.
+        let upsample_blend = |dst_factor| -> Option<wgpu::BlendState> {
+            Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Constant,
+                    dst_factor,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            })
+        };
+        Self {
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("bloom"),
+                min_filter: wgpu::FilterMode::Linear,
+                mag_filter: wgpu::FilterMode::Linear,
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                ..Default::default()
+            }),
+            downsample_first: [false, true].map(|threshold| {
+                pipeline(
+                    "bloom downsample first",
+                    "downsample_first",
+                    threshold,
+                    None,
+                    format,
+                )
+            }),
+            downsample: pipeline("bloom downsample", "downsample", false, None, format),
+            upsample: [format, HDR_FORMAT].map(|target| {
+                [wgpu::BlendFactor::OneMinusConstant, wgpu::BlendFactor::One].map(|dst| {
+                    pipeline(
+                        "bloom upsample",
+                        "upsample",
+                        false,
+                        upsample_blend(dst),
+                        target,
+                    )
+                })
+            }),
+            format,
+            layout,
+        }
+    }
+}
+
+impl Renderer {
+    fn bloom_pipelines(&self) -> &BloomPipelines {
+        self.bloom_pipelines
+            .get_or_init(|| BloomPipelines::new(&self.device))
+    }
+}
+
+/// A viewport's bloom: its settings, the mip chain and the bind groups that read each level.
+pub(super) struct BloomChain {
+    settings: Bloom,
+    texture: wgpu::Texture,
+    /// One view per level, finest first.
+    mips: Vec<wgpu::TextureView>,
+    /// The first downsample's: the HDR frame.
+    first_group: wgpu::BindGroup,
+    /// Level `i`'s, read by the downsample into `i + 1` and the upsample into `i − 1` (or the
+    /// frame).
+    mip_groups: Vec<wgpu::BindGroup>,
+    /// The blend constant of the upsample from level `i`.
+    blend: Vec<f32>,
+}
+
+impl BloomChain {
+    /// The chain for a scene rendered at `render` into `hdr_view`.
+    pub(super) fn new(
+        renderer: &Renderer,
+        settings: Bloom,
+        hdr_view: &wgpu::TextureView,
+        render: (u32, u32),
+    ) -> Self {
+        let device = &renderer.device;
+        let pipelines = renderer.bloom_pipelines();
+        let (width, height) =
+            settings.texture_size(render, device.limits().max_texture_dimension_2d);
+        let mip_count = settings.mip_count();
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("bloom"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mip_count,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: pipelines.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let mips: Vec<_> = (0..mip_count)
+            .map(|mip| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("bloom level"),
+                    base_mip_level: mip,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bloom"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bytes: Vec<u8> = settings
+            .uniform()
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        renderer.queue.write_buffer(&uniform, 0, &bytes);
+        let group = |view: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bloom"),
+                layout: &pipelines.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&pipelines.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: uniform.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let max_mip = (mip_count - 1) as f32;
+        Self {
+            first_group: group(hdr_view),
+            mip_groups: mips.iter().map(group).collect(),
+            blend: (0..mip_count)
+                .map(|mip| settings.blend_factor(mip as f32, max_mip))
+                .collect(),
+            settings,
+            texture,
+            mips,
+        }
+    }
+
+    pub(super) fn settings(&self) -> Bloom {
+        self.settings
+    }
+
+    /// The levels' sizes, finest first.
+    pub(super) fn mip_sizes(&self) -> Vec<(u32, u32)> {
+        (0..self.mips.len() as u32)
+            .map(|mip| {
+                let size = self
+                    .texture
+                    .size()
+                    .mip_level_size(mip, self.texture.dimension());
+                (size.width, size.height)
+            })
+            .collect()
+    }
+
+    /// Bytes of the chain's texture, every level.
+    pub(super) fn memory(&self) -> u64 {
+        let texel = u64::from(self.texture.format().block_copy_size(None).unwrap_or(8));
+        self.mip_sizes()
+            .iter()
+            .map(|&(w, h)| u64::from(w) * u64::from(h) * texel)
+            .sum()
+    }
+
+    /// Records the downsamples and upsamples, ending in `hdr_view`: two timed spans,
+    /// `bloom downsample` and `bloom upsample`, each over its passes.
+    pub(super) fn encode<'a>(
+        &'a self,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &'a Renderer,
+        hdr_view: &wgpu::TextureView,
+        stamps: &Stamps<'a>,
+        work: &mut super::EncodeWork,
+    ) {
+        let pipelines = renderer.bloom_pipelines();
+        let n = self.mips.len();
+        let composite = match self.settings.composite {
+            BloomComposite::EnergyConserving => 0,
+            BloomComposite::Additive => 1,
+        };
+
+        // Downsamples: the frame into level 0, then level i − 1 into level i.
+        let span = stamps.pair();
+        for mip in 0..n {
+            let pass = begin(
+                encoder,
+                "bloom downsample",
+                &self.mips[mip],
+                wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                span_writes(span, mip == 0, mip + 1 == n),
+            );
+            let mut pass = TrackedPass::new(pass, work);
+            if mip == 0 {
+                let threshold = self.settings.threshold > 0.0;
+                pass.pipeline(&pipelines.downsample_first[usize::from(threshold)]);
+                pass.bind_group(0, Some(&self.first_group), &[]);
+            } else {
+                pass.pipeline(&pipelines.downsample);
+                pass.bind_group(0, Some(&self.mip_groups[mip - 1]), &[]);
+            }
+            pass.draw(0..3, 0..1);
+        }
+
+        // Upsamples: level i into level i − 1, from the coarsest, then level 0 into the frame.
+        let span = stamps.pair();
+        for mip in (0..n).rev() {
+            let target = if mip == 0 {
+                hdr_view
+            } else {
+                &self.mips[mip - 1]
+            };
+            let pass = begin(
+                encoder,
+                "bloom upsample",
+                target,
+                wgpu::LoadOp::Load,
+                span_writes(span, mip + 1 == n, mip == 0),
+            );
+            let mut pass = TrackedPass::new(pass, work);
+            pass.pipeline(&pipelines.upsample[usize::from(mip == 0)][composite]);
+            pass.bind_group(0, Some(&self.mip_groups[mip]), &[]);
+            let c = f64::from(self.blend[mip]);
+            pass.raw().set_blend_constant(wgpu::Color {
+                r: c,
+                g: c,
+                b: c,
+                a: c,
+            });
+            pass.draw(0..3, 0..1);
+        }
+    }
+}
+
+/// The timestamp writes of one pass of a span over several: the span's begin on its first pass,
+/// its end on its last.
+fn span_writes(
+    span: Option<(&wgpu::QuerySet, u32)>,
+    first: bool,
+    last: bool,
+) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+    let (query_set, i) = span?;
+    (first || last).then_some(wgpu::RenderPassTimestampWrites {
+        query_set,
+        beginning_of_pass_write_index: first.then_some(i),
+        end_of_pass_write_index: last.then_some(i + 1),
+    })
+}
+
+fn begin<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &'static str,
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
+impl Viewport {
+    /// Turns HDR bloom on with `bloom`'s settings, or off with `None` (the default), freeing its
+    /// mip chain (#233). It runs on the resolved HDR frame before tone mapping, at the render
+    /// size ([`Viewport::set_render_scale`]); the overlay is drawn after tone mapping at the
+    /// output size and never blooms. Changing the settings rebuilds the chain; takes effect at
+    /// the next [`Renderer::encode`].
+    pub fn set_bloom(&mut self, renderer: &Renderer, bloom: Option<Bloom>) {
+        if bloom == self.bloom.as_ref().map(BloomChain::settings) {
+            return;
+        }
+        self.bloom = bloom.map(|settings| {
+            BloomChain::new(
+                renderer,
+                settings,
+                &self.targets.hdr_view,
+                (self.render_width, self.render_height),
+            )
+        });
+    }
+
+    /// The bloom [`Viewport::set_bloom`] set.
+    pub fn bloom(&self) -> Option<Bloom> {
+        self.bloom.as_ref().map(BloomChain::settings)
+    }
+
+    /// The sizes of the bloom chain's levels, finest first; empty without bloom.
+    pub fn bloom_mip_sizes(&self) -> Vec<(u32, u32)> {
+        self.bloom
+            .as_ref()
+            .map_or_else(Vec::new, BloomChain::mip_sizes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blend_factors_follow_bevy() {
+        // Bevy's NATURAL at its 8 levels: the finest level blends at the intensity, the
+        // coarse ones get the low-frequency boost.
+        let b = Bloom::NATURAL;
+        assert_eq!(b.mip_count(), 8);
+        assert!((b.blend_factor(0.0, 7.0) - 0.15).abs() < 1e-6);
+        let coarse = b.blend_factor(7.0, 7.0);
+        assert!((coarse - (0.15 + 0.7 * 0.85)).abs() < 1e-5, "{coarse}");
+        // Intensity 0 leaves the frame alone: the final blend is 0.
+        let off = Bloom {
+            intensity: 0.0,
+            ..b
+        };
+        assert_eq!(off.blend_factor(0.0, 7.0), 0.0);
+        // The high pass drops the coarsest levels.
+        let high = Bloom {
+            high_pass_frequency: 0.5,
+            ..b
+        };
+        assert_eq!(high.blend_factor(7.0, 7.0), 0.0);
+    }
+
+    #[test]
+    fn chain_is_bounded() {
+        let b = Bloom {
+            max_mip_dimension: 100_000,
+            ..Bloom::NATURAL
+        };
+        assert_eq!(b.mip_dimension(), 2048);
+        assert_eq!(b.mip_count(), 10);
+        assert_eq!(b.texture_size((3840, 2160), 8192), (3641, 2048));
+        let small = Bloom {
+            max_mip_dimension: 0,
+            ..Bloom::NATURAL
+        };
+        assert_eq!(small.mip_count(), 1);
+        assert_eq!(Bloom::NATURAL.texture_size((1920, 1080), 8192), (910, 512));
+        // A very wide scene is held to the device's limit.
+        assert_eq!(
+            Bloom::NATURAL.texture_size((100_000, 10), 8192),
+            (8192, 512)
+        );
+    }
+
+    /// The resolved HDR frame's luminance per pixel (Rec. 709), read back from the viewport.
+    fn hdr_luminance(gpu: &crate::headless::Headless, viewport: &Viewport) -> Vec<f32> {
+        let texture = viewport.targets.hdr_view.texture();
+        let (width, height) = (texture.width(), texture.height());
+        let row = (width * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(row * height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        gpu.queue.submit([encoder.finish()]);
+        let bytes = gpu.read(&buffer).unwrap();
+        let mut out = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let at = (y * row + x * 8) as usize;
+                let c =
+                    |i: usize| f16_to_f32(u16::from_le_bytes([bytes[at + i], bytes[at + i + 1]]));
+                out.push(0.2126 * c(0) + 0.7152 * c(2) + 0.0722 * c(4));
+            }
+        }
+        out
+    }
+
+    fn f16_to_f32(h: u16) -> f32 {
+        let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+        let exp = i32::from((h >> 10) & 0x1f);
+        let mantissa = f32::from(h & 0x3ff);
+        sign * match exp {
+            0 => mantissa * 2f32.powi(-24),
+            31 => f32::INFINITY,
+            _ => (1.0 + mantissa / 1024.0) * 2f32.powi(exp - 15),
+        }
+    }
+
+    /// Energy: the energy-conserving composite moves the emissive light into a halo and keeps
+    /// its total; the additive one adds the glow on top, in proportion to the intensity.
+    #[test]
+    fn energy_conserving_bloom_keeps_the_light_and_additive_adds_it() {
+        use crate::{
+            material::StandardMaterial,
+            mesh::{MeshData, Shape},
+            scene::*,
+            world::{Instance, ShadowCasting, World},
+        };
+        use glam::{Mat4, Vec2, Vec3};
+        let Ok(gpu) = crate::headless::Headless::new() else {
+            eprintln!("skipped: no wgpu adapter");
+            return;
+        };
+        let renderer = gpu.renderer();
+        let mut world = World::new(renderer);
+        let glow = world.add_material(&StandardMaterial {
+            base_color: glam::Vec4::new(0.0, 0.0, 0.0, 1.0),
+            // About 0.5 exposed: below where tone mapping or the Karis average bend much.
+            emissive: Vec3::splat(0.6),
+            ..StandardMaterial::default()
+        });
+        let quad = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(1.0))));
+        let instances = [Instance {
+            mesh: quad,
+            material: glow,
+            world_from_local: Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2),
+            skin: None,
+            shadow: ShadowCasting::NONE,
+        }];
+        let scene = Scene {
+            camera: Camera {
+                eye: Vec3::new(0.0, 0.0, 5.0),
+                target: Vec3::ZERO,
+                fov_y: 0.8,
+                near: 0.1,
+                ev100: 0.0,
+                shadow_filter: ShadowFilter::Gaussian,
+                tonemapping: Tonemapping::default(),
+            },
+            clear_color: Vec3::ZERO,
+            sun: None,
+            moon: None,
+            sky: None,
+            ambient: Ambient {
+                color: Vec3::ONE,
+                brightness: 0.0,
+            },
+            point_lights: Vec::new(),
+            spot_lights: Vec::new(),
+            shadow_maps: ShadowMapSizes::default(),
+            environment: None,
+            fog: None,
+            overlay: Vec::new(),
+            time: 0.0,
+        };
+        let frame = |bloom| {
+            let mut viewport = Viewport::new(renderer, 192, 192);
+            viewport.set_bloom(renderer, bloom);
+            gpu.render(&mut viewport, &world, &scene, &instances)
+                .unwrap();
+            hdr_luminance(&gpu, &viewport)
+        };
+        let off = frame(None);
+        let total = |l: &[f32]| l.iter().map(|&v| f64::from(v)).sum::<f64>();
+        // Light outside the quad: the halo.
+        let halo = |l: &[f32]| {
+            l.iter()
+                .zip(&off)
+                .filter(|&(_, &o)| o < 1e-3)
+                .map(|(&v, _)| f64::from(v))
+                .sum::<f64>()
+        };
+        let e_off = total(&off);
+        assert!(e_off > 100.0, "the quad is on screen: {e_off}");
+        assert!(halo(&off) < 1e-3);
+
+        let natural = frame(Some(Bloom::NATURAL));
+        let e_natural = total(&natural);
+        assert!(
+            (e_natural - e_off).abs() < 0.03 * e_off,
+            "energy conserving: {e_off} → {e_natural}"
+        );
+        // About 3 % of the light leaves a 45 px quad at the default 0.15.
+        assert!(
+            halo(&natural) > 0.02 * e_off,
+            "halo {} of {e_off}",
+            halo(&natural)
+        );
+
+        let additive = |intensity| {
+            frame(Some(Bloom {
+                intensity,
+                composite: BloomComposite::Additive,
+                ..Bloom::NATURAL
+            }))
+        };
+        let (low, high) = (total(&additive(0.1)), total(&additive(0.3)));
+        assert!(low > 1.05 * e_off, "additive adds light: {e_off} → {low}");
+        assert!(
+            high > low + 0.05 * e_off,
+            "more with intensity: {low} → {high}"
+        );
+    }
+}
