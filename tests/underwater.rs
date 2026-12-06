@@ -532,3 +532,51 @@ fn particles_under_the_surface_are_attenuated_from_above() {
         world.remove_emitter(id);
     }
 }
+
+#[test]
+fn the_two_draw_fallback_matches_the_dual_source_draw() {
+    // Under water, looking at a lit wall through 3 m of scattering water, with and without
+    // dual-source blending (one draw per sample, or the transmittance per sample and the
+    // in-scattered light per pixel).
+    let frame = |gpu: Headless| {
+        let mut world = World::new(gpu.renderer());
+        let plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(200.0))));
+        let wall_material = world.add_material(&StandardMaterial::color(Vec3::new(0.6, 0.5, 0.4)));
+        let water = WaterMaterial {
+            scattering: Vec3::new(0.05, 0.12, 0.12),
+            ..clear_water(ABSORPTION)
+        };
+        let eye = Vec3::new(0.0, -1.0, 0.0);
+        let mut look = scene(eye, eye - Vec3::Z);
+        look.ambient.brightness = 4000.0;
+        look.sun = Some(Sun {
+            direction: Vec3::new(0.3, -1.0, 0.4).normalize(),
+            color: Vec3::ONE,
+            illuminance: 20_000.0,
+            shadows: None,
+        });
+        let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+        viewport.set_water_volume(Some(lake(&water)));
+        gpu.render(
+            &mut viewport,
+            &world,
+            &look,
+            &[placed(
+                plane,
+                wall_material,
+                Mat4::from_translation(Vec3::Y * eye.y) * wall(-3.0),
+            )],
+        )
+        .unwrap()
+    };
+    let dual = frame(Headless::new().expect("an adapter"));
+    let split = frame(
+        Headless::without(render_engine::wgpu::Features::DUAL_SOURCE_BLENDING).expect("an adapter"),
+    );
+    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+    assert_close(
+        pixel(&split, cx, cy),
+        pixel(&dual, cx, cy),
+        "two draws against one",
+    );
+}

@@ -192,7 +192,8 @@ checked analytically instead (below).
   critical angle nothing of it comes through; a blended pane and additive and alpha-blended
   particles 0.5 m under the surface seen from above match `(1 − F) · exp(−absorption · path)`;
   and the eye crossing from 6 cm above to 6 cm under the surface in 5 mm steps changes under a
-  fifth of the frame per step while the first and last frames differ in over a third.
+  fifth of the frame per step while the first and last frames differ in over a third; the two-draw
+  path of a device without dual-source blending matches the single draw within 2 of 255.
 - Existing FLIP gates are untouched: frames without water draw exactly the passes and shaders
   they drew before (the water entry point is appended to the lit module but only its own
   pipelines use it; without a volume the lit and particle shaders take one uniform branch, and
