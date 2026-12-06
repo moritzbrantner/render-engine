@@ -34,7 +34,8 @@ pub(super) struct FrameUniform {
     /// xyz: Bevy `bi` (atmospheric inscattering), w: mode (0 off, 1 linear, 2 exponential,
     /// 3 exponential squared, 4 atmospheric).
     pub(super) fog_bi: Vec4,
-    /// x point lights, y spot lights (the spot lights follow the point lights in the list).
+    /// x point lights, y spot lights (the spot lights follow the point lights in the list), z 1
+    /// with screen-space ambient occlusion (#232).
     pub(super) light_counts: UVec4,
     /// Unit direction towards the moon, w 1 when there is a moon.
     pub(super) moon_direction_to_light: Vec4,

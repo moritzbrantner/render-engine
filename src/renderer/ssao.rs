@@ -1,0 +1,833 @@
+//! Optional screen-space ambient occlusion (#232), after Bevy 0.20's
+//! `ScreenSpaceAmbientOcclusion` (`bevy_pbr::ssao`): visibility bitmask ambient occlusion on
+//! XeGTAO, darkening only indirect light (environment map and ambient) near creases and contact
+//! points, never the sun, moon or local lights.
+//!
+//! Each frame it adds, before the main pass:
+//!
+//! 1. **Prepass** (`ssao prepass`): the camera's opaque and alpha-masked draws at one sample per
+//!    pixel into their own depth and a world-normal target (Bevy's `DepthPrepass` and
+//!    `NormalPrepass`, `Rgb10a2Unorm`). The main pass keeps its 4× MSAA targets.
+//! 2. **Depth chain** (`ssao depth`): five levels of the prepass depth.
+//! 3. **Occlusion** (`ssao`): the visibility per pixel, noisy, and the depth differences
+//!    between neighbours.
+//! 4. **Denoise** (`ssao denoise`): a 3×3 edge-preserving filter into the AO texture.
+//!
+//! The lit pass reads the AO texture at each fragment's pixel for opaque and alpha-masked
+//! materials (Bevy's multibounce approximation, the minimum with the material's occlusion
+//! texture, and specular occlusion from it); blended materials, water and particles ignore it.
+//!
+//! Off by default ([`Viewport::set_ambient_occlusion`]): then no pass runs, no target exists
+//! beyond a 1×1 texture the lit pass's layout binds, and the frame is unchanged. Bevy runs it
+//! only without MSAA; here the prepass and the AO are single-sampled under the MSAA main pass,
+//! so at a silhouette pixel the fragment may read the occlusion of the surface in front of it.
+
+use super::{DEPTH_FORMAT, Renderer, Viewport, encode::Stamps, pipelines::FACE_VARIANTS};
+use glam::Mat4;
+
+/// The prepass's normal target (Bevy's `NORMAL_PREPASS_FORMAT`).
+pub(super) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
+/// Levels of the preprocessed depth (Bevy's).
+const DEPTH_MIPS: u32 = 5;
+/// Storage textures the depth pass writes at once (Bevy's requirement).
+pub const STORAGE_TEXTURES: u32 = 5;
+/// Side of the Hilbert-curve noise table.
+const HILBERT_WIDTH: u16 = 64;
+
+/// How many directions and samples each pixel takes (Bevy's
+/// `ScreenSpaceAmbientOcclusionQualityLevel`): more is smoother and slower.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AmbientOcclusionQuality {
+    /// 1 slice, 2 samples a side: 4 samples a pixel.
+    Low,
+    /// 2 slices × 2: 8 samples.
+    Medium,
+    /// 3 slices × 3: 18 samples (Bevy's default).
+    #[default]
+    High,
+    /// 9 slices × 3: 54 samples.
+    Ultra,
+    Custom {
+        slice_count: u32,
+        samples_per_slice_side: u32,
+    },
+}
+
+impl AmbientOcclusionQuality {
+    /// Slices and samples per slice side.
+    pub fn sample_counts(&self) -> (u32, u32) {
+        match *self {
+            Self::Low => (1, 2),
+            Self::Medium => (2, 2),
+            Self::High => (3, 3),
+            Self::Ultra => (9, 3),
+            Self::Custom {
+                slice_count,
+                samples_per_slice_side,
+            } => (slice_count.max(1), samples_per_slice_side.max(1)),
+        }
+    }
+}
+
+/// Screen-space ambient occlusion settings (Bevy's `ScreenSpaceAmbientOcclusion`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AmbientOcclusion {
+    pub quality: AmbientOcclusionQuality,
+    /// How far a pixel looks for occluders, in metres of view space: larger gives broader
+    /// occlusion with more haloing and noise.
+    pub radius: f32,
+    /// How thick geometry is assumed to be, in metres: light passes behind an occluder only
+    /// further than this behind it.
+    pub thickness: f32,
+}
+
+impl AmbientOcclusion {
+    /// Bevy's default: [`AmbientOcclusionQuality::High`], radius 0.7285 m, thickness 0.25 m.
+    pub const DEFAULT: Self = Self {
+        quality: AmbientOcclusionQuality::High,
+        radius: 0.5 * 1.457,
+        thickness: 0.25,
+    };
+}
+
+impl Default for AmbientOcclusion {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Why a device cannot run [`AmbientOcclusion`]; the frame then renders without it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AmbientOcclusionUnsupported {
+    /// Fewer than [`STORAGE_TEXTURES`] storage textures per shader stage
+    /// (`Limits::max_storage_textures_per_shader_stage`, 4 by default: ask for the adapter's).
+    StorageTextures(u32),
+    /// No compute shaders (a downlevel device).
+    Compute,
+    /// Neither `R16Float` storage (`TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` on an adapter
+    /// that has it) nor filterable `R32Float` (`FLOAT32_FILTERABLE`) for the depth chain.
+    DepthFormat,
+}
+
+impl std::fmt::Display for AmbientOcclusionUnsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::StorageTextures(n) => write!(
+                f,
+                "ambient occlusion needs {STORAGE_TEXTURES} storage textures per shader stage, the device allows {n}"
+            ),
+            Self::Compute => write!(f, "ambient occlusion needs compute shaders"),
+            Self::DepthFormat => write!(
+                f,
+                "ambient occlusion needs R16Float storage or filterable R32Float textures"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for AmbientOcclusionUnsupported {}
+
+/// The storage format of the depth chain and the AO textures on `device`: `R16Float` where it
+/// can be a storage texture, as in Bevy, else `R32Float` where that is filterable; `None` when
+/// neither works.
+fn ao_format(device: &wgpu::Device) -> Option<wgpu::TextureFormat> {
+    if r16float_storage(device) {
+        Some(wgpu::TextureFormat::R16Float)
+    } else if device
+        .features()
+        .contains(wgpu::Features::FLOAT32_FILTERABLE)
+    {
+        Some(wgpu::TextureFormat::R32Float)
+    } else {
+        None
+    }
+}
+
+/// Whether `R16Float` storage textures work: they need the adapter's own format features
+/// (`TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`, native only), and the adapter must have them,
+/// which only creating one tells the device.
+fn r16float_storage(device: &wgpu::Device) -> bool {
+    if !device
+        .features()
+        .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+    {
+        return false;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let _probe = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ssao format probe"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R16Float,
+            usage: wgpu::TextureUsages::STORAGE_BINDING,
+            view_formats: &[],
+        });
+        pollster::block_on(scope.pop()).is_none()
+    }
+}
+
+/// Whether `device` can run [`AmbientOcclusion`].
+pub(super) fn support(device: &wgpu::Device) -> Result<(), AmbientOcclusionUnsupported> {
+    let limits = device.limits();
+    if limits.max_compute_workgroups_per_dimension == 0
+        || limits.max_compute_invocations_per_workgroup < 64
+    {
+        return Err(AmbientOcclusionUnsupported::Compute);
+    }
+    if limits.max_storage_textures_per_shader_stage < STORAGE_TEXTURES {
+        return Err(AmbientOcclusionUnsupported::StorageTextures(
+            limits.max_storage_textures_per_shader_stage,
+        ));
+    }
+    Ok(())
+}
+
+/// The view and settings the compute passes read (`ssao_common.wgsl`'s `SsaoView`).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ViewUniform {
+    view_from_world: Mat4,
+    view_from_clip: Mat4,
+    clip_from_view: Mat4,
+    viewport: [f32; 4],
+    settings: [f32; 4],
+}
+
+/// Fixed state shared by every viewport with ambient occlusion: the prepass and compute
+/// pipelines (but the occlusion pass's, which depends on the quality), layouts, samplers and the
+/// noise table. Compiled by the first viewport that turns it on.
+pub(super) struct SsaoPipelines {
+    format: wgpu::TextureFormat,
+    /// Indexed by [`prepass_index`].
+    pub(super) prepass: Vec<wgpu::RenderPipeline>,
+    /// Bound as the prepass's group 1, which its shaders do not read.
+    pub(super) empty_group: wgpu::BindGroup,
+    common_layout: wgpu::BindGroupLayout,
+    preprocess_layout: wgpu::BindGroupLayout,
+    ssao_layout: wgpu::BindGroupLayout,
+    denoise_layout: wgpu::BindGroupLayout,
+    ssao_pipeline_layout: wgpu::PipelineLayout,
+    ssao_module: wgpu::ShaderModule,
+    preprocess: wgpu::ComputePipeline,
+    denoise: wgpu::ComputePipeline,
+    point_sampler: wgpu::Sampler,
+    linear_sampler: wgpu::Sampler,
+    hilbert_lut: wgpu::TextureView,
+}
+
+/// Index into [`SsaoPipelines::prepass`].
+pub(super) fn prepass_index(skinned: bool, face: usize, masked: bool) -> usize {
+    (usize::from(skinned) * FACE_VARIANTS + face) * 2 + usize::from(masked)
+}
+
+/// A pass's module: the common part and the pass with `AO_FORMAT` replaced.
+fn source(pass: &str, format: wgpu::TextureFormat) -> String {
+    let format = match format {
+        wgpu::TextureFormat::R16Float => "r16float",
+        _ => "r32float",
+    };
+    let mut out = String::from(include_str!("../shaders/ssao_common.wgsl"));
+    out.push('\n');
+    out.push_str(&pass.replace("AO_FORMAT", format));
+    out
+}
+
+impl SsaoPipelines {
+    fn new(renderer: &Renderer, format: wgpu::TextureFormat) -> Self {
+        let device = &renderer.device;
+        let compute = wgpu::ShaderStages::COMPUTE;
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: compute,
+            ty,
+            count: None,
+        };
+        let texture = |sample_type| wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let storage = |format| wgpu::BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::WriteOnly,
+            format,
+            view_dimension: wgpu::TextureViewDimension::D2,
+        };
+        let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries,
+            })
+        };
+        let common_layout = layout(
+            "ssao common",
+            &[
+                entry(
+                    0,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                ),
+                entry(
+                    1,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+                entry(
+                    2,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+            ],
+        );
+        let mut preprocess_entries = vec![entry(0, texture(wgpu::TextureSampleType::Depth))];
+        preprocess_entries.extend((1..=DEPTH_MIPS).map(|b| entry(b, storage(format))));
+        let preprocess_layout = layout("ssao depth", &preprocess_entries);
+        let ssao_layout = layout(
+            "ssao",
+            &[
+                entry(
+                    0,
+                    texture(wgpu::TextureSampleType::Float { filterable: true }),
+                ),
+                entry(
+                    1,
+                    texture(wgpu::TextureSampleType::Float { filterable: false }),
+                ),
+                entry(2, texture(wgpu::TextureSampleType::Uint)),
+                entry(3, storage(format)),
+                entry(4, storage(wgpu::TextureFormat::R32Uint)),
+            ],
+        );
+        let denoise_layout = layout(
+            "ssao denoise",
+            &[
+                entry(
+                    0,
+                    texture(wgpu::TextureSampleType::Float { filterable: false }),
+                ),
+                entry(1, texture(wgpu::TextureSampleType::Uint)),
+                entry(2, storage(format)),
+            ],
+        );
+        let pipeline_layout = |label, group: &wgpu::BindGroupLayout| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(group), Some(&common_layout)],
+                immediate_size: 0,
+            })
+        };
+        let module = |label, pass| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source(pass, format).into()),
+            })
+        };
+        let compute_pipeline = |label, layout: &wgpu::PipelineLayout, module, entry_point| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                module,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let preprocess_module = module(
+            "ssao depth",
+            include_str!("../shaders/ssao_preprocess_depth.wgsl"),
+        );
+        let preprocess = compute_pipeline(
+            "ssao depth",
+            &pipeline_layout("ssao depth", &preprocess_layout),
+            &preprocess_module,
+            "preprocess_depth",
+        );
+        let denoise_module = module("ssao denoise", include_str!("../shaders/ssao_denoise.wgsl"));
+        let denoise = compute_pipeline(
+            "ssao denoise",
+            &pipeline_layout("ssao denoise", &denoise_layout),
+            &denoise_module,
+            "spatial_denoise",
+        );
+        let ssao_pipeline_layout = pipeline_layout("ssao", &ssao_layout);
+        let ssao_module = module("ssao", include_str!("../shaders/ssao.wgsl"));
+
+        let sampler = |filter| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("ssao"),
+                min_filter: filter,
+                mag_filter: filter,
+                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                ..Default::default()
+            })
+        };
+        let lut: Vec<u16> = (0..HILBERT_WIDTH)
+            .flat_map(|x| (0..HILBERT_WIDTH).map(move |y| hilbert_index(x, y)))
+            .collect();
+        let hilbert_lut = wgpu::util::DeviceExt::create_texture_with_data(
+            device,
+            &renderer.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("ssao hilbert index"),
+                size: wgpu::Extent3d {
+                    width: u32::from(HILBERT_WIDTH),
+                    height: u32::from(HILBERT_WIDTH),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R16Uint,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::default(),
+            bytemuck::cast_slice(&lut),
+        )
+        .create_view(&Default::default());
+
+        let empty_layout = layout("ssao prepass group 1", &[]);
+        let empty_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ssao prepass group 1"),
+            layout: &empty_layout,
+            entries: &[],
+        });
+        let prepass = super::pipelines::prepass_pipelines(renderer, &empty_layout);
+
+        Self {
+            format,
+            prepass,
+            empty_group,
+            common_layout,
+            preprocess_layout,
+            ssao_layout,
+            denoise_layout,
+            ssao_pipeline_layout,
+            ssao_module,
+            preprocess,
+            denoise,
+            point_sampler: sampler(wgpu::FilterMode::Nearest),
+            linear_sampler: sampler(wgpu::FilterMode::Linear),
+            hilbert_lut,
+        }
+    }
+
+    /// The occlusion pass's pipeline at `quality`.
+    fn ssao_pipeline(
+        &self,
+        device: &wgpu::Device,
+        quality: AmbientOcclusionQuality,
+    ) -> wgpu::ComputePipeline {
+        let (slices, samples) = quality.sample_counts();
+        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("ssao"),
+            layout: Some(&self.ssao_pipeline_layout),
+            module: &self.ssao_module,
+            entry_point: Some("ssao"),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[
+                    ("slice_count", f64::from(slices)),
+                    ("samples_per_slice_side", f64::from(samples)),
+                ],
+                ..Default::default()
+            },
+            cache: None,
+        })
+    }
+}
+
+impl Renderer {
+    /// Whether this device can run [`AmbientOcclusion`] ([`Viewport::set_ambient_occlusion`]).
+    pub fn supports_ambient_occlusion(&self) -> Result<(), AmbientOcclusionUnsupported> {
+        support(&self.device)?;
+        self.ssao_format()
+            .map(|_| ())
+            .ok_or(AmbientOcclusionUnsupported::DepthFormat)
+    }
+
+    /// The storage format of the AO textures, probed once.
+    fn ssao_format(&self) -> Option<wgpu::TextureFormat> {
+        *self.ssao_format.get_or_init(|| ao_format(&self.device))
+    }
+
+    pub(super) fn ssao_pipelines(&self) -> &SsaoPipelines {
+        self.ssao_pipelines.get_or_init(|| {
+            SsaoPipelines::new(self, self.ssao_format().expect("checked by the caller"))
+        })
+    }
+}
+
+/// A viewport's ambient occlusion: its settings, targets, bind groups and the occlusion pass's
+/// pipeline.
+pub(super) struct SsaoTargets {
+    settings: AmbientOcclusion,
+    size: (u32, u32),
+    pub(super) depth_view: wgpu::TextureView,
+    pub(super) normal_view: wgpu::TextureView,
+    /// The denoised visibility the lit pass reads.
+    pub(super) ao_view: wgpu::TextureView,
+    view_buffer: wgpu::Buffer,
+    common_group: wgpu::BindGroup,
+    preprocess_group: wgpu::BindGroup,
+    ssao_group: wgpu::BindGroup,
+    denoise_group: wgpu::BindGroup,
+    ssao_pipeline: wgpu::ComputePipeline,
+    /// Bytes of every texture above.
+    memory: u64,
+}
+
+impl SsaoTargets {
+    /// Targets for a scene rendered at `size`.
+    pub(super) fn new(renderer: &Renderer, settings: AmbientOcclusion, size: (u32, u32)) -> Self {
+        let device = &renderer.device;
+        let p = renderer.ssao_pipelines();
+        let mut memory = 0u64;
+        let mut texture = |label, format: wgpu::TextureFormat, mips: u32, usage| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: mips,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            });
+            let texel = u64::from(format.block_copy_size(None).unwrap_or(4));
+            memory += (0..mips)
+                .map(|m| {
+                    let s = texture.size().mip_level_size(m, wgpu::TextureDimension::D2);
+                    u64::from(s.width) * u64::from(s.height) * texel
+                })
+                .sum::<u64>();
+            texture
+        };
+        let attachment =
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let compute = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
+        let depth = texture("ssao prepass depth", DEPTH_FORMAT, 1, attachment);
+        let normal = texture("ssao prepass normals", NORMAL_FORMAT, 1, attachment);
+        let chain = texture("ssao preprocessed depth", p.format, DEPTH_MIPS, compute);
+        let noisy = texture("ssao noisy", p.format, 1, compute);
+        let ao = texture(
+            "ssao",
+            p.format,
+            1,
+            if cfg!(test) {
+                compute | wgpu::TextureUsages::COPY_SRC
+            } else {
+                compute
+            },
+        );
+        let differences = texture(
+            "ssao depth differences",
+            wgpu::TextureFormat::R32Uint,
+            1,
+            compute,
+        );
+        let view = |t: &wgpu::Texture| t.create_view(&Default::default());
+        let (depth_view, normal_view, chain_view, noisy_view, ao_view, differences_view) = (
+            view(&depth),
+            view(&normal),
+            view(&chain),
+            view(&noisy),
+            view(&ao),
+            view(&differences),
+        );
+        let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ssao view"),
+            size: std::mem::size_of::<ViewUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let group = |label, layout, entries: &[wgpu::BindGroupEntry<'_>]| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries,
+            })
+        };
+        let tv = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        let common_group = group(
+            "ssao common",
+            &p.common_layout,
+            &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Sampler(&p.point_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&p.linear_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: view_buffer.as_entire_binding(),
+                },
+            ],
+        );
+        let mip_views: Vec<_> = (0..DEPTH_MIPS)
+            .map(|mip| {
+                chain.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("ssao preprocessed depth level"),
+                    base_mip_level: mip,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let mut preprocess_entries = vec![tv(0, &depth_view)];
+        preprocess_entries.extend(
+            mip_views
+                .iter()
+                .enumerate()
+                .map(|(i, v)| tv(i as u32 + 1, v)),
+        );
+        let preprocess_group = group("ssao depth", &p.preprocess_layout, &preprocess_entries);
+        let ssao_group = group(
+            "ssao",
+            &p.ssao_layout,
+            &[
+                tv(0, &chain_view),
+                tv(1, &normal_view),
+                tv(2, &p.hilbert_lut),
+                tv(3, &noisy_view),
+                tv(4, &differences_view),
+            ],
+        );
+        let denoise_group = group(
+            "ssao denoise",
+            &p.denoise_layout,
+            &[
+                tv(0, &noisy_view),
+                tv(1, &differences_view),
+                tv(2, &ao_view),
+            ],
+        );
+        Self {
+            settings,
+            size,
+            depth_view,
+            normal_view,
+            ao_view,
+            view_buffer,
+            common_group,
+            preprocess_group,
+            ssao_group,
+            denoise_group,
+            ssao_pipeline: p.ssao_pipeline(device, settings.quality),
+            memory,
+        }
+    }
+
+    pub(super) fn settings(&self) -> AmbientOcclusion {
+        self.settings
+    }
+
+    /// Bytes of its textures: the prepass's depth and normals, the depth chain, the noisy and
+    /// denoised AO and the depth differences.
+    pub(super) fn memory(&self) -> u64 {
+        self.memory
+    }
+
+    /// Bytes [`SsaoTargets::prepare`] uploads a frame.
+    pub(super) fn upload_bytes(&self) -> u64 {
+        std::mem::size_of::<ViewUniform>() as u64
+    }
+
+    /// Writes the frame's camera, for the compute passes.
+    pub(super) fn prepare(&self, queue: &wgpu::Queue, clip_from_view: Mat4, view_from_world: Mat4) {
+        let uniform = ViewUniform {
+            view_from_world,
+            view_from_clip: clip_from_view.inverse(),
+            clip_from_view,
+            viewport: [0.0, 0.0, self.size.0 as f32, self.size.1 as f32],
+            settings: [self.settings.radius, self.settings.thickness, 0.0, 0.0],
+        };
+        queue.write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&uniform));
+    }
+
+    /// Begins the prepass into its depth and normal targets, timed as one span.
+    pub(super) fn begin_prepass<'e>(
+        &self,
+        encoder: &'e mut wgpu::CommandEncoder,
+        stamps: &Stamps<'_>,
+    ) -> wgpu::RenderPass<'e> {
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ssao prepass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.normal_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    // An empty pixel faces the camera: Bevy clears its normal prepass to zero,
+                    // which decodes to (−1, −1, −1); the sky's pixels never shade with it.
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: stamps.render(),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        })
+    }
+
+    /// Records the depth chain, the occlusion and the denoise passes, one timed pass each.
+    pub(super) fn encode_compute(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &Renderer,
+        stamps: &Stamps<'_>,
+    ) {
+        let p = renderer.ssao_pipelines();
+        let (w, h) = self.size;
+        let passes: [(&str, &wgpu::ComputePipeline, &wgpu::BindGroup, (u32, u32)); 3] = [
+            (
+                "ssao depth",
+                &p.preprocess,
+                &self.preprocess_group,
+                (w.div_ceil(16), h.div_ceil(16)),
+            ),
+            (
+                "ssao",
+                &self.ssao_pipeline,
+                &self.ssao_group,
+                (w.div_ceil(8), h.div_ceil(8)),
+            ),
+            (
+                "ssao denoise",
+                &p.denoise,
+                &self.denoise_group,
+                (w.div_ceil(8), h.div_ceil(8)),
+            ),
+        ];
+        for (label, pipeline, group, (x, y)) in passes {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(label),
+                timestamp_writes: stamps.compute(),
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.set_bind_group(1, &self.common_group, &[]);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+    }
+}
+
+impl Viewport {
+    /// Turns screen-space ambient occlusion on with `settings`, or off with `None` (the
+    /// default), freeing its targets (#232). It darkens the environment and ambient light of
+    /// opaque and alpha-masked surfaces where nearby geometry hides the sky from them, at the
+    /// render size ([`Viewport::set_render_scale`]); direct light is untouched. Fails, leaving
+    /// it off, where the device cannot run it ([`Renderer::supports_ambient_occlusion`]). Takes
+    /// effect at the next [`Renderer::prepare`].
+    pub fn set_ambient_occlusion(
+        &mut self,
+        renderer: &Renderer,
+        settings: Option<AmbientOcclusion>,
+    ) -> Result<(), AmbientOcclusionUnsupported> {
+        if settings == self.ssao.as_ref().map(SsaoTargets::settings) {
+            return Ok(());
+        }
+        let Some(settings) = settings else {
+            self.ssao = None;
+            self.lighting_group = None;
+            return Ok(());
+        };
+        if let Err(e) = renderer.supports_ambient_occlusion() {
+            self.ssao = None;
+            self.lighting_group = None;
+            return Err(e);
+        }
+        self.ssao = Some(SsaoTargets::new(
+            renderer,
+            settings,
+            (self.render_width, self.render_height),
+        ));
+        // The lighting group binds the AO texture.
+        self.lighting_group = None;
+        Ok(())
+    }
+
+    /// The ambient occlusion [`Viewport::set_ambient_occlusion`] set.
+    pub fn ambient_occlusion(&self) -> Option<AmbientOcclusion> {
+        self.ssao.as_ref().map(SsaoTargets::settings)
+    }
+}
+
+// https://www.shadertoy.com/view/3tB3z3, as Bevy's `hilbert_index`.
+fn hilbert_index(mut x: u16, mut y: u16) -> u16 {
+    let mut index = 0;
+    let mut level: u16 = HILBERT_WIDTH / 2;
+    while level > 0 {
+        let region_x = u16::from(x & level > 0);
+        let region_y = u16::from(y & level > 0);
+        index += level * level * ((3 * region_x) ^ region_y);
+        if region_y == 0 {
+            if region_x == 1 {
+                x = HILBERT_WIDTH - 1 - x;
+                y = HILBERT_WIDTH - 1 - y;
+            }
+            std::mem::swap(&mut x, &mut y);
+        }
+        level /= 2;
+    }
+    index
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quality_levels_follow_bevy() {
+        assert_eq!(AmbientOcclusionQuality::Low.sample_counts(), (1, 2));
+        assert_eq!(AmbientOcclusionQuality::Medium.sample_counts(), (2, 2));
+        assert_eq!(AmbientOcclusionQuality::High.sample_counts(), (3, 3));
+        assert_eq!(AmbientOcclusionQuality::Ultra.sample_counts(), (9, 3));
+        assert_eq!(AmbientOcclusion::default().radius, 0.7285);
+    }
+
+    #[test]
+    fn hilbert_table_is_a_permutation() {
+        let mut seen = vec![false; 64 * 64];
+        for x in 0..64 {
+            for y in 0..64 {
+                let i = usize::from(hilbert_index(x, y));
+                assert!(!seen[i], "index {i} twice");
+                seen[i] = true;
+            }
+        }
+        // Bevy's table: the curve starts at the origin.
+        assert_eq!(hilbert_index(0, 0), 0);
+    }
+}

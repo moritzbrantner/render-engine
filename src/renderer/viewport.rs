@@ -153,6 +153,9 @@ pub struct Viewport {
     pub(super) water: Option<WaterTargets>,
     /// The HDR bloom's settings and mip chain while it is on (`set_bloom`, #233).
     pub(super) bloom: Option<BloomChain>,
+    /// The screen-space ambient occlusion's settings and targets while it is on
+    /// (`set_ambient_occlusion`, #232).
+    pub(super) ssao: Option<super::ssao::SsaoTargets>,
 }
 
 /// Where a viewport's frustum culling runs. The reference path is [`Culling::Cpu`]; see
@@ -208,6 +211,10 @@ pub struct ViewportMemory {
     /// The HDR bloom's mip chain (Rgba16Float, every level), held while bloom is on
     /// ([`Viewport::set_bloom`]).
     pub bloom_texture_bytes: u64,
+    /// The screen-space ambient occlusion's textures at the render size, held while it is on
+    /// ([`Viewport::set_ambient_occlusion`]): the prepass's depth and normals, the five-level
+    /// depth chain, the noisy and denoised occlusion and the depth differences.
+    pub ambient_occlusion_texture_bytes: u64,
 }
 
 /// The CPU-side work the last [`Renderer::prepare`] did for a viewport, counted where it is
@@ -628,6 +635,7 @@ impl Viewport {
             fragment_statistics: None,
             water: None,
             bloom: None,
+            ssao: None,
         }
     }
 
@@ -801,6 +809,16 @@ impl Viewport {
             if let Some(bloom) = self.bloom.take() {
                 self.set_bloom(renderer, Some(bloom.settings()));
             }
+            // The ambient occlusion's targets follow the render size; the lighting group binds
+            // its texture.
+            if let Some(ssao) = self.ssao.take() {
+                self.ssao = Some(super::ssao::SsaoTargets::new(
+                    renderer,
+                    ssao.settings(),
+                    render,
+                ));
+                self.lighting_group = None;
+            }
         }
     }
 
@@ -820,7 +838,8 @@ impl Viewport {
     }
 
     /// One label per timed pass, in the order [`Renderer::encode`] writes their timestamps: the
-    /// sky's compute passes, the GPU culling pass, the GPU cut's pass, the shadow passes, the main pass (three parts
+    /// sky's compute passes, the GPU culling pass, the GPU cut's pass, the shadow passes, the
+    /// ambient occlusion's prepass and three compute passes when it is on, the main pass (three parts
     /// with a sky, a `water` part before the transparent one when water is visible, then the
     /// particle pass when a soft emitter draws), the bloom's downsamples and upsamples (one span
     /// each) when bloom is on, tone mapping and the blit.
@@ -834,6 +853,9 @@ impl Viewport {
             labels.push("gpu cut");
         }
         labels.extend(self.shadow_passes.iter().map(|_| "shadow"));
+        if self.ssao.is_some() {
+            labels.extend(["ssao prepass", "ssao depth", "ssao", "ssao denoise"]);
+        }
         match (self.sky.is_some(), self.water.is_some()) {
             (true, false) => labels.extend(["lit opaque", "render sky", "lit transparent"]),
             (true, true) => {
@@ -887,6 +909,10 @@ impl Viewport {
                 u64::from(self.render_width) * u64::from(self.render_height) * 8
             }),
             bloom_texture_bytes: self.bloom.as_ref().map_or(0, BloomChain::memory),
+            ambient_occlusion_texture_bytes: self
+                .ssao
+                .as_ref()
+                .map_or(0, super::ssao::SsaoTargets::memory),
         }
     }
 }
