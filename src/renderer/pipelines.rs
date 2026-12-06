@@ -101,14 +101,15 @@ fn depth(write: bool) -> wgpu::DepthStencilState {
         bias: wgpu::DepthBiasState::default(),
     }
 }
-
 /// The main-pass pipelines over `layout` and `shader`, indexed by [`lit_pipeline_index`]: the
 /// reference path's (three bind groups) or `LightAssignment::Clustered`'s (a fourth for its
-/// cluster tables).
+/// cluster tables), with `samples` per pixel (the main pass's [`SAMPLE_COUNT`]; 1 for the water
+/// reflections, #228).
 pub(super) fn lit_pipelines(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
+    samples: u32,
 ) -> Vec<wgpu::RenderPipeline> {
     let (unskinned, skinned_buffers) = (unskinned_streams(), skinned_streams());
     let mut pipelines = Vec::new();
@@ -137,7 +138,7 @@ pub(super) fn lit_pipelines(
                     // Blended fragments test depth but do not write it (Bevy).
                     depth_stencil: Some(depth(!blend)),
                     multisample: wgpu::MultisampleState {
-                        count: SAMPLE_COUNT,
+                        count: samples,
                         ..Default::default()
                     },
                     fragment: Some(wgpu::FragmentState {
@@ -403,7 +404,7 @@ impl Renderer {
 }
 
 /// Group 1 of the water part: the lighting group's `entries` plus the scene depth (binding 11,
-/// multisampled) and the resolved scene colour (12).
+/// multisampled), the resolved scene colour (12) and the water reflections (14, 15; #228).
 pub(super) fn water_lighting_entries(
     entries: &[wgpu::BindGroupLayoutEntry],
 ) -> Vec<wgpu::BindGroupLayoutEntry> {
@@ -427,6 +428,23 @@ pub(super) fn water_lighting_entries(
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled: false,
             },
+            count: None,
+        },
+        // The water reflections (#228): one layer per plane, and their linear sampler.
+        wgpu::BindGroupLayoutEntry {
+            binding: 14,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 15,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
     ]);
@@ -768,7 +786,7 @@ impl Renderer {
             ],
             immediate_size: 0,
         });
-        let lit_pipelines = lit_pipelines(device, &lit_pipeline_layout, &shader);
+        let lit_pipelines = lit_pipelines(device, &lit_pipeline_layout, &shader, SAMPLE_COUNT);
         let water_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("water"),
@@ -1048,6 +1066,27 @@ impl Renderer {
                     &[0; 8],
                 )
                 .create_view(&Default::default()),
+            no_reflection: device
+                .create_texture_with_data(
+                    queue,
+                    &wgpu::TextureDescriptor {
+                        label: Some("no water reflection"),
+                        size: wgpu::Extent3d::default(),
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    },
+                    wgpu::util::TextureDataOrder::LayerMajor,
+                    &[0; 8],
+                )
+                .create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2Array),
+                    ..Default::default()
+                }),
+            reflection_pipelines: std::sync::OnceLock::new(),
         }
     }
 }

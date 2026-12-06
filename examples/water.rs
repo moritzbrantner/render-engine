@@ -741,6 +741,198 @@ fn main() {
     world.remove_emitter(bubbles);
     world.remove_emitter(sparks);
 
+    // Local reflections (#228): the stream and lake with trees on their banks, a figure walking
+    // along the lake's shore and a raised stone pool beside the lake (a second water plane),
+    // each shot with reflections (`<shot>.reflect.png`) and with the material's environment
+    // reflection alone (`<shot>.props.png`); `--reflections` adds 48 frames of a camera moving
+    // along the lake's shore while the figure walks, both ways (`lake_reflect[_env]_NNN.png`).
+    let trunk = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::new(0.28, 2.4, 0.28))));
+    let ball = world.add_mesh(&MeshData::shape(Shape::Sphere {
+        radius: 1.0,
+        sectors: 20,
+        stacks: 12,
+    }));
+    let block = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
+    let pool_surface = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(2.8))));
+    let lit = |color: Vec3, roughness: f32| StandardMaterial {
+        perceptual_roughness: roughness,
+        ..StandardMaterial::color(color)
+    };
+    let bark = world.add_material(&lit(Vec3::new(0.18, 0.12, 0.08), 0.9));
+    let leaves = world.add_material(&lit(Vec3::new(0.1, 0.22, 0.06), 0.85));
+    let clothes = world.add_material(&lit(Vec3::new(0.55, 0.12, 0.08), 0.7));
+    let skin = world.add_material(&lit(Vec3::new(0.6, 0.42, 0.32), 0.6));
+    let rim = world.add_material(&lit(Vec3::new(0.42, 0.4, 0.37), 0.8));
+    let pool_water = material_ids[lake_material];
+    let instance = |mesh, material, world_from_local| Instance {
+        mesh,
+        material,
+        world_from_local,
+        skin: None,
+        shadow: Default::default(),
+    };
+    let tree = |ground: Vec3, size: f32| {
+        [
+            instance(
+                trunk,
+                bark,
+                Mat4::from_scale_rotation_translation(
+                    Vec3::splat(size),
+                    Quat::IDENTITY,
+                    ground + Vec3::Y * 1.2 * size,
+                ),
+            ),
+            instance(
+                ball,
+                leaves,
+                Mat4::from_scale_rotation_translation(
+                    Vec3::new(1.3, 1.7, 1.3) * size,
+                    Quat::IDENTITY,
+                    ground + Vec3::Y * 3.2 * size,
+                ),
+            ),
+        ]
+    };
+    let figure = |at: Vec3, facing: f32| {
+        let turn = Quat::from_rotation_y(facing);
+        [
+            instance(
+                block,
+                clothes,
+                Mat4::from_scale_rotation_translation(
+                    Vec3::new(0.45, 1.25, 0.28),
+                    turn,
+                    at + Vec3::Y * 0.65,
+                ),
+            ),
+            instance(
+                ball,
+                skin,
+                Mat4::from_scale_rotation_translation(Vec3::splat(0.13), turn, at + Vec3::Y * 1.45),
+            ),
+        ]
+    };
+    // Where the figure walks at `t` seconds: along the lake's north-east shore.
+    let walker = |t: f32| {
+        let a = 0.95 + 0.06 * t;
+        let r = 13.4;
+        let (x, z) = (r * a.cos(), r * a.sin());
+        (Vec3::new(x, lake_height(x, z).max(0.0), z), -a)
+    };
+    let mut stream_props = Vec::new();
+    for (i, z) in [-8.0f32, -5.5, -2.0, 1.5, 4.5, 8.0].into_iter().enumerate() {
+        let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let x =
+            stream_centre(z) + side * (stream_half_width(z) + 1.6 + 0.4 * (i as f32 * 1.7).sin());
+        stream_props.extend(tree(
+            Vec3::new(x, stream_height(x, z) - 0.05, z),
+            0.9 + 0.1 * (i % 3) as f32,
+        ));
+    }
+    let mut lake_props = Vec::new();
+    for i in 0..9 {
+        let a = 0.3 + i as f32 * 0.62;
+        // None in front of the shore shots' camera (south, at 1.5 rad).
+        if (a - 1.5).abs() < 0.4 {
+            continue;
+        }
+        let r = 15.5 + 1.5 * (i as f32 * 2.3).sin();
+        let (x, z) = (r * a.cos(), r * a.sin());
+        lake_props.extend(tree(
+            Vec3::new(x, lake_height(x, z) - 0.05, z),
+            1.1 + 0.15 * (i % 3) as f32,
+        ));
+    }
+    // A raised stone pool south-east of the lake: its water 0.75 m up, a second plane.
+    let pool_at = Vec3::new(12.0, 0.0, -9.0);
+    lake_props.push(instance(
+        block,
+        rim,
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(3.0, 0.3, 3.0),
+            Quat::IDENTITY,
+            pool_at + Vec3::Y * 0.15,
+        ),
+    ));
+    for (offset, size) in [
+        (Vec3::new(1.55, 0.45, 0.0), Vec3::new(0.3, 0.9, 3.4)),
+        (Vec3::new(-1.55, 0.45, 0.0), Vec3::new(0.3, 0.9, 3.4)),
+        (Vec3::new(0.0, 0.45, 1.55), Vec3::new(3.4, 0.9, 0.3)),
+        (Vec3::new(0.0, 0.45, -1.55), Vec3::new(3.4, 0.9, 0.3)),
+    ] {
+        lake_props.push(instance(
+            block,
+            rim,
+            Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, pool_at + offset),
+        ));
+    }
+    lake_props.push(instance(
+        pool_surface,
+        pool_water,
+        Mat4::from_translation(pool_at + Vec3::Y * 0.75),
+    ));
+    let reflect_instances = |scene_name: &str, t: f32| {
+        let mut list = instances(objects(scene_name), true);
+        if scene_name == "stream" {
+            list.extend_from_slice(&stream_props);
+        } else {
+            list.extend_from_slice(&lake_props);
+            let (at, facing) = walker(t);
+            list.extend(figure(at, facing));
+        }
+        list
+    };
+    for shot in SHOTS.iter().filter(|s| s.time == 0.0) {
+        for (reflections, suffix) in [
+            (Some(WaterReflections::default()), "reflect"),
+            (None, "props"),
+        ] {
+            viewport.set_water_reflections(gpu.renderer(), reflections);
+            let frame = gpu
+                .render(
+                    &mut viewport,
+                    &world,
+                    &scene(shot),
+                    &reflect_instances(shot.scene, 0.0),
+                )
+                .unwrap();
+            save(
+                &out.join(format!("{}.{suffix}.png", shot.name)),
+                &frame.rgba,
+            );
+        }
+    }
+    if std::env::args().any(|a| a == "--reflections") {
+        for (reflections, name) in [
+            (Some(WaterReflections::default()), "lake_reflect"),
+            (None, "lake_reflect_env"),
+        ] {
+            viewport.set_water_reflections(gpu.renderer(), reflections);
+            for i in 0..48 {
+                let t = i as f32 / 12.0;
+                let a = 0.55 + 0.05 * t;
+                let shot = Shot {
+                    name,
+                    scene: "lake",
+                    eye: Vec3::new(10.5 * a.cos(), 1.2, 10.5 * a.sin()) - Vec3::new(4.0, 0.0, 4.0),
+                    target: Vec3::new(12.0 * (a + 0.5).cos(), 0.6, 12.0 * (a + 0.5).sin()),
+                    dusk: false,
+                    time: t,
+                };
+                let frame = gpu
+                    .render(
+                        &mut viewport,
+                        &world,
+                        &scene(&shot),
+                        &reflect_instances("lake", t),
+                    )
+                    .unwrap();
+                save(&out.join(format!("{name}_{i:03}.png")), &frame.rgba);
+            }
+        }
+    }
+    viewport.set_water_reflections(gpu.renderer(), None);
+
     // `--sequence`: a moving camera down the stream and over the lake's shore, 12 frames a second
     // of scene time, for recordings (`<scene>_moving_NNN.png`).
     if std::env::args().any(|a| a == "--sequence") {
@@ -929,6 +1121,94 @@ fn main() {
             );
         }
         viewport.set_water_volume(None);
+
+        // Local reflections (#228): each view with its trees, figure and pool, with the
+        // environment only, with reflections at their defaults (half size, two planes, every
+        // frame) and at quarter size: GPU p50 / p95 of 200 frames, the
+        // reflection passes' own p50 (summed), CPU prepare + encode, and their memory.
+        println!(
+            "\n| view | reflections | GPU ms p50 / p95 | reflection passes p50 | planes | CPU µs | memory |"
+        );
+        println!("| --- | --- | --- | --- | --- | --- | --- |");
+        let variants = [
+            ("environment only", None),
+            ("default (½ size)", Some(WaterReflections::default())),
+            (
+                "¼ size",
+                Some(WaterReflections {
+                    scale: 0.25,
+                    ..WaterReflections::default()
+                }),
+            ),
+        ];
+        for name in [
+            "stream_close_day",
+            "stream_above_day",
+            "lake_shore_day",
+            "lake_above_day",
+        ] {
+            let shot = SHOTS.iter().find(|s| s.name == name).unwrap();
+            let s = scene(shot);
+            let list = reflect_instances(shot.scene, 0.0);
+            for (label, reflections) in variants {
+                viewport.set_water_reflections(gpu.renderer(), reflections);
+                let Ok(times) =
+                    gpu.gpu_frame_times(&mut viewport, &mut world, &s, &list, 200, None)
+                else {
+                    return;
+                };
+                let mut total = times.total.clone();
+                total.sort_by(f64::total_cmp);
+                let labels = viewport.pass_labels();
+                let mut passes: Vec<f64> = times
+                    .passes
+                    .iter()
+                    .map(|p| {
+                        labels
+                            .iter()
+                            .zip(p)
+                            .filter(|(l, _)| **l == "water reflection")
+                            .map(|(_, t)| t)
+                            .sum()
+                    })
+                    .collect();
+                passes.sort_by(f64::total_cmp);
+                let planes = labels.iter().filter(|l| **l == "water reflection").count();
+                let renderer = gpu.renderer();
+                let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: render_engine::headless::COLOR_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let view = target.create_view(&Default::default());
+                let runs = 300;
+                let start = Instant::now();
+                for _ in 0..runs {
+                    renderer.prepare(&mut viewport, &world, &s, &list);
+                    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                    renderer.encode(&mut encoder, &viewport, &world, &view, None);
+                    drop(encoder.finish());
+                }
+                let cpu = start.elapsed().as_secs_f64() * 1e6 / f64::from(runs);
+                println!(
+                    "| {name} | {label} | {:.3} / {:.3} | {:.3} | {planes} | {cpu:.0} | {:.1} MiB |",
+                    total[total.len() / 2],
+                    total[total.len() * 95 / 100],
+                    passes[passes.len() / 2],
+                    viewport.memory().water_reflection_texture_bytes as f64 / (1024.0 * 1024.0)
+                );
+            }
+        }
+        viewport.set_water_reflections(gpu.renderer(), None);
 
         // Each water effect (#229) on its own against none of them (the low tier's water) and all
         // of them, the same views: GPU p50 / p95 of 200 frames.

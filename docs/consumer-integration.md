@@ -1412,6 +1412,15 @@ let lake_volume = WaterVolume::new(Vec3::new(-17.0, -3.2, -17.0), Vec3::new(17.0
 viewport.set_water_volume(camera_near_lake.then_some(lake_volume));
 ```
 
+- Local reflections (#228): `Viewport::set_water_reflections(renderer, Some(WaterReflections::default()))`
+  on medium and high quality: the banks, trees, props and characters mirrored in each visible
+  water surface's plane (half size, the two nearest planes, every frame; `scale`,
+  `max_planes`, `update_interval` and `plane_tolerance` bound the cost), a `water reflection`
+  pass each before the main pass, `ViewportMemory::water_reflection_texture_bytes` held; `None`
+  (the default, and the low tier) keeps the environment-only reflection and the frame as before.
+  Not with `Culling::GpuIndirect`; WebGL 2 reports it unsupported (`waterReflectionSupport`).
+  [Details](water.md#local-reflections-228).
+
 On the web, `@moritzbrantner/three-lighting` has the same material:
 
 ```js

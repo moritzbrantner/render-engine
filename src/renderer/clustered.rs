@@ -289,7 +289,8 @@ impl ClusteredPipelines {
             ],
             immediate_size: 0,
         });
-        let pipelines = pipelines::lit_pipelines(device, &pipeline_layout, &shader);
+        let pipelines =
+            pipelines::lit_pipelines(device, &pipeline_layout, &shader, super::SAMPLE_COUNT);
         let water_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("water clustered"),
             bind_group_layouts: &[
