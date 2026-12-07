@@ -57,7 +57,7 @@ function volumeDepth(v, o, d, length) {
     return v.density * ((1 - b2 / r2) * (s1 - s0) - (s1 ** 3 - s0 ** 3) / (3 * r2));
   }
   const edge = v.edge ?? 0;
-  const steps = edge > 0 ? 4 : 1;
+  const steps = edge > 0 ? 2 : 1;
   let sum = 0;
   for (let j = 0; j < steps; j++) {
     const inset = edge > 0 ? (edge * (j + 0.5)) / steps : 0;

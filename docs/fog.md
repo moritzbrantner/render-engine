@@ -20,11 +20,12 @@ directional_light_color, directional_light_exponent, volumes }))`:
 - **Colour and sun glow** follow `DistanceFog`'s conventions: `color` is blended into the exposed
   colour as it is, and `directional_light_color` (rgb × a) times the exposed sun light joins it
   where the view looks towards the sun, shaped by `max(dot(view, to_sun), 0)^exponent` and the
-  sun's shadow at the fragment, so mist glows towards the sun.
+  sun's shadow at the fragment (one hardware tap, unless the distance fog glows too and takes
+  Bevy's filtered lookup), so mist glows towards the sun.
 
 Each lit fragment, water surface and fogged particle integrates the layer and the volumes along
 its view ray analytically (the exponential integral, split where the ray crosses the base; a
-quadratic for spheres; slab tests for boxes, four nested ones with a soft edge) and blends
+quadratic for spheres; slab tests for boxes, two nested ones with a soft edge) and blends
 `color` in by `1 − e^-depth`. The height fog applies before the distance fog, and the sky's
 aerial perspective applies over both. As with the distance fog, the clear colour and the sky are
 not fogged. With a water volume only the ray's way through air takes fog. `None` (the default),
@@ -48,6 +49,15 @@ are unchanged.
 trees at 1920×1080 under the layer, a soft valley box and two spheres of mist, RTX 3060 Ti,
 median GPU ms over 300 frames):
 
-COST_TABLE
+| Profile | Without | With height fog and mist | Lit pass without → with |
+| --- | ---: | ---: | --- |
+| low | 0.658 | 0.979 (+0.32) | 0.558 → 0.876 |
+| medium | 0.947 | 1.254 (+0.31) | 0.664 → 0.971 |
+| high | 1.110 | 1.419 (+0.31) | 0.675 → 0.985 |
+
+The cost is per shaded fragment and the meadow's 30 000 tufts draw several layers of grass per
+pixel, so this is close to a worst case. Of the 0.31 ms the layer takes about 0.09, the three mist
+volumes about 0.15 (the soft box most: two slab tests) and the glow's single shadow tap the rest;
+the glow skips the tap where its lobe is under 0.2 % of its peak.
 
 ![The foliage meadow on high without and with height fog and mist](fog/height-fog-high.jpg)

@@ -20,8 +20,8 @@ const MISTY = {
 
 test('heightFogOpticalDepth matches render-engine’s reference', () => {
   // The same rays as render-engine's `the_reference_matches_three_lightings`.
-  expect(heightFogOpticalDepth(MISTY, [0, 12, 0], [0, 0, -15])).toBeCloseTo(0.603_942, 4);
-  expect(heightFogOpticalDepth(MISTY, [0, 1, 3], [2, 0.5, -30], 20)).toBeCloseTo(1.120_236, 4);
+  expect(heightFogOpticalDepth(MISTY, [0, 12, 0], [0, 0, -15])).toBeCloseTo(0.606_946, 4);
+  expect(heightFogOpticalDepth(MISTY, [0, 1, 3], [2, 0.5, -30], 20)).toBeCloseTo(1.120_247, 4);
   expect(heightFogOpticalDepth({ ...MISTY, volumes: [] }, [0, 1, 0], [0, 1, -30])).toBeCloseTo(0.9, 5);
   const fields = heightFogFrameFields(MISTY);
   expect(fields.count).toBe(2);

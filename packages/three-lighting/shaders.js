@@ -1204,7 +1204,7 @@ float mistDepth(int i, vec3 origin, vec3 dir, float len) {
     }
     vec4 c = mist[3 * i + 2];
     float edge = c.y;
-    int steps = edge > 0.0 ? 4 : 1;
+    int steps = edge > 0.0 ? 2 : 1;
     float sum = 0.0;
     for (int j = 0; j < steps; j++) {
         float inset = edge > 0.0 ? edge * (float(j) + 0.5) / float(steps) : 0.0;
@@ -1216,6 +1216,28 @@ float mistDepth(int i, vec3 origin, vec3 dir, float len) {
         }
     }
     return a.w * sum / float(steps);
+}
+
+// render-engine sun_shadow_tap: one hardware tap of the cascade that holds world, offset like
+// sampleCascade, without the Gaussian filter or the blend into the next cascade.
+float sunShadowTap(vec3 world, vec3 normal) {
+    float depth = -(viewMatrix * vec4(world, 1.0)).z;
+    int count = int(shadowParams.w + 0.5);
+    for (int i = 0; i < MAX_CASCADES; i++) {
+        if (i < count && depth < cascadeParams[i].x) {
+            vec3 offset = world + shadowParams.y * cascadeParams[i].y * normal + shadowParams.x * directionToLight;
+            vec4 clip = cascadeClipFromWorld[i] * vec4(offset, 1.0);
+            if (clip.w <= 0.0) {
+                return 1.0;
+            }
+            vec3 ndc = clip.xyz / clip.w;
+            if (any(lessThan(ndc.xy, vec2(-1.0))) || ndc.z < 0.0 || any(greaterThan(ndc, vec3(1.0)))) {
+                return 1.0;
+            }
+            return sampleHardware(ndc.xy * 0.5 + 0.5, ndc.z, i);
+        }
+    }
+    return 1.0;
 }
 
 vec3 applyHeightFog(vec3 inputColor, vec3 viewToWorld, float shadow) {
@@ -1244,11 +1266,17 @@ vec3 applyFog(vec3 fragmentColor, vec3 world) {
     vec3 viewToWorld = world - cameraPosition;
     float distance = length(viewToWorld);
 
+    // Bevy's filtered lookup with the distance fog's glow, one hardware tap for the height fog's
+    // alone, none where its lobe is negligible (#279).
     float shadow = 1.0;
-    bool glows = fogDirectionalLightColor.a > 0.0 || heightFogGlow.a > 0.0;
-    if (glows && hasSun > 0.5 && sunShadows > 0.5) {
+    if (hasSun > 0.5 && sunShadows > 0.5) {
         // Bevy approximates the surface normal by the direction to the camera here.
-        shadow = sunShadow(world, normalize(-viewToWorld));
+        if (fogDirectionalLightColor.a > 0.0) {
+            shadow = sunShadow(world, normalize(-viewToWorld));
+        } else if (heightFogGlow.a > 0.0 && heightFog.w > 0.5
+            && pow(max(dot(viewToWorld / distance, directionToLight), 0.0), heightFog.z) >= 0.002) {
+            shadow = sunShadowTap(world, normalize(-viewToWorld));
+        }
     }
     vec3 inputColor = fragmentColor;
     if (heightFog.w > 0.5) {

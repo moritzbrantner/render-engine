@@ -2294,10 +2294,10 @@ fn mist_depth(i: u32, origin: vec3<f32>, dir: vec3<f32>, length: f32) -> f32 {
         return a.w * ((1.0 - b2 / r2) * (s1 - s0) - (s1 * s1 * s1 - s0 * s0 * s0) / (3.0 * r2));
     }
     // A box falling off with height above its floor, its faces ramped over `edge` metres as the
-    // mean of four nested boxes.
+    // mean of two nested boxes.
     let c = frame.mist[3u * i + 2u];
     let edge = c.y;
-    let steps = select(1u, 4u, edge > 0.0);
+    let steps = select(1u, 2u, edge > 0.0);
     var sum = 0.0;
     for (var j = 0u; j < steps; j++) {
         let inset = select(0.0, edge * (f32(j) + 0.5) / f32(steps), edge > 0.0);
@@ -2328,6 +2328,36 @@ fn height_fog_optical_depth(view_to_world: vec3<f32>, distance: f32) -> f32 {
     return depth;
 }
 
+// The height fog's sun glow lobe along the unit view direction `dir`.
+fn height_fog_lobe(dir: vec3<f32>) -> f32 {
+    return pow(max(dot(dir, frame.direction_to_light.xyz), 0.0), frame.height_fog.z);
+}
+
+// The sun's shadow at `world` from one hardware 2×2 tap of the cascade that holds it, offset like
+// `sample_cascade` but without the Gaussian filter or the blend into the next cascade: the
+// height fog's glow (#279).
+fn sun_shadow_tap(world: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let depth = -(frame.view_from_world * vec4(world, 1.0)).z;
+    let count = u32(frame.shadow.w);
+    for (var i = 0u; i < count; i++) {
+        if (depth < frame.cascade_params[i].x) {
+            let offset = world
+                + frame.shadow.y * frame.cascade_params[i].y * normal
+                + frame.shadow.x * frame.direction_to_light.xyz;
+            let clip = frame.cascade_clip_from_world[i] * vec4(offset, 1.0);
+            if (clip.w <= 0.0) {
+                return 1.0;
+            }
+            let ndc = clip.xyz / clip.w;
+            if (any(ndc.xy < vec2(-1.0)) || ndc.z < 0.0 || any(ndc > vec3(1.0))) {
+                return 1.0;
+            }
+            return sample_hardware(ndc.xy * vec2(0.5, -0.5) + vec2(0.5), ndc.z, i);
+        }
+    }
+    return 1.0;
+}
+
 // The height fog over the first `distance` metres of the view ray along `view_to_world`, on the
 // exposed colour: the fog's colour, plus its sun glow lit by the sun (`shadow` at the fragment),
 // blended in by `1 − e^-depth`.
@@ -2338,10 +2368,7 @@ fn apply_height_fog(
     var fog = frame.height_fog_color.rgb;
     let glow = frame.height_fog_glow;
     if (glow.a > 0.0 && frame.flags.z > 0.5) {
-        let lobe = pow(
-            max(dot(normalize(view_to_world), frame.direction_to_light.xyz), 0.0),
-            frame.height_fog.z,
-        );
+        let lobe = height_fog_lobe(normalize(view_to_world));
         fog += lobe * frame.sun_color.rgb * frame.flags.x * shadow * glow.rgb * glow.a;
     }
     return input * transmittance + fog * (1.0 - transmittance);
@@ -2368,12 +2395,18 @@ fn apply_fog(input: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
 fn apply_fog_over(input_color: vec3<f32>, world: vec3<f32>, distance: f32) -> vec3<f32> {
     let view_to_world = world - frame.eye.xyz;
 
-    // The sun's shadow at the fragment, for the sun glows of both fogs.
+    // The sun's shadow at the fragment, for the sun glows of both fogs: Bevy's filtered lookup
+    // with the distance fog's, one hardware tap for the height fog's alone, and none where its
+    // lobe is negligible (#279).
     var shadow = 1.0;
-    let glows = frame.fog_directional_light_color.a > 0.0 || frame.height_fog_glow.a > 0.0;
-    if (glows && frame.flags.z > 0.5 && frame.flags.y > 0.5) {
+    if (frame.flags.z > 0.5 && frame.flags.y > 0.5) {
         // Bevy approximates the surface normal by the direction to the camera here.
-        shadow = sun_shadow(world, normalize(-view_to_world));
+        if (frame.fog_directional_light_color.a > 0.0) {
+            shadow = sun_shadow(world, normalize(-view_to_world));
+        } else if (frame.height_fog_glow.a > 0.0 && frame.height_fog.w > 0.5
+            && height_fog_lobe(normalize(view_to_world)) >= 0.002) {
+            shadow = sun_shadow_tap(world, normalize(-view_to_world));
+        }
     }
     var input = input_color;
     if (frame.height_fog.w > 0.5) {

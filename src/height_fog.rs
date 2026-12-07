@@ -183,8 +183,8 @@ fn volume_depth(volume: &MistVolume, origin: Vec3, dir: Vec3, length: f32) -> f3
             falloff,
             edge,
         } => {
-            // A linear ramp over `edge` inside each face, as the mean of four nested boxes.
-            let steps = if edge > 0.0 { 4 } else { 1 };
+            // A linear ramp over `edge` inside each face, as the mean of two nested boxes.
+            let steps = if edge > 0.0 { 2 } else { 1 };
             let mut sum = 0.0;
             for i in 0..steps {
                 let inset = if edge > 0.0 {
@@ -394,7 +394,7 @@ mod tests {
         let world = Vec3::new(40.0, 0.0, 0.0);
         let exact = optical_depth(&fog, eye, world, f32::INFINITY);
         let reference = marched(&fog, eye, world);
-        // Four nested boxes approximate the ramp; the depth through the whole box is exact.
+        // Two nested boxes approximate the ramp; the depth through the whole box is exact.
         assert!((exact - reference).abs() < 1e-3, "{exact} vs {reference}");
         // Halfway through the first face's ramp the nested boxes are within a step of it.
         let half = Vec3::new(12.0, 0.0, 0.0);
@@ -425,11 +425,11 @@ mod tests {
         let depth = |eye, world, distance| optical_depth(&misty, eye, world, distance);
         let inf = f32::INFINITY;
         assert!(
-            (depth(Vec3::new(0.0, 12.0, 0.0), Vec3::new(0.0, 0.0, -15.0), inf) - 0.603_942).abs()
+            (depth(Vec3::new(0.0, 12.0, 0.0), Vec3::new(0.0, 0.0, -15.0), inf) - 0.606_946).abs()
                 < 1e-4
         );
         assert!(
-            (depth(Vec3::new(0.0, 1.0, 3.0), Vec3::new(2.0, 0.5, -30.0), 20.0) - 1.120_236).abs()
+            (depth(Vec3::new(0.0, 1.0, 3.0), Vec3::new(2.0, 0.5, -30.0), 20.0) - 1.120_247).abs()
                 < 1e-4
         );
         let layer = HeightFog {
