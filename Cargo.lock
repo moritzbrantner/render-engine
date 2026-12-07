@@ -1499,7 +1499,7 @@ dependencies = [
 [[package]]
 name = "worldgen-core"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/worldgen?branch=main#50d35c39135d9b865d232927921549436b9f2b5e"
+source = "git+https://github.com/moritzbrantner/worldgen?branch=main#b8d48b72918dbcd7d34c1443195ed578167a1d2a"
 dependencies = [
  "serde",
 ]
