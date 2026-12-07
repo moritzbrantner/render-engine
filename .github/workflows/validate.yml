@@ -2,6 +2,8 @@ name: Validate
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
   workflow_dispatch:
@@ -27,11 +29,11 @@ jobs:
         id: classify
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           echo "docs-only=false" >> "$GITHUB_OUTPUT"
-          if [[ "${{ github.event_name }}" != "pull_request" ]]; then exit 0; fi
+          if [[ "${{ github.event_name }}" != "pull_request" && "${{ github.event_name }}" != "merge_group" ]]; then exit 0; fi
           mapfile -d '' changed < <(git diff --no-renames --name-only -z "$BASE_SHA...$HEAD_SHA")
           if (( ${#changed[@]} == 0 )); then exit 0; fi
           for file in "${changed[@]}"; do
