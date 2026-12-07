@@ -69,6 +69,10 @@ struct Frame {
     water_reflection: vec4<f32>,
     // The heights of the planes the water reads.
     water_reflection_heights: vec4<f32>,
+    // The wind (#273, `wind::frame_fields`): x, z of its unit direction, strength (0 without),
+    // gust strength; gust spacing (m), gust speed (m/s).
+    wind: vec4<f32>,
+    wind_gust: vec4<f32>,
 }
 
 // A point or spot light, laid out like Bevy's `ClusteredLight`.
@@ -170,6 +174,8 @@ struct Material {
     // (`MATERIAL_SPECULAR_AA`, #264), 0].
     sampling_mode: vec4<u32>,
     sampling: array<vec4<f32>, 3>,
+    // `MATERIAL_WIND` (#273): sway, height, branch, flutter (m).
+    wind: vec4<f32>,
 }
 
 const MATERIAL_BASE_COLOR_TEXTURE: u32 = 1u;
@@ -291,6 +297,54 @@ fn coverage_base_color(uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>) -> ve
     return textured_base_color(uv);
 }
 
+// ---------------------------------------------------------------- foliage wind (#273)
+
+// `wind::displace`, ported term for term (three-lighting's `windDisplace` too): the main bend of
+// the plant from its instance's origin, then branch and leaf motion, on the clock of
+// `Scene::time`. Without wind or a `FoliageWind` the vertex stays where it is.
+const MATERIAL_WIND: u32 = 65536u;
+const MATERIAL_WIND_VERTEX_COLOR: u32 = 131072u;
+const TAU: f32 = 6.283185307179586;
+
+fn wind_displace(world: vec3<f32>, origin: vec3<f32>, normal: vec3<f32>, color: vec4<f32>) -> vec3<f32> {
+    if ((material.flags & MATERIAL_WIND) == 0u || frame.wind.z <= 0.0) {
+        return world;
+    }
+    let time = frame.disks.z;
+    let m = material.wind;
+    let dir = vec3(frame.wind.x, 0.0, frame.wind.y);
+    // Each plant's own phase, from its origin; gust fronts travel along the wind.
+    let phase = fract(origin.x * 0.1031 + origin.z * 0.1137) * TAU;
+    let along = origin.x * frame.wind.x + origin.z * frame.wind.y;
+    let g = 0.5 + 0.5 * sin((along - time * frame.wind_gust.y) * (TAU / frame.wind_gust.x));
+    let strength = frame.wind.z * (1.0 + frame.wind.w * g * g);
+
+    let h = min(max(world.y - origin.y, 0.0) / m.y, 1.0);
+    var branch_w = h;
+    var flutter_w = h;
+    var offset = 0.0;
+    if ((material.flags & MATERIAL_WIND_VERTEX_COLOR) != 0u) {
+        branch_w = color.r;
+        flutter_w = color.g;
+        offset = color.b * TAU;
+    }
+
+    // The main bend: a steady lean plus a slow sway, keeping the distance from the origin.
+    let lean = m.x * strength * (0.75 + 0.25 * sin(time * 1.3 + phase)) * h * h;
+    let rest = world - origin;
+    let bent = rest + dir * lean;
+    let bent_length = length(bent);
+    var p = world;
+    if (bent_length > 0.0) {
+        p = origin + bent * (length(rest) / bent_length);
+    }
+    // Branches bob up and down and along the wind; leaves flutter along their normal.
+    let b = phase + offset + (world.x + world.y + world.z) * 0.7;
+    p += (dir * 0.5 + vec3(0.0, 1.0, 0.0)) * (m.z * strength * branch_w * sin(time * 3.1 + b));
+    p += normal * (m.w * strength * flutter_w * sin(time * 9.7 + 2.3 * b));
+    return p;
+}
+
 // ---------------------------------------------------------------- shadow pass
 
 // Shadow pancaking, as in Bevy: casters between the sun and the cascade's near plane clamp onto
@@ -312,33 +366,50 @@ struct ShadowOut {
     @location(4) @interpolate(flat) instance: u32,
 }
 
-fn shadow_vertex(
-    index: u32,
-    world_from_local: mat4x4<f32>,
-    position: vec3<f32>,
-    uv: vec2<f32>,
-    normal: vec3<f32>,
-) -> ShadowOut {
-    let world = world_from_local * vec4(position, 1.0);
+fn shadow_out(index: u32, world: vec3<f32>, uv: vec2<f32>, normal: vec3<f32>) -> ShadowOut {
     var out: ShadowOut;
-    out.clip = cascade_clip_from_world * world;
+    out.clip = cascade_clip_from_world * vec4(world, 1.0);
     out.uv = uv;
-    out.world = world.xyz;
-    out.normal = linear_part(world_from_local) * normal;
+    out.world = world;
+    out.normal = normal;
     out.unclipped_depth = out.clip.z;
     out.instance = index;
     return out;
 }
 
+// A caster that reads its material (masked, blended or in the wind): moved by the wind like the
+// lit pass (#273), from the instance's origin `origin_from` places.
+fn shadow_vertex(
+    index: u32,
+    world_from_local: mat4x4<f32>,
+    origin_from: mat4x4<f32>,
+    position: vec3<f32>,
+    uv: vec2<f32>,
+    normal: vec3<f32>,
+    color: vec4<f32>,
+) -> ShadowOut {
+    var world = (world_from_local * vec4(position, 1.0)).xyz;
+    if ((material.flags & MATERIAL_WIND) != 0u) {
+        // The leaves flutter along the normal the lit pass has.
+        var n = normal;
+        if (any(normal != vec3(0.0))) {
+            n = normalize(inverse_transpose_3x3(linear_part(world_from_local)) * normal);
+        }
+        world = wind_displace(world, origin_from[3].xyz, n, color);
+    }
+    return shadow_out(index, world, uv, linear_part(world_from_local) * normal);
+}
+
 fn shadow_unskinned(in: VertexIn) -> ShadowOut {
     let index = visible[in.instance];
-    return shadow_vertex(index, instances[index].world_from_local, in.position, in.uv, in.normal);
+    let model = instances[index].world_from_local;
+    return shadow_vertex(index, model, model, in.position, in.uv, in.normal, in.color);
 }
 
 fn shadow_skinned(in: SkinnedVertexIn) -> ShadowOut {
     let index = visible[in.instance];
     let model = skinned_world_from_local(index, in.joint_indices, in.joint_weights);
-    return shadow_vertex(index, model, in.position, in.uv, in.normal);
+    return shadow_vertex(index, model, instances[index].world_from_local, in.position, in.uv, in.normal, in.color);
 }
 
 @vertex
@@ -381,13 +452,14 @@ struct SkinnedShadowVertexIn {
 
 fn shadow_opaque(in: ShadowVertexIn) -> ShadowOut {
     let index = visible[in.instance];
-    return shadow_vertex(index, instances[index].world_from_local, in.position, vec2(0.0), vec3(0.0));
+    let world = instances[index].world_from_local * vec4(in.position, 1.0);
+    return shadow_out(index, world.xyz, vec2(0.0), vec3(0.0));
 }
 
 fn shadow_opaque_skinned(in: SkinnedShadowVertexIn) -> ShadowOut {
     let index = visible[in.instance];
     let model = skinned_world_from_local(index, in.joint_indices, in.joint_weights);
-    return shadow_vertex(index, model, in.position, vec2(0.0), vec3(0.0));
+    return shadow_out(index, (model * vec4(in.position, 1.0)).xyz, vec2(0.0), vec3(0.0));
 }
 
 @vertex
@@ -457,7 +529,15 @@ fn lit_vertex(
     world_from_local: mat4x4<f32>,
     world_normal: vec3<f32>,
 ) -> VertexOut {
-    let world = world_from_local * vec4(in.position, 1.0);
+    let world = vec4(
+        wind_displace(
+            (world_from_local * vec4(in.position, 1.0)).xyz,
+            instances[index].world_from_local[3].xyz,
+            world_normal,
+            in.color,
+        ),
+        1.0,
+    );
     var out: VertexOut;
     out.clip = frame.clip_from_world * world;
     out.world = world.xyz;
@@ -474,6 +554,10 @@ fn lit_vertex(
     out.uv = in.uv;
     // The instance's tint (#277) multiplies the vertex colour, as three's `instanceColor`.
     out.color = vec4(in.color.rgb * instance_tint(index), in.color.a);
+    if ((material.flags & MATERIAL_WIND_VERTEX_COLOR) != 0u) {
+        // The colour carries the wind's weights (#273): only its alpha and the tint stay.
+        out.color = vec4(instance_tint(index), in.color.a);
+    }
     return out;
 }
 

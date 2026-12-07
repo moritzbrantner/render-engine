@@ -1,0 +1,266 @@
+//! Foliage evidence scene (`docs/foliage.md`): a meadow of about 30 000 grass tufts (three
+//! crossed double-sided blade cards each, authored normals up) around 60 trees (a trunk and a
+//! canopy of 160 leaf cards with branch and leaf weights in their vertex colours), lit by a low
+//! sun with the profile's cascades, at 1920×1080. Per quality profile it renders the frame to
+//! `target/foliage/<profile>[-wind].png` and times it (median GPU ms over 300 frames, all passes
+//! and the shadow and main passes alone) without and with the feature under test. Evidence, not
+//! a gate.
+//!
+//! `cargo run --release --example foliage [-- --quality low|medium|high] [--wind]`: `--wind`
+//! (#273) compares the still scene with the same scene in a breeze (one JSON line per profile).
+
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use render_engine::{
+    headless::Headless,
+    material::{AlphaMode, BackFaceNormals, StandardMaterial},
+    mesh::{MeshData, Shape},
+    quality::QualityProfile,
+    renderer::Viewport,
+    scene::*,
+    wind::{FoliageWind, Wind},
+    world::{Instance, World},
+};
+
+const WIDTH: u32 = 1920;
+const HEIGHT: u32 = 1080;
+const FRAMES: usize = 300;
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+/// A deterministic value in [0, 1) per index and stream.
+fn hash(i: u32, stream: u32) -> f32 {
+    let mut v = i.wrapping_mul(0x9e37_79b9) ^ stream.wrapping_mul(0x85eb_ca6b);
+    v = (v ^ (v >> 16)).wrapping_mul(0x7feb_352d);
+    v = (v ^ (v >> 15)).wrapping_mul(0x846c_a68b);
+    ((v ^ (v >> 16)) >> 8) as f32 / 16_777_216.0
+}
+
+/// Three crossed blade cards, 0.6 m tall, normals up.
+fn tuft() -> MeshData {
+    let mut m = MeshData::default();
+    for k in 0..3 {
+        let (s, c) = (k as f32 * 60f32.to_radians()).sin_cos();
+        let side = Vec3::new(c, 0.0, s);
+        let base = m.positions.len() as u32;
+        for (x, y) in [(-0.12, 0.0), (0.12, 0.0), (0.02, 0.6), (-0.02, 0.6)] {
+            m.positions.push(side * x + Vec3::Y * y);
+            m.normals.push(Vec3::Y);
+            m.uvs.push(Vec2::new(x + 0.5, 1.0 - y));
+        }
+        m.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+    }
+    m
+}
+
+/// A canopy of 160 leaf cards around a point 5 m up, normals pointing out of the crown, branch
+/// weight (red) growing outwards, leaf weight (green) 1, a phase (blue) per card.
+fn canopy() -> MeshData {
+    let mut m = MeshData::default();
+    for i in 0..160u32 {
+        let dir = Vec3::new(
+            hash(i, 1) * 2.0 - 1.0,
+            hash(i, 2) * 1.4 - 0.5,
+            hash(i, 3) * 2.0 - 1.0,
+        )
+        .normalize_or(Vec3::Y);
+        let r = 0.6 + 1.6 * hash(i, 4);
+        let centre = Vec3::new(0.0, 5.0, 0.0) + dir * r;
+        let tangent = dir.cross(Vec3::Y).normalize_or(Vec3::X);
+        let bitangent = dir.cross(tangent);
+        let base = m.positions.len() as u32;
+        for (u, v) in [(-0.4, -0.4), (0.4, -0.4), (0.4, 0.4), (-0.4, 0.4)] {
+            m.positions.push(centre + tangent * u + bitangent * v);
+            m.normals.push(dir);
+            m.uvs.push(Vec2::new(u + 0.5, v + 0.5));
+            m.colors.push(Vec4::new(r / 2.2, 1.0, hash(i, 5), 1.0));
+        }
+        m.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+    }
+    m
+}
+
+fn scene(profile: QualityProfile, capabilities: &render_engine::quality::Capabilities) -> Scene {
+    let mut scene = Scene {
+        camera: Camera {
+            eye: Vec3::new(0.0, 1.7, 0.0),
+            target: Vec3::new(0.0, 1.2, -10.0),
+            fov_y: 55f32.to_radians(),
+            near: 0.1,
+            ev100: 12.0,
+            shadow_filter: ShadowFilter::Gaussian,
+            tonemapping: Tonemapping::TonyMcMapface,
+        },
+        clear_color: Vec3::new(0.45, 0.58, 0.75),
+        sun: Some(Sun {
+            direction: Vec3::new(0.4, -0.35, 0.8).normalize(),
+            color: Vec3::new(1.0, 0.88, 0.72),
+            illuminance: 30_000.0,
+            shadows: Some(SunShadows::default()),
+        }),
+        ambient: Ambient {
+            color: Vec3::new(0.7, 0.8, 1.0),
+            brightness: 1_500.0,
+        },
+        point_lights: Vec::new(),
+        spot_lights: Vec::new(),
+        shadow_maps: ShadowMapSizes::default(),
+        environment: None,
+        fog: None,
+        overlay: Vec::new(),
+        time: 3.5,
+        moon: None,
+        sky: None,
+    };
+    profile.resolve(capabilities).apply(&mut scene);
+    scene
+}
+
+/// The meadow's retained instances; `wind` gives the grass and the canopies their response.
+fn build(world: &mut World, wind: bool) {
+    let ground = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(240.0))));
+    let soil = world.add_material(&StandardMaterial {
+        base_color: Vec4::new(0.16, 0.13, 0.08, 1.0),
+        perceptual_roughness: 0.95,
+        ..StandardMaterial::default()
+    });
+    world.add_instance(Instance {
+        mesh: ground,
+        material: soil,
+        world_from_local: Mat4::IDENTITY,
+        skin: None,
+        shadow: Default::default(),
+    });
+    let foliage = |base_color: Vec3, wind: Option<FoliageWind>| StandardMaterial {
+        base_color: base_color.extend(1.0),
+        perceptual_roughness: 0.8,
+        double_sided: true,
+        back_face_normals: BackFaceNormals::Keep,
+        alpha_mode: AlphaMode::Opaque,
+        wind,
+        ..StandardMaterial::default()
+    };
+    let grass = world.add_material(&foliage(
+        Vec3::new(0.14, 0.32, 0.06),
+        wind.then(|| FoliageWind::grass(0.6)),
+    ));
+    let leaves = world.add_material(&foliage(
+        Vec3::new(0.10, 0.24, 0.05),
+        wind.then(|| FoliageWind::tree(7.0)),
+    ));
+    let bark = world.add_material(&StandardMaterial {
+        base_color: Vec4::new(0.20, 0.14, 0.09, 1.0),
+        perceptual_roughness: 0.9,
+        ..StandardMaterial::default()
+    });
+    let tuft = world.add_mesh(&tuft());
+    let canopy = world.add_mesh(&canopy());
+    let trunk = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::new(0.35, 5.0, 0.35))));
+    let mut add = |mesh, material, transform| {
+        world.add_instance(Instance {
+            mesh,
+            material,
+            world_from_local: transform,
+            skin: None,
+            shadow: Default::default(),
+        });
+    };
+    // Grass in a 120 m square in front of the camera, jittered on a 0.7 m grid.
+    for i in 0..30_000u32 {
+        let (x, z) = ((i % 173) as f32, (i / 173) as f32);
+        let p = Vec3::new(
+            (x - 86.0) * 0.7 + hash(i, 6) * 0.6,
+            0.0,
+            -z * 0.7 - hash(i, 7) * 0.6 + 4.0,
+        );
+        let t = Mat4::from_scale_rotation_translation(
+            Vec3::splat(0.7 + 0.6 * hash(i, 8)),
+            Quat::from_rotation_y(hash(i, 9) * std::f32::consts::TAU),
+            p,
+        );
+        add(tuft, grass, t);
+    }
+    for i in 0..60u32 {
+        let p = Vec3::new(hash(i, 10) * 100.0 - 50.0, 0.0, -8.0 - hash(i, 11) * 100.0);
+        let r = Quat::from_rotation_y(hash(i, 12) * std::f32::consts::TAU);
+        add(
+            trunk,
+            bark,
+            Mat4::from_rotation_translation(r, p + Vec3::Y * 2.5),
+        );
+        add(canopy, leaves, Mat4::from_rotation_translation(r, p));
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let profiles: Vec<QualityProfile> = match args.iter().skip_while(|a| *a != "--quality").nth(1) {
+        Some(name) => {
+            vec![QualityProfile::from_name(name).expect("--quality low, medium or high")]
+        }
+        None => QualityProfile::ALL.to_vec(),
+    };
+    let feature = args.iter().any(|a| a == "--wind");
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let renderer = gpu.renderer();
+    let out = std::path::Path::new("target/foliage");
+    std::fs::create_dir_all(out).expect("target/foliage");
+    for profile in profiles {
+        let scene = scene(profile, &renderer.capabilities());
+        let mut result = serde_json::json!({ "profile": profile.name() });
+        for on in [false, true].into_iter().filter(|on| !on || feature) {
+            let mut world = World::new(renderer);
+            build(&mut world, on);
+            let mut viewport = Viewport::new(renderer, WIDTH, HEIGHT);
+            if on {
+                viewport.set_wind(Some(Wind {
+                    direction: Vec2::new(1.0, -0.4),
+                    strength: 0.8,
+                    ..Wind::default()
+                }));
+            }
+            let name = format!("{}{}", profile.name(), if on { "-wind" } else { "" });
+            let frame = gpu
+                .render(&mut viewport, &world, &scene, &[])
+                .expect("frame");
+            image::save_buffer(
+                out.join(format!("{name}.png")),
+                &frame.rgba,
+                frame.width,
+                frame.height,
+                image::ColorType::Rgba8,
+            )
+            .expect("png");
+            let Ok(times) =
+                gpu.gpu_frame_times(&mut viewport, &mut world, &scene, &[], FRAMES, None)
+            else {
+                eprintln!("no timestamp queries: {name} rendered, not timed");
+                continue;
+            };
+            let labels = viewport.pass_labels();
+            let pass = |label: &str| {
+                median(
+                    times
+                        .passes
+                        .iter()
+                        .map(|p| {
+                            p.iter()
+                                .zip(&labels)
+                                .filter(|(_, l)| **l == label)
+                                .map(|(ms, _)| ms)
+                                .sum()
+                        })
+                        .collect(),
+                )
+            };
+            result[if on { "on" } else { "off" }] = serde_json::json!({
+                "gpu_ms": median(times.total.clone()),
+                "shadow_ms": pass("shadow"),
+                "lit_ms": pass("lit"),
+            });
+        }
+        println!("{result}");
+    }
+}

@@ -100,6 +100,8 @@ pub struct Viewport {
     pub(super) deband_dither: bool,
     pub(super) grading_buffer: wgpu::Buffer,
     pub(super) grading_stale: bool,
+    /// The wind (#273, `set_wind`).
+    pub(super) wind: Option<crate::wind::Wind>,
     pub(super) targets: Targets,
     /// The tone-mapping bind group for the operator it was built for.
     pub(super) tonemap: Option<(Tonemapping, wgpu::BindGroup)>,
@@ -618,6 +620,7 @@ impl Viewport {
                 mapped_at_creation: false,
             }),
             grading_stale: true,
+            wind: None,
             targets: Targets::new(renderer, (width, height), (width, height)),
             tonemap: None,
             frame_buffer: device.create_buffer(&wgpu::BufferDescriptor {
@@ -830,6 +833,18 @@ impl Viewport {
     /// Whether [`Viewport::set_deband_dither`] is on.
     pub fn deband_dither(&self) -> bool {
         self.deband_dither
+    }
+
+    /// The wind materials with a [`FoliageWind`](crate::wind::FoliageWind) move in (#273), on the
+    /// clock of `Scene::time`; `None` (the default) draws them still, exactly as without. Takes
+    /// effect at the next [`Renderer::prepare`].
+    pub fn set_wind(&mut self, wind: Option<crate::wind::Wind>) {
+        self.wind = wind;
+    }
+
+    /// The wind [`Viewport::set_wind`] set.
+    pub fn wind(&self) -> Option<crate::wind::Wind> {
+        self.wind
     }
 
     /// The body of water the camera is in or next to (#230), from the consumer's own geography;
