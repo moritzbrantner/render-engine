@@ -200,6 +200,7 @@ fn wind_moves_the_lit_pass_the_shadows_and_the_prepass_and_still_air_changes_not
                 world_from_local: Mat4::IDENTITY,
                 skin: None,
                 shadow: Default::default(),
+                appearance: Default::default(),
             },
             Instance {
                 mesh: card,
@@ -210,6 +211,7 @@ fn wind_moves_the_lit_pass_the_shadows_and_the_prepass_and_still_air_changes_not
                 ),
                 skin: None,
                 shadow: Default::default(),
+                appearance: Default::default(),
             },
         ];
         gpu.render(viewport, &world, &scene(2.5), &instances)
