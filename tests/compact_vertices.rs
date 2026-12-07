@@ -140,7 +140,11 @@ fn a_compact_mesh_draws_its_full_mesh_frame() {
         data.mesh.positions.len() as u64,
         data.mesh.indices.len() as u64,
     );
-    assert_eq!(bytes, vertices * 16 + indices * 4, "16 bytes a vertex");
+    assert_eq!(
+        bytes,
+        vertices * 16 + indices.next_multiple_of(2) * 2,
+        "16 bytes a vertex, 2 an index"
+    );
     let sphere = world.add_mesh(&MeshData::shape(Shape::Sphere {
         radius: 2.0,
         sectors: 24,
@@ -332,4 +336,77 @@ fn what_compact_vertices_cannot_hold_is_refused() {
         world.add_compact_cluster_mesh(&data, 1e-4),
         Err(ClusterError::Compact(CompactError::Extent { .. }))
     ));
+}
+
+/// A compact mesh of at most 65 536 vertices takes 16-bit indices, a larger one keeps 32-bit:
+/// both draw their full mesh's frame. A triangle count that leaves an odd index count, and a
+/// range freed and taken again in a shared 16-bit slab, draw right too.
+#[test]
+fn sixteen_bit_indices_draw_what_thirty_two_bit_ones_do() {
+    let Some(gpu) = gpu() else { return };
+    let mut world = World::new(gpu.renderer());
+    let material = world.add_material(&StandardMaterial::default());
+    let view = scene(Vec3::new(4.0, 22.0, 26.0), Vec3::new(0.0, 4.0, 0.0));
+    let upload = |world: &mut World, mesh: &MeshData| {
+        let before = world.work().upload_bytes;
+        // 1/256 m: the large terrain spans 128 m.
+        let id = world
+            .add_compact_mesh(mesh, 1.0 / 256.0)
+            .expect("a compact mesh");
+        (id, world.work().upload_bytes - before)
+    };
+    // An odd index count first, then removed, so the next mesh takes its freed range.
+    let mut odd = MeshData {
+        positions: vec![Vec3::ZERO, Vec3::X, Vec3::Z],
+        normals: vec![Vec3::Y; 3],
+        indices: vec![0, 2, 1],
+        ..MeshData::default()
+    };
+    let (first, bytes) = upload(&mut world, &odd);
+    assert_eq!(bytes, 3 * 16 + 4 * 2, "three indices padded to four");
+    world.remove_mesh(first);
+    odd.positions = vec![
+        Vec3::new(-3.0, 9.0, -3.0),
+        Vec3::new(3.0, 9.0, -3.0),
+        Vec3::new(0.0, 9.0, 3.0),
+    ];
+    for (name, levels, sixteen) in [("small", 3, true), ("large", 5, false)] {
+        let data = heightfield::build(8, levels, 0.5);
+        let vertices = data.mesh.positions.len() as u64;
+        assert_eq!(vertices <= 65_536, sixteen, "{name}");
+        let full = world.add_mesh(&data.mesh);
+        let (compact, bytes) = upload(&mut world, &data.mesh);
+        let (triangle, _) = upload(&mut world, &odd);
+        let indices = data.mesh.indices.len() as u64;
+        let index_bytes = if sixteen {
+            indices.next_multiple_of(2) * 2
+        } else {
+            indices * 4
+        };
+        assert_eq!(bytes, vertices * 16 + index_bytes, "{name}");
+        let full_triangle = world.add_mesh(&odd);
+        let reference = render(
+            &gpu,
+            &world,
+            &view,
+            &[
+                at(full, material, Mat4::IDENTITY),
+                at(full_triangle, material, Mat4::IDENTITY),
+            ],
+            |_| {},
+        );
+        let frame = render(
+            &gpu,
+            &world,
+            &view,
+            &[
+                at(compact, material, Mat4::IDENTITY),
+                at(triangle, material, Mat4::IDENTITY),
+            ],
+            |_| {},
+        );
+        assert_eq!(holes(&frame), 0, "{name}: cracks");
+        let share = off(&reference, &frame, 8);
+        assert!(share < 0.01, "{name}: {:.3} % of pixels off", share * 100.0);
+    }
 }

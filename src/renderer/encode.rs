@@ -110,7 +110,7 @@ impl<'a> SceneDraws<'a> {
                 if let Some(skin) = &slab.skin {
                     pass.vertex_buffer(3, skin.slice(..));
                 }
-                pass.index_buffer(slab.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.index_buffer(slab.indices.slice(..), slab.index_format);
                 slab_bound = Some((at.slab, surface));
             }
             match (d.cut, &self.viewport.gpu_cut, d.gpu, self.indirect) {

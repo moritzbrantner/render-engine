@@ -672,6 +672,7 @@ impl World {
             } else {
                 VertexKind::Plain
             },
+            false,
         );
         streams.write(&self.mesh_pool, &self.queue, at, mesh);
         GpuMesh {
@@ -699,14 +700,17 @@ impl World {
         let changed = self.touch_content();
         self.work.mesh_builds += 1;
         let (vertices, indices) = (mesh.positions.len() as u32, mesh.indices.len() as u32);
+        // 16-bit indices where every vertex is within reach of one (#165).
+        let index16 = vertices <= crate::compact::MAX_INDEX16_VERTICES;
         self.work.upload_bytes += u64::from(vertices) * crate::compact::COMPACT_VERTEX_BYTES
-            + size_of_val(mesh.indices.as_slice()) as u64;
+            + u64::from(indices.next_multiple_of(2)) * if index16 { 2 } else { 4 };
         let at = self.mesh_pool.place(
             &self.device,
             &self.queue,
             vertices,
             indices,
             VertexKind::Compact,
+            index16,
         );
         self.mesh_pool.write_vertices(
             &self.queue,

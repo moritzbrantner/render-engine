@@ -129,6 +129,16 @@ same move, from 36 to 16 bytes.
   | Colour | `Unorm8x4`, linear | 4 | in one stream with the normal |
   | UV and tangent | — | 0 | read at stride 0 from a constant buffer: zero, as for a full mesh without them |
 
+- **16-bit indices:** a compact mesh of at most 65 536 vertices
+  (`compact::MAX_INDEX16_VERTICES`) gets 2-byte indices instead of 4.
+  - Its whole range shares one base vertex, so the draws, Off mode, culling and the cut (CPU
+    and GPU) are those of any mesh.
+  - Its shared mesh-pool slabs keep 16-bit indices apart, ranges padded to an even count so
+    every write stays 4-byte aligned. Each slab binds its own index format.
+  - A larger compact mesh keeps 32-bit indices. A grid consumer gets the narrow ones by
+    splitting its grid into tiles of at most 255 cells a side (`from_grid` on each tile; their
+    borders stay at the source resolution, so the tiles meet without cracks).
+  - The default path's meshes keep 32-bit indices.
 - **Shared borders:** meshes that share border vertices and the quantum still share them
   exactly, so neighbouring chunks meet without cracks.
 - **No shader changes:**
@@ -153,7 +163,10 @@ same move, from 36 to 16 bytes.
   - two compact meshes split along a shared column meet without a crack pixel;
   - a compact cluster mesh selects the full mesh's cut, counter for counter, over several
     placed instances, CPU and GPU selected;
-  - uploads count 16 bytes a vertex;
+  - uploads count 16 bytes a vertex and 2 an index (padded to an even count), 4 an index above
+    65 536 vertices;
+  - 16-bit and 32-bit compact meshes draw their full meshes' frames, an odd index count and a
+    16-bit range freed and taken again included;
   - what compact vertices cannot hold is refused.
 
 ## Evidence
@@ -598,13 +611,69 @@ the quantization. Run: RTX 3060 Ti, 2026-12-07, 3 repeats of the 1 800-frame rou
     cut: 8.8 M triangles, 9.6 % off.
   - A consumer streaming large hierarchies should do the same: submit between uploads.
 
+### 16-bit indices on the valley
+
+After compact vertices the 32-bit indices were most of a hierarchy's bytes (216 of 297 MB at
+10M).
+- `valley_route --compact --split auto` splits each chunk's grid into the fewest tiles whose
+  meshes fit 16-bit indices: 2 × 2 tiles of 140 cells at 10M, 4 × 4 of 221 at 100M. Each tile
+  is its own `from_grid` hierarchy and its own instance.
+- The LOD paths' meshes take 16-bit indices where they fit too: the half and quarter bands at
+  10M.
+- Same machine, route and repeats; the source's 1.71 ms matches the runs above, so the times
+  compare.
+
+**10M** (compact, 16-bit indices against compact with 32-bit, above):
+
+| Path | GPU ms p50 | CPU ms p50 / p95 | Draws main / shadow | Off p95 | Holes px | Resident MB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lod-fine` | 1.18 → 1.19 | 0.17 / 0.29 | 31 / 26 | 2.37 % | 5 | 120 → 111 |
+| `cut-1px-gpu` | 1.03 → 1.12 | 0.53 / 0.99 | 576 / 244 | 2.40 % | 3 | 297 → 189 |
+| `cut-4px-gpu` | 0.76 → 0.79 | 0.50 / 0.54 | 256 / 211 | 12.54 → 13.14 % | 4 | 297 → 189 |
+
+**100M** (compact, `--no-full-reference`, 16-bit indices against 32-bit):
+
+| Path | GPU ms p50 | CPU ms p50 / p95 | Triangles main / shadow (p50) | Draws main / shadow | Off p95 | Holes px | Resident GB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `source` | 10.57 → 8.86 | 0.43 / 0.78 | 44.2 M / 14.6 M | 452 / 149 | — | 0 | 3.02 → 1.91 |
+| `cut-1px-gpu` | 3.18 → 4.23 | 1.75 / 3.84 | 8.7 M / 4.8 M | 3 239 / 1 661 | 9.67 % | 2 | 3.02 → 1.91 |
+| `cut-4px-gpu` | 1.89 → 2.56 | 1.85 / 3.48 | 2.1 M / 2.9 M | 1 039 / 1 195 | 21.84 % | 10 | 3.02 → 1.91 |
+
+- **Bytes:**
+  - The hierarchies shrink by 36 to 37 %: 297 → 189 MB at 10M, 3.02 → 1.91 GB at 100M.
+    Together with compact vertices that is 65 % less than full vertices (539 MB and 5.4 GB).
+  - Worldgen's 100M scene with every level resident now takes less than its own source with
+    36-byte vertices (3.0 GB).
+- **Same cut:**
+  - The 1 px cut draws the same triangles at the same error, and tiles meet without cracks
+    (holes stay at the count's noise).
+  - The 4 px cut changes slightly (12.5 → 13.1 % at 10M), because a tile's root is coarser
+    than a chunk's level above it would be.
+- **Cost of the split:** the narrow indices are free on their own; the split's extra instances
+  are not.
+  - 10M: 256 instances instead of 64. The cuts cost 0.03 to 0.09 ms more GPU and the CPU is
+    unchanged. The 1 px cut stays below `lod-fine` (1.12 against 1.19 ms at 2.4 % off).
+  - 100M: 1 024 instances instead of 64. The cuts cost 0.7 to 1.1 ms more GPU and about 1 ms
+    more CPU. The cause is not isolated. The compute pass tests every group and cluster of
+    every instance either way, but `prepare` writes a row per instance and the draws grow by
+    a few percent.
+  - The source gains from the split: per-tile culling submits fewer shadow triangles (14.6
+    against 40.6 M).
+- **Trade at 100M:** 1.1 GB less for about 1 ms more of GPU and of CPU a frame. At 10M it is
+  108 MB for under 0.1 ms. A consumer picks its tile size by its memory budget. Cluster-local
+  indices with one base vertex per cluster would give the narrow indices without the split,
+  and need per-cluster bases in every draw path.
+- **Load and memory:**
+  - 100M loaded in 19 s, with generation at 0.76 s a chunk on an idle machine.
+  - The process peaked at 1.4 GB.
+
 ## Not done yet (next slices)
 
 - Worldgen's own viewer drawing the valley through the cut (worldgen#76's slice, on
   `from_grid`).
-- Cluster-local 16-bit (or 8-bit) indices: after compact vertices, the 32-bit indices are
-  most of a hierarchy's bytes (216 of 297 MB at 10M). Engine-side paging only if a scene shows
-  residency that streaming whole units cannot follow.
+- Per-cluster base vertices, for 16-bit (or 8-bit) indices without splitting meshes into tiles
+  (the split costs about 1 ms of GPU and CPU at 100M, above). Engine-side paging only if a
+  scene shows residency that streaming whole units cannot follow.
 - The GPU-selected cut on an integrated GPU, and with many instances of cluster meshes: the
   pass tests every group and cluster of every instance (no walk prunes them), and reserves a
   draw per cluster of each instance's largest cut and view.

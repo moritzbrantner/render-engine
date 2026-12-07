@@ -50,6 +50,11 @@ impl std::error::Error for CompactError {}
 /// Bytes a compact vertex takes on the GPU: 8 of position, 4 of normal and 4 of colour.
 pub const COMPACT_VERTEX_BYTES: u64 = 16;
 
+/// The most vertices a compact mesh may have for 16-bit indices, which it then gets: 2 bytes an
+/// index instead of 4. Larger ones keep 32-bit indices; a consumer that splits its meshes below
+/// this (grid tiles of at most 255 cells a side, `ClusterMeshData::from_grid`) halves them.
+pub const MAX_INDEX16_VERTICES: u32 = 1 << 16;
+
 /// A mesh's vertices as the compact streams hold them.
 pub(crate) struct Encoded {
     /// Quanta above the mesh's origin, `w` unused (65 535).

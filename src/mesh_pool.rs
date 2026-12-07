@@ -58,6 +58,8 @@ pub(crate) struct Slab {
     /// Skinned meshes' slabs only.
     pub skin: Option<wgpu::Buffer>,
     pub kind: VertexKind,
+    /// 16-bit indices (a compact mesh of at most 65 536 vertices, #165) or 32-bit.
+    pub index_format: wgpu::IndexFormat,
     pub indices: wgpu::Buffer,
     /// Whether meshes share it (else it holds one mesh, too large to share).
     shared: bool,
@@ -71,6 +73,7 @@ const POSITION: u64 = size_of::<Vec3>() as u64;
 const SURFACE: u64 = size_of::<SurfaceVertex>() as u64;
 const SKIN: u64 = size_of::<SkinVertex>() as u64;
 const INDEX: u64 = size_of::<u32>() as u64;
+const INDEX16: u64 = size_of::<u16>() as u64;
 const COMPACT_POSITION: u64 = 8;
 const COMPACT_NORMAL: u64 = 8;
 
@@ -87,6 +90,7 @@ impl Slab {
         vertices: u32,
         indices: u32,
         kind: VertexKind,
+        index16: bool,
         shared: bool,
     ) -> Self {
         let usage = |u| u | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
@@ -117,9 +121,14 @@ impl Slab {
             },
             skin: (kind == VertexKind::Skinned).then(|| buffer("mesh skin", v * SKIN, vertex)),
             kind,
+            index_format: if index16 {
+                wgpu::IndexFormat::Uint16
+            } else {
+                wgpu::IndexFormat::Uint32
+            },
             indices: buffer(
                 "mesh indices",
-                u64::from(indices) * INDEX,
+                u64::from(indices) * if index16 { INDEX16 } else { INDEX },
                 wgpu::BufferUsages::INDEX,
             ),
             shared,
@@ -187,7 +196,7 @@ pub(crate) struct MeshPool {
     /// Slots of removed slabs, to reuse.
     vacant: Vec<u32>,
     /// The shared slabs of each [`VertexKind`], in the order they were opened.
-    shared: [Vec<u32>; 3],
+    shared: [Vec<u32>; 4],
     /// A shared slab's largest vertex and index counts.
     max_vertices: u32,
     max_indices: u32,
@@ -229,12 +238,19 @@ impl MeshPool {
         vertices: u32,
         indices: u32,
         kind: VertexKind,
+        index16: bool,
     ) -> Placement {
+        // 16-bit ranges stay even, so every write starts and ends on 4 bytes.
+        let indices = if index16 {
+            indices.next_multiple_of(2)
+        } else {
+            indices
+        };
         let max_bytes = device.limits().max_buffer_size;
         let max_vertices = self.max_vertices.min((max_bytes / SURFACE) as u32);
         let max_indices = self.max_indices.min((max_bytes / INDEX) as u32);
         if vertices > max_vertices || indices > max_indices {
-            let slab = Slab::new(device, vertices, indices, kind, false);
+            let slab = Slab::new(device, vertices, indices, kind, index16, false);
             let at = self.insert(slab);
             let slab = self.slabs[at as usize].as_mut().expect("just inserted");
             slab.free_vertices.take(vertices);
@@ -245,7 +261,8 @@ impl MeshPool {
                 first_index: 0,
             };
         }
-        let shared = kind as usize;
+        // Shared slabs per vertex kind, and the compact meshes with 16-bit indices apart.
+        let shared = if index16 { 3 } else { kind as usize };
         for &at in &self.shared[shared] {
             if let Some(placement) = self.slabs[at as usize]
                 .as_mut()
@@ -276,6 +293,7 @@ impl MeshPool {
                     FIRST_VERTICES.max(vertices),
                     FIRST_INDICES.max(indices),
                     kind,
+                    index16,
                     true,
                 );
                 let at = self.insert(slab);
@@ -314,7 +332,8 @@ impl MeshPool {
         indices: u32,
     ) {
         let old = self.slabs[at as usize].take().expect("a live slab");
-        let mut new = Slab::new(device, vertices, indices, old.kind, true);
+        let index16 = old.index_format == wgpu::IndexFormat::Uint16;
+        let mut new = Slab::new(device, vertices, indices, old.kind, index16, true);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("grow mesh slab"),
         });
@@ -343,6 +362,11 @@ impl MeshPool {
     /// Frees a mesh's ranges (its whole slab when it has its own).
     pub fn free(&mut self, at: Placement, vertices: u32, indices: u32) {
         let slab = self.slabs[at.slab as usize].as_mut().expect("a live slab");
+        let indices = if slab.index_format == wgpu::IndexFormat::Uint16 {
+            indices.next_multiple_of(2)
+        } else {
+            indices
+        };
         if !slab.shared {
             self.slabs[at.slab as usize] = None;
             self.vacant.push(at.slab);
@@ -359,11 +383,7 @@ impl MeshPool {
     fn slab_counts(&self) -> [usize; 3] {
         let live = self.slabs.iter().flatten().count();
         let shared = self.shared.each_ref().map(Vec::len);
-        [
-            shared[0],
-            shared[1],
-            live - shared[0] - shared[1] - shared[2],
-        ]
+        [shared[0], shared[1], live - shared.iter().sum::<usize>()]
     }
 
     /// Writes vertex data from vertex `at.base_vertex + first` on (`None` leaves a stream).
@@ -394,8 +414,25 @@ impl MeshPool {
     }
 
     pub fn write_indices(&self, queue: &wgpu::Queue, at: Placement, indices: &[u32]) {
-        if !indices.is_empty() {
-            let slab = self.slab(at.slab);
+        if indices.is_empty() {
+            return;
+        }
+        let slab = self.slab(at.slab);
+        if slab.index_format == wgpu::IndexFormat::Uint16 {
+            // Padded to an even count, as `place` reserved.
+            let mut narrow: Vec<u16> = indices
+                .iter()
+                .map(|&i| u16::try_from(i).expect("a 16-bit index"))
+                .collect();
+            if narrow.len() % 2 == 1 {
+                narrow.push(0);
+            }
+            queue.write_buffer(
+                &slab.indices,
+                u64::from(at.first_index) * INDEX16,
+                bytemuck::cast_slice(&narrow),
+            );
+        } else {
             queue.write_buffer(
                 &slab.indices,
                 u64::from(at.first_index) * INDEX,
@@ -457,7 +494,7 @@ mod tests {
             } else {
                 VertexKind::Plain
             };
-            pool.place(device, queue, vertices, 3 * vertices, kind)
+            pool.place(device, queue, vertices, 3 * vertices, kind, false)
         };
         let plain: Vec<_> = (0..4).map(|_| place(&mut pool, 1000, false)).collect();
         let skinned: Vec<_> = (0..4).map(|_| place(&mut pool, 1000, true)).collect();
