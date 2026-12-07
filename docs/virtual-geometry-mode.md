@@ -2,9 +2,10 @@
 
 An experiment beside the conventional path, which stays the default and is unchanged. It is
 not an adoption: [ADR 0001](adr/0001-virtual-geometry-evaluation.md) still holds for the games
-(conventional LODs, no migration). Worldgen is to be the showcase consumer, once its dense
-geological valley (worldgen#76, after worldgen#62 and #63) exists. This first slice is
-render-engine's side alone, measured on a synthetic terrain.
+(conventional LODs, no migration). Worldgen is the showcase consumer. Its dense geological
+valley (worldgen#76) is measured against its own conventional LOD under
+[Worldgen's geological valley](#worldgens-geological-valley-valley_route). The earlier slices
+were measured on a synthetic terrain.
 
 ## API
 
@@ -242,14 +243,126 @@ The 2 px runs lie between. What this shows:
     builds for `wasm32` and `scripts/webgpu-smoke.sh sun_shadows many_instances` still matches
     native in Chromium; no cluster mesh was drawn in a browser.
 
+## Worldgen's geological valley (`valley_route`)
+
+The cut on its designated workload, against worldgen's own conventional LOD
+(`examples/valley_route.rs`, `cargo run --release --example valley_route`; evidence, not a
+gate).
+
+- **Scene:** worldgen's benchmark scene, the 64 chunks of 240 m of `valley_scene_coords`.
+  Each is the visual detail mesh `generate_valley_detail` makes at a density tier, with its
+  ledges and overhangs, so no heightfield. Seed `"geological valley"`, through the
+  `worldgen-core` dev-dependency (locked at 07807c8).
+- **Route:** the native viewer's fly-through (`apps/wgpu-viewer/src/route.rs`, ported):
+  - 30 s at 60 frames;
+  - close-up cliff rocks;
+  - a fast flight down the floor across chunk borders;
+  - a rise looking down the valley at the mountains.
+- **Paths:** all draw one vertex-coloured material under one shadowed sun (four cascades) at
+  1280 × 720.
+  - `source`: each chunk's cluster mesh with virtual geometry off. That is exactly the grid as
+    worldgen triangulates it (its reference mode), and the image reference.
+  - `lod`: worldgen's bands (`valley_lod_profile`). By Chebyshev distance in chunks from the
+    camera's chunk: the tier's resolution within 1, half within 3, a quarter beyond, each with
+    its 6 m skirt.
+  - `lod-fine`: each band a step finer (full within 3, half beyond).
+  - `cut-1px`, `cut-1px-gpu`, `cut-4px-gpu`: each chunk's `from_grid` hierarchy
+    (`Diagonal::Anti`, 11 or 9 cells a cluster side).
+- **LOD is settled:** every band's mesh is generated and uploaded up front, as in worldgen's
+  capture runs. So the LOD paths never miss a chunk, which worldgen's streamed timed runs do.
+- **Measures:** those of the [terrain LOD report](terrain-lod.md) (`terrain_lod/measure.rs`,
+  now shared): holes, share of pixels off by more than 8/255 (p95), pops (p99), CPU
+  (`prepare` and `encode`) and GPU time per frame (p50 / p95 over three repeats), triangles in
+  the camera's view and summed over the shadow views. The shadow views' casters include chunks
+  off the camera.
+- **Run:** RTX 3060 Ti, Vulkan, 595.99.02, 2026-12-07, on a machine shared with other agents'
+  builds.
+
+| Tier | Path | CPU ms p50 / p95 | GPU ms p50 / p95 | Triangles main / shadow (p50) | Draws main / shadow | Off p95 | Pops p99 | Holes px | Resident MB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1m | `source` | 0.37 / 0.63 | 0.42 / 0.52 | 480 k / 403 k | 31 / 26 | 0 % | 0 % | 0 | 53 |
+| 1m | `lod` | 0.36 / 0.57 | 0.35 / 0.37 | 147 k / 348 k | 31 / 26 | 17.09 % | 3.65 % | 0 | 12 |
+| 1m | `lod-fine` | 0.33 / 0.61 | 0.38 / 0.42 | 310 k / 439 k | 31 / 26 | 2.96 % | 1.43 % | 0 | 28 |
+| 1m | `cut-1px` | 0.90 / 2.82 | 0.43 / 0.75 | 421 k / 197 k | 46 / 43 | 0.12 % | 0.08 % | 0 | 53 |
+| 1m | `cut-1px-gpu` | 0.54 / 1.09 | 0.47 / 0.67 | 421 k / 197 k | 47 / 43 | 0.12 % | 0.08 % | 0 | 53 |
+| 1m | `cut-4px-gpu` | 0.29 / 0.65 | 0.41 / 0.45 | 160 k / 201 k | 44 / 48 | 6.02 % | 2.36 % | 0 | 53 |
+| 10m | `source` | 0.31 / 0.50 | 1.72 / 2.35 | 4.86 M / 4.08 M | 31 / 26 | 0 % | 0 % | 0 | 539 |
+| 10m | `lod` | 0.29 / 0.46 | 0.92 / 1.01 | 1.35 M / 3.31 M | 31 / 26 | 11.31 % | 6.43 % | 5 | 115 |
+| 10m | `lod-fine` | 0.29 / 0.44 | 1.27 / 1.44 | 2.92 M / 4.19 M | 31 / 26 | 2.34 % | 1.74 % | 3 | 263 |
+| 10m | `cut-1px` | 3.52 / 7.03 | 1.47 / 2.01 | 2.29 M / 1.00 M | 470 / 191 | 2.35 % | 1.51 % | 1 | 539 |
+| 10m | `cut-1px-gpu` | 0.39 / 0.59 | 1.08 / 1.33 | 2.29 M / 1.00 M | 559 / 244 | 2.35 % | 1.51 % | 1 | 539 |
+| 10m | `cut-4px-gpu` | 0.40 / 0.54 | 0.77 / 0.88 | 642 k / 714 k | 197 / 204 | 12.53 % | 6.67 % | 1 | 539 |
+
+Resident is the mesh bytes drawn from: for the LOD paths, the bands drawn at the median frame,
+which is the least a settled streamer holds. For the cut it is every chunk's whole hierarchy,
+since nothing streams yet. Holes are summed over 1 800 frames; single pixels at a few frames
+are the count's noise. The 3 × 3 GPU medians of each path agree within 0.02 ms, except
+`cut-1px` (1.27, 1.47, 1.71 ms).
+
+Loading, per chunk on 4 worker threads, uploads on the main thread:
+
+| Tier | worldgen generation ms p50 / p95 (full, half, quarter) | `from_grid` ms p50 / p95 | Upload ms p50 / p95 | Clusters | Triangles over every level | Load s | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1m (88 cells) | 79 / 99, 9 / 53, 2 / 7 | 1 / 6 | 1 / 45 | 5 440 | 1.74 M (1.76 × source) | 1.6 | 430 MB |
+| 10m (280 cells) | 655 / 1 474, 158 / 304, 33 / 106 | 46 / 134 | 57 / 131 | 87 360 | 18.0 M (1.79 × source) | 16.6 | 615 MB |
+
+What this shows:
+
+- **Equal quality, 10m:**
+  - At 2.35 % of pixels off, the GPU-selected 1 px cut costs 1.08 ms of GPU against
+    `lod-fine`'s 1.27 ms at 2.34 %.
+  - At 12 to 13 % off, `cut-4px-gpu` costs 0.77 ms against worldgen's `lod` at 0.92 ms.
+  - Both times the cut is about 15 % cheaper on the GPU, for about 0.1 ms more CPU. It also
+    pops less at equal error.
+  - The saving is in the shadow views. Every view draws the camera's cut, so the cascades get
+    1.0 M triangles against the LOD's 3.3 to 4.2 M, whose shadow views draw each chunk at its
+    camera band. The camera's view draws a comparable number.
+- **Equal quality, 1m:** no win.
+  - The source costs 0.42 ms and the LOD 0.35 to 0.38 ms.
+  - The cut costs 0.41 to 0.47 ms on the GPU and more CPU. At this density (2.7 m between
+    vertices) the GPU has nothing to save, as ADR 0001 found for its light workloads.
+- **Fidelity:**
+  - At the LOD's own cost the cut is far more faithful. On the 1m tier, `cut-4px-gpu` is
+    6.0 % off against `lod`'s 17.1 %, for 0.06 ms more GPU.
+  - worldgen's quarter band loses the plateau's strata texture, the same finding as worldgen's
+    own report.
+- **CPU selection** (`cut-1px`) does not scale to this scene:
+  - `prepare` costs 3.5 ms at the median (p95 7.0 ms) for 64 instances of 1 365 clusters.
+  - Its GPU time varies between repeats.
+  - The compute pass keeps `prepare` at the source's cost (0.13 ms).
+- **Residency is the cut's cost:**
+  - Every level of every chunk stays resident: 539 MB at 10m, 2 × `lod-fine`'s drawn bands and
+    4.7 × `lod`'s. The hierarchy adds 79 % indices, none of them vertices.
+  - A paged cut would hold only the clusters the cut draws. On the CPU, the engine's rule per
+    frame (`cutNeededBytes`, each cluster with its own vertices) gives 300 MB at the median and
+    314 MB at most at 1 px, against `lod-fine`'s 263 MB. So paging alone would bring the cut
+    near the LOD's residency, not below it.
+  - That counts no prefetch, and it is the same estimate at 1m (46 MB against 28 MB).
+  - Worldgen's 100M tier (3 GB of source, 5.4 GB with its hierarchy) cannot be drawn this way
+    on this GPU without paging. It was not run.
+- **Generation**, not the cut, stays the load cost: worldgen's full-resolution chunk takes
+  0.66 s at the median at 10m, and `from_grid` adds 46 ms (7 %).
+
+`summary.json`, `frames.csv`, the stills at the viewer's still frames and a 2 × 2 video per
+tier (`source`, `lod` / `cut-1px`, `cut-1px-gpu`) are in `artifacts-r165/full2/` on the owner's
+machine, not in git.
+
+Limits:
+
+- One discrete GPU and native Vulkan only, no fog, and one material without the
+  viewer's shading.
+- The LOD is settled rather than streamed.
+- Image error and pops are pixel shares against the source frame, not a perceptual metric.
+
 ## Not done yet (next slices)
 
-- The Worldgen valley as the workload (worldgen#76) and the conventional-LOD comparison on it.
-  These slices compare against the full source only; there is no conventional LOD of the
-  synthetic terrain.
+- Worldgen's own viewer drawing the valley through the cut (worldgen#76's slice, on
+  `from_grid`).
+- Paging the hierarchy so the cut's residency follows the cut (above: about 300 MB of 539 MB at
+  10m, 1 px), and the 100M tier with it.
 - The GPU-selected cut on an integrated GPU, and with many instances of cluster meshes: the
   pass tests every group and cluster of every instance (no walk prunes them), and reserves a
   draw per cluster of each instance's largest cut and view.
 - A GPU-selected cut in the browser: without a counted multi-draw it would need the selected
   indices compacted into one index buffer per view.
-- Streaming and paging, residency counters, and the browser (WebGPU) side.
+- The browser (WebGPU) side.
