@@ -1330,11 +1330,14 @@ pub fn foliage_translucency() -> Scenario {
                 target: Vec3::new(0.0, 1.0, -0.6),
                 fov_y: 50f32.to_radians(),
                 near: 0.1,
-                ev100: 11.0,
+                ev100: 11.5,
                 shadow_filter: ShadowFilter::Gaussian,
                 tonemapping: Tonemapping::TonyMcMapface,
             },
-            clear_color: rgb(0.55, 0.62, 0.72),
+            // `foliage_cards`' sky: (0.55, 0.62, 0.72) at EV 11 tone-mapped onto an 8-bit
+            // rounding edge that Firefox's WebGPU on lavapipe rounded one step the other way
+            // across the whole sky (browser gate FLIP 0.0156 where every surface matched).
+            clear_color: rgb(0.45, 0.55, 0.70),
             // Low, behind the hedge, shining towards the camera.
             sun: Some(Sun {
                 direction: Vec3::new(-0.15, -0.3, 1.0).normalize(),

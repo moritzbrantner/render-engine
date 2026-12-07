@@ -100,7 +100,7 @@ scatter of 2 at exponent 8. Without it, or at zero transmission, frames are byte
 Parity: the oracle's `foliage_translucency` (a backlit hedge, part of it shaded by a wall, with a
 point light) against Bevy (FLIP 0.0000 / p99 0.0004) and three-lighting
 (`LitMaterial({ translucency: true | { diffuseTransmission, thickness, forwardScatter,
-forwardScatterExponent } })`, 0.0000 / 0.0011); `tests/translucency.rs` checks the forward
+forwardScatterExponent } })`, 0.0000 / 0.0009); `tests/translucency.rs` checks the forward
 scatter and that both light assignments transmit alike.
 
 Cost, `cargo run --release --example translucency` (24 000 leaf cards in 300 bushes, four point
