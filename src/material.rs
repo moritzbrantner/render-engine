@@ -167,6 +167,51 @@ pub struct StandardMaterial {
     /// exactly as without): grass, bushes and canopies, in every pass so shadows and ambient
     /// occlusion move along. Ignored on water materials.
     pub wind: Option<crate::wind::FoliageWind>,
+    /// Light through thin leaves and grass (#274; `None`, the default, shades as without):
+    /// backlit foliage glows instead of reading as dark cut-outs.
+    pub translucency: Option<Translucency>,
+}
+
+/// Thin-surface translucency (#274): Bevy's diffuse transmission (`diffuse_transmission`,
+/// `thickness`, with its `TransmittedShadowReceiver`), a second Lambertian lobe facing away from
+/// the surface, `thickness` behind it, lit by every light through the shadow maps from there and
+/// by the ambient and environment light; plus an optional forward-scatter lobe towards the sun.
+/// For masked, double-sided foliage cards; opaque materials take it too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Translucency {
+    /// The share of the diffuse light transmitted, 0 to 1 (Bevy `diffuse_transmission`): the
+    /// front's diffuse colour keeps `1 −` it, the back lobe's colour is the base colour times it.
+    pub diffuse_transmission: f32,
+    /// How far behind the surface the back lobe lies (m; Bevy `thickness`): where its shadow is
+    /// looked up. A leaf card's few millimetres keep the shadows of what lies in front of it.
+    pub thickness: f32,
+    /// The forward scatter towards a sun behind the leaf (not Bevy's; 0 is Bevy's lobe): the
+    /// sun's transmitted light times `1 + forward_scatter · max(−V·L, 0)^exponent`.
+    pub forward_scatter: f32,
+    /// How tight the forward scatter is around the sun (1 or more).
+    pub forward_scatter_exponent: f32,
+}
+
+impl Default for Translucency {
+    /// Leaf-like: 0.4 of the diffuse light transmitted through 5 mm, no forward scatter.
+    fn default() -> Self {
+        Self {
+            diffuse_transmission: 0.4,
+            thickness: 0.005,
+            forward_scatter: 0.0,
+            forward_scatter_exponent: 8.0,
+        }
+    }
+}
+
+impl Translucency {
+    /// Foliage under a low sun: the default with a forward scatter of 2 at exponent 8.
+    pub const FOLIAGE: Self = Self {
+        diffuse_transmission: 0.4,
+        thickness: 0.005,
+        forward_scatter: 2.0,
+        forward_scatter_exponent: 8.0,
+    };
 }
 
 /// How the back faces of a double-sided material shade (#278), as engines offer for vegetation
@@ -654,6 +699,7 @@ impl Default for StandardMaterial {
             sampling: None,
             specular_anti_aliasing: None,
             wind: None,
+            translucency: None,
         }
     }
 }

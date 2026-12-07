@@ -222,6 +222,10 @@ upgrade that changes a default shows up as a deliberate scenario change:
   by `fwidth`, prepasses and shadows cut out at 0.05). render-engine discards fragments whose
   sharpened alpha covers no sample before shading them, which leaves the image as Bevy's and
   saves the shading of the cards' empty texels;
+- foliage translucency (#274): `foliage_translucency` gives Bevy the material's
+  `diffuse_transmission` and `thickness` and its entities a `TransmittedShadowReceiver`, as
+  render-engine always shadows the transmitted light. render-engine's forward scatter is off
+  there (Bevy has none);
 - HUD overlay (#101): `hud_overlay` draws `sun_shadows` with `Scene::overlay` as Bevy UI
   `Node`s (`PositionType::Absolute`, `Val::Px` position and size, a linear `BackgroundColor`,
   `UiTargetCamera` on the scenario's camera, `GlobalZIndex` in list order) with

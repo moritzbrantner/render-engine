@@ -863,6 +863,12 @@ impl SceneSet<'_, '_> {
                         // What Bevy's glTF loader sets for `doubleSided`.
                         cull_mode: (!mat.double_sided).then_some(Face::Back),
                         unlit: mat.unlit,
+                        // Foliage translucency (#274): Bevy's diffuse transmission lobe.
+                        diffuse_transmission: mat.translucency.map_or(0.0, |t| {
+                            assert_eq!(t.forward_scatter, 0.0, "Bevy has no forward scatter");
+                            t.diffuse_transmission
+                        }),
+                        thickness: mat.translucency.map_or(0.0, |t| t.thickness),
                         ..default()
                     })
                 })
@@ -873,6 +879,10 @@ impl SceneSet<'_, '_> {
                 scale: v3(m.scale),
             };
             let mut entity = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), transform));
+            if mat.translucency.is_some() {
+                // render-engine shadows the transmitted light like this.
+                entity.insert(bevy::light::TransmittedShadowReceiver);
+            }
             if let Some(skin) = m.skin {
                 // Bevy's joints are world-space entities: the figure's transform times each
                 // joint's pose, without a hierarchy. The skinned model matrix replaces the

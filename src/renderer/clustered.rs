@@ -633,7 +633,10 @@ fn clustered_shader(diagnostic: bool, early_depth: bool) -> String {
         .expect("lit.wgsl has the light loop's end marker");
     let mut out = String::with_capacity(source.len() + 2048);
     out.push_str(&source[..begin]);
-    out.push_str("direct += clustered_local_lights(in, world_normal, surface);\n    ");
+    out.push_str(
+        "let local = clustered_local_lights(in, world_normal, surface, transmission);\n    \
+         direct += local.direct;\n    transmitted += local.transmitted;\n    ",
+    );
     out.push_str(&source[end..]);
     out.push_str(include_str!("../shaders/clustered_lights.wgsl"));
     if diagnostic {

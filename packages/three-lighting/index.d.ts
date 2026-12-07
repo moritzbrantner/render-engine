@@ -421,7 +421,27 @@ export interface LitMaterialParameters {
   instanceFade?: boolean;
   /** Moves its vertices in `Lighting.wind` (render-engine `FoliageWind`, #273), shadows included; none by default. */
   wind?: import('./wind.js').FoliageWind | null;
+  /**
+   * Thin-surface translucency (render-engine `Translucency`, #274): Bevy's diffuse transmission
+   * lobe (lit by every light through the shadow maps, the ambient and the environment) plus an
+   * optional forward scatter towards the sun. `true` for `TRANSLUCENCY_DEFAULTS`; none by default.
+   */
+  translucency?: boolean | Partial<Translucency> | null;
 }
+
+/** LitMaterial translucency (render-engine `Translucency`, #274). */
+export interface Translucency {
+  /** Share of the diffuse light transmitted, 0 to 1 (Bevy `diffuse_transmission`). */
+  diffuseTransmission: number;
+  /** How far behind the surface the back lobe lies (m; Bevy `thickness`). */
+  thickness: number;
+  /** Forward scatter towards a sun behind the leaf (0: Bevy's lobe). */
+  forwardScatter: number;
+  /** Its tightness (1 or more). */
+  forwardScatterExponent: number;
+}
+export const TRANSLUCENCY_DEFAULTS: Readonly<Translucency>;
+export const FOLIAGE_TRANSLUCENCY: Readonly<Translucency>;
 
 /**
  * Bevy `StandardMaterial` (the glTF core subset render-engine covers), shaded by `Lighting`. The
@@ -458,6 +478,8 @@ export class LitMaterial extends ShaderMaterial {
   readonly instanceFade: boolean;
   /** The resolved wind response, or null. */
   readonly wind: Readonly<Required<import('./wind.js').FoliageWind>> | null;
+  /** The resolved translucency, or null without it. */
+  readonly translucency: Readonly<Translucency> | null;
 }
 
 /** A double-sided LitMaterial's back-face normals (render-engine `BackFaceNormals`, #278). */

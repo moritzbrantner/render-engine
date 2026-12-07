@@ -176,6 +176,9 @@ struct Material {
     sampling: array<vec4<f32>, 3>,
     // `MATERIAL_WIND` (#273): sway, height, branch, flutter (m).
     wind: vec4<f32>,
+    // Foliage translucency (#274): diffuse transmission (0 without), thickness (m), forward
+    // scatter, its exponent.
+    translucency: vec4<f32>,
 }
 
 const MATERIAL_BASE_COLOR_TEXTURE: u32 = 1u;
@@ -1086,6 +1089,9 @@ struct MaterialSample {
     // normal part in `Nt.z`.
     world_mapped: bool,
     Nw: vec3<f32>,
+    // Foliage translucency (#274, `material::Translucency`): diffuse transmission, thickness
+    // (m), forward scatter and its exponent; zero (none) where a caller leaves it so.
+    translucency: vec4<f32>,
 }
 
 // The screen-space ambient occlusion at the fragment's pixel, when the viewport has it.
@@ -1138,6 +1144,7 @@ fn sample_material(in: VertexOut) -> MaterialSample {
     if ((material.flags & MATERIAL_WEAR) != 0u) {
         apply_wear(&m, in);
     }
+    m.translucency = material.translucency;
     return m;
 }
 
@@ -1462,6 +1469,7 @@ fn sample_material_sampled(in: VertexOut) -> MaterialSample {
     if ((material.flags & MATERIAL_WEAR) != 0u) {
         apply_wear(&m, in);
     }
+    m.translucency = material.translucency;
     return m;
 }
 
@@ -1939,7 +1947,9 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
     let V = normalize(frame.eye.xyz - in.world);
     let NdotV = max(dot(N, V), 0.0001);
 
-    let diffuse_color = base * (1.0 - metallic);
+    // Bevy `calculate_diffuse_color`: diffuse transmission (#274) takes its share of the diffuse.
+    let diffuse_transmission = m.translucency.x;
+    let diffuse_color = base * (1.0 - metallic) * (1.0 - diffuse_transmission);
     let f0_dielectric = vec3(0.16 * reflectance * reflectance);
     let F0 = mix(f0_dielectric, base, metallic);
     let f_ab = F_AB(perceptual_roughness, NdotV);
@@ -1956,6 +1966,24 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
     surface.diffuse_color = diffuse_color;
     surface.F0 = F0;
     surface.f_ab = f_ab;
+    // Bevy's diffuse transmission (#274): a second Lambertian lobe facing away, `thickness`
+    // behind the surface, lit by every light (shadowed from there, Bevy's
+    // `TransmittedShadowReceiver`), the ambient and the environment light.
+    var transmission: Transmission;
+    transmission.enabled = diffuse_transmission > 0.0;
+    var transmitted = vec3(0.0);
+    if (transmission.enabled) {
+        transmission.P = in.world - world_normal * m.translucency.y;
+        transmission.surface.P = transmission.P;
+        transmission.surface.N = -N;
+        transmission.surface.V = -V;
+        transmission.surface.R = vec3(0.0);
+        transmission.surface.NdotV = 1.0;
+        transmission.surface.roughness = 1.0;
+        transmission.surface.diffuse_color = base * (1.0 - metallic) * diffuse_transmission;
+        transmission.surface.F0 = vec3(0.0);
+        transmission.surface.f_ab = vec2(0.1);
+    }
     // local-light-loop-begin (`LightAssignment::Clustered` swaps this block, `renderer/clustered.rs`)
     let point_count = frame.light_counts.x;
     for (var i = 0u; i < point_count; i++) {
@@ -1965,6 +1993,13 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
             shadow = fetch_point_shadow(light, in.world, world_normal, in.clip.xy);
         }
         direct += point_light(light, surface) * shadow;
+        if (transmission.enabled) {
+            var transmitted_shadow = 1.0;
+            if ((light.flags & LIGHT_SHADOWS) != 0u) {
+                transmitted_shadow = fetch_point_shadow(light, transmission.P, -world_normal, in.clip.xy);
+            }
+            transmitted += point_light(light, transmission.surface) * transmitted_shadow;
+        }
     }
     for (var i = point_count; i < point_count + frame.light_counts.y; i++) {
         let light = lights[i];
@@ -1973,6 +2008,13 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
             shadow = fetch_spot_shadow(light, in.world, world_normal, in.clip.xy);
         }
         direct += spot_light(light, surface) * shadow;
+        if (transmission.enabled) {
+            var transmitted_shadow = 1.0;
+            if ((light.flags & LIGHT_SHADOWS) != 0u) {
+                transmitted_shadow = fetch_spot_shadow(light, transmission.P, -world_normal, in.clip.xy);
+            }
+            transmitted += spot_light(light, transmission.surface) * transmitted_shadow;
+        }
     }
     // local-light-loop-end
     // Directional lights in Bevy's order: unshadowed first, then by spawn order (sun, moon).
@@ -1981,6 +2023,10 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
     if (has_moon && moon_first) {
         direct += directional_light(
             frame.moon_direction_to_light.xyz, frame.moon_color.rgb, frame.disks.y, surface);
+        if (transmission.enabled) {
+            transmitted += directional_light(frame.moon_direction_to_light.xyz,
+                frame.moon_color.rgb, frame.disks.y, transmission.surface);
+        }
     }
     if (frame.flags.z > 0.5) {
         var shadow = 1.0;
@@ -1989,10 +2035,40 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
         }
         direct += directional_light(
             frame.direction_to_light.xyz, frame.sun_color.rgb, frame.disks.x, surface) * shadow;
+        if (transmission.enabled) {
+            var transmitted_shadow = 1.0;
+            if (frame.flags.y > 0.5) {
+                transmitted_shadow = sun_shadow(transmission.P, -world_normal);
+            }
+            // The forward scatter (not Bevy's; 0 keeps its lobe): leaves glow towards a sun
+            // behind them, `1 + scatter · max(−V·L, 0)^exponent` on the transmitted light.
+            let L = frame.direction_to_light.xyz;
+            var scatter = 1.0;
+            if (m.translucency.z > 0.0) {
+                scatter += m.translucency.z * pow(saturate(dot(-V, L)), max(m.translucency.w, 1.0));
+            }
+            transmitted += directional_light(L, frame.sun_color.rgb, frame.disks.x,
+                transmission.surface) * (transmitted_shadow * scatter);
+        }
     }
     if (has_moon && !moon_first) {
         direct += directional_light(
             frame.moon_direction_to_light.xyz, frame.moon_color.rgb, frame.disks.y, surface);
+        if (transmission.enabled) {
+            transmitted += directional_light(frame.moon_direction_to_light.xyz,
+                frame.moon_color.rgb, frame.disks.y, transmission.surface);
+        }
+    }
+    if (transmission.enabled) {
+        // Bevy `ambient_light` with the lobe's colour, no specular and no occlusion, then the
+        // environment's diffuse light through the back (F0 1, `F_ab` 0.1).
+        transmitted += env_brdf_approx(transmission.surface.diffuse_color, F_AB(1.0, 1.0))
+            * frame.ambient_color.rgb;
+        if (frame.environment.z > 0.5) {
+            let env = environment_map_light(-N, V, perceptual_roughness, roughness, vec3(1.0),
+                0.0, vec3(1.0), vec3(0.0), vec2(0.1));
+            transmitted += env.diffuse * transmission.surface.diffuse_color;
+        }
     }
 
     let diffuse_ambient = env_brdf_approx(diffuse_color, F_AB(1.0, NdotV));
@@ -2022,7 +2098,15 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
     indirect += (diffuse_ambient + specular_ambient * specular_occlusion) * frame.ambient_color.rgb
         * diffuse_occlusion;
 
-    return frame.flags.x * (direct + indirect);
+    // Bevy: exposure × (transmitted + direct + indirect).
+    return frame.flags.x * (transmitted + direct + indirect);
+}
+
+// The diffuse transmission lobe of a translucent material (#274): where it lies and how it shades.
+struct Transmission {
+    enabled: bool,
+    P: vec3<f32>,
+    surface: Surface,
 }
 
 // ---------------------------------------------------------------- directional lights

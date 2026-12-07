@@ -81,3 +81,29 @@ Cost, `cargo run --release --example foliage -- --wind` (30 000 grass tufts and 
 
 The vertex term is a few dozen ALU operations; on high the opaque grass's shadows taking the
 material-reading caster pipeline add about 0.04 ms.
+
+## Translucency (#274)
+
+Under a low sun, backlit leaves read as dark cut-outs. `StandardMaterial::translucency =
+Some(Translucency { diffuse_transmission, thickness, forward_scatter, forward_scatter_exponent })`
+gives a material Bevy's diffuse transmission: the front's diffuse colour keeps
+`1 − diffuse_transmission`, and a second Lambertian lobe facing away from the surface, `thickness`
+behind it, takes the base colour times `diffuse_transmission`. That lobe is lit by every light
+(sun, moon, point and spot lights, through both light assignments), the ambient and the
+environment's diffuse light, and shadowed from where it lies (Bevy's `TransmittedShadowReceiver`):
+leaves behind a wall or deeper in a crown stay dark through their backs too. The forward scatter
+(not Bevy's; 0 keeps its lobe) multiplies the sun's transmitted light by
+`1 + forward_scatter · max(−V·L, 0)^exponent`, the glow of leaves seen against the sun.
+`Translucency::default()` is leaf-like (0.4 through 5 mm), `Translucency::FOLIAGE` adds a forward
+scatter of 2 at exponent 8. Without it, or at zero transmission, frames are byte-identical.
+
+Parity: the oracle's `foliage_translucency` (a backlit hedge, part of it shaded by a wall, with a
+point light) against Bevy (FLIP 0.0000 / p99 0.0004) and three-lighting
+(`LitMaterial({ translucency: true | { diffuseTransmission, thickness, forwardScatter,
+forwardScatterExponent } })`, 0.0000 / 0.0011); `tests/translucency.rs` checks the forward
+scatter and that both light assignments transmit alike.
+
+Cost, `cargo run --release --example translucency` (24 000 leaf cards in 300 bushes, four point
+lights, 1920×1080, RTX 3060 Ti, median GPU ms; none / transmission / foliage): low 0.425 / 0.454 /
+0.455, medium 0.531 / 0.585 / 0.586, high 0.605 / 0.660 / 0.662. The lobe costs a second shadow
+lookup per light on translucent fragments only.

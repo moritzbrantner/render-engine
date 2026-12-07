@@ -4,7 +4,7 @@
 
 use render_engine::{
     glam::{Mat4, Quat, Vec2, Vec3, Vec4},
-    material::{AlphaMode, BackFaceNormals, Sampler, StandardMaterial, TextureData},
+    material::{AlphaMode, BackFaceNormals, Sampler, StandardMaterial, TextureData, Translucency},
     mesh::{MeshData, Shape},
     renderer::Renderer,
     scene::{OverlayImage, Scene},
@@ -41,6 +41,9 @@ pub struct Material {
     /// Bevy draws `Keep` as `double_sided: false` with `cull_mode: None`; it has no `Mirror`.
     pub back_face_normals: BackFaceNormals,
     pub unlit: bool,
+    /// Bevy's `diffuse_transmission` and `thickness`, its entity a `TransmittedShadowReceiver`;
+    /// Bevy has no forward scatter.
+    pub translucency: Option<Translucency>,
 }
 
 impl Default for Material {
@@ -62,6 +65,7 @@ impl Default for Material {
             double_sided: m.double_sided,
             back_face_normals: m.back_face_normals,
             unlit: m.unlit,
+            translucency: m.translucency,
         }
     }
 }
@@ -85,6 +89,7 @@ impl Material {
             double_sided: self.double_sided,
             back_face_normals: self.back_face_normals,
             unlit: self.unlit,
+            translucency: self.translucency,
             ..StandardMaterial::default()
         }
     }
