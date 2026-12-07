@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>render-engine: the virtual geometry cut in the browser</title>
+<pre id="out">running…</pre>
+<script type="module">
+  // The page of scripts/web-cut.sh (#165): the virtual geometry example's terrain as its source
+  // and at cuts of 1, 2 and 4 px, selected on the CPU, on WebGPU. ?frames=120&levels=7
+  import init, { run } from './pkg/cut_bench.js';
+
+  const q = new URLSearchParams(location.search);
+  const frames = Number(q.get('frames') ?? 120);
+  const levels = Number(q.get('levels') ?? 7);
+  const out = document.getElementById('out');
+  try {
+    await init();
+    const result = JSON.parse(await run(frames, levels));
+    result.crossOriginIsolated = globalThis.crossOriginIsolated;
+    result.userAgent = navigator.userAgent;
+    globalThis.result = result;
+    out.textContent = JSON.stringify(result, null, 2);
+  } catch (error) {
+    globalThis.result = { error: String(error) };
+    out.textContent = String(error);
+  }
+</script>
