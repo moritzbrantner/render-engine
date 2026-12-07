@@ -555,6 +555,8 @@ pub fn layout(swatches: &[Swatch], workload: Workload) -> Layout {
 /// The world's handles for the six materials.
 pub struct Added {
     pub parts: Vec<(MeshId, MaterialId)>,
+    /// The materials of `parts`, as added (plain sampling).
+    pub materials: Vec<StandardMaterial>,
 }
 
 /// Uploads the swatch meshes and `maps` (per material: base colour, normal, ORM) into `world`.
@@ -565,7 +567,7 @@ pub fn add(world: &mut World, swatches: &[Swatch], maps: &[Vec<Map>]) -> Added {
         .map(|(s, maps)| {
             let mesh = world.add_mesh(&s.mesh);
             let [base, normal, orm] = [0, 1, 2].map(|i| Some(world.add_texture(&maps[i].data)));
-            let material = world.add_material(&StandardMaterial {
+            let material = StandardMaterial {
                 base_color_texture: base,
                 normal_map_texture: normal,
                 metallic_roughness_texture: orm,
@@ -573,11 +575,50 @@ pub fn add(world: &mut World, swatches: &[Swatch], maps: &[Vec<Map>]) -> Added {
                 metallic: 1.0,
                 perceptual_roughness: 1.0,
                 ..StandardMaterial::default()
-            });
-            (mesh, material)
+            };
+            (mesh, world.add_material(&material), material)
         })
-        .collect();
-    Added { parts }
+        .collect::<Vec<_>>();
+    Added {
+        parts: parts.iter().map(|&(mesh, id, _)| (mesh, id)).collect(),
+        materials: parts.into_iter().map(|(_, _, m)| m).collect(),
+    }
+}
+
+/// The material sampling modes to time (#263; `--sampling`, `?sampling=`): `plain` (none), `macro`
+/// (macro noise), `hex` (hex tiling at the research defaults, on the swatches' UVs) and
+/// `hex_macro`, from a comma-separated list; `plain` alone without one.
+pub fn sampling_modes(list: Option<&str>) -> Vec<String> {
+    list.map_or_else(
+        || vec!["plain".to_owned()],
+        |l| l.split(',').map(|s| s.trim().to_owned()).collect(),
+    )
+}
+
+/// Switches every material of `added` to the sampling `mode` (uniform writes only).
+pub fn set_sampling(world: &mut World, added: &Added, mode: &str) {
+    use render_engine::material::{HexTiling, MacroVariation, Sampling, Stochastic};
+    let hex = Stochastic::Hex(HexTiling::default());
+    let sampling = match mode {
+        "plain" => None,
+        "macro" => Some(Sampling {
+            macro_variation: MacroVariation::NOISE,
+            ..Sampling::default()
+        }),
+        "hex" => Some(Sampling {
+            stochastic: hex,
+            ..Sampling::default()
+        }),
+        "hex_macro" => Some(Sampling {
+            stochastic: hex,
+            macro_variation: MacroVariation::NOISE,
+            ..Sampling::default()
+        }),
+        other => panic!("unknown sampling mode {other}: plain, macro, hex or hex_macro"),
+    };
+    for (&(_, id), m) in added.parts.iter().zip(&added.materials) {
+        world.set_material(id, &StandardMaterial { sampling, ..*m });
+    }
 }
 
 /// Retains `placements` in `world` as instances that cast no shadows; [`remove_all`] takes them

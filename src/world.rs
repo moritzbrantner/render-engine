@@ -182,6 +182,94 @@ pub(crate) mod flags {
     /// two bits.
     pub const WEAR: u32 = 512;
     pub const WEAR_KIND_SHIFT: u32 = 10;
+    /// A [`Sampling`](crate::material::Sampling) that is not plain (#263); its modes are in
+    /// `MaterialUniform::sampling_mode`.
+    pub const SAMPLING: u32 = 4096;
+}
+
+/// `MaterialUniform::sampling_mode.x` (mirrored in `lit.wgsl`'s `SAMPLING_*`): the mapping in
+/// bits 0–1, the planar axis in 2–3, hex tiling in 4, its rotation in 5–6, its weight in 7 and
+/// macro noise in 8.
+mod sampling_bits {
+    pub const PLANAR: u32 = 1;
+    pub const TRIPLANAR: u32 = 2;
+    pub const AXIS_SHIFT: u32 = 2;
+    pub const HEX: u32 = 1 << 4;
+    pub const ROTATION_SHIFT: u32 = 5;
+    pub const HEIGHT_ALPHA: u32 = 1 << 7;
+    pub const MACRO: u32 = 1 << 8;
+}
+
+/// A [`Sampling`](crate::material::Sampling)'s uniform: the mode bits and seed, and
+/// `[metres per tile, hex scale, exponent, contrast]`, `[hex skip, triplanar sharpness,
+/// triplanar skip, macro scale (m)]`, `[macro strength, 0, 0, 0]`.
+fn sampling_uniform(s: &crate::material::Sampling) -> ([u32; 4], [Vec4; 3]) {
+    use crate::material::{Axis, HexRotation, HexWeight, MacroVariation, Mapping, Stochastic};
+    use sampling_bits::*;
+    let (mut bits, mut seed) = (0, 0);
+    let (mut metres, mut sharpness, mut tri_skip) = (1.0, 4.0, 0.0);
+    match s.mapping {
+        Mapping::Uv0 => {}
+        Mapping::WorldPlanar {
+            up,
+            metres_per_tile,
+        } => {
+            let axis = match up {
+                Axis::X => 0,
+                Axis::Y => 1,
+                Axis::Z => 2,
+            };
+            bits |= PLANAR | axis << AXIS_SHIFT;
+            metres = metres_per_tile;
+        }
+        Mapping::Triplanar {
+            metres_per_tile,
+            sharpness: k,
+            skip_below,
+        } => {
+            bits |= TRIPLANAR;
+            metres = metres_per_tile;
+            sharpness = k.clamp(1.0, 64.0);
+            tri_skip = skip_below.clamp(0.0, 0.3);
+        }
+    }
+    let mut hex = [1.0, 7.0, 0.6, 0.0];
+    if let Stochastic::Hex(h) = s.stochastic {
+        bits |= HEX;
+        bits |= match h.rotation {
+            HexRotation::Free => 0,
+            HexRotation::Flip => 1,
+            HexRotation::None => 2,
+        } << ROTATION_SHIFT;
+        if h.weight == HexWeight::HeightAlpha {
+            bits |= HEIGHT_ALPHA;
+        }
+        hex = [
+            h.scale.max(1e-3),
+            h.exponent.clamp(1.0, 64.0),
+            h.contrast.clamp(0.01, 0.99),
+            h.skip_below.clamp(0.0, 0.3),
+        ];
+        seed = h.seed;
+    }
+    let (mut macro_scale, mut strength) = (1.0, 0.0);
+    if let MacroVariation::Noise {
+        scale_m,
+        strength: k,
+    } = s.macro_variation
+    {
+        bits |= MACRO;
+        macro_scale = scale_m.max(1e-3);
+        strength = k.clamp(0.0, 1.0);
+    }
+    (
+        [bits, seed, 0, 0],
+        [
+            Vec4::new(metres.max(1e-4), hex[0], hex[1], hex[2]),
+            Vec4::new(hex[3], sharpness, tri_skip, macro_scale),
+            Vec4::new(strength, 0.0, 0.0, 0.0),
+        ],
+    )
 }
 
 #[repr(C)]
@@ -213,6 +301,10 @@ struct MaterialUniform {
     water_effects: Vec4,
     /// x the [`Wear`](crate::material::Wear) amount in [0, 1] (zero without a mask).
     wear: Vec4,
+    /// The [`Sampling`](crate::material::Sampling) (#263; zero when plain): x the mode bits, y
+    /// the hex seed ([`sampling_uniform`]).
+    sampling_mode: [u32; 4],
+    sampling: [Vec4; 3],
 }
 
 /// The reflectance that gives water's F0: (1.333 − 1)² / (1.333 + 1)² ≈ 0.02 = 0.16 · r².
@@ -1333,6 +1425,13 @@ impl World {
         if m.unlit {
             f |= flags::UNLIT;
         }
+        let (sampling_mode, sampling) = match m.sampling.filter(|s| !s.is_plain()) {
+            Some(s) if water.is_none() => {
+                f |= flags::SAMPLING;
+                sampling_uniform(&s)
+            }
+            _ => ([0; 4], [Vec4::ZERO; 3]),
+        };
         let alpha_cutoff = match m.alpha_mode {
             AlphaMode::Opaque => 0.0,
             AlphaMode::Mask(cutoff) => {
@@ -1401,6 +1500,8 @@ impl World {
                 0.0,
                 0.0,
             ),
+            sampling_mode,
+            sampling,
         };
         (uniform, textures)
     }

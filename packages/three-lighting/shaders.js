@@ -6,6 +6,7 @@
 // cube maps are looked up with z negated (Bevy's left-handed cube maps); everything is linear
 // exposed HDR until the tone-mapping pass.
 
+import { samplingShading, samplingShadowVertex } from './sampling.js';
 import { wearShading, wearVertexDeclarations, wearVertexMain } from './wear.js';
 
 export const MAX_CASCADES = 4;
@@ -871,11 +872,43 @@ struct MaterialSample {
     float diffuseOcclusion;
     // Tangent-space normal in [-1, 1], when the material has a normal map.
     vec3 Nt;
+    // A world-mapped normal map (render-engine#263): its tangential part in the world, the normal
+    // part in Nt.z.
+    vec3 Nw;
 };
 
+${samplingShading}
 ${wearShading}
 MaterialSample sampleMaterial() {
     MaterialSample m;
+    m.Nw = vec3(0.0);
+#ifdef LIT_SAMPLING
+    // render-engine sample_material_sampled (#263).
+    SampledMaps maps = samplingMaps(vWorld, vNormal, vUv, false);
+    m.baseColor = vColor * baseColor * maps.base;
+#ifdef LIT_SAMPLING_MACRO
+    m.baseColor.rgb *= 1.0 + samplingParams[2].x * samplingFbm(vWorld.xz / samplingParams[1].w, samplingSeed + 999u);
+#endif
+    m.emissive = emissive;
+#ifdef LIT_EMISSIVE_TEXTURE
+    m.emissive *= maps.emissive;
+#endif
+    m.metallic = metallic;
+    m.perceptualRoughness = perceptualRoughness;
+#ifdef LIT_METALLIC_ROUGHNESS_TEXTURE
+    m.perceptualRoughness *= maps.metallicRoughness.x;
+    m.metallic *= maps.metallicRoughness.y;
+#endif
+    m.diffuseOcclusion = 1.0;
+#ifdef LIT_OCCLUSION_TEXTURE
+    m.diffuseOcclusion = maps.occlusion;
+#endif
+    m.Nt = maps.Nt;
+    m.Nw = maps.Nw;
+#ifndef LIT_NORMAL_MAP
+    m.Nt = vec3(0.0, 0.0, 1.0);
+#endif
+#else
     // Bevy: vertex colour, times the material colour, times the texture.
     m.baseColor = vColor * baseColor;
 #ifdef LIT_BASE_COLOR_TEXTURE
@@ -899,6 +932,7 @@ MaterialSample sampleMaterial() {
     m.Nt = vec3(0.0, 0.0, 1.0);
 #ifdef LIT_NORMAL_MAP
     m.Nt = texture(normalMapTexture, vUv).rgb * 2.0 - 1.0;
+#endif
 #endif
 #ifdef LIT_WEAR
     applyWear(m);
@@ -1048,7 +1082,12 @@ void main() {
 #endif
     bool hasTangents = vHasTangents > 0.5;
     vec3 worldNormal = vNormal;
-#if defined(LIT_DOUBLE_SIDED) && !defined(LIT_NORMAL_MAP)
+#if defined(LIT_DOUBLE_SIDED) && defined(LIT_SAMPLING_WORLD)
+    // A world-mapped material (#263) flips it too and keeps its tangential part.
+    if (!gl_FrontFacing) {
+        worldNormal = -worldNormal;
+    }
+#elif defined(LIT_DOUBLE_SIDED) && !defined(LIT_NORMAL_MAP)
     // Bevy prepare_world_normal: back faces flip the normal, unless the mesh has tangents or the
     // material a normal map (then the normal map flips it).
     if (!gl_FrontFacing && !hasTangents) {
@@ -1061,7 +1100,9 @@ void main() {
     color = m.baseColor;
 #else
     vec3 N = normalize(worldNormal);
-#ifdef LIT_NORMAL_MAP
+#if defined(LIT_NORMAL_MAP) && defined(LIT_SAMPLING_WORLD)
+    N = normalize(m.Nw + m.Nt.z * worldNormal);
+#elif defined(LIT_NORMAL_MAP)
     if (hasTangents) {
         // Bevy calculate_tbn_mikktspace + apply_normal_mapping: no renormalisation or
         // Gram-Schmidt before the map is applied.
@@ -1415,9 +1456,17 @@ uniform float alphaCutoff;
 #ifdef LIT_BASE_COLOR_TEXTURE
 uniform sampler2D baseColorTexture;
 #endif
+#ifdef LIT_SAMPLING
+in vec3 vWorld;
+in vec3 vNormal;
+${samplingShading}
+#endif
 void alphaDiscard() {
     vec4 color = baseColor;
-#ifdef LIT_BASE_COLOR_TEXTURE
+#ifdef LIT_SAMPLING
+    // Through the material's sampling (#263), as the main pass reads it.
+    color *= samplingCoverage(vWorld, vNormal, vUv);
+#elif defined(LIT_BASE_COLOR_TEXTURE)
     color *= texture(baseColorTexture, vUv);
 #endif
     if (color.a < alphaCutoff) {
@@ -1443,8 +1492,10 @@ uniform mat4 cascadeClip;
 out float vDepth;
 ${shadowUv}
 ${skinnedModel}
+${samplingShadowVertex}
 void main() {
     LIT_PASS_UV
+    LIT_PASS_SAMPLING
     vec4 clip = cascadeClip * (litModelMatrix() * vec4(position, 1.0));
     vDepth = clip.z;
 #ifdef NATIVE_DEPTH
@@ -1479,8 +1530,10 @@ uniform mat4 lightClip;
 uniform float flipY;
 ${shadowUv}
 ${skinnedModel}
+${samplingShadowVertex}
 void main() {
     LIT_PASS_UV
+    LIT_PASS_SAMPLING
     vec4 clip = lightClip * (litModelMatrix() * vec4(position, 1.0));
     clip.y *= flipY;
 #ifdef NATIVE_DEPTH

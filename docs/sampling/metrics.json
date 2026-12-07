@@ -1,0 +1,126 @@
+{
+  "adapter": "NVIDIA GeForce RTX 3060 Ti",
+  "backend": "Vulkan",
+  "metrics": [
+    {
+      "acf_peak": 0.994,
+      "contrast": 1.0,
+      "duplicate_patches": 1.0,
+      "histogram_w1": 0.0,
+      "material": "grass",
+      "variant": "plain"
+    },
+    {
+      "acf_peak": 0.918,
+      "contrast": 1.102,
+      "duplicate_patches": 1.0,
+      "histogram_w1": 0.171,
+      "material": "grass",
+      "variant": "macro"
+    },
+    {
+      "acf_peak": 0.029,
+      "contrast": 1.052,
+      "duplicate_patches": 0.0,
+      "histogram_w1": 0.041,
+      "material": "grass",
+      "variant": "hex"
+    },
+    {
+      "acf_peak": 0.193,
+      "contrast": 1.163,
+      "duplicate_patches": 0.0,
+      "histogram_w1": 0.156,
+      "material": "grass",
+      "variant": "hex_macro"
+    },
+    {
+      "acf_peak": 0.238,
+      "contrast": 1.076,
+      "duplicate_patches": 0.0,
+      "histogram_w1": 0.097,
+      "material": "grass",
+      "variant": "hex_offsets"
+    },
+    {
+      "acf_peak": 1.003,
+      "contrast": 1.0,
+      "duplicate_patches": 1.0,
+      "histogram_w1": 0.0,
+      "material": "rock",
+      "variant": "plain"
+    },
+    {
+      "acf_peak": 0.972,
+      "contrast": 1.042,
+      "duplicate_patches": 1.0,
+      "histogram_w1": 0.103,
+      "material": "rock",
+      "variant": "macro"
+    },
+    {
+      "acf_peak": 0.063,
+      "contrast": 0.944,
+      "duplicate_patches": 0.0,
+      "histogram_w1": 0.07,
+      "material": "rock",
+      "variant": "hex"
+    },
+    {
+      "acf_peak": 0.126,
+      "contrast": 0.995,
+      "duplicate_patches": 0.0,
+      "histogram_w1": 0.028,
+      "material": "rock",
+      "variant": "hex_macro"
+    },
+    {
+      "acf_peak": 0.108,
+      "contrast": 0.991,
+      "duplicate_patches": 0.0,
+      "histogram_w1": 0.039,
+      "material": "rock",
+      "variant": "hex_offsets"
+    },
+    {
+      "acf_peak": 1.017,
+      "contrast": 1.0,
+      "duplicate_patches": 1.0,
+      "histogram_w1": 0.0,
+      "material": "cobble",
+      "variant": "plain"
+    },
+    {
+      "acf_peak": 1.02,
+      "contrast": 1.005,
+      "duplicate_patches": 1.0,
+      "histogram_w1": 0.019,
+      "material": "cobble",
+      "variant": "macro"
+    },
+    {
+      "acf_peak": 0.031,
+      "contrast": 0.895,
+      "duplicate_patches": 0.0,
+      "histogram_w1": 0.113,
+      "material": "cobble",
+      "variant": "hex"
+    },
+    {
+      "acf_peak": 0.035,
+      "contrast": 0.895,
+      "duplicate_patches": 0.0,
+      "histogram_w1": 0.113,
+      "material": "cobble",
+      "variant": "hex_macro"
+    },
+    {
+      "acf_peak": 0.119,
+      "contrast": 0.893,
+      "duplicate_patches": 0.0,
+      "histogram_w1": 0.116,
+      "material": "cobble",
+      "variant": "hex_offsets"
+    }
+  ]
+}

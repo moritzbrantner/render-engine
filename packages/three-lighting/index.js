@@ -60,6 +60,7 @@ import { ShadowCulling } from './culling.js';
 import { FrameBlock, frameBlockBytes } from './frame-block.js';
 import { PassLists } from './pass-lists.js';
 import { WEAR_KINDS } from './wear.js';
+import { resolveSampling, samplingDefines, samplingValues } from './sampling.js';
 import { shadowBudget } from './quality.js';
 import { ENVIRONMENT_MIPS, INNER_RADIUS, NO_SKY_REUSE, OUTER_RADIUS, SkyPasses, worldToAtmosphere } from './sky.js';
 import {
@@ -93,6 +94,7 @@ export { NO_SKY_REUSE } from './sky.js';
 export * from './backend.js';
 export * from './particles.js';
 export * from './wear.js';
+export * from './sampling.js';
 
 /** Bevy `Exposure::exposure()` for an EV100. */
 export function exposureFromEv100(ev100) {
@@ -633,6 +635,7 @@ export class LitMaterial extends ShaderMaterial {
     doubleSided = false,
     unlit = false,
     wear = null,
+    sampling = null,
   } = {}) {
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     const textures = { baseColorTexture, emissiveTexture, metallicRoughnessTexture, normalMapTexture, occlusionTexture };
@@ -650,6 +653,14 @@ export class LitMaterial extends ShaderMaterial {
       defines.LIT_WEAR = '';
       defines.LIT_WEAR_KIND = WEAR_KINDS[wear.kind];
     }
+    const sampled = resolveSampling(sampling);
+    if (sampled) Object.assign(defines, samplingDefines(sampled));
+    const samplingUniforms = sampled
+      ? (({ params, seed }) => ({
+          samplingParams: { value: params.map((p) => new Vector4(...p)) },
+          samplingSeed: { value: seed },
+        }))(samplingValues(sampled))
+      : {};
     super({
       glslVersion: GLSL3,
       vertexShader: litVertex,
@@ -665,6 +676,8 @@ export class LitMaterial extends ShaderMaterial {
         ...Object.fromEntries(Object.entries(textures).map(([name, t]) => [name, { value: t }])),
         // Wear (#215): the mask, as data (no sRGB decode), and the draw's wear in [0, 1].
         ...(wear ? { wearMask: { value: wear.mask }, wearAmount: { value: wear.amount ?? 0 } } : {}),
+        // Non-repetitive sampling (#263): its numbers; the modes are defines.
+        ...samplingUniforms,
         ...frameUniforms(),
       },
       defines,
@@ -683,6 +696,7 @@ export class LitMaterial extends ShaderMaterial {
     this.doubleSided = doubleSided;
     this.unlit = unlit;
     this.wearKind = wear ? wear.kind : null;
+    this.sampling = sampled;
   }
 
   /**
@@ -1425,6 +1439,12 @@ export class Lighting {
         m.defines = { ...base.defines };
         if (discard) m.defines.LIT_ALPHA_DISCARD = '';
         if (discard && material.uniforms.baseColorTexture.value) m.defines.LIT_BASE_COLOR_TEXTURE = '';
+        if (discard && material.sampling) {
+          // The cut-out reads through the material's sampling (#263).
+          Object.assign(m.defines, samplingDefines(material.sampling));
+          m.uniforms.samplingParams = material.uniforms.samplingParams;
+          m.uniforms.samplingSeed = material.uniforms.samplingSeed;
+        }
         return m;
       };
       variants = { cascade: variant(this.shadowMaterial), local: variant(this.localShadowMaterial) };

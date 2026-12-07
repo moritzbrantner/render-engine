@@ -16,6 +16,7 @@ import type {
 export * from './backend.js';
 export * from './particles.js';
 export * from './wear.js';
+export * from './sampling.js';
 
 export type Vec3 = [number, number, number];
 export type Vec4 = [number, number, number, number];
@@ -382,6 +383,8 @@ export interface LitMaterialParameters {
   unlit?: boolean;
   /** Ages the material from a wear mask (#215); none by default. */
   wear?: import('./wear.js').Wear | null;
+  /** Non-repetitive sampling (#263): world mapping, hex tiling, macro variation; none by default. */
+  sampling?: import('./sampling.js').Sampling | null;
 }
 
 /**
@@ -410,6 +413,8 @@ export class LitMaterial extends ShaderMaterial {
   readonly unlit: boolean;
   /** The wear mask's kind, or null without wear. */
   readonly wearKind: import('./wear.js').WearKind | null;
+  /** The resolved sampling, or null when plain. */
+  readonly sampling: ReturnType<typeof import('./sampling.js').resolveSampling>;
 }
 
 /** Which plane a WaterMaterial's ripples and current live in (render-engine `FlowSpace`). */

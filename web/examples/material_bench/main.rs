@@ -73,7 +73,8 @@ pub fn combinations() -> String {
 /// of memory leaves the others measurable): one JSON object shaped like the native example's
 /// output. `files` maps kit-relative paths to their bytes. `workload` limits it to one workload
 /// (`field`; every one without), and `anisotropy` lists the texture anisotropy levels to time
-/// each at (`1,4,8,16`, #262; 1 without).
+/// each at (`1,4,8,16`, #262; 1 without), `sampling` the material sampling modes (`plain,hex`,
+/// #263; `plain` without).
 #[wasm_bindgen]
 pub async fn run(
     files: js_sys::Map,
@@ -82,8 +83,10 @@ pub async fn run(
     encoding: String,
     only_workload: Option<String>,
     anisotropy: Option<String>,
+    sampling: Option<String>,
 ) -> Result<String, JsValue> {
     let levels = scene::anisotropy_levels(anisotropy.as_deref());
+    let modes = scene::sampling_modes(sampling.as_deref());
     std::panic::set_hook(Box::new(|info| {
         web_sys::console::error_1(&JsValue::from_str(&info.to_string()))
     }));
@@ -134,8 +137,12 @@ pub async fn run(
                     _ => (0..scene::MATERIALS.len()).collect(),
                 };
                 let placed = scene::place_all(&mut world, &added, &layout.placements);
-                for &level in &levels {
+                for (&level, mode) in levels
+                    .iter()
+                    .flat_map(|l| modes.iter().map(move |m| (l, m)))
+                {
                     world.set_texture_anisotropy(level);
+                    scene::set_sampling(&mut world, &added, mode);
                     let mut viewport = Viewport::new(&gpu.renderer, scene::WIDTH, scene::HEIGHT);
                     let t = timing::frame_times(
                         &gpu,
@@ -159,6 +166,7 @@ pub async fn run(
                         "workload": workload.id(),
                         "material": workload.material(),
                         "anisotropy": level,
+                    "sampling": mode,
                         "instances": w.instances,
                         "draws": w.draws,
                         "texture_bytes": used.iter().map(|&m| bytes[m]).sum::<u64>(),
