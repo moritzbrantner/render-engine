@@ -89,7 +89,10 @@ fn shafts_march_fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
         return vec4(0.0, 0.0, 0.0, distance);
     }
     let reach = min(distance, frame.shafts.y);
-    let steps = u32(frame.shafts.x);
+    // Steps of one length, `shaft_distance / frame.shafts.x`: a ray that ends on a near surface
+    // takes fewer, but at least 8, or its offsets show as a pattern.
+    let most = u32(frame.shafts.x);
+    let steps = clamp(u32(ceil(frame.shafts.x * reach / frame.shafts.y)), min(8u, most), most);
     let dt = reach / f32(steps);
     let jitter = shafts_noise(position.xy);
     let forward = dot(dir, frame.camera_forward.xyz);
@@ -103,6 +106,10 @@ fn shafts_march_fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
             lit += exp(-depth_so_far) * (1.0 - exp(-step_depth))
                 * shafts_sun_visibility(p, t * forward);
             depth_so_far += step_depth;
+            // Past e^-6 the rest of the ray adds under 0.25 %.
+            if (depth_so_far > 6.0) {
+                break;
+            }
         }
     }
     let glow = frame.height_fog_glow;
@@ -121,8 +128,11 @@ fn shafts_composite_fs(@builtin(position) position: vec4<f32>) -> @location(0) v
     let base = vec2<i32>(floor(centre));
     var sum = vec3(0.0);
     var weight = 0.0;
-    for (var y = -1; y <= 2; y++) {
-        for (var x = -1; x <= 2; x++) {
+    // At full resolution the centre is on a texel and the tent's fourth row and column weigh
+    // nothing: 3×3.
+    let last = select(2, 1, frame.shafts.z < 1.5);
+    for (var y = -1; y <= last; y++) {
+        for (var x = -1; x <= last; x++) {
             let at = base + vec2(x, y);
             let s = textureLoad(water_scene_color, clamp(at, vec2(0), marched - vec2(1)), 0);
             let d = abs(vec2<f32>(at) - centre);
