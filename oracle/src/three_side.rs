@@ -245,6 +245,7 @@ fn scene_document(
                     AlphaMode::Opaque => "opaque",
                     AlphaMode::Mask(_) => "mask",
                     AlphaMode::Blend => "blend",
+                    AlphaMode::AlphaToCoverage => "alphaToCoverage",
                 },
                 "alphaCutoff": match m.alpha_mode {
                     AlphaMode::Mask(cutoff) => cutoff,

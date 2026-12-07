@@ -1628,6 +1628,23 @@ vertex colours carry branch and leaf weights), driven by `Scene::time`; shadows 
 along. On the web: `lighting.wind = { direction: [1, 0], strength: 0.5 }` and
 `new LitMaterial({ wind: grassWind(0.6) })`.
 
+## Alpha-to-coverage foliage (#276)
+
+Leaf and grass cards cut out with `AlphaMode::Mask` get hard edges that shimmer as they move,
+even under the main pass's 4× MSAA, since a discarded fragment covers all of a pixel's samples or
+none. `AlphaMode::AlphaToCoverage` (Bevy's) lets the alpha, sharpened around 0.5 by its
+screen-space derivative, cover part of the samples instead: anti-aliased edges with depth still
+written and no sorting. It draws with the masked draws; its shadows and SSAO prepass cut out at
+Bevy's 0.05; the single-sampled water reflections cut out at 0.5, as Bevy does without MSAA.
+Fragments that cover no sample are discarded before shading (the image is Bevy's, the empty
+texels cost nothing). On the web: `new LitMaterial({ alphaMode: 'alphaToCoverage' })`
+(three's `alphaToCoverage` on `Lighting`'s 4-sample target).
+
+Parity: the oracle's `alpha_to_coverage_grass` (FLIP 0.0000 / p99 0.0001 against Bevy, three.js
+0.0028 / 0.0425). Cost, `cargo run --release --example alpha_to_coverage` (30 000 textured grass
+cards, 1920×1080, RTX 3060 Ti, median GPU ms, mask → coverage): low 0.874 → 0.977, medium
+2.487 → 2.833, high 2.873 → 2.937; most of it is the shadows' wider 0.05 cut-out.
+
 ## Not covered yet
 
 - Stars, clouds and moon phases: the sky is Bevy's clear atmosphere; the moon is a full disc.

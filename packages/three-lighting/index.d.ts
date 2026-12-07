@@ -357,8 +357,11 @@ export function textureFromData(data: {
   anisotropy?: number;
 }): DataTexture;
 
-/** Bevy `AlphaMode`. */
-export type AlphaMode = 'opaque' | 'mask' | 'blend';
+/**
+ * Bevy `AlphaMode`. 'alphaToCoverage' (#276): the alpha, sharpened around 0.5, sets the coverage
+ * of the multisampled main pass (`Lighting`'s target has 4 samples); shadows cut out at 0.05.
+ */
+export type AlphaMode = 'opaque' | 'mask' | 'blend' | 'alphaToCoverage';
 
 export interface LitMaterialParameters {
   /** Linear RGB (glTF `baseColorFactor`). */

@@ -19,6 +19,7 @@ pub fn find(name: &str) -> Option<Scenario> {
         "skinned_figure" => return Some(scenarios::skinned_figure()),
         "hud_overlay" => return Some(scenarios::hud_overlay()),
         "hud_overlay_shapes" => return Some(scenarios::hud_overlay_shapes()),
+        "alpha_to_coverage_grass" => return Some(scenarios::alpha_to_coverage_grass()),
         _ => {}
     }
     let mut all = Vec::new();

@@ -813,7 +813,7 @@ pub(super) fn derive_instance(
             // keep their early depth test.
             AlphaMode::Opaque if instance.appearance.fades() => Phase::Mask,
             AlphaMode::Opaque => Phase::Opaque,
-            AlphaMode::Mask(_) => Phase::Mask,
+            AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage => Phase::Mask,
             AlphaMode::Blend => Phase::Blend,
         },
         face: face_variant(

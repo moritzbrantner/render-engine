@@ -9,7 +9,9 @@
 
 use super::{
     HDR_FORMAT, Renderer, SAMPLE_COUNT, Viewport,
-    pipelines::{FACE_VARIANTS, lit_pipeline_index, shadow_pipeline_index, tonemap_index},
+    pipelines::{
+        FACE_VARIANTS, LIT_SLOTS, lit_pipeline_index, shadow_pipeline_index, tonemap_index,
+    },
     ssao::prepass_index,
     viewport::Phase,
 };
@@ -47,6 +49,9 @@ pub struct Warmup {
     /// Materials moving in the wind (`StandardMaterial::wind`, #273): an opaque one's shadows
     /// read its material, as a masked caster's do.
     pub wind: bool,
+    /// Alpha-to-coverage materials (`AlphaMode::AlphaToCoverage`, #276); their shadows and
+    /// prepass are `masked`'s.
+    pub alpha_to_coverage: bool,
 }
 
 impl Warmup {
@@ -64,6 +69,7 @@ impl Warmup {
         particles: true,
         sky: true,
         wind: true,
+        alpha_to_coverage: true,
     };
 
     /// The variants `world`'s meshes, materials, emitters and retained instances can draw with:
@@ -88,6 +94,10 @@ impl Warmup {
                 AlphaMode::Opaque => {}
                 AlphaMode::Mask(_) => warmup.masked = true,
                 AlphaMode::Blend => warmup.blended = true,
+                AlphaMode::AlphaToCoverage => {
+                    warmup.masked = true;
+                    warmup.alpha_to_coverage = true;
+                }
             }
         }
         warmup
@@ -120,7 +130,7 @@ pub(super) enum Family {
 impl Family {
     fn len(&self) -> usize {
         match self {
-            Family::Lit { .. } => 3 * FACE_VARIANTS * 3,
+            Family::Lit { .. } => 3 * FACE_VARIANTS * LIT_SLOTS,
             Family::Water { .. } => FACE_VARIANTS,
             Family::Shadow { .. } => 6 * FACE_VARIANTS * 2,
             Family::Prepass { .. } => 3 * FACE_VARIANTS * 2,
@@ -176,10 +186,16 @@ impl LazyPipelines {
         let shader = &self.shader;
         match &self.family {
             Family::Lit { layout, samples } => {
-                let vertex = VertexKind::from_index(index / (3 * FACE_VARIANTS));
-                let (face, phase) = (index / 3 % FACE_VARIANTS, index % 3);
-                let (skinned, blend, masked) =
-                    (vertex == VertexKind::Skinned, phase == 2, phase == 1);
+                let vertex = VertexKind::from_index(index / (LIT_SLOTS * FACE_VARIANTS));
+                let (face, slot) = (index / LIT_SLOTS % FACE_VARIANTS, index % LIT_SLOTS);
+                // Alpha-to-coverage (#276) needs samples to cover; single-sampled passes cut out
+                // at the cutoff instead, as Bevy does without MSAA.
+                let coverage = slot == 3 && *samples > 1;
+                let (skinned, blend, masked) = (
+                    vertex == VertexKind::Skinned,
+                    slot == 2,
+                    slot == 1 || (slot == 3 && !coverage),
+                );
                 let streams = streams_of(vertex);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("lit"),
@@ -195,11 +211,16 @@ impl LazyPipelines {
                     depth_stencil: Some(depth(!blend)),
                     multisample: wgpu::MultisampleState {
                         count: *samples,
+                        alpha_to_coverage_enabled: coverage,
                         ..Default::default()
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: shader,
-                        entry_point: Some(if masked { "lit_masked_fs" } else { "lit_fs" }),
+                        entry_point: Some(match (coverage, masked) {
+                            (true, _) => "lit_coverage_fs",
+                            (false, true) => "lit_masked_fs",
+                            (false, false) => "lit_fs",
+                        }),
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
                             format: HDR_FORMAT,
@@ -426,7 +447,10 @@ impl Renderer {
         for &vertex in &kinds {
             for &face in &faces {
                 for &phase in &phases {
-                    warm(lit, lit_pipeline_index(vertex, face, phase));
+                    warm(lit, lit_pipeline_index(vertex, face, phase, false));
+                }
+                if warmup.alpha_to_coverage {
+                    warm(lit, lit_pipeline_index(vertex, face, Phase::Mask, true));
                 }
                 for local in [false, warmup.local_shadows] {
                     for masked in [false, cutout] {
@@ -450,7 +474,7 @@ impl Renderer {
                     for &phase in phases.iter().filter(|p| **p != Phase::Blend) {
                         warm(
                             &self.reflection_pipelines().lit,
-                            lit_pipeline_index(vertex, face ^ 1, phase),
+                            lit_pipeline_index(vertex, face ^ 1, phase, false),
                         );
                     }
                 }

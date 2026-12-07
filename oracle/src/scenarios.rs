@@ -133,6 +133,7 @@ pub fn all() -> Vec<Scenario> {
     all.extend(bloom());
     all.extend(ssao());
     all.extend(foliage_cards());
+    all.push(alpha_to_coverage_grass());
     all
 }
 
@@ -1367,6 +1368,130 @@ pub fn foliage_cards() -> [Scenario; 2] {
         assets,
     };
     [keep, flip]
+}
+
+/// `alpha_to_coverage_grass` (#276): grass cards cut from a soft-edged alpha texture (blades
+/// drawn in code, alpha falling off over a few texels) with `AlphaMode::AlphaToCoverage` under
+/// the main pass's 4× MSAA, against Bevy's `AlphaToCoverage`; a low sun from the side, the cards
+/// casting their 0.05 cut-out into a single cascade, so the edges, their coverage and the
+/// shadows all show.
+pub fn alpha_to_coverage_grass() -> Scenario {
+    let mut assets = Assets::default();
+    // 128² texels: seven blades from the bottom edge, each a tapering band of soft alpha.
+    let size = 128u32;
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let (u, v) = (
+                (x as f32 + 0.5) / size as f32,
+                (y as f32 + 0.5) / size as f32,
+            );
+            let up = 1.0 - v;
+            let mut alpha = 0.0f32;
+            for b in 0..7 {
+                let base = (b as f32 + 0.5) / 7.0;
+                let lean = (b as f32 - 3.0) * 0.04;
+                let height = 0.65 + 0.3 * ((b * 5 % 7) as f32 / 7.0);
+                let centre = base + lean * up * up;
+                let width = 0.045 * (1.0 - up / height).max(0.0);
+                let d = (u - centre).abs();
+                let a = ((width - d) * size as f32 / 2.5 + 0.5).clamp(0.0, 1.0);
+                alpha = alpha.max(if up < height { a } else { 0.0 });
+            }
+            let shade = 0.55 + 0.45 * up;
+            rgba.extend([
+                (60.0 * shade) as u8,
+                (130.0 * shade) as u8,
+                (35.0 * shade) as u8,
+                (alpha * 255.0).round() as u8,
+            ]);
+        }
+    }
+    let sampler = Sampler {
+        address_mode_u: render_engine::wgpu::AddressMode::ClampToEdge,
+        address_mode_v: render_engine::wgpu::AddressMode::ClampToEdge,
+        ..Sampler::default()
+    };
+    let blades = assets.add_rgba(size, size, rgba, true, sampler);
+    let mut card = render_engine::mesh::MeshData::shape(Shape::Plane(Vec2::splat(1.0)));
+    // Stand the plane up, facing +z, its bottom edge on the ground; v runs down from its top.
+    card.uvs = card
+        .positions
+        .iter()
+        .map(|p| Vec2::new(p.x + 0.5, p.z + 0.5))
+        .collect();
+    for p in &mut card.positions {
+        *p = Vec3::new(p.x, 0.5 - p.z, 0.0);
+    }
+    card.normals.fill(Vec3::Z);
+    assets.meshes.push(card);
+    let grass = Material {
+        base_color: Vec3::ONE,
+        perceptual_roughness: 0.8,
+        base_color_texture: Some(blades),
+        alpha_mode: AlphaMode::AlphaToCoverage,
+        ..Material::default()
+    };
+    let mut objects = vec![MeshInstance::new(
+        Shape::Plane(Vec2::splat(12.0)),
+        Vec3::ZERO,
+        Material {
+            base_color: rgb(0.22, 0.18, 0.12),
+            perceptual_roughness: 0.95,
+            ..Material::default()
+        },
+    )];
+    for i in 0..24u32 {
+        let (col, row) = ((i % 6) as f32, (i / 6) as f32);
+        objects.push(MeshInstance {
+            geometry: Geometry::Mesh(0),
+            translation: Vec3::new((col - 2.5) * 0.7 + (row % 2.0) * 0.3, 0.0, -row * 0.8),
+            rotation: Quat::from_rotation_y(((i * 37 % 61) as f32 - 30.0).to_radians()),
+            scale: Vec3::splat(0.8 + 0.05 * (i % 5) as f32),
+            material: grass,
+            skin: None,
+        });
+    }
+    Scenario {
+        name: "alpha_to_coverage_grass",
+        capability: "alpha-to-coverage grass cards under 4× MSAA (#276)",
+        feature: Feature::TexturedProps,
+        width: 1280,
+        height: 720,
+        scene: Scene {
+            camera: Camera {
+                eye: Vec3::new(0.3, 1.1, 3.0),
+                target: Vec3::new(0.0, 0.4, -1.0),
+                fov_y: 45f32.to_radians(),
+                near: 0.1,
+                ev100: 11.5,
+                shadow_filter: ShadowFilter::Gaussian,
+                tonemapping: Tonemapping::TonyMcMapface,
+            },
+            clear_color: rgb(0.50, 0.60, 0.72),
+            sun: Some(Sun {
+                direction: Vec3::new(-0.8, -0.45, -0.4).normalize(),
+                color: rgb(1.0, 0.9, 0.75),
+                illuminance: 20_000.0,
+                shadows: Some(SunShadows::single_cascade(10.0)),
+            }),
+            ambient: Ambient {
+                color: rgb(0.75, 0.85, 1.0),
+                brightness: 1_000.0,
+            },
+            point_lights: Vec::new(),
+            spot_lights: Vec::new(),
+            shadow_maps: ShadowMapSizes::default(),
+            environment: None,
+            fog: None,
+            overlay: Vec::new(),
+            time: 0.0,
+            moon: None,
+            sky: None,
+        },
+        objects,
+        assets,
+    }
 }
 
 /// `ssao_courtyard` and `ssao_courtyard_low` (#232): a stone corner under the Tiergarten

@@ -189,6 +189,8 @@ const MATERIAL_ALPHA_BLEND: u32 = 256u;
 // A wear mask is bound (#215); bits 10 and 11 hold its kind (`WEAR_*`).
 const MATERIAL_WEAR: u32 = 512u;
 const MATERIAL_WEAR_KIND_SHIFT: u32 = 10u;
+// `AlphaMode::AlphaToCoverage` (#276; with the mask bit).
+const MATERIAL_ALPHA_TO_COVERAGE: u32 = 262144u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
@@ -487,7 +489,7 @@ fn shadow_opaque_emulated_skinned_vs(in: SkinnedShadowVertexIn) -> ShadowOut {
 }
 
 fn shadow_alpha_discard(in: ShadowOut) {
-    if (coverage_base_color(in.uv, in.world, in.normal).a < material.alpha_cutoff
+    if (coverage_base_color(in.uv, in.world, in.normal).a < prepass_alpha_cutoff()
         || faded_out(in.instance, in.clip.xy)) {
         discard;
     }
@@ -1607,6 +1609,29 @@ fn lit_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) 
     return shade(in, is_front, m);
 }
 
+// Alpha-to-coverage materials under MSAA (#276, Bevy `ALPHA_TO_COVERAGE`): the alpha sharpened
+// around the cutoff by its screen-space derivative (Golus 2017) sets the fragment's coverage
+// (the pipeline's `alpha_to_coverage_enabled`); nothing is discarded. Emissive light is scaled by
+// the sharpened alpha, as Bevy's.
+@fragment
+fn lit_coverage_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    var m = sample_material(in);
+    m.base_color.a = (m.base_color.a - material.alpha_cutoff) / max(fwidth(m.base_color.a), 0.0001) + 0.5;
+    // No coverage writes nothing: skip its shading (Bevy shades it, to the same image).
+    if (m.base_color.a <= 0.0 || faded_out(in.instance, in.clip.xy)) {
+        discard;
+    }
+    screen_space_occlusion(&m, in);
+    // water-reflection-clip (`renderer/reflection.rs` discards what is under a reflection's plane)
+    return shade(in, is_front, m);
+}
+
+// The cut-out of an alpha-masked caster or prepass draw: the material's cutoff, Bevy's 0.05 for
+// alpha-to-coverage (`PREMULTIPLIED_ALPHA_CUTOFF`, #276).
+fn prepass_alpha_cutoff() -> f32 {
+    return select(material.alpha_cutoff, 0.05, (material.flags & MATERIAL_ALPHA_TO_COVERAGE) != 0u);
+}
+
 // Alpha-masked materials (Bevy `alpha_discard`).
 @fragment
 fn lit_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
@@ -1684,7 +1709,7 @@ fn prepass_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location
 fn prepass_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let alpha = in.color.a * coverage_base_color(in.uv, in.world, in.normal).a;
     let normal = prepass_normal(in, is_front);
-    if (alpha < material.alpha_cutoff || faded_out(in.instance, in.clip.xy)) {
+    if (alpha < prepass_alpha_cutoff() || faded_out(in.instance, in.clip.xy)) {
         discard;
     }
     return normal;

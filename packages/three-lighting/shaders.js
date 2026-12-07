@@ -1124,6 +1124,14 @@ void main() {
         discard;
     }
     m.baseColor.a = 1.0;
+#elif defined(LIT_ALPHA_TO_COVERAGE)
+    // Alpha-to-coverage (#276, Bevy ALPHA_TO_COVERAGE): the alpha sharpened around the cutoff
+    // sets the fragment's coverage of the multisampled target; nothing is discarded.
+    m.baseColor.a = (m.baseColor.a - alphaCutoff) / max(fwidth(m.baseColor.a), 0.0001) + 0.5;
+    // No coverage writes nothing: skip its shading.
+    if (m.baseColor.a <= 0.0) {
+        discard;
+    }
 #elif !defined(LIT_ALPHA_BLEND)
     m.baseColor.a = 1.0;
 #endif

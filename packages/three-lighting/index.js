@@ -621,7 +621,7 @@ export function specularAntiAliasingRoughness(perceptualRoughness, normalChange,
 }
 
 /** Bevy `AlphaMode`: 'opaque', 'mask' (with `alphaCutoff`) or 'blend'. */
-const ALPHA_MODES = ['opaque', 'mask', 'blend'];
+const ALPHA_MODES = ['opaque', 'mask', 'blend', 'alphaToCoverage'];
 const BACK_FACE_NORMALS = ['flip', 'keep', 'mirror'];
 
 const TEXTURE_DEFINES = {
@@ -675,6 +675,7 @@ export class LitMaterial extends ShaderMaterial {
       if (textures[name]) defines[define] = '';
     }
     if (alphaMode === 'mask') defines.LIT_ALPHA_MASK = '';
+    if (alphaMode === 'alphaToCoverage') defines.LIT_ALPHA_TO_COVERAGE = '';
     if (alphaMode === 'blend') defines.LIT_ALPHA_BLEND = '';
     if (doubleSided) defines.LIT_DOUBLE_SIDED = '';
     // Kept or mirrored back faces (#278); flipped ones need no define.
@@ -714,7 +715,8 @@ export class LitMaterial extends ShaderMaterial {
         perceptualRoughness: { value: perceptualRoughness },
         reflectance: { value: reflectance },
         // Masked: the material's cutoff. Blended: the shadow pass's (Bevy's 0.05).
-        alphaCutoff: { value: alphaMode === 'blend' ? 0.05 : alphaMode === 'mask' ? alphaCutoff : 0 },
+        // Alpha-to-coverage: Bevy's 0.5 (its shadows cut out at 0.05, `#shadowMaterial`).
+        alphaCutoff: { value: alphaMode === 'blend' ? 0.05 : alphaMode === 'mask' ? alphaCutoff : alphaMode === 'alphaToCoverage' ? 0.5 : 0 },
         ...Object.fromEntries(Object.entries(textures).map(([name, t]) => [name, { value: t }])),
         // Wear (#215): the mask, as data (no sRGB decode), and the draw's wear in [0, 1].
         ...(wear ? { wearMask: { value: wear.mask }, wearAmount: { value: wear.amount ?? 0 } } : {}),
@@ -732,6 +734,8 @@ export class LitMaterial extends ShaderMaterial {
       // for both faces (Bevy's Transparent3d).
       transparent: alphaMode === 'blend',
       depthWrite: alphaMode !== 'blend',
+      // Alpha-to-coverage (#276): the multisampled main pass covers by the sharpened alpha.
+      alphaToCoverage: alphaMode === 'alphaToCoverage',
       forceSinglePass: true,
     });
     // Attributes the mesh does not have: no tangents, white vertex colours, no fade.
@@ -978,7 +982,7 @@ export function casterRadius(object) {
 
 /** Opaque, then alpha-masked draws (Bevy's Opaque3d and AlphaMask3d), each three's way. */
 function opaqueSort(a, b) {
-  const phase = (item) => (item.material.alphaMode === 'mask' ? 1 : 0);
+  const phase = (item) => (item.material.alphaMode === 'mask' || item.material.alphaMode === 'alphaToCoverage' ? 1 : 0);
   return (
     phase(a) - phase(b) ||
     a.groupOrder - b.groupOrder ||
@@ -1522,7 +1526,8 @@ export class Lighting {
         m.uniforms = {
           ...base.uniforms,
           baseColor: material.uniforms.baseColor,
-          alphaCutoff: material.uniforms.alphaCutoff,
+          // Alpha-to-coverage casters cut out at Bevy's 0.05 (#276).
+          alphaCutoff: material.alphaMode === 'alphaToCoverage' ? { value: 0.05 } : material.uniforms.alphaCutoff,
           baseColorTexture: material.uniforms.baseColorTexture,
         };
         m.defines = { ...base.defines };

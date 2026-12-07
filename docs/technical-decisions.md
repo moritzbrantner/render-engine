@@ -217,6 +217,11 @@ upgrade that changes a default shows up as a deliberate scenario change:
   `cull_mode: None`, `foliage_cards_keep` (`BackFaceNormals::Keep`) `double_sided: false` with
   `cull_mode: None`, which draws back faces without flipping their normals. Bevy has no mirrored
   mode;
+- alpha-to-coverage (#276): `alpha_to_coverage_grass` gives Bevy `AlphaMode::AlphaToCoverage`
+  under the camera's `Msaa::Sample4` (its alpha-to-coverage pipeline, alpha sharpened around 0.5
+  by `fwidth`, prepasses and shadows cut out at 0.05). render-engine discards fragments whose
+  sharpened alpha covers no sample before shading them, which leaves the image as Bevy's and
+  saves the shading of the cards' empty texels;
 - HUD overlay (#101): `hud_overlay` draws `sun_shadows` with `Scene::overlay` as Bevy UI
   `Node`s (`PositionType::Absolute`, `Val::Px` position and size, a linear `BackgroundColor`,
   `UiTargetCamera` on the scenario's camera, `GlobalZIndex` in list order) with
