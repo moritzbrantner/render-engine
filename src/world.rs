@@ -8,7 +8,7 @@
 
 use crate::{
     cull::Aabb,
-    material::{AlphaMode, FlowSpace, StandardMaterial, TextureData, WaterMaterial},
+    material::{AlphaMode, FlowSpace, Sampler, StandardMaterial, TextureData, WaterMaterial},
     mesh::MeshData,
     mesh_pool::{MeshPool, Placement, VertexKind},
     particle_sim::ParticlePool,
@@ -285,6 +285,10 @@ struct GpuTexture {
     serial: u64,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    /// What it was uploaded with, for [`World::set_texture_anisotropy`].
+    desc: Sampler,
+    /// The anisotropy `sampler` was created with.
+    anisotropy: u16,
     sampler: wgpu::Sampler,
     /// The texture and its sampler for the particle pass, built once with the texture rather
     /// than per emitter and frame (#85).
@@ -362,6 +366,8 @@ pub struct World {
     particles: ParticlePool,
     /// [`World::set_cosmetic_particle_scale`].
     cosmetic_particle_scale: f32,
+    /// [`World::set_texture_anisotropy`].
+    texture_anisotropy: u16,
     /// The cluster meshes' hierarchies as the GPU reads them (`CutSelection::Gpu`).
     cut_tables: crate::cut_tables::CutTables,
     instances: Slots<Instance>,
@@ -392,7 +398,8 @@ pub struct WorldWork {
     pub mesh_rewrites: u64,
     /// Textures uploaded (`add_texture`).
     pub texture_uploads: u64,
-    /// Materials built (`add_material`, and `set_material` when the textures changed).
+    /// Materials built (`add_material`, and `set_material` when the textures changed), or bound
+    /// again with new samplers (`set_texture_anisotropy`).
     pub material_builds: u64,
     /// Materials rewritten in their uniform buffers: `set_material` with the same textures.
     pub material_rewrites: u64,
@@ -443,6 +450,7 @@ impl World {
                 levels: vec![vec![255; 4]],
                 sampler: Default::default(),
             },
+            1,
         );
         Self {
             material_layout: renderer.material_layout().clone(),
@@ -463,6 +471,7 @@ impl World {
                 renderer.sim_pipelines(),
             ),
             cosmetic_particle_scale: 1.0,
+            texture_anisotropy: 1,
             instances: Slots::new(),
             instance_ticks: Vec::new(),
             tick: 0,
@@ -838,9 +847,63 @@ impl World {
     pub fn add_texture(&mut self, texture: &TextureData) -> TextureId {
         self.work.texture_uploads += 1;
         self.work.upload_bytes += texture.levels.iter().map(|l| l.len() as u64).sum::<u64>();
-        let mut gpu = upload_texture(&self.device, &self.queue, &self.particle_layout, texture);
+        let mut gpu = upload_texture(
+            &self.device,
+            &self.queue,
+            &self.particle_layout,
+            texture,
+            self.texture_anisotropy,
+        );
         gpu.serial = self.next_tick();
         TextureId(self.textures.insert(gpu))
+    }
+
+    /// The anisotropic filtering level (#262) of every texture whose
+    /// [`Sampler::anisotropy_clamp`] is `None`, 1 (plain trilinear, the default) to 16: sharper
+    /// ground towards the horizon for more texture reads at grazing angles. Textures follow it
+    /// from the next frame, those added later at once; samplers whose level changes are created
+    /// again and the materials using them bind them again (no texel uploads). A quality profile
+    /// sets it ([`ResolvedQuality::apply_textures`](crate::quality::ResolvedQuality::apply_textures)).
+    pub fn set_texture_anisotropy(&mut self, level: u16) {
+        let level = level.clamp(1, 16);
+        if level == self.texture_anisotropy {
+            return;
+        }
+        self.texture_anisotropy = level;
+        let mut changed = Vec::new();
+        for t in self.textures.items.iter_mut().flatten() {
+            let anisotropy = t.desc.anisotropy(level);
+            if anisotropy != t.anisotropy {
+                t.anisotropy = anisotropy;
+                t.sampler = self.device.create_sampler(&t.desc.descriptor(level));
+                t.particle =
+                    particle_group(&self.device, &self.particle_layout, &t.view, &t.sampler);
+                changed.push(t.serial);
+            }
+        }
+        if changed.is_empty() {
+            return;
+        }
+        let tick = self.touch_content();
+        for i in 0..self.materials.items.len() {
+            let Some(gpu) = &self.materials.items[i] else {
+                continue;
+            };
+            if !gpu.textures.iter().any(|s| changed.contains(s)) {
+                continue;
+            }
+            let (_, textures) = self.material_uniform(&gpu.material, None);
+            let group = self.material_group(&gpu.uniform, &textures);
+            self.work.material_builds += 1;
+            let gpu = self.materials.items[i].as_mut().unwrap();
+            gpu.group = group;
+            gpu.changed = tick;
+        }
+    }
+
+    /// [`World::set_texture_anisotropy`].
+    pub fn texture_anisotropy(&self) -> u16 {
+        self.texture_anisotropy
     }
     pub fn remove_texture(&mut self, texture: TextureId) {
         self.textures.remove(texture.0);
@@ -1183,19 +1246,12 @@ impl World {
         (skinned, mirrored)
     }
 
-    /// Builds a material, counting it and stamping it with a new content tick.
-    fn gpu_material(&mut self, m: &StandardMaterial, water: Option<&WaterMaterial>) -> GpuMaterial {
-        self.work.material_builds += 1;
-        self.work.upload_bytes += size_of::<MaterialUniform>() as u64;
-        let changed = self.touch_content();
-        let (uniform, textures) = self.material_uniform(m, water);
-        let uniform = crate::upload::buffer(
-            &self.device,
-            &self.queue,
-            "material",
-            bytemuck::bytes_of(&uniform),
-            wgpu::BufferUsages::UNIFORM,
-        );
+    /// A material's bind group: its uniform and its textures with their samplers.
+    fn material_group(
+        &self,
+        uniform: &wgpu::Buffer,
+        textures: &[&GpuTexture; 6],
+    ) -> wgpu::BindGroup {
         let mut entries = vec![wgpu::BindGroupEntry {
             binding: 0,
             resource: uniform.as_entire_binding(),
@@ -1210,11 +1266,27 @@ impl World {
                 resource: wgpu::BindingResource::Sampler(&t.sampler),
             });
         }
-        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("material"),
             layout: &self.material_layout,
             entries: &entries,
-        });
+        })
+    }
+
+    /// Builds a material, counting it and stamping it with a new content tick.
+    fn gpu_material(&mut self, m: &StandardMaterial, water: Option<&WaterMaterial>) -> GpuMaterial {
+        self.work.material_builds += 1;
+        self.work.upload_bytes += size_of::<MaterialUniform>() as u64;
+        let changed = self.touch_content();
+        let (uniform, textures) = self.material_uniform(m, water);
+        let uniform = crate::upload::buffer(
+            &self.device,
+            &self.queue,
+            "material",
+            bytemuck::bytes_of(&uniform),
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let group = self.material_group(&uniform, &textures);
         GpuMaterial {
             material: *m,
             water: water.is_some(),
@@ -1339,6 +1411,7 @@ fn upload_texture(
     queue: &wgpu::Queue,
     particle_layout: &wgpu::BindGroupLayout,
     t: &TextureData,
+    level: u16,
 ) -> GpuTexture {
     let texture = device.create_texture_with_data(
         queue,
@@ -1359,38 +1432,42 @@ fn upload_texture(
         wgpu::util::TextureDataOrder::MipMajor,
         &t.levels.concat(),
     );
-    let s = t.sampler;
     let view = texture.create_view(&Default::default());
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("material texture"),
-        address_mode_u: s.address_mode_u,
-        address_mode_v: s.address_mode_v,
-        mag_filter: s.mag_filter,
-        min_filter: s.min_filter,
-        mipmap_filter: s.mipmap_filter,
-        ..Default::default()
-    });
-    let particle = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("particle texture"),
-        layout: particle_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(&sampler),
-            },
-        ],
-    });
+    let anisotropy = t.sampler.anisotropy(level);
+    let sampler = device.create_sampler(&t.sampler.descriptor(level));
+    let particle = particle_group(device, particle_layout, &view, &sampler);
     GpuTexture {
         serial: 0,
         texture,
         view,
+        desc: t.sampler,
+        anisotropy,
         sampler,
         particle,
     }
+}
+
+/// A texture's bind group for the particle pass and the overlay.
+fn particle_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    view: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("particle texture"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
 }
 
 /// A mesh's interleaved streams besides positions and normals (which upload as they are).

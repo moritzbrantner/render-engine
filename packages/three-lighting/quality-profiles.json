@@ -9,7 +9,8 @@
     "maxShadowedPointLights": 1,
     "maxShadowedSpotLights": 2,
     "cosmeticParticles": 0.25,
-    "waterEffects": []
+    "waterEffects": [],
+    "textureAnisotropy": 4
   },
   "medium": {
     "shadowMapSize": 2048,
@@ -21,7 +22,8 @@
     "maxShadowedPointLights": 2,
     "maxShadowedSpotLights": 4,
     "cosmeticParticles": 0.5,
-    "waterEffects": ["localFlow", "waves", "foam"]
+    "waterEffects": ["localFlow", "waves", "foam"],
+    "textureAnisotropy": 8
   },
   "high": {
     "shadowMapSize": 2048,
@@ -33,6 +35,7 @@
     "maxShadowedPointLights": null,
     "maxShadowedSpotLights": null,
     "cosmeticParticles": 1.0,
-    "waterEffects": ["localFlow", "waves", "foam", "caustics"]
+    "waterEffects": ["localFlow", "waves", "foam", "caustics"],
+    "textureAnisotropy": 16
   }
 }

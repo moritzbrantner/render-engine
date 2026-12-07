@@ -548,15 +548,30 @@ export const DEFAULT_SAMPLER = Object.freeze({
   magFilter: 'linear',
   minFilter: 'linear',
   mipmapFilter: 'linear',
+  anisotropyClamp: null,
 });
+
+/**
+ * The anisotropy a texture with `sampler` samples at when the page's level is `level`
+ * (render-engine `Sampler::anisotropy`, #262): the sampler's `anisotropyClamp` or `level`, within
+ * 1 to 16, and 1 unless every filter is linear. three clamps it further to the context's
+ * `EXT_texture_filter_anisotropic` limit.
+ */
+export function samplerAnisotropy(sampler, level = 1) {
+  const linear = sampler.magFilter === 'linear' && sampler.minFilter === 'linear' && sampler.mipmapFilter === 'linear';
+  return linear ? Math.min(16, Math.max(1, sampler.anisotropyClamp ?? level)) : 1;
+}
 
 /**
  * A material texture as render-engine uploads one (`TextureData`): RGBA8 texels, level 0 first,
  * each level half the previous one, with its sampler. One level means no mipmaps; none are
  * generated. `srgb` for colour (base colour, emissive), linear for data (normal,
  * metallic-roughness, occlusion), as glTF prescribes. Rows run top-down from v = 0, as in glTF.
+ * `anisotropy` is the page's texture anisotropy (render-engine `World::set_texture_anisotropy`,
+ * default 1), which a sampler without its own `anisotropyClamp` follows; `applyTextureQuality`
+ * (`quality.js`) changes it later.
  */
-export function textureFromData({ width, height, srgb, levels, sampler = DEFAULT_SAMPLER }) {
+export function textureFromData({ width, height, srgb, levels, sampler = DEFAULT_SAMPLER, anisotropy = 1 }) {
   const texture = new DataTexture(levels[0], width, height, RGBAFormat, UnsignedByteType);
   const mipmapped = levels.length > 1;
   texture.mipmaps = mipmapped
@@ -571,8 +586,11 @@ export function textureFromData({ width, height, srgb, levels, sampler = DEFAULT
     flipY: false,
     unpackAlignment: 1,
     colorSpace: srgb ? SRGBColorSpace : LinearSRGBColorSpace,
+    anisotropy: samplerAnisotropy(sampler, anisotropy),
     needsUpdate: true,
   });
+  // `applyTextureQuality` sets the page's level on textures that follow it.
+  texture.userData.sampler = { ...DEFAULT_SAMPLER, ...sampler };
   return texture;
 }
 

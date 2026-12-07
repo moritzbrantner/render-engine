@@ -79,6 +79,7 @@ impl QualityProfile {
                 max_shadowed_spot_lights: Some(2),
                 cosmetic_particles: 0.25,
                 water: WaterEffects::NONE,
+                texture_anisotropy: 4,
             },
             Self::Medium => QualitySettings {
                 directional_shadow_map: 2048,
@@ -94,6 +95,7 @@ impl QualityProfile {
                     caustics: false,
                     ..WaterEffects::ALL
                 },
+                texture_anisotropy: 8,
             },
             Self::High => QualitySettings::default(),
         }
@@ -157,6 +159,13 @@ impl QualityProfile {
         if !capabilities.sky {
             degradations.push(Degradation::NoSky);
         }
+        if settings.texture_anisotropy > capabilities.max_anisotropy {
+            degradations.push(Degradation::Anisotropy {
+                asked: settings.texture_anisotropy,
+                got: capabilities.max_anisotropy,
+            });
+            settings.texture_anisotropy = capabilities.max_anisotropy;
+        }
         ResolvedQuality {
             profile: self,
             settings,
@@ -197,6 +206,12 @@ pub struct QualitySettings {
     /// The water effects (#229) to draw ([`Viewport::set_water_effects`](crate::renderer::Viewport::set_water_effects)):
     /// none on low (the water as before them), all but the caustics on medium, all on high.
     pub water: WaterEffects,
+    /// The anisotropic filtering level of material textures (#262,
+    /// [`World::set_texture_anisotropy`]): 4 on low, 8 on medium, 16 on high. Unlike the other
+    /// settings it changes nothing until the consumer applies it
+    /// ([`ResolvedQuality::apply_textures`]); until then textures sample at 1, the frames the
+    /// oracle gates.
+    pub texture_anisotropy: u16,
 }
 
 impl Default for QualitySettings {
@@ -215,6 +230,7 @@ impl Default for QualitySettings {
             max_shadowed_spot_lights: None,
             cosmetic_particles: 1.0,
             water: WaterEffects::ALL,
+            texture_anisotropy: 16,
         }
     }
 }
@@ -284,6 +300,13 @@ impl ResolvedQuality {
     /// or again after changing profile.
     pub fn apply_water(&self, viewport: &mut crate::renderer::Viewport) {
         viewport.set_water_effects(self.settings.water);
+    }
+
+    /// Sets the world's texture anisotropy to the profile's ([`World::set_texture_anisotropy`]):
+    /// once, or again after changing profile. Textures with their own
+    /// [`Sampler::anisotropy_clamp`](crate::material::Sampler::anisotropy_clamp) keep it.
+    pub fn apply_textures(&self, world: &mut World) {
+        world.set_texture_anisotropy(self.settings.texture_anisotropy);
     }
 }
 
@@ -363,6 +386,10 @@ pub struct Capabilities {
     pub max_shadowed_point_lights: u32,
     /// Most spot lights with shadows: a layer each after the sun cascades.
     pub max_shadowed_spot_lights: u32,
+    /// The highest texture anisotropy, 1 (none) to 16. WebGPU and wgpu take up to 16 and clamp
+    /// it to what the hardware filters, so the renderer reports 16; three-lighting reports
+    /// WebGL 2's `EXT_texture_filter_anisotropic` limit.
+    pub max_anisotropy: u16,
 }
 
 /// A profile within the device's limits.
@@ -411,6 +438,8 @@ pub enum Degradation {
     Msaa { asked: u32, got: u32 },
     /// No atmosphere: [`Scene::sky`] must be `None`.
     NoSky,
+    /// Less texture anisotropy than the profile's.
+    Anisotropy { asked: u16, got: u16 },
 }
 
 impl std::fmt::Display for Degradation {
@@ -436,6 +465,9 @@ impl std::fmt::Display for Degradation {
             }
             Self::Msaa { asked, got } => write!(f, "{got}× MSAA instead of {asked}×"),
             Self::NoSky => write!(f, "no sky (no filterable 32-bit float textures)"),
+            Self::Anisotropy { asked, got } => {
+                write!(f, "texture anisotropy {got}× instead of {asked}×")
+            }
         }
     }
 }
@@ -460,6 +492,7 @@ impl crate::renderer::Renderer {
             max_shadowed_spot_lights: limits
                 .max_texture_array_layers
                 .saturating_sub(MAX_CASCADES as u32),
+            max_anisotropy: 16,
         }
     }
 }
@@ -481,6 +514,7 @@ mod tests {
             timestamps: true,
             max_shadowed_point_lights: 42,
             max_shadowed_spot_lights: 252,
+            max_anisotropy: 16,
         }
     }
 
@@ -515,6 +549,7 @@ mod tests {
                 at_most(lower.max_shadowed_spot_lights) <= at_most(higher.max_shadowed_spot_lights)
             );
             assert!(lower.cosmetic_particles <= higher.cosmetic_particles);
+            assert!(lower.texture_anisotropy <= higher.texture_anisotropy);
         }
         for p in QualityProfile::ALL {
             assert_eq!(QualityProfile::from_name(p.name()), Some(p));
@@ -587,6 +622,33 @@ mod tests {
             (QualityProfile::High, 1.0),
         ] {
             assert_eq!(p.resolve(&full()).settings.cosmetic_particles, scale);
+        }
+    }
+
+    #[test]
+    fn texture_anisotropy_follows_the_profile_within_the_device() {
+        for (p, level) in [
+            (QualityProfile::Low, 4),
+            (QualityProfile::Medium, 8),
+            (QualityProfile::High, 16),
+        ] {
+            assert_eq!(p.resolve(&full()).settings.texture_anisotropy, level);
+        }
+        // WebGL 2 without `EXT_texture_filter_anisotropic`, or one that stops at 8.
+        for max in [1, 8] {
+            let caps = Capabilities {
+                max_anisotropy: max,
+                ..full()
+            };
+            let high = QualityProfile::High.resolve(&caps);
+            assert_eq!(high.settings.texture_anisotropy, max);
+            assert_eq!(
+                high.degradations,
+                [Degradation::Anisotropy {
+                    asked: 16,
+                    got: max
+                }]
+            );
         }
     }
 
@@ -787,6 +849,7 @@ mod tests {
                 "maxShadowedSpotLights": s.max_shadowed_spot_lights,
                 "cosmeticParticles": s.cosmetic_particles,
                 "waterEffects": water_effects(s.water),
+                "textureAnisotropy": s.texture_anisotropy,
             });
             assert_eq!(json[p.name()], expected, "{}", p.name());
         }

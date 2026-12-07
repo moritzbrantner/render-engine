@@ -19,6 +19,7 @@ export const QUALITY_PROFILES = Object.freeze({
     maxShadowedSpotLights: 2,
     cosmeticParticles: 0.25,
     waterEffects: Object.freeze([]),
+    textureAnisotropy: 4,
   }),
   medium: Object.freeze({
     shadowMapSize: 2048,
@@ -31,6 +32,7 @@ export const QUALITY_PROFILES = Object.freeze({
     maxShadowedSpotLights: 4,
     cosmeticParticles: 0.5,
     waterEffects: Object.freeze(['localFlow', 'waves', 'foam']),
+    textureAnisotropy: 8,
   }),
   high: Object.freeze({
     shadowMapSize: 2048,
@@ -43,6 +45,7 @@ export const QUALITY_PROFILES = Object.freeze({
     maxShadowedSpotLights: null,
     cosmeticParticles: 1,
     waterEffects: Object.freeze(['localFlow', 'waves', 'foam', 'caustics']),
+    textureAnisotropy: 16,
   }),
 });
 
@@ -76,7 +79,16 @@ export function webgl2Capabilities(gl) {
     timestamps: Boolean(gl.getExtension('EXT_disjoint_timer_query_webgl2')),
     maxShadowedPointLights: WEBGL2_SHADOWED_LIGHTS,
     maxShadowedSpotLights: WEBGL2_SHADOWED_LIGHTS,
+    maxAnisotropy: maxAnisotropy(gl),
   };
+}
+
+/** The context's `EXT_texture_filter_anisotropic` limit, within 1 to 16 (1 without it). */
+function maxAnisotropy(gl) {
+  const ext = gl.getExtension('EXT_texture_filter_anisotropic');
+  if (!ext) return 1;
+  const max = gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+  return Math.min(16, Math.max(1, Math.floor(max ?? 1)));
 }
 
 /**
@@ -84,8 +96,8 @@ export function webgl2Capabilities(gl) {
  * to give, in render-engine's order: `{ profile, settings, degradations, capabilities }`. Each
  * degradation is `{ kind: 'shadowMapSize', map: 'directional' | 'point', asked, got }`,
  * `{ kind: 'shadowedLights', light: 'point' | 'spot', asked, got }`, `{ kind: 'perFragmentLights' }`,
- * `{ kind: 'msaa', asked, got }` or `{ kind: 'noSky' }`. A budget of `null` (no limit) meets the
- * device's limit when applied, without a degradation.
+ * `{ kind: 'msaa', asked, got }`, `{ kind: 'noSky' }` or `{ kind: 'anisotropy', asked, got }`. A
+ * budget of `null` (no limit) meets the device's limit when applied, without a degradation.
  */
 export function resolveQuality(profile, capabilities) {
   const asked = QUALITY_PROFILES[profile];
@@ -117,6 +129,10 @@ export function resolveQuality(profile, capabilities) {
     degradations.push({ kind: 'msaa', asked: MSAA_SAMPLES, got: capabilities.msaaSamples });
   }
   if (!capabilities.sky) degradations.push({ kind: 'noSky' });
+  if (settings.textureAnisotropy > capabilities.maxAnisotropy) {
+    degradations.push({ kind: 'anisotropy', asked: settings.textureAnisotropy, got: capabilities.maxAnisotropy });
+    settings.textureAnisotropy = capabilities.maxAnisotropy;
+  }
   return { profile, settings, degradations, capabilities: { ...capabilities } };
 }
 
@@ -173,6 +189,27 @@ export function applyQuality(lighting, resolved) {
  */
 export function applyParticleQuality(emitter, resolved) {
   emitter.cosmeticScale = resolved.settings.cosmeticParticles;
+}
+
+/**
+ * Sets the profile's texture anisotropy (render-engine `ResolvedQuality::apply_textures`, #262:
+ * 4 on low, 8 on medium, 16 on high, within the context's limit) on `textures` made by
+ * `textureFromData` whose sampler has no `anisotropyClamp` of its own and filters linearly; the
+ * others keep theirs. Changed textures upload again. Until a page calls it, textures sample at 1.
+ * New textures take the level as `textureFromData`'s `anisotropy`.
+ */
+export function applyTextureQuality(textures, resolved) {
+  const level = resolved.settings.textureAnisotropy;
+  for (const texture of textures) {
+    const s = texture.userData?.sampler;
+    if (!s || s.anisotropyClamp != null) continue;
+    const linear = s.magFilter === 'linear' && s.minFilter === 'linear' && s.mipmapFilter === 'linear';
+    const anisotropy = linear ? level : 1;
+    if (texture.anisotropy !== anisotropy) {
+      texture.anisotropy = anisotropy;
+      texture.needsUpdate = true;
+    }
+  }
 }
 
 /**
