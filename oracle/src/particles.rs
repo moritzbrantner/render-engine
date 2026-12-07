@@ -441,6 +441,7 @@ fn smoke_flipbook() -> TextureData {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            anisotropy_clamp: None,
         },
     }
 }
@@ -731,6 +732,7 @@ fn puff() -> TextureData {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            anisotropy_clamp: None,
         },
     }
 }

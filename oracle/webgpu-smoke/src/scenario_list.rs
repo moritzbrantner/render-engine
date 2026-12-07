@@ -15,6 +15,7 @@ pub fn find(name: &str) -> Option<Scenario> {
                 .into_iter()
                 .find(|s| s.name == name);
         }
+        "anisotropic_ground" => return Some(scenarios::anisotropic_ground()),
         "skinned_figure" => return Some(scenarios::skinned_figure()),
         "hud_overlay" => return Some(scenarios::hud_overlay()),
         "hud_overlay_shapes" => return Some(scenarios::hud_overlay_shapes()),
@@ -91,6 +92,10 @@ pub fn files(name: &str) -> Vec<&'static str> {
         // It reuses `textured_props`' scene, which loads the props.
         "skinned_figure" => [PROPS, FIGURE].concat(),
         "procedural_materials" | "procedural_materials_low_sun" => MATERIALS.to_vec(),
+        "anisotropic_ground" => vec![
+            "materials/textures/stone.cobble.baseColor.png",
+            "materials/textures/stone.cobble.normal.png",
+        ],
         _ => Vec::new(),
     }
 }

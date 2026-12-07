@@ -384,6 +384,14 @@ impl Assets {
         });
         self.skins.len() - 1
     }
+
+    /// An image under `assets/` as a texture with a box-filtered mip chain, as `load_gltf` reads
+    /// a glTF's images, sampled by `sampler`; its index into [`Assets::textures`].
+    pub fn load_texture(&mut self, path: &str, srgb: bool, sampler: Sampler) -> usize {
+        let image = decode(&asset(path), path);
+        self.textures.push(texture_data(&image, srgb, sampler));
+        self.textures.len() - 1
+    }
 }
 
 /// Bevy's glTF loader sampler mapping (`texture_sampler`).
