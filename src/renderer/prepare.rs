@@ -367,6 +367,17 @@ impl Renderer {
                     }],
                 }));
         }
+        if viewport.grading_stale {
+            self.queue.write_buffer(
+                &viewport.grading_buffer,
+                0,
+                bytemuck::bytes_of(&crate::grading::GradingUniform::new(
+                    &viewport.color_grading,
+                    viewport.deband_dither,
+                )),
+            );
+            viewport.grading_stale = false;
+        }
         if viewport.tonemap.as_ref().map(|(t, _)| *t) != Some(cam.tonemapping) {
             viewport.tonemap = Some((
                 cam.tonemapping,
@@ -619,6 +630,10 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&self.lut_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: viewport.grading_buffer.as_entire_binding(),
                 },
             ],
         })

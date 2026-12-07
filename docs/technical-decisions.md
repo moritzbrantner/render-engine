@@ -102,7 +102,11 @@ upgrade that changes a default shows up as a deliberate scenario change:
   `DebandDither::Disabled`, `Msaa::Sample4`, default `ColorGrading`, an `Rgba8UnormSrgb` image
   target. render-engine embeds Bevy's own LUT files (`src/luts/`, licences kept there) and
   tone maps into an `Rgba16Float` target that it blits into the output, like Bevy's
-  tonemapping and upscaling nodes;
+  tonemapping and upscaling nodes. The `color_grading_*` scenarios (#275) give the camera
+  their `ColorGrading` (`scenarios::color_grading_settings`, field by field) and
+  `color_grading_emerald_amber` `DebandDither::Enabled`; render-engine branches on uniform
+  flags where Bevy specialises the pipeline (hue rotation, white balance, sectional grading,
+  dither);
 - sun shadows: the scenario's full `CascadeShadowConfigBuilder` (cascade count, minimum and
   maximum distance, first cascade far bound, overlap), its `ShadowFilteringMethod` on the camera
   (`Hardware2x2` or `Gaussian`), `DirectionalLightShadowMap` 2048 and Bevy's depth/normal biases

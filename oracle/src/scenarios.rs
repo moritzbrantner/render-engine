@@ -118,6 +118,7 @@ impl Feature {
 pub fn all() -> Vec<Scenario> {
     let mut all = vec![sun_shadows(), sun_cascades(), many_instances()];
     all.extend(tonemap_range());
+    all.extend(color_grading());
     all.extend(ibl_materials());
     all.extend(fog_modes());
     all.extend(point_spot());
@@ -1481,6 +1482,66 @@ pub fn ssao() -> [Scenario; 2] {
         objects: objects(),
         assets: Default::default(),
         scene: scene.clone(),
+    })
+}
+
+/// The colour grading and deband dither a scenario's camera has (#275), `None` for Bevy's
+/// identity without dither.
+pub fn color_grading_settings(name: &str) -> Option<(render_engine::grading::ColorGrading, bool)> {
+    use render_engine::grading::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
+    match name {
+        // An "emerald and amber" grade (mmorpg#1306): warm white balance, a touch of green tint,
+        // lifted shadows, contrasty midtones, soft highlights, more saturation after tone mapping.
+        "color_grading_emerald_amber" => Some((
+            ColorGrading {
+                global: ColorGradingGlobal {
+                    exposure: 0.2,
+                    temperature: 0.015,
+                    tint: -0.008,
+                    post_saturation: 1.15,
+                    ..ColorGradingGlobal::default()
+                },
+                shadows: ColorGradingSection {
+                    saturation: 1.1,
+                    lift: 0.01,
+                    gamma: 1.05,
+                    ..ColorGradingSection::default()
+                },
+                midtones: ColorGradingSection {
+                    contrast: 1.1,
+                    ..ColorGradingSection::default()
+                },
+                highlights: ColorGradingSection {
+                    saturation: 0.9,
+                    gain: 1.05,
+                    ..ColorGradingSection::default()
+                },
+            },
+            true,
+        )),
+        // Hue rotation through HSV, the one term the grade above leaves out.
+        "color_grading_hue" => Some((
+            ColorGrading {
+                global: ColorGradingGlobal {
+                    hue: 0.35,
+                    ..ColorGradingGlobal::default()
+                },
+                ..ColorGrading::default()
+            },
+            false,
+        )),
+        _ => None,
+    }
+}
+
+/// `color_grading_emerald_amber` and `color_grading_hue` (#275): `sun_shadows`' scene graded
+/// (`color_grading_settings`), the first with Bevy's deband dither.
+pub fn color_grading() -> [Scenario; 2] {
+    ["color_grading_emerald_amber", "color_grading_hue"].map(|name| Scenario {
+        name,
+        capability: "colour grading and deband dither (#275)",
+        feature: Feature::Tonemap,
+        ..sun_shadows()
     })
 }
 

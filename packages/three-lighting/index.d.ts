@@ -17,6 +17,7 @@ export * from './backend.js';
 export * from './particles.js';
 export * from './wear.js';
 export * from './sampling.js';
+export * from './grading.js';
 
 export type Vec3 = [number, number, number];
 export type Vec4 = [number, number, number, number];
@@ -563,6 +564,10 @@ export class Lighting {
   maxShadowedSpotLights: number;
   /** Presentation time in seconds (render-engine `Scene::time`): WaterMaterial ripples move with it. */
   time: number;
+  /** How the tone-mapping pass grades the frame (render-engine `Viewport::set_color_grading`, #275). */
+  colorGrading: import('./grading.js').ColorGrading;
+  /** Dithers the tone-mapped frame against banding (render-engine `set_deband_dither`, #275). */
+  debandDither: boolean;
   /** The water effects WaterMaterials draw (render-engine `Viewport::set_water_effects`); all by default, `applyQuality` sets the profile's. */
   waterEffects: WaterEffect[];
   /**

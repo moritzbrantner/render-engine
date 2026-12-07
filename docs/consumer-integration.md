@@ -777,6 +777,25 @@ about how close a frame is to its budget.
 - The three.js port (WebGL 2) has no render scale yet.
 - Timing is evidence, never a correctness gate.
 
+## Colour grading and debanding (#275)
+
+`Viewport::set_color_grading(ColorGrading { global, shadows, midtones, highlights })` grades the
+frame in the tone-mapping pass the way Bevy's `ColorGrading` does: hue rotation, white balance
+(`temperature`, `tint`), exposure and per-section saturation, contrast and ASC CDL lift, gamma
+and gain before the operator, `post_saturation` after. Set it per frame for an art direction
+that follows the time of day or a region, crossfading grades with `ColorGrading::lerp`
+(mmorpg#1306's "emerald and amber" is the oracle's `color_grading_emerald_amber`).
+`Viewport::set_deband_dither(true)` adds Bevy's screen-space dither (±½ of an 8-bit step in gamma
+space) against banding in skies, fog and dark gradients. The default is the identity without
+dither and changes no pixel. On the web: `lighting.colorGrading = { global: { temperature: 0.015,
+postSaturation: 1.15 }, shadows: { lift: 0.01 } }` (missing fields the identity's,
+`lerpColorGrading`) and `lighting.debandDither = true`.
+
+Parity: `color_grading_emerald_amber` and `color_grading_hue` against Bevy and three.js, FLIP
+0.0000 / p99 0.0000 on both. Cost: one fullscreen ALU pass that runs on every profile alike;
+`sun_shadows` at 1280×720 on an RTX 3060 Ti takes 0.168 ms graded nothing and 0.184 ms with the
+full emerald-and-amber grade and dither (+0.016 ms, about +0.04 ms at 1080p).
+
 ## HDR bloom (#233)
 
 `Viewport::set_bloom(&renderer, Some(Bloom::EMISSIVE))` adds a glow around bright light before

@@ -28,6 +28,7 @@ import {
   LinearFilter,
   LinearMipmapLinearFilter,
   LinearMipmapNearestFilter,
+  Matrix3,
   LinearSRGBColorSpace,
   Matrix4,
   MirroredRepeatWrapping,
@@ -60,6 +61,7 @@ import { ShadowCulling } from './culling.js';
 import { FrameBlock, frameBlockBytes } from './frame-block.js';
 import { PassLists } from './pass-lists.js';
 import { WEAR_KINDS } from './wear.js';
+import { DEFAULT_COLOR_GRADING, gradingFlags, resolveColorGrading, whiteBalance } from './grading.js';
 import { resolveSampling, samplingDefines, samplingValues } from './sampling.js';
 import { shadowBudget } from './quality.js';
 import { ENVIRONMENT_MIPS, INNER_RADIUS, NO_SKY_REUSE, OUTER_RADIUS, SkyPasses, worldToAtmosphere } from './sky.js';
@@ -95,6 +97,7 @@ export * from './backend.js';
 export * from './particles.js';
 export * from './wear.js';
 export * from './sampling.js';
+export * from './grading.js';
 
 /** Bevy `Exposure::exposure()` for an EV100. */
 export function exposureFromEv100(ev100) {
@@ -1123,6 +1126,16 @@ export class Lighting {
      */
     this.time = 0;
     /**
+     * How the tone-mapping pass grades the frame (render-engine `Viewport::set_color_grading`,
+     * #275; Bevy `ColorGrading`): `{ global: { exposure, temperature, tint, hue, postSaturation,
+     * midtonesRange }, shadows, midtones, highlights: { saturation, contrast, gamma, gain, lift } }`,
+     * missing fields the identity's (`DEFAULT_COLOR_GRADING`). `lerpColorGrading` blends two for
+     * the time of day.
+     */
+    this.colorGrading = DEFAULT_COLOR_GRADING;
+    /** Dithers the tone-mapped frame against banding (render-engine `set_deband_dither`, #275). */
+    this.debandDither = false;
+    /**
      * The water effects (render-engine#229) `WaterMaterial`s draw, like render-engine's
      * `Viewport::set_water_effects`: any of `localFlow`, `waves`, `foam` and `caustics`; all of
      * them by default, none for the cheapest water (as before them). `applyQuality` sets the
@@ -1181,6 +1194,16 @@ export class Lighting {
           method: { value: 1 },
           // three's ACESFilmicToneMapping divides by 0.6; Bevy's fit does not.
           toneMappingExposure: { value: 0.6 },
+          // Colour grading (#275): Lighting.colorGrading and debandDither.
+          gradingBalance: { value: new Matrix3() },
+          gradingSaturation: { value: new Vector3(1, 1, 1) },
+          gradingContrast: { value: new Vector3(1, 1, 1) },
+          gradingGamma: { value: new Vector3(1, 1, 1) },
+          gradingGain: { value: new Vector3(1, 1, 1) },
+          gradingLift: { value: new Vector3() },
+          gradingGlobal: { value: new Vector4(0.2, 0.7, 0, 0) },
+          gradingPostSaturation: { value: 1 },
+          gradingFlags: { value: new Vector4() },
         },
         depthTest: false,
         depthWrite: false,
@@ -1830,6 +1853,17 @@ export class Lighting {
     const tm = this.tonemapQuad.material.uniforms;
     tm.hdrTexture.value = this.hdrTarget.texture;
     tm.method.value = TONEMAPPING[this.tonemapping];
+    const grading = resolveColorGrading(this.colorGrading);
+    const sections = (k) => [grading.shadows[k], grading.midtones[k], grading.highlights[k]];
+    tm.gradingBalance.value.fromArray(whiteBalance(grading));
+    tm.gradingSaturation.value.set(...sections('saturation'));
+    tm.gradingContrast.value.set(...sections('contrast'));
+    tm.gradingGamma.value.set(...sections('gamma'));
+    tm.gradingGain.value.set(...sections('gain'));
+    tm.gradingLift.value.set(...sections('lift'));
+    tm.gradingGlobal.value.set(...grading.global.midtonesRange, grading.global.exposure, grading.global.hue);
+    tm.gradingPostSaturation.value = grading.global.postSaturation;
+    tm.gradingFlags.value.set(...gradingFlags(grading, this.debandDither));
     // Like Bevy, operators without a LUT still bind one (the small AgX LUT).
     tm.lutTexture.value = this.tonemapping === 'tonyMcMapface' ? this.luts.tonyMcMapface : this.luts.agx;
     renderer.setRenderTarget(this.postTarget);

@@ -345,6 +345,10 @@ impl Smoke {
         let (world, instances, textures) = content::upload(&self.renderer, &s.assets, &s.objects);
         let mut viewport = Viewport::new(&self.renderer, s.width, s.height);
         viewport.set_bloom(&self.renderer, crate::scenarios::bloom_settings(s.name));
+        if let Some((grading, dither)) = crate::scenarios::color_grading_settings(s.name) {
+            viewport.set_color_grading(grading);
+            viewport.set_deband_dither(dither);
+        }
         viewport
             .set_ambient_occlusion(&self.renderer, crate::scenarios::ssao_settings(s.name))
             .map_err(|e| err(e.to_string()))?;

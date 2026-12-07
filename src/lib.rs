@@ -52,6 +52,7 @@ pub mod calibration;
 pub mod compact;
 mod cull;
 mod cut_tables;
+pub mod grading;
 pub mod headless;
 pub mod ktx;
 pub mod material;

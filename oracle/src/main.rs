@@ -1248,6 +1248,10 @@ fn main() -> ExitCode {
             content::upload(gpu.renderer(), &s.assets, &s.objects);
         let mut viewport = Viewport::new(gpu.renderer(), s.width, s.height);
         viewport.set_bloom(gpu.renderer(), scenarios::bloom_settings(s.name));
+        if let Some((grading, dither)) = scenarios::color_grading_settings(s.name) {
+            viewport.set_color_grading(grading);
+            viewport.set_deband_dither(dither);
+        }
         if let Err(e) =
             viewport.set_ambient_occlusion(gpu.renderer(), scenarios::ssao_settings(s.name))
         {
