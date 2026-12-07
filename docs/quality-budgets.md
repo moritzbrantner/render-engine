@@ -14,6 +14,7 @@ second renderer. `high` stays the default and keeps every frame the oracle gates
 | Shadowed spot lights (`max_shadowed_spot_lights`) | 2 | 4 | no limit |
 | Share of cosmetic particle spawns kept (`cosmetic_particles`) | 0.25 | 0.5 | 1 |
 | Texture anisotropy (`texture_anisotropy`, #262) | 4 | 8 | 16 |
+| Light shafts (`light_shafts`, #279; `ResolvedQuality::apply_light_shafts`; WebGL 2 draws none) | off | half resolution | full resolution |
 
 - **Shadowed lights.** Each frame, `ResolvedQuality::apply` (three-lighting: `Lighting`, with the
   budgets `applyQuality` sets) keeps the shadows of the shadowed lights nearest to the camera.

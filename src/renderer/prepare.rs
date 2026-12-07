@@ -110,6 +110,22 @@ impl Renderer {
         frame.height_fog_glow = fog.glow;
         frame.mist_count = UVec4::new(fog.count, 0, 0, 0);
         frame.mist = fog.volumes;
+        // The light shafts (#279) march the height fog's sun glow through the sun's shadows.
+        let shafts = viewport.light_shafts;
+        let shafts_on = shafts != crate::height_fog::LightShafts::Off
+            && scene.sun.is_some()
+            && viewport
+                .height_fog
+                .as_ref()
+                .is_some_and(|f| f.directional_light_color.w > 0.0 && f.shaft_distance > 0.0);
+        if let (true, Some(f)) = (shafts_on, &viewport.height_fog) {
+            frame.shafts = Vec4::new(
+                shafts.steps() as f32,
+                f.shaft_distance,
+                shafts.scale() as f32,
+                1.0,
+            );
+        }
         // The water volume (#230): the frame gains an underwater part while the near plane, a
         // rectangle within `reach` of the eye, may have a corner inside it.
         frame.camera_forward = (cam.target - cam.eye).normalize_or_zero().extend(0.0);
@@ -323,6 +339,7 @@ impl Renderer {
             viewport.lighting_group = Some(self.lighting_group(viewport));
         }
         self.prepare_water(viewport, lighting_dirty);
+        self.prepare_shafts(viewport, shafts_on, lighting_dirty);
         if viewport.frame_group.is_none()
             && let Some(r) = &mut viewport.reflections
         {
@@ -552,7 +569,7 @@ impl Renderer {
     }
 
     /// The lighting group's entries plus `extra`, on `layout`.
-    fn lighting_group_with(
+    pub(super) fn lighting_group_with(
         &self,
         viewport: &Viewport,
         layout: &wgpu::BindGroupLayout,
@@ -762,6 +779,8 @@ fn frame_uniform(
         height_fog_glow: Vec4::ZERO,
         mist_count: UVec4::ZERO,
         mist: [Vec4::ZERO; 3 * crate::height_fog::MAX_MIST_VOLUMES],
+        world_from_clip: clip_from_world.inverse(),
+        shafts: Vec4::ZERO,
     }
 }
 

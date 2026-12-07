@@ -401,8 +401,9 @@ const SKY_PIPELINES: usize = 9;
 
 impl Renderer {
     /// Compiles now the pipelines `warmup` names for draws into `viewport`, under its light
-    /// assignment, ambient occlusion, water reflections and tone mapping, and returns how many
-    /// it compiled (none when every one already is). Pipelines otherwise compile on the frame
+    /// assignment, ambient occlusion, water reflections, light shafts and tone mapping, and
+    /// returns how many it compiled (none when every one already is). Pipelines otherwise compile
+    /// on the frame
     /// that first draws with them (#245): call this behind a loading screen so that a variant
     /// that first appears mid-play (a skinned figure, water coming into view) does not stall
     /// that frame. Natively the renderer is `Sync`, so it can run on a thread of its own while
@@ -414,6 +415,14 @@ impl Renderer {
         } else {
             0
         };
+        // The light shafts (#279), where the viewport has them on.
+        if viewport.light_shafts != crate::height_fog::LightShafts::Off
+            && viewport.height_fog.is_some()
+            && self.shafts_pipelines.get().is_none()
+        {
+            self.shafts_pipelines();
+            compiled += 2;
+        }
         if warmup.sky && self.sky.get().is_none() {
             self.sky();
             compiled += SKY_PIPELINES;
@@ -496,7 +505,8 @@ impl Renderer {
 
     /// How many of the lazily compiled pipelines (#245) this renderer has compiled so far:
     /// the main pass's, water, shadow, prepass, particle and tone-mapping variants under either
-    /// light assignment, the water reflections', the underwater part's and the sky's. Evidence
+    /// light assignment, the water reflections', the underwater part's, the light shafts' and the
+    /// sky's. Evidence
     /// for startup and first-use costs.
     pub fn compiled_pipelines(&self) -> usize {
         let mut sets = vec![
@@ -516,6 +526,7 @@ impl Renderer {
         }
         sets.into_iter().map(LazyPipelines::compiled).sum::<usize>()
             + self.underwater_pipelines.get().map_or(0, |u| u.draws.len())
+            + self.shafts_pipelines.get().map_or(0, |_| 2)
             + self.particles.compiled()
             + self.sky.get().map_or(0, |_| SKY_PIPELINES)
     }

@@ -81,6 +81,10 @@ struct Frame {
     height_fog_glow: vec4<f32>,
     mist_count: vec4<u32>,
     mist: array<vec4<f32>, 24>,
+    // The light shafts (#279, `light_shafts.wgsl`): the inverse of `clip_from_world`; x steps,
+    // y how far (m) they march, z render pixels per marched texel, w 1 while they draw.
+    world_from_clip: mat4x4<f32>,
+    shafts: vec4<f32>,
 }
 
 // A point or spot light, laid out like Bevy's `ClusteredLight`.
@@ -2311,19 +2315,12 @@ fn mist_depth(i: u32, origin: vec3<f32>, dir: vec3<f32>, length: f32) -> f32 {
     return a.w * sum / f32(steps);
 }
 
-// The height fog's optical depth over the first `distance` metres of the view ray along
-// `view_to_world` (`height_fog::optical_depth`).
-fn height_fog_optical_depth(view_to_world: vec3<f32>, distance: f32) -> f32 {
-    let full = length(view_to_world);
-    if (full <= 0.0) {
-        return 0.0;
-    }
-    let dir = view_to_world / full;
-    let reach = min(distance, full);
-    let eye = frame.eye.xyz;
-    var depth = height_layer_depth(eye.y, eye.y + dir.y * reach, reach);
+// The height fog's optical depth over the `length` metres of the ray `origin + t · dir`
+// (`height_fog::optical_depth` from the eye).
+fn height_fog_depth_along(origin: vec3<f32>, dir: vec3<f32>, length: f32) -> f32 {
+    var depth = height_layer_depth(origin.y, origin.y + dir.y * length, length);
     for (var i = 0u; i < frame.mist_count.x; i++) {
-        depth += mist_depth(i, eye, dir, reach);
+        depth += mist_depth(i, origin, dir, length);
     }
     return depth;
 }
@@ -2358,20 +2355,71 @@ fn sun_shadow_tap(world: vec3<f32>, normal: vec3<f32>) -> f32 {
     return 1.0;
 }
 
+// The height fog's extinction (1/m) at `p` (`height_fog::density`): what the light shafts march.
+fn height_fog_density(p: vec3<f32>) -> f32 {
+    var d = frame.height_fog_color.w
+        * exp(-frame.height_fog.y * max(p.y - frame.height_fog.x, 0.0));
+    for (var i = 0u; i < frame.mist_count.x; i++) {
+        let a = frame.mist[3u * i];
+        let b = frame.mist[3u * i + 1u];
+        if (b.w > 0.5) {
+            let to = p - a.xyz;
+            d += a.w * max(1.0 - dot(to, to) / (b.x * b.x), 0.0);
+        } else {
+            let c = frame.mist[3u * i + 2u];
+            let lo = p - a.xyz;
+            let hi = b.xyz - p;
+            let inside = min(min(min(lo.x, lo.y), lo.z), min(min(hi.x, hi.y), hi.z));
+            var ramp = select(0.0, 1.0, inside > 0.0);
+            if (c.y > 0.0) {
+                ramp = clamp(inside / c.y, 0.0, 1.0);
+            }
+            d += a.w * ramp * exp(-c.x * (p.y - a.y));
+        }
+    }
+    return d;
+}
+
 // The height fog over the first `distance` metres of the view ray along `view_to_world`, on the
 // exposed colour: the fog's colour, plus its sun glow lit by the sun (`shadow` at the fragment),
-// blended in by `1 − e^-depth`.
+// blended in by `1 − e^-depth`. While the light shafts draw (#279), they march the glow over the
+// ray's first `shaft_distance` metres through the sun's shadows, so here it takes the rest only.
 fn apply_height_fog(
     input: vec3<f32>, view_to_world: vec3<f32>, distance: f32, shadow: f32,
 ) -> vec3<f32> {
-    let transmittance = exp(-height_fog_optical_depth(view_to_world, distance));
-    var fog = frame.height_fog_color.rgb;
+    let full = length(view_to_world);
+    if (full <= 0.0) {
+        return input;
+    }
+    let dir = view_to_world / full;
+    let reach = min(distance, full);
+    // Water reflections (#228) are not marched: they keep the whole glow.
+    var near = 0.0;
+    if (frame.shafts.w > 0.5 && frame.water_reflection.x < 0.5) {
+        near = min(reach, frame.shafts.y);
+    }
+    let eye = frame.eye.xyz;
+    var depth: f32;
+    var marched = 1.0;
+    if (near > 0.0) {
+        let near_depth = height_fog_depth_along(eye, dir, near);
+        depth = near_depth;
+        if (reach > near) {
+            depth += height_fog_depth_along(eye + dir * near, dir, reach - near);
+        }
+        marched = exp(-near_depth);
+    } else {
+        depth = height_fog_depth_along(eye, dir, reach);
+    }
+    let transmittance = exp(-depth);
+    var color = input * transmittance + frame.height_fog_color.rgb * (1.0 - transmittance);
     let glow = frame.height_fog_glow;
     if (glow.a > 0.0 && frame.flags.z > 0.5) {
-        let lobe = height_fog_lobe(normalize(view_to_world));
-        fog += lobe * frame.sun_color.rgb * frame.flags.x * shadow * glow.rgb * glow.a;
+        let lobe = height_fog_lobe(dir);
+        color += lobe * frame.sun_color.rgb * frame.flags.x * shadow * glow.rgb * glow.a
+            * (marched - transmittance);
     }
-    return input * transmittance + fog * (1.0 - transmittance);
+    return color;
 }
 
 // ---------------------------------------------------------------- Bevy distance fog

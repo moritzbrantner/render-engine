@@ -2,13 +2,14 @@
 //! crossed double-sided blade cards each, authored normals up) around 60 trees (a trunk and a
 //! canopy of 160 leaf cards with branch and leaf weights in their vertex colours), lit by a low
 //! sun with the profile's cascades, at 1920×1080. Per quality profile it renders the frame to
-//! `target/foliage/<profile>[-wind|-height-fog].png` and times it (median GPU ms over 300 frames, all passes
-//! and the shadow and main passes alone) without and with the feature under test. Evidence, not
-//! a gate.
+//! `target/foliage/<profile>[-wind|-height-fog|-shafts].png` and times it (median GPU ms over 300
+//! frames, all passes and the shadow, main and light-shaft passes alone) without and with the
+//! feature under test. Evidence, not a gate.
 //!
-//! `cargo run --release --example foliage [-- --quality low|medium|high] [--wind | --height-fog]`:
-//! `--height-fog` (#279) compares the scene with the same scene in ground fog and mist; `--wind`
-//! (#273) compares the still scene with the same scene in a breeze (one JSON line per profile).
+//! `cargo run --release --example foliage [-- --quality low|medium|high] [--wind | --height-fog |
+//! --shafts]` (one JSON line per profile): `--height-fog` (#279) compares the scene with the same
+//! scene in ground fog and mist, `--shafts` (#279) that fog without and with the profile's light
+//! shafts, `--wind` (#273) the still scene with the same scene in a breeze.
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
@@ -238,9 +239,16 @@ fn main() {
         None => QualityProfile::ALL.to_vec(),
     };
     let wind = args.iter().any(|a| a == "--wind");
-    let fog = args.iter().any(|a| a == "--height-fog");
+    let shafts = args.iter().any(|a| a == "--shafts");
+    let fog = shafts || args.iter().any(|a| a == "--height-fog");
     let feature = wind || fog;
-    let suffix = if fog { "-height-fog" } else { "-wind" };
+    let suffix = if shafts {
+        "-shafts"
+    } else if fog {
+        "-height-fog"
+    } else {
+        "-wind"
+    };
     let gpu = Headless::new().expect("a wgpu adapter");
     let renderer = gpu.renderer();
     let out = std::path::Path::new("target/foliage");
@@ -259,10 +267,19 @@ fn main() {
                     ..Wind::default()
                 }));
             }
-            if on && fog {
+            if fog && (on || shafts) {
                 viewport.set_height_fog(Some(mist()));
             }
-            let name = format!("{}{}", profile.name(), if on { suffix } else { "" });
+            if on && shafts {
+                profile
+                    .resolve(&renderer.capabilities())
+                    .apply_light_shafts(&mut viewport);
+            }
+            let name = match (on, shafts) {
+                (true, _) => format!("{}{suffix}", profile.name()),
+                (false, true) => format!("{}-height-fog", profile.name()),
+                (false, false) => profile.name().to_string(),
+            };
             let frame = gpu
                 .render(&mut viewport, &world, &scene, &[])
                 .expect("frame");
@@ -300,6 +317,7 @@ fn main() {
                 "gpu_ms": median(times.total.clone()),
                 "shadow_ms": pass("shadow"),
                 "lit_ms": pass("lit"),
+                "shafts_ms": pass("light shafts") + pass("light shafts composite"),
             });
         }
         println!("{result}");

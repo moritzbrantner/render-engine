@@ -20,6 +20,8 @@ export interface QualitySettings {
   cosmeticParticles: number;
   /** The water effects to draw (`Lighting.waterEffects`, render-engine#229): none on low, all but caustics on medium, all on high. */
   waterEffects: ('localFlow' | 'waves' | 'foam' | 'caustics')[];
+  /** Light shafts through the height fog's glow (render-engine#279): off on low, half on medium, full on high; WebGL 2 draws none (`noLightShafts`). */
+  lightShafts: 'off' | 'half' | 'full';
   /** Texture anisotropy (render-engine#262): 4 on low, 8 on medium, 16 on high; set with `applyTextureQuality`. */
   textureAnisotropy: number;
 }
@@ -40,6 +42,8 @@ export interface Capabilities {
   maxShadowedSpotLights: number;
   /** The `EXT_texture_filter_anisotropic` limit, 1 to 16 (1 without it). */
   maxAnisotropy: number;
+  /** Light shafts (render-engine#279): false on WebGL 2. */
+  lightShafts: boolean;
 }
 
 export type Degradation =
@@ -48,6 +52,7 @@ export type Degradation =
   | { kind: 'perFragmentLights' }
   | { kind: 'msaa'; asked: number; got: number }
   | { kind: 'noSky' }
+  | { kind: 'noLightShafts' }
   | { kind: 'anisotropy'; asked: number; got: number };
 
 export interface ResolvedQuality {

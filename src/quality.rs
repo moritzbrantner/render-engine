@@ -20,11 +20,13 @@
 //! }
 //! quality.apply_particles(world); // once: the cosmetic particle budget
 //! quality.apply_water(viewport); // once: the water effects
+//! quality.apply_light_shafts(viewport); // once: the light shafts
 //! quality.apply(scene); // each frame, after building the scene
 //! # }
 //! ```
 
 use crate::{
+    height_fog::LightShafts,
     material::WaterEffects,
     scene::{LightShadows, MAX_CASCADES, Scene, ShadowFilter},
     world::World,
@@ -79,6 +81,7 @@ impl QualityProfile {
                 max_shadowed_spot_lights: Some(2),
                 cosmetic_particles: 0.25,
                 water: WaterEffects::NONE,
+                light_shafts: LightShafts::Off,
                 texture_anisotropy: 4,
             },
             Self::Medium => QualitySettings {
@@ -95,6 +98,7 @@ impl QualityProfile {
                     caustics: false,
                     ..WaterEffects::ALL
                 },
+                light_shafts: LightShafts::Half,
                 texture_anisotropy: 8,
             },
             Self::High => QualitySettings::default(),
@@ -159,6 +163,10 @@ impl QualityProfile {
         if !capabilities.sky {
             degradations.push(Degradation::NoSky);
         }
+        if settings.light_shafts != LightShafts::Off && !capabilities.light_shafts {
+            degradations.push(Degradation::NoLightShafts);
+            settings.light_shafts = LightShafts::Off;
+        }
         if settings.texture_anisotropy > capabilities.max_anisotropy {
             degradations.push(Degradation::Anisotropy {
                 asked: settings.texture_anisotropy,
@@ -206,6 +214,11 @@ pub struct QualitySettings {
     /// The water effects (#229) to draw ([`Viewport::set_water_effects`](crate::renderer::Viewport::set_water_effects)):
     /// none on low (the water as before them), all but the caustics on medium, all on high.
     pub water: WaterEffects,
+    /// The light shafts through the height fog's sun glow (#279,
+    /// [`Viewport::set_light_shafts`](crate::renderer::Viewport::set_light_shafts)): off on low,
+    /// marched at half resolution on medium, at full resolution on high. Applied with
+    /// [`ResolvedQuality::apply_light_shafts`].
+    pub light_shafts: LightShafts,
     /// The anisotropic filtering level of material textures (#262,
     /// [`World::set_texture_anisotropy`]): 4 on low, 8 on medium, 16 on high. Unlike the other
     /// settings it changes nothing until the consumer applies it
@@ -230,6 +243,7 @@ impl Default for QualitySettings {
             max_shadowed_spot_lights: None,
             cosmetic_particles: 1.0,
             water: WaterEffects::ALL,
+            light_shafts: LightShafts::Full,
             texture_anisotropy: 16,
         }
     }
@@ -300,6 +314,14 @@ impl ResolvedQuality {
     /// or again after changing profile.
     pub fn apply_water(&self, viewport: &mut crate::renderer::Viewport) {
         viewport.set_water_effects(self.settings.water);
+    }
+
+    /// Sets the viewport's light shafts to the profile's ([`Viewport::set_light_shafts`]): once,
+    /// or again after changing profile.
+    ///
+    /// [`Viewport::set_light_shafts`]: crate::renderer::Viewport::set_light_shafts
+    pub fn apply_light_shafts(&self, viewport: &mut crate::renderer::Viewport) {
+        viewport.set_light_shafts(self.settings.light_shafts);
     }
 
     /// Sets the world's texture anisotropy to the profile's ([`World::set_texture_anisotropy`]):
@@ -390,6 +412,8 @@ pub struct Capabilities {
     /// it to what the hardware filters, so the renderer reports 16; three-lighting reports
     /// WebGL 2's `EXT_texture_filter_anisotropic` limit.
     pub max_anisotropy: u16,
+    /// [`LightShafts`] (#279): the renderer draws them; three-lighting's WebGL 2 port does not.
+    pub light_shafts: bool,
 }
 
 /// A profile within the device's limits.
@@ -438,6 +462,8 @@ pub enum Degradation {
     Msaa { asked: u32, got: u32 },
     /// No atmosphere: [`Scene::sky`] must be `None`.
     NoSky,
+    /// No light shafts (three-lighting's WebGL 2): the height fog'"'"'s glow stays analytic.
+    NoLightShafts,
     /// Less texture anisotropy than the profile's.
     Anisotropy { asked: u16, got: u16 },
 }
@@ -465,6 +491,7 @@ impl std::fmt::Display for Degradation {
             }
             Self::Msaa { asked, got } => write!(f, "{got}× MSAA instead of {asked}×"),
             Self::NoSky => write!(f, "no sky (no filterable 32-bit float textures)"),
+            Self::NoLightShafts => write!(f, "no light shafts (the sun glow stays analytic)"),
             Self::Anisotropy { asked, got } => {
                 write!(f, "texture anisotropy {got}× instead of {asked}×")
             }
@@ -493,6 +520,7 @@ impl crate::renderer::Renderer {
                 .max_texture_array_layers
                 .saturating_sub(MAX_CASCADES as u32),
             max_anisotropy: 16,
+            light_shafts: true,
         }
     }
 }
@@ -515,6 +543,7 @@ mod tests {
             max_shadowed_point_lights: 42,
             max_shadowed_spot_lights: 252,
             max_anisotropy: 16,
+            light_shafts: true,
         }
     }
 
@@ -849,6 +878,7 @@ mod tests {
                 "maxShadowedSpotLights": s.max_shadowed_spot_lights,
                 "cosmeticParticles": s.cosmetic_particles,
                 "waterEffects": water_effects(s.water),
+                "lightShafts": s.light_shafts.name(),
                 "textureAnisotropy": s.texture_anisotropy,
             });
             assert_eq!(json[p.name()], expected, "{}", p.name());

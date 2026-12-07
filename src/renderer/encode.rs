@@ -292,12 +292,15 @@ impl Renderer {
         // a part before the blended draws that reads the opaque scene's depth and, resolved once
         // the opaque draws and the sky are done, its colour.
         let targets = &viewport.targets;
+        // The light shafts (#279) read the scene depth after the main pass.
+        let shafts = viewport.shafts.is_some();
         let part = |label, clear, depth, resolve| MainPass {
             label,
             clear,
             depth,
             resolve,
             read_only_depth: false,
+            keep_depth: shafts,
         };
         // Soft emitters read the scene depth, so all particles then move into a pass of their
         // own after the main pass's last part, which no longer resolves.
@@ -425,6 +428,7 @@ impl Renderer {
                         depth: true,
                         resolve: snapshot,
                         read_only_depth: true,
+                        keep_depth: false,
                     },
                     stamps.render(),
                 );
@@ -448,6 +452,7 @@ impl Renderer {
                         depth: true,
                         resolve: Resolve::Keep,
                         read_only_depth: true,
+                        keep_depth: false,
                     },
                     stamps.render(),
                 );
@@ -507,6 +512,7 @@ impl Renderer {
                     depth: true,
                     resolve: Resolve::Hdr,
                     read_only_depth: true,
+                    keep_depth: false,
                 },
                 stamps.render(),
             );
@@ -516,6 +522,17 @@ impl Renderer {
                 world,
                 scene.frame_group,
                 lighting_group,
+            );
+        }
+        // Light shafts (#279) into the resolved frame, before bloom.
+        if let Some(s) = &viewport.shafts {
+            s.encode(
+                encoder,
+                self,
+                scene.frame_group,
+                &targets.hdr_view,
+                &stamps,
+                &mut work,
             );
         }
         // HDR bloom (#233) into the resolved frame, before tone mapping and the overlay.
@@ -617,6 +634,8 @@ struct MainPass<'a> {
     /// Attach the depth target read-only, so the pass can also read it as a texture (the
     /// particle pass of soft emitters, the water part).
     read_only_depth: bool,
+    /// Store the depth even when resolving into the HDR frame (the light shafts read it).
+    keep_depth: bool,
 }
 
 fn begin_main_pass<'a>(
@@ -658,7 +677,11 @@ fn begin_main_pass<'a>(
                 } else {
                     wgpu::LoadOp::Load
                 },
-                store,
+                store: if p.keep_depth {
+                    wgpu::StoreOp::Store
+                } else {
+                    store
+                },
             }),
             stencil_ops: None,
         }),

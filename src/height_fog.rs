@@ -42,11 +42,14 @@ pub struct HeightFog {
     pub directional_light_exponent: f32,
     /// Local mist in the fog's colour, at most [`MAX_MIST_VOLUMES`].
     pub volumes: Vec<MistVolume>,
+    /// With [`LightShafts`] on (`Viewport::set_light_shafts`), how far (m) along each view ray
+    /// the sun glow is ray-marched through the sun's shadows; beyond it the glow stays analytic.
+    pub shaft_distance: f32,
 }
 
 impl Default for HeightFog {
     /// Light ground fog: grey-blue, 0.02/m at and below 0 m, halving every 7 m above, with a warm
-    /// sun glow.
+    /// sun glow, shafts marched over 60 m.
     fn default() -> Self {
         Self {
             color: Vec3::new(0.35, 0.4, 0.45),
@@ -56,8 +59,82 @@ impl Default for HeightFog {
             directional_light_color: Vec4::new(1.0, 0.9, 0.7, 0.5),
             directional_light_exponent: 8.0,
             volumes: Vec::new(),
+            shaft_distance: 60.0,
         }
     }
+}
+
+/// Volumetric light shafts (#279) through the [`HeightFog`]'s sun glow, per viewport
+/// (`Viewport::set_light_shafts`): the glow is ray-marched through the sun's shadow cascades
+/// over the first [`HeightFog::shaft_distance`] metres of each view ray, so leaves, trunks and
+/// walls cut the light into shafts. Off, the glow takes the sun's shadow at the fragment only.
+/// The quality profiles set it: off on low, half resolution on medium, full on high.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LightShafts {
+    /// The analytic glow alone (the default).
+    #[default]
+    Off,
+    /// Marched at half the render resolution per axis, 24 steps a ray, and upsampled by depth.
+    Half,
+    /// Marched at the render resolution, 32 steps a ray.
+    Full,
+}
+
+impl LightShafts {
+    /// Steps along each ray.
+    pub fn steps(self) -> u32 {
+        match self {
+            Self::Off => 0,
+            Self::Half => 24,
+            Self::Full => 32,
+        }
+    }
+
+    /// Render pixels per marched texel, per axis.
+    pub fn scale(self) -> u32 {
+        match self {
+            Self::Off | Self::Full => 1,
+            Self::Half => 2,
+        }
+    }
+
+    /// Its name in `quality-profiles.json`: `off`, `half` or `full`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Half => "half",
+            Self::Full => "full",
+        }
+    }
+}
+
+/// The fog's extinction (1/m) at `p`: the layer plus every mist volume, the density field the
+/// light shafts march and [`optical_depth`] integrates (a soft box's ramp is linear here, four
+/// steps there).
+pub fn density(fog: &HeightFog, p: Vec3) -> f32 {
+    let mut d = fog.density * (-fog.falloff * (p.y - fog.base_height).max(0.0)).exp();
+    for v in fog.volumes.iter().take(MAX_MIST_VOLUMES) {
+        d += match v.shape {
+            MistShape::Sphere { center, radius } => {
+                v.density * (1.0 - (p - center).length_squared() / (radius * radius)).max(0.0)
+            }
+            MistShape::Box {
+                min,
+                max,
+                falloff,
+                edge,
+            } => {
+                let inside = (p - min).min(max - p).min_element();
+                let ramp = if edge > 0.0 {
+                    (inside / edge).clamp(0.0, 1.0)
+                } else {
+                    f32::from(u8::from(inside > 0.0))
+                };
+                v.density * ramp * (-falloff * (p.y - min.y)).exp()
+            }
+        };
+    }
+    d
 }
 
 /// A patch of mist: a [`MistShape`] filled with fog of its own density.
@@ -296,35 +373,9 @@ mod tests {
         let mut sum = 0.0f64;
         for i in 0..n {
             let p = eye + (world - eye) * ((i as f32 + 0.5) / n as f32);
-            sum += f64::from(density_at(fog, p) * dt);
+            sum += f64::from(density(fog, p) * dt);
         }
         sum as f32
-    }
-
-    fn density_at(fog: &HeightFog, p: Vec3) -> f32 {
-        let mut d = fog.density * (-fog.falloff * (p.y - fog.base_height).max(0.0)).exp();
-        for v in &fog.volumes {
-            d += match v.shape {
-                MistShape::Sphere { center, radius } => {
-                    v.density * (1.0 - (p - center).length_squared() / (radius * radius)).max(0.0)
-                }
-                MistShape::Box {
-                    min,
-                    max,
-                    falloff,
-                    edge,
-                } => {
-                    let inside = (p - min).min(max - p).min_element();
-                    let ramp = if edge > 0.0 {
-                        (inside / edge).clamp(0.0, 1.0)
-                    } else {
-                        f32::from(u8::from(inside > 0.0))
-                    };
-                    v.density * ramp * (-falloff * (p.y - min.y)).exp()
-                }
-            };
-        }
-        d
     }
 
     #[test]
