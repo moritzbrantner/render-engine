@@ -10,9 +10,9 @@
 //! reflection for it there.
 //!
 //! The mirrored view shades with the lit pass's own shader and lighting (shadow maps, the
-//! environment, every light through the per-fragment loop, fog over the mirrored path), the sun's
-//! cascades chosen by the real camera's view depth; it keeps no ambient occlusion and no water
-//! volume.
+//! environment, every light through the per-fragment loop, fog over the mirrored path, and with
+//! a sky its aerial perspective in a pass of its own, #272), the sun's cascades chosen by the
+//! real camera's view depth; it keeps no ambient occlusion and no water volume.
 
 use super::{
     DEPTH_FORMAT, HDR_FORMAT, Renderer,
@@ -212,7 +212,7 @@ pub(super) struct Reflections {
     /// Every layer, as the water samples them.
     pub(super) array_view: wgpu::TextureView,
     layer_views: Vec<wgpu::TextureView>,
-    depth_view: wgpu::TextureView,
+    pub(super) depth_view: wgpu::TextureView,
     frame_buffers: Vec<wgpu::Buffer>,
     /// Group 0 of each plane's pass (its frame uniform and the frame's instances); `None` after
     /// the frame group was rebuilt.
@@ -222,6 +222,9 @@ pub(super) struct Reflections {
     /// The heights of the planes in the layers, which the water reads.
     pub(super) read: Vec<f32>,
     frames: u64,
+    /// The sky's aerial perspective over the layers, reading `depth_view` (#272); `None`
+    /// until the first frame with a sky, and after the sky's targets were replaced.
+    pub(super) haze_group: Option<wgpu::BindGroup>,
 }
 
 impl Reflections {
@@ -262,7 +265,7 @@ impl Reflections {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let layer_views = (0..settings.max_planes)
@@ -299,6 +302,7 @@ impl Reflections {
             planes: Vec::new(),
             read: Vec::new(),
             frames: 0,
+            haze_group: None,
         }
     }
 
@@ -495,7 +499,7 @@ impl Reflections {
                 view: &self.depth_view,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(0.0),
-                    store: wgpu::StoreOp::Discard,
+                    store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
             }),
@@ -503,6 +507,36 @@ impl Reflections {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        pass.set_scissor_rect(x, y, width, height);
+        pass
+    }
+
+    /// Plane `k`'s haze pass (#272): its layer kept, the sky's aerial perspective blended over
+    /// what the reflection pass drew (its depth read as a texture).
+    pub(super) fn begin_haze_pass<'e>(
+        &'e self,
+        encoder: &'e mut wgpu::CommandEncoder,
+        k: usize,
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'e>>,
+    ) -> wgpu::RenderPass<'e> {
+        let [x, y, width, height] = self.planes[k].scissor;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("water reflection haze"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.layer_views[k],
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        // Only where the reflection pass drew (#271).
         pass.set_scissor_rect(x, y, width, height);
         pass
     }

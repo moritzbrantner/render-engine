@@ -3,8 +3,12 @@
 // transmittance`. The renderer appends `render_sky_dual.wgsl` (dual-source blending, per-channel
 // transmittance) or `render_sky_alpha.wgsl` (mean transmittance in alpha), as Bevy does by
 // device feature.
-
-@group(0) @binding(13) var depth_texture: texture_depth_multisampled_2d;
+//
+// The renderer prepends `depth_texture` (binding 13) and `DRAW_SKY`: the main view's
+// multisampled depth with the sky drawn where nothing was, or, over a water reflection's layer
+// (#272), its single-sampled depth with only the aerial perspective, over the mirrored scene:
+// the layer shares the camera's projection, so a texel's view ray and depth give the reflected
+// light's whole way (mirrored, the distance from the eye to the scene's image under the plane).
 
 struct FullscreenVertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -40,6 +44,10 @@ fn render_sky(in: FullscreenVertexOutput) -> SkySample {
 
     let sun_radiance = sample_sun_radiance(ray_dir_ws);
 
+    if depth == 0.0 && !DRAW_SKY {
+        // No reflection here: the water keeps the environment's.
+        return SkySample(vec3(0.0), vec3(1.0));
+    }
     if depth == 0.0 {
         let ray_dir_as = direction_world_to_atmosphere(ray_dir_ws);
         transmittance = sample_transmittance_lut(r, mu);

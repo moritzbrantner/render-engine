@@ -268,6 +268,7 @@ enum Entry {
     Storage3d,
     Storage2dArray,
     DepthMs,
+    Depth,
 }
 
 fn layout(
@@ -301,6 +302,11 @@ fn layout(
                 Entry::Texture2d => texture(wgpu::TextureViewDimension::D2, float, false),
                 Entry::Texture3d => texture(wgpu::TextureViewDimension::D3, float, false),
                 Entry::Texture2dArray => texture(wgpu::TextureViewDimension::D2Array, float, false),
+                Entry::Depth => texture(
+                    wgpu::TextureViewDimension::D2,
+                    wgpu::TextureSampleType::Depth,
+                    false,
+                ),
                 Entry::DepthMs => texture(
                     wgpu::TextureViewDimension::D2,
                     wgpu::TextureSampleType::Depth,
@@ -374,6 +380,7 @@ pub(crate) struct SkyPipelines {
     aerial_view_layout: wgpu::BindGroupLayout,
     environment_layout: wgpu::BindGroupLayout,
     render_layout: wgpu::BindGroupLayout,
+    reflection_layout: wgpu::BindGroupLayout,
     filter_layout: wgpu::BindGroupLayout,
     transmittance: wgpu::ComputePipeline,
     multiscattering: wgpu::ComputePipeline,
@@ -384,6 +391,8 @@ pub(crate) struct SkyPipelines {
     radiance: wgpu::ComputePipeline,
     irradiance: wgpu::ComputePipeline,
     render: wgpu::RenderPipeline,
+    /// The aerial perspective over a water reflection's layer (#272).
+    reflection_haze: wgpu::RenderPipeline,
     /// Bevy `AtmosphereSampler`: bilinear, nearest mip, clamped. The main pass samples the
     /// transmittance LUT with it too.
     pub lut_sampler: wgpu::Sampler,
@@ -499,6 +508,15 @@ impl SkyPipelines {
                 &with(&medium_entries, &with(&all_luts, &[(13, DepthMs)])),
             ),
         );
+        let reflection_layout = layout(
+            device,
+            "water reflection haze",
+            wgpu::ShaderStages::FRAGMENT,
+            &with(
+                &all_uniforms,
+                &with(&medium_entries, &with(&all_luts, &[(13, Depth)])),
+            ),
+        );
         let filter_layout = layout(
             device,
             "environment filter",
@@ -591,70 +609,86 @@ impl SkyPipelines {
         let dual = device
             .features()
             .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
-        let render_source = format!(
-            "{}{COMMON}\n{}\n{}",
-            if dual {
-                "enable dual_source_blending;\n"
-            } else {
-                ""
-            },
-            include_str!("shaders/sky/render_sky.wgsl"),
-            if dual {
-                include_str!("shaders/sky/render_sky_dual.wgsl")
-            } else {
-                include_str!("shaders/sky/render_sky_alpha.wgsl")
-            },
-        );
-        let render_module = module(device, "render sky", render_source);
-        let render = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("render sky"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("render sky"),
-                    bind_group_layouts: &[Some(&render_layout)],
-                    immediate_size: 0,
-                }),
-            ),
-            vertex: wgpu::VertexState {
-                module: &render_module,
-                entry_point: Some("fullscreen_vertex_shader"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: crate::renderer::SAMPLE_COUNT,
-                ..Default::default()
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &render_module,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: crate::renderer::HDR_FORMAT,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: if dual {
-                                wgpu::BlendFactor::Src1
-                            } else {
-                                wgpu::BlendFactor::SrcAlpha
-                            },
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::Zero,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
+        // The main view's (multisampled, with the sky) and a water reflection layer's
+        // (single-sampled, the aerial perspective alone; #272).
+        let render_pipeline = |label: &str, layout: &wgpu::BindGroupLayout, reflection: bool| {
+            let source = format!(
+                "{}{COMMON}\n@group(0) @binding(13) var depth_texture: {};\nconst DRAW_SKY: bool = {};\n{}\n{}",
+                if dual {
+                    "enable dual_source_blending;\n"
+                } else {
+                    ""
+                },
+                if reflection {
+                    "texture_depth_2d"
+                } else {
+                    "texture_depth_multisampled_2d"
+                },
+                !reflection,
+                include_str!("shaders/sky/render_sky.wgsl"),
+                if dual {
+                    include_str!("shaders/sky/render_sky_dual.wgsl")
+                } else {
+                    include_str!("shaders/sky/render_sky_alpha.wgsl")
+                },
+            );
+            let module = module(device, label, source);
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(
+                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &[Some(layout)],
+                        immediate_size: 0,
                     }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+                ),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("fullscreen_vertex_shader"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: if reflection {
+                        1
+                    } else {
+                        crate::renderer::SAMPLE_COUNT
+                    },
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: crate::renderer::HDR_FORMAT,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: if dual {
+                                    wgpu::BlendFactor::Src1
+                                } else {
+                                    wgpu::BlendFactor::SrcAlpha
+                                },
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::Zero,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let render = render_pipeline("render sky", &render_layout, false);
+        let reflection_haze = render_pipeline("water reflection haze", &reflection_layout, true);
 
         let lut_sampler = Self::lut_sampler(device);
         let medium_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -713,6 +747,7 @@ impl SkyPipelines {
             aerial_view_layout,
             environment_layout,
             render_layout,
+            reflection_layout,
             filter_layout,
             transmittance,
             multiscattering,
@@ -723,6 +758,7 @@ impl SkyPipelines {
             radiance,
             irradiance,
             render,
+            reflection_haze,
             lut_sampler,
             medium_sampler,
             filter_sampler,
@@ -1225,42 +1261,72 @@ impl SkyTargets {
         queue.write_buffer(&self.uniforms, 0, &bytes);
 
         if self.render_group.is_none() {
-            let (density, scattering) = p.medium.as_ref().expect("checked in SkyTargets::new");
-            let uniform = |binding: u32, size: usize| wgpu::BindGroupEntry {
-                binding,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &self.uniforms,
-                    offset: u64::from(binding) * UNIFORM_STRIDE,
-                    size: wgpu::BufferSize::new(size as u64),
-                }),
-            };
-            self.render_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("render sky"),
-                layout: &p.render_layout,
-                entries: &[
-                    uniform(0, size_of::<GpuAtmosphere>()),
-                    uniform(1, size_of::<GpuSettings>()),
-                    uniform(2, size_of::<GpuTransforms>()),
-                    uniform(3, size_of::<GpuView>()),
-                    uniform(4, size_of::<GpuLights>()),
-                    tex(5, density),
-                    tex(6, scattering),
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: wgpu::BindingResource::Sampler(&p.medium_sampler),
-                    },
-                    tex(8, &self.luts[0]),
-                    tex(9, &self.luts[1]),
-                    tex(10, &self.luts[2]),
-                    tex(11, &self.luts[3]),
-                    wgpu::BindGroupEntry {
-                        binding: 12,
-                        resource: wgpu::BindingResource::Sampler(&p.lut_sampler),
-                    },
-                    tex(13, depth_view),
-                ],
-            }));
+            self.render_group =
+                Some(self.sky_group(device, p, "render sky", &p.render_layout, depth_view));
         }
+    }
+
+    /// The bind group of the aerial perspective over a water reflection's layer (#272), drawn
+    /// with `depth_view`, the reflections' depth.
+    pub(crate) fn reflection_group(
+        &self,
+        device: &wgpu::Device,
+        p: &SkyPipelines,
+        depth_view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        self.sky_group(
+            device,
+            p,
+            "water reflection haze",
+            &p.reflection_layout,
+            depth_view,
+        )
+    }
+
+    /// The sky pass's uniforms, LUTs and `depth_view` on `layout`.
+    fn sky_group(
+        &self,
+        device: &wgpu::Device,
+        p: &SkyPipelines,
+        label: &str,
+        layout: &wgpu::BindGroupLayout,
+        depth_view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        let (density, scattering) = p.medium.as_ref().expect("checked in SkyTargets::new");
+        let uniform = |binding: u32, size: usize| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &self.uniforms,
+                offset: u64::from(binding) * UNIFORM_STRIDE,
+                size: wgpu::BufferSize::new(size as u64),
+            }),
+        };
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &[
+                uniform(0, size_of::<GpuAtmosphere>()),
+                uniform(1, size_of::<GpuSettings>()),
+                uniform(2, size_of::<GpuTransforms>()),
+                uniform(3, size_of::<GpuView>()),
+                uniform(4, size_of::<GpuLights>()),
+                tex(5, density),
+                tex(6, scattering),
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::Sampler(&p.medium_sampler),
+                },
+                tex(8, &self.luts[0]),
+                tex(9, &self.luts[1]),
+                tex(10, &self.luts[2]),
+                tex(11, &self.luts[3]),
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: wgpu::BindingResource::Sampler(&p.lut_sampler),
+                },
+                tex(13, depth_view),
+            ],
+        })
     }
 
     /// The compute passes [`Self::encode_luts`] records.
@@ -1318,6 +1384,18 @@ impl SkyTargets {
             pass.set_bind_group(0, &d.group, &[]);
             pass.dispatch_workgroups(d.workgroups, d.workgroups, 6);
         }
+    }
+
+    /// Blends the aerial perspective into a water reflection's layer (#272) with `group`
+    /// ([`Self::reflection_group`]): the camera's own, over the reflected light's whole way.
+    pub(crate) fn draw_reflection_haze<'r>(
+        pass: &mut TrackedPass<'_, 'r, '_>,
+        p: &'r SkyPipelines,
+        group: &'r wgpu::BindGroup,
+    ) {
+        pass.pipeline(&p.reflection_haze);
+        pass.bind_group(0, Some(group), &[]);
+        pass.draw(0..3, 0..1);
     }
 
     /// Blends the sky and aerial perspective into the HDR frame; `pass` targets the MSAA colour

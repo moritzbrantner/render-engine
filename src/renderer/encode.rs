@@ -272,6 +272,18 @@ impl Renderer {
                     // Single-sampled: alpha-to-coverage materials cut out like masked ones.
                     |d: &Draw| lit_pipeline_index(d.vertex, d.face ^ 1, d.phase, false),
                 );
+                drop(pass);
+                // With a sky, its aerial perspective over the mirrored scene (#272), as the sky
+                // pass puts it over the opaque scene the camera sees.
+                if viewport.sky.is_some() {
+                    let pass = r.begin_haze_pass(encoder, k, stamps.render());
+                    let group = r.haze_group.as_ref().expect("prepared with the sky");
+                    crate::sky::SkyTargets::draw_reflection_haze(
+                        &mut TrackedPass::new(pass, &mut work),
+                        self.sky(),
+                        group,
+                    );
+                }
             }
         }
 

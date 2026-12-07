@@ -119,7 +119,15 @@ environment-only reflection is the cheap fallback). `src/renderer/reflection.rs`
   nothing under the water shows in it. No sky (alpha 0), water, blended draws or particles are
   drawn into it: no recursion, and the sky's reflection stays the environment's. The mirrored
   view shades with the lit pass's shader, lights (per-fragment loop), shadow maps (cascades chosen
-  by the real camera's depth) and environment; fog covers the whole mirrored path.
+  by the real camera's depth) and environment; fog covers the whole mirrored path. With a sky,
+  a `water reflection haze` pass after each plane's blends the sky's aerial perspective over
+  its layer (#272), as the sky pass does over the opaque scene the camera sees: the sky pass's
+  shader on the layer's depth, without the sky where nothing was drawn, within the plane's
+  scissor rectangle. Because the layer keeps the camera's projection, a texel's view ray and
+  depth reach the mirrored scene's image under the plane, as far from the eye as the reflected
+  light travels, so the camera's aerial-view LUT gives the haze over that whole way (its
+  direction is the ray's continuation under the plane, not its mirror, which only the sun's
+  phase notices). About 0.01 ms per plane.
 - **Passes that add little (#271).** Each surface's rectangle on its plane is clipped to the
   camera's frustum: what it covers of the frame and water's Fresnel reflectance where it is seen
   nearest grazing. A plane is skipped when that reflectance stays under `min_reflectance` (2.5 %:
@@ -269,7 +277,10 @@ true, underwater: true, .. }` compiles them behind a loading screen instead
   (one with `max_planes` 1, one shared within a 1.5 m tolerance), and at render scale ½ the
   targets shrink with it. #271: water retained in the `World` gives the frame listed water gives;
   looking straight down, a far 0.5 m pond and the eye inside the water volume draw no pass (one
-  with both thresholds at 0); a pass cut to its pool leaves the frame byte-identical.
+  with both thresholds at 0); a pass cut to its pool leaves the frame byte-identical. #272:
+  under a low sun with a sky, a black wall 2 km beyond the water shows the haze in its
+  reflection (about 20 of 255) where the same wall 10 m beyond shows none, and a `water
+  reflection haze` pass follows each plane's only with a sky.
 - Existing FLIP gates are untouched: frames without water draw exactly the passes and shaders
   they drew before (the water entry point is appended to the lit module but only its own
   pipelines use it; without a volume the lit and particle shaders take one uniform branch, and

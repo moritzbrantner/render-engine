@@ -279,6 +279,9 @@ impl Renderer {
         match (&scene.sky, viewport.sky.is_some()) {
             (Some(_), false) => {
                 viewport.sky = Some(SkyTargets::new(device, queue, self.sky()));
+                if let Some(r) = &mut viewport.reflections {
+                    r.haze_group = None;
+                }
                 viewport.work.allocations += 1;
                 lighting_dirty = true;
             }
@@ -302,6 +305,12 @@ impl Renderer {
                 clip_from_view,
                 &viewport.targets.depth_view,
             );
+            // The sky's aerial perspective over the water reflections (#272).
+            if let Some(r) = &mut viewport.reflections
+                && r.haze_group.is_none()
+            {
+                r.haze_group = Some(targets.reflection_group(device, self.sky(), &r.depth_view));
+            }
         }
 
         if lighting_dirty {

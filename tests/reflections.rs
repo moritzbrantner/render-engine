@@ -489,3 +489,63 @@ fn cutting_the_pass_to_the_water_changes_nothing() {
     });
     assert_eq!(cut.rgba, whole.rgba);
 }
+
+/// #272: with a sky, the mirrored scene takes the sky's aerial perspective over the reflected
+/// light's whole way, as the scene the camera sees does: under a low sun, a black wall 2 km
+/// beyond the water shows the haze in its reflection, the same wall 10 m beyond it next to
+/// none. One `water reflection haze` pass follows each plane's, and none without a sky.
+#[test]
+fn the_mirrored_scene_takes_the_skys_haze() {
+    let gpu = Headless::new().expect("an adapter");
+    let mut world = World::new(gpu.renderer());
+    let near_wall = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(40.0))));
+    let far_wall = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(4000.0))));
+    let water_plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(40.0))));
+    let black = world.add_material(&unlit(Vec3::ZERO));
+    let water = world.add_water_material(&mirror_water());
+    let mut dusk = scene(EYE, TARGET);
+    dusk.camera.ev100 = 11.0;
+    dusk.sun = Some(Sun {
+        direction: Vec3::new(1.0, -0.05, 0.0).normalize(),
+        color: Vec3::ONE,
+        illuminance: RAW_SUNLIGHT,
+        shadows: None,
+    });
+    dusk.sky = Some(Sky {
+        environment_intensity: None,
+        ..Sky::default()
+    });
+    let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    viewport.set_water_reflections(gpu.renderer(), Some(WaterReflections::default()));
+    let mut seen = |look: &Scene, wall: Instance| {
+        let frame = gpu
+            .render(
+                &mut viewport,
+                &world,
+                look,
+                &[placed(water_plane, water, Mat4::IDENTITY), wall],
+            )
+            .unwrap();
+        let labels = viewport.pass_labels();
+        let count = |name| labels.iter().filter(|l| **l == name).count();
+        (
+            pixel(&frame, WIDTH / 2, HEIGHT / 2),
+            count("water reflection"),
+            count("water reflection haze"),
+        )
+    };
+    // The centre pixel's reflected ray climbs 1 m per 6 m beyond the water at z = −2.
+    let (near, planes, hazes) = seen(&dusk, placed(near_wall, black, wall(-12.0, 0.0)));
+    assert_eq!((planes, hazes), (1, 1));
+    let (far, ..) = seen(&dusk, placed(far_wall, black, wall(-2002.0, 0.0)));
+    let sum = |p: [u8; 4]| p[..3].iter().map(|&c| u32::from(c)).sum::<u32>();
+    assert!(
+        sum(far) > sum(near) + 6,
+        "the far wall's reflection is hazed: far {far:?}, near {near:?}"
+    );
+    let (_, planes, hazes) = seen(
+        &scene(EYE, TARGET),
+        placed(near_wall, black, wall(-12.0, 0.0)),
+    );
+    assert_eq!((planes, hazes), (1, 0));
+}

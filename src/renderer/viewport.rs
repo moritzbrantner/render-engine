@@ -971,7 +971,8 @@ impl Viewport {
 
     /// One label per timed pass, in the order [`Renderer::encode`] writes their timestamps: the
     /// sky's compute passes, the GPU culling pass, the GPU cut's pass, the shadow passes, the
-    /// ambient occlusion's prepass and three compute passes when it is on, the main pass (three parts
+    /// ambient occlusion's prepass and three compute passes when it is on, a `water reflection`
+    /// pass per plane (each followed by its `water reflection haze` with a sky), the main pass (three parts
     /// with a sky, an `underwater` part while the camera looks from inside the water volume, a
     /// `water` part before the transparent one when water is visible, then the
     /// particle pass when a soft emitter draws), the bloom's downsamples and upsamples (one span
@@ -990,7 +991,13 @@ impl Viewport {
             labels.extend(["ssao prepass", "ssao depth", "ssao", "ssao denoise"]);
         }
         if let Some(r) = &self.reflections {
-            labels.extend(r.planes.iter().map(|_| "water reflection"));
+            // With a sky, each plane's haze pass follows it (#272).
+            let per_plane: &[&str] = if self.sky.is_some() {
+                &["water reflection", "water reflection haze"]
+            } else {
+                &["water reflection"]
+            };
+            labels.extend(r.planes.iter().flat_map(|_| per_plane.iter().copied()));
         }
         if self.sky.is_none() && self.water.is_none() && self.underwater.is_none() {
             labels.push("lit");
