@@ -119,6 +119,7 @@ pub fn all() -> Vec<Scenario> {
     all.push(many_lights());
     all.push(textured_props());
     all.extend(procedural_materials());
+    all.push(anisotropic_ground());
     all.push(skinned_figure());
     all.extend(sky_day_cycle());
     all.push(hud_overlay());
@@ -551,6 +552,88 @@ pub fn procedural_materials() -> [Scenario; 2] {
             low_sun,
         ),
     ]
+}
+
+/// `anisotropic_ground` (#262): the kit's cobbles (base colour and normal map, `assets/materials/`)
+/// repeating every metre over a 400 m ground seen from a standing eye height (1.7 m) towards the
+/// horizon, under a 35° sun and the Tiergarten environment map, every texture sampled at
+/// anisotropy 16 (`Sampler::anisotropy_clamp`, Bevy's `ImageSamplerDescriptor::anisotropy_clamp`).
+/// At grazing angles trilinear filtering blurs the cobbles into their mean within a few metres;
+/// 16 taps along the footprint keep them out to the middle distance.
+pub fn anisotropic_ground() -> Scenario {
+    let mut assets = Assets::default();
+    let sampler = Sampler {
+        anisotropy_clamp: Some(16),
+        ..Sampler::default()
+    };
+    let base = assets.load_texture(
+        "materials/textures/stone.cobble.baseColor.png",
+        true,
+        sampler,
+    );
+    let normal = assets.load_texture("materials/textures/stone.cobble.normal.png", false, sampler);
+    let mut ground = render_engine::mesh::MeshData::shape(Shape::Plane(Vec2::splat(400.0)));
+    ground.uvs = ground
+        .positions
+        .iter()
+        .map(|p| Vec2::new(p.x, p.z))
+        .collect();
+    ground.generate_tangents().expect("ground tangents");
+    assets.meshes.push(ground);
+    let objects = vec![MeshInstance {
+        geometry: Geometry::Mesh(assets.meshes.len() - 1),
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+        material: Material {
+            perceptual_roughness: 0.8,
+            base_color_texture: Some(base),
+            normal_map_texture: Some(normal),
+            ..Material::default()
+        },
+        skin: None,
+    }];
+    let scene = Scene {
+        camera: Camera {
+            eye: Vec3::new(0.0, 1.7, 0.0),
+            target: Vec3::new(0.0, 0.7, -10.0),
+            fov_y: 50f32.to_radians(),
+            near: 0.1,
+            ev100: 12.0,
+            shadow_filter: ShadowFilter::Gaussian,
+            tonemapping: Tonemapping::TonyMcMapface,
+        },
+        clear_color: rgb(0.45, 0.50, 0.55),
+        sun: Some(Sun {
+            direction: Vec3::new(0.6, -0.57, -0.55).normalize(),
+            color: rgb(1.0, 0.95, 0.88),
+            illuminance: 10_000.0,
+            shadows: None,
+        }),
+        ambient: Ambient {
+            color: Vec3::ONE,
+            brightness: 0.0,
+        },
+        point_lights: Vec::new(),
+        spot_lights: Vec::new(),
+        shadow_maps: ShadowMapSizes::default(),
+        environment: Some(tiergarten(IBL_INTENSITY)),
+        fog: None,
+        overlay: Vec::new(),
+        time: 0.0,
+        moon: None,
+        sky: None,
+    };
+    Scenario {
+        name: "anisotropic_ground",
+        capability: "anisotropic texture filtering on a grazing ground (16×)",
+        feature: Feature::TexturedProps,
+        width: 1280,
+        height: 720,
+        scene,
+        objects,
+        assets,
+    }
 }
 
 /// A dusk courtyard under low ambient light: a shadow-casting lantern hanging among PBR boxes, a
@@ -1377,6 +1460,7 @@ fn overlay_atlas() -> TextureData {
             mag_filter: render_engine::wgpu::FilterMode::Linear,
             min_filter: render_engine::wgpu::FilterMode::Linear,
             mipmap_filter: render_engine::wgpu::MipmapFilterMode::Nearest,
+            anisotropy_clamp: None,
         },
     }
 }

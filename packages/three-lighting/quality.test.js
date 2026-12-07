@@ -9,11 +9,13 @@ import {
   WEBGL2_SHADOWED_LIGHTS,
   applyParticleQuality,
   applyQuality,
+  applyTextureQuality,
   lightingOptions,
   resolveQuality,
   shadowBudget,
   webgl2Capabilities,
 } from './quality.js';
+import { DEFAULT_SAMPLER, samplerAnisotropy, textureFromData } from './index.js';
 import { MAX_POINT_SHADOWS, MAX_SPOT_SHADOWS } from './shaders.js';
 
 const shared = JSON.parse(readFileSync(new URL('./quality-profiles.json', import.meta.url), 'utf8'));
@@ -29,9 +31,16 @@ const full = {
   timestamps: true,
   maxShadowedPointLights: 42,
   maxShadowedSpotLights: 252,
+  maxAnisotropy: 16,
 };
 
-function gl({ maxTexture = 4096, layers = 256, samples = [8, 4, 2], extensions = ['OES_texture_float_linear'] } = {}) {
+function gl({
+  maxTexture = 4096,
+  layers = 256,
+  samples = [8, 4, 2],
+  anisotropy = 16,
+  extensions = ['OES_texture_float_linear', 'EXT_texture_filter_anisotropic'],
+} = {}) {
   return {
     RENDERBUFFER: 1,
     RGBA16F: 2,
@@ -39,8 +48,9 @@ function gl({ maxTexture = 4096, layers = 256, samples = [8, 4, 2], extensions =
     MAX_TEXTURE_SIZE: 4,
     MAX_ARRAY_TEXTURE_LAYERS: 5,
     getInternalformatParameter: (target, format, name) => (target === 1 && format === 2 && name === 3 ? samples : null),
-    getParameter: (name) => ({ 4: maxTexture, 5: layers })[name],
-    getExtension: (name) => (extensions.includes(name) ? {} : null),
+    getParameter: (name) => ({ 4: maxTexture, 5: layers, 6: anisotropy })[name],
+    getExtension: (name) =>
+      extensions.includes(name) ? (name === 'EXT_texture_filter_anisotropic' ? { MAX_TEXTURE_MAX_ANISOTROPY_EXT: 6 } : {}) : null,
   };
 }
 
@@ -81,9 +91,11 @@ describe('WebGL 2', () => {
       timestamps: false,
       maxShadowedPointLights: 4,
       maxShadowedSpotLights: 4,
+      maxAnisotropy: 16,
     });
     expect([MAX_POINT_SHADOWS, MAX_SPOT_SHADOWS]).toEqual([WEBGL2_SHADOWED_LIGHTS, WEBGL2_SHADOWED_LIGHTS]);
-    expect(webgl2Capabilities(gl({ samples: [2], extensions: [] }))).toMatchObject({ msaaSamples: 2, sky: false });
+    expect(webgl2Capabilities(gl({ samples: [2], extensions: [] }))).toMatchObject({ msaaSamples: 2, sky: false, maxAnisotropy: 1 });
+    expect(webgl2Capabilities(gl({ anisotropy: 8 })).maxAnisotropy).toBe(8);
   });
 
   test('a small context degrades explicitly, in render-engine order', () => {
@@ -96,6 +108,7 @@ describe('WebGL 2', () => {
       { kind: 'perFragmentLights' },
       { kind: 'msaa', asked: 4, got: 1 },
       { kind: 'noSky' },
+      { kind: 'anisotropy', asked: 16, got: 1 },
     ]);
     // Resolving copies: the profile table stays as it was.
     expect(QUALITY_PROFILES.high.shadowMapSize).toBe(2048);
@@ -201,5 +214,26 @@ describe('budgets (render-engine#204)', () => {
       applyParticleQuality(emitter, resolveQuality(p, full));
       expect(emitter.cosmeticScale).toBe(scale);
     }
+  });
+});
+
+describe('texture anisotropy (render-engine#262)', () => {
+  const texels = (sampler, anisotropy) =>
+    textureFromData({ width: 2, height: 2, srgb: true, levels: [new Uint8Array(16), new Uint8Array(4)], sampler, anisotropy });
+
+  test('textures sample at 1 until the page applies a profile', () => {
+    const follows = texels(undefined);
+    const own = texels({ ...DEFAULT_SAMPLER, anisotropyClamp: 2 });
+    const nearest = texels({ ...DEFAULT_SAMPLER, mipmapFilter: 'nearest' });
+    expect([follows.anisotropy, own.anisotropy, nearest.anisotropy]).toEqual([1, 2, 1]);
+    for (const [p, level] of [['low', 4], ['medium', 8], ['high', 16]]) {
+      applyTextureQuality([follows, own, nearest], resolveQuality(p, full));
+      expect([follows.anisotropy, own.anisotropy, nearest.anisotropy]).toEqual([level, 2, 1]);
+    }
+    // Within the context's limit; new textures take the page's level.
+    applyTextureQuality([follows], resolveQuality('high', { ...full, maxAnisotropy: 8 }));
+    expect(follows.anisotropy).toBe(8);
+    expect(texels(undefined, 8).anisotropy).toBe(8);
+    expect(samplerAnisotropy({ ...DEFAULT_SAMPLER, anisotropyClamp: 64 })).toBe(16);
   });
 });

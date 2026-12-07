@@ -71,14 +71,19 @@ pub fn combinations() -> String {
 
 /// `variant` in `encoding` on every workload, timed on a device of its own (so one that runs out
 /// of memory leaves the others measurable): one JSON object shaped like the native example's
-/// output. `files` maps kit-relative paths to their bytes.
+/// output. `files` maps kit-relative paths to their bytes. `workload` limits it to one workload
+/// (`field`; every one without), and `anisotropy` lists the texture anisotropy levels to time
+/// each at (`1,4,8,16`, #262; 1 without).
 #[wasm_bindgen]
 pub async fn run(
     files: js_sys::Map,
     frames: u32,
     variant: String,
     encoding: String,
+    only_workload: Option<String>,
+    anisotropy: Option<String>,
 ) -> Result<String, JsValue> {
+    let levels = scene::anisotropy_levels(anisotropy.as_deref());
     std::panic::set_hook(Box::new(|info| {
         web_sys::console::error_1(&JsValue::from_str(&info.to_string()))
     }));
@@ -120,49 +125,56 @@ pub async fn run(
                 .collect();
             drop(maps);
             for workload in Workload::all() {
+                if only_workload.as_deref().is_some_and(|w| w != workload.id()) {
+                    continue;
+                }
                 let layout = scene::layout(&swatches, workload);
                 let used: Vec<usize> = match workload {
                     Workload::Swatch(m) => vec![m],
                     _ => (0..scene::MATERIALS.len()).collect(),
                 };
                 let placed = scene::place_all(&mut world, &added, &layout.placements);
-                let mut viewport = Viewport::new(&gpu.renderer, scene::WIDTH, scene::HEIGHT);
-                let t = timing::frame_times(
-                    &gpu,
-                    &mut viewport,
-                    &mut world,
-                    &layout.scene,
-                    &[],
-                    frames,
-                    None,
-                )
-                .await?;
-                let w = viewport.work();
-                let mut totals: Vec<f64> = t.passes.iter().map(|p| p.iter().sum()).collect();
-                totals.sort_by(f64::total_cmp);
-                let p95 = totals
-                    .get(((totals.len() as f64 - 1.0) * 0.95).round() as usize)
-                    .copied();
-                results.push(json!({
-                    "variant": variant,
-                    "encoding": encoding.name(),
-                    "workload": workload.id(),
-                    "material": workload.material(),
-                    "instances": w.instances,
-                    "draws": w.draws,
-                    "texture_bytes": used.iter().map(|&m| bytes[m]).sum::<u64>(),
-                    "frames": t.frames,
-                    "gpu_ms": t.gpu_ms.map_or(Json::Null, round3),
-                    "gpu_p95_ms": p95.map_or(Json::Null, round3),
-                    "gpu_pass_ms": scene::pass_medians(&viewport.pass_labels(), &t.passes)
-                        .into_iter()
-                        .map(|(l, ms)| (l.to_owned(), round3(ms)))
-                        .collect::<serde_json::Map<_, _>>(),
-                    "prepare_ms": round3(t.prepare_ms),
-                    "encode_ms": round3(t.encode_ms),
-                    "submit_ms": round3(t.submit_ms),
-                    "wall_ms": round3(t.wall_ms),
-                }));
+                for &level in &levels {
+                    world.set_texture_anisotropy(level);
+                    let mut viewport = Viewport::new(&gpu.renderer, scene::WIDTH, scene::HEIGHT);
+                    let t = timing::frame_times(
+                        &gpu,
+                        &mut viewport,
+                        &mut world,
+                        &layout.scene,
+                        &[],
+                        frames,
+                        None,
+                    )
+                    .await?;
+                    let w = viewport.work();
+                    let mut totals: Vec<f64> = t.passes.iter().map(|p| p.iter().sum()).collect();
+                    totals.sort_by(f64::total_cmp);
+                    let p95 = totals
+                        .get(((totals.len() as f64 - 1.0) * 0.95).round() as usize)
+                        .copied();
+                    results.push(json!({
+                        "variant": variant,
+                        "encoding": encoding.name(),
+                        "workload": workload.id(),
+                        "material": workload.material(),
+                        "anisotropy": level,
+                        "instances": w.instances,
+                        "draws": w.draws,
+                        "texture_bytes": used.iter().map(|&m| bytes[m]).sum::<u64>(),
+                        "frames": t.frames,
+                        "gpu_ms": t.gpu_ms.map_or(Json::Null, round3),
+                        "gpu_p95_ms": p95.map_or(Json::Null, round3),
+                        "gpu_pass_ms": scene::pass_medians(&viewport.pass_labels(), &t.passes)
+                            .into_iter()
+                            .map(|(l, ms)| (l.to_owned(), round3(ms)))
+                            .collect::<serde_json::Map<_, _>>(),
+                        "prepare_ms": round3(t.prepare_ms),
+                        "encode_ms": round3(t.encode_ms),
+                        "submit_ms": round3(t.submit_ms),
+                        "wall_ms": round3(t.wall_ms),
+                    }));
+                }
                 scene::remove_all(&mut world, placed);
             }
         }

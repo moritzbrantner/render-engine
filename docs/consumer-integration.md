@@ -886,6 +886,7 @@ same values (`packages/three-lighting/quality-profiles.json`; a test on each sid
 | Point lights keeping their shadows, nearest first (`max_shadowed_point_lights`) | 1 | 2 | no limit |
 | Spot lights keeping their shadows, nearest first (`max_shadowed_spot_lights`) | 2 | 4 | no limit |
 | Share of spawns cosmetic emitters keep (`cosmetic_particles`) | 0.25 | 0.5 | 1 |
+| Texture anisotropy, once applied (`texture_anisotropy`, #262) | 4 | 8 | 16 |
 
 ```rust
 use render_engine::quality::QualityProfile;
@@ -895,6 +896,7 @@ for d in &quality.degradations {
     log::info!("render quality: {d}"); // what this device could not do
 }
 quality.apply_particles(&mut world); // once: emitters with `cosmetic: true` spawn fewer
+quality.apply_textures(&mut world); // once: opt-in anisotropic filtering (textures stay at 1 without it)
 // Each frame, after building the scene:
 quality.apply(&mut scene);
 ```

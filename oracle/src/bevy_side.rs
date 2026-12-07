@@ -289,6 +289,8 @@ fn texture_image(t: &TextureData) -> Image {
                 mag_filter: s.mag_filter,
                 min_filter: s.min_filter,
                 mipmap_filter: s.mipmap_filter,
+                // The oracle uploads at the world's default level, 1.
+                anisotropy_clamp: s.anisotropy(1),
                 ..default()
             },
         )),

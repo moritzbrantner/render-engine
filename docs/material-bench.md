@@ -241,3 +241,38 @@ under the studio light and `procedural_materials_low_sun` under the low sun. On 
 | `procedural_materials_low_sun` | lavapipe | 0.0002 / 0.0035 | 0.0002 / 0.0038 | – |
 
 Gates: FLIP mean ≤ 0.005, p99 ≤ 0.05; GPU time ≤ 1.10× Bevy on the hardware adapter.
+
+## Anisotropic filtering (#262)
+
+`Sampler::anisotropy_clamp` (three-lighting: `anisotropyClamp`) sets a texture's anisotropy, and
+`World::set_texture_anisotropy` (`ResolvedQuality::apply_textures`: 4 on low, 8 on medium, 16 on
+high) sets it for every texture without its own; both stay at 1 until the consumer opts in, so
+frames are unchanged ([quality budgets](quality-budgets.md)). `--anisotropy 1,4,8,16` times each
+workload at each level (`?anisotropy=` on the WebGPU page).
+
+```sh
+cargo run --release --example material_bench -- --variant default --workload field --anisotropy 1,4,8,16
+node web/materials/run.mjs chromium webgpu 300 'variant=default&workload=field&anisotropy=1,4,8,16'
+cargo run --release --locked --manifest-path oracle/Cargo.toml -- --only anisotropic_ground
+```
+
+The `field` workload (`default` variant), RTX 3060 Ti, 2026-12-07, median GPU ms per frame and
+the `lit opaque` pass in it (the machine was loaded, load average 14 to 26; evidence, not a gate):
+
+| Level | native rgba8 | native bc7 | WebGPU (Chromium 159) rgba8 | WebGPU bc7 |
+| --- | --- | --- | --- | --- |
+| 1 | 0.568 (lit 0.105) | 0.560 (0.100) | 0.576 (0.096) | 0.582 (0.096) |
+| 4 | 0.608 (0.147) | 0.586 (0.125) | 0.607 (0.125) | 0.595 (0.112) |
+| 8 | 0.630 (0.169) | 0.604 (0.143) | 0.626 (0.145) | 0.611 (0.129) |
+| 16 | 0.663 (0.203) | 0.634 (0.173) | 0.659 (0.177) | 0.638 (0.157) |
+
+At 16 the field's opaque pass costs about 1.7 to 1.9× its trilinear time, under the research
+report's ×2.8 for a full-screen grazing plane (moritzbrantner/shader-lab#42): the field also
+covers sky and near swatches that need no extra taps.
+
+The oracle's `anisotropic_ground` gates it against Bevy (`ImageSamplerDescriptor::anisotropy_clamp`)
+and three.js: the kit's cobbles every metre over a 400 m ground from a 1.7 m eye, at 16.
+
+| Scenario | Adapter | FLIP mean / p99 | three.js mean / p99 | GPU ms render-engine / Bevy |
+| --- | --- | --- | --- | --- |
+| `anisotropic_ground` | RTX 3060 Ti | 0.0005 / 0.0066 | 0.0013 / 0.0092 | 0.158 / 1.258 (0.13×) |

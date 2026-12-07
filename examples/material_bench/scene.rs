@@ -40,6 +40,19 @@ pub const VARIANTS: [&str; 3] = ["default", "2048-normal", "1024"];
 pub const WIDTH: u32 = 1280;
 pub const HEIGHT: u32 = 720;
 pub const FRAMES: u32 = 300;
+
+/// The texture anisotropy levels to time (#262; `World::set_texture_anisotropy`) from a
+/// comma-separated list (`1,4,8,16`); 1 alone, the default sampling, without one.
+pub fn anisotropy_levels(list: Option<&str>) -> Vec<u16> {
+    list.map_or_else(
+        || vec![1],
+        |l| {
+            l.split(',')
+                .map(|n| n.trim().parse().expect("anisotropy levels: 1,4,8,16"))
+                .collect()
+        },
+    )
+}
 /// Swatches are scaled to this many metres a side, so every material covers the same area.
 const CELL: f32 = 4.0;
 /// The `field` workload's grid: `FIELD × FIELD` swatches.

@@ -179,6 +179,7 @@ fn scene_document(
                         wgpu::MipmapFilterMode::Nearest => "nearest",
                         wgpu::MipmapFilterMode::Linear => "linear",
                     },
+                    "anisotropyClamp": s.anisotropy_clamp,
                 },
             })
         })

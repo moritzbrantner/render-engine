@@ -20,6 +20,8 @@ export interface QualitySettings {
   cosmeticParticles: number;
   /** The water effects to draw (`Lighting.waterEffects`, render-engine#229): none on low, all but caustics on medium, all on high. */
   waterEffects: ('localFlow' | 'waves' | 'foam' | 'caustics')[];
+  /** Texture anisotropy (render-engine#262): 4 on low, 8 on medium, 16 on high; set with `applyTextureQuality`. */
+  textureAnisotropy: number;
 }
 
 /** What the device offers (render-engine `Capabilities`). */
@@ -36,6 +38,8 @@ export interface Capabilities {
   maxShadowedPointLights: number;
   /** Most spot lights with shadows. */
   maxShadowedSpotLights: number;
+  /** The `EXT_texture_filter_anisotropic` limit, 1 to 16 (1 without it). */
+  maxAnisotropy: number;
 }
 
 export type Degradation =
@@ -43,7 +47,8 @@ export type Degradation =
   | { kind: 'shadowedLights'; light: 'point' | 'spot'; asked: number; got: number }
   | { kind: 'perFragmentLights' }
   | { kind: 'msaa'; asked: number; got: number }
-  | { kind: 'noSky' };
+  | { kind: 'noSky' }
+  | { kind: 'anisotropy'; asked: number; got: number };
 
 export interface ResolvedQuality {
   profile: QualityProfile;
@@ -97,6 +102,11 @@ export function applyQuality(
  * `ResolvedQuality::apply_particles`); only emitters described `cosmetic: true` spawn fewer.
  */
 export function applyParticleQuality(emitter: { cosmeticScale: number }, resolved: ResolvedQuality): void;
+/**
+ * Sets the profile's texture anisotropy (render-engine `ResolvedQuality::apply_textures`) on
+ * `textureFromData` textures whose sampler has no `anisotropyClamp` and filters linearly.
+ */
+export function applyTextureQuality(textures: Iterable<import('three').Texture>, resolved: ResolvedQuality): void;
 /**
  * `lights` with the shadows of all but the `max` shadowed ones nearest to `eye` left out (equally
  * near ones in list order); `lights` itself when every shadow stays. `Lighting` applies its

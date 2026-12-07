@@ -31,7 +31,7 @@ impl std::fmt::Debug for TextureData {
 }
 
 /// How a texture is sampled (glTF `sampler`, Bevy `ImageSamplerDescriptor`). The default is
-/// glTF's: repeat, trilinear.
+/// glTF's (repeat, trilinear) at the world's anisotropy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sampler {
     pub address_mode_u: wgpu::AddressMode,
@@ -39,6 +39,16 @@ pub struct Sampler {
     pub mag_filter: wgpu::FilterMode,
     pub min_filter: wgpu::FilterMode,
     pub mipmap_filter: wgpu::MipmapFilterMode,
+    /// Most texels averaged along a pixel's footprint, 1 to 16 (wgpu's and Bevy's
+    /// `anisotropy_clamp`; #262): textures seen at grazing angles, ground above all, stay sharp
+    /// towards the horizon instead of blurring into their mean. `None`, the default, follows the
+    /// world's level ([`World::set_texture_anisotropy`](crate::world::World::set_texture_anisotropy):
+    /// 1 until the consumer sets one, for instance from its quality profile with
+    /// [`ResolvedQuality::apply_textures`](crate::quality::ResolvedQuality::apply_textures));
+    /// `Some` overrides it for this texture. Anisotropy needs linear filters: with any `Nearest`
+    /// filter the texture samples at 1, as on a device without anisotropic filtering
+    /// ([`Capabilities::max_anisotropy`](crate::quality::Capabilities::max_anisotropy)).
+    pub anisotropy_clamp: Option<u16>,
 }
 
 impl Default for Sampler {
@@ -49,6 +59,36 @@ impl Default for Sampler {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: None,
+        }
+    }
+}
+
+impl Sampler {
+    /// The anisotropy the sampler is created with under the world's `level`: its own or the
+    /// world's, within 1 to 16, and 1 unless every filter is linear (wgpu's rule).
+    pub fn anisotropy(&self, level: u16) -> u16 {
+        let linear = self.mag_filter == wgpu::FilterMode::Linear
+            && self.min_filter == wgpu::FilterMode::Linear
+            && self.mipmap_filter == wgpu::MipmapFilterMode::Linear;
+        if linear {
+            self.anisotropy_clamp.unwrap_or(level).clamp(1, 16)
+        } else {
+            1
+        }
+    }
+
+    /// The wgpu descriptor at the world's anisotropy `level`.
+    pub fn descriptor(&self, level: u16) -> wgpu::SamplerDescriptor<'static> {
+        wgpu::SamplerDescriptor {
+            label: Some("material texture"),
+            address_mode_u: self.address_mode_u,
+            address_mode_v: self.address_mode_v,
+            mag_filter: self.mag_filter,
+            min_filter: self.min_filter,
+            mipmap_filter: self.mipmap_filter,
+            anisotropy_clamp: self.anisotropy(level),
+            ..Default::default()
         }
     }
 }

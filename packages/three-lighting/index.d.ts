@@ -316,10 +316,18 @@ export interface Sampler {
   magFilter: FilterMode;
   minFilter: FilterMode;
   mipmapFilter: FilterMode;
+  /**
+   * Anisotropic filtering, 1 to 16 (render-engine#262); `null` or absent follows the page's level
+   * (`textureFromData`'s `anisotropy`, `applyTextureQuality`). Needs linear filters.
+   */
+  anisotropyClamp?: number | null;
 }
 
-/** glTF's default: repeat, trilinear. */
+/** glTF's default: repeat, trilinear, the page's anisotropy. */
 export const DEFAULT_SAMPLER: Readonly<Sampler>;
+
+/** The anisotropy `sampler` samples at under the page's `level` (render-engine `Sampler::anisotropy`). */
+export function samplerAnisotropy(sampler: Sampler, level?: number): number;
 
 /**
  * A material texture as render-engine uploads one (`TextureData`): RGBA8 texels, level 0 first,
@@ -333,6 +341,8 @@ export function textureFromData(data: {
   srgb: boolean;
   levels: Uint8Array[];
   sampler?: Sampler;
+  /** The page's texture anisotropy, which a sampler without `anisotropyClamp` follows (default 1). */
+  anisotropy?: number;
 }): DataTexture;
 
 /** Bevy `AlphaMode`. */

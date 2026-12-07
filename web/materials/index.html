@@ -5,11 +5,14 @@
 <script type="module">
   // The WebGPU page of scripts/material-bench.sh (#213): the pinned procedural-materials kit
   // (target/kits/procedural-materials, `bash scripts/fetch-kits.sh procedural-materials`) timed
-  // by `web/examples/material_bench` in every variant, encoding and workload. ?frames=300
+  // by `web/examples/material_bench` in every variant, encoding and workload. ?frames=300;
+  // ?variant=, ?encoding= and ?workload= limit the run, ?anisotropy=1,4,8,16 times each level (#262).
   import init, { combinations, files, run } from './pkg/material_bench.js';
 
   const KIT = '/target/kits/procedural-materials/';
-  const frames = Number(new URLSearchParams(location.search).get('frames') ?? 300);
+  const query = new URLSearchParams(location.search);
+  const frames = Number(query.get('frames') ?? 300);
+  const only = (key, value) => !query.has(key) || query.get(key) === value;
   const out = document.getElementById('out');
   try {
     await init();
@@ -27,9 +30,10 @@
     let result = null;
     const skipped = [];
     for (const [variant, encoding] of JSON.parse(combinations())) {
+      if (!only('variant', variant) || !only('encoding', encoding)) continue;
       let one;
       try {
-        one = JSON.parse(await run(kit, frames, variant, encoding));
+        one = JSON.parse(await run(kit, frames, variant, encoding, query.get('workload') ?? undefined, query.get('anisotropy') ?? undefined));
       } catch (error) {
         skipped.push({ variant, encoding, reason: String(error) });
         continue;
