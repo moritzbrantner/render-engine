@@ -79,6 +79,7 @@ fn identity_changes_nothing_and_a_grade_and_dither_do() {
         world_from_local: Mat4::IDENTITY,
         skin: None,
         shadow: Default::default(),
+        appearance: Default::default(),
     };
     let mut viewport = Viewport::new(gpu.renderer(), 64, 64);
     let frame = |viewport: &mut Viewport| {
