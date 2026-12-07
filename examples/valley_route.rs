@@ -30,6 +30,10 @@
 //!     finer. It refines the worst chunks first and coarsens with a margin, at most two swaps a
 //!     frame each way.
 //!   - Every path starts settled at the first pose.
+//! - `--compact [QUANTUM]`: every mesh in compact vertices (`World::add_compact_mesh`, 16 bytes
+//!   a vertex, positions on a grid of QUANTUM metres, default 1/128). The `source` path keeps a
+//!   full-vertex copy as the image reference, so the error includes the quantization
+//!   (`--no-full-reference` drops it where it would not fit).
 //!
 //! It reports, per tier: generation (worldgen, per chunk and resolution), the hierarchy's
 //! build and upload cost, and per path the measures of `terrain_lod` (`terrain_lod/measure.rs`):
@@ -38,7 +42,7 @@
 //! frame, and the mesh bytes resident.
 //!
 //! `cargo run --release --example valley_route -- [--tier 1m|10m] [--repeats N] [--quick]
-//! [--threads N] [--paths a,b] [--out DIR]` (default both tiers, 3 repeats, out `target/valley_route`;
+//! [--threads N] [--paths a,b] [--compact [QUANTUM]] [--no-full-reference] [--out DIR]` (default both tiers, 3 repeats, out `target/valley_route`;
 //! `--quick` takes every fourth frame and one repeat). Writes `summary.json`, `frames.csv`,
 //! stills at the viewer's still frames and a 2 × 2 video per tier (source, lod / cut-1px,
 //! cut-1px-gpu; with `ffmpeg` on the path).
@@ -142,7 +146,7 @@ struct Variant {
 }
 
 impl Variant {
-    fn new(data: ClusterMeshData) -> Self {
+    fn new(data: ClusterMeshData, storage: Storage) -> Self {
         let parents: std::collections::HashSet<[u32; 5]> = data
             .clusters
             .iter()
@@ -156,7 +160,7 @@ impl Variant {
             .map(|c| c.lod)
             .collect();
         Self {
-            bytes: mesh_bytes(&data.mesh),
+            bytes: storage.bytes(&data.mesh),
             data,
             leaves,
         }
@@ -181,11 +185,15 @@ fn projected(b: &LodBounds, eye: Vec3) -> f32 {
     b.error * pixels_per_unit / (b.center.distance(eye) - b.radius).max(0.3)
 }
 
-/// A chunk in the world: its cluster mesh and its three conventional LOD meshes, with bytes.
+/// A chunk in the world: its cluster mesh and its three conventional LOD meshes (when an LOD
+/// path runs), with bytes.
 struct Chunk {
     coord: ChunkCoord,
     cluster: (MeshId, u64),
-    lod: [(MeshId, u64); 3],
+    /// With `--compact`: the same hierarchy in full vertices, which `source` draws as the
+    /// image reference (unless `--no-full-reference`).
+    reference: Option<(MeshId, u64)>,
+    lod: Option<[(MeshId, u64); 3]>,
     /// Per cluster: its bounds, its parent's and the bytes it would hold on its own (its
     /// indices and the vertices they use), for what a paged cut would need resident.
     pages: Vec<(LodBounds, Option<LodBounds>, u64)>,
@@ -198,6 +206,7 @@ struct Valley {
     units: Vec<Vec<Variant>>,
     material: MaterialId,
     size: f32,
+    storage: Storage,
 }
 
 impl Valley {
@@ -269,9 +278,7 @@ impl<'a> ValleyPath<'a> {
     /// Puts unit `i` at its hierarchy without `drop` levels.
     fn swap(&mut self, world: &mut World, i: usize, drop: usize) {
         let variant = &self.valley.units[i][drop];
-        let mesh = world
-            .add_cluster_mesh(&variant.data)
-            .expect("a valid hierarchy");
+        let mesh = self.valley.storage.add_cluster(world, &variant.data);
         if let Some(old) = self.stream[i].1 {
             world.remove_mesh(old);
         }
@@ -310,7 +317,9 @@ impl<'a> ValleyPath<'a> {
 
     fn mesh(&self, chunk: &Chunk) -> (MeshId, u64) {
         match self.kind {
-            Kind::Lod { fine } => chunk.lod[self.valley.band(chunk.coord, self.eye, fine)],
+            Kind::Lod { fine } => chunk.lod.expect("LOD meshes for an LOD path")
+                [self.valley.band(chunk.coord, self.eye, fine)],
+            Kind::Source => chunk.reference.unwrap_or(chunk.cluster),
             _ => chunk.cluster,
         }
     }
@@ -423,8 +432,37 @@ fn add_skirts(mesh: &mut MeshData, resolution: u32) {
     }
 }
 
-fn mesh_bytes(mesh: &MeshData) -> u64 {
-    mesh.positions.len() as u64 * 64 + mesh.indices.len() as u64 * 4
+/// How the harness stores every mesh: full vertices, or compact ones on a grid of `quantum`
+/// metres (`--compact`, `World::add_compact_mesh`).
+#[derive(Clone, Copy)]
+struct Storage {
+    quantum: Option<f32>,
+}
+
+impl Storage {
+    /// The engine's bytes for `mesh`: 64 a vertex (16 compact) and 4 an index.
+    fn bytes(self, mesh: &MeshData) -> u64 {
+        mesh.positions.len() as u64 * self.vertex_bytes() + mesh.indices.len() as u64 * 4
+    }
+
+    fn vertex_bytes(self) -> u64 {
+        if self.quantum.is_some() { 16 } else { 64 }
+    }
+
+    fn add(self, world: &mut World, mesh: &MeshData) -> MeshId {
+        match self.quantum {
+            Some(q) => world.add_compact_mesh(mesh, q).expect("a compact mesh"),
+            None => world.add_mesh(mesh),
+        }
+    }
+
+    fn add_cluster(self, world: &mut World, data: &ClusterMeshData) -> MeshId {
+        match self.quantum {
+            Some(q) => world.add_compact_cluster_mesh(data, q),
+            None => world.add_cluster_mesh(data),
+        }
+        .expect("a valid hierarchy")
+    }
 }
 
 /// About 8 cells a cluster side: the cluster size whose quadtree splits `cells` evenly
@@ -438,7 +476,8 @@ fn cluster_cells(cells: u32) -> u32 {
 struct Built {
     index: usize,
     cluster: ClusterMeshData,
-    lod: [MeshData; 3],
+    /// Only when an LOD path runs.
+    lod: Option<[MeshData; 3]>,
     /// Generation per resolution (full, half, quarter) and the hierarchy's build, ms.
     generate_ms: [f64; 3],
     build_ms: f64,
@@ -452,12 +491,14 @@ fn build_chunk(
     world: WorldConfig,
     coord: ChunkCoord,
     resolution: u32,
-    tiles: u32,
+    tiles: Option<u32>,
+    need_lod: bool,
     index: usize,
 ) -> Built {
     let size = ChunkConfig::DEMO.size;
     let mut generate_ms = [0.0; 3];
-    let mut details = [resolution, resolution / 2, resolution / 4]
+    let bands = if need_lod { 3 } else { 1 };
+    let mut details = [resolution, resolution / 2, resolution / 4][..bands]
         .iter()
         .enumerate()
         .map(|(band, &r)| {
@@ -484,11 +525,12 @@ fn build_chunk(
     let t = Instant::now();
     // The streamed path's units: `tiles × tiles` tiles of the chunk, each its own grid (their
     // borders shared at the source resolution), with every depth of its hierarchy.
+    let tiles = tiles.unwrap_or(0);
     assert!(
-        resolution.is_multiple_of(tiles),
+        tiles == 0 || resolution.is_multiple_of(tiles),
         "tiles must split the chunk evenly"
     );
-    let (side, cells) = (resolution + 1, resolution / tiles);
+    let (side, cells) = (resolution + 1, resolution / tiles.max(1));
     let mut units = Vec::new();
     for tz in 0..tiles {
         for tx in 0..tiles {
@@ -519,7 +561,7 @@ fn build_chunk(
     Built {
         index,
         cluster,
-        lod: [(); 3].map(|_| lod.next().expect("three bands")),
+        lod: need_lod.then(|| [(); 3].map(|_| lod.next().expect("three bands"))),
         generate_ms,
         build_ms,
         tiles: units,
@@ -691,6 +733,26 @@ fn main() {
     // `--paths a,b`: only these (and `source`, the reference).
     let only: Option<Vec<String>> =
         flag("--paths").map(|p| p.split(',').map(str::to_owned).collect());
+    let selected =
+        |name: &str| name == "source" || only.as_ref().is_none_or(|o| o.iter().any(|p| p == name));
+    // Only what the selected paths draw is generated and uploaded.
+    let need_lod = PATHS
+        .iter()
+        .any(|(name, kind)| matches!(kind, Kind::Lod { .. }) && selected(name));
+    let tiles = PATHS
+        .iter()
+        .any(|(name, kind)| *kind == Kind::Streamed && selected(name))
+        .then_some(stream_tiles);
+    // `--compact [QUANTUM]`: every mesh in compact vertices (default 1/128 m: a chunk's
+    // height spans up to about 450 m, within 65 535 quanta).
+    let storage = Storage {
+        quantum: args.iter().position(|a| a == "--compact").map(|i| {
+            args.get(i + 1)
+                .and_then(|q| q.parse().ok())
+                .unwrap_or(1.0 / 128.0)
+        }),
+    };
+    let full_reference = !args.iter().any(|a| a == "--no-full-reference");
     std::fs::create_dir_all(&out).expect("output directory");
 
     let gpu = Headless::new().expect("a wgpu adapter");
@@ -750,7 +812,8 @@ fn main() {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(&coord) = coords.get(i) else { break };
-                        let built = build_chunk(world_config, coord, resolution, stream_tiles, i);
+                        let built =
+                            build_chunk(world_config, coord, resolution, tiles, need_lod, i);
                         if send.send(built).is_err() {
                             break;
                         }
@@ -759,7 +822,8 @@ fn main() {
             }
             drop(send);
             for built in receive {
-                for (band, ms) in built.generate_ms.iter().enumerate() {
+                let bands = if built.lod.is_some() { 3 } else { 1 };
+                for (band, ms) in built.generate_ms.iter().enumerate().take(bands) {
                     generate[band].push(*ms);
                 }
                 build.push(built.build_ms);
@@ -767,25 +831,33 @@ fn main() {
                 clusters += built.cluster.clusters.len();
                 cluster_triangles += built.cluster.mesh.indices.len() as u64 / 3;
                 let t = Instant::now();
-                let cluster = world
-                    .add_cluster_mesh(&built.cluster)
-                    .expect("a valid hierarchy");
-                let lod = [0, 1, 2].map(|band| {
-                    let m = &built.lod[band];
-                    lod_bytes[band] += mesh_bytes(m);
-                    (world.add_mesh(m), mesh_bytes(m))
+                let cluster = storage.add_cluster(&mut world, &built.cluster);
+                let reference = (storage.quantum.is_some() && full_reference).then(|| {
+                    let full = Storage { quantum: None };
+                    (
+                        full.add_cluster(&mut world, &built.cluster),
+                        full.bytes(&built.cluster.mesh),
+                    )
+                });
+                let lod = built.lod.as_ref().map(|meshes| {
+                    [0, 1, 2].map(|band| {
+                        let m = &meshes[band];
+                        lod_bytes[band] += storage.bytes(m);
+                        (storage.add(&mut world, m), storage.bytes(m))
+                    })
                 });
                 upload_ms.push(t.elapsed().as_secs_f64() * 1e3);
                 chunks[built.index] = Some(Chunk {
                     coord: coords[built.index],
-                    cluster: (cluster, mesh_bytes(&built.cluster.mesh)),
+                    cluster: (cluster, storage.bytes(&built.cluster.mesh)),
+                    reference,
                     lod,
-                    pages: pages(&built.cluster),
+                    pages: pages(&built.cluster, storage),
                 });
                 units[built.index] = built
                     .tiles
                     .into_iter()
-                    .map(|v| v.into_iter().map(Variant::new).collect())
+                    .map(|v| v.into_iter().map(|d| Variant::new(d, storage)).collect())
                     .collect();
             }
         });
@@ -798,6 +870,7 @@ fn main() {
             units: units.into_iter().flatten().collect(),
             material,
             size: ChunkConfig::DEMO.size,
+            storage,
         };
         let cluster_bytes: u64 = valley.chunks.iter().map(|c| c.cluster.1).sum();
         eprintln!(
@@ -982,6 +1055,7 @@ fn main() {
         "width": WIDTH,
         "height": HEIGHT,
         "quick": quick,
+        "compactQuantum": storage.quantum,
         "seed": SEED,
         "tiers": report_tiers,
     });
@@ -994,13 +1068,13 @@ fn main() {
 
 /// Per cluster of a hierarchy: its bounds, its parent's and the bytes it would hold as a page of
 /// its own (its indices and the vertices they use, at the engine's 64 bytes a vertex).
-fn pages(data: &ClusterMeshData) -> Vec<(LodBounds, Option<LodBounds>, u64)> {
+fn pages(data: &ClusterMeshData, storage: Storage) -> Vec<(LodBounds, Option<LodBounds>, u64)> {
     data.clusters
         .iter()
         .map(|c| {
             let indices = &data.mesh.indices[c.indices.start as usize..c.indices.end as usize];
             let vertices: std::collections::HashSet<u32> = indices.iter().copied().collect();
-            let bytes = indices.len() as u64 * 4 + vertices.len() as u64 * 64;
+            let bytes = indices.len() as u64 * 4 + vertices.len() as u64 * storage.vertex_bytes();
             (c.lod, c.parent, bytes)
         })
         .collect()
