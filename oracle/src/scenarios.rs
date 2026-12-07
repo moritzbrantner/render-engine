@@ -104,7 +104,7 @@ impl Feature {
             Feature::Culling => &[30],
             Feature::Skinning => &[36],
             Feature::Overlay => &[103],
-            Feature::Foliage => &[],
+            Feature::Foliage => &[280],
         }
     }
 
