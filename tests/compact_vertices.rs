@@ -245,54 +245,74 @@ fn neighbours_sharing_a_quantum_meet_without_cracks() {
 }
 
 #[test]
-fn a_compact_cluster_mesh_draws_the_same_cut_selected_either_way() {
+fn a_compact_cluster_mesh_draws_the_full_meshs_cut_selected_either_way() {
     let Some(gpu) = gpu() else { return };
-    let mut world = World::new(gpu.renderer());
+    let renderer = gpu.renderer();
+    let mut world = World::new(renderer);
     let material = world.add_material(&StandardMaterial::default());
     let mut data = heightfield::build(8, 3, 0.5);
     coloured(&mut data);
     let full = world.add_cluster_mesh(&data).unwrap();
     let compact = world.add_compact_cluster_mesh(&data, QUANTUM).unwrap();
     let view = scene(Vec3::new(0.0, 5.0, 20.0), Vec3::new(0.0, 2.0, -10.0));
-    let cut = |v: &mut Viewport| v.set_virtual_geometry(VirtualGeometry::Cut { pixels: 2.0 });
-    let m = Mat4::from_scale(Vec3::new(1.0, 1.5, 1.0));
-    let reference = render(&gpu, &world, &view, &[at(full, material, m)], cut);
-    let mut viewport = Viewport::new(gpu.renderer(), SIZE, SIZE);
-    cut(&mut viewport);
-    let frame = gpu
-        .render(&mut viewport, &world, &view, &[at(compact, material, m)])
-        .unwrap();
-    let work = viewport.work();
-    assert!(work.virtual_clusters > 0);
-    assert!(
-        work.virtual_triangles < 64 * 64 * 2,
-        "a cut, not the source"
-    );
-    assert_eq!(holes(&frame), 0, "cracks in the compact cut");
-    let share = off(&reference, &frame, 8);
-    assert!(
-        share < 0.01,
-        "{:.3} % of pixels off the full cut",
-        share * 100.0
-    );
-    let renderer = gpu.renderer();
-    let mut on_gpu = Viewport::new(renderer, SIZE, SIZE);
-    cut(&mut on_gpu);
-    if on_gpu
-        .set_cut_selection(renderer, CutSelection::Gpu)
-        .is_err()
-    {
-        eprintln!("skipped: no GPU cut selection on this device");
-        return;
+    // Several instances, scaled, turned and placed, some partly off the camera, so selection
+    // and per-view culling both depend on each instance's transform.
+    let placements = [
+        Mat4::from_scale(Vec3::new(1.0, 1.5, 1.0)),
+        Mat4::from_scale_rotation_translation(
+            Vec3::splat(1.3),
+            Quat::from_rotation_y(2.4),
+            Vec3::new(-30.0, -1.0, -20.0),
+        ),
+        Mat4::from_translation(Vec3::new(31.0, 0.5, -6.0)),
+        Mat4::from_translation(Vec3::new(0.0, 0.0, -45.0)),
+    ];
+    let of = |mesh| placements.map(|m| at(mesh, material, m));
+    for selection in [CutSelection::Cpu, CutSelection::Gpu] {
+        let draw = |mesh| {
+            let mut viewport = Viewport::new(renderer, SIZE, SIZE);
+            viewport.set_virtual_geometry(VirtualGeometry::Cut { pixels: 2.0 });
+            viewport.set_cut_selection(renderer, selection).ok()?;
+            let frame = gpu.render(&mut viewport, &world, &view, &of(mesh)).unwrap();
+            let drawn = pollster::block_on(renderer.read_gpu_cut(&viewport));
+            Some((frame, viewport.work(), drawn))
+        };
+        let Some((reference, full_work, full_drawn)) = draw(full) else {
+            eprintln!("skipped: no GPU cut selection on this device");
+            continue;
+        };
+        let (frame, work, drawn) = draw(compact).expect("as the full mesh");
+        // The same cut: the compact mesh keeps the hierarchy's own coordinates.
+        assert_eq!(
+            (
+                work.virtual_clusters,
+                work.virtual_triangles,
+                work.cpu_triangles,
+                work.cpu_shadow_triangles
+            ),
+            (
+                full_work.virtual_clusters,
+                full_work.virtual_triangles,
+                full_work.cpu_triangles,
+                full_work.cpu_shadow_triangles
+            ),
+            "{selection:?}"
+        );
+        let triangles = |views: &Option<Vec<render_engine::renderer::GpuCutView>>| {
+            views
+                .as_ref()
+                .map(|v| v.iter().map(|v| v.triangles).collect::<Vec<_>>())
+        };
+        assert_eq!(triangles(&drawn), triangles(&full_drawn), "{selection:?}");
+        assert!(work.virtual_clusters > 0 || drawn.is_some());
+        assert_eq!(holes(&frame), 0, "{selection:?}: cracks in the compact cut");
+        let share = off(&reference, &frame, 8);
+        assert!(
+            share < 0.01,
+            "{selection:?}: {:.3} % of pixels off the full cut",
+            share * 100.0
+        );
     }
-    let gpu_frame = gpu
-        .render(&mut on_gpu, &world, &view, &[at(compact, material, m)])
-        .unwrap();
-    assert_eq!(
-        off(&frame, &gpu_frame, 0),
-        0.0,
-        "the compute pass's cut differs"
-    );
 }
 
 #[test]

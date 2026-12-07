@@ -888,7 +888,13 @@ fn write_instances(
     frame_keys.clear();
     for &slot in &retained.blended {
         let mut key = retained.key(slot);
-        key.view_z = (view_from_world * retained.data[slot as usize].world_from_local.w_axis).z;
+        // The instance's origin, a compact mesh's quantization undone (`crate::compact`).
+        let row = retained.data[slot as usize].world_from_local;
+        let origin = world
+            .mesh(key.mesh)
+            .compact
+            .map_or(row.w_axis, |q| (row * q.inverse()).w_axis);
+        key.view_z = (view_from_world * origin).z;
         frame_keys.push(key);
     }
     let listed_data = &mut viewport.instance_data;
@@ -1011,11 +1017,19 @@ fn write_instances(
                 .clusters
                 .as_ref()
                 .expect("a cluster mesh");
-            let world_from_local = if key.index < first_listed {
+            let row = if key.index < first_listed {
                 retained.data[key.index as usize].world_from_local
             } else {
                 listed_data[(key.index - first_listed) as usize].world_from_local
             };
+            // The cut's bounds are in the mesh's own coordinates: undo a compact mesh's
+            // quantization, which its row carries (`crate::compact`).
+            let world_from_local = world
+                .mesh(key.mesh)
+                .compact
+                .map_or(row, |local_from_quantized| {
+                    row * local_from_quantized.inverse()
+                });
             virtual_work.2 += table.source_triangles;
             // With `CutSelection::Gpu`, the compute pass selects and culls instead: an instance
             // is a row of its table, and the instances of one mesh, material and face one group,
