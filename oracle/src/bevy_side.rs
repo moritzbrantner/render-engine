@@ -392,6 +392,8 @@ fn frame_gpu_ms(store: &DiagnosticsStore) -> Option<(f64, Vec<String>)> {
 struct Effects {
     bloom: Option<render_engine::renderer::Bloom>,
     ssao: Option<render_engine::renderer::AmbientOcclusion>,
+    /// `scenarios::color_grading_settings` (#275): the grading and whether to deband.
+    grading: Option<(render_engine::grading::ColorGrading, bool)>,
 }
 
 pub fn run(scenario: Scenario, timed_frames: u32) -> BevyRun {
@@ -399,6 +401,7 @@ pub fn run(scenario: Scenario, timed_frames: u32) -> BevyRun {
     let (width, height) = (scenario.width, scenario.height);
     let bloom = crate::scenarios::bloom_settings(scenario.name);
     let ssao = crate::scenarios::ssao_settings(scenario.name);
+    let grading = crate::scenarios::color_grading_settings(scenario.name);
     let Scenario {
         scene,
         objects,
@@ -419,7 +422,11 @@ pub fn run(scenario: Scenario, timed_frames: u32) -> BevyRun {
             &objects,
             &assets,
             None,
-            Effects { bloom, ssao },
+            Effects {
+                bloom,
+                ssao,
+                grading,
+            },
         );
     })
     .add_systems(Update, drive);
@@ -514,7 +521,11 @@ impl SceneSet<'_, '_> {
         objects: &[crate::content::MeshInstance],
         assets: &crate::content::Assets,
         mode: Option<OcclusionMode>,
-        Effects { bloom, ssao }: Effects,
+        Effects {
+            bloom,
+            ssao,
+            grading,
+        }: Effects,
     ) -> Vec<Handle<Image>> {
         let SceneSet {
             commands,
@@ -590,6 +601,33 @@ impl SceneSet<'_, '_> {
                 max_mip_dimension: b.max_mip_dimension,
                 scale: Vec2::ONE,
             });
+        }
+        if let Some((g, dither)) = grading {
+            // Colour grading (#275): Bevy's own, field by field.
+            use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
+            let section = |s: render_engine::grading::ColorGradingSection| ColorGradingSection {
+                saturation: s.saturation,
+                contrast: s.contrast,
+                gamma: s.gamma,
+                gain: s.gain,
+                lift: s.lift,
+            };
+            camera.insert(ColorGrading {
+                global: ColorGradingGlobal {
+                    exposure: g.global.exposure,
+                    temperature: g.global.temperature,
+                    tint: g.global.tint,
+                    hue: g.global.hue,
+                    post_saturation: g.global.post_saturation,
+                    midtones_range: g.global.midtones_range.x..g.global.midtones_range.y,
+                },
+                shadows: section(g.shadows),
+                midtones: section(g.midtones),
+                highlights: section(g.highlights),
+            });
+            if dither {
+                camera.insert(DebandDither::Enabled);
+            }
         }
         if let Some(a) = ssao {
             use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};

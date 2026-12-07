@@ -23,6 +23,7 @@ pub fn find(name: &str) -> Option<Scenario> {
     }
     let mut all = Vec::new();
     all.extend(scenarios::tonemap_range());
+    all.extend(scenarios::color_grading());
     all.extend(scenarios::ibl_materials());
     all.extend(scenarios::fog_modes());
     all.extend(scenarios::point_spot());

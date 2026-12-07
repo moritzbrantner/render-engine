@@ -6,6 +6,7 @@
 // cube maps are looked up with z negated (Bevy's left-handed cube maps); everything is linear
 // exposed HDR until the tone-mapping pass.
 
+import { gradingShading } from './grading.js';
 import { samplingShading, samplingShadowVertex } from './sampling.js';
 import { wearShading, wearVertexDeclarations, wearVertexMain } from './wear.js';
 
@@ -1625,6 +1626,7 @@ uniform highp sampler3D lutTexture;
 // 0: ACES fitted, 1: Tony McMapface, 2: AgX.
 uniform int method;
 layout(location = 0) out highp vec4 fragColor;
+${gradingShading}
 
 vec3 sampleLut(vec3 p) {
     return textureLod(lutTexture, p, 0.0).rgb;
@@ -1669,6 +1671,8 @@ void main() {
     // Premultiplied by alpha (below 1 only with Lighting.clearAlpha): tone map the straight colour.
     float alpha = clamp(hdr.a, 0.0, 1.0);
     vec3 color = alpha > 0.0 ? max(hdr.rgb, vec3(0.0)) / alpha : vec3(0.0);
+    // Colour grading (#275) before the operator.
+    color = gradeBeforeToneMapping(color);
     vec3 outColor;
     if (method == 0) {
         outColor = ACESFilmicToneMapping(color);
@@ -1678,7 +1682,8 @@ void main() {
         outColor = tonyMcMapface(color);
     }
     float luma = bevyLuminance(outColor);
-    outColor = mix(vec3(luma), outColor, vec3(1.0));
+    outColor = mix(vec3(luma), outColor, vec3(gradingPostSaturation));
+    outColor = debandDither(outColor, gl_FragCoord.xy);
     fragColor = vec4(outColor, alpha);
 }
 `;

@@ -168,6 +168,8 @@ export async function renderScenario(base, timedFrames = 0, quality = null) {
   lighting.clearColor = doc.clearColor;
   lighting.ev100 = c.ev100;
   lighting.tonemapping = c.tonemapping;
+  if (doc.colorGrading) lighting.colorGrading = doc.colorGrading;
+  lighting.debandDither = Boolean(doc.debandDither);
   lighting.shadowFilter = c.shadowFilter;
   lighting.sun = doc.sun;
   if (resolved) applyQuality(lighting, resolved);

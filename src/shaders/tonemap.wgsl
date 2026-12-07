@@ -2,8 +2,8 @@
 // target, which the blit pass copies into the (sRGB) output.
 //
 // Ported from Bevy 0.20 `bevy_core_pipeline` (`tonemapping.wesl`, `tonemapping_frag.wesl`), MIT or
-// Apache-2.0, see `src/luts/README.md`. Bevy's default colour grading is the identity and
-// `DebandDither` stays off, so only the operators are ported. The LUTs are Bevy's own files.
+// Apache-2.0, see `src/luts/README.md`, with Bevy's colour grading and deband dither (#275,
+// `grading.rs`; the identity and no dither by default). The LUTs are Bevy's own files.
 
 // 0: ACES fitted, 1: Tony McMapface, 2: AgX (`scene::Tonemapping`).
 override METHOD: u32 = 1u;
@@ -11,6 +11,100 @@ override METHOD: u32 = 1u;
 @group(0) @binding(0) var hdr_texture: texture_2d<f32>;
 @group(0) @binding(1) var lut_texture: texture_3d<f32>;
 @group(0) @binding(2) var lut_sampler: sampler;
+
+// Colour grading and debanding (#275, `grading::GradingUniform`): Bevy's `ColorGradingUniform`,
+// its pipeline keys as flags (hue rotation, white balance, sectional grading, deband dither).
+struct Grading {
+    balance: mat3x3<f32>,
+    saturation: vec4<f32>,
+    contrast: vec4<f32>,
+    gamma: vec4<f32>,
+    gain: vec4<f32>,
+    lift: vec4<f32>,
+    // x, y the midtones range, z exposure (stops), w hue (radians).
+    global: vec4<f32>,
+    // x the post-tone-mapping saturation.
+    post: vec4<f32>,
+    flags: vec4<u32>,
+}
+@group(0) @binding(3) var<uniform> grading: Grading;
+
+const PI_2: f32 = 6.283185307179586;
+const FRAC_PI_3: f32 = 1.0471975512;
+const LEVEL_MARGIN: f32 = 0.1;
+const LEVEL_MARGIN_DIV: f32 = 0.5 / LEVEL_MARGIN;
+
+// Bevy `powsafe`.
+fn powsafe(color: vec3<f32>, power: f32) -> vec3<f32> {
+    return pow(abs(color), vec3(power)) * sign(color);
+}
+
+// Bevy `hsv_to_rgb` and `rgb_to_hsv` (`color_operations.wesl`).
+fn hsv_to_rgb(hsv: vec3<f32>) -> vec3<f32> {
+    let n = vec3(5.0, 3.0, 1.0);
+    let k = (n + hsv.x / FRAC_PI_3) % 6.0;
+    return hsv.z - hsv.z * hsv.y * max(vec3(0.0), min(k, min(4.0 - k, vec3(1.0))));
+}
+
+fn rgb_to_hsv(rgb: vec3<f32>) -> vec3<f32> {
+    let x_max = max(rgb.r, max(rgb.g, rgb.b));
+    let x_min = min(rgb.r, min(rgb.g, rgb.b));
+    let c = x_max - x_min;
+    var swizzle = vec3<f32>(0.0);
+    if (x_max == rgb.r) {
+        swizzle = vec3(rgb.gb, 0.0);
+    } else if (x_max == rgb.g) {
+        swizzle = vec3(rgb.br, 2.0);
+    } else {
+        swizzle = vec3(rgb.rg, 4.0);
+    }
+    let h = FRAC_PI_3 * fract(((swizzle.x - swizzle.y) / c + swizzle.z) / 6.0) * 6.0;
+    var s = 0.0;
+    if (x_max > 0.0) {
+        s = c / x_max;
+    }
+    return vec3(h, s, x_max);
+}
+
+// Bevy `sectional_color_grading`: shadows, midtones and highlights blended by level, each its
+// saturation, contrast and ASC CDL, then the exposure.
+fn sectional_color_grading(in: vec3<f32>) -> vec3<f32> {
+    var color = in;
+    let level = (color.r + color.g + color.b) / 3.0;
+    var levels = vec3(0.0);
+    let midtone_range = grading.global.xy;
+    if (level < midtone_range.x - LEVEL_MARGIN) {
+        levels.x = 1.0;
+    } else if (level < midtone_range.x + LEVEL_MARGIN) {
+        levels.y = ((level - midtone_range.x) * LEVEL_MARGIN_DIV) + 0.5;
+        levels.z = 1.0 - levels.y;
+    } else if (level < midtone_range.y - LEVEL_MARGIN) {
+        levels.y = 1.0;
+    } else if (level < midtone_range.y + LEVEL_MARGIN) {
+        levels.z = ((level - midtone_range.y) * LEVEL_MARGIN_DIV) + 0.5;
+        levels.y = 1.0 - levels.z;
+    } else {
+        levels.z = 1.0;
+    }
+    let contrast = dot(levels, grading.contrast.xyz);
+    let saturation = dot(levels, grading.saturation.xyz);
+    let gamma = dot(levels, grading.gamma.xyz);
+    let gain = dot(levels, grading.gain.xyz);
+    let lift = dot(levels, grading.lift.xyz);
+    let luma = luminance(color);
+    color = luma + saturation * (color - luma);
+    color = 0.5 + (color - 0.5) * contrast;
+    color = powsafe(color * gain + lift, 1.0 / gamma);
+    color = color * powsafe(vec3(2.0), grading.global.z);
+    return max(color, vec3(0.0));
+}
+
+// Bevy `screen_space_dither` (Vlachos, GDC 2015).
+fn screen_space_dither(frag_coord: vec2<f32>) -> vec3<f32> {
+    var dither = vec3<f32>(dot(vec2<f32>(171.0, 231.0), frag_coord)).xxx;
+    dither = fract(dither.rgb / vec3<f32>(103.0, 71.0, 97.0));
+    return (dither - 0.5) / 255.0;
+}
 
 @vertex
 fn tonemap_vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -92,23 +186,43 @@ fn agx(color: vec3<f32>) -> vec3<f32> {
     return apply_lut_3d(agx_log(color), 32.0);
 }
 
-fn tonemap(hdr: vec4<f32>) -> vec4<f32> {
-    let color = max(hdr.rgb, vec3(0.0));
+// Bevy `tone_mapping` with its colour grading (#275), then the deband dither of
+// `tonemapping_frag.wesl` at `position`.
+fn tonemap(hdr: vec4<f32>, position: vec2<f32>) -> vec4<f32> {
+    var color = max(hdr.rgb, vec3(0.0));
+    if (grading.flags.x != 0u) {
+        var hsv = rgb_to_hsv(color);
+        hsv.r = (hsv.r + grading.global.w) % PI_2;
+        color = hsv_to_rgb(hsv);
+    }
+    if (grading.flags.y != 0u) {
+        color = max(grading.balance * color, vec3(0.0));
+    }
+    if (grading.flags.z != 0u) {
+        color = sectional_color_grading(color);
+    } else {
+        color = color * powsafe(vec3(2.0), grading.global.z);
+    }
     var out: vec3<f32>;
     switch METHOD {
         case 0u: { out = aces_fitted(color); }
         case 2u: { out = agx(color); }
         default: { out = tony_mc_mapface(color); }
     }
-    // Bevy's post-tonemapping saturation at its default of 1.
+    // Bevy's post-tonemapping saturation.
     let luma = luminance(out);
-    out = mix(vec3(luma), out, vec3(1.0));
+    out = mix(vec3(luma), out, vec3(grading.post.x));
+    if (grading.flags.w != 0u) {
+        out = powsafe(out, 1.0 / 2.2);
+        out = out + screen_space_dither(position);
+        out = powsafe(out, 2.2);
+    }
     return vec4(out, hdr.a);
 }
 
 @fragment
 fn tonemap_fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    return tonemap(textureLoad(hdr_texture, vec2<i32>(position.xy), 0));
+    return tonemap(textureLoad(hdr_texture, vec2<i32>(position.xy), 0), position.xy);
 }
 
 // A scene rendered below the output's size (`Viewport::set_render_scale`, #203): the HDR frame
@@ -127,7 +241,7 @@ fn tonemap_scaled_vs(@builtin(vertex_index) index: u32) -> Scaled {
 
 @fragment
 fn tonemap_scaled_fs(in: Scaled) -> @location(0) vec4<f32> {
-    return tonemap(textureSampleLevel(hdr_texture, lut_sampler, in.uv, 0.0));
+    return tonemap(textureSampleLevel(hdr_texture, lut_sampler, in.uv, 0.0), in.position.xy);
 }
 
 // --- Blit (Bevy's upscaling node, `blit.wesl`) ---

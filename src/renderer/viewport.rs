@@ -94,6 +94,12 @@ pub struct Viewport {
     pub(super) render_height: u32,
     /// Which water effects (#229) the frame draws (`set_water_effects`).
     pub(super) water_effects: crate::material::WaterEffects,
+    /// The colour grading and deband dither (#275, `set_color_grading`, `set_deband_dither`),
+    /// their uniform, and whether it needs writing at the next `prepare`.
+    pub(super) color_grading: crate::grading::ColorGrading,
+    pub(super) deband_dither: bool,
+    pub(super) grading_buffer: wgpu::Buffer,
+    pub(super) grading_stale: bool,
     pub(super) targets: Targets,
     /// The tone-mapping bind group for the operator it was built for.
     pub(super) tonemap: Option<(Tonemapping, wgpu::BindGroup)>,
@@ -603,6 +609,15 @@ impl Viewport {
             render_width: width,
             render_height: height,
             water_effects: crate::material::WaterEffects::ALL,
+            color_grading: crate::grading::ColorGrading::default(),
+            deband_dither: false,
+            grading_buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("colour grading"),
+                size: std::mem::size_of::<crate::grading::GradingUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            grading_stale: true,
             targets: Targets::new(renderer, (width, height), (width, height)),
             tonemap: None,
             frame_buffer: device.create_buffer(&wgpu::BufferDescriptor {
@@ -788,6 +803,33 @@ impl Viewport {
     /// The water effects [`Viewport::set_water_effects`] set.
     pub fn water_effects(&self) -> crate::material::WaterEffects {
         self.water_effects
+    }
+
+    /// How the tone-mapping pass grades the frame (#275; Bevy's `ColorGrading`): white balance,
+    /// hue, exposure and per-section saturation, contrast, lift, gamma and gain before tone
+    /// mapping, saturation after. The default is the identity. Takes effect at the next
+    /// [`Renderer::prepare`]; set it per frame to follow the time of day
+    /// ([`ColorGrading::lerp`](crate::grading::ColorGrading::lerp)).
+    pub fn set_color_grading(&mut self, grading: crate::grading::ColorGrading) {
+        self.grading_stale |= grading != self.color_grading;
+        self.color_grading = grading;
+    }
+
+    /// The grading [`Viewport::set_color_grading`] set.
+    pub fn color_grading(&self) -> crate::grading::ColorGrading {
+        self.color_grading
+    }
+
+    /// Dithers the tone-mapped frame against banding in skies, fog and dark gradients (#275;
+    /// Bevy's `DebandDither::Enabled`): ±½ of an 8-bit step in gamma space. Off by default.
+    pub fn set_deband_dither(&mut self, on: bool) {
+        self.grading_stale |= on != self.deband_dither;
+        self.deband_dither = on;
+    }
+
+    /// Whether [`Viewport::set_deband_dither`] is on.
+    pub fn deband_dither(&self) -> bool {
+        self.deband_dither
     }
 
     /// The body of water the camera is in or next to (#230), from the consumer's own geography;

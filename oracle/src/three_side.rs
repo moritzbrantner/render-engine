@@ -370,10 +370,38 @@ fn scene_document(
             "environmentIntensity": s.environment_intensity,
         })
     });
+    // Colour grading (#275): Lighting.colorGrading and debandDither.
+    let grading = crate::scenarios::color_grading_settings(name);
+    let section = |s: render_engine::grading::ColorGradingSection| {
+        json!({
+            "saturation": s.saturation,
+            "contrast": s.contrast,
+            "gamma": s.gamma,
+            "gain": s.gain,
+            "lift": s.lift,
+        })
+    };
+    let color_grading = grading.map(|(g, _)| {
+        json!({
+            "global": {
+                "exposure": g.global.exposure,
+                "temperature": g.global.temperature,
+                "tint": g.global.tint,
+                "hue": g.global.hue,
+                "postSaturation": g.global.post_saturation,
+                "midtonesRange": [g.global.midtones_range.x, g.global.midtones_range.y],
+            },
+            "shadows": section(g.shadows),
+            "midtones": section(g.midtones),
+            "highlights": section(g.highlights),
+        })
+    });
     let doc = json!({
         "name": name,
         "width": width,
         "height": height,
+        "colorGrading": color_grading,
+        "debandDither": grading.is_some_and(|(_, dither)| dither),
         "camera": {
             "eye": v3(cam.eye),
             "target": v3(cam.target),
