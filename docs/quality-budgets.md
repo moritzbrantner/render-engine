@@ -13,6 +13,7 @@ second renderer. `high` stays the default and keeps every frame the oracle gates
 | Shadowed point lights (`max_shadowed_point_lights`) | 1 | 2 | no limit |
 | Shadowed spot lights (`max_shadowed_spot_lights`) | 2 | 4 | no limit |
 | Share of cosmetic particle spawns kept (`cosmetic_particles`) | 0.25 | 0.5 | 1 |
+| Texture anisotropy (`texture_anisotropy`, #262) | 4 | 8 | 16 |
 
 - **Shadowed lights.** Each frame, `ResolvedQuality::apply` (three-lighting: `Lighting`, with the
   budgets `applyQuality` sets) keeps the shadows of the shadowed lights nearest to the camera.
@@ -31,6 +32,17 @@ second renderer. `high` stays the default and keeps every frame the oracle gates
   spawns that share of each burst, then of its spawner's count, carrying the fraction from step
   to step. At 0.25, one spawn a step becomes one every fourth step. Emitters not marked cosmetic,
   the seed chain and consumer-fed particles (`set_particles`) are untouched.
+- **Texture anisotropy** (#262). `ResolvedQuality::apply_textures` sets
+  `World::set_texture_anisotropy` (three-lighting: `applyTextureQuality` on the page's
+  `textureFromData` textures, and `textureFromData`'s `anisotropy` for later ones). Every texture
+  whose `Sampler::anisotropy_clamp` is `None` (three-lighting: `anisotropyClamp` unset) and that
+  filters linearly takes the level; a texture with its own clamp keeps it, so a consumer can sharpen
+  its ground and leave the rest at 1. Unlike the other settings it changes nothing until the
+  consumer applies it: until then every texture samples at 1, as before. WebGPU and wgpu take up
+  to 16 and clamp it to the hardware (`Capabilities::max_anisotropy` is 16); WebGL 2 reports
+  `EXT_texture_filter_anisotropic`'s limit, 1 without it, and a lower limit is an `Anisotropy`
+  degradation. Its cost on the material benchmark's field is in
+  [material-bench.md](material-bench.md#anisotropic-filtering-262).
 
 ## Visual differences
 
