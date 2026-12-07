@@ -345,3 +345,147 @@ fn surfaces_at_different_heights_take_a_plane_each_and_follow_the_render_scale()
         u64::from(WIDTH / 4 * HEIGHT / 4) * (2 * 8 + 4)
     );
 }
+
+fn reflection_passes(v: &Viewport) -> usize {
+    v.pass_labels()
+        .iter()
+        .filter(|l| **l == "water reflection")
+        .count()
+}
+
+/// #271: water retained in the world reflects like water listed each frame.
+#[test]
+fn retained_water_reflects_like_listed_water() {
+    let gpu = Headless::new().expect("an adapter");
+    let mut world = World::new(gpu.renderer());
+    let plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(12.0))));
+    let water_plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(40.0))));
+    let painted = world.add_material(&unlit(Vec3::new(0.9, 0.7, 0.5)));
+    let water = world.add_water_material(&mirror_water());
+    let look = scene(EYE, TARGET);
+    let wall = placed(plane, painted, wall(-6.0, 0.0));
+    let surface = placed(water_plane, water, Mat4::IDENTITY);
+    let mut listed = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    listed.set_water_reflections(gpu.renderer(), Some(WaterReflections::default()));
+    let a = gpu
+        .render(&mut listed, &world, &look, &[surface, wall])
+        .unwrap();
+    assert_eq!(reflection_passes(&listed), 1);
+    world.add_instance(surface);
+    let mut retained = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    retained.set_water_reflections(gpu.renderer(), Some(WaterReflections::default()));
+    let b = gpu.render(&mut retained, &world, &look, &[wall]).unwrap();
+    assert_eq!(reflection_passes(&retained), 1);
+    assert_eq!(a.rgba, b.rgba);
+}
+
+/// #271: passes that would add little are skipped: looking steeply down (water reflects about
+/// 2 % everywhere in view), a far pond covering a sliver of the frame, and from inside the
+/// water volume; with the thresholds at 0 they are drawn.
+#[test]
+fn reflections_that_add_little_are_skipped() {
+    let gpu = Headless::new().expect("an adapter");
+    let mut world = World::new(gpu.renderer());
+    let water_plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(40.0))));
+    let pond = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(0.5))));
+    let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
+    let stone = world.add_material(&unlit(Vec3::splat(0.6)));
+    let water = world.add_water_material(&mirror_water());
+    let always = WaterReflections {
+        min_reflectance: 0.0,
+        min_coverage: 0.0,
+        ..WaterReflections::default()
+    };
+    let passes = |look: &Scene, instances: &[Instance], settings, volume| {
+        let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+        viewport.set_water_reflections(gpu.renderer(), Some(settings));
+        viewport.set_water_volume(volume);
+        gpu.render(&mut viewport, &world, look, instances).unwrap();
+        reflection_passes(&viewport)
+    };
+    let stone_on_bank = placed(
+        cube,
+        stone,
+        Mat4::from_translation(Vec3::new(0.0, 0.5, -3.0)),
+    );
+
+    // Straight down from 6 m: nowhere in view nearer grazing than about 20°.
+    let down = scene(Vec3::new(0.0, 6.0, 0.0), Vec3::new(0.0, 0.0, -0.01));
+    let lake = [placed(water_plane, water, Mat4::IDENTITY), stone_on_bank];
+    assert_eq!(passes(&down, &lake, WaterReflections::default(), None), 0);
+    assert_eq!(passes(&down, &lake, always, None), 1);
+    // Across the lake from the shore it reflects.
+    let shore = scene(EYE, TARGET);
+    assert_eq!(passes(&shore, &lake, WaterReflections::default(), None), 1);
+
+    // A 0.5 m pond 40 m away.
+    let far = [
+        placed(
+            pond,
+            water,
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -40.0)),
+        ),
+        stone_on_bank,
+    ];
+    assert_eq!(passes(&shore, &far, WaterReflections::default(), None), 0);
+    assert_eq!(passes(&shore, &far, always, None), 1);
+
+    // Inside the lake's volume, its surface bounds a little above the eye's level.
+    let volume = WaterVolume::new(
+        Vec3::new(-20.0, -3.0, -20.0),
+        Vec3::new(20.0, 1.5, 20.0),
+        &mirror_water(),
+    );
+    assert_eq!(passes(&shore, &lake, always, Some(volume)), 0);
+}
+
+/// #271: cutting each pass to the part of the frame its water covers changes nothing the water
+/// shows: the first frame with `update_interval` 2 draws the whole frame.
+#[test]
+fn cutting_the_pass_to_the_water_changes_nothing() {
+    let gpu = Headless::new().expect("an adapter");
+    let mut world = World::new(gpu.renderer());
+    let pool = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(3.0))));
+    let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
+    let stone = world.add_material(&unlit(Vec3::new(0.8, 0.5, 0.3)));
+    let water = world.add_water_material(&WaterMaterial::default());
+    let mut look = scene(Vec3::new(0.0, 2.0, 7.0), Vec3::new(0.0, 0.5, 0.0));
+    look.ambient.brightness = 3000.0;
+    let instances = [
+        placed(
+            pool,
+            water,
+            Mat4::from_translation(Vec3::new(-1.5, 0.0, 0.0)),
+        ),
+        placed(
+            cube,
+            stone,
+            Mat4::from_translation(Vec3::new(-1.5, 0.5, -2.0)),
+        ),
+        placed(
+            cube,
+            stone,
+            Mat4::from_translation(Vec3::new(2.5, 1.5, -2.0)),
+        ),
+        placed(
+            cube,
+            stone,
+            Mat4::from_translation(Vec3::new(0.0, 3.0, 3.0)),
+        ),
+    ];
+    let frame = |settings| {
+        let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+        viewport.set_water_reflections(gpu.renderer(), Some(settings));
+        let f = gpu
+            .render(&mut viewport, &world, &look, &instances)
+            .unwrap();
+        assert_eq!(reflection_passes(&viewport), 1);
+        f
+    };
+    let cut = frame(WaterReflections::default());
+    let whole = frame(WaterReflections {
+        update_interval: 2,
+        ..WaterReflections::default()
+    });
+    assert_eq!(cut.rgba, whole.rgba);
+}
