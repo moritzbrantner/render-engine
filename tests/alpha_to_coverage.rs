@@ -116,6 +116,7 @@ fn coverage_softens_the_cut_out_edge() {
             world_from_local: Mat4::IDENTITY,
             skin: None,
             shadow: Default::default(),
+            appearance: Default::default(),
         };
         gpu.render(viewport, &world, &scene(), &[instance])
             .unwrap()
