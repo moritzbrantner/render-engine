@@ -923,6 +923,7 @@ impl Placer<'_> {
                 world_from_local: m,
                 skin: None,
                 shadow: Default::default(),
+                appearance: Default::default(),
             });
         }
     }

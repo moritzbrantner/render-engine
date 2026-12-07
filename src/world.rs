@@ -58,6 +58,67 @@ pub struct Instance {
     /// Which shadow views it casts into, and with what mesh. The default is Bevy's: its own
     /// mesh, into every view.
     pub shadow: ShadowCasting,
+    /// Its tint and dither fade (#277); the default draws it as its material says.
+    pub appearance: Appearance,
+}
+
+/// How one instance looks beyond its material (#277): a colour tint, so one material serves many
+/// biome or variety tints, and a dither fade for LOD and distance cross-fades that dissolve
+/// instead of popping.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Appearance {
+    /// Linear RGB multiplying the base colour (with the material's and the vertex colour); may
+    /// exceed 1. White (the default) changes nothing.
+    pub tint: Vec3,
+    /// The share of the instance's pixels drawn, in −1..=1: 1 (the default) draws it whole, `t`
+    /// in (0, 1) keeps a screen-space dither pattern's share `t`, and a negative `t − 1` keeps
+    /// exactly the complement of `t`'s pixels, so an outgoing LOD at `t` and its incoming
+    /// replacement at `t − 1` cover each pixel once. 0 draws nothing. Opaque instances that fade
+    /// draw with the masked pipelines (the opaque ones keep early depth testing); shadows and the
+    /// SSAO prepass dither alike. Blended materials multiply their alpha by `|fade|` instead.
+    pub fade: f32,
+}
+
+impl Appearance {
+    /// No tint, no fade.
+    pub const DEFAULT: Self = Self {
+        tint: Vec3::ONE,
+        fade: 1.0,
+    };
+
+    /// Whether the instance fades (`fade` below 1 once stored).
+    pub(crate) fn fades(&self) -> bool {
+        self.fade_bits() < u16::MAX
+    }
+
+    /// `fade` stored in 16 bits: its [`fade_steps`] plus 32 768, so 1 is exactly 65 535.
+    pub(crate) fn fade_bits(&self) -> u16 {
+        (fade_steps(self.fade) + 32_768) as u16
+    }
+}
+
+/// A fade in 32 767 steps per unit, −32 767..=32 767 (NaN draws whole), rounded down so `t` and
+/// `t − 1` land exactly 32 767 steps apart.
+fn fade_steps(fade: f32) -> i32 {
+    if fade.is_nan() {
+        return 32_767;
+    }
+    (fade.clamp(-1.0, 1.0) * 32_767.0).floor() as i32
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Whether a pixel of an instance at `fade` (as [`Appearance::fade`]) is drawn, by its dither
+/// value `noise` in [0, 1): the reference of `lit.wgsl`'s `faded_out` and three-lighting's. Both
+/// compare in 32 767 steps, so `t` and `t − 1` keep complementary pixels exactly.
+pub fn fade_keeps(fade: f32, noise: f32) -> bool {
+    let v = fade_steps(fade);
+    let n = (noise * 32_767.0) as i32;
+    if v >= 0 { n < v } else { n >= 32_767 + v }
 }
 
 /// How an instance casts shadows (#185; `packages/three-lighting`'s `notShadowCaster`,

@@ -74,6 +74,7 @@ pub fn build(world: &mut World) -> Scene {
         world_from_local: Mat4::from_translation(Vec3::new(0.0, -0.05, 0.0)),
         skin: None,
         shadow: Default::default(),
+        appearance: Default::default(),
     });
     let boxes: Vec<_> = (1..=3)
         .map(|h| {
@@ -91,6 +92,7 @@ pub fn build(world: &mut World) -> Scene {
             world_from_local: Mat4::from_translation(Vec3::new(x, h / 2.0, z)),
             skin: None,
             shadow: Default::default(),
+            appearance: Default::default(),
         });
     }
     for i in 0..EMITTERS {

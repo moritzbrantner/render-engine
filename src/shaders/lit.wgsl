@@ -95,10 +95,49 @@ const LIGHT_SPOT_Y_NEGATIVE: u32 = 2u;
 
 struct Instance {
     world_from_local: mat4x4<f32>,
-    normal_from_local: mat3x3<f32>,
-    // x: 1 when the mesh has tangents, y: 1 when the model matrix mirrors (negative determinant),
-    // z: the skin's first joint in `joint_matrices`.
+    // The normal matrix's columns (xyz); their w the instance's tint (#277).
+    normal_from_local: array<vec4<f32>, 3>,
+    // x: 1 when the mesh has tangents, y: bit 0 set when the model matrix mirrors (negative
+    // determinant) and bits 16–31 the fade (#277, `Appearance::fade_bits`), z: the skin's first
+    // joint in `joint_matrices`.
     flags: vec4<u32>,
+}
+
+fn instance_normal_matrix(index: u32) -> mat3x3<f32> {
+    let n = instances[index].normal_from_local;
+    return mat3x3(n[0].xyz, n[1].xyz, n[2].xyz);
+}
+
+// The instance's tint (#277): white unless its `Appearance` sets one.
+fn instance_tint(index: u32) -> vec3<f32> {
+    let n = instances[index].normal_from_local;
+    return vec3(n[0].w, n[1].w, n[2].w);
+}
+
+// The instance's fade (#277, `Appearance::fade_bits`): −32 767..=32 767 for −1..=1.
+fn instance_fade_steps(index: u32) -> i32 {
+    return i32(instances[index].flags.y >> 16u) - 32768;
+}
+
+fn instance_fade(index: u32) -> f32 {
+    return f32(instance_fade_steps(index)) / 32767.0;
+}
+
+// Whether a fading instance's fragment at `position` (pixels) is dithered away (#277,
+// `world::fade_keeps`): interleaved gradient noise (Jimenez 2014) in 32 767 steps against the
+// fade's, the complement for a negative one, so `t` and `t − 1` split the pixels exactly. Whole
+// instances (fade 1) keep every fragment.
+fn faded_out(index: u32, position: vec2<f32>) -> bool {
+    let v = instance_fade_steps(index);
+    if (v == 32767) {
+        return false;
+    }
+    let noise = fract(52.9829189 * fract(dot(floor(position), vec2(0.06711056, 0.00583715))));
+    let n = i32(noise * 32767.0);
+    if (v >= 0) {
+        return n >= v;
+    }
+    return n < 32767 + v;
 }
 
 // Bevy `StandardMaterial` (the glTF core subset), see `world.rs`.
@@ -269,9 +308,12 @@ struct ShadowOut {
     // For a world-mapped material's cut-out (#263): the world position and normal.
     @location(2) world: vec3<f32>,
     @location(3) normal: vec3<f32>,
+    // For a fading instance's dither (#277).
+    @location(4) @interpolate(flat) instance: u32,
 }
 
 fn shadow_vertex(
+    index: u32,
     world_from_local: mat4x4<f32>,
     position: vec3<f32>,
     uv: vec2<f32>,
@@ -284,16 +326,19 @@ fn shadow_vertex(
     out.world = world.xyz;
     out.normal = linear_part(world_from_local) * normal;
     out.unclipped_depth = out.clip.z;
+    out.instance = index;
     return out;
 }
 
 fn shadow_unskinned(in: VertexIn) -> ShadowOut {
-    return shadow_vertex(instances[visible[in.instance]].world_from_local, in.position, in.uv, in.normal);
+    let index = visible[in.instance];
+    return shadow_vertex(index, instances[index].world_from_local, in.position, in.uv, in.normal);
 }
 
 fn shadow_skinned(in: SkinnedVertexIn) -> ShadowOut {
-    let model = skinned_world_from_local(visible[in.instance], in.joint_indices, in.joint_weights);
-    return shadow_vertex(model, in.position, in.uv, in.normal);
+    let index = visible[in.instance];
+    let model = skinned_world_from_local(index, in.joint_indices, in.joint_weights);
+    return shadow_vertex(index, model, in.position, in.uv, in.normal);
 }
 
 @vertex
@@ -335,12 +380,14 @@ struct SkinnedShadowVertexIn {
 }
 
 fn shadow_opaque(in: ShadowVertexIn) -> ShadowOut {
-    return shadow_vertex(instances[visible[in.instance]].world_from_local, in.position, vec2(0.0), vec3(0.0));
+    let index = visible[in.instance];
+    return shadow_vertex(index, instances[index].world_from_local, in.position, vec2(0.0), vec3(0.0));
 }
 
 fn shadow_opaque_skinned(in: SkinnedShadowVertexIn) -> ShadowOut {
-    let model = skinned_world_from_local(visible[in.instance], in.joint_indices, in.joint_weights);
-    return shadow_vertex(model, in.position, vec2(0.0), vec3(0.0));
+    let index = visible[in.instance];
+    let model = skinned_world_from_local(index, in.joint_indices, in.joint_weights);
+    return shadow_vertex(index, model, in.position, vec2(0.0), vec3(0.0));
 }
 
 @vertex
@@ -368,7 +415,8 @@ fn shadow_opaque_emulated_skinned_vs(in: SkinnedShadowVertexIn) -> ShadowOut {
 }
 
 fn shadow_alpha_discard(in: ShadowOut) {
-    if (coverage_base_color(in.uv, in.world, in.normal).a < material.alpha_cutoff) {
+    if (coverage_base_color(in.uv, in.world, in.normal).a < material.alpha_cutoff
+        || faded_out(in.instance, in.clip.xy)) {
         discard;
     }
 }
@@ -416,7 +464,7 @@ fn lit_vertex(
     out.normal = world_normal;
     out.tangent = in.tangent;
     if (any(in.tangent != vec4(0.0))) {
-        let sign = select(1.0, -1.0, instances[index].flags.y != 0u);
+        let sign = select(1.0, -1.0, (instances[index].flags.y & 1u) != 0u);
         out.tangent = vec4(
             normalize(linear_part(world_from_local) * in.tangent.xyz),
             in.tangent.w * sign,
@@ -424,7 +472,8 @@ fn lit_vertex(
     }
     out.instance = index;
     out.uv = in.uv;
-    out.color = in.color;
+    // The instance's tint (#277) multiplies the vertex colour, as three's `instanceColor`.
+    out.color = vec4(in.color.rgb * instance_tint(index), in.color.a);
     return out;
 }
 
@@ -434,7 +483,7 @@ fn lit_vs(in: VertexIn) -> VertexOut {
     let inst = instances[index];
     var normal = in.normal;
     if (any(in.normal != vec3(0.0))) {
-        normal = normalize(inst.normal_from_local * in.normal);
+        normal = normalize(instance_normal_matrix(index) * in.normal);
     }
     return lit_vertex(in, index, inst.world_from_local, normal);
 }
@@ -1466,6 +1515,9 @@ fn lit_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) 
         m.base_color.a = 1.0;
         // Blended surfaces are not in the prepass: what is behind them made the occlusion.
         screen_space_occlusion(&m, in);
+    } else {
+        // A fading blended instance fades its alpha (#277).
+        m.base_color.a *= abs(instance_fade(in.instance));
     }
     // water-reflection-clip (`renderer/reflection.rs` discards what is under a reflection's plane)
     return shade(in, is_front, m);
@@ -1475,7 +1527,7 @@ fn lit_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) 
 @fragment
 fn lit_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     var m = sample_material(in);
-    if (m.base_color.a < material.alpha_cutoff) {
+    if (m.base_color.a < material.alpha_cutoff || faded_out(in.instance, in.clip.xy)) {
         discard;
     }
     m.base_color.a = 1.0;
@@ -1548,7 +1600,7 @@ fn prepass_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location
 fn prepass_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let alpha = in.color.a * coverage_base_color(in.uv, in.world, in.normal).a;
     let normal = prepass_normal(in, is_front);
-    if (alpha < material.alpha_cutoff) {
+    if (alpha < material.alpha_cutoff || faded_out(in.instance, in.clip.xy)) {
         discard;
     }
     return normal;

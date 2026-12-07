@@ -84,6 +84,7 @@ fn fixture_on(gpu: Headless) -> Fixture {
         world_from_local: Mat4::from_translation(at),
         skin: None,
         shadow: ShadowCasting::ALL,
+        appearance: Default::default(),
     };
     Fixture {
         gpu,

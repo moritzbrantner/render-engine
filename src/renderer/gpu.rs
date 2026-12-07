@@ -90,9 +90,10 @@ pub(super) struct GpuLight {
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct InstanceData {
     pub(super) world_from_local: Mat4,
-    // mat3x3<f32> in WGSL: three columns padded to 16 bytes.
+    // Three columns padded to 16 bytes; the padding holds the instance's tint (#277).
     pub(super) normal_from_local: [Vec4; 3],
-    /// x 1 when the mesh has tangents, y 1 when the model matrix mirrors, z the skin's first
-    /// joint in the joint buffer.
+    /// x 1 when the mesh has tangents, y bit 0 set when the model matrix mirrors and bits 16–31
+    /// the fade (`Appearance::fade_bits`, #277), z the skin's first joint in the joint buffer, w
+    /// the GPU culling row plus one.
     pub(super) flags: UVec4,
 }

@@ -143,6 +143,7 @@ impl Fixture {
             world_from_local: Mat4::IDENTITY,
             skin: None,
             shadow: Default::default(),
+            appearance: Default::default(),
         }];
         for z in -6..6 {
             for x in -6..6 {
@@ -160,6 +161,7 @@ impl Fixture {
                     ),
                     skin: None,
                     shadow: Default::default(),
+                    appearance: Default::default(),
                 });
             }
         }
@@ -169,6 +171,7 @@ impl Fixture {
             world_from_local: Mat4::from_translation(Vec3::new(0.0, 3.0, 12.0)),
             skin: None,
             shadow: Default::default(),
+            appearance: Default::default(),
         });
         list
     }

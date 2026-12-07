@@ -524,6 +524,7 @@ impl Smoke {
                 world_from_local: Mat4::from_translation(target + Vec3::new(x, 0.5, z)),
                 skin: None,
                 shadow: Default::default(),
+                appearance: Default::default(),
             });
         }
         let upload_ms = now() - start;

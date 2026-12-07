@@ -328,6 +328,7 @@ fn select(
                         world_from_local: transform,
                         skin: None,
                         shadow: Default::default(),
+                        appearance: Default::default(),
                     });
                 }
             }
@@ -360,6 +361,7 @@ fn select(
                             world_from_local: transform,
                             skin: None,
                             shadow: Default::default(),
+                            appearance: Default::default(),
                         });
                     }
                 }

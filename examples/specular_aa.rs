@@ -203,6 +203,7 @@ fn main() {
         world_from_local: Mat4::IDENTITY,
         skin: None,
         shadow: Default::default(),
+        appearance: Default::default(),
     };
     let mut frames: [Vec<Vec<u8>>; 3] = Default::default();
     for f in 0..FRAMES {

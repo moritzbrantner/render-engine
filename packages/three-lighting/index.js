@@ -654,6 +654,7 @@ export class LitMaterial extends ShaderMaterial {
     wear = null,
     sampling = null,
     specularAntiAliasing = null,
+    instanceFade = false,
   } = {}) {
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     if (!BACK_FACE_NORMALS.includes(backFaceNormals)) throw new Error(`unknown backFaceNormals ${backFaceNormals}`);
@@ -678,6 +679,8 @@ export class LitMaterial extends ShaderMaterial {
     // Geometric specular anti-aliasing (#264): `true` for the defaults, or { variance, threshold }.
     const specularAa = specularAntiAliasing ? { ...SPECULAR_AA_DEFAULTS, ...(specularAntiAliasing === true ? {} : specularAntiAliasing) } : null;
     if (specularAa) defines.LIT_SPECULAR_AA = '';
+    // Per-instance dither fade (#277): the geometry's `instanceFade` attribute.
+    if (instanceFade) defines.LIT_INSTANCE_FADE = '';
     const sampled = resolveSampling(sampling);
     if (sampled) Object.assign(defines, samplingDefines(sampled));
     const samplingUniforms = sampled
@@ -716,10 +719,11 @@ export class LitMaterial extends ShaderMaterial {
       depthWrite: alphaMode !== 'blend',
       forceSinglePass: true,
     });
-    // Attributes the mesh does not have: no tangents, white vertex colours.
-    this.defaultAttributeValues = { ...this.defaultAttributeValues, tangent: [0, 0, 0, 0], color: [1, 1, 1, 1] };
+    // Attributes the mesh does not have: no tangents, white vertex colours, no fade.
+    this.defaultAttributeValues = { ...this.defaultAttributeValues, tangent: [0, 0, 0, 0], color: [1, 1, 1, 1], instanceFade: [1] };
     this.isLitMaterial = true;
     this.toneMapped = false;
+    this.instanceFade = Boolean(instanceFade);
     this.alphaMode = alphaMode;
     this.doubleSided = doubleSided;
     this.backFaceNormals = backFaceNormals;
@@ -759,6 +763,16 @@ export class LitMaterial extends ShaderMaterial {
       emissiveTexture: material.emissiveMap ?? null,
     });
   }
+}
+
+/**
+ * Whether a pixel of an instance at `fade` (−1..=1) is drawn by its dither value `noise` in
+ * [0, 1): render-engine's `world::fade_keeps`, in 32767 steps, as the shader's `fadedOut`.
+ */
+export function fadeKeeps(fade, noise) {
+  const v = Number.isNaN(fade) ? 32767 : Math.floor(Math.fround(Math.min(Math.max(fade, -1), 1) * 32767));
+  const n = Math.trunc(Math.fround(noise * 32767));
+  return v >= 0 ? n < v : n >= 32767 + v;
 }
 
 /** WaterMaterial's defaults: clear, calm fresh water (render-engine `WaterMaterial::default`). */

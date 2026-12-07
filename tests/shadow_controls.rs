@@ -62,6 +62,7 @@ fn world(gpu: &Headless) -> World {
             world_from_local: Mat4::from_translation(at),
             skin: None,
             shadow: Default::default(),
+            appearance: Default::default(),
         });
     };
     cuboid(Vec3::new(400.0, 0.2, 400.0), Vec3::new(0.0, -0.1, 0.0));
@@ -79,6 +80,7 @@ fn world(gpu: &Headless) -> World {
                     ),
                     skin: None,
                     shadow: Default::default(),
+                    appearance: Default::default(),
                 });
             }
         }
@@ -269,6 +271,7 @@ mod per_instance {
             world_from_local: Mat4::from_translation(Vec3::new(0.0, -0.1, 0.0)),
             skin: None,
             shadow: ShadowCasting::ALL,
+            appearance: Default::default(),
         });
         let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
         let sphere = world.add_mesh(&MeshData::shape(Shape::Sphere {
@@ -305,6 +308,7 @@ mod per_instance {
             world_from_local: Mat4::from_translation(AT),
             skin: None,
             shadow,
+            appearance: Default::default(),
         }
     }
 

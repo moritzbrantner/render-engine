@@ -531,6 +531,7 @@ pub fn upload(
             world_from_local: o.transform(),
             skin: o.skin.map(|i| skins[i]),
             shadow: Default::default(),
+            appearance: Default::default(),
         })
         .collect();
     (world, instances, textures)

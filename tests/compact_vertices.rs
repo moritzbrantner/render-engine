@@ -75,6 +75,7 @@ fn at(mesh: MeshId, material: MaterialId, world_from_local: Mat4) -> Instance {
         world_from_local,
         skin: None,
         shadow: ShadowCasting::ALL,
+        appearance: Default::default(),
     }
 }
 

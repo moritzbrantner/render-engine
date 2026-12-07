@@ -62,6 +62,11 @@ out vec4 vTangent;
 out vec4 vColor;
 // 1 when the mesh has tangents (render-engine's per-instance flag).
 flat out float vHasTangents;
+#ifdef LIT_INSTANCE_FADE
+// The instance's dither fade (#277): an InstancedBufferAttribute, 1 where the mesh has none.
+in float instanceFade;
+flat out float vFade;
+#endif
 ${wearVertexDeclarations}
 
 // Bevy inverse_transpose_3x3m.
@@ -95,6 +100,9 @@ void main() {
     }
     vUv = uv;
     vColor = color;
+#ifdef LIT_INSTANCE_FADE
+    vFade = instanceFade;
+#endif
 #ifdef USE_INSTANCING_COLOR
     // InstancedMesh.setColorAt: a linear per-instance colour times the vertex colour.
     vColor.rgb *= instanceColor;
@@ -122,6 +130,19 @@ in vec2 vUv;
 in vec4 vTangent;
 in vec4 vColor;
 flat in float vHasTangents;
+#ifdef LIT_INSTANCE_FADE
+// The instance's dither fade (#277, render-engine Appearance::fade).
+flat in float vFade;
+// render-engine's faded_out: interleaved gradient noise in 32767 steps against the fade's, the
+// complement for a negative one, so t and t - 1 split the pixels exactly.
+bool fadedOut(float fade) {
+    int v = int(floor(clamp(fade, -1.0, 1.0) * 32767.0));
+    if (v == 32767) return false;
+    float noise = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+    int n = int(noise * 32767.0);
+    return v >= 0 ? n >= v : n < 32767 + v;
+}
+#endif
 layout(location = 0) out highp vec4 fragColor;
 
 // Material (Bevy StandardMaterial, the glTF core subset). Each texture multiplies its factor and
@@ -1094,6 +1115,14 @@ void main() {
     m.baseColor.a = 1.0;
 #elif !defined(LIT_ALPHA_BLEND)
     m.baseColor.a = 1.0;
+#endif
+#if defined(LIT_INSTANCE_FADE) && defined(LIT_ALPHA_BLEND)
+    // A fading blended instance fades its alpha (#277).
+    m.baseColor.a *= abs(vFade);
+#elif defined(LIT_INSTANCE_FADE)
+    if (fadedOut(vFade)) {
+        discard;
+    }
 #endif
     bool hasTangents = vHasTangents > 0.5;
     vec3 worldNormal = vNormal;
