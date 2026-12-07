@@ -9,6 +9,7 @@
 import { gradingShading } from './grading.js';
 import { samplingShading, samplingShadowVertex } from './sampling.js';
 import { wearShading, wearVertexDeclarations, wearVertexMain } from './wear.js';
+import { windVertex } from './wind.js';
 
 export const MAX_CASCADES = 4;
 /** Shadow-casting point and spot lights per frame (each takes texture units). */
@@ -69,6 +70,7 @@ in float instanceFade;
 flat out float vFade;
 #endif
 ${wearVertexDeclarations}
+${windVertex}
 
 // Bevy inverse_transpose_3x3m.
 mat3 inverseTranspose3x3(mat3 m) {
@@ -86,11 +88,15 @@ mat3 inverseTranspose3x3(mat3 m) {
 void main() {
     mat4 model = litModelMatrix();
     vec4 world = model * vec4(position, 1.0);
-    vWorld = world.xyz;
     vec3 n = normal;
     if (any(notEqual(n, vec3(0.0)))) {
         n = normalize(inverseTranspose3x3(mat3(model)) * n);
     }
+#ifdef LIT_WIND
+    // Foliage wind (#273), from the object's (or instance's) origin.
+    world.xyz = windDisplace(world.xyz, litObjectMatrix()[3].xyz, n, color);
+#endif
+    vWorld = world.xyz;
     vNormal = n;
     vTangent = tangent;
     vHasTangents = 0.0;
@@ -103,6 +109,10 @@ void main() {
     vColor = color;
 #ifdef LIT_INSTANCE_FADE
     vFade = instanceFade;
+#endif
+#ifdef LIT_WIND_VERTEX_COLOR
+    // The colour carries the wind's weights: only its alpha tints.
+    vColor = vec4(1.0, 1.0, 1.0, color.a);
 #endif
 #ifdef USE_INSTANCING_COLOR
     // InstancedMesh.setColorAt: a linear per-instance colour times the vertex colour.
@@ -1545,16 +1555,42 @@ out vec2 vUv;
 #endif
 `;
 
+// A caster's world position: moved by the wind like the main pass (#273) under LIT_WIND.
+const shadowWorld = /* glsl */ `
+#ifdef LIT_WIND_VERTEX_COLOR
+in vec4 color;
+#endif
+${windVertex}
+vec4 litShadowWorld() {
+    mat4 model = litModelMatrix();
+    vec4 world = model * vec4(position, 1.0);
+#ifdef LIT_WIND
+    vec3 n = normal;
+    if (any(notEqual(n, vec3(0.0)))) {
+        n = normalize(transpose(inverse(mat3(model))) * n);
+    }
+#ifdef LIT_WIND_VERTEX_COLOR
+    vec4 c = color;
+#else
+    vec4 c = vec4(1.0);
+#endif
+    world.xyz = windDisplace(world.xyz, litObjectMatrix()[3].xyz, n, c);
+#endif
+    return world;
+}
+`;
+
 export const shadowVertex = /* glsl */ `
 uniform mat4 cascadeClip;
 out float vDepth;
 ${shadowUv}
 ${skinnedModel}
+${shadowWorld}
 ${samplingShadowVertex}
 void main() {
     LIT_PASS_UV
     LIT_PASS_SAMPLING
-    vec4 clip = cascadeClip * (litModelMatrix() * vec4(position, 1.0));
+    vec4 clip = cascadeClip * litShadowWorld();
     vDepth = clip.z;
 #ifdef NATIVE_DEPTH
     gl_Position = clip;
@@ -1588,11 +1624,12 @@ uniform mat4 lightClip;
 uniform float flipY;
 ${shadowUv}
 ${skinnedModel}
+${shadowWorld}
 ${samplingShadowVertex}
 void main() {
     LIT_PASS_UV
     LIT_PASS_SAMPLING
-    vec4 clip = lightClip * (litModelMatrix() * vec4(position, 1.0));
+    vec4 clip = lightClip * litShadowWorld();
     clip.y *= flipY;
 #ifdef NATIVE_DEPTH
     gl_Position = clip;

@@ -1622,6 +1622,12 @@ faces with `back_face_normals: BackFaceNormals::Keep` (or `Mirror`) on a double-
 the default `Flip` is Bevy's and turns such cards dark on half their faces. On the web:
 `new LitMaterial({ doubleSided: true, backFaceNormals: 'keep' })`. See [Foliage](foliage.md).
 
+Foliage moves in the wind (#273) with `Viewport::set_wind(Some(Wind::default()))` and a
+`FoliageWind` per material (`FoliageWind::grass(0.6)`, or `FoliageWind::tree(8.0)` for trees whose
+vertex colours carry branch and leaf weights), driven by `Scene::time`; shadows and SSAO move
+along. On the web: `lighting.wind = { direction: [1, 0], strength: 0.5 }` and
+`new LitMaterial({ wind: grassWind(0.6) })`.
+
 ## Not covered yet
 
 - Stars, clouds and moon phases: the sky is Bevy's clear atmosphere; the moon is a full disc.

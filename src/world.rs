@@ -252,6 +252,10 @@ pub(crate) mod flags {
     /// A double-sided material's [`BackFaceNormals`](crate::material::BackFaceNormals) (#278),
     /// two bits.
     pub const BACK_FACE_SHIFT: u32 = 14;
+    /// A [`FoliageWind`](crate::wind::FoliageWind) (#273): `MaterialUniform::wind`.
+    pub const WIND: u32 = 1 << 16;
+    /// Its branch and leaf weights come from the vertex colour.
+    pub const WIND_VERTEX_COLOR: u32 = 1 << 17;
 }
 
 /// `MaterialUniform::sampling_mode.x` (mirrored in `lit.wgsl`'s `SAMPLING_*`): the mapping in
@@ -373,6 +377,9 @@ struct MaterialUniform {
     /// the hex seed ([`sampling_uniform`]).
     sampling_mode: [u32; 4],
     sampling: [Vec4; 3],
+    /// The [`FoliageWind`](crate::wind::FoliageWind) (#273; zero without): sway, height, branch,
+    /// flutter.
+    wind: Vec4,
 }
 
 /// The reflectance that gives water's F0: (1.333 − 1)² / (1.333 + 1)² ≈ 0.02 = 0.16 · r².
@@ -1503,6 +1510,13 @@ impl World {
             }
             _ => ([0; 4], [Vec4::ZERO; 3]),
         };
+        let wind = m.wind.filter(|_| water.is_none());
+        if let Some(w) = wind {
+            f |= flags::WIND;
+            if w.weights == crate::wind::WindWeights::VertexColor {
+                f |= flags::WIND_VERTEX_COLOR;
+            }
+        }
         if let Some(aa) = m.specular_anti_aliasing.filter(|_| water.is_none()) {
             f |= flags::SPECULAR_AA;
             sampling[2].y = aa.variance.max(0.0);
@@ -1578,6 +1592,7 @@ impl World {
             ),
             sampling_mode,
             sampling,
+            wind: wind.map_or(Vec4::ZERO, |w| crate::wind::material_fields(&w)),
         };
         (uniform, textures)
     }

@@ -103,6 +103,7 @@ impl Renderer {
             moon_first,
             viewport.water_effects,
         );
+        (frame.wind, frame.wind_gust) = crate::wind::frame_fields(viewport.wind);
         // The water volume (#230): the frame gains an underwater part while the near plane, a
         // rectangle within `reach` of the eye, may have a corner inside it.
         frame.camera_forward = (cam.target - cam.eye).normalize_or_zero().extend(0.0);
@@ -736,6 +737,8 @@ fn frame_uniform(
         camera_forward: Vec4::ZERO,
         water_reflection: Vec4::ZERO,
         water_reflection_heights: Vec4::ZERO,
+        wind: Vec4::ZERO,
+        wind_gust: Vec4::ZERO,
     }
 }
 

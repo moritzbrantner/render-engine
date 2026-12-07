@@ -548,10 +548,11 @@ impl Renderer {
                 entries: &water_lighting_entries(&lighting_entries),
             });
         // A material: its uniform, then six texture/sampler pairs (base colour, emissive,
-        // metallic-roughness, occlusion, normal map, wear mask).
+        // metallic-roughness, occlusion, normal map, wear mask). The vertex stage reads the
+        // uniform for the wind (#273).
         let mut material_entries = vec![wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,

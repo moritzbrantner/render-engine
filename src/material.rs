@@ -156,6 +156,10 @@ pub struct StandardMaterial {
     /// default, shades as without): normal-mapped ground, rock and bark seen at a distance stop
     /// sparkling and shimmering as the camera moves.
     pub specular_anti_aliasing: Option<SpecularAntiAliasing>,
+    /// Moves its vertices in the viewport's wind (#273; `None`, the default, draws it still,
+    /// exactly as without): grass, bushes and canopies, in every pass so shadows and ambient
+    /// occlusion move along. Ignored on water materials.
+    pub wind: Option<crate::wind::FoliageWind>,
 }
 
 /// How the back faces of a double-sided material shade (#278), as engines offer for vegetation
@@ -642,6 +646,7 @@ impl Default for StandardMaterial {
             wear: None,
             sampling: None,
             specular_anti_aliasing: None,
+            wind: None,
         }
     }
 }

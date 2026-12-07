@@ -29,3 +29,55 @@ backFaceNormals: 'keep' })`); `Mirror` has no Bevy counterpart and is checked in
 
 Cost: none measurable. `Keep` removes a branch; `Mirror` adds two derivatives, a cross and a dot
 per fragment on double-sided materials only. Every quality profile shades it the same.
+
+## Wind (#273)
+
+Grass, bushes and canopies move in the wind in every pass that draws them: the lit pass, the
+shadow maps (sun cascades, spot and point lights), the SSAO depth and normal prepass and the water
+reflections, so shadows and contact occlusion move with the leaves.
+
+- The viewport's wind: `Viewport::set_wind(Some(Wind { direction, strength, gust_strength,
+  gust_spacing, gust_speed }))` (direction on the ground plane; strength 0 calm, 1 a fresh breeze;
+  gust fronts `gust_spacing` metres apart travelling at `gust_speed`). `None`, the default, draws
+  every material still. The clock is `Scene::time`; keep it running rather than wrapping it.
+- A material's response: `StandardMaterial::wind = Some(FoliageWind { sway, height, branch,
+  flutter, weights })`, amplitudes in metres at strength 1. The main bend leans the plant from its
+  instance's origin downwind by `sway × (height over the origin / height)²` and keeps each
+  vertex's distance from the origin (it bends, never stretches); a slow sway and each plant's own
+  phase (from its origin) keep a field from moving in lockstep. Branches bob at a mid frequency
+  (`branch`), leaves flutter along their normal (`flutter`).
+- Weights: `WindWeights::Height` (default) takes the branch and leaf weights from the height too,
+  for grass and cards without authoring; `WindWeights::VertexColor` reads them from `COLOR_0`
+  (red branch, green leaf flutter, blue a phase offset), the asset-side hierarchy of trees
+  (trunk weight 0, branch tips 1). The colour is then data and no longer tints the base colour;
+  its alpha still does. `FoliageWind::grass(h)` and `FoliageWind::tree(h)` are starting points.
+
+`wind::displace` is the CPU reference of `lit.wgsl`'s `wind_displace` and three-lighting's
+`windDisplace` (`tests/wind.rs` and `wind.test.js` check both against the same vectors). Normals
+are not bent. Culling bounds are not grown: keep the displacement within the mesh's bounds'
+margin, or the plant may be culled a little early at the frustum's edge.
+
+An opaque material in the wind casts its shadow through the material-reading caster pipeline a
+masked one uses (the opaque one reads positions only, #174). Compact (quantized) meshes take
+their row's origin, not the mesh's: wind is meant for plain and skinned meshes.
+
+three-lighting: `lighting.wind = { direction: [x, z], strength, gustStrength, gustSpacing,
+gustSpeed }` with `lighting.time`, and `new LitMaterial({ wind: { sway, height, branch, flutter,
+weights: 'height' | 'vertexColor' } })` (`grassWind(h)`, `treeWind(h)`); the main pass and the
+cascade, spot and point shadows move alike. Its unsupported SSAO has nothing to move.
+
+No Bevy counterpart: the oracle's scenarios still pass unchanged (frames without wind are
+byte-identical), and `tests/wind.rs` checks that still air changes nothing, that wind moves the
+lit pass and a shadow whose caster is out of view, and that the SSAO prepass moves along.
+
+Cost, `cargo run --release --example foliage -- --wind` (30 000 grass tufts and 60 trees with
+9 600 leaf cards at 1920×1080, RTX 3060 Ti, median GPU ms over 300 frames):
+
+| Profile | Still | Wind | Shadow passes still → wind |
+| --- | --- | --- | --- |
+| low | 0.755 | 0.757 | 0.046 → 0.044 |
+| medium | 1.056 | 1.057 | 0.223 → 0.222 |
+| high | 1.224 | 1.264 | 0.373 → 0.410 |
+
+The vertex term is a few dozen ALU operations; on high the opaque grass's shadows taking the
+material-reading caster pipeline add about 0.04 ms.

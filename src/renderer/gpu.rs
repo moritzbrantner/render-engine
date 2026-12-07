@@ -61,6 +61,10 @@ pub(super) struct FrameUniform {
     pub(super) water_reflection: Vec4,
     /// The heights of the planes the water reads.
     pub(super) water_reflection_heights: Vec4,
+    /// The viewport's wind (#273, `wind::frame_fields`): x, z of its direction, strength, gust
+    /// strength; gust spacing (m), gust speed (m/s). Zero without.
+    pub(super) wind: Vec4,
+    pub(super) wind_gust: Vec4,
 }
 
 /// One point or spot light, laid out like Bevy's `GpuClusteredLight`.

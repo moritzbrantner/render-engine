@@ -18,6 +18,7 @@ export * from './particles.js';
 export * from './wear.js';
 export * from './sampling.js';
 export * from './grading.js';
+export * from './wind.js';
 
 export type Vec3 = [number, number, number];
 export type Vec4 = [number, number, number, number];
@@ -415,6 +416,8 @@ export interface LitMaterialParameters {
    * three's `InstancedMesh.setColorAt`. Off by default.
    */
   instanceFade?: boolean;
+  /** Moves its vertices in `Lighting.wind` (render-engine `FoliageWind`, #273), shadows included; none by default. */
+  wind?: import('./wind.js').FoliageWind | null;
 }
 
 /**
@@ -450,6 +453,8 @@ export class LitMaterial extends ShaderMaterial {
   readonly specularAntiAliasing: { variance: number; threshold: number } | null;
   /** Whether it reads the per-instance `instanceFade` attribute. */
   readonly instanceFade: boolean;
+  /** The resolved wind response, or null. */
+  readonly wind: Readonly<Required<import('./wind.js').FoliageWind>> | null;
 }
 
 /** A double-sided LitMaterial's back-face normals (render-engine `BackFaceNormals`, #278). */
@@ -568,6 +573,8 @@ export class Lighting {
   colorGrading: import('./grading.js').ColorGrading;
   /** Dithers the tone-mapped frame against banding (render-engine `set_deband_dither`, #275). */
   debandDither: boolean;
+  /** The wind LitMaterials with a `wind` move in (render-engine `Viewport::set_wind`, #273); null draws them still. */
+  wind: import('./wind.js').Wind | null;
   /** The water effects WaterMaterials draw (render-engine `Viewport::set_water_effects`); all by default, `applyQuality` sets the profile's. */
   waterEffects: WaterEffect[];
   /**

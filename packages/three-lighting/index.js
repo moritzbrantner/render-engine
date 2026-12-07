@@ -62,6 +62,7 @@ import { FrameBlock, frameBlockBytes } from './frame-block.js';
 import { PassLists } from './pass-lists.js';
 import { WEAR_KINDS } from './wear.js';
 import { DEFAULT_COLOR_GRADING, gradingFlags, resolveColorGrading, whiteBalance } from './grading.js';
+import { resolveWind, windFrameFields, windMaterialFields } from './wind.js';
 import { resolveSampling, samplingDefines, samplingValues } from './sampling.js';
 import { shadowBudget } from './quality.js';
 import { ENVIRONMENT_MIPS, INNER_RADIUS, NO_SKY_REUSE, OUTER_RADIUS, SkyPasses, worldToAtmosphere } from './sky.js';
@@ -98,6 +99,7 @@ export * from './particles.js';
 export * from './wear.js';
 export * from './sampling.js';
 export * from './grading.js';
+export * from './wind.js';
 
 /** Bevy `Exposure::exposure()` for an EV100. */
 export function exposureFromEv100(ev100) {
@@ -406,6 +408,10 @@ function frameUniforms() {
     sceneColor: { value: null },
     // three's depth-to-view-distance terms of the frame's camera (projection elements 10, 14).
     sceneDepthToDistance: { value: new Vector2() },
+    // The wind (#273, Lighting.wind): x, z of its direction, strength, gust strength; gust
+    // spacing, gust speed, the time. Plain uniforms, as the shadow passes read them too.
+    windFrame: { value: new Vector4() },
+    windGust: { value: new Vector4() },
     ...Object.fromEntries(
       ['pointShadowMap', 'pointShadowDepth', 'spotShadowMap', 'spotShadowDepth'].flatMap((name) =>
         Array.from({ length: 4 }, (_, i) => [`${name}${i}`, { value: null }]),
@@ -658,9 +664,11 @@ export class LitMaterial extends ShaderMaterial {
     sampling = null,
     specularAntiAliasing = null,
     instanceFade = false,
+    wind = null,
   } = {}) {
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     if (!BACK_FACE_NORMALS.includes(backFaceNormals)) throw new Error(`unknown backFaceNormals ${backFaceNormals}`);
+    const plant = resolveWind(wind);
     const textures = { baseColorTexture, emissiveTexture, metallicRoughnessTexture, normalMapTexture, occlusionTexture };
     const defines = { ...NO_LOCAL_LIGHTS };
     for (const [name, define] of Object.entries(TEXTURE_DEFINES)) {
@@ -673,6 +681,9 @@ export class LitMaterial extends ShaderMaterial {
     if (doubleSided && backFaceNormals === 'keep') defines.LIT_BACK_FACE_KEEP = '';
     if (doubleSided && backFaceNormals === 'mirror') defines.LIT_BACK_FACE_MIRROR = '';
     if (unlit) defines.LIT_UNLIT = '';
+    // Foliage wind (#273): the vertices move in Lighting.wind.
+    if (plant) defines.LIT_WIND = '';
+    if (plant?.weights === 'vertexColor') defines.LIT_WIND_VERTEX_COLOR = '';
     if (wear) {
       if (!(wear.kind in WEAR_KINDS)) throw new Error(`unknown wear kind ${wear.kind}`);
       if (!wear.mask) throw new Error('wear needs its mask');
@@ -712,6 +723,7 @@ export class LitMaterial extends ShaderMaterial {
         ...(specularAa
           ? { specularAntiAliasing: { value: new Vector2(Math.max(0, specularAa.variance), Math.min(1, Math.max(0, specularAa.threshold))) } }
           : {}),
+        ...(plant ? { windMaterial: { value: new Vector4(...windMaterialFields(plant)) } } : {}),
         ...frameUniforms(),
       },
       defines,
@@ -734,6 +746,7 @@ export class LitMaterial extends ShaderMaterial {
     this.wearKind = wear ? wear.kind : null;
     this.sampling = sampled;
     this.specularAntiAliasing = specularAa;
+    this.wind = plant;
   }
 
   /**
@@ -1136,6 +1149,12 @@ export class Lighting {
     /** Dithers the tone-mapped frame against banding (render-engine `set_deband_dither`, #275). */
     this.debandDither = false;
     /**
+     * The wind LitMaterials with a `wind` move in (render-engine `Viewport::set_wind`, #273), on
+     * the clock of `time`: `{ direction: [x, z], strength, gustStrength, gustSpacing, gustSpeed }`,
+     * missing fields `DEFAULT_WIND`'s; null (the default) draws them still.
+     */
+    this.wind = null;
+    /**
      * The water effects (render-engine#229) `WaterMaterial`s draw, like render-engine's
      * `Viewport::set_water_effects`: any of `localFlow`, `waves`, `foam` and `caustics`; all of
      * them by default, none for the cheapest water (as before them). `applyQuality` sets the
@@ -1310,6 +1329,9 @@ export class Lighting {
     u.disks.value.set(sky?.sunDisk.angularSize ?? 0, sky?.moonDisk.angularSize ?? 0);
     u.time.value = this.time;
     u.waterEffectBits.value = waterEffectBits(this.waterEffects);
+    const [windFrame, windGust] = windFrameFields(this.wind);
+    u.windFrame.value.set(...windFrame);
+    u.windGust.value.set(windGust[0], windGust[1], this.time, 0);
     const projection = camera.projectionMatrix.elements;
     u.sceneDepthToDistance.value.set(projection[10], projection[14]);
     u.atmosphereTransmittance.value = sky ? this.skyPasses.transmittance.texture : null;
@@ -1490,7 +1512,7 @@ export class Lighting {
     // Objects drawn with any other material (sprites, overlays, a backdrop) cast no shadow.
     if (!material.isLitMaterial) return this.noShadow;
     const shared = local ? this.localShadowMaterial : this.shadowMaterial;
-    if (material.alphaMode === 'opaque' && !material.doubleSided) return shared;
+    if (material.alphaMode === 'opaque' && !material.doubleSided && !material.wind) return shared;
     let variants = this.shadowVariants.get(material);
     if (!variants) {
       const discard = material.alphaMode !== 'opaque';
@@ -1506,6 +1528,17 @@ export class Lighting {
         m.defines = { ...base.defines };
         if (discard) m.defines.LIT_ALPHA_DISCARD = '';
         if (discard && material.uniforms.baseColorTexture.value) m.defines.LIT_BASE_COLOR_TEXTURE = '';
+        if (material.wind) {
+          // Casters move in the wind like the main pass (#273).
+          m.defines.LIT_WIND = '';
+          if (material.wind.weights === 'vertexColor') {
+            m.defines.LIT_WIND_VERTEX_COLOR = '';
+            m.defaultAttributeValues = { ...m.defaultAttributeValues, color: [1, 1, 1, 1] };
+          }
+          m.uniforms.windMaterial = material.uniforms.windMaterial;
+          m.uniforms.windFrame = this.uniforms.windFrame;
+          m.uniforms.windGust = this.uniforms.windGust;
+        }
         if (discard && material.sampling) {
           // The cut-out reads through the material's sampling (#263).
           Object.assign(m.defines, samplingDefines(material.sampling));

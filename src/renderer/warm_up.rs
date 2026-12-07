@@ -44,6 +44,9 @@ pub struct Warmup {
     pub particles: bool,
     /// A `Scene::sky`: the atmosphere's LUT, environment and sky passes.
     pub sky: bool,
+    /// Materials moving in the wind (`StandardMaterial::wind`, #273): an opaque one's shadows
+    /// read its material, as a masked caster's do.
+    pub wind: bool,
 }
 
 impl Warmup {
@@ -60,6 +63,7 @@ impl Warmup {
         local_shadows: true,
         particles: true,
         sky: true,
+        wind: true,
     };
 
     /// The variants `world`'s meshes, materials, emitters and retained instances can draw with:
@@ -79,6 +83,7 @@ impl Warmup {
         for gpu in world.materials() {
             warmup.water |= gpu.water;
             warmup.double_sided |= gpu.material.double_sided;
+            warmup.wind |= gpu.material.wind.is_some() && !gpu.water;
             match gpu.material.alpha_mode {
                 AlphaMode::Opaque => {}
                 AlphaMode::Mask(_) => warmup.masked = true,
@@ -417,7 +422,7 @@ impl Renderer {
             Some(c) => (&*c.pipelines, &*c.water_pipelines),
             None => (&self.lit_pipelines, &self.water_pipelines),
         };
-        let cutout = warmup.masked || warmup.blended;
+        let cutout = warmup.masked || warmup.blended || warmup.wind;
         for &vertex in &kinds {
             for &face in &faces {
                 for &phase in &phases {

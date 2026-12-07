@@ -65,6 +65,12 @@ struct SceneDraws<'a> {
 }
 
 impl<'a> SceneDraws<'a> {
+    /// Whether a draw's shadow caster reads its material and surface streams: masked and
+    /// blended cut-outs, and casters moving in the wind (#273). Others take the opaque path.
+    fn shadow_reads_material(&self, d: &Draw) -> bool {
+        d.phase != Phase::Opaque || self.world.material(d.material).material.wind.is_some()
+    }
+
     /// Records `draws` of `phases` with `pipelines[index(d)]`. Each draw sets what its pipeline
     /// reads (#174): an opaque caster's shadow pipeline (`shadow`) takes neither the material
     /// nor the normal and surface streams. A draw of the same material and mesh slab as the
@@ -94,7 +100,7 @@ impl<'a> SceneDraws<'a> {
                 pass.pipeline(pipelines.get(pipeline));
                 pipeline_bound = Some(pipeline);
             }
-            let surface = !shadow || d.phase != Phase::Opaque;
+            let surface = !shadow || self.shadow_reads_material(d);
             if surface && material_bound != Some(d.material) {
                 pass.bind_group(2, Some(&world.material(d.material).group), &[]);
                 material_bound = Some(d.material);
@@ -213,7 +219,12 @@ impl Renderer {
                 Phase::Opaque..Phase::End,
                 true,
                 |d: &Draw| {
-                    shadow_pipeline_index(d.vertex, shadow.local, d.face, d.phase != Phase::Opaque)
+                    shadow_pipeline_index(
+                        d.vertex,
+                        shadow.local,
+                        d.face,
+                        scene.shadow_reads_material(d),
+                    )
                 },
             );
         }
