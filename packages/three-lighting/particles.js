@@ -5,8 +5,8 @@
 //
 // The replay is exact where the engine's is (technical decisions D9): the spawner's per-step
 // count, the effect's seed chain (`StdRng::seed_from_u64(seed).random::<u32>()`, ChaCha12), the
-// per-particle stream (`pcg_hash(slot ^ seed)`), the dead-slot stack and the init and update
-// passes. The engine's update threads reap and append in an order its atomics decide; here they
+// per-particle stream (`pcg_hash(row ^ seed)`, by dead-stack row since render-engine#289), the
+// dead-slot stack and the init and update passes. The engine's update threads reap and append in an order its atomics decide; here they
 // run in alive-list order, one valid order of the same pass.
 //
 // The engine's opt-ins beyond hanabi (render-engine#130) draw as `particles_shaded.wgsl` does:
@@ -673,7 +673,8 @@ export class ParticleEmitter extends Mesh {
         const row = this.alive + rowOffset + i;
         if (row >= d.capacity) break;
         const slot = this.dead[row];
-        this.#init(slot, new Stream(pcgHash((slot ^ seed) >>> 0)), transform);
+        // Seeded by the row, not the slot (render-engine#289).
+        this.#init(slot, new Stream(pcgHash((row ^ seed) >>> 0)), transform);
         this.current[row] = slot;
       }
       rowOffset += count;

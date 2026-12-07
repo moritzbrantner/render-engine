@@ -18,7 +18,8 @@
 //! (`EffectSpawner::tick`) and the effect's per-frame seed chain
 //! (`StdRng::seed_from_u64(previous).random()`, starting from [`Emitter::seed`] on the first step
 //! after it is added). On the GPU (`particle_sim.wgsl`): the per-particle stream
-//! (`pcg_hash(slot ^ seed)`, then `frand`/`frand3`/`frand4`), the slot allocator (a dead-slot
+//! (`pcg_hash(row ^ seed)` by the spawn's dead-stack row, hanabi's slot until slots are recycled,
+//! #289; then `frand`/`frand3`/`frand4`), the slot allocator (a dead-slot
 //! stack in slot order) and the update pass (age, reap, `v += a·dt`, `p += v·dt`). A particle
 //! spawned in a step is aged and moved in that step too.
 //!

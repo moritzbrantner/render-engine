@@ -4,8 +4,9 @@
 //
 // - `init`: one thread per particle the CPU spawners asked for this step. Spawn `i` of an
 //   emitter with `alive` particles takes the slot in dead-stack row `alive + i` (hanabi's
-//   `dead_index`, starting as 0, 1, 2, …), seeds its stream with `pcg_hash(slot ^ seed)` and runs
-//   the init modifiers in order. It appends the slot to the emitter's current alive list.
+//   `dead_index`, starting as 0, 1, 2, …), seeds its stream with `pcg_hash(row ^ seed)` (#289;
+//   hanabi's slot, the same until slots are recycled) and runs the init modifiers in order. It
+//   appends the slot to the emitter's current alive list.
 // - `prepare`: one thread. Caps each emitter's alive count at its capacity, lays the alive lists
 //   end to end for `update` (the prefix sums its threads search) and writes `update`'s indirect
 //   dispatch and every emitter's draw arguments.
@@ -244,7 +245,9 @@ fn init(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let base = (*e).base;
     let slot = dead[base + row];
-    seed = pcg_hash(slot ^ (*e).seed);
+    // Seeded by the row, not the slot (#289): which freed slot a row holds follows the order in
+    // which the update pass's atomics returned them, which other emitters' work shifts.
+    seed = pcg_hash(row ^ (*e).seed);
 
     var p: Particle;
     p.lifetime = 1.0;
