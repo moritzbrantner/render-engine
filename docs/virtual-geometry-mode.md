@@ -114,6 +114,48 @@ Not with virtual geometry: blended materials and instances with a shadow proxy
 (`ShadowCasting::proxies`), which draw their source. `Culling::GpuIndirect` (#71) culls the
 ordinary instances; the cut is selected and culled as `CutSelection` says, beside it.
 
+### Compact vertices
+
+`World::add_compact_cluster_mesh(&data, quantum)` and `World::add_compact_mesh(&mesh, quantum)`
+store a mesh at 16 bytes a vertex instead of 64 (`src/compact.rs`). Worldgen's viewer made the
+same move, from 36 to 16 bytes.
+
+- **Layout:**
+
+  | Attribute | Format | Bytes | Notes |
+  | --- | --- | --- | --- |
+  | Position | `Unorm16x4` | 8 | rounded to a grid of `quantum` metres, stored relative to a grid point below the mesh's bounds |
+  | Normal | `Snorm8x4` | 4 | |
+  | Colour | `Unorm8x4`, linear | 4 | in one stream with the normal |
+  | UV and tangent | — | 0 | read at stride 0 from a constant buffer: zero, as for a full mesh without them |
+
+- **Shared borders:** meshes that share border vertices and the quantum still share them
+  exactly, so neighbouring chunks meet without cracks.
+- **No shader changes:**
+  - The hardware decodes these formats into the shaders' usual `vec3`/`vec4` inputs. wgpu and
+    WebGPU only require the scalar kind to match.
+  - The quantization is undone by the instance's transform: each instance row of a compact mesh
+    carries `world_from_local · local_from_quantized`. The quantum is the same on all axes, so
+    the normal matrix stays the instance's.
+  - Culling, the cut's selection and per-view culling (CPU and GPU) and the blended order keep
+    the mesh's own coordinates.
+  - A third mesh-pool kind and one more pipeline variant per vertex kind in each family carry
+    them, compiled lazily (#245). `Warmup::compact` warms them.
+- **Limits:**
+  - No UVs, tangents or skin (`CompactError::Attributes`).
+  - At most 65 535 quanta across (`CompactError::Extent`).
+  - Not with a water material or a shadow proxy (both panic).
+  - `set_mesh` turns a compact mesh into a full one; `set_mesh_positions_normals` refuses one.
+- **Tests:** `tests/compact_vertices.rs`, on the RTX 3060 Ti and on lavapipe:
+  - a compact mesh draws its full mesh's frame within 1 % of pixels, placed, scaled, turned
+    and mirrored, culled on the CPU or the GPU, with the GPU culling frame bit for bit the
+    CPU's;
+  - two compact meshes split along a shared column meet without a crack pixel;
+  - a compact cluster mesh selects the full mesh's cut, counter for counter, over several
+    placed instances, CPU and GPU selected;
+  - uploads count 16 bytes a vertex;
+  - what compact vertices cannot hold is refused.
+
 ## Evidence
 
 `tests/virtual_geometry.rs`:
@@ -489,12 +531,80 @@ dropped. So a chunk holds its full depth whenever any part of it is near enough.
 - **100M not measured:** its source cannot be held beside the other paths on this GPU, and its
   cached variants not within this machine's 6 GB a run.
 
+### Compact vertices on the valley
+
+`valley_route --compact` uploads every mesh in compact vertices: the cluster meshes and the LOD
+paths' meshes alike, with a quantum of 1/128 m, since a chunk's height spans up to about 450 m.
+The `source` path keeps a full-vertex copy as the image reference, so the error below includes
+the quantization. Run: RTX 3060 Ti, 2026-12-07, 3 repeats of the 1 800-frame route.
+
+**10M source triangles**, full vertices (the table above) against compact:
+
+| Path | GPU ms p50, full → compact | Off p95, full → compact | Pops p99 (compact) | Holes px (compact) | Resident MB, full → compact |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `source` | 1.72 | 0 % | 0 % | 0 | 539 (the reference) |
+| `lod` | 0.92 → 0.87 | 11.31 → 11.30 % | 6.43 % | 7 | 115 → 52 |
+| `lod-fine` | 1.27 → 1.18 | 2.34 → 2.37 % | 1.77 % | 5 | 263 → 120 |
+| `cut-1px-gpu` | 1.08 → 1.03 | 2.35 → 2.40 % | 1.55 % | 3 | 539 → 297 |
+| `cut-4px-gpu` | 0.77 → 0.76 | 12.53 → 12.54 % | 6.67 % | 3 | 539 → 297 |
+
+- **Error:** the quantization costs at most 0.05 points of image error and draws the same
+  triangles. Holes stay at the count's noise: single pixels at a few of 1 800 frames, as with
+  full vertices.
+- **GPU:** 1 to 7 % cheaper, from the narrower vertex fetch. CPU is unchanged (0.35 to 0.6 ms at
+  the median).
+- **Equal quality, unchanged:** the 1 px cut costs 1.03 ms against `lod-fine`'s 1.18 at 2.4 %
+  off, and the 4 px cut 0.76 against `lod`'s 0.87 at about 12 %.
+- **Residency:** the cut's hierarchy shrinks from 539 to 297 MB. Of that, 216 MB are its 32-bit
+  indices, now the larger share; the vertices are 81 MB. `lod-fine` holds 120 MB at the same
+  error, `lod` 52 MB.
+- **Loading:** a chunk uploads in about half the time (the 64 chunks load in 7.7 s against
+  16.6 s with full vertices).
+
+**100M source triangles** (884 cells a chunk), compact, `--no-full-reference`:
+- Its full-vertex source does not fit beside anything else on this GPU. Here `source` draws the
+  compact hierarchies with virtual geometry off, and the error is measured against that.
+- No LOD path ran: its meshes would not fit either.
+
+| Path | CPU ms p50 / p95 | GPU ms p50 / p95 | Triangles main / shadow (p50) | Draws main / shadow | Off p95 | Pops p99 | Holes px |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `source` (compact) | 0.33 / 0.51 | 10.57 / 14.78 | 48.5 M / 40.6 M | 31 / 26 | 0 % | 0 % | 0 |
+| `cut-1px-gpu` | 0.70 / 1.08 | 3.18 / 3.89 | 8.8 M / 4.8 M | 3 119 / 1 652 | 9.64 % | 7.09 % | 2 |
+| `cut-4px-gpu` | 0.60 / 0.91 | 1.89 / 2.18 | 2.0 M / 3.0 M | 820 / 1 154 | 20.99 % | 14.83 % | 10 |
+
+- **It fits:**
+  - Every level of all 64 chunks is resident: 1.4 M clusters and 185 M triangles in 3.0 GB of
+    cluster meshes.
+  - With full vertices that would be 5.4 GB, and worldgen's own 100M reference holds 3.0 GB of
+    source alone.
+  - The device used 5.2 of its 8 GB, other processes included.
+- **GPU:** the 1 px cut costs 3.2 ms against the source's 10.6 ms, a third, and the 4 px cut
+  1.9 ms. Worldgen's own conventional LOD measured 4.8 ms at 100M (its viewer and shading, so
+  that is no equal comparison).
+- **Error:** larger than at 10M. At 0.27 m between vertices, the source's sub-pixel ledges and
+  rubble shade differently from any simplification of them. So the share of pixels off the
+  source grows with density for every reduction: 9.6 % at 1 px. Worldgen's LOD measured 4.3 %
+  against its full-vertex reference with its own shading and fog. No equal-quality LOD
+  comparison was possible at this tier.
+- **Loading:**
+  - Generation dominates: worldgen's 884-cell chunk takes 3.8 s at the median on a loaded
+    machine.
+  - `from_grid` takes 0.9 s and the upload 0.4 s.
+  - 91 s for the 64 chunks on 4 threads.
+- **Memory:** the process peaked at 7.0 GB, above this machine's 6 GB a run. Every
+  `write_buffer` of the load stayed staged on the CPU until the first frame's submit.
+  - `valley_route` now submits (and polls) after each chunk's upload.
+  - A `--quick` re-run of the same tier peaked at 1.17 GB and loaded in 35 s, with the same
+    cut: 8.8 M triangles, 9.6 % off.
+  - A consumer streaming large hierarchies should do the same: submit between uploads.
+
 ## Not done yet (next slices)
 
 - Worldgen's own viewer drawing the valley through the cut (worldgen#76's slice, on
   `from_grid`).
-- A compact vertex for cluster meshes (the residency lever above) and, with it, the 100M tier.
-  Engine-side paging only if a scene shows residency that streaming whole units cannot follow.
+- Cluster-local 16-bit (or 8-bit) indices: after compact vertices, the 32-bit indices are
+  most of a hierarchy's bytes (216 of 297 MB at 10M). Engine-side paging only if a scene shows
+  residency that streaming whole units cannot follow.
 - The GPU-selected cut on an integrated GPU, and with many instances of cluster meshes: the
   pass tests every group and cluster of every instance (no walk prunes them), and reserves a
   draw per cluster of each instance's largest cut and view.

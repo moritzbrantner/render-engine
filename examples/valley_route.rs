@@ -846,6 +846,13 @@ fn main() {
                         (storage.add(&mut world, m), storage.bytes(m))
                     })
                 });
+                // Flush the queued writes: `write_buffer` stages every byte on the CPU until the
+                // next submit, which would otherwise hold the whole scene twice (3 GB at 100m).
+                renderer.queue().submit([]);
+                renderer
+                    .device()
+                    .poll(wgpu::PollType::Poll)
+                    .expect("device poll");
                 upload_ms.push(t.elapsed().as_secs_f64() * 1e3);
                 chunks[built.index] = Some(Chunk {
                     coord: coords[built.index],
@@ -1038,7 +1045,7 @@ fn main() {
             "buildMsPerChunk": stats(&build),
             "droppedBuildMsPerChunk": stats(&dropped_ms),
             "streamTiles": stream_tiles,
-            "variantBytes": (0..valley.units[0].len()).map(|k| valley.units.iter().map(|u| u.get(k).map_or(0, |v| v.bytes)).sum::<u64>()).collect::<Vec<_>>(),
+            "variantBytes": (0..valley.units.first().map_or(0, Vec::len)).map(|k| valley.units.iter().map(|u| u.get(k).map_or(0, |v| v.bytes)).sum::<u64>()).collect::<Vec<_>>(),
             "uploadMsPerChunk": stats(&upload_ms),
             "cutNeededBytes": stats(&needed),
             "peakRssBytes": peak_rss(),
