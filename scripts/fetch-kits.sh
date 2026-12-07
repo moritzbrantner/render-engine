@@ -16,12 +16,12 @@ mkdir -p "$dir"
 
 # release  tar  sha256
 pins=(
-  "greyhaven-terrain greyhaven.terrain.tar 024f3eede7a346664075bbb7de36fcb4b8fafaee5c1b1720f8d5be6eefe26a92"
+  "greyhaven-terrain greyhaven.terrain.tar ad81e6bf0f9ffbc449d62686d64fa3f19568d36c76bc480807d0d2f28f88e850"
   "greyhaven-nature greyhaven.nature.tar 2bfb85b383a366fc07742358da2efd8b77e03ef10263fff185c06b6f795ddde5"
   "crag-kit crag.kit.tar 6c35ac100bde54a02134e528dd74c64011c10fe630c45299b04d35218d217e9a"
   "combat-effects combat-effects.tar e02110b26d2a01a13b2bad3500537511408aa4278492cc226b292cf5babc68f4"
   "zoo-effects zoo-effects.tar c80955de8bde3ccdf4f83e04664310cfa8f9095e87f4f440e08d1d8ec5f86bcf"
-  "procedural-materials procedural-materials.tar b9fddc04945ba188c2b6d5ce1668a968f0ad7ddd46e31f419915f4fbf83db1e1"
+  "procedural-materials procedural-materials.tar 09f347e282dd3000516d9e64feeb824b780034c751f2e1d8023e6d909a836420"
   "outpost-kit outpost.kit.tar 9dd6a025a37324ea4632dc11df13ca2368fcdd44dc7aa4a90e91fbf893271c4c"
 )
 
