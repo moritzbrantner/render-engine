@@ -45,7 +45,7 @@ fn shaded_color(in: VertexOutput) -> vec4<f32> {
         color.a *= sight.crossing;
         fog_distance -= sight.length;
     }
-    if ((emitter.flags & EMITTER_FOG) != 0u && frame.fog_bi.w > 0.5) {
+    if ((emitter.flags & EMITTER_FOG) != 0u && fog_on()) {
         color = vec4(apply_fog_over(color.rgb, in.world, max(fog_distance, 0.0)), color.a);
     }
     return color;

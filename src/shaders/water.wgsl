@@ -404,7 +404,7 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
     if (frame.water_reflection.z > 0.5) {
         local = water_local_reflection(in, N, world_normal, V, NdotV, m.perceptual_roughness, foam);
     }
-    if (frame.fog_bi.w > 0.5) {
+    if (fog_on()) {
         let fog_alone = apply_fog(vec3(0.0), in.world);
         let fogged = apply_fog(surface, in.world) + through * (bed - fog_alone)
             + local.image - (apply_fog(local.environment, in.world) - fog_alone);

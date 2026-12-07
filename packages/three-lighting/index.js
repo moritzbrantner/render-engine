@@ -63,6 +63,7 @@ import { PassLists } from './pass-lists.js';
 import { WEAR_KINDS } from './wear.js';
 import { DEFAULT_COLOR_GRADING, gradingFlags, resolveColorGrading, whiteBalance } from './grading.js';
 import { resolveWind, windFrameFields, windMaterialFields } from './wind.js';
+import { heightFogFrameFields } from './height-fog.js';
 import { resolveSampling, samplingDefines, samplingValues } from './sampling.js';
 import { shadowBudget } from './quality.js';
 import { ENVIRONMENT_MIPS, INNER_RADIUS, NO_SKY_REUSE, OUTER_RADIUS, SkyPasses, worldToAtmosphere } from './sky.js';
@@ -100,6 +101,7 @@ export * from './wear.js';
 export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
+export * from './height-fog.js';
 
 /** Bevy `Exposure::exposure()` for an EV100. */
 export function exposureFromEv100(ev100) {
@@ -385,6 +387,8 @@ function frameValues() {
     time: { value: 0 },
     // The water effects drawn (#229), as bits: Lighting.waterEffects.
     waterEffectBits: { value: 15 },
+    // The height fog (#279, Lighting.heightFog), as height-fog.js's heightFogFrameFields packs it.
+    heightFog: { value: heightFogFrameFields(null) },
   };
 }
 
@@ -1183,6 +1187,14 @@ export class Lighting {
      */
     this.wind = null;
     /**
+     * Fog thickening towards the ground and local mist (render-engine `Viewport::set_height_fog`,
+     * #279), before the distance fog: `{ color, density, baseHeight, falloff,
+     * directionalLightColor, directionalLightExponent, volumes }`, each volume `{ shape: 'box',
+     * min, max, density, falloff, edge }` or `{ shape: 'sphere', center, radius, density }`; null
+     * (the default) draws without.
+     */
+    this.heightFog = null;
+    /**
      * The water effects (render-engine#229) `WaterMaterial`s draw, like render-engine's
      * `Viewport::set_water_effects`: any of `localFlow`, `waves`, `foam` and `caustics`; all of
      * them by default, none for the cheapest water (as before them). `applyQuality` sets the
@@ -1360,6 +1372,7 @@ export class Lighting {
     const [windFrame, windGust] = windFrameFields(this.wind);
     u.windFrame.value.set(...windFrame);
     u.windGust.value.set(windGust[0], windGust[1], this.time, 0);
+    u.heightFog.value = heightFogFrameFields(this.heightFog);
     const projection = camera.projectionMatrix.elements;
     u.sceneDepthToDistance.value.set(projection[10], projection[14]);
     u.atmosphereTransmittance.value = sky ? this.skyPasses.transmittance.texture : null;

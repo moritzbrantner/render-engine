@@ -30,8 +30,11 @@ const AMBIENT_COLOR = SUN_COLOR + 4; // + sunShadows
 const ENVIRONMENT = AMBIENT_COLOR + 4; // + gaussianFilter
 const MOON_COLOR = ENVIRONMENT + 4; // + shadowMapSize
 const DISKS = MOON_COLOR + 4; // a vec2 + time + the water effect bits
+// The height fog (#279): colour, params, glow, the volume count and 24 vec4s of mist volumes.
+const HEIGHT_FOG = DISKS + 4;
+const HEIGHT_FOG_FLOATS = 4 * (4 + 24);
 /** Where the local lights' vec4s start, in floats. */
-export const LOCAL_LIGHTS = DISKS + 4;
+export const LOCAL_LIGHTS = DISKS + 4 + HEIGHT_FOG_FLOATS;
 /** The block's name in GLSL. */
 export const FRAME_BLOCK = 'LitFrame';
 
@@ -87,6 +90,12 @@ export class FrameBlock {
     v.disks.value.toArray(f, DISKS);
     f[DISKS + 2] = v.time.value;
     f[DISKS + 3] = v.waterEffectBits.value;
+    const h = v.heightFog.value;
+    f.set(h.color, HEIGHT_FOG);
+    f.set(h.params, HEIGHT_FOG + 4);
+    f.set(h.glow, HEIGHT_FOG + 8);
+    f.set([h.count, 0, 0, 0], HEIGHT_FOG + 12);
+    f.set(h.mist, HEIGHT_FOG + 16);
     f.set(lights, LOCAL_LIGHTS);
   }
 

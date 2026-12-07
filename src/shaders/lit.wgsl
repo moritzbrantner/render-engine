@@ -73,6 +73,14 @@ struct Frame {
     // gust strength; gust spacing (m), gust speed (m/s).
     wind: vec4<f32>,
     wind_gust: vec4<f32>,
+    // Height fog (#279, `height_fog.rs`): rgb colour, w density (1/m); x base height, y falloff,
+    // z sun-glow exponent, w 1 when on; the sun glow (rgb × a); x the mist volumes, three vec4s
+    // each (box: min + density, max + 0, falloff + edge; sphere: centre + density, radius + 1).
+    height_fog_color: vec4<f32>,
+    height_fog: vec4<f32>,
+    height_fog_glow: vec4<f32>,
+    mist_count: vec4<u32>,
+    mist: array<vec4<f32>, 24>,
 }
 
 // A point or spot light, laid out like Bevy's `ClusteredLight`.
@@ -1807,7 +1815,7 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
     if (frame.water_min.w > 0.5) {
         return water_volume_shade(in, color);
     }
-    if (frame.fog_bi.w > 0.5) {
+    if (fog_on()) {
         return vec4(apply_fog(color.rgb, in.world), color.a);
     }
     return color;
@@ -1840,7 +1848,7 @@ fn water_volume_shade(in: VertexOut, color_in: vec4<f32>) -> vec4<f32> {
     } else if (water_box_contains(origin, frame.water_min.xyz, frame.water_max.xyz)) {
         fog_distance -= sight.length;
     }
-    if (frame.fog_bi.w > 0.5) {
+    if (fog_on()) {
         return vec4(apply_fog_over(color.rgb, in.world, max(fog_distance, 0.0)), color.a);
     }
     return color;
@@ -2203,6 +2211,144 @@ fn sample_atmosphere_transmittance(r: f32, mu: f32) -> vec3<f32> {
 
 // ---------------------------------------------------------------- distance fog
 
+// Whether a fragment takes fog: the distance fog, the height fog (#279) or both.
+fn fog_on() -> bool {
+    return frame.fog_bi.w > 0.5 || frame.height_fog.w > 0.5;
+}
+
+// ---------------------------------------------------------------- height fog (#279)
+
+// `∫ e^(-k·h) dt` over a straight path of `length` metres from height `h0` to `h1` above the base
+// (`height_fog.rs`'s `exponential_height_integral`).
+fn exponential_height_integral(k: f32, h0: f32, h1: f32, length: f32) -> f32 {
+    let x = k * (h1 - h0);
+    if (abs(x) < 1e-3) {
+        return length * exp(-k * 0.5 * (h0 + h1));
+    }
+    return length * (exp(-k * h0) - exp(-k * h1)) / x;
+}
+
+// The height layer's optical depth over a path from height `y0` to `y1`, `length` metres long.
+fn height_layer_depth(y0: f32, y1: f32, length: f32) -> f32 {
+    let density = frame.height_fog_color.w;
+    let h0 = y0 - frame.height_fog.x;
+    let h1 = y1 - frame.height_fog.x;
+    if (h0 <= 0.0 && h1 <= 0.0) {
+        return density * length;
+    }
+    var below = 0.0;
+    var above = length;
+    var lo = h0;
+    var hi = h1;
+    if (h0 < 0.0) {
+        let f = h0 / (h0 - h1);
+        below = length * f;
+        above = length * (1.0 - f);
+        lo = 0.0;
+    } else if (h1 < 0.0) {
+        let f = h0 / (h0 - h1);
+        below = length * (1.0 - f);
+        above = length * f;
+        hi = 0.0;
+    }
+    return density * (below + exponential_height_integral(frame.height_fog.y, lo, hi, above));
+}
+
+// Where the ray `origin + t · dir` is inside the box, clipped to `[0, length]`; x ≥ y when not.
+fn mist_slab(
+    origin: vec3<f32>, dir: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>, length: f32,
+) -> vec2<f32> {
+    let safe = select(dir, vec3(1e-8), abs(dir) < vec3(1e-8));
+    let inv = 1.0 / safe;
+    let a = (lo - origin) * inv;
+    let b = (hi - origin) * inv;
+    let near = min(a, b);
+    let far = max(a, b);
+    return vec2(
+        max(max(max(near.x, near.y), near.z), 0.0),
+        min(min(min(far.x, far.y), far.z), length),
+    );
+}
+
+// Mist volume `i`'s optical depth over the first `length` metres of `origin + t · dir`.
+fn mist_depth(i: u32, origin: vec3<f32>, dir: vec3<f32>, length: f32) -> f32 {
+    let a = frame.mist[3u * i];
+    let b = frame.mist[3u * i + 1u];
+    if (b.w > 0.5) {
+        // A sphere, `density × (1 − r² / radius²)`.
+        let radius = b.x;
+        let tc = dot(a.xyz - origin, dir);
+        let to = a.xyz - origin;
+        let b2 = dot(to, to) - tc * tc;
+        let w2 = radius * radius - b2;
+        if (w2 <= 0.0) {
+            return 0.0;
+        }
+        let w = sqrt(w2);
+        let s0 = max(0.0, tc - w) - tc;
+        let s1 = min(length, tc + w) - tc;
+        if (s1 <= s0) {
+            return 0.0;
+        }
+        let r2 = radius * radius;
+        return a.w * ((1.0 - b2 / r2) * (s1 - s0) - (s1 * s1 * s1 - s0 * s0 * s0) / (3.0 * r2));
+    }
+    // A box falling off with height above its floor, its faces ramped over `edge` metres as the
+    // mean of four nested boxes.
+    let c = frame.mist[3u * i + 2u];
+    let edge = c.y;
+    let steps = select(1u, 4u, edge > 0.0);
+    var sum = 0.0;
+    for (var j = 0u; j < steps; j++) {
+        let inset = select(0.0, edge * (f32(j) + 0.5) / f32(steps), edge > 0.0);
+        let t = mist_slab(origin, dir, a.xyz + inset, b.xyz - inset, length);
+        if (t.y > t.x) {
+            let y0 = origin.y + dir.y * t.x - a.y;
+            let y1 = origin.y + dir.y * t.y - a.y;
+            sum += exponential_height_integral(c.x, y0, y1, t.y - t.x);
+        }
+    }
+    return a.w * sum / f32(steps);
+}
+
+// The height fog's optical depth over the first `distance` metres of the view ray along
+// `view_to_world` (`height_fog::optical_depth`).
+fn height_fog_optical_depth(view_to_world: vec3<f32>, distance: f32) -> f32 {
+    let full = length(view_to_world);
+    if (full <= 0.0) {
+        return 0.0;
+    }
+    let dir = view_to_world / full;
+    let reach = min(distance, full);
+    let eye = frame.eye.xyz;
+    var depth = height_layer_depth(eye.y, eye.y + dir.y * reach, reach);
+    for (var i = 0u; i < frame.mist_count.x; i++) {
+        depth += mist_depth(i, eye, dir, reach);
+    }
+    return depth;
+}
+
+// The height fog over the first `distance` metres of the view ray along `view_to_world`, on the
+// exposed colour: the fog's colour, plus its sun glow lit by the sun (`shadow` at the fragment),
+// blended in by `1 − e^-depth`.
+fn apply_height_fog(
+    input: vec3<f32>, view_to_world: vec3<f32>, distance: f32, shadow: f32,
+) -> vec3<f32> {
+    let transmittance = exp(-height_fog_optical_depth(view_to_world, distance));
+    var fog = frame.height_fog_color.rgb;
+    let glow = frame.height_fog_glow;
+    if (glow.a > 0.0 && frame.flags.z > 0.5) {
+        let lobe = pow(
+            max(dot(normalize(view_to_world), frame.direction_to_light.xyz), 0.0),
+            frame.height_fog.z,
+        );
+        fog += lobe * frame.sun_color.rgb * frame.flags.x * shadow * glow.rgb * glow.a;
+    }
+    return input * transmittance + fog * (1.0 - transmittance);
+}
+
+// ---------------------------------------------------------------- Bevy distance fog
+
 // Bevy `scattering_adjusted_fog_color`.
 fn scattering_adjusted_fog_color(scattering: vec3<f32>) -> vec4<f32> {
     let glow = frame.fog_directional_light_color;
@@ -2219,8 +2365,23 @@ fn apply_fog(input: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
 
 // `apply_fog` over `distance` metres of the view ray to `world` (all of it for `apply_fog`; its
 // way through air with a water volume, #230).
-fn apply_fog_over(input: vec3<f32>, world: vec3<f32>, distance: f32) -> vec3<f32> {
+fn apply_fog_over(input_color: vec3<f32>, world: vec3<f32>, distance: f32) -> vec3<f32> {
     let view_to_world = world - frame.eye.xyz;
+
+    // The sun's shadow at the fragment, for the sun glows of both fogs.
+    var shadow = 1.0;
+    let glows = frame.fog_directional_light_color.a > 0.0 || frame.height_fog_glow.a > 0.0;
+    if (glows && frame.flags.z > 0.5 && frame.flags.y > 0.5) {
+        // Bevy approximates the surface normal by the direction to the camera here.
+        shadow = sun_shadow(world, normalize(-view_to_world));
+    }
+    var input = input_color;
+    if (frame.height_fog.w > 0.5) {
+        input = apply_height_fog(input, view_to_world, distance, shadow);
+    }
+    if (frame.fog_bi.w < 0.5) {
+        return input;
+    }
 
     var scattering = vec3(0.0);
     if (frame.fog_directional_light_color.a > 0.0 && frame.flags.z > 0.5) {
@@ -2228,11 +2389,6 @@ fn apply_fog_over(input: vec3<f32>, world: vec3<f32>, distance: f32) -> vec3<f32
             max(dot(view_to_world / length(view_to_world), frame.direction_to_light.xyz), 0.0),
             frame.fog_be.w,
         ) * frame.sun_color.rgb * frame.flags.x;
-        var shadow = 1.0;
-        if (frame.flags.y > 0.5) {
-            // Bevy approximates the surface normal by the direction to the camera here.
-            shadow = sun_shadow(world, normalize(-view_to_world));
-        }
         scattering += contribution * shadow;
     }
 

@@ -102,6 +102,8 @@ pub struct Viewport {
     pub(super) grading_stale: bool,
     /// The wind (#273, `set_wind`).
     pub(super) wind: Option<crate::wind::Wind>,
+    /// The height fog and mist volumes (#279, `set_height_fog`).
+    pub(super) height_fog: Option<crate::height_fog::HeightFog>,
     pub(super) targets: Targets,
     /// The tone-mapping bind group for the operator it was built for.
     pub(super) tonemap: Option<(Tonemapping, wgpu::BindGroup)>,
@@ -621,6 +623,7 @@ impl Viewport {
             }),
             grading_stale: true,
             wind: None,
+            height_fog: None,
             targets: Targets::new(renderer, (width, height), (width, height)),
             tonemap: None,
             frame_buffer: device.create_buffer(&wgpu::BufferDescriptor {
@@ -845,6 +848,19 @@ impl Viewport {
     /// The wind [`Viewport::set_wind`] set.
     pub fn wind(&self) -> Option<crate::wind::Wind> {
         self.wind
+    }
+
+    /// Fog thickening towards the ground and local mist (#279), over every lit fragment, water
+    /// surface and fogged particle, before the distance fog and the sky's aerial perspective;
+    /// `None` (the default) draws frames exactly as without. The clear colour and the sky are
+    /// not fogged, as with the distance fog. Takes effect at the next [`Renderer::prepare`].
+    pub fn set_height_fog(&mut self, fog: Option<crate::height_fog::HeightFog>) {
+        self.height_fog = fog;
+    }
+
+    /// The fog [`Viewport::set_height_fog`] set.
+    pub fn height_fog(&self) -> Option<&crate::height_fog::HeightFog> {
+        self.height_fog.as_ref()
     }
 
     /// The body of water the camera is in or next to (#230), from the consumer's own geography;

@@ -2,16 +2,18 @@
 //! crossed double-sided blade cards each, authored normals up) around 60 trees (a trunk and a
 //! canopy of 160 leaf cards with branch and leaf weights in their vertex colours), lit by a low
 //! sun with the profile's cascades, at 1920×1080. Per quality profile it renders the frame to
-//! `target/foliage/<profile>[-wind].png` and times it (median GPU ms over 300 frames, all passes
+//! `target/foliage/<profile>[-wind|-height-fog].png` and times it (median GPU ms over 300 frames, all passes
 //! and the shadow and main passes alone) without and with the feature under test. Evidence, not
 //! a gate.
 //!
-//! `cargo run --release --example foliage [-- --quality low|medium|high] [--wind]`: `--wind`
+//! `cargo run --release --example foliage [-- --quality low|medium|high] [--wind | --height-fog]`:
+//! `--height-fog` (#279) compares the scene with the same scene in ground fog and mist; `--wind`
 //! (#273) compares the still scene with the same scene in a breeze (one JSON line per profile).
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
     headless::Headless,
+    height_fog::{HeightFog, MistShape, MistVolume},
     material::{AlphaMode, BackFaceNormals, StandardMaterial},
     mesh::{MeshData, Shape},
     quality::QualityProfile,
@@ -196,6 +198,37 @@ fn build(world: &mut World, wind: bool) {
     }
 }
 
+/// The forest's mist (#279, `--height-fog`): ground fog thickest below 0.5 m and thinning above,
+/// glowing towards the sun, a soft valley box down the meadow and two patches of forest-floor
+/// mist.
+fn mist() -> HeightFog {
+    HeightFog::new(Vec3::new(0.30, 0.34, 0.36), 0.035, 0.5, 0.23)
+        .with_sun_glow(Vec4::new(1.0, 0.85, 0.62, 0.12), 6.0)
+        .with_volume(MistVolume {
+            shape: MistShape::Box {
+                min: Vec3::new(-30.0, -1.0, -70.0),
+                max: Vec3::new(30.0, 4.0, -20.0),
+                falloff: 0.6,
+                edge: 8.0,
+            },
+            density: 0.05,
+        })
+        .with_volume(MistVolume {
+            shape: MistShape::Sphere {
+                center: Vec3::new(-4.0, 0.0, -14.0),
+                radius: 6.0,
+            },
+            density: 0.12,
+        })
+        .with_volume(MistVolume {
+            shape: MistShape::Sphere {
+                center: Vec3::new(7.0, 0.5, -24.0),
+                radius: 8.0,
+            },
+            density: 0.08,
+        })
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let profiles: Vec<QualityProfile> = match args.iter().skip_while(|a| *a != "--quality").nth(1) {
@@ -204,7 +237,10 @@ fn main() {
         }
         None => QualityProfile::ALL.to_vec(),
     };
-    let feature = args.iter().any(|a| a == "--wind");
+    let wind = args.iter().any(|a| a == "--wind");
+    let fog = args.iter().any(|a| a == "--height-fog");
+    let feature = wind || fog;
+    let suffix = if fog { "-height-fog" } else { "-wind" };
     let gpu = Headless::new().expect("a wgpu adapter");
     let renderer = gpu.renderer();
     let out = std::path::Path::new("target/foliage");
@@ -214,16 +250,19 @@ fn main() {
         let mut result = serde_json::json!({ "profile": profile.name() });
         for on in [false, true].into_iter().filter(|on| !on || feature) {
             let mut world = World::new(renderer);
-            build(&mut world, on);
+            build(&mut world, on && wind);
             let mut viewport = Viewport::new(renderer, WIDTH, HEIGHT);
-            if on {
+            if on && wind {
                 viewport.set_wind(Some(Wind {
                     direction: Vec2::new(1.0, -0.4),
                     strength: 0.8,
                     ..Wind::default()
                 }));
             }
-            let name = format!("{}{}", profile.name(), if on { "-wind" } else { "" });
+            if on && fog {
+                viewport.set_height_fog(Some(mist()));
+            }
+            let name = format!("{}{}", profile.name(), if on { suffix } else { "" });
             let frame = gpu
                 .render(&mut viewport, &world, &scene, &[])
                 .expect("frame");
