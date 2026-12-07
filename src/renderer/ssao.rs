@@ -220,6 +220,10 @@ pub(super) struct SsaoPipelines {
     denoise_layout: wgpu::BindGroupLayout,
     ssao_pipeline_layout: wgpu::PipelineLayout,
     ssao_module: wgpu::ShaderModule,
+    /// The occlusion pass's pipelines compiled so far, by slice and sample count (#285): a
+    /// viewport's targets are rebuilt on every resize and render-scale change, and compiling
+    /// the pipeline again each time stalled those frames.
+    ssao_compiled: std::sync::Mutex<Vec<((u32, u32), wgpu::ComputePipeline)>>,
     preprocess: wgpu::ComputePipeline,
     denoise: wgpu::ComputePipeline,
     point_sampler: wgpu::Sampler,
@@ -422,6 +426,7 @@ impl SsaoPipelines {
             denoise_layout,
             ssao_pipeline_layout,
             ssao_module,
+            ssao_compiled: Default::default(),
             preprocess,
             denoise,
             point_sampler: sampler(wgpu::FilterMode::Nearest),
@@ -430,14 +435,22 @@ impl SsaoPipelines {
         }
     }
 
-    /// The occlusion pass's pipeline at `quality`.
+    /// The occlusion pass's pipeline at `quality`, compiled once per sample counts.
     fn ssao_pipeline(
         &self,
         device: &wgpu::Device,
         quality: AmbientOcclusionQuality,
     ) -> wgpu::ComputePipeline {
-        let (slices, samples) = quality.sample_counts();
-        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let counts = quality.sample_counts();
+        let mut compiled = self
+            .ssao_compiled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, pipeline)) = compiled.iter().find(|(c, _)| *c == counts) {
+            return pipeline.clone();
+        }
+        let (slices, samples) = counts;
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("ssao"),
             layout: Some(&self.ssao_pipeline_layout),
             module: &self.ssao_module,
@@ -450,7 +463,9 @@ impl SsaoPipelines {
                 ..Default::default()
             },
             cache: None,
-        })
+        });
+        compiled.push((counts, pipeline.clone()));
+        pipeline
     }
 }
 

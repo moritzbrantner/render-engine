@@ -59,7 +59,11 @@ with Bevy differs (below).
   `renderer::renderer_limits` asks for them where the adapter has them.
 - **Lifetime.** The textures live in the viewport, follow resizes and render scales, and
   `set_ambient_occlusion(None)` frees them. The pipelines compile when a viewport first turns it
-  on; the occlusion pass's per viewport, for its quality.
+  on; the occlusion pass's once per quality's sample counts, shared by every viewport and kept
+  across the target rebuilds of resizes and render-scale changes (#285: before, each rebuild
+  compiled it again, `examples/frame_stall --rescale` at 1080p on an RTX 3060 Ti spent 1.71 ms
+  median and up to 29.6 ms on a rebuild with SSAO on, 91.7 ms with lit soft particles as well;
+  now 0.77 ms, at most 3.1 ms).
 - **Draws.** The prepass records the camera's opaque and masked draws again (155 → 172 draw calls
   on the Greyhaven glade below).
 - **Timing.** `pass_labels()` adds `ssao prepass`, `ssao depth`, `ssao` and `ssao denoise`.
