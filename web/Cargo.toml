@@ -51,6 +51,13 @@ name = "material_bench"
 path = "examples/material_bench/main.rs"
 crate-type = ["cdylib"]
 
+# The virtual geometry cut in the browser (#165, `web/cut/`, `scripts/web-cut.sh`): the native
+# `virtual_geometry` example's terrain and viewpoints, selected on the CPU and timed.
+[[example]]
+name = "cut_bench"
+path = "examples/cut_bench/main.rs"
+crate-type = ["cdylib"]
+
 # The quality profiles' budgets (#204, `web/budget/`, `scripts/budget-bench.sh`):
 # `examples/budget_scene/scene.rs` timed like the native `budget_frame`.
 [[example]]

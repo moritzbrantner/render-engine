@@ -20,59 +20,23 @@
 
 #[path = "virtual_geometry/heightfield.rs"]
 mod heightfield;
+#[path = "virtual_geometry/views.rs"]
+mod views;
 
-use glam::{Mat4, Vec3};
 use render_engine::{
     headless::{Frame, Headless},
-    material::StandardMaterial,
     renderer::Viewport,
-    scene::*,
     virtual_geometry::{CutSelection, VirtualGeometry},
     world::{Instance, ShadowCasting, World},
 };
 use std::time::Instant;
+use views::{HEIGHT, WIDTH, scene};
 
-const WIDTH: u32 = 1280;
-const HEIGHT: u32 = 720;
 const FRAMES: usize = 120;
 
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
     v[v.len() / 2]
-}
-
-fn scene(eye: Vec3, target: Vec3) -> Scene {
-    Scene {
-        camera: Camera {
-            eye,
-            target,
-            fov_y: 50f32.to_radians(),
-            near: 0.2,
-            ev100: 14.5,
-            shadow_filter: ShadowFilter::Gaussian,
-            tonemapping: Tonemapping::TonyMcMapface,
-        },
-        clear_color: Vec3::new(0.45, 0.6, 0.8),
-        sun: Some(Sun {
-            direction: Vec3::new(0.5, -0.6, -0.35),
-            color: Vec3::ONE,
-            illuminance: 80_000.0,
-            shadows: Some(SunShadows::default()),
-        }),
-        moon: None,
-        sky: None,
-        ambient: Ambient {
-            color: Vec3::new(0.6, 0.7, 1.0),
-            brightness: 3_000.0,
-        },
-        point_lights: Vec::new(),
-        spot_lights: Vec::new(),
-        shadow_maps: ShadowMapSizes::default(),
-        environment: None,
-        fog: None,
-        overlay: Vec::new(),
-        time: 0.0,
-    }
 }
 
 /// Mean absolute channel difference (of 255) and the share of pixels off by more than 8.
@@ -101,18 +65,13 @@ fn main() {
     let renderer = gpu.renderer();
     let (device, queue) = (renderer.device(), renderer.queue());
     let mut world = World::new(renderer);
-    let material = world.add_material(&StandardMaterial {
-        base_color: glam::Vec4::new(0.42, 0.38, 0.33, 1.0),
-        perceptual_roughness: 0.85,
-        ..StandardMaterial::default()
-    });
+    let material = world.add_material(&views::material());
     let built = Instant::now();
     let data = heightfield::build(8, levels, 0.5);
     let build_ms = built.elapsed().as_secs_f64() * 1e3;
     let uploaded = Instant::now();
     let terrain = world.add_cluster_mesh(&data).expect("a valid hierarchy");
     let upload_ms = uploaded.elapsed().as_secs_f64() * 1e3;
-    let half = (8u32 << levels) as f32 * 0.25;
     eprintln!(
         "terrain: {} clusters, {} vertices, {} triangles over every level; built in {build_ms:.0} ms, uploaded in {upload_ms:.0} ms",
         data.clusters.len(),
@@ -122,30 +81,11 @@ fn main() {
     let instances = [Instance {
         mesh: terrain,
         material,
-        // Heights five times the builder's: rugged relief, 0 to 60 m. (The cut takes the
-        // largest axis scale for errors and bounds, so a squashed or stretched instance stays
-        // conservative.)
-        world_from_local: Mat4::from_scale(Vec3::new(1.0, 5.0, 1.0)),
+        world_from_local: views::terrain(),
         skin: None,
         shadow: ShadowCasting::ALL,
     }];
-    let views = [
-        (
-            "overview",
-            Vec3::new(0.0, half * 1.2, half * 1.3),
-            Vec3::new(0.0, 20.0, 0.0),
-        ),
-        (
-            "across",
-            Vec3::new(half * 0.1, 70.0, half * 0.95),
-            Vec3::new(0.0, 20.0, -half),
-        ),
-        (
-            "close",
-            Vec3::new(3.0, 65.0, 30.0),
-            Vec3::new(0.0, 25.0, 0.0),
-        ),
-    ];
+    let views = views::views(levels);
     let (cpu, on_gpu) = (CutSelection::Cpu, CutSelection::Gpu);
     let modes = [
         ("source", VirtualGeometry::Off, cpu),

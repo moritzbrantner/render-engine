@@ -1,9 +1,11 @@
 // Opens web/scale/ (#172) in Playwright's Chromium or Firefox on the hardware GPU and prints the
 // page's JSON result. `calibrate` opens web/scale/calibrate.html instead (#211): the first load
-// measures, the reload reuses the profile the page stored.
+// measures, the reload reuses the profile the page stored. `cut` opens web/cut/ instead (#165,
+// scripts/web-cut.sh).
 //
 //   node web/scale/run.mjs [chromium|firefox] [frames]
 //   node web/scale/run.mjs [chromium|firefox] calibrate
+//   node web/scale/run.mjs [chromium|firefox] cut [levels]
 //
 // Chromium runs with --enable-webgpu-developer-features (unquantised timestamps), as
 // scripts/web-showcase.sh times it.
@@ -62,6 +64,9 @@ if (frames === 'calibrate') {
   const t2 = performance.now();
   result = { ...reused, error: measured.error ?? reused.error };
   console.log(JSON.stringify({ browser: which, version: browser.version(), measured, measuredPageMs: Math.round(t1 - t0), reused, reusedPageMs: Math.round(t2 - t1), pageErrors: errors }));
+} else if (frames === 'cut') {
+  result = await load(`${origin}/web/cut/?levels=${process.argv[4] ?? 7}`);
+  console.log(JSON.stringify({ browser: which, version: browser.version(), ...result, pageErrors: errors }));
 } else {
   result = await load(`${origin}/web/scale/?frames=${frames}`);
   console.log(JSON.stringify({ browser: which, version: browser.version(), ...result, pageErrors: errors }));

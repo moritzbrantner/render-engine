@@ -259,7 +259,71 @@ The 2 px runs lie between. What this shows:
     in wgpu), so `set_cut_selection` returns `GpuCutUnsupported` there and the cut is selected
     on the CPU. That refusal is tested natively on a device without the feature. The crate
     builds for `wasm32` and `scripts/webgpu-smoke.sh sun_shadows many_instances` still matches
-    native in Chromium; no cluster mesh was drawn in a browser.
+    native in Chromium. Cluster meshes in the browser: [Browser (WebGPU)](#browser-webgpu).
+
+## Browser (WebGPU)
+
+The cut in the browser (`web/examples/cut_bench/main.rs`, page `web/cut/`,
+`bash scripts/web-cut.sh`; evidence, not a gate).
+
+- **Scene:** the native example's terrain, viewpoints and budgets, shared through
+  `examples/virtual_geometry/views.rs`, drawn through `render-engine-web`.
+- **Timing:** the protocol of `scale_bench` (`timing::frame_times`), medians over 120 frames at
+  1280 × 720.
+- **Selection:** on the CPU, since WebGPU has no counted multi-draw. Both browsers refuse
+  `CutSelection::Gpu` (`gpuCutRefused`), and the viewport stays on the CPU.
+- **Run:** RTX 3060 Ti; Playwright's Chromium 159 (Vulkan) and Firefox 159 (under
+  `xvfb-run`); 2026-12-07.
+
+**Same cut as natively.** In every view and budget, both browsers select the same clusters and
+submit the same triangles to the camera's view and to the shadow views as the native run, to
+the triangle. The wasm build's floating point picks the same cut.
+
+GPU ms / `prepare` ms / wall ms per frame. Wall is the frame including the browser's GPU
+process, frames submitted back to back. Native has no wall column.
+
+| Terrain | View | Mode | Native | Chromium | Firefox |
+| --- | --- | --- | --- | --- | --- |
+| 2.1 M (levels 7) | overview | source | 2.05 / 0.15 | 2.02 / 0.10 / 5.4 | out of memory |
+| 2.1 M | overview | 1 px | 0.45 / 0.29 | 0.44 / 0.26 / 2.1 | |
+| 2.1 M | across | source | 1.70 / 0.11 | 1.68 / 0.07 / 14.4 | |
+| 2.1 M | across | 1 px | 0.72 / 1.03 | 0.72 / 1.10 / 5.6 | |
+| 2.1 M | across | 4 px | 0.54 / 0.42 | 0.54 / 0.27 / 4.2 | |
+| 2.1 M | close | source | 1.22 / 0.09 | 1.20 / 0.04 / 12.5 | |
+| 2.1 M | close | 1 px | 0.67 / 1.58 | 0.68 / 1.12 / 6.8 | |
+| 2.1 M | close | 4 px | 0.61 / 0.72 | 0.62 / 0.52 / 5.2 | |
+| 0.5 M (levels 6) | overview | source | 1.00 / 0.07 | 1.08 / 0.08 / 1.4 | 1.02 / 0.20 / 4.8 |
+| 0.5 M | overview | 1 px | 0.52 / 0.35 | 0.51 / 0.37 / 2.3 | 0.52 / 0.62 / 3.0 |
+| 0.5 M | across | source | 0.77 / 0.07 | 0.77 / 0.07 / 6.0 | 0.77 / 0.18 / 4.0 |
+| 0.5 M | across | 1 px | 0.60 / 0.71 | 0.60 / 0.50 / 5.0 | 0.60 / 1.12 / 6.6 |
+| 0.5 M | close | source | 0.63 / 0.06 | 0.63 / 0.11 / 5.5 | 0.63 / 0.18 / 4.2 |
+| 0.5 M | close | 1 px | 0.57 / 0.85 | 0.58 / 0.63 / 4.9 | 0.57 / 1.32 / 6.7 |
+
+The 2 px runs lie between. All of them are in `artifacts-r165/web-*.json` on the owner's
+machine.
+
+- **GPU:** the browsers' GPU time is native's, within 0.08 ms. So the cut saves on the GPU in
+  the browser what it saves natively: 1.8 to 4.6 times at 2.1 M source triangles.
+- **CPU:** `prepare` in wasm is about native's in Chromium (0.3 to 1.1 ms at 1 px) and 1.5 to 2
+  times it in Firefox. The CPU selection is the browser's only one, and its cost grows with the
+  cut, as natively before #195.
+- **Wall time, Chromium:**
+  - At 2.1 M triangles, the source takes 12.5 to 14.4 ms a frame in the two oblique views and
+    the 1 px cut 5.6 to 6.8 ms. That is a larger gain than the GPU timestamps show: the
+    browser's GPU process and the shadow cascades' 8.4 M triangles weigh on the whole frame.
+  - At 0.5 M the views differ by about 1 ms either way.
+- **Firefox:**
+  - It runs out of memory on the 2.1 M terrain: one GPU out-of-memory error, then every buffer
+    is invalid. It does so on every attempt, with the GPU nearly idle (0.8 of 8 GB in use), so
+    this is a limit inside Firefox's WebGPU.
+  - Splitting the mesh uploads into 4 MB writes did not help, and was not kept.
+  - The 0.5 M terrain (263 k vertices, one slab of 21 MB) runs.
+  - One attempt was refused a device ("Not enough memory left") while other agents' GPU work
+    ran; a retry ran.
+- **Build:** in wasm, `from_grid` takes 0.89 s at 2.1 M source triangles (Chromium), and 0.21 s
+  (Chromium) to 0.45 s (Firefox) at 0.5 M. The upload takes 0.04 to 0.16 s.
+- **Not measured:** integrated or mobile GPUs (ADR 0001's browser findings there stand), Safari,
+  image error in the browser. The cut is the native one, and the frames were not read back.
 
 ## Worldgen's geological valley (`valley_route`)
 
@@ -436,4 +500,3 @@ dropped. So a chunk holds its full depth whenever any part of it is near enough.
   draw per cluster of each instance's largest cut and view.
 - A GPU-selected cut in the browser: without a counted multi-draw it would need the selected
   indices compacted into one index buffer per view.
-- The browser (WebGPU) side.
