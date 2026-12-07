@@ -36,7 +36,7 @@ all = { level = "warn", priority = -1 }
 gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names", "allow_empty_texture"] }
 basisu = "=0.1.0"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
-serde_json = "=1.0.156"
+serde_json = "=1.0.157"
 # `examples/material_bench.rs --emit-glsl` only (#214): the GPU generation prototype's WGSL as
 # GLSL ES 3.00 for the WebGL 2 page, by the naga wgpu already builds.
 naga = { version = "=30.0.2", features = ["wgsl-in", "glsl-out"] }
