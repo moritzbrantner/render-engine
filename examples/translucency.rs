@@ -59,6 +59,7 @@ fn build(world: &mut World, translucency: Option<Translucency>) {
             world_from_local: m,
             skin: None,
             shadow: Default::default(),
+            appearance: Default::default(),
         });
     };
     add(ground, soil, Mat4::IDENTITY);

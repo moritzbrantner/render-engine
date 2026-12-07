@@ -98,6 +98,7 @@ fn backlit_leaves_glow_and_none_changes_nothing() {
             world_from_local: Mat4::from_quat(Quat::IDENTITY),
             skin: None,
             shadow: Default::default(),
+            appearance: Default::default(),
         };
         gpu.render(viewport, &world, &scene(), &[instance])
             .unwrap()
