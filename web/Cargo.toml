@@ -67,7 +67,7 @@ crate-type = ["cdylib"]
 
 [dev-dependencies]
 glam = "=0.34.3"
-serde_json = "=1.0.156"
+serde_json = "=1.0.157"
 # `material_bench` only: the kit's KTX2 maps, as the native example transcodes them.
 basisu = "=0.1.0"
 
