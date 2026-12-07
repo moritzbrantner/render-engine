@@ -107,10 +107,11 @@ environment map, switched on per viewport: `Viewport::set_water_reflections(Some
 environment-only reflection is the cheap fallback). `src/renderer/reflection.rs`.
 
 - **Clipped planar reflections.** Each frame (or every `update_interval` frames) the engine
-  takes the water instances the camera sees and is above, the horizontal plane through the
-  middle of each one's bounds, nearest first; planes within `plane_tolerance` (0.25 m) share one
-  (a lake and the stream feeding it at its level), and at most `max_planes` (2, at most 4) are
-  drawn. For each, a `water reflection` pass before the main pass draws the opaque and
+  takes the water instances the camera sees and is above, listed for the frame or retained in
+  the `World` (#271), the horizontal plane through the middle of each one's bounds, nearest
+  first; planes within `plane_tolerance` (0.25 m) share one (a lake and the stream feeding it at
+  its level), and at most `max_planes` (2, at most 4) are drawn. For each, a `water reflection`
+  pass before the main pass draws the opaque and
   alpha-masked scene through the camera's own projection times the mirror in the plane, culled
   against that mirrored frustum and the half space above the plane (so trees behind the camera or
   above the frame are drawn), at `scale` (½) of the render size, single-sampled, into one layer
@@ -119,6 +120,16 @@ environment-only reflection is the cheap fallback). `src/renderer/reflection.rs`
   drawn into it: no recursion, and the sky's reflection stays the environment's. The mirrored
   view shades with the lit pass's shader, lights (per-fragment loop), shadow maps (cascades chosen
   by the real camera's depth) and environment; fog covers the whole mirrored path.
+- **Passes that add little (#271).** Each surface's rectangle on its plane is clipped to the
+  camera's frustum: what it covers of the frame and water's Fresnel reflectance where it is seen
+  nearest grazing. A plane is skipped when that reflectance stays under `min_reflectance` (2.5 %:
+  looking steeply down, where water reflects 2 %), when its surfaces cover less than
+  `min_coverage` of the frame (0.1 %: a far pond), and while the eye is inside the viewport's
+  water volume over them. A drawn plane's pass is cut to the part of the frame its surfaces
+  cover, with the reach of the water's ripple bend and blur around it: a scissor rectangle and
+  the mirrored frustum cut to it, so its cost follows its size (byte-identical on the water;
+  with `update_interval` > 1 the whole frame, since the water then reads an older layer). Both
+  thresholds at 0 draw every plane.
 - **On the water.** Because the camera's projection is kept, a water fragment finds what it
   reflects at its own screen position in the layer of the plane nearest it (within the
   tolerance), moved by its ripples' tilt and blurred over five taps with its roughness. Where the
@@ -136,8 +147,8 @@ environment-only reflection is the cheap fallback). `src/renderer/reflection.rs`
 - **Fallbacks.** Not with `Culling::GpuIndirect` or a GPU-selected cut (opt-in experiments whose
   compute passes know only the camera's and the shadow views): the water keeps the
   environment. three-lighting reports it unsupported on WebGL 2 (`waterReflectionSupport`).
-  Surfaces the camera is under, and fragments farther than the tolerance from every drawn plane
-  (a steep stream away from its plane's height), keep the environment.
+  Surfaces the camera is under, skipped planes, and fragments farther than the tolerance from
+  every drawn plane (a steep stream away from its plane's height), keep the environment.
 - **Memory.** `ViewportMemory::water_reflection_texture_bytes`: `max_planes` layers of 8 bytes
   and one depth target of 4 per pixel at the scaled size (1080p at ½ with two planes: 9.9 MiB),
   held while reflections are on; they follow the render scale.
@@ -256,7 +267,9 @@ true, underwater: true, .. }` compiles them behind a loading screen instead
   pixel (clipped); a figure above the top of the frame, seen only in the water, moves in it
   (and changes nothing without reflections); a pond and a pool 1 m higher take a plane each
   (one with `max_planes` 1, one shared within a 1.5 m tolerance), and at render scale ½ the
-  targets shrink with it.
+  targets shrink with it. #271: water retained in the `World` gives the frame listed water gives;
+  looking straight down, a far 0.5 m pond and the eye inside the water volume draw no pass (one
+  with both thresholds at 0); a pass cut to its pool leaves the frame byte-identical.
 - Existing FLIP gates are untouched: frames without water draw exactly the passes and shaders
   they drew before (the water entry point is appended to the lit module but only its own
   pipelines use it; without a volume the lit and particle shaders take one uniform branch, and
@@ -380,8 +393,16 @@ passes' summed p50, CPU `prepare` + `encode` averaged over 300 frames, memory):
 
 Each plane is one more pass over the opaque scene its mirror sees, so its cost grows with the
 consumer's scene: these synthetic scenes have a few dozen draws. The rest of the difference is
-the water's five extra taps. Synthetic scenes, so no adoption claim: the Greyhaven capture comes
-once its ground is adopted.
+the water's five extra taps. Since #271 `lake_shore_day` draws one plane (the raised pool covers
+too little of the frame: 0.054 → 0.039 ms for its passes); the others are unchanged.
+
+Greyhaven (#271; mmorpg's `greyhaven_water_shots` at mmorpg b14b74ab with render-engine patched
+in, 1280×720, high, RTX 3060 Ti/Vulkan; the reflection passes' median GPU ms over 60 frames on
+main, then two runs with #271, on a shared machine): `under` 1.30 → 0.12 / 0.10 (the eye inside
+Stillwater's volume: its plane is no longer drawn); shore-day 3.64 → 3.81 / 3.64, lake-panorama
+5.64 → 5.85 / 5.15, waterline 3.75 → 3.64 / 6.02, within the runs' noise. In those views the
+water spans most of the lower frame and is seen near grazing, so their passes are still drawn
+and cut to nearly the whole frame; the mirrored trees are the cost.
 
 ### Underwater evidence (#230)
 

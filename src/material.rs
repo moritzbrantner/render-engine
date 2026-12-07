@@ -842,16 +842,27 @@ pub struct WaterReflections {
     pub update_interval: u32,
     /// How far in metres a water surface may lie from a plane to use it.
     pub plane_tolerance: f32,
+    /// Skips a plane whose water reflects less than this anywhere in view (#271): water's
+    /// Fresnel reflectance where the camera sees it nearest grazing, 0.02 looking straight down.
+    /// Looking steeply down, its water keeps the environment's reflection. 0 draws every plane.
+    pub min_reflectance: f32,
+    /// Skips a plane whose water covers less than this share of the frame (#271), a far pond.
+    /// Every plane's pass is cut to the part of the frame its water covers (with the reach of
+    /// its ripples), so its cost follows its size. 0 draws every plane.
+    pub min_coverage: f32,
 }
 
 impl Default for WaterReflections {
-    /// Half resolution, two planes, every frame, 0.25 m.
+    /// Half resolution, two planes, every frame, 0.25 m, skipping planes that reflect under
+    /// 2.5 % or cover under 0.1 % of the frame.
     fn default() -> Self {
         Self {
             scale: 0.5,
             max_planes: 2,
             update_interval: 1,
             plane_tolerance: 0.25,
+            min_reflectance: 0.025,
+            min_coverage: 0.001,
         }
     }
 }

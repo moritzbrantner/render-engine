@@ -141,12 +141,15 @@ impl Renderer {
                 r.planes.clear();
                 r.read.clear();
             } else {
+                // The retained water too (#271): the copy is synced here, before its rows.
+                viewport.retained.sync(world);
                 let clip_from_world = clip_from_view * view_from_world;
                 r.choose_planes(
                     world,
+                    &viewport.retained,
                     instances,
                     cam.eye,
-                    &crate::cull::Frustum::camera(clip_from_world),
+                    viewport.water_volume.as_ref(),
                     clip_from_world,
                 );
             }

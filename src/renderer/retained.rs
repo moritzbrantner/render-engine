@@ -103,6 +103,8 @@ pub(super) struct RetainedInstances {
     pub(super) blended: Vec<u32>,
     /// Skinned instances' slots, posed and boxed each frame.
     pub(super) skinned: Vec<u32>,
+    /// Water instances' slots, whose planes the water reflections choose from (#271).
+    pub(super) water: Vec<u32>,
     /// Instances that left a cell since the grid was built.
     churn: usize,
     /// Instances placed in a cell, draw or list since `take_regrouped`.
@@ -237,6 +239,9 @@ impl RetainedInstances {
         if key.vertex == VertexKind::Skinned {
             self.skinned.retain(|&b| b != slot);
         }
+        if key.phase == Phase::Water {
+            self.water.retain(|&b| b != slot);
+        }
     }
 
     /// Puts a live slot (its key set) into `cell` (as `Grid::insert` returned it, or
@@ -259,6 +264,9 @@ impl RetainedInstances {
         }
         if key.vertex == VertexKind::Skinned {
             self.skinned.push(slot);
+        }
+        if key.phase == Phase::Water {
+            self.water.push(slot);
         }
     }
 
@@ -292,6 +300,7 @@ impl RetainedInstances {
         self.loose.clear();
         self.blended.clear();
         self.skinned.clear();
+        self.water.clear();
         self.churn = 0;
         self.cells.fill(NO_CELL);
         for slot in 0..self.keys.len() {
@@ -390,6 +399,7 @@ impl RetainedInstances {
             + self.loose.capacity() * size_of::<DrawKey>()
             + self.blended.capacity() * size_of::<u32>()
             + self.skinned.capacity() * size_of::<u32>()
+            + self.water.capacity() * size_of::<u32>()
             + self.dirty.capacity() * size_of::<u32>()) as u64
     }
 }

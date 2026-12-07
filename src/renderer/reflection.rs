@@ -18,14 +18,15 @@ use super::{
     DEPTH_FORMAT, HDR_FORMAT, Renderer,
     gpu::FrameUniform,
     pipelines::{lit_pipelines, lit_source},
+    retained::RetainedInstances,
     warm_up::LazyPipelines,
 };
 use crate::{
     cull::{Frustum, Obb},
-    material::WaterReflections,
+    material::{WaterReflections, WaterVolume},
     world::{Instance, World},
 };
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use std::ops::Range;
 
 /// The most planes a viewport draws.
@@ -75,8 +76,132 @@ impl Renderer {
 /// One plane the frame draws: its height, the mirrored view's frustum and its draws.
 pub(super) struct ReflectionPlane {
     pub(super) height: f32,
+    /// The mirrored view, cut to the part of the frame its water covers.
     pub(super) frustum: Frustum,
+    /// That part in the layer's pixels: x, y, width, height.
+    pub(super) scissor: [u32; 4],
     pub(super) draws: Range<usize>,
+}
+
+/// Water's reflectance at normal incidence (`water.wgsl`'s `WATER_F0`).
+const WATER_F0: f32 = 0.02;
+
+/// How far a water fragment's lookup into its layer may move from its own position, as a share
+/// of the frame: its ripples' bend (`water.wgsl`'s `WATER_REFLECTION_BEND` for a full unit of
+/// tilt) plus its blur taps (`CROP_TEXELS`), so cutting a pass never cuts what the water reads.
+const CROP_MARGIN: f32 = 0.06;
+const CROP_TEXELS: f32 = 48.0;
+
+/// What a water surface covers of the camera's frame (#271): the bounds of its rectangle on its
+/// plane clipped to the frustum, in normalised device coordinates, the share of the frame it
+/// takes and water's largest Fresnel reflectance over it (where it is seen nearest grazing).
+#[derive(Clone, Copy, Debug)]
+struct Coverage {
+    min: Vec2,
+    max: Vec2,
+    area: f32,
+    fresnel: f32,
+}
+
+impl Coverage {
+    /// The rectangle `lo..hi` (x and z) at `height`, seen from `eye` through `clip_from_world`;
+    /// `None` when none of it is in the frame.
+    fn of(lo: Vec3, hi: Vec3, height: f32, eye: Vec3, clip_from_world: Mat4) -> Option<Self> {
+        // Sutherland–Hodgman in clip space, carrying the world points along: in front of the
+        // eye, then the four sides. A quad clipped by five planes keeps at most nine corners.
+        let mut points = [(Vec4::ZERO, Vec3::ZERO); 12];
+        let mut count = 0;
+        for (x, z) in [(lo.x, lo.z), (hi.x, lo.z), (hi.x, hi.z), (lo.x, hi.z)] {
+            let p = Vec3::new(x, height, z);
+            points[count] = (clip_from_world * p.extend(1.0), p);
+            count += 1;
+        }
+        let planes = [
+            (Vec4::W, 1e-4),
+            (Vec4::new(1.0, 0.0, 0.0, 1.0), 0.0),
+            (Vec4::new(-1.0, 0.0, 0.0, 1.0), 0.0),
+            (Vec4::new(0.0, 1.0, 0.0, 1.0), 0.0),
+            (Vec4::new(0.0, -1.0, 0.0, 1.0), 0.0),
+        ];
+        for (plane, offset) in planes {
+            let mut out = [(Vec4::ZERO, Vec3::ZERO); 12];
+            let mut kept = 0;
+            for k in 0..count {
+                let (a, b) = (points[k], points[(k + 1) % count]);
+                let (da, db) = (plane.dot(a.0) - offset, plane.dot(b.0) - offset);
+                if da >= 0.0 {
+                    out[kept] = a;
+                    kept += 1;
+                }
+                if (da >= 0.0) != (db >= 0.0) {
+                    let t = da / (da - db);
+                    out[kept] = (a.0.lerp(b.0, t), a.1.lerp(b.1, t));
+                    kept += 1;
+                }
+            }
+            (points, count) = (out, kept);
+        }
+        if count < 3 {
+            return None;
+        }
+        let ndc = |k: usize| points[k].0.truncate().truncate() / points[k].0.w;
+        let (mut min, mut max) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+        let mut twice_area = 0.0;
+        let mut fresnel: f32 = 0.0;
+        for (k, (_, world)) in points[..count].iter().enumerate() {
+            let (a, b) = (ndc(k), ndc((k + 1) % count));
+            min = min.min(a);
+            max = max.max(a);
+            twice_area += a.perp_dot(b);
+            let cos = (eye.y - height) / world.distance(eye).max(1e-6);
+            fresnel = fresnel.max(WATER_F0 + (1.0 - WATER_F0) * (1.0 - cos).powi(5));
+        }
+        Some(Self {
+            min,
+            max,
+            // The frame is 2 × 2 in device coordinates.
+            area: (0.5 * twice_area).abs() / 4.0,
+            fresnel,
+        })
+    }
+
+    /// Two surfaces on one plane.
+    fn union(&self, other: &Self) -> Self {
+        Self {
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+            area: (self.area + other.area).min(1.0),
+            fresnel: self.fresnel.max(other.fresnel),
+        }
+    }
+
+    /// The covered part with the water's reach around it, on a `width` × `height` layer: the
+    /// clip-space transform that makes it the whole frustum, and its scissor rectangle; `None`
+    /// when it has no pixel.
+    fn crop(&self, width: u32, height: u32) -> Option<(Mat4, [u32; 4])> {
+        let size = Vec2::new(width as f32, height as f32);
+        let margin = Vec2::splat(2.0 * CROP_MARGIN) + 2.0 * CROP_TEXELS / size;
+        let min = (self.min - margin).max(Vec2::NEG_ONE);
+        let max = (self.max + margin).min(Vec2::ONE);
+        // Device y points up, pixel rows down.
+        let x0 = ((min.x * 0.5 + 0.5) * size.x).floor() as u32;
+        let x1 = ((max.x * 0.5 + 0.5) * size.x).ceil() as u32;
+        let y0 = ((0.5 - max.y * 0.5) * size.y).floor() as u32;
+        let y1 = ((0.5 - min.y * 0.5) * size.y).ceil() as u32;
+        let (x1, y1) = (x1.min(width), y1.min(height));
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let half = 0.5 * (max - min);
+        let centre = 0.5 * (max + min);
+        let crop = Mat4::from_cols(
+            Vec4::new(1.0 / half.x, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, 1.0 / half.y, 0.0, 0.0),
+            Vec4::Z,
+            Vec4::new(-centre.x / half.x, -centre.y / half.y, 0.0, 1.0),
+        );
+        Some((crop, [x0, y0, x1 - x0, y1 - y0]))
+    }
 }
 
 /// A viewport's water reflections: their settings, targets, per-plane frame uniforms and the
@@ -107,6 +232,8 @@ impl Reflections {
             max_planes: settings.max_planes.clamp(1, MAX_PLANES),
             update_interval: settings.update_interval.max(1),
             plane_tolerance: settings.plane_tolerance.max(0.0),
+            min_reflectance: settings.min_reflectance.max(0.0),
+            min_coverage: settings.min_coverage.max(0.0),
         };
         let size = (
             ((render.0 as f32 * settings.scale).round() as u32).max(1),
@@ -185,19 +312,33 @@ impl Reflections {
         pixels * (8 * u64::from(self.settings.max_planes) + 4)
     }
 
-    /// Chooses this frame's planes from the water instances `camera` sees from `eye` (none
-    /// between updates, when the water reads the last ones): the plane through the middle of
-    /// each one's bounds, nearest first, one per `plane_tolerance`, at most `max_planes`, and
-    /// none the camera is under.
+    /// Chooses this frame's planes from the water instances the camera (`clip_from_world`) sees
+    /// from `eye`, listed this frame or retained in the world (none between updates, when the
+    /// water reads the last ones): the plane through the middle of each one's bounds, nearest
+    /// first, one per `plane_tolerance`, none the camera is under (or inside `volume` below),
+    /// reflecting less than `min_reflectance` or covering less than `min_coverage`, at most
+    /// `max_planes`. Each pass is cut to the part of the frame its water covers (#271).
     pub(super) fn choose_planes(
         &mut self,
         world: &World,
+        retained: &RetainedInstances,
         instances: &[Instance],
         eye: Vec3,
-        camera: &Frustum,
+        volume: Option<&WaterVolume>,
         clip_from_world: Mat4,
     ) {
         self.planes.clear();
+        // Under the surface of the viewport's water volume, its surfaces show from below.
+        let inside = volume.filter(|v| eye.cmpge(v.min).all() && eye.cmple(v.max).all());
+        let over_volume = |lo: Vec3, hi: Vec3| {
+            inside.is_some_and(|v| {
+                hi.y >= v.min.y
+                    && lo.x <= v.max.x
+                    && hi.x >= v.min.x
+                    && lo.z <= v.max.z
+                    && hi.z >= v.min.z
+            })
+        };
         let update = self
             .frames
             .is_multiple_of(u64::from(self.settings.update_interval));
@@ -205,39 +346,65 @@ impl Reflections {
         if !update {
             return;
         }
-        let mut candidates: Vec<(f32, f32)> = instances
+        let listed = instances
             .iter()
             .filter(|i| world.material(i.material).water)
-            .filter_map(|i| {
-                let obb = Obb::new(world.mesh(i.mesh).aabb, i.world_from_local);
+            .map(|i| Obb::new(world.mesh(i.mesh).aabb, i.world_from_local));
+        let kept = retained.water.iter().map(|&s| retained.obbs[s as usize]);
+        let camera = Frustum::camera(clip_from_world);
+        let mut candidates: Vec<(f32, f32, Coverage)> = listed
+            .chain(kept)
+            .filter_map(|obb| {
                 if !camera.intersects(&obb) {
                     return None;
                 }
                 let (lo, hi) = obb.bounds();
                 let height = 0.5 * (lo.y + hi.y);
-                (eye.y > height).then(|| (eye.clamp(lo, hi).distance(eye), height))
+                if eye.y <= height || over_volume(lo, hi) {
+                    return None;
+                }
+                let coverage = Coverage::of(lo, hi, height, eye, clip_from_world)?;
+                Some((eye.clamp(lo, hi).distance(eye), height, coverage))
             })
             .collect();
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Planes nearest first, each with what its surfaces cover together.
         let tolerance = self.settings.plane_tolerance;
-        let mut heights: Vec<f32> = Vec::new();
-        for (_, height) in candidates {
-            if heights.len() == self.settings.max_planes as usize {
-                break;
-            }
-            if heights.iter().all(|h| (h - height).abs() > tolerance) {
-                heights.push(height);
+        let mut groups: Vec<(f32, Coverage)> = Vec::new();
+        for (_, height, coverage) in candidates {
+            match groups
+                .iter_mut()
+                .find(|(h, _)| (h - height).abs() <= tolerance)
+            {
+                Some((_, c)) => *c = c.union(&coverage),
+                None => groups.push((height, coverage)),
             }
         }
-        self.planes = heights
-            .iter()
-            .map(|&height| ReflectionPlane {
-                height,
-                frustum: Frustum::reflection(clip_from_world * mirror(height), height),
-                draws: 0..0,
+        // With `update_interval` > 1 the water reads a layer drawn for an earlier camera, so it
+        // keeps the whole frame.
+        let crop = self.settings.update_interval == 1;
+        let (width, height) = self.size;
+        self.planes = groups
+            .into_iter()
+            .filter(|(_, c)| {
+                c.fresnel >= self.settings.min_reflectance && c.area >= self.settings.min_coverage
+            })
+            .take(self.settings.max_planes as usize)
+            .filter_map(|(h, c)| {
+                let (crop_from_clip, scissor) = if crop {
+                    c.crop(width, height)?
+                } else {
+                    (Mat4::IDENTITY, [0, 0, width, height])
+                };
+                Some(ReflectionPlane {
+                    height: h,
+                    frustum: Frustum::reflection(crop_from_clip * clip_from_world * mirror(h), h),
+                    scissor,
+                    draws: 0..0,
+                })
             })
             .collect();
-        self.read = heights;
+        self.read = self.planes.iter().map(|p| p.height).collect();
     }
 
     /// The mirrored views' frame uniforms, from the camera's `frame`: the projection through the
@@ -304,14 +471,16 @@ impl Reflections {
         }));
     }
 
-    /// Plane `k`'s pass: its layer cleared to transparent black (no reflection) and the depth.
+    /// Plane `k`'s pass: its layer cleared to transparent black (no reflection) and the depth,
+    /// drawing only within the part of the frame its water covers.
     pub(super) fn begin_pass<'e>(
         &'e self,
         encoder: &'e mut wgpu::CommandEncoder,
         k: usize,
         timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'e>>,
     ) -> wgpu::RenderPass<'e> {
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let [x, y, width, height] = self.planes[k].scissor;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("water reflection"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &self.layer_views[k],
@@ -333,7 +502,9 @@ impl Reflections {
             timestamp_writes,
             occlusion_query_set: None,
             multiview_mask: None,
-        })
+        });
+        pass.set_scissor_rect(x, y, width, height);
+        pass
     }
 }
 
