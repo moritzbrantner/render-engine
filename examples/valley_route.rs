@@ -23,6 +23,13 @@
 //!   by the compute pass (`CutSelection::Gpu`, where the device can).
 //! - `lod-fine` and `cut-4px-gpu`, to bracket equal quality: worldgen's bands each a step
 //!   finer (full resolution within 3 chunks, half beyond) and the GPU cut at 4 px.
+//! - `cut-1px-gpu-streamed`: the GPU cut at 1 px with residency that follows it, per chunk.
+//!   - The CPU keeps each chunk's hierarchy without 0, 1, … of its finest levels
+//!     (`GridClusters::drop_levels`), as a cached build would.
+//!   - The GPU holds, for each chunk, the coarsest of them whose leaves the cut would not want
+//!     finer. It refines the worst chunks first and coarsens with a margin, at most two swaps a
+//!     frame each way.
+//!   - Every path starts settled at the first pose.
 //!
 //! It reports, per tier: generation (worldgen, per chunk and resolution), the hierarchy's
 //! build and upload cost, and per path the measures of `terrain_lod` (`terrain_lod/measure.rs`):
@@ -31,7 +38,7 @@
 //! frame, and the mesh bytes resident.
 //!
 //! `cargo run --release --example valley_route -- [--tier 1m|10m] [--repeats N] [--quick]
-//! [--threads N] [--out DIR]` (default both tiers, 3 repeats, out `target/valley_route`;
+//! [--threads N] [--paths a,b] [--out DIR]` (default both tiers, 3 repeats, out `target/valley_route`;
 //! `--quick` takes every fourth frame and one repeat). Writes `summary.json`, `frames.csv`,
 //! stills at the viewer's still frames and a 2 × 2 video per tier (source, lod / cut-1px,
 //! cut-1px-gpu; with `ffmpeg` on the path).
@@ -88,9 +95,12 @@ enum Kind {
         gpu: bool,
         pixels: f32,
     },
+    /// The GPU-selected 1 px cut over hierarchies streamed per chunk: each chunk resident without
+    /// as many of its finest levels as the cut can do without (`GridClusters::drop_levels`).
+    Streamed,
 }
 
-const PATHS: [(&str, Kind); 6] = [
+const PATHS: [(&str, Kind); 7] = [
     ("source", Kind::Source),
     ("lod", Kind::Lod { fine: false }),
     (
@@ -115,7 +125,61 @@ const PATHS: [(&str, Kind); 6] = [
             pixels: 4.0,
         },
     ),
+    ("cut-1px-gpu-streamed", Kind::Streamed),
 ];
+
+/// Chunk hierarchies the streamed path swaps a frame, at most, to refine and to coarsen each.
+const SWAPS_PER_FRAME: usize = 2;
+/// A chunk coarsens when its coarser hierarchy would stay within this share of the budget.
+const COARSEN_BELOW: f32 = 0.5;
+
+/// A chunk's hierarchy without its finest `drop` levels, kept on the CPU (a cached build).
+struct Variant {
+    data: ClusterMeshData,
+    bytes: u64,
+    /// Its leaf groups' bounds: whether the cut would want finer.
+    leaves: Vec<LodBounds>,
+}
+
+impl Variant {
+    fn new(data: ClusterMeshData) -> Self {
+        let parents: std::collections::HashSet<[u32; 5]> = data
+            .clusters
+            .iter()
+            .filter_map(|c| c.parent.map(|p| key(&p)))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        let leaves = data
+            .clusters
+            .iter()
+            .filter(|c| !parents.contains(&key(&c.lod)) && seen.insert(key(&c.lod)))
+            .map(|c| c.lod)
+            .collect();
+        Self {
+            bytes: mesh_bytes(&data.mesh),
+            data,
+            leaves,
+        }
+    }
+
+    /// Its leaves' largest error from `eye`, in output pixels (the engine's projection).
+    fn worst(&self, eye: Vec3) -> f32 {
+        self.leaves
+            .iter()
+            .map(|b| projected(b, eye))
+            .fold(0.0, f32::max)
+    }
+}
+
+fn key(b: &LodBounds) -> [u32; 5] {
+    [b.center.x, b.center.y, b.center.z, b.radius, b.error].map(f32::to_bits)
+}
+
+/// `b`'s error from `eye` in output pixels, as the engine projects it (`CutView::projected`).
+fn projected(b: &LodBounds, eye: Vec3) -> f32 {
+    let pixels_per_unit = HEIGHT as f32 / (2.0 * (30f32.to_radians()).tan());
+    b.error * pixels_per_unit / (b.center.distance(eye) - b.radius).max(0.3)
+}
 
 /// A chunk in the world: its cluster mesh and its three conventional LOD meshes, with bytes.
 struct Chunk {
@@ -129,6 +193,9 @@ struct Chunk {
 
 struct Valley {
     chunks: Vec<Chunk>,
+    /// The streamed path's units, tiles of the chunks in chunk order: each its hierarchy
+    /// without 0, 1, … of its finest levels, down to the root alone.
+    units: Vec<Vec<Variant>>,
     material: MaterialId,
     size: f32,
 }
@@ -156,6 +223,10 @@ struct ValleyPath<'a> {
     viewport: Viewport,
     valley: &'a Valley,
     eye: Vec3,
+    /// The streamed path's chunks: levels dropped, the resident mesh and its bytes.
+    stream: Vec<(usize, Option<MeshId>, u64)>,
+    /// Per update of the streamed path: the chunks left coarser than the cut wants.
+    behind: Vec<f64>,
 }
 
 impl<'a> ValleyPath<'a> {
@@ -166,7 +237,12 @@ impl<'a> ValleyPath<'a> {
         kind: Kind,
     ) -> Option<Self> {
         let mut viewport = Viewport::new(renderer, WIDTH, HEIGHT);
-        if let Kind::Cut { gpu, pixels } = kind {
+        let cut = match kind {
+            Kind::Cut { gpu, pixels } => Some((gpu, pixels)),
+            Kind::Streamed => Some((true, 1.0)),
+            _ => None,
+        };
+        if let Some((gpu, pixels)) = cut {
             viewport.set_virtual_geometry(VirtualGeometry::Cut { pixels });
             let selection = if gpu {
                 CutSelection::Gpu
@@ -181,7 +257,55 @@ impl<'a> ValleyPath<'a> {
             viewport,
             valley,
             eye: Vec3::ZERO,
+            stream: Vec::new(),
+            behind: Vec::new(),
         })
+    }
+
+    fn gpu_cut(&self) -> bool {
+        matches!(self.kind, Kind::Cut { gpu: true, .. } | Kind::Streamed)
+    }
+
+    /// Puts unit `i` at its hierarchy without `drop` levels.
+    fn swap(&mut self, world: &mut World, i: usize, drop: usize) {
+        let variant = &self.valley.units[i][drop];
+        let mesh = world
+            .add_cluster_mesh(&variant.data)
+            .expect("a valid hierarchy");
+        if let Some(old) = self.stream[i].1 {
+            world.remove_mesh(old);
+        }
+        self.stream[i] = (drop, Some(mesh), variant.bytes);
+    }
+
+    /// Brings each unit's hierarchy to what the 1 px cut from `eye` needs: a unit whose
+    /// leaves project above the budget refines to the coarsest hierarchy whose leaves do not,
+    /// the worst first; one whose next coarser hierarchy stays within `COARSEN_BELOW` of it
+    /// coarsens a level. At most `SWAPS_PER_FRAME` of each a frame.
+    fn stream(&mut self, world: &mut World, eye: Vec3) {
+        let (mut refine, mut coarsen) = (Vec::new(), Vec::new());
+        for (i, variants) in self.valley.units.iter().enumerate() {
+            let k = self.stream[i].0;
+            let now = variants[k].worst(eye);
+            if now > 1.0 {
+                let mut target = k - 1;
+                while target > 0 && variants[target].worst(eye) > 1.0 {
+                    target -= 1;
+                }
+                refine.push((now, i, target));
+            } else if k + 1 < variants.len() && variants[k + 1].worst(eye) <= COARSEN_BELOW {
+                coarsen.push((i, k + 1));
+            }
+        }
+        refine.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let applied = refine.len().min(SWAPS_PER_FRAME);
+        self.behind.push((refine.len() - applied) as f64);
+        for &(_, i, target) in &refine[..applied] {
+            self.swap(world, i, target);
+        }
+        for &(i, target) in coarsen.iter().take(SWAPS_PER_FRAME) {
+            self.swap(world, i, target);
+        }
     }
 
     fn mesh(&self, chunk: &Chunk) -> (MeshId, u64) {
@@ -193,15 +317,37 @@ impl<'a> ValleyPath<'a> {
 }
 
 impl TimedPath for ValleyPath<'_> {
-    fn reset(&mut self, _: &mut World) {}
+    /// The streamed path starts from every unit's root alone.
+    fn reset(&mut self, world: &mut World) {
+        if self.kind != Kind::Streamed {
+            return;
+        }
+        for (_, mesh, _) in self.stream.drain(..) {
+            if let Some(mesh) = mesh {
+                world.remove_mesh(mesh);
+            }
+        }
+        self.stream = vec![(0, None, 0); self.valley.units.len()];
+        for i in 0..self.valley.units.len() {
+            self.swap(world, i, self.valley.units[i].len() - 1);
+        }
+    }
 
-    fn update(&mut self, _: &mut World, eye: Vec3) -> Vec<Instance> {
+    fn update(&mut self, world: &mut World, eye: Vec3) -> Vec<Instance> {
         self.eye = eye;
-        self.valley
-            .chunks
-            .iter()
-            .map(|chunk| Instance {
-                mesh: self.mesh(chunk).0,
+        let meshes: Vec<MeshId> = if self.kind == Kind::Streamed {
+            self.stream(world, eye);
+            self.stream
+                .iter()
+                .map(|s| s.1.expect("a resident hierarchy"))
+                .collect()
+        } else {
+            self.valley.chunks.iter().map(|c| self.mesh(c).0).collect()
+        };
+        meshes
+            .into_iter()
+            .map(|mesh| Instance {
+                mesh,
                 material: self.valley.material,
                 world_from_local: Mat4::IDENTITY,
                 skin: None,
@@ -217,6 +363,9 @@ impl TimedPath for ValleyPath<'_> {
     /// The meshes drawn now: for `lod` the bands it draws (what a settled streamer holds at
     /// least), for the cluster paths every chunk's whole hierarchy.
     fn resident(&self) -> u64 {
+        if self.kind == Kind::Streamed {
+            return self.stream.iter().map(|s| s.2).sum();
+        }
         self.valley.chunks.iter().map(|c| self.mesh(c).1).sum()
     }
 }
@@ -293,9 +442,19 @@ struct Built {
     /// Generation per resolution (full, half, quarter) and the hierarchy's build, ms.
     generate_ms: [f64; 3],
     build_ms: f64,
+    /// The hierarchy without 1, 2, … of its finest levels, down to the root alone, and their
+    /// build, ms.
+    tiles: Vec<Vec<ClusterMeshData>>,
+    dropped_ms: f64,
 }
 
-fn build_chunk(world: WorldConfig, coord: ChunkCoord, resolution: u32, index: usize) -> Built {
+fn build_chunk(
+    world: WorldConfig,
+    coord: ChunkCoord,
+    resolution: u32,
+    tiles: u32,
+    index: usize,
+) -> Built {
     let size = ChunkConfig::DEMO.size;
     let mut generate_ms = [0.0; 3];
     let mut details = [resolution, resolution / 2, resolution / 4]
@@ -314,16 +473,45 @@ fn build_chunk(world: WorldConfig, coord: ChunkCoord, resolution: u32, index: us
         indices: Vec::new(),
         ..details[0].1.clone()
     };
-    let cluster = ClusterMeshData::from_grid(
-        grid,
-        resolution,
-        GridClusters {
-            cluster_cells: cluster_cells(resolution),
-            diagonal: Diagonal::Anti,
-        },
-    )
-    .expect("a grid");
+    let options = |cells, drop_levels| GridClusters {
+        cluster_cells: cluster_cells(cells),
+        diagonal: Diagonal::Anti,
+        drop_levels,
+    };
+    let cluster = ClusterMeshData::from_grid(grid.clone(), resolution, options(resolution, 0))
+        .expect("a grid");
     let build_ms = t.elapsed().as_secs_f64() * 1e3;
+    let t = Instant::now();
+    // The streamed path's units: `tiles × tiles` tiles of the chunk, each its own grid (their
+    // borders shared at the source resolution), with every depth of its hierarchy.
+    assert!(
+        resolution.is_multiple_of(tiles),
+        "tiles must split the chunk evenly"
+    );
+    let (side, cells) = (resolution + 1, resolution / tiles);
+    let mut units = Vec::new();
+    for tz in 0..tiles {
+        for tx in 0..tiles {
+            let tile = MeshData {
+                positions: tile_of(&grid.positions, side, cells, tx, tz),
+                normals: tile_of(&grid.normals, side, cells, tx, tz),
+                colors: tile_of(&grid.colors, side, cells, tx, tz),
+                ..MeshData::default()
+            };
+            let mut variants = Vec::new();
+            for drop in 0.. {
+                let part = ClusterMeshData::from_grid(tile.clone(), cells, options(cells, drop))
+                    .expect("a grid");
+                let root = part.clusters.len() == 1;
+                variants.push(part);
+                if root {
+                    break;
+                }
+            }
+            units.push(variants);
+        }
+    }
+    let dropped_ms = t.elapsed().as_secs_f64() * 1e3;
     for (r, m) in &mut details {
         add_skirts(m, *r);
     }
@@ -334,6 +522,8 @@ fn build_chunk(world: WorldConfig, coord: ChunkCoord, resolution: u32, index: us
         lod: [(); 3].map(|_| lod.next().expect("three bands")),
         generate_ms,
         build_ms,
+        tiles: units,
+        dropped_ms,
     }
 }
 
@@ -489,12 +679,18 @@ fn main() {
     let repeats: usize = flag("--repeats")
         .and_then(|r| r.parse().ok())
         .unwrap_or(if quick { 1 } else { 3 });
+    let stream_tiles: u32 = flag("--stream-tiles")
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(4);
     let threads: usize = flag("--threads").and_then(|r| r.parse().ok()).unwrap_or(4);
     let tiers: Vec<ValleyDensityTier> = match flag("--tier") {
         Some(name) => vec![ValleyDensityTier::from_name(name).expect("a tier: 1m, 10m or 100m")],
         None => vec![ValleyDensityTier::OneMillion, ValleyDensityTier::TenMillion],
     };
     let out = PathBuf::from(flag("--out").map_or("target/valley_route", |s| s.as_str()));
+    // `--paths a,b`: only these (and `source`, the reference).
+    let only: Option<Vec<String>> =
+        flag("--paths").map(|p| p.split(',').map(str::to_owned).collect());
     std::fs::create_dir_all(&out).expect("output directory");
 
     let gpu = Headless::new().expect("a wgpu adapter");
@@ -542,7 +738,9 @@ fn main() {
         let next = AtomicUsize::new(0);
         let (send, receive) = std::sync::mpsc::sync_channel::<Built>(threads);
         let mut chunks: Vec<Option<Chunk>> = (0..coords.len()).map(|_| None).collect();
+        let mut units: Vec<Vec<Vec<Variant>>> = (0..coords.len()).map(|_| Vec::new()).collect();
         let (mut generate, mut build, mut upload_ms) = ([vec![], vec![], vec![]], vec![], vec![]);
+        let mut dropped_ms = Vec::new();
         let (mut clusters, mut cluster_triangles) = (0usize, 0u64);
         let mut lod_bytes = [0u64; 3];
         std::thread::scope(|s| {
@@ -552,7 +750,7 @@ fn main() {
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(&coord) = coords.get(i) else { break };
-                        let built = build_chunk(world_config, coord, resolution, i);
+                        let built = build_chunk(world_config, coord, resolution, stream_tiles, i);
                         if send.send(built).is_err() {
                             break;
                         }
@@ -565,6 +763,7 @@ fn main() {
                     generate[band].push(*ms);
                 }
                 build.push(built.build_ms);
+                dropped_ms.push(built.dropped_ms);
                 clusters += built.cluster.clusters.len();
                 cluster_triangles += built.cluster.mesh.indices.len() as u64 / 3;
                 let t = Instant::now();
@@ -583,6 +782,11 @@ fn main() {
                     lod,
                     pages: pages(&built.cluster),
                 });
+                units[built.index] = built
+                    .tiles
+                    .into_iter()
+                    .map(|v| v.into_iter().map(Variant::new).collect())
+                    .collect();
             }
         });
         let load_s = started.elapsed().as_secs_f64();
@@ -591,6 +795,7 @@ fn main() {
                 .into_iter()
                 .map(|c| c.expect("every chunk"))
                 .collect(),
+            units: units.into_iter().flatten().collect(),
             material,
             size: ChunkConfig::DEMO.size,
         };
@@ -604,6 +809,9 @@ fn main() {
 
         let mut paths: Vec<ValleyPath> = PATHS
             .iter()
+            .filter(|(name, _)| {
+                *name == "source" || only.as_ref().is_none_or(|o| o.iter().any(|p| p == name))
+            })
             .filter_map(|&(name, kind)| {
                 let path = ValleyPath::new(renderer, &valley, name, kind);
                 if path.is_none() {
@@ -627,9 +835,20 @@ fn main() {
         // Quality, frame by frame.
         let dir = out.join(tier.name());
         std::fs::create_dir_all(&dir).expect("output directory");
+        // Every path settled at the first pose, as a load would leave it.
+        for path in &mut paths {
+            path.reset(&mut world);
+            for _ in 0..1000 {
+                path.update(&mut world, poses[0].0);
+                if path.behind.last().is_none_or(|&b| b == 0.0) {
+                    break;
+                }
+            }
+            path.behind.clear();
+        }
         let mut quality: Vec<Quality> = paths.iter().map(|_| Quality::default()).collect();
         let mut needed = Vec::with_capacity(poses.len());
-        let mut video = (paths.len() >= 4)
+        let mut video = (only.is_none() && paths.len() >= 4)
             .then(|| measure::video(&dir.join("route.mp4")))
             .flatten();
         for (f, &(eye, look)) in poses.iter().enumerate() {
@@ -643,7 +862,7 @@ fn main() {
                     .expect("a frame");
                 let work = path.viewport.work();
                 let q = &mut quality[p];
-                if matches!(path.kind, Kind::Cut { gpu: true, .. }) {
+                if path.gpu_cut() {
                     let drawn = pollster::block_on(renderer.read_gpu_cut(&path.viewport))
                         .unwrap_or_default();
                     q.triangles
@@ -692,6 +911,11 @@ fn main() {
             let _ = child.wait();
         }
 
+        // The streamed path's lag over the quality pass, before timing adds to it.
+        let behind: Vec<Vec<f64>> = paths
+            .iter_mut()
+            .map(|p| std::mem::take(&mut p.behind))
+            .collect();
         // Timing.
         let mut runs = Vec::new();
         for (p, path) in paths.iter_mut().enumerate() {
@@ -720,6 +944,7 @@ fn main() {
                 "holes": {"total": q.holes.iter().map(|&h| u64::from(h)).sum::<u64>(), "framesWith": q.holes.iter().filter(|&&h| h > 0).count(), "max": percentile(&holes_f, 1.0)},
                 "offShare": {"p50": percentile(&q.off, 0.5), "p95": percentile(&q.off, 0.95), "max": percentile(&q.off, 1.0)},
                 "popShare": {"p50": percentile(&q.pops, 0.5), "p95": percentile(&q.pops, 0.95), "p99": percentile(&q.pops, 0.99), "max": percentile(&q.pops, 1.0)},
+                "chunksBehind": {"p50": percentile(&behind[p], 0.5), "p95": percentile(&behind[p], 0.95), "max": percentile(&behind[p], 1.0), "framesWith": behind[p].iter().filter(|&&b| b > 0.0).count()},
             });
             println!("{row}");
             runs.push(row);
@@ -738,6 +963,9 @@ fn main() {
             "threads": threads,
             "generateMsPerChunk": {"full": stats(&generate[0]), "half": stats(&generate[1]), "quarter": stats(&generate[2])},
             "buildMsPerChunk": stats(&build),
+            "droppedBuildMsPerChunk": stats(&dropped_ms),
+            "streamTiles": stream_tiles,
+            "variantBytes": (0..valley.units[0].len()).map(|k| valley.units.iter().map(|u| u.get(k).map_or(0, |v| v.bytes)).sum::<u64>()).collect::<Vec<_>>(),
             "uploadMsPerChunk": stats(&upload_ms),
             "cutNeededBytes": stats(&needed),
             "peakRssBytes": peak_rss(),
@@ -796,4 +1024,15 @@ fn cut_bytes(valley: &Valley, eye: Vec3) -> u64 {
         })
         .map(|(_, _, bytes)| bytes)
         .sum()
+}
+
+/// The `cells × cells` tile `(tx, tz)` of a row-major grid attribute `side` vertices wide.
+fn tile_of<T: Copy>(v: &[T], side: u32, cells: u32, tx: u32, tz: u32) -> Vec<T> {
+    if v.is_empty() {
+        return Vec::new();
+    }
+    (0..=cells)
+        .flat_map(|z| (0..=cells).map(move |x| (z, x)))
+        .map(|(z, x)| v[((tz * cells + z) * side + tx * cells + x) as usize])
+        .collect()
 }

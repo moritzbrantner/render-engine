@@ -14,8 +14,10 @@ were measured on a synthetic terrain.
   builds the hierarchy; the engine checks it and draws it (D7). The hierarchy is a DAG in
   Nanite's and meshoptimizer's `clusterlod` form. Each `Cluster` has an index range, a
   simplification `group`, its group's `lod` (`LodBounds`: mesh-local sphere and geometric
-  error, 0 for source clusters) and the `parent` group's (`None` at a root). The source clusters
-  take the start of the index buffer.
+  error, 0 for an exact source) and the `parent` group's (`None` at a root). The source clusters,
+  those of the groups nothing was simplified into, take the start of the index buffer. Their
+  error is usually 0. A hierarchy without its finest levels keeps its leaves' own error, so
+  their error says how coarse the mesh's finest level is (`drop_levels` below).
 - The engine checks:
   - ranges are whole triangles inside the indices;
   - siblings agree on `lod` and `parent`;
@@ -48,6 +50,22 @@ were measured on a synthetic terrain.
     sampled from several eyes and budgets tiles the grid exactly: the areas add up and every
     edge inside it is shared by two triangles turning opposite ways (a T-junction control
     fails the check).
+  - `GridClusters::drop_levels: n` builds the same hierarchy without its finest `n` levels,
+    for residency that follows the cut. The consumer streams which depth of each mesh is
+    resident, as it streams anything else (D7).
+    - Its leaves are the nodes `n` levels above the source clusters, and the mesh keeps only
+      the vertices its levels use.
+    - Errors and bounds are measured against the whole grid. So the leaves keep their own
+      error, and every cut above them is the whole hierarchy's.
+    - Borders stay at the source resolution. Neighbouring meshes left out to different depths
+      still meet without cracks.
+    - When a leaf's error projects above the budget, the cut would want finer; the consumer
+      then makes a deeper hierarchy resident. Beyond the depth, the root alone.
+    - Tested like the whole hierarchy: watertight cuts, each cluster either the whole
+      hierarchy's or a leaf standing in for finer ones.
+- The source clusters are those of the groups nothing was simplified into (before, those of
+  error 0). This changes nothing for an exact hierarchy and lets a truncated one keep honest
+  errors.
 - `Viewport::set_virtual_geometry(VirtualGeometry::Cut { pixels })`, default
   `VirtualGeometry::Off`. Off, a cluster mesh is an ordinary mesh of its source clusters (the
   conventional path, the same image). With a cut, each frame and instance draws the clusters
@@ -354,12 +372,65 @@ Limits:
 - The LOD is settled rather than streamed.
 - Image error and pops are pixel shares against the source frame, not a perceptual metric.
 
+### Residency that follows the cut
+
+Can the cut hold only what it draws, so that its residency approaches the LOD's? Measured
+consumer-side, with no engine paging:
+
+- **Path:** `cut-1px-gpu-streamed` (`--paths`, `--stream-tiles N`).
+- **Units:** each chunk, or each of its `N × N` tiles, is a residency unit with its own grid
+  hierarchy. Tile borders are shared at the source resolution, so units still meet without
+  cracks.
+- **Variants:** the CPU keeps every depth of each unit (`drop_levels` 0 up to the root alone),
+  as a cache of builds would.
+- **Policy:**
+  - The GPU holds each unit's coarsest variant whose leaves the 1 px cut would not want finer.
+  - The unit whose leaves are furthest over budget refines first. A unit coarsens when the
+    next coarser variant stays within half the budget.
+  - At most two swaps a frame each way.
+  - Settled at the first pose, as a load leaves it.
+- **Run:** same machine and route, 3 repeats, 2026-12-07.
+
+| Tier | Units | CPU ms p50 / p95 | GPU ms p50 / p95 | Draws main / shadow | Off p95 | Pops p99 | Resident MB p50 / max | Frames behind (most units) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1m | all resident (`cut-1px-gpu`) | 0.30 / 0.37 | 0.45 / 0.51 | 47 / 43 | 0.12 % | 0.08 % | 53 / 53 | — |
+| 1m | 64 chunks | 0.48 / 0.87 | 0.45 / 0.54 | 47 / 43 | 0.12 % | 0.08 % | 52 / 53 | 0 |
+| 1m | 1 024 tiles of 60 m | 1.75 / 1.92 | 0.69 / 0.86 | 463 / 204 | 0.39 % | 0.26 % | 46 / 50 | 10 (2) |
+| 10m | all resident (`cut-1px-gpu`) | 0.51 / 0.73 | 1.09 / 2.15 | 559 / 244 | 2.35 % | 1.51 % | 539 / 539 | — |
+| 10m | 64 chunks | 0.48 / 0.98 | 1.09 / 1.37 | 559 / 244 | 2.35 % | 1.51 % | 489 / 535 | 0 |
+| 10m | 1 024 tiles of 60 m | 3.02 / 5.50 | 1.44 / 2.35 | 717 / 256 | 2.50 % | 1.58 % | 378 / 426 | 217 (6) |
+
+The variants of a 10m chunk hold 539, 286, 92, 32, 13 and 6 MB over the scene at 0 to 5 levels
+dropped. So a chunk holds its full depth whenever any part of it is near enough.
+
+**Verdict: residency that follows the cut does not pay on this scene.**
+
+- **Per chunk** it saves 9 % (489 of 539 MB) at no other cost. The valley's cliffs keep a leaf
+  that wants the source within a few hundred metres, and nearly every 240 m chunk has one.
+- **Per 60 m tile** it saves 30 % (378 MB). That costs:
+  - 2.5 ms more CPU at the median: 1 024 instances, their swaps and uploads;
+  - 0.35 ms more GPU: 16 times the instances in the compute pass, and more draws;
+  - a lag in 12 % of the frames.
+- **Finer paging**, by the cut's own clusters (engine-side paging), would need about 300 MB
+  (`cutNeededBytes` above). That is still above `lod-fine`'s 263 MB at the same image error.
+- **The bigger lever is the vertex.**
+  - The engine stores 64 bytes a vertex. Of the 10m hierarchy's 539 MB, 323 MB are vertices.
+  - A compact vertex for cluster meshes would save more than any paging measured here, and it
+    needs no streaming policy. For example, positions quantized to the cluster's bounds, an
+    octahedral normal and an 8-bit colour, about 16 bytes.
+- **The API stays: `GridClusters::drop_levels`.** It is small, tested and crack-free, and it
+  is how a consumer would stream a scene too large to hold. Worldgen's 100M tier needs 5.4 GB
+  with its hierarchy, fully resident. On this scene, though, the data gives no reason to build
+  engine-side paging.
+- **100M not measured:** its source cannot be held beside the other paths on this GPU, and its
+  cached variants not within this machine's 6 GB a run.
+
 ## Not done yet (next slices)
 
 - Worldgen's own viewer drawing the valley through the cut (worldgen#76's slice, on
   `from_grid`).
-- Paging the hierarchy so the cut's residency follows the cut (above: about 300 MB of 539 MB at
-  10m, 1 px), and the 100M tier with it.
+- A compact vertex for cluster meshes (the residency lever above) and, with it, the 100M tier.
+  Engine-side paging only if a scene shows residency that streaming whole units cannot follow.
 - The GPU-selected cut on an integrated GPU, and with many instances of cluster meshes: the
   pass tests every group and cluster of every instance (no walk prunes them), and reserves a
   draw per cluster of each instance's largest cut and view.

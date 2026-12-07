@@ -30,7 +30,8 @@ pub struct LodBounds {
     /// Mesh-local centre.
     pub center: Vec3,
     pub radius: f32,
-    /// Mesh-local geometric error (metres at the mesh's scale); 0 for source clusters.
+    /// Mesh-local geometric error (metres at the mesh's scale); 0 for clusters of the exact
+    /// source.
     pub error: f32,
 }
 
@@ -47,9 +48,10 @@ pub struct Cluster {
     pub parent: Option<LodBounds>,
 }
 
-/// A mesh and its cluster hierarchy (see the module). The source clusters (`lod.error` 0) take
-/// the start of the index buffer, `0..n`, so that without virtual geometry the mesh draws them
-/// alone, as an ordinary mesh.
+/// A mesh and its cluster hierarchy (see the module). The source clusters, those of the groups nothing
+/// was simplified into, take the start of the index buffer, `0..n`, so that without virtual
+/// geometry the mesh draws them alone, as an ordinary mesh. Their error is usually 0; a
+/// hierarchy without its finest levels (`GridClusters::drop_levels`) keeps its leaves' own.
 #[derive(Clone, Debug, Default)]
 pub struct ClusterMeshData {
     /// Every level's vertices and indices.
@@ -93,7 +95,8 @@ pub enum ClusterError {
     Range {
         cluster: usize,
     },
-    /// The source clusters do not cover `0..n` of the indices without gaps.
+    /// The source clusters (of the groups nothing was simplified into) do not cover `0..n` of
+    /// the indices without gaps.
     Source,
     /// A cluster's parent error is below its own.
     Order {
@@ -119,7 +122,7 @@ impl std::fmt::Display for ClusterError {
             ),
             Self::Source => write!(
                 f,
-                "the source clusters (error 0) must cover the start of the indices without gaps"
+                "the source clusters (of groups nothing was simplified into) must cover the start of the indices without gaps"
             ),
             Self::Order { cluster } => {
                 write!(f, "cluster {cluster}'s parent error is below its own")
@@ -171,7 +174,6 @@ impl ClusterMeshData {
         let count = self.mesh.indices.len() as u32;
         let mut groups: std::collections::HashMap<u32, (LodBounds, Option<LodBounds>)> =
             Default::default();
-        let mut source: Vec<Range<u32>> = Vec::new();
         for (i, c) in self.clusters.iter().enumerate() {
             let r = &c.indices;
             if r.start > r.end || r.end > count || !(r.end - r.start).is_multiple_of(3) {
@@ -184,20 +186,6 @@ impl ClusterMeshData {
             if *groups.entry(c.group).or_insert(bounds) != bounds {
                 return Err(ClusterError::Group { group: c.group });
             }
-            if c.lod.error == 0.0 {
-                source.push(r.clone());
-            }
-        }
-        source.sort_by_key(|r| r.start);
-        let mut end = 0;
-        for r in &source {
-            if r.start != end {
-                return Err(ClusterError::Source);
-            }
-            end = r.end;
-        }
-        if end == 0 {
-            return Err(ClusterError::Source);
         }
         // The tree of groups: a group's parent is the group whose own bounds its clusters name.
         let mut index: std::collections::HashMap<u32, u32> = Default::default();
@@ -235,6 +223,27 @@ impl ClusterMeshData {
             }
         }
         let groups: Vec<GroupNode> = nodes.into_iter().map(|(_, node, _)| node).collect();
+        // The source: the clusters of the groups nothing was simplified into.
+        let mut source: Vec<Range<u32>> = groups
+            .iter()
+            .filter(|g| g.children.is_empty())
+            .flat_map(|g| {
+                g.clusters
+                    .iter()
+                    .map(|&c| self.clusters[c as usize].indices.clone())
+            })
+            .collect();
+        source.sort_by_key(|r| r.start);
+        let mut end = 0;
+        for r in &source {
+            if r.start != end {
+                return Err(ClusterError::Source);
+            }
+            end = r.end;
+        }
+        if end == 0 {
+            return Err(ClusterError::Source);
+        }
         let nested = groups.iter().all(|g| {
             g.children.iter().all(|&c| {
                 let c = &groups[c as usize].lod;
