@@ -1,0 +1,189 @@
+//! Emitters are independent (#289): an emitter's particles do not depend on other emitters of
+//! the world. Their counts never did; what did was which particles it spawned: each spawn's
+//! random stream was seeded by the pool slot it took, and which freed slot a spawn takes follows
+//! the order in which the GPU's atomics returned dying particles' slots, which other emitters'
+//! work in the same dispatches shifts (mmorpg's lake mist looked thinner once ambient-life
+//! emitters, even idle ones, joined its steps). Spawns are now seeded by their dead-stack row.
+
+use glam::{Mat4, Vec3, Vec4};
+use render_engine::{
+    headless::{Frame, Headless},
+    particles::*,
+    renderer::Viewport,
+    scene::*,
+    world::*,
+};
+
+const DT: f32 = 1.0 / 64.0;
+
+fn scene() -> Scene {
+    Scene {
+        camera: Camera {
+            eye: Vec3::new(0.0, 1.0, 6.0),
+            target: Vec3::new(0.0, 1.0, 0.0),
+            fov_y: 50f32.to_radians(),
+            near: 0.1,
+            ev100: 9.0,
+            shadow_filter: ShadowFilter::Hardware2x2,
+            tonemapping: Tonemapping::TonyMcMapface,
+        },
+        clear_color: Vec3::ZERO,
+        sun: Some(Sun {
+            direction: Vec3::new(0.3, -1.0, -0.4).normalize(),
+            color: Vec3::ONE,
+            illuminance: 2000.0,
+            shadows: None,
+        }),
+        moon: None,
+        sky: None,
+        point_lights: Vec::new(),
+        spot_lights: Vec::new(),
+        shadow_maps: ShadowMapSizes::default(),
+        ambient: Ambient {
+            color: Vec3::ONE,
+            brightness: 500.0,
+        },
+        environment: None,
+        fog: None,
+        overlay: Vec::new(),
+        time: 0.0,
+    }
+}
+
+/// Unlit, additive puffs in a sphere around `at`, so draw order does not change a frame.
+fn puffs(spawner: Spawner, lifetime: f32, capacity: u32, at: Vec3) -> Emitter {
+    Emitter {
+        capacity,
+        spawner,
+        seed: 11,
+        init: vec![
+            InitModifier::PositionSphere {
+                center: at,
+                radius: 1.5,
+                dimension: ShapeDimension::Volume,
+            },
+            InitModifier::Lifetime(Value::Const(lifetime)),
+            InitModifier::Size(Value::Const(0.3)),
+            InitModifier::Color(Value::Const(Vec4::new(2.0, 1.0, 0.5, 1.0))),
+        ],
+        accel: Vec3::ZERO,
+        size_over_life: None,
+        color_over_life: None,
+        orient: Orient::CameraPlane,
+        texture: None,
+        roundness: 1.0,
+        depth_fade: 0.0,
+        blend: ParticleBlend::Add,
+        lighting: None,
+        fog: false,
+        active: true,
+        cosmetic: true,
+    }
+}
+
+fn step(gpu: &Headless, world: &mut World) {
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    world.step_particles(&mut encoder, DT, None);
+    gpu.queue.submit([encoder.finish()]);
+}
+
+fn render(gpu: &Headless, world: &World) -> Frame {
+    let mut viewport = Viewport::new(gpu.renderer(), 96, 64);
+    gpu.render(&mut viewport, world, &scene(), &[]).unwrap()
+}
+
+/// A spawn takes the same particle whichever freed slot it lands in: two worlds hold the same
+/// two particles in swapped slots; the short-lived one dies, freeing slot 0 in one world and
+/// slot 1 in the other, and a burst then spawns into that slot.
+#[test]
+fn a_spawn_does_not_depend_on_the_slot_it_reuses() {
+    let gpu = Headless::new().expect("an adapter");
+    let long = ParticleState {
+        position: Vec3::new(-0.8, 1.0, 0.0),
+        lifetime: 100.0,
+        size: 0.3,
+        color: Vec4::new(0.5, 2.0, 0.5, 1.0),
+        ..Default::default()
+    };
+    let short = ParticleState {
+        position: Vec3::new(0.8, 1.0, 0.0),
+        lifetime: 0.5 * DT,
+        size: 0.3,
+        color: Vec4::new(0.5, 0.5, 2.0, 1.0),
+        ..Default::default()
+    };
+    let frames = [[short, long], [long, short]].map(|states| {
+        let mut world = World::new(gpu.renderer());
+        let mut emitter = puffs(Spawner::rate(0.0), 100.0, 4, Vec3::new(0.0, 1.0, 0.0));
+        emitter.active = false;
+        let id = world.add_emitter(&emitter);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        world.set_particles(&mut encoder, id, &states);
+        gpu.queue.submit([encoder.finish()]);
+        // The short-lived particle dies; its slot goes back on the dead stack.
+        step(&gpu, &mut world);
+        world.burst(id, 1, Mat4::IDENTITY);
+        step(&gpu, &mut world);
+        let alive = pollster::block_on(world.read_alive_particles());
+        assert_eq!(alive, [(id, 2)]);
+        render(&gpu, &world)
+    });
+    assert_eq!(
+        frames[0].rgba, frames[1].rgba,
+        "the burst's particle follows its row, not the slot it reuses"
+    );
+}
+
+/// The issue's scene: a mist that recycles its slots, alone and with other emitters (spawning
+/// or idle, added before or later), keeps its alive counts and its look.
+#[test]
+fn an_emitter_does_not_depend_on_other_emitters() {
+    const STEPS: usize = 192;
+    let gpu = Headless::new().expect("an adapter");
+    let run = |with: &[Emitter], later: &[Emitter]| {
+        let mut world = World::new(gpu.renderer());
+        for e in with {
+            world.add_emitter(e);
+        }
+        let mist = world.add_emitter(&puffs(
+            Spawner::rate(200.0),
+            0.5,
+            128,
+            Vec3::new(0.0, 1.0, 0.0),
+        ));
+        let mut alive = Vec::new();
+        for s in 0..STEPS {
+            if s == STEPS / 2 {
+                for e in later {
+                    world.add_emitter(e);
+                }
+            }
+            step(&gpu, &mut world);
+            let counts = pollster::block_on(world.read_alive_particles());
+            alive.push(counts.iter().find(|c| c.0 == mist).unwrap().1);
+        }
+        (alive, render(&gpu, &world))
+    };
+    let (alone, alone_frame) = run(&[], &[]);
+    let away = |k: u32, rate: f32| {
+        let mut e = puffs(
+            Spawner::rate(rate),
+            0.3,
+            64,
+            Vec3::new(-40.0 - 5.0 * k as f32, 1.0, 0.0),
+        );
+        e.seed = 100 + k;
+        e
+    };
+    let spawning: Vec<Emitter> = (0..4).map(|k| away(k, 120.0)).collect();
+    let idle: Vec<Emitter> = (0..12).map(|k| away(k, 0.0)).collect();
+    for (label, with, later) in [
+        ("spawning, added before", spawning.clone(), Vec::new()),
+        ("spawning, added later", Vec::new(), spawning.clone()),
+        ("idle, added later", Vec::new(), idle.clone()),
+    ] {
+        let (alive, frame) = run(&with, &later);
+        assert_eq!(alive, alone, "{label}: the mist's alive counts");
+        assert_eq!(frame.rgba, alone_frame.rgba, "{label}: the mist's frame");
+    }
+}

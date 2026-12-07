@@ -502,14 +502,19 @@ Each capture is judged by one of two tiers:
   after every step, active or not. On the GPU (#14, `particle_sim.wgsl`, one compute pass per
   step for all emitters, which share one slot pool like hanabi's slabs): `init`, one thread per
   spawn, takes the slot in dead-stack row `alive + i` (`dead_index` starts as `0, 1, 2, …`),
-  then `pcg_hash(slot ^ seed)`, `frand`/`frand3`/`frand4` and the init modifiers in their listed
-  order; `prepare` caps the alive counts at capacity and writes the update dispatch and the draw
+  then `pcg_hash(row ^ seed)` (below), `frand`/`frand3`/`frand4` and the init modifiers in
+  their listed order; `prepare` caps the alive counts at capacity and writes the update dispatch and the draw
   arguments; `update`, one thread per alive particle, ages, reaps, does `v += a·dt` and
   `p += v·dt` (the particles just spawned included), returns a dead slot at the decremented
   alive count through an atomic and appends a survivor to the next alive list through another,
   writing its quad (size and colour over life, the flipbook's sprite index, the velocity) for
   the render pass. Each emitter is one
   indirect draw. Like hanabi, which slot a recycled spawn takes then depends on the atomics.
+  Unlike hanabi, the stream is seeded by the spawn's dead-stack row, `pcg_hash(row ^ seed)`
+  (#289): the row equals hanabi's slot until slots are recycled, so the exact tier is
+  unchanged, and after that a spawn no longer depends on the atomics' order, which other
+  emitters' work in the same dispatches shifts (mmorpg's lake mist looked thinner once idle
+  ambient-life emitters joined its steps).
   hanabi compiles an effect, and sets its seed, on app update 1, so the Bevy side reports the
   update on which its spawners started (`first_spawn_update`). The engine side adds its emitters
   inactive and steps them `first_spawn_update − 1` times before activating them, so both seed
