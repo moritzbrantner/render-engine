@@ -147,6 +147,60 @@ pub struct StandardMaterial {
     /// at `TEXCOORD_0`, exactly as without): world-space mapping, stochastic hex tiling and macro
     /// variation that break up a ground texture's visible repeat.
     pub sampling: Option<Sampling>,
+    /// Widens the specular lobe where the shading normal varies within a pixel (#264; `None`, the
+    /// default, shades as without): normal-mapped ground, rock and bark seen at a distance stop
+    /// sparkling and shimmering as the camera moves.
+    pub specular_anti_aliasing: Option<SpecularAntiAliasing>,
+}
+
+/// Geometric specular anti-aliasing (#264; Kaplanyan et al. 2016, "Stable Specular Highlights",
+/// as Filament filters normals): the variance of the shading normal across the pixel, from its
+/// screen-space derivatives, is added to the GGX roughness squared,
+/// `α² ← α² + min(2 · variance · (|∂N/∂x|² + |∂N/∂y|²), threshold)`, so a pixel that covers many
+/// micro-facing directions shades as the rough surface it averages to. Roughness never
+/// decreases, and a material whose shading normal is constant across the pixel (no normal map
+/// on a flat face) is unchanged. A few ALU operations per fragment, no texture reads; opt-in per
+/// material (natural ground, rock, water-adjacent materials), off by default for parity.
+///
+/// The variance-preserving alternative bakes the same loss into the roughness of the normal
+/// map's mips (Toksvig 2005) and costs nothing at run time; that belongs to the asset side
+/// (asset-tooling's KTX2 mips).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpecularAntiAliasing {
+    /// The screen-space variance of the filter kernel (0.03; Filament's 0.15).
+    pub variance: f32,
+    /// The most α² it may add (0.05; Filament's 0.2).
+    pub threshold: f32,
+}
+
+impl Default for SpecularAntiAliasing {
+    /// Variance 0.03, threshold 0.05: gentler than Filament's 0.15 and 0.2, which widen the lobe
+    /// of normal-mapped ground beyond what a 16×-supersampled reference shows, under the
+    /// renderer's 4× MSAA and mipmapped normal maps (`docs/specular-aa.md`).
+    fn default() -> Self {
+        Self {
+            variance: 0.03,
+            threshold: 0.05,
+        }
+    }
+}
+
+impl SpecularAntiAliasing {
+    /// The perceptual roughness `lit.wgsl` shades with, from the material's and the squared
+    /// lengths of the shading normal's screen derivatives summed (`|∂N/∂x|² + |∂N/∂y|²`). Never
+    /// below `perceptual_roughness`; equal to it where the normal does not vary.
+    pub fn roughness(&self, perceptual_roughness: f32, normal_change: f32) -> f32 {
+        let kernel = (2.0 * self.variance.max(0.0) * normal_change).min(self.threshold.max(0.0));
+        if kernel <= 0.0 {
+            return perceptual_roughness;
+        }
+        let alpha = perceptual_roughness * perceptual_roughness;
+        (alpha * alpha + kernel)
+            .min(1.0)
+            .sqrt()
+            .sqrt()
+            .max(perceptual_roughness)
+    }
 }
 
 /// Non-repetitive material sampling (#263): where the textures are read from
@@ -538,6 +592,7 @@ impl Default for StandardMaterial {
             unlit: false,
             wear: None,
             sampling: None,
+            specular_anti_aliasing: None,
         }
     }
 }
