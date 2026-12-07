@@ -288,9 +288,9 @@ pub enum HexWeight {
     #[default]
     Luminance,
     /// The base colour texture's alpha as height, in asset-tooling's encoding (`weight: height`
-    /// in its kits' `sampling`, docs/material-sampling.md): alpha = 0.5 + 0.5 h, so h = 2 alpha −
-    /// 1. The higher detail wins. The texture's alpha is then height only; the material's alpha
-    /// is its base colour's and the vertex colour's.
+    /// in its kits' `sampling`, docs/material-sampling.md): alpha = 0.5 + 0.5 h, so
+    /// h = 2 alpha − 1. The higher detail wins. The texture's alpha is then height only; the
+    /// material's alpha is its base colour's and the vertex colour's.
     HeightAlpha,
 }
 

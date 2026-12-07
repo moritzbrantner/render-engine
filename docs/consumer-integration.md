@@ -1537,6 +1537,35 @@ placement, so modules repeated along a roof or across a town do not repeat their
 web: `new LitMaterial({ ...params, wear: { mask, kind: 'roof', amount } })`. The model and its
 checks: [Outpost wear](outpost-wear.md).
 
+## Non-repetitive ground (#263)
+
+A ground layer that should not show its repeat takes a sampling from its kit's declaration
+(asset-tooling `docs/material-sampling.md`): world-planar mapping at the kit's `metresPerTile`,
+hex tiling for `stochastic: hex` materials, and macro noise. Terrain chunks then need no UVs or
+tangents, and the lattice runs on across them:
+
+```rust
+use render_engine::material::*;
+
+let grass = StandardMaterial {
+    sampling: Some(Sampling {
+        mapping: Mapping::WorldPlanar { up: Axis::Y, metres_per_tile: 3.0 },
+        stochastic: Stochastic::Hex(HexTiling {
+            weight: HexWeight::HeightAlpha, // the kit's `weight: height`
+            seed: 7,                        // one per layer
+            ..HexTiling::default()
+        }),
+        macro_variation: MacroVariation::NOISE,
+    }),
+    ..grass
+};
+```
+
+Structured materials (cobbles, planks) keep `Stochastic::None`. On the web:
+`new LitMaterial({ ...params, sampling: { mapping: 'worldPlanar', metresPerTile: 3, hex: { weight:
+'height', seed: 7 }, macro: {} } })`. Evidence, cost and the field mapping:
+[Non-repetitive sampling](non-repetitive-sampling.md).
+
 ## Not covered yet
 
 - Stars, clouds and moon phases: the sky is Bevy's clear atmosphere; the moon is a full disc.
