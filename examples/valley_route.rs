@@ -30,6 +30,9 @@
 //!     finer. It refines the worst chunks first and coarsens with a margin, at most two swaps a
 //!     frame each way.
 //!   - Every path starts settled at the first pose.
+//! - `--split N|auto`: the cluster paths draw each chunk as `N × N` tiles, each its own
+//!   hierarchy; `auto` picks the fewest tiles whose meshes take 16-bit indices when compact
+//!   (at most 65 536 vertices: 280 cells → 2, 884 → 4).
 //! - `--compact [QUANTUM]`: every mesh in compact vertices (`World::add_compact_mesh`, 16 bytes
 //!   a vertex, positions on a grid of QUANTUM metres, default 1/128). The `source` path keeps a
 //!   full-vertex copy as the image reference, so the error includes the quantization
@@ -189,7 +192,9 @@ fn projected(b: &LodBounds, eye: Vec3) -> f32 {
 /// path runs), with bytes.
 struct Chunk {
     coord: ChunkCoord,
-    cluster: (MeshId, u64),
+    /// The cluster meshes `source` and the cuts draw: the chunk's hierarchy, or with `--split`
+    /// one per tile of it.
+    parts: Vec<(MeshId, u64)>,
     /// With `--compact`: the same hierarchy in full vertices, which `source` draws as the
     /// image reference (unless `--no-full-reference`).
     reference: Option<(MeshId, u64)>,
@@ -319,8 +324,18 @@ impl<'a> ValleyPath<'a> {
         match self.kind {
             Kind::Lod { fine } => chunk.lod.expect("LOD meshes for an LOD path")
                 [self.valley.band(chunk.coord, self.eye, fine)],
-            Kind::Source => chunk.reference.unwrap_or(chunk.cluster),
-            _ => chunk.cluster,
+            _ => unreachable!("cluster paths draw `parts`"),
+        }
+    }
+
+    /// The meshes this path draws of `chunk`.
+    fn meshes(&self, chunk: &Chunk) -> Vec<(MeshId, u64)> {
+        match self.kind {
+            Kind::Lod { .. } => vec![self.mesh(chunk)],
+            Kind::Source => chunk
+                .reference
+                .map_or_else(|| chunk.parts.clone(), |r| vec![r]),
+            _ => chunk.parts.clone(),
         }
     }
 }
@@ -351,7 +366,12 @@ impl TimedPath for ValleyPath<'_> {
                 .map(|s| s.1.expect("a resident hierarchy"))
                 .collect()
         } else {
-            self.valley.chunks.iter().map(|c| self.mesh(c).0).collect()
+            self.valley
+                .chunks
+                .iter()
+                .flat_map(|c| self.meshes(c))
+                .map(|(mesh, _)| mesh)
+                .collect()
         };
         meshes
             .into_iter()
@@ -375,7 +395,12 @@ impl TimedPath for ValleyPath<'_> {
         if self.kind == Kind::Streamed {
             return self.stream.iter().map(|s| s.2).sum();
         }
-        self.valley.chunks.iter().map(|c| self.mesh(c).1).sum()
+        self.valley
+            .chunks
+            .iter()
+            .flat_map(|c| self.meshes(c))
+            .map(|(_, bytes)| bytes)
+            .sum()
     }
 }
 
@@ -442,7 +467,20 @@ struct Storage {
 impl Storage {
     /// The engine's bytes for `mesh`: 64 a vertex (16 compact) and 4 an index.
     fn bytes(self, mesh: &MeshData) -> u64 {
-        mesh.positions.len() as u64 * self.vertex_bytes() + mesh.indices.len() as u64 * 4
+        mesh.positions.len() as u64 * self.vertex_bytes()
+            + self.index_bytes(mesh.positions.len(), mesh.indices.len())
+    }
+
+    /// The engine's bytes for `indices` of a mesh of `vertices`: 4 each, or 2 (an even count)
+    /// for a compact mesh of at most 65 536 vertices.
+    fn index_bytes(self, vertices: usize, indices: usize) -> u64 {
+        let narrow = self.quantum.is_some()
+            && vertices as u32 <= render_engine::compact::MAX_INDEX16_VERTICES;
+        if narrow {
+            indices.next_multiple_of(2) as u64 * 2
+        } else {
+            indices as u64 * 4
+        }
     }
 
     fn vertex_bytes(self) -> u64 {
@@ -476,6 +514,9 @@ fn cluster_cells(cells: u32) -> u32 {
 struct Built {
     index: usize,
     cluster: ClusterMeshData,
+    /// With `--split n`: the chunk as `n × n` tiles, each its own hierarchy (borders shared at
+    /// the source resolution); empty without.
+    split: Vec<ClusterMeshData>,
     /// Only when an LOD path runs.
     lod: Option<[MeshData; 3]>,
     /// Generation per resolution (full, half, quarter) and the hierarchy's build, ms.
@@ -492,6 +533,7 @@ fn build_chunk(
     coord: ChunkCoord,
     resolution: u32,
     tiles: Option<u32>,
+    split: u32,
     need_lod: bool,
     index: usize,
 ) -> Built {
@@ -521,6 +563,24 @@ fn build_chunk(
     };
     let cluster = ClusterMeshData::from_grid(grid.clone(), resolution, options(resolution, 0))
         .expect("a grid");
+    let (side, split_cells) = (resolution + 1, resolution / split);
+    let split = if split > 1 {
+        (0..split * split)
+            .map(|t| {
+                let (tx, tz) = (t % split, t / split);
+                let tile = MeshData {
+                    positions: tile_of(&grid.positions, side, split_cells, tx, tz),
+                    normals: tile_of(&grid.normals, side, split_cells, tx, tz),
+                    colors: tile_of(&grid.colors, side, split_cells, tx, tz),
+                    ..MeshData::default()
+                };
+                ClusterMeshData::from_grid(tile, split_cells, options(split_cells, 0))
+                    .expect("a grid")
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let build_ms = t.elapsed().as_secs_f64() * 1e3;
     let t = Instant::now();
     // The streamed path's units: `tiles × tiles` tiles of the chunk, each its own grid (their
@@ -530,7 +590,7 @@ fn build_chunk(
         tiles == 0 || resolution.is_multiple_of(tiles),
         "tiles must split the chunk evenly"
     );
-    let (side, cells) = (resolution + 1, resolution / tiles.max(1));
+    let cells = resolution / tiles.max(1);
     let mut units = Vec::new();
     for tz in 0..tiles {
         for tx in 0..tiles {
@@ -561,6 +621,7 @@ fn build_chunk(
     Built {
         index,
         cluster,
+        split,
         lod: need_lod.then(|| [(); 3].map(|_| lod.next().expect("three bands"))),
         generate_ms,
         build_ms,
@@ -753,6 +814,9 @@ fn main() {
         }),
     };
     let full_reference = !args.iter().any(|a| a == "--no-full-reference");
+    // `--split N|auto`: the cluster paths draw each chunk as `N × N` tile hierarchies; `auto`,
+    // the fewest tiles whose meshes fit 16-bit indices when compact (#165).
+    let split_arg = flag("--split").cloned();
     std::fs::create_dir_all(&out).expect("output directory");
 
     let gpu = Headless::new().expect("a wgpu adapter");
@@ -781,6 +845,21 @@ fn main() {
 
     for tier in tiers {
         let resolution = tier.detail_resolution();
+        let split: u32 = match split_arg.as_deref() {
+            None => 1,
+            Some("auto") => (1..=resolution)
+                .find(|n| {
+                    resolution.is_multiple_of(*n)
+                        && (resolution / n + 1).pow(2)
+                            <= render_engine::compact::MAX_INDEX16_VERTICES
+                })
+                .expect("a split"),
+            Some(n) => n.parse().expect("--split N or auto"),
+        };
+        assert!(
+            resolution.is_multiple_of(split),
+            "the split must divide the chunk"
+        );
         let coords = valley_scene_coords();
         eprintln!(
             "{}: {} chunks of {resolution} cells, {} source triangles; generating on {threads} threads",
@@ -813,7 +892,7 @@ fn main() {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(&coord) = coords.get(i) else { break };
                         let built =
-                            build_chunk(world_config, coord, resolution, tiles, need_lod, i);
+                            build_chunk(world_config, coord, resolution, tiles, split, need_lod, i);
                         if send.send(built).is_err() {
                             break;
                         }
@@ -828,10 +907,21 @@ fn main() {
                 }
                 build.push(built.build_ms);
                 dropped_ms.push(built.dropped_ms);
-                clusters += built.cluster.clusters.len();
-                cluster_triangles += built.cluster.mesh.indices.len() as u64 / 3;
+                let drawn: Vec<&ClusterMeshData> = if built.split.is_empty() {
+                    vec![&built.cluster]
+                } else {
+                    built.split.iter().collect()
+                };
+                clusters += drawn.iter().map(|d| d.clusters.len()).sum::<usize>();
+                cluster_triangles += drawn
+                    .iter()
+                    .map(|d| d.mesh.indices.len() as u64 / 3)
+                    .sum::<u64>();
                 let t = Instant::now();
-                let cluster = storage.add_cluster(&mut world, &built.cluster);
+                let parts: Vec<(MeshId, u64)> = drawn
+                    .iter()
+                    .map(|d| (storage.add_cluster(&mut world, d), storage.bytes(&d.mesh)))
+                    .collect();
                 let reference = (storage.quantum.is_some() && full_reference).then(|| {
                     let full = Storage { quantum: None };
                     (
@@ -856,10 +946,10 @@ fn main() {
                 upload_ms.push(t.elapsed().as_secs_f64() * 1e3);
                 chunks[built.index] = Some(Chunk {
                     coord: coords[built.index],
-                    cluster: (cluster, storage.bytes(&built.cluster.mesh)),
+                    parts,
                     reference,
                     lod,
-                    pages: pages(&built.cluster, storage),
+                    pages: drawn.iter().flat_map(|d| pages(d, storage)).collect(),
                 });
                 units[built.index] = built
                     .tiles
@@ -879,7 +969,12 @@ fn main() {
             size: ChunkConfig::DEMO.size,
             storage,
         };
-        let cluster_bytes: u64 = valley.chunks.iter().map(|c| c.cluster.1).sum();
+        let cluster_bytes: u64 = valley
+            .chunks
+            .iter()
+            .flat_map(|c| &c.parts)
+            .map(|p| p.1)
+            .sum();
         eprintln!(
             "{}: loaded in {load_s:.1} s; {clusters} clusters, {cluster_triangles} triangles over every level, {:.0} MB of cluster meshes; LOD meshes {:?} MB",
             tier.name(),
@@ -1045,6 +1140,7 @@ fn main() {
             "buildMsPerChunk": stats(&build),
             "droppedBuildMsPerChunk": stats(&dropped_ms),
             "streamTiles": stream_tiles,
+            "split": split,
             "variantBytes": (0..valley.units.first().map_or(0, Vec::len)).map(|k| valley.units.iter().map(|u| u.get(k).map_or(0, |v| v.bytes)).sum::<u64>()).collect::<Vec<_>>(),
             "uploadMsPerChunk": stats(&upload_ms),
             "cutNeededBytes": stats(&needed),
@@ -1081,7 +1177,8 @@ fn pages(data: &ClusterMeshData, storage: Storage) -> Vec<(LodBounds, Option<Lod
         .map(|c| {
             let indices = &data.mesh.indices[c.indices.start as usize..c.indices.end as usize];
             let vertices: std::collections::HashSet<u32> = indices.iter().copied().collect();
-            let bytes = indices.len() as u64 * 4 + vertices.len() as u64 * storage.vertex_bytes();
+            let bytes = storage.index_bytes(data.mesh.positions.len(), indices.len())
+                + vertices.len() as u64 * storage.vertex_bytes();
             (c.lod, c.parent, bytes)
         })
         .collect()
