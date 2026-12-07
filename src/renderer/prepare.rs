@@ -791,6 +791,9 @@ pub(super) fn derive_instance(
     let key = DrawKey {
         phase: match material.alpha_mode {
             _ if gpu_material.water => Phase::Water,
+            // A fading opaque instance dithers (#277): the masked pipelines, so the opaque ones
+            // keep their early depth test.
+            AlphaMode::Opaque if instance.appearance.fades() => Phase::Mask,
             AlphaMode::Opaque => Phase::Opaque,
             AlphaMode::Mask(_) => Phase::Mask,
             AlphaMode::Blend => Phase::Blend,
@@ -823,14 +826,15 @@ pub(super) fn derive_instance(
         // A compact mesh's vertices are quantized: its row undoes that (`crate::compact`). The
         // quantum is uniform, so the normal matrix stays `m`'s.
         world_from_local: mesh.compact.map_or(m, |q| m * q),
+        // The columns' fourth components carry the tint (#277).
         normal_from_local: [
-            normal.x_axis.extend(0.0),
-            normal.y_axis.extend(0.0),
-            normal.z_axis.extend(0.0),
+            normal.x_axis.extend(instance.appearance.tint.x),
+            normal.y_axis.extend(instance.appearance.tint.y),
+            normal.z_axis.extend(instance.appearance.tint.z),
         ],
         flags: UVec4::new(
             u32::from(mesh.has_tangents),
-            (key.face & 1) as u32,
+            (key.face & 1) as u32 | u32::from(instance.appearance.fade_bits()) << 16,
             joint_offset.unwrap_or(0),
             0,
         ),

@@ -110,6 +110,7 @@ fn instances(c: &Content) -> Vec<Instance> {
         world_from_local: m,
         skin: None,
         shadow: Default::default(),
+        appearance: Default::default(),
     };
     let mut list = vec![at(c.ground, c.grey, Mat4::IDENTITY)];
     for z in -6..6 {

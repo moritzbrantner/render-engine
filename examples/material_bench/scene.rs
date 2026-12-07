@@ -649,6 +649,7 @@ pub fn place_all(world: &mut World, added: &Added, placements: &[Placement]) -> 
                     casts: false,
                     ..ShadowCasting::default()
                 },
+                appearance: Default::default(),
             })
         })
         .collect()

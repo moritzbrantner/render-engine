@@ -200,6 +200,7 @@ pub fn build(world: &mut World, json: &str, aspect: f32) -> Frame {
             world_from_local: at,
             skin: None,
             shadow: Default::default(),
+            appearance: Default::default(),
         });
         count += 1;
     };

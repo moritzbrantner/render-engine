@@ -148,6 +148,7 @@ fn a_constant_normal_shades_as_without_and_bumps_widen_the_lobe() {
             world_from_local: Mat4::IDENTITY,
             skin: None,
             shadow: Default::default(),
+            appearance: Default::default(),
         };
         gpu.render(&mut viewport, world, &scene(eye_x), &[instance])
             .unwrap()

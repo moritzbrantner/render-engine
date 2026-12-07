@@ -342,6 +342,7 @@ impl Bench {
                 world_from_local: Mat4::from_translation(at),
                 skin: None,
                 shadow: Default::default(),
+                appearance: Default::default(),
             })
             .collect();
         self.gpu

@@ -39,6 +39,7 @@ let instances: Vec<Instance> = props.iter().map(|p| Instance {
     world_from_local: p.transform,
     skin: None,
     shadow: ShadowCasting::ALL,
+    appearance: Appearance::DEFAULT,
 }).collect();
 
 // Light data, in Bevy's units.
@@ -461,6 +462,7 @@ let scenery: Vec<InstanceId> = props.iter().map(|p| world.add_instance(Instance 
     world_from_local: p.transform,
     skin: None,
     shadow: ShadowCasting::ALL,
+    appearance: Appearance::DEFAULT,
 })).collect();
 
 // When a prop changes (a door opens, a level of detail switches):
@@ -508,6 +510,34 @@ every frame.
   (26 016 instances, five views: 3.27 → 1.18 ms, 3.43 → 0.10 MB).
 - **The game owns what is retained.** The engine draws a retained instance exactly as set; the
   game's entities stay the source of truth (D7).
+
+### Per-instance tint and fade (#277)
+
+`Instance::appearance` gives each instance a linear RGB `tint` multiplying its base colour (one
+material for every biome or variety tint) and a dither `fade` in −1..=1 for LOD and distance
+cross-fades that dissolve instead of popping. A fade `t` keeps that share of the instance's pixels
+by a screen-space dither (interleaved gradient noise); `t − 1` keeps exactly the complement, so an
+outgoing LOD at `t` and the incoming one at `t − 1` together cover each pixel once:
+
+```rust
+let t = 1.0 - blend; // 1 → 0 over the transition
+world.set_instance(old_lod, Instance { appearance: Appearance { fade: t, ..look }, ..old });
+world.set_instance(new_lod, Instance { appearance: Appearance { fade: t - 1.0, ..look }, ..new });
+```
+
+The tint is stored in the instance row's padding and the fade in 16 bits of its flags, so rows
+stay 112 bytes and `Appearance::DEFAULT` costs nothing. An opaque instance draws with the masked
+pipelines while it fades (the opaque ones keep early depth testing); its shadows and SSAO prepass
+dither alike, blended materials multiply their alpha by `|fade|` instead. `world::fade_keeps` is
+the dither's reference. On the web, the tint is three's `InstancedMesh.setColorAt` and the fade
+`new LitMaterial({ instanceFade: true })` with an `instanceFade` `InstancedBufferAttribute` (one
+float per instance); there shadows draw whole.
+
+Cost, `cargo run --release --example instance_fade` (20 000 retained rocks, 1920×1080, RTX 3060 Ti,
+median GPU ms over 300 frames): plain / tinted / every fourth rock mid cross-fade (two dithered
+copies each) — low 0.542 / 0.543 / 0.648, medium 0.630 / 0.631 / 0.749, high 0.801 / 0.801 /
+0.965. Tints are free; fading instances cost what drawing both LODs through the masked
+pipelines costs, and only while they fade.
 
 ## Work contracts
 
@@ -1430,7 +1460,7 @@ let stream = world.add_water_material(&WaterMaterial {
     ripple_strength: 0.09,
     ..WaterMaterial::default()                  // calm, clear fresh water
 });
-world.add_instance(&Instance { mesh: stream_surface, material: stream, world_from_local, skin: None, shadow: Default::default() });
+world.add_instance(&Instance { mesh: stream_surface, material: stream, world_from_local, skin: None, shadow: Default::default(), appearance: Default::default() });
 // Every frame: the presentation clock the ripples move with.
 scene.time = clock.seconds();
 ```

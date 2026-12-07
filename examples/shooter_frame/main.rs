@@ -332,6 +332,7 @@ fn startup(started: Instant, warm_up: bool) {
         world_from_local: Mat4::from_translation(camera.eye.lerp(camera.target, 0.5)),
         skin: None,
         shadow: ShadowCasting::default(),
+        appearance: Default::default(),
     }];
     let world_ms = elapsed_ms(t);
     // With `--warm-up`, what the world can draw plus the water, compiled before the first frame,

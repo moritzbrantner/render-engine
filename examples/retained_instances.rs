@@ -73,6 +73,7 @@ fn main() {
                 ),
                 skin: None,
                 shadow: Default::default(),
+                appearance: Default::default(),
             }
         })
         .collect();
@@ -91,6 +92,7 @@ fn main() {
                     )),
                     skin: None,
                     shadow: Default::default(),
+                    appearance: Default::default(),
                 }
             })
             .collect()

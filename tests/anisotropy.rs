@@ -118,6 +118,7 @@ fn anisotropy_follows_the_world_unless_a_texture_sets_its_own() {
             world_from_local: Mat4::IDENTITY,
             skin: None,
             shadow: Default::default(),
+            appearance: Default::default(),
         };
         gpu.render(&mut viewport, world, &s, &[instance])
             .unwrap()

@@ -722,6 +722,7 @@ mod tests {
             world_from_local: Mat4::IDENTITY,
             skin: None,
             shadow: Default::default(),
+            appearance: Default::default(),
         }];
         // (mesh, material): within a phase, draws go by material, then mesh. Each shadow pass
         // ends its opaque casters with a skinned mesh's and starts its masked ones with another
@@ -735,6 +736,7 @@ mod tests {
                 world_from_local: Mat4::from_translation(Vec3::new(x, 0.6, (i % 2) as f32)),
                 skin: (mesh != meshes[1]).then_some(skin),
                 shadow: Default::default(),
+                appearance: Default::default(),
             });
         }
         world.add_emitter(&Emitter {

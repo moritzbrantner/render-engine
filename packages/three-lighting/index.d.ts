@@ -406,6 +406,14 @@ export interface LitMaterialParameters {
    * default.
    */
   specularAntiAliasing?: boolean | { variance?: number; threshold?: number } | null;
+  /**
+   * Per-instance dither fade (render-engine `Appearance::fade`, #277): reads the geometry's
+   * `instanceFade` attribute (an `InstancedBufferAttribute` of one float per instance, −1..=1; 1
+   * where the mesh has none). `t` keeps that share of pixels, `t − 1` exactly the complement;
+   * blended materials multiply alpha by `|fade|`. Shadows draw whole. The per-instance tint is
+   * three's `InstancedMesh.setColorAt`. Off by default.
+   */
+  instanceFade?: boolean;
 }
 
 /**
@@ -439,10 +447,15 @@ export class LitMaterial extends ShaderMaterial {
   readonly sampling: ReturnType<typeof import('./sampling.js').resolveSampling>;
   /** The specular anti-aliasing parameters, or null without it. */
   readonly specularAntiAliasing: { variance: number; threshold: number } | null;
+  /** Whether it reads the per-instance `instanceFade` attribute. */
+  readonly instanceFade: boolean;
 }
 
 /** A double-sided LitMaterial's back-face normals (render-engine `BackFaceNormals`, #278). */
 export type BackFaceNormals = 'flip' | 'keep' | 'mirror';
+
+/** Whether a pixel of an instance at `fade` is drawn by its dither value `noise` in [0, 1) (render-engine `world::fade_keeps`). */
+export function fadeKeeps(fade: number, noise: number): boolean;
 
 /** Which plane a WaterMaterial's ripples and current live in (render-engine `FlowSpace`). */
 export type FlowSpace = 'world' | 'uv';

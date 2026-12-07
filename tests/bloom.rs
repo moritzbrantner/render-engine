@@ -82,6 +82,7 @@ fn fixture() -> Option<Fixture> {
         world_from_local: Mat4::from_translation(at),
         skin: None,
         shadow: ShadowCasting::ALL,
+        appearance: Default::default(),
     };
     let instances = vec![
         instance(cube, glow, Vec3::new(-1.0, 0.6, 0.0)),
@@ -208,6 +209,7 @@ fn a_threshold_leaves_a_scene_without_bright_light_alone() {
         world_from_local: Mat4::IDENTITY,
         skin: None,
         shadow: ShadowCasting::ALL,
+        appearance: Default::default(),
     });
     let mut plain = Viewport::new(renderer, SIZE.0, SIZE.1);
     let reference = render(&f, &mut plain, false);

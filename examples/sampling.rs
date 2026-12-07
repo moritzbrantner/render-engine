@@ -261,6 +261,7 @@ fn main() {
                 world_from_local: Mat4::IDENTITY,
                 skin: None,
                 shadow: Default::default(),
+                appearance: Default::default(),
             };
             for camera in ["eye", "aerial", "close"] {
                 let frame = gpu

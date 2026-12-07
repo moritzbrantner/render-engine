@@ -71,6 +71,7 @@ fn pipelines_compile_on_first_use_and_warm_up_ahead() {
         world_from_local: Mat4::from_translation(at),
         skin: None,
         shadow: ShadowCasting::ALL,
+        appearance: Default::default(),
     };
     let instances = vec![
         instance(

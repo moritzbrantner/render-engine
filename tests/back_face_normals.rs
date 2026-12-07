@@ -105,6 +105,7 @@ fn back_faces_flip_keep_or_mirror_the_authored_normal() {
             world_from_local: Mat4::IDENTITY,
             skin: None,
             shadow: Default::default(),
+            appearance: Default::default(),
         };
         gpu.render(&mut viewport, world, &scene(eye_z), &[instance])
             .unwrap()

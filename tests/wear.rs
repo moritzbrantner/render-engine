@@ -304,6 +304,7 @@ fn the_shader_drops_the_units_the_reference_drops() {
                 world_from_local: Mat4::from_translation(origin),
                 skin: None,
                 shadow: ShadowCasting::NONE,
+                appearance: Default::default(),
             };
             gpu.render(&mut viewport, &world, &scene(origin), &[instance])
                 .unwrap()
@@ -354,6 +355,7 @@ fn no_wear_draws_the_material_as_without() {
             world_from_local: Mat4::IDENTITY,
             skin: None,
             shadow: ShadowCasting::NONE,
+            appearance: Default::default(),
         };
         gpu.render(&mut viewport, &world, &scene, &[instance])
             .unwrap()

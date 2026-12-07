@@ -457,6 +457,7 @@ fn main() {
             world_from_local: Mat4::IDENTITY,
             skin: None,
             shadow: ShadowCasting::default(),
+            appearance: Default::default(),
         }];
         for (m, maps) in maps.iter().enumerate() {
             let [base, normal, orm] = [0, 1, 2].map(|i| Some(world.add_texture(&maps[i].data)));
@@ -477,6 +478,7 @@ fn main() {
                     world_from_local: Mat4::from_translation(cell(m)),
                     skin: None,
                     shadow: ShadowCasting::default(),
+                    appearance: Default::default(),
                 });
             }
         }

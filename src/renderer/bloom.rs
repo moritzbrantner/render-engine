@@ -676,6 +676,7 @@ mod tests {
             world_from_local: Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2),
             skin: None,
             shadow: ShadowCasting::NONE,
+            appearance: Default::default(),
         }];
         let scene = Scene {
             camera: Camera {
