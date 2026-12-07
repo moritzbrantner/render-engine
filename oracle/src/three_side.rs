@@ -258,6 +258,12 @@ fn scene_document(
                     BackFaceNormals::Mirror => "mirror",
                 },
                 "unlit": m.unlit,
+                "translucency": m.translucency.map(|t| json!({
+                    "diffuseTransmission": t.diffuse_transmission,
+                    "thickness": t.thickness,
+                    "forwardScatter": t.forward_scatter,
+                    "forwardScatterExponent": t.forward_scatter_exponent,
+                })),
             },
         }));
     }

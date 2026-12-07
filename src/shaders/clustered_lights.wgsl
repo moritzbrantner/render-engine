@@ -28,20 +28,39 @@ fn cluster_index(frag_xy: vec2<f32>, world: vec3<f32>) -> u32 {
 // The same terms as the per-fragment loop, in the same order, over this cluster's lights. A light
 // missing from the list contributes exactly zero to the sum (it cannot reach any fragment in the
 // cluster), so the result is identical.
-fn clustered_local_lights(in: VertexOut, world_normal: vec3<f32>, surface: Surface) -> vec3<f32> {
+// The direct light, and the light a translucent material's diffuse transmission lobe receives
+// (#274; zero unless `transmission.enabled`).
+struct LocalLight {
+    direct: vec3<f32>,
+    transmitted: vec3<f32>,
+}
+
+fn clustered_local_lights(
+    in: VertexOut,
+    world_normal: vec3<f32>,
+    surface: Surface,
+    transmission: Transmission,
+) -> LocalLight {
     let c = cluster_index(in.clip.xy, in.world) * 3u;
     let offset = clusters[c];
     let point_end = offset + clusters[c + 1u];
     let spot_end = point_end + clusters[c + 2u];
     // cluster-diagnostic-hook
-    var sum = vec3(0.0);
+    var sum = LocalLight(vec3(0.0), vec3(0.0));
     for (var i = offset; i < point_end; i++) {
         let light = lights[cluster_light_indices[i]];
         var shadow = 1.0;
         if ((light.flags & LIGHT_SHADOWS) != 0u) {
             shadow = fetch_point_shadow(light, in.world, world_normal, in.clip.xy);
         }
-        sum += point_light(light, surface) * shadow;
+        sum.direct += point_light(light, surface) * shadow;
+        if (transmission.enabled) {
+            var transmitted_shadow = 1.0;
+            if ((light.flags & LIGHT_SHADOWS) != 0u) {
+                transmitted_shadow = fetch_point_shadow(light, transmission.P, -world_normal, in.clip.xy);
+            }
+            sum.transmitted += point_light(light, transmission.surface) * transmitted_shadow;
+        }
     }
     for (var i = point_end; i < spot_end; i++) {
         let light = lights[cluster_light_indices[i]];
@@ -49,7 +68,14 @@ fn clustered_local_lights(in: VertexOut, world_normal: vec3<f32>, surface: Surfa
         if ((light.flags & LIGHT_SHADOWS) != 0u) {
             shadow = fetch_spot_shadow(light, in.world, world_normal, in.clip.xy);
         }
-        sum += spot_light(light, surface) * shadow;
+        sum.direct += spot_light(light, surface) * shadow;
+        if (transmission.enabled) {
+            var transmitted_shadow = 1.0;
+            if ((light.flags & LIGHT_SHADOWS) != 0u) {
+                transmitted_shadow = fetch_spot_shadow(light, transmission.P, -world_normal, in.clip.xy);
+            }
+            sum.transmitted += spot_light(light, transmission.surface) * transmitted_shadow;
+        }
     }
     return sum;
 }

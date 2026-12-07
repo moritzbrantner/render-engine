@@ -134,6 +134,7 @@ pub fn all() -> Vec<Scenario> {
     all.extend(ssao());
     all.extend(foliage_cards());
     all.push(alpha_to_coverage_grass());
+    all.push(foliage_translucency());
     all
 }
 
@@ -1254,6 +1255,119 @@ pub fn ssao_settings(name: &str) -> Option<AmbientOcclusion> {
             ..AmbientOcclusion::DEFAULT
         }),
         _ => None,
+    }
+}
+
+/// `foliage_translucency` (#274): leaf cards (double-sided quads) in a hedge, a low sun behind
+/// them towards the camera, against Bevy's diffuse transmission (`diffuse_transmission` 0.4,
+/// `thickness` 5 mm) with `TransmittedShadowReceiver`: the lit backs glow, the cards a stone
+/// wall shades stay dark through their transmission too, and a point light at the side lights
+/// some through. A plain hedge row without transmission beside it for comparison.
+pub fn foliage_translucency() -> Scenario {
+    use render_engine::material::Translucency;
+    let mut assets = Assets::default();
+    let mut card = render_engine::mesh::MeshData::shape(Shape::Plane(Vec2::splat(0.5)));
+    // Upright, facing +z.
+    for p in &mut card.positions {
+        *p = Vec3::new(p.x, -p.z, 0.0);
+    }
+    card.normals.fill(Vec3::Z);
+    assets.meshes.push(card);
+    let leaf = |translucency| Material {
+        base_color: rgb(0.20, 0.42, 0.08),
+        perceptual_roughness: 0.6,
+        double_sided: true,
+        translucency,
+        ..Material::default()
+    };
+    let mut objects = vec![
+        MeshInstance::new(
+            Shape::Plane(Vec2::splat(14.0)),
+            Vec3::ZERO,
+            Material {
+                base_color: rgb(0.24, 0.20, 0.14),
+                perceptual_roughness: 0.95,
+                ..Material::default()
+            },
+        ),
+        // The wall that shades the right of the hedge.
+        MeshInstance::new(
+            Shape::Cuboid(Vec3::new(1.6, 2.4, 0.3)),
+            Vec3::new(1.4, 1.2, -2.6),
+            Material {
+                base_color: rgb(0.45, 0.43, 0.40),
+                perceptual_roughness: 0.9,
+                ..Material::default()
+            },
+        ),
+    ];
+    for i in 0..60u32 {
+        let (col, row) = ((i % 12) as f32, (i / 12) as f32);
+        let translucent = col >= 3.0;
+        objects.push(MeshInstance {
+            geometry: Geometry::Mesh(0),
+            translation: Vec3::new(
+                (col - 5.5) * 0.42,
+                0.35 + row * 0.33 + 0.05 * ((i * 7 % 5) as f32),
+                -0.6 - 0.12 * ((i * 3 % 4) as f32),
+            ),
+            rotation: Quat::from_rotation_y(((i * 37 % 50) as f32 - 25.0).to_radians())
+                * Quat::from_rotation_x(((i * 11 % 30) as f32 - 15.0).to_radians()),
+            scale: Vec3::ONE,
+            material: leaf(translucent.then_some(Translucency::default())),
+            skin: None,
+        });
+    }
+    Scenario {
+        name: "foliage_translucency",
+        capability: "diffuse transmission through backlit leaves (#274)",
+        feature: Feature::Foliage,
+        width: 1280,
+        height: 720,
+        scene: Scene {
+            camera: Camera {
+                eye: Vec3::new(0.0, 1.2, 3.2),
+                target: Vec3::new(0.0, 1.0, -0.6),
+                fov_y: 50f32.to_radians(),
+                near: 0.1,
+                ev100: 11.5,
+                shadow_filter: ShadowFilter::Gaussian,
+                tonemapping: Tonemapping::TonyMcMapface,
+            },
+            // `foliage_cards`' sky: (0.55, 0.62, 0.72) at EV 11 tone-mapped onto an 8-bit
+            // rounding edge that Firefox's WebGPU on lavapipe rounded one step the other way
+            // across the whole sky (browser gate FLIP 0.0156 where every surface matched).
+            clear_color: rgb(0.45, 0.55, 0.70),
+            // Low, behind the hedge, shining towards the camera.
+            sun: Some(Sun {
+                direction: Vec3::new(-0.15, -0.3, 1.0).normalize(),
+                color: rgb(1.0, 0.82, 0.6),
+                illuminance: 25_000.0,
+                shadows: Some(SunShadows::single_cascade(10.0)),
+            }),
+            ambient: Ambient {
+                color: rgb(0.7, 0.8, 1.0),
+                brightness: 600.0,
+            },
+            point_lights: vec![PointLight {
+                position: Vec3::new(-2.6, 1.0, -1.4),
+                color: rgb(1.0, 0.6, 0.3),
+                intensity: 40_000.0,
+                range: 6.0,
+                radius: 0.0,
+                shadows: None,
+            }],
+            spot_lights: Vec::new(),
+            shadow_maps: ShadowMapSizes::default(),
+            environment: None,
+            fog: None,
+            overlay: Vec::new(),
+            time: 0.0,
+            moon: None,
+            sky: None,
+        },
+        objects,
+        assets,
     }
 }
 

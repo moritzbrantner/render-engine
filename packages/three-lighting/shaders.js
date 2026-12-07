@@ -163,6 +163,10 @@ uniform vec3 emissive;
 uniform float metallic;
 uniform float perceptualRoughness;
 uniform float reflectance;
+#ifdef LIT_TRANSLUCENCY
+// Foliage translucency (#274): diffuse transmission, thickness (m), forward scatter, exponent.
+uniform vec4 translucency;
+#endif
 uniform float alphaCutoff;
 #ifdef LIT_BASE_COLOR_TEXTURE
 uniform sampler2D baseColorTexture;
@@ -982,7 +986,17 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
     vec3 V = normalize(cameraPosition - vWorld);
     float NdotV = max(dot(N, V), 0.0001);
 
+#ifdef LIT_TRANSLUCENCY
+    // Bevy's diffuse transmission (#274): a second Lambertian lobe facing away, thickness behind
+    // the surface, lit by every light (shadowed from there), the ambient and the environment.
+    float dt = translucency.x;
+    vec3 diffuseColor = base * (1.0 - metal) * (1.0 - dt);
+    vec3 tColor = base * (1.0 - metal) * dt;
+    vec3 tP = vWorld - worldNormal * translucency.y;
+    vec3 transmitted = vec3(0.0);
+#else
     vec3 diffuseColor = base * (1.0 - metal);
+#endif
     vec3 f0Dielectric = vec3(0.16 * reflectance * reflectance);
     vec3 F0 = mix(f0Dielectric, base, metal);
     vec2 fab = F_AB(pr, NdotV);
@@ -1003,6 +1017,15 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
         }
 #endif
         direct += pointLight(i, vWorld, N, V, R, NdotV, roughness, diffuseColor, F0, fab) * shadow;
+#ifdef LIT_TRANSLUCENCY
+        float tShadow = 1.0;
+#if LIT_POINT_SHADOWS > 0
+        if (lightData(i, 4).z > 0.5) {
+            tShadow = fetchPointShadow(i, tP, -worldNormal, fragCoord);
+        }
+#endif
+        transmitted += pointLight(i, tP, -N, -V, vec3(0.0), 1.0, 1.0, tColor, vec3(0.0), vec2(0.1)) * tShadow;
+#endif
     }
 #endif
 #if LIT_SPOT_LIGHTS > 0
@@ -1015,6 +1038,16 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
 #endif
         direct += pointLight(i, vWorld, N, V, R, NdotV, roughness, diffuseColor, F0, fab)
             * spotAttenuation(i, vWorld) * shadow;
+#ifdef LIT_TRANSLUCENCY
+        float tShadow = 1.0;
+#if LIT_SPOT_SHADOWS > 0
+        if (lightData(i, 4).z > 0.5) {
+            tShadow = fetchSpotShadow(i, tP, -worldNormal, fragCoord);
+        }
+#endif
+        transmitted += pointLight(i, tP, -N, -V, vec3(0.0), 1.0, 1.0, tColor, vec3(0.0), vec2(0.1))
+            * spotAttenuation(i, tP) * tShadow;
+#endif
     }
 #endif
     // Directional lights in Bevy's order: unshadowed first, then by spawn order (sun, moon).
@@ -1022,6 +1055,9 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
     bool moonFirst = atmosphere.w > 0.5;
     if (hasMoon && moonFirst) {
         direct += directionalLight(moonDirectionToLight.xyz, moonColor, disks.y, N, V, NdotV, roughness, diffuseColor, F0, fab);
+#ifdef LIT_TRANSLUCENCY
+        transmitted += directionalLight(moonDirectionToLight.xyz, moonColor, disks.y, -N, -V, 1.0, 1.0, tColor, vec3(0.0), vec2(0.1));
+#endif
     }
     if (hasSun > 0.5) {
         float shadow = 1.0;
@@ -1029,10 +1065,35 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
             shadow = sunShadow(vWorld, worldNormal);
         }
         direct += directionalLight(directionToLight, sunColor, disks.x, N, V, NdotV, roughness, diffuseColor, F0, fab) * shadow;
+#ifdef LIT_TRANSLUCENCY
+        float tShadow = 1.0;
+        if (sunShadows > 0.5) {
+            tShadow = sunShadow(tP, -worldNormal);
+        }
+        // The forward scatter (not Bevy's; 0 keeps its lobe).
+        float scatter = 1.0;
+        if (translucency.z > 0.0) {
+            scatter += translucency.z * pow(clamp(dot(-V, directionToLight), 0.0, 1.0), max(translucency.w, 1.0));
+        }
+        transmitted += directionalLight(directionToLight, sunColor, disks.x, -N, -V, 1.0, 1.0, tColor, vec3(0.0), vec2(0.1)) * (tShadow * scatter);
+#endif
     }
     if (hasMoon && !moonFirst) {
         direct += directionalLight(moonDirectionToLight.xyz, moonColor, disks.y, N, V, NdotV, roughness, diffuseColor, F0, fab);
+#ifdef LIT_TRANSLUCENCY
+        transmitted += directionalLight(moonDirectionToLight.xyz, moonColor, disks.y, -N, -V, 1.0, 1.0, tColor, vec3(0.0), vec2(0.1));
+#endif
     }
+#ifdef LIT_TRANSLUCENCY
+    // Bevy ambient_light for the lobe (no specular, no occlusion), then the environment's
+    // diffuse light through the back (F0 1, F_ab 0.1).
+    transmitted += envBrdfApprox(tColor, F_AB(1.0, 1.0)) * ambientColor;
+    if (environment.z > 0.5) {
+        vec3 tEnvDiffuse, tEnvSpecular;
+        environmentMapLight(-N, V, pr, roughness, vec3(1.0), 0.0, vec3(1.0), vec3(0.0), vec2(0.1), tEnvDiffuse, tEnvSpecular);
+        transmitted += tEnvDiffuse * tColor;
+    }
+#endif
 
     vec3 diffuseAmbient = envBrdfApprox(diffuseColor, F_AB(1.0, NdotV));
     vec3 specularAmbient = envBrdfApprox(F0, fab);
@@ -1048,6 +1109,9 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
     }
     indirect += (diffuseAmbient + specularAmbient * specularOcclusion) * ambientColor * m.diffuseOcclusion;
 
+#ifdef LIT_TRANSLUCENCY
+    direct = transmitted + direct;
+#endif
     // Emissive light is scaled by alpha and exposed like the rest (Bevy, emissive.a = 1).
     return exposure * (direct + indirect) + m.emissive * m.baseColor.a * exposure;
 }

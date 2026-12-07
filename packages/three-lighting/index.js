@@ -608,6 +608,11 @@ export function textureFromData({ width, height, srgb, levels, sampler = DEFAULT
 /** Geometric specular anti-aliasing's defaults (render-engine `SpecularAntiAliasing::default`, #264). */
 export const SPECULAR_AA_DEFAULTS = Object.freeze({ variance: 0.03, threshold: 0.05 });
 
+/** LitMaterial translucency's defaults (render-engine `Translucency::default`, #274). */
+export const TRANSLUCENCY_DEFAULTS = Object.freeze({ diffuseTransmission: 0.4, thickness: 0.005, forwardScatter: 0, forwardScatterExponent: 8 });
+/** Foliage under a low sun (render-engine `Translucency::FOLIAGE`). */
+export const FOLIAGE_TRANSLUCENCY = Object.freeze({ ...TRANSLUCENCY_DEFAULTS, forwardScatter: 2 });
+
 /**
  * The perceptual roughness a LitMaterial with `specularAntiAliasing` shades with, from its own and
  * the summed squared lengths of the shading normal's screen derivatives (render-engine
@@ -665,6 +670,7 @@ export class LitMaterial extends ShaderMaterial {
     specularAntiAliasing = null,
     instanceFade = false,
     wind = null,
+    translucency = null,
   } = {}) {
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     if (!BACK_FACE_NORMALS.includes(backFaceNormals)) throw new Error(`unknown backFaceNormals ${backFaceNormals}`);
@@ -696,6 +702,11 @@ export class LitMaterial extends ShaderMaterial {
     if (specularAa) defines.LIT_SPECULAR_AA = '';
     // Per-instance dither fade (#277): the geometry's `instanceFade` attribute.
     if (instanceFade) defines.LIT_INSTANCE_FADE = '';
+    // Foliage translucency (#274): `true` for the defaults, or { diffuseTransmission, thickness,
+    // forwardScatter, forwardScatterExponent }; none at zero transmission.
+    const translucentParams = translucency ? { ...TRANSLUCENCY_DEFAULTS, ...(translucency === true ? {} : translucency) } : null;
+    const translucent = translucentParams && translucentParams.diffuseTransmission > 0 ? Object.freeze(translucentParams) : null;
+    if (translucent) defines.LIT_TRANSLUCENCY = '';
     const sampled = resolveSampling(sampling);
     if (sampled) Object.assign(defines, samplingDefines(sampled));
     const samplingUniforms = sampled
@@ -726,6 +737,18 @@ export class LitMaterial extends ShaderMaterial {
           ? { specularAntiAliasing: { value: new Vector2(Math.max(0, specularAa.variance), Math.min(1, Math.max(0, specularAa.threshold))) } }
           : {}),
         ...(plant ? { windMaterial: { value: new Vector4(...windMaterialFields(plant)) } } : {}),
+        ...(translucent
+          ? {
+              translucency: {
+                value: new Vector4(
+                  Math.min(translucent.diffuseTransmission, 1),
+                  Math.max(translucent.thickness, 0),
+                  Math.max(translucent.forwardScatter, 0),
+                  Math.max(translucent.forwardScatterExponent, 1),
+                ),
+              },
+            }
+          : {}),
         ...frameUniforms(),
       },
       defines,
@@ -751,6 +774,7 @@ export class LitMaterial extends ShaderMaterial {
     this.sampling = sampled;
     this.specularAntiAliasing = specularAa;
     this.wind = plant;
+    this.translucency = translucent;
   }
 
   /**

@@ -382,6 +382,9 @@ struct MaterialUniform {
     /// The [`FoliageWind`](crate::wind::FoliageWind) (#273; zero without): sway, height, branch,
     /// flutter.
     wind: Vec4,
+    /// The [`Translucency`](crate::material::Translucency) (#274; zero without): diffuse
+    /// transmission, thickness, forward scatter, its exponent.
+    translucency: Vec4,
 }
 
 /// The reflectance that gives water's F0: (1.333 − 1)² / (1.333 + 1)² ≈ 0.02 = 0.16 · r².
@@ -1600,6 +1603,17 @@ impl World {
             sampling_mode,
             sampling,
             wind: wind.map_or(Vec4::ZERO, |w| crate::wind::material_fields(&w)),
+            translucency: m
+                .translucency
+                .filter(|t| water.is_none() && t.diffuse_transmission > 0.0)
+                .map_or(Vec4::ZERO, |t| {
+                    Vec4::new(
+                        t.diffuse_transmission.min(1.0),
+                        t.thickness.max(0.0),
+                        t.forward_scatter.max(0.0),
+                        t.forward_scatter_exponent.max(1.0),
+                    )
+                }),
         };
         (uniform, textures)
     }
