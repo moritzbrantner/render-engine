@@ -228,8 +228,12 @@ pub(super) struct SsaoPipelines {
 }
 
 /// Index into [`SsaoPipelines::prepass`].
-pub(super) fn prepass_index(skinned: bool, face: usize, masked: bool) -> usize {
-    (usize::from(skinned) * FACE_VARIANTS + face) * 2 + usize::from(masked)
+pub(super) fn prepass_index(
+    vertex: crate::mesh_pool::VertexKind,
+    face: usize,
+    masked: bool,
+) -> usize {
+    (vertex as usize * FACE_VARIANTS + face) * 2 + usize::from(masked)
 }
 
 /// A pass's module: the common part and the pass with `AO_FORMAT` replaced.

@@ -1,14 +1,15 @@
 //! Shared vertex and index buffers for a world's meshes (#197; Bevy's `MeshAllocator` slabs).
 //! Meshes share slabs, a set of buffers per vertex stream plus one for indices, each mesh a
 //! range of vertices and of indices in one. Consecutive draws of different meshes in a slab then
-//! bind its buffers once, not per draw. Unskinned and skinned meshes (a stream more) share slabs
-//! of their own kind (#221). A slab grows by doubling, new buffers with the old contents copied
+//! bind its buffers once, not per draw. Unskinned, skinned (a stream more) and compact meshes
+//! (narrower streams, #165) share slabs of their own kind (#221). A slab grows by doubling, new buffers with the old contents copied
 //! over on the GPU, up to a limit; a kind whose slabs are all full opens another. Only a mesh too
 //! large for a slab gets one of its own.
 
 use crate::world::{SkinVertex, SurfaceVertex};
 use glam::Vec3;
 use std::ops::Range;
+use wgpu::util::DeviceExt;
 
 /// Where a mesh lives: its slab, and its first vertex and index there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +19,37 @@ pub(crate) struct Placement {
     pub first_index: u32,
 }
 
+/// The vertex streams a slab holds (#221, #165).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VertexKind {
+    /// Positions, normals and the surface stream.
+    Plain,
+    /// Those and the joints and weights.
+    Skinned,
+    /// Quantized positions, the normal and colour in one stream, and a constant surface stream
+    /// (`crate::compact`).
+    Compact,
+}
+
+impl VertexKind {
+    /// The kind at `index` (its `as usize`), for pipeline variants indexed by kind.
+    pub(crate) fn from_index(index: usize) -> Self {
+        match index {
+            0 => Self::Plain,
+            1 => Self::Skinned,
+            _ => Self::Compact,
+        }
+    }
+
+    /// Bytes a vertex takes in the position, normal and surface streams.
+    pub(crate) fn strides(self) -> [u64; 3] {
+        match self {
+            Self::Compact => [COMPACT_POSITION, COMPACT_NORMAL, 0],
+            _ => [POSITION, POSITION, SURFACE],
+        }
+    }
+}
+
 /// One set of vertex streams and indices.
 pub(crate) struct Slab {
     pub positions: wgpu::Buffer,
@@ -25,6 +57,7 @@ pub(crate) struct Slab {
     pub surface: wgpu::Buffer,
     /// Skinned meshes' slabs only.
     pub skin: Option<wgpu::Buffer>,
+    pub kind: VertexKind,
     pub indices: wgpu::Buffer,
     /// Whether meshes share it (else it holds one mesh, too large to share).
     shared: bool,
@@ -38,6 +71,8 @@ const POSITION: u64 = size_of::<Vec3>() as u64;
 const SURFACE: u64 = size_of::<SurfaceVertex>() as u64;
 const SKIN: u64 = size_of::<SkinVertex>() as u64;
 const INDEX: u64 = size_of::<u32>() as u64;
+const COMPACT_POSITION: u64 = 8;
+const COMPACT_NORMAL: u64 = 8;
 
 /// A shared slab's first size, and its largest: the surface stream (the widest) stays within
 /// 80 MB, the indices within 64 MB, or the device's buffer limit when smaller.
@@ -51,7 +86,7 @@ impl Slab {
         device: &wgpu::Device,
         vertices: u32,
         indices: u32,
-        skinned: bool,
+        kind: VertexKind,
         shared: bool,
     ) -> Self {
         let usage = |u| u | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
@@ -65,11 +100,23 @@ impl Slab {
             })
         };
         let (v, vertex) = (u64::from(vertices), wgpu::BufferUsages::VERTEX);
+        let [position, normal, surface] = kind.strides();
         Self {
-            positions: buffer("mesh positions", v * POSITION, vertex),
-            normals: buffer("mesh normals", v * POSITION, vertex),
-            surface: buffer("mesh surface", v * SURFACE, vertex),
-            skin: skinned.then(|| buffer("mesh skin", v * SKIN, vertex)),
+            positions: buffer("mesh positions", v * position, vertex),
+            normals: buffer("mesh normals", v * normal, vertex),
+            surface: if kind == VertexKind::Compact {
+                // Read at stride 0: every vertex's uv and tangent zero, as a full mesh's without
+                // them.
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("mesh constant surface"),
+                    contents: &[0; 24],
+                    usage: usage(vertex),
+                })
+            } else {
+                buffer("mesh surface", v * surface, vertex)
+            },
+            skin: (kind == VertexKind::Skinned).then(|| buffer("mesh skin", v * SKIN, vertex)),
+            kind,
             indices: buffer(
                 "mesh indices",
                 u64::from(indices) * INDEX,
@@ -139,8 +186,8 @@ pub(crate) struct MeshPool {
     slabs: Vec<Option<Slab>>,
     /// Slots of removed slabs, to reuse.
     vacant: Vec<u32>,
-    /// The shared slabs of unskinned and of skinned meshes, in the order they were opened.
-    shared: [Vec<u32>; 2],
+    /// The shared slabs of each [`VertexKind`], in the order they were opened.
+    shared: [Vec<u32>; 3],
     /// A shared slab's largest vertex and index counts.
     max_vertices: u32,
     max_indices: u32,
@@ -181,13 +228,13 @@ impl MeshPool {
         queue: &wgpu::Queue,
         vertices: u32,
         indices: u32,
-        skinned: bool,
+        kind: VertexKind,
     ) -> Placement {
         let max_bytes = device.limits().max_buffer_size;
         let max_vertices = self.max_vertices.min((max_bytes / SURFACE) as u32);
         let max_indices = self.max_indices.min((max_bytes / INDEX) as u32);
         if vertices > max_vertices || indices > max_indices {
-            let slab = Slab::new(device, vertices, indices, skinned, false);
+            let slab = Slab::new(device, vertices, indices, kind, false);
             let at = self.insert(slab);
             let slab = self.slabs[at as usize].as_mut().expect("just inserted");
             slab.free_vertices.take(vertices);
@@ -198,8 +245,8 @@ impl MeshPool {
                 first_index: 0,
             };
         }
-        let kind = usize::from(skinned);
-        for &at in &self.shared[kind] {
+        let shared = kind as usize;
+        for &at in &self.shared[shared] {
             if let Some(placement) = self.slabs[at as usize]
                 .as_mut()
                 .expect("a live slab")
@@ -209,7 +256,7 @@ impl MeshPool {
             }
         }
         // None has room: grow the last one, or open another.
-        let last = self.shared[kind].last().copied();
+        let last = self.shared[shared].last().copied();
         let grown = last.and_then(|at| {
             let slab = self.slab(at);
             Some((
@@ -228,11 +275,11 @@ impl MeshPool {
                     device,
                     FIRST_VERTICES.max(vertices),
                     FIRST_INDICES.max(indices),
-                    skinned,
+                    kind,
                     true,
                 );
                 let at = self.insert(slab);
-                self.shared[kind].push(at);
+                self.shared[shared].push(at);
                 at
             }
         };
@@ -267,7 +314,7 @@ impl MeshPool {
         indices: u32,
     ) {
         let old = self.slabs[at as usize].take().expect("a live slab");
-        let mut new = Slab::new(device, vertices, indices, old.skin.is_some(), true);
+        let mut new = Slab::new(device, vertices, indices, old.kind, true);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("grow mesh slab"),
         });
@@ -312,7 +359,11 @@ impl MeshPool {
     fn slab_counts(&self) -> [usize; 3] {
         let live = self.slabs.iter().flatten().count();
         let shared = self.shared.each_ref().map(Vec::len);
-        [shared[0], shared[1], live - shared[0] - shared[1]]
+        [
+            shared[0],
+            shared[1],
+            live - shared[0] - shared[1] - shared[2],
+        ]
     }
 
     /// Writes vertex data from vertex `at.base_vertex + first` on (`None` leaves a stream).
@@ -327,10 +378,11 @@ impl MeshPool {
     ) {
         let slab = self.slab(at.slab);
         let base = u64::from(at.base_vertex);
+        let [position, normal, surface_stride] = slab.kind.strides();
         for (buffer, stride, bytes) in [
-            (Some(&slab.positions), POSITION, positions),
-            (Some(&slab.normals), POSITION, normals),
-            (Some(&slab.surface), SURFACE, surface),
+            (Some(&slab.positions), position, positions),
+            (Some(&slab.normals), normal, normals),
+            (Some(&slab.surface), surface_stride, surface),
             (slab.skin.as_ref(), SKIN, skin),
         ] {
             if let (Some(buffer), Some(bytes)) = (buffer, bytes)
@@ -400,7 +452,12 @@ mod tests {
         // Slabs of at most 3 × 4096 vertices.
         let mut pool = MeshPool::with_limits(3 * FIRST_VERTICES, 3 * FIRST_INDICES);
         let place = |pool: &mut MeshPool, vertices, skinned| {
-            pool.place(device, queue, vertices, 3 * vertices, skinned)
+            let kind = if skinned {
+                VertexKind::Skinned
+            } else {
+                VertexKind::Plain
+            };
+            pool.place(device, queue, vertices, 3 * vertices, kind)
         };
         let plain: Vec<_> = (0..4).map(|_| place(&mut pool, 1000, false)).collect();
         let skinned: Vec<_> = (0..4).map(|_| place(&mut pool, 1000, true)).collect();

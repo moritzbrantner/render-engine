@@ -10,7 +10,7 @@ use crate::{
     cull::Aabb,
     material::{AlphaMode, FlowSpace, StandardMaterial, TextureData, WaterMaterial},
     mesh::MeshData,
-    mesh_pool::{MeshPool, Placement},
+    mesh_pool::{MeshPool, Placement, VertexKind},
     particle_sim::ParticlePool,
     particles::{Emitter, EmitterState, ParticleState},
     renderer::{FrameTimestamps, Renderer},
@@ -140,6 +140,14 @@ pub(crate) mod streams {
         wgpu::vertex_attr_array![2 => Float32x2, 3 => Float32x4, 4 => Float32x4];
     pub const SKIN: [wgpu::VertexAttribute; 2] =
         wgpu::vertex_attr_array![5 => Uint16x4, 6 => Float32x4];
+    /// Compact vertices (`crate::compact`): quantized positions, the normal and colour in one
+    /// stream, and uv and tangent read at stride 0 from a constant buffer.
+    pub const COMPACT_POSITIONS: [wgpu::VertexAttribute; 1] =
+        wgpu::vertex_attr_array![0 => Unorm16x4];
+    pub const COMPACT_NORMALS: [wgpu::VertexAttribute; 2] =
+        wgpu::vertex_attr_array![1 => Snorm8x4, 4 => Unorm8x4];
+    pub const CONSTANT_SURFACE: [wgpu::VertexAttribute; 2] =
+        wgpu::vertex_attr_array![2 => Float32x2, 3 => Float32x4];
 }
 
 /// The attributes a pose leaves alone: uv, tangent and colour.
@@ -224,6 +232,26 @@ impl WaterMaterial {
     }
 }
 
+impl GpuMesh {
+    /// Its box in the coordinates its instance rows place (`InstanceData::world_from_local`):
+    /// a compact mesh's quantized ones.
+    pub(crate) fn row_aabb(&self) -> Aabb {
+        match self.compact {
+            Some(local_from_quantized) => self.aabb.transformed(local_from_quantized.inverse()),
+            None => self.aabb,
+        }
+    }
+
+    /// The vertex streams it is drawn from.
+    pub(crate) fn vertex_kind(&self) -> VertexKind {
+        match (self.skinned, self.compact.is_some()) {
+            (true, _) => VertexKind::Skinned,
+            (false, true) => VertexKind::Compact,
+            (false, false) => VertexKind::Plain,
+        }
+    }
+}
+
 pub(crate) struct GpuMesh {
     /// Its vertices and indices in the world's [`MeshPool`].
     pub at: Placement,
@@ -243,6 +271,9 @@ pub(crate) struct GpuMesh {
     /// A cluster mesh's hierarchy (`World::add_cluster_mesh`); `index_count` is then its source
     /// clusters', which it draws without virtual geometry.
     pub clusters: Option<std::sync::Arc<crate::virtual_geometry::ClusterTable>>,
+    /// A compact mesh's way back from its quantized positions to its own coordinates
+    /// (`crate::compact`), which every instance row of it carries; `None` for full vertices.
+    pub compact: Option<Mat4>,
     /// The [`World`] tick of its last upload or edit; retained instances of it are derived
     /// again when it is newer than a viewport's copy.
     pub changed: u64,
@@ -551,7 +582,8 @@ impl World {
     }
 
     /// Replaces a mesh's data under the same handle, rewriting its vertices and indices in place
-    /// when the vertex and index counts and the skinning are unchanged. For a new pose of the
+    /// when the vertex and index counts and the skinning are unchanged. A compact mesh becomes a
+    /// full one. For a new pose of the
     /// same topology, [`World::set_mesh_positions_normals`] (CPU skinning) or a skinned mesh and
     /// [`World::set_skin`] (GPU skinning) upload far less.
     pub fn set_mesh(&mut self, id: MeshId, mesh: &MeshData) {
@@ -559,7 +591,8 @@ impl World {
         let old = self.meshes.get(id.0).expect("set_mesh on a removed mesh");
         let in_place = old.vertex_count as usize == mesh.positions.len()
             && old.pool_indices as usize == mesh.indices.len()
-            && old.skinned == streams.skin.is_some();
+            && old.skinned == streams.skin.is_some()
+            && old.compact.is_none();
         if !in_place {
             let (at, vertices, indices) = (old.at, old.vertex_count, old.pool_indices);
             if let Some(table) = &old.clusters {
@@ -589,7 +622,7 @@ impl World {
 
     /// Rewrites only a mesh's positions and normals, one per vertex, keeping its other
     /// attributes and its indices: a CPU-skinned or morphed pose of an unchanged topology. Two
-    /// buffer writes of 12 bytes per vertex each, no re-interleaving. Skinned meshes take their
+    /// buffer writes of 12 bytes per vertex each, no re-interleaving. Not for compact meshes. Skinned meshes take their
     /// poses through [`World::set_skin`] instead (their per-joint bounds stay those of the
     /// first upload).
     pub fn set_mesh_positions_normals(&mut self, id: MeshId, positions: &[Vec3], normals: &[Vec3]) {
@@ -597,6 +630,10 @@ impl World {
         let slot = self.meshes.items[id.0 as usize]
             .as_mut()
             .expect("set_mesh_positions_normals on a removed mesh");
+        assert!(
+            slot.compact.is_none(),
+            "set_mesh_positions_normals on a compact mesh: use set_mesh or a new compact mesh"
+        );
         slot.changed = changed;
         let n = slot.vertex_count as usize;
         assert!(
@@ -625,9 +662,17 @@ impl World {
         self.work.upload_bytes += streams.bytes(mesh);
         let (vertices, indices) = (mesh.positions.len() as u32, mesh.indices.len() as u32);
         let skinned = streams.skin.is_some();
-        let at = self
-            .mesh_pool
-            .place(&self.device, &self.queue, vertices, indices, skinned);
+        let at = self.mesh_pool.place(
+            &self.device,
+            &self.queue,
+            vertices,
+            indices,
+            if skinned {
+                VertexKind::Skinned
+            } else {
+                VertexKind::Plain
+            },
+        );
         streams.write(&self.mesh_pool, &self.queue, at, mesh);
         GpuMesh {
             at,
@@ -639,8 +684,66 @@ impl World {
             aabb: Aabb::from_points(&mesh.positions),
             joint_bounds: joint_bounds(mesh),
             clusters: None,
+            compact: None,
             changed,
         }
+    }
+
+    /// Places and writes `mesh` in compact vertices (`crate::compact`).
+    fn gpu_compact_mesh(
+        &mut self,
+        mesh: &MeshData,
+        quantum: f32,
+    ) -> Result<GpuMesh, crate::compact::CompactError> {
+        let encoded = crate::compact::encode(mesh, quantum)?;
+        let changed = self.touch_content();
+        self.work.mesh_builds += 1;
+        let (vertices, indices) = (mesh.positions.len() as u32, mesh.indices.len() as u32);
+        self.work.upload_bytes += u64::from(vertices) * crate::compact::COMPACT_VERTEX_BYTES
+            + size_of_val(mesh.indices.as_slice()) as u64;
+        let at = self.mesh_pool.place(
+            &self.device,
+            &self.queue,
+            vertices,
+            indices,
+            VertexKind::Compact,
+        );
+        self.mesh_pool.write_vertices(
+            &self.queue,
+            at,
+            Some(bytemuck::cast_slice(&encoded.positions)),
+            Some(bytemuck::cast_slice(&encoded.normal_color)),
+            None,
+            None,
+        );
+        self.mesh_pool.write_indices(&self.queue, at, &mesh.indices);
+        Ok(GpuMesh {
+            at,
+            skinned: false,
+            vertex_count: vertices,
+            index_count: indices,
+            pool_indices: indices,
+            has_tangents: false,
+            aabb: Aabb::from_points(&mesh.positions),
+            joint_bounds: Vec::new(),
+            clusters: None,
+            compact: Some(encoded.local_from_quantized),
+            changed,
+        })
+    }
+
+    /// Uploads a mesh in compact vertices (#165, `crate::compact`): 16 bytes a vertex instead
+    /// of 64, positions rounded to a grid of `quantum` metres (meshes that share border
+    /// vertices keep sharing them exactly when they share the quantum), normals and colours to
+    /// 8 bits. It draws through the usual pipelines and materials, like any mesh. Errors for a
+    /// mesh with UVs, tangents or a skin, or one more than 65 535 quanta across.
+    pub fn add_compact_mesh(
+        &mut self,
+        mesh: &MeshData,
+        quantum: f32,
+    ) -> Result<MeshId, crate::compact::CompactError> {
+        let gpu = self.gpu_compact_mesh(mesh, quantum)?;
+        Ok(MeshId(self.meshes.insert(gpu)))
     }
 
     /// Uploads a mesh with its cluster hierarchy (#165, experimental; see
@@ -652,14 +755,37 @@ impl World {
         &mut self,
         data: &crate::virtual_geometry::ClusterMeshData,
     ) -> Result<MeshId, crate::virtual_geometry::ClusterError> {
-        let mut table = data.table()?;
-        let mut gpu = self.gpu_mesh(&data.mesh);
+        let table = data.table()?;
+        let gpu = self.gpu_mesh(&data.mesh);
+        Ok(self.insert_cluster_mesh(gpu, table))
+    }
+
+    /// [`World::add_cluster_mesh`] in compact vertices ([`World::add_compact_mesh`]): the
+    /// hierarchy's every level at 16 bytes a vertex. Errors like both.
+    pub fn add_compact_cluster_mesh(
+        &mut self,
+        data: &crate::virtual_geometry::ClusterMeshData,
+        quantum: f32,
+    ) -> Result<MeshId, crate::virtual_geometry::ClusterError> {
+        let table = data.table()?;
+        let gpu = self
+            .gpu_compact_mesh(&data.mesh, quantum)
+            .map_err(crate::virtual_geometry::ClusterError::Compact)?;
+        Ok(self.insert_cluster_mesh(gpu, table))
+    }
+
+    /// Uploads a checked hierarchy's tables for `gpu` and keeps it.
+    fn insert_cluster_mesh(
+        &mut self,
+        mut gpu: GpuMesh,
+        mut table: crate::virtual_geometry::ClusterTable,
+    ) -> MeshId {
         let bytes;
         (table.rows, bytes) = self.cut_tables.add(&self.device, &self.queue, &table);
         self.work.upload_bytes += bytes;
         gpu.index_count = table.source_indices;
         gpu.clusters = Some(std::sync::Arc::new(table));
-        Ok(MeshId(self.meshes.insert(gpu)))
+        MeshId(self.meshes.insert(gpu))
     }
 
     pub fn remove_mesh(&mut self, mesh: MeshId) {
@@ -1033,6 +1159,15 @@ impl World {
 
     /// Whether any mesh is skinned, and whether any retained instance mirrors it (a negative
     /// determinant), for `Warmup::of`.
+    /// Whether any mesh is in compact vertices.
+    pub(crate) fn has_compact(&self) -> bool {
+        self.meshes
+            .items
+            .iter()
+            .flatten()
+            .any(|m| m.compact.is_some())
+    }
+
     pub(crate) fn skinned_and_mirrored(&self) -> (bool, bool) {
         let skinned = self.meshes.items.iter().flatten().any(|m| m.skinned);
         let mirrored = self

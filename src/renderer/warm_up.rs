@@ -13,7 +13,7 @@ use super::{
     ssao::prepass_index,
     viewport::Phase,
 };
-use crate::{material::AlphaMode, world::World};
+use crate::{material::AlphaMode, mesh_pool::VertexKind, world::World};
 use std::sync::OnceLock;
 
 /// The pipeline variants [`Renderer::warm_up`] compiles before their first draw. Rigid,
@@ -23,6 +23,8 @@ use std::sync::OnceLock;
 pub struct Warmup {
     /// Skinned meshes (`MeshData::joints`).
     pub skinned: bool,
+    /// Meshes in compact vertices (`World::add_compact_mesh`, #165).
+    pub compact: bool,
     /// Instances with a mirroring transform (a negative determinant).
     pub mirrored: bool,
     /// Double-sided materials.
@@ -48,6 +50,7 @@ impl Warmup {
     /// Every variant: what `Renderer::new` and `Viewport::new` compiled before #245.
     pub const ALL: Self = Self {
         skinned: true,
+        compact: true,
         mirrored: true,
         double_sided: true,
         masked: true,
@@ -68,6 +71,7 @@ impl Warmup {
         let (skinned, mirrored) = world.skinned_and_mirrored();
         let mut warmup = Self {
             skinned,
+            compact: world.has_compact(),
             mirrored,
             particles: world.has_emitters(),
             ..Self::default()
@@ -111,10 +115,10 @@ pub(super) enum Family {
 impl Family {
     fn len(&self) -> usize {
         match self {
-            Family::Lit { .. } => 2 * FACE_VARIANTS * 3,
+            Family::Lit { .. } => 3 * FACE_VARIANTS * 3,
             Family::Water { .. } => FACE_VARIANTS,
-            Family::Shadow { .. } => 4 * FACE_VARIANTS * 2,
-            Family::Prepass { .. } => 2 * FACE_VARIANTS * 2,
+            Family::Shadow { .. } => 6 * FACE_VARIANTS * 2,
+            Family::Prepass { .. } => 3 * FACE_VARIANTS * 2,
             Family::Tonemap { .. } => 6,
         }
     }
@@ -161,19 +165,17 @@ impl LazyPipelines {
 
     fn create(&self, index: usize) -> wgpu::RenderPipeline {
         use super::pipelines::{
-            depth, opaque_shadow_streams, primitive, skinned_streams, unskinned_streams,
+            depth, opaque_shadow_streams, primitive, streams_of, unskinned_streams,
         };
         let device = &self.device;
         let shader = &self.shader;
         match &self.family {
             Family::Lit { layout, samples } => {
-                let (skinned, face, phase) = (index / 12, index / 3 % FACE_VARIANTS, index % 3);
-                let (skinned, blend, masked) = (skinned == 1, phase == 2, phase == 1);
-                let streams = if skinned {
-                    skinned_streams()
-                } else {
-                    unskinned_streams().to_vec()
-                };
+                let vertex = VertexKind::from_index(index / (3 * FACE_VARIANTS));
+                let (face, phase) = (index / 3 % FACE_VARIANTS, index % 3);
+                let (skinned, blend, masked) =
+                    (vertex == VertexKind::Skinned, phase == 2, phase == 1);
+                let streams = streams_of(vertex);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("lit"),
                     layout: Some(layout),
@@ -248,7 +250,8 @@ impl LazyPipelines {
                 let masked = index % 2 == 1;
                 let face = index / 2 % FACE_VARIANTS;
                 let local = index / (2 * FACE_VARIANTS) % 2 == 1;
-                let skinned = index / (4 * FACE_VARIANTS) == 1;
+                let vertex = VertexKind::from_index(index / (4 * FACE_VARIANTS));
+                let skinned = vertex == VertexKind::Skinned;
                 let emulated = !local && !unclipped_depth;
                 let fragment = match (emulated, masked) {
                     (false, false) => None,
@@ -256,10 +259,10 @@ impl LazyPipelines {
                     (true, false) => Some("shadow_emulated_fs"),
                     (true, true) => Some("shadow_emulated_masked_fs"),
                 };
-                let streams = match (masked, skinned) {
-                    (true, true) => skinned_streams(),
-                    (true, false) => unskinned_streams().to_vec(),
-                    (false, _) => opaque_shadow_streams(skinned),
+                let streams = if masked {
+                    streams_of(vertex)
+                } else {
+                    opaque_shadow_streams(vertex)
                 };
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some(if local { "local shadow" } else { "sun shadow" }),
@@ -298,12 +301,9 @@ impl LazyPipelines {
             Family::Prepass { layout } => {
                 let masked = index % 2 == 1;
                 let face = index / 2 % FACE_VARIANTS;
-                let skinned = index / (2 * FACE_VARIANTS) == 1;
-                let streams = if skinned {
-                    skinned_streams()
-                } else {
-                    unskinned_streams().to_vec()
-                };
+                let vertex = VertexKind::from_index(index / (2 * FACE_VARIANTS));
+                let skinned = vertex == VertexKind::Skinned;
+                let streams = streams_of(vertex);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("ssao prepass"),
                     layout: Some(layout),
@@ -396,11 +396,13 @@ impl Renderer {
             compiled += self.particles.warm_up();
         }
         let mut warm = |set: &LazyPipelines, index: usize| compiled += usize::from(set.warm(index));
-        let skinned: &[bool] = if warmup.skinned {
-            &[false, true]
-        } else {
-            &[false]
-        };
+        let mut kinds = vec![VertexKind::Plain];
+        if warmup.skinned {
+            kinds.push(VertexKind::Skinned);
+        }
+        if warmup.compact {
+            kinds.push(VertexKind::Compact);
+        }
         let faces: Vec<usize> = (0..FACE_VARIANTS)
             .filter(|f| (warmup.mirrored || f & 1 == 0) && (warmup.double_sided || f & 2 == 0))
             .collect();
@@ -416,16 +418,16 @@ impl Renderer {
             None => (&self.lit_pipelines, &self.water_pipelines),
         };
         let cutout = warmup.masked || warmup.blended;
-        for &skinned in skinned {
+        for &vertex in &kinds {
             for &face in &faces {
                 for &phase in &phases {
-                    warm(lit, lit_pipeline_index(skinned, face, phase));
+                    warm(lit, lit_pipeline_index(vertex, face, phase));
                 }
                 for local in [false, warmup.local_shadows] {
                     for masked in [false, cutout] {
                         warm(
                             &self.shadow_pipelines,
-                            shadow_pipeline_index(skinned, local, face, masked),
+                            shadow_pipeline_index(vertex, local, face, masked),
                         );
                     }
                 }
@@ -433,7 +435,7 @@ impl Renderer {
                     for masked in [false, warmup.masked] {
                         warm(
                             &self.ssao_pipelines().prepass,
-                            prepass_index(skinned, face, masked),
+                            prepass_index(vertex, face, masked),
                         );
                     }
                 }
@@ -443,7 +445,7 @@ impl Renderer {
                     for &phase in phases.iter().filter(|p| **p != Phase::Blend) {
                         warm(
                             &self.reflection_pipelines().lit,
-                            lit_pipeline_index(skinned, face ^ 1, phase),
+                            lit_pipeline_index(vertex, face ^ 1, phase),
                         );
                     }
                 }
