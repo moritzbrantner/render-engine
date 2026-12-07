@@ -42,6 +42,14 @@ pub struct GridClusters {
     pub cluster_cells: u32,
     /// The source triangulation.
     pub diagonal: Diagonal,
+    /// Levels left out at the fine end: with `n`, the hierarchy's leaves are the nodes `n` levels
+    /// above the source clusters, and the mesh keeps only the vertices its levels use. Errors
+    /// and bounds stay those of the whole hierarchy, measured against the whole grid, so the
+    /// leaves keep their own error and every cut above them is the whole hierarchy's. Its
+    /// borders stay at the source resolution: neighbours left out to different depths still
+    /// meet without cracks. For residency that follows the cut (`docs/virtual-geometry-mode.md`).
+    /// Beyond the hierarchy's depth, the root alone.
+    pub drop_levels: u32,
 }
 
 impl Default for GridClusters {
@@ -49,6 +57,7 @@ impl Default for GridClusters {
         Self {
             cluster_cells: 8,
             diagonal: Diagonal::Main,
+            drop_levels: 0,
         }
     }
 }
@@ -118,6 +127,9 @@ impl ClusterMeshData {
         };
         let (indices, clusters) = grid.build(options);
         mesh.indices = indices;
+        if options.drop_levels > 0 {
+            compact(&mut mesh);
+        }
         Ok(Self { mesh, clusters })
     }
 }
@@ -254,19 +266,34 @@ impl Grid<'_> {
             (first(d - 1) + pj * side + pi, bounds)
         };
         let total = first(depth + 1);
+        // The levels kept: the finest `drop_levels` left out, their indices with them.
+        let finest = depth.saturating_sub(options.drop_levels);
+        let mut kept = Vec::with_capacity(if finest == depth { 0 } else { indices.len() });
         let mut clusters = Vec::with_capacity(total as usize);
-        for d in (0..=depth).rev() {
+        for d in (0..=finest).rev() {
             let count = 1u32 << d;
             for (i, j) in morton(count) {
                 let node = &nodes[d as usize][(j * count + i) as usize];
                 let (group, lod) = group_of(d, i, j);
+                let range = if finest == depth {
+                    node.indices.0..node.indices.1
+                } else {
+                    let start = kept.len() as u32;
+                    kept.extend_from_slice(
+                        &indices[node.indices.0 as usize..node.indices.1 as usize],
+                    );
+                    start..kept.len() as u32
+                };
                 clusters.push(Cluster {
-                    indices: node.indices.0..node.indices.1,
+                    indices: range,
                     group: if group == u32::MAX { total } else { group },
                     lod,
                     parent: (d > 0).then(|| group_of(d - 1, i / 2, j / 2).1),
                 });
             }
+        }
+        if finest < depth {
+            indices = kept;
         }
         (indices, clusters)
     }
@@ -397,6 +424,34 @@ impl Grid<'_> {
     }
 }
 
+/// Keeps only the vertices the indices use, in their order, and renumbers the indices.
+fn compact(mesh: &mut MeshData) {
+    let mut used = vec![u32::MAX; mesh.positions.len()];
+    let mut order = Vec::new();
+    for &i in &mesh.indices {
+        if used[i as usize] == u32::MAX {
+            used[i as usize] = 0;
+            order.push(i);
+        }
+    }
+    order.sort_unstable();
+    for (new, &old) in order.iter().enumerate() {
+        used[old as usize] = new as u32;
+    }
+    for i in &mut mesh.indices {
+        *i = used[*i as usize];
+    }
+    fn pick<T: Copy>(v: &mut Vec<T>, order: &[u32]) {
+        if !v.is_empty() {
+            *v = order.iter().map(|&i| v[i as usize]).collect();
+        }
+    }
+    pick(&mut mesh.positions, &order);
+    pick(&mut mesh.normals, &order);
+    pick(&mut mesh.uvs, &order);
+    pick(&mut mesh.tangents, &order);
+    pick(&mut mesh.colors, &order);
+}
 /// The next `f32` above `x` (at least the smallest positive normal).
 fn above(x: f32) -> f32 {
     if x < f32::MIN_POSITIVE {
@@ -447,15 +502,24 @@ mod tests {
     }
 
     /// The clusters a cut from `eye` draws at `budget` (error over distance), as the engine's
-    /// rule picks them: their own error within it, their parent's not.
+    /// rule picks them: their own error within it (or nothing simplified into their group),
+    /// their parent's not.
     fn cut(data: &ClusterMeshData, eye: Vec3, budget: f32) -> Vec<usize> {
         let projected = |b: &LodBounds| b.error / (b.center.distance(eye) - b.radius).max(1e-3);
         (0..data.clusters.len())
             .filter(|&i| {
                 let c = &data.clusters[i];
-                projected(&c.lod) <= budget && c.parent.is_none_or(|p| projected(&p) > budget)
+                (is_leaf(data, i) || projected(&c.lod) <= budget)
+                    && c.parent.is_none_or(|p| projected(&p) > budget)
             })
             .collect()
+    }
+
+    /// Whether nothing was simplified into the cluster's group: no cluster names its bounds as
+    /// a parent's.
+    fn is_leaf(data: &ClusterMeshData, i: usize) -> bool {
+        let lod = data.clusters[i].lod;
+        !data.clusters.iter().any(|c| c.parent == Some(lod))
     }
 
     /// Whether the cut's triangles tile the grid exactly: in grid coordinates their areas add
@@ -514,6 +578,7 @@ mod tests {
                     GridClusters {
                         cluster_cells: cc,
                         diagonal: Diagonal::Main,
+                        ..GridClusters::default()
                     },
                 )
                 .unwrap_or_else(|e| panic!("{cells} cells, {cc}: {e}"));
@@ -545,6 +610,7 @@ mod tests {
                 GridClusters {
                     cluster_cells: cc,
                     diagonal: Diagonal::Anti,
+                    ..GridClusters::default()
                 },
             )
             .unwrap();
@@ -576,6 +642,7 @@ mod tests {
             GridClusters {
                 cluster_cells: 4,
                 diagonal: Diagonal::Anti,
+                ..GridClusters::default()
             },
         )
         .unwrap();
@@ -616,6 +683,7 @@ mod tests {
                 GridClusters {
                     cluster_cells: cc,
                     diagonal: Diagonal::Main,
+                    ..GridClusters::default()
                 },
             )
             .err()
@@ -662,5 +730,79 @@ mod tests {
             }],
         };
         assert_watertight(&data, cells, &[0]);
+    }
+
+    /// The hierarchy without its finest levels: valid, smaller, with the leaves' own errors,
+    /// every cut watertight, and every cluster of a cut either one the whole hierarchy's cut
+    /// draws too or a leaf standing in for finer ones.
+    #[test]
+    fn dropped_levels_keep_the_cuts_above_them() {
+        let (cells, spacing) = (88, 0.5);
+        let mesh = surface(cells, spacing);
+        let options = |drop_levels| GridClusters {
+            cluster_cells: 11,
+            diagonal: Diagonal::Anti,
+            drop_levels,
+        };
+        let full = ClusterMeshData::from_grid(mesh.clone(), cells, options(0)).unwrap();
+        // Grid vertex by position, to map a compacted mesh's indices back to the grid's.
+        let mut grid_index: HashMap<[u32; 3], u32> = HashMap::new();
+        for (i, p) in mesh.positions.iter().enumerate() {
+            let previous = grid_index.insert(p.to_array().map(f32::to_bits), i as u32);
+            assert!(previous.is_none(), "positions must be unique for this test");
+        }
+        let key = |b: &LodBounds| {
+            [b.center.x, b.center.y, b.center.z, b.radius, b.error].map(f32::to_bits)
+        };
+        let size = cells as f32 * spacing;
+        for drop in 1..=4 {
+            let part = ClusterMeshData::from_grid(mesh.clone(), cells, options(drop)).unwrap();
+            let table = part.table().unwrap();
+            assert!(table.nested);
+            assert!(
+                part.mesh.positions.len() < mesh.positions.len(),
+                "drop {drop}"
+            );
+            assert!(
+                part.mesh.indices.len() < full.mesh.indices.len(),
+                "drop {drop}"
+            );
+            let leaves = part.clusters.iter().filter(|c| c.lod.error > 0.0).count();
+            assert_eq!(
+                leaves,
+                part.clusters.len(),
+                "drop {drop}: leaves keep their error"
+            );
+            if drop >= 3 {
+                assert_eq!(part.clusters.len(), 1, "beyond the depth: the root alone");
+            }
+            let mut regridded = part.clone();
+            for i in &mut regridded.mesh.indices {
+                *i = grid_index[&part.mesh.positions[*i as usize]
+                    .to_array()
+                    .map(f32::to_bits)];
+            }
+            for eye in [
+                Vec3::new(0.0, 2.0, 0.0),
+                Vec3::new(size * 0.5, 4.0, size * 0.3),
+                Vec3::new(size * 3.0, 1.0, size * 0.5),
+            ] {
+                for budget in [0.001, 0.01, 0.1] {
+                    let picked = cut(&part, eye, budget);
+                    assert_watertight(&regridded, cells, &picked);
+                    let whole: std::collections::HashSet<_> = cut(&full, eye, budget)
+                        .iter()
+                        .map(|&c| key(&full.clusters[c].lod))
+                        .collect();
+                    for &c in &picked {
+                        let lod = key(&part.clusters[c].lod);
+                        assert!(
+                            whole.contains(&lod) || is_leaf(&part, c),
+                            "drop {drop}: a cut cluster neither the whole hierarchy's nor a leaf"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
