@@ -109,7 +109,7 @@ impl LightShafts {
 }
 
 /// The fog's extinction (1/m) at `p`: the layer plus every mist volume, the density field the
-/// light shafts march and [`optical_depth`] integrates (a soft box's ramp is linear here, four
+/// light shafts march and [`optical_depth`] integrates (a soft box's ramp is linear here, two
 /// steps there).
 pub fn density(fog: &HeightFog, p: Vec3) -> f32 {
     let mut d = fog.density * (-fog.falloff * (p.y - fog.base_height).max(0.0)).exp();
