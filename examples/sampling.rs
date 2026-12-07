@@ -6,9 +6,12 @@
 //! - `macro`: plain with `MacroVariation::NOISE` (9 m at ±18 %);
 //! - `hex`: `Mapping::WorldPlanar` with hex tiling at the research defaults;
 //! - `hex_macro`: both;
-//! - `hex_offsets`: `hex_macro` with offsets only (`HexRotation::None`): the grass normal map
-//!   leans about 7° on average (shader-lab#42, §5), so freely turned copies light their cells
-//!   differently until the kit removes that bias.
+//! - `hex_offsets`: `hex_macro` with offsets only (`HexRotation::None`), for comparison: a normal
+//!   map that leans on average (the grass scan did by 7.5° before asset-tooling#951 removed it)
+//!   lights freely turned copies differently, cell by cell.
+//!
+//! Hex copies are weighted by height (`HexWeight::HeightAlpha`), which both kits keep in base-colour
+//! alpha (asset-tooling `docs/material-sampling.md`).
 //!
 //! The aerial view sees the ground at a constant texel density (the plane is parallel to the
 //! image), about 96 pixels a repeat, like the report's texture-space renders; its 512 × 512
@@ -62,21 +65,21 @@ const MATERIALS: [Material; 3] = [
         kit: "greyhaven-terrain",
         entry: "scenes/greyhaven.terrain.grass/default.gltf",
         metres_per_tile: 3.0,
-        weight: HexWeight::Luminance,
+        weight: HexWeight::HeightAlpha,
     },
     Material {
         name: "rock",
         kit: "procedural-materials",
         entry: "scenes/procedural.stone.rock/default.gltf",
         metres_per_tile: 3.0,
-        weight: HexWeight::Luminance,
+        weight: HexWeight::HeightAlpha,
     },
     Material {
         name: "cobble",
         kit: "procedural-materials",
         entry: "scenes/procedural.stone.cobble/default.gltf",
         metres_per_tile: 2.0,
-        weight: HexWeight::Luminance,
+        weight: HexWeight::HeightAlpha,
     },
 ];
 
