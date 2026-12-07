@@ -884,29 +884,29 @@ MaterialSample sampleMaterial() {
     m.Nw = vec3(0.0);
 #ifdef LIT_SAMPLING
     // render-engine sample_material_sampled (#263).
-    SamplingTaps taps = samplingTaps(vWorld, vNormal, vUv);
-    m.baseColor = vColor * baseColor * samplingBaseColor(taps);
+    SampledMaps maps = samplingMaps(vWorld, vNormal, vUv, false);
+    m.baseColor = vColor * baseColor * maps.base;
 #ifdef LIT_SAMPLING_MACRO
     m.baseColor.rgb *= 1.0 + samplingParams[2].x * samplingFbm(vWorld.xz / samplingParams[1].w, samplingSeed + 999u);
 #endif
     m.emissive = emissive;
 #ifdef LIT_EMISSIVE_TEXTURE
-    m.emissive *= samplingRead(emissiveTexture, taps).rgb;
+    m.emissive *= maps.emissive;
 #endif
     m.metallic = metallic;
     m.perceptualRoughness = perceptualRoughness;
 #ifdef LIT_METALLIC_ROUGHNESS_TEXTURE
-    vec4 mr = samplingRead(metallicRoughnessTexture, taps);
-    m.perceptualRoughness *= mr.g;
-    m.metallic *= mr.b;
+    m.perceptualRoughness *= maps.metallicRoughness.x;
+    m.metallic *= maps.metallicRoughness.y;
 #endif
     m.diffuseOcclusion = 1.0;
 #ifdef LIT_OCCLUSION_TEXTURE
-    m.diffuseOcclusion = samplingRead(occlusionTexture, taps).r;
+    m.diffuseOcclusion = maps.occlusion;
 #endif
+    m.Nt = maps.Nt;
+    m.Nw = maps.Nw;
+#ifndef LIT_NORMAL_MAP
     m.Nt = vec3(0.0, 0.0, 1.0);
-#ifdef LIT_NORMAL_MAP
-    samplingNormal(m.Nt, m.Nw, taps);
 #endif
 #else
     // Bevy: vertex colour, times the material colour, times the texture.

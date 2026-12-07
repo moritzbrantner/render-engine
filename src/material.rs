@@ -287,9 +287,10 @@ pub enum HexWeight {
     /// The base colour's luminance: the brighter detail wins.
     #[default]
     Luminance,
-    /// The base colour texture's alpha as height (asset-tooling's terrain kits keep height
-    /// there): the higher detail wins. The texture's alpha is then height only; the material's
-    /// alpha is its base colour's and the vertex colour's.
+    /// The base colour texture's alpha as height, in asset-tooling's encoding (`weight: height`
+    /// in its kits' `sampling`, docs/material-sampling.md): alpha = 0.5 + 0.5 h, so h = 2 alpha −
+    /// 1. The higher detail wins. The texture's alpha is then height only; the material's alpha
+    /// is its base colour's and the vertex colour's.
     HeightAlpha,
 }
 
@@ -387,7 +388,7 @@ pub mod sampling {
     }
 
     /// The final blend: `shares` (from [`hex_weights`]) times each copy's detail factor,
-    /// `0.4 + 0.6 × luminance` (or height), normalised.
+    /// `0.4 + 0.6 × luminance` (or height, `2 alpha − 1`), normalised.
     pub fn blend_weights(shares: Vec3, detail: Vec3) -> Vec3 {
         let w = shares * (Vec3::splat(0.4) + 0.6 * detail);
         let sum = w.x + w.y + w.z;

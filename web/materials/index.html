@@ -6,7 +6,8 @@
   // The WebGPU page of scripts/material-bench.sh (#213): the pinned procedural-materials kit
   // (target/kits/procedural-materials, `bash scripts/fetch-kits.sh procedural-materials`) timed
   // by `web/examples/material_bench` in every variant, encoding and workload. ?frames=300;
-  // ?variant=, ?encoding= and ?workload= limit the run, ?anisotropy=1,4,8,16 times each level (#262).
+  // ?variant=, ?encoding= and ?workload= limit the run, ?anisotropy=1,4,8,16 times each level (#262),
+  // ?sampling=plain,macro,hex,hex_macro each material sampling mode (#263).
   import init, { combinations, files, run } from './pkg/material_bench.js';
 
   const KIT = '/target/kits/procedural-materials/';
@@ -33,7 +34,7 @@
       if (!only('variant', variant) || !only('encoding', encoding)) continue;
       let one;
       try {
-        one = JSON.parse(await run(kit, frames, variant, encoding, query.get('workload') ?? undefined, query.get('anisotropy') ?? undefined));
+        one = JSON.parse(await run(kit, frames, variant, encoding, query.get('workload') ?? undefined, query.get('anisotropy') ?? undefined, query.get('sampling') ?? undefined));
       } catch (error) {
         skipped.push({ variant, encoding, reason: String(error) });
         continue;

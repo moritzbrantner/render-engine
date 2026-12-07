@@ -7,8 +7,9 @@ export interface HexTiling {
   scale?: number;
   /** `free` for isotropic materials, `flip` (0° or 180°) for directional ones, `none` offsets only. */
   rotation?: 'free' | 'flip' | 'none';
-  /** What wins at the seams: the base colour's luminance, or its texture's alpha as height. */
-  weight?: 'luminance' | 'heightAlpha';
+  /** What wins at the seams: the base colour's luminance, or its texture's alpha as height (asset-tooling's
+   * encoding, h = 2 alpha − 1; `height` as its kits name it). */
+  weight?: 'luminance' | 'heightAlpha' | 'height';
   exponent?: number;
   contrast?: number;
   /** Copies whose share is below this are not read. */

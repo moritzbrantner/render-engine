@@ -57,6 +57,8 @@ export function resolveSampling(sampling) {
   const up = sampling.up ?? 'y';
   if (!(up in AXES)) throw new Error(`unknown sampling axis ${up}`);
   const hex = sampling.hex ? { ...HEX_DEFAULTS, ...sampling.hex } : null;
+  // asset-tooling's kits say `height` (docs/material-sampling.md).
+  if (hex?.weight === 'height') hex.weight = 'heightAlpha';
   if (hex && !(hex.rotation in HEX_ROTATIONS)) throw new Error(`unknown hex rotation ${hex.rotation}`);
   if (hex && !['luminance', 'heightAlpha'].includes(hex.weight)) throw new Error(`unknown hex weight ${hex.weight}`);
   const macro = sampling.macro ? { ...MACRO_NOISE, ...sampling.macro } : null;
@@ -150,29 +152,29 @@ float samplingFbm(vec2 p, uint salt) {
     return sum;
 }
 
-struct SamplingTaps {
-    int count;
-    vec2 uv[SAMPLING_MAX_TAPS];
-    vec2 dx[SAMPLING_MAX_TAPS];
-    vec2 dy[SAMPLING_MAX_TAPS];
-    vec2 rot[SAMPLING_MAX_TAPS];
-    float weight[SAMPLING_MAX_TAPS];
-    int projection[SAMPLING_MAX_TAPS];
-    vec3 normal;
+// Every map of the material read through its sampling and blended (render-engine SampledMaps).
+// Each copy reads all maps at once and adds them up, as the research shader does: no stored
+// reads, so everything stays in registers.
+struct SampledMaps {
+    vec4 base;
+    vec3 emissive;
+    vec2 metallicRoughness;
+    float occlusion;
+    // The mesh's UVs: a tangent-space normal. World mappings: Nt.z, and in Nw the xy parts in the
+    // world along each projection's u and v on the surface.
+    vec3 Nt;
+    vec3 Nw;
 };
+
+SampledMaps samplingZero() {
+    return SampledMaps(vec4(0.0), vec3(0.0), vec2(0.0), 0.0, vec3(0.0), vec3(0.0));
+}
 
 vec2 samplingProject(vec3 p, int projection) {
     return projection == 0 ? vec2(p.z, -p.y) : projection == 2 ? vec2(p.x, -p.y) : p.xz;
 }
 vec3 samplingAxisU(int projection) { return projection == 0 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0); }
 vec3 samplingAxisV(int projection) { return projection == 1 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, -1.0, 0.0); }
-
-void samplingPush(inout SamplingTaps taps, vec2 uv, vec2 dx, vec2 dy, vec2 rot, float weight, int projection) {
-    int i = taps.count;
-    taps.uv[i] = uv; taps.dx[i] = dx; taps.dy[i] = dy; taps.rot[i] = rot;
-    taps.weight[i] = weight; taps.projection[i] = projection;
-    taps.count = i + 1;
-}
 
 vec3 samplingGain3(vec3 x, float contrast) {
     float k = log(1.0 - contrast) / log(0.5);
@@ -182,57 +184,102 @@ vec3 samplingGain3(vec3 x, float contrast) {
     return r / (r.x + r.y + r.z);
 }
 
+// One copy's reads, weighted by share and, under hex tiling, its luminance or height; returns the
+// weight it took. Its normal's xy is turned back by rot (cos, sin).
+float samplingFetch(inout SampledMaps acc, vec2 uv, vec2 dx, vec2 dy, vec2 rot, float share, bool baseOnly) {
+    vec4 base = vec4(1.0);
+    float w = share;
+#ifdef LIT_BASE_COLOR_TEXTURE
+    base = textureGrad(baseColorTexture, uv, dx, dy);
 #ifdef LIT_SAMPLING_HEX
-void samplingHex(inout SamplingTaps taps, vec2 uv, vec2 dx, vec2 dy, float weight, int projection) {
+#ifdef LIT_SAMPLING_HEIGHT_ALPHA
+    // asset-tooling's encoding: alpha = 0.5 + 0.5 h.
+    w *= 0.4 + 0.6 * clamp(2.0 * base.a - 1.0, 0.0, 1.0);
+    base.a = 1.0;
+#else
+    w *= 0.4 + 0.6 * dot(base.rgb, vec3(0.299, 0.587, 0.114));
+#endif
+#endif
+#endif
+    acc.base += w * base;
+    if (baseOnly) return w;
+#ifdef LIT_EMISSIVE_TEXTURE
+    acc.emissive += w * textureGrad(emissiveTexture, uv, dx, dy).rgb;
+#endif
+#ifdef LIT_METALLIC_ROUGHNESS_TEXTURE
+    acc.metallicRoughness += w * textureGrad(metallicRoughnessTexture, uv, dx, dy).gb;
+#endif
+#ifdef LIT_OCCLUSION_TEXTURE
+    acc.occlusion += w * textureGrad(occlusionTexture, uv, dx, dy).r;
+#endif
+#ifdef LIT_NORMAL_MAP
+    vec3 t = textureGrad(normalMapTexture, uv, dx, dy).rgb * 2.0 - 1.0;
+    acc.Nt += w * vec3(rot.x * t.x + rot.y * t.y, -rot.y * t.x + rot.x * t.y, t.z);
+#endif
+    return w;
+}
+
+#ifdef LIT_SAMPLING_HEX
+float samplingHexFetch(inout SampledMaps acc, vec2 uv, vec2 dx, vec2 dy, ivec2 cell, uint salt, float share, bool baseOnly) {
+    vec3 h = samplingHash3(cell, salt);
+#if LIT_SAMPLING_ROTATION == 0
+    float angle = h.z * 6.2831853;
+#elif LIT_SAMPLING_ROTATION == 1
+    float angle = h.z >= 0.5 ? 3.14159265 : 0.0;
+#else
+    float angle = 0.0;
+#endif
+    float c = cos(angle), s = sin(angle);
+    mat2 r = mat2(c, s, -s, c);
+    return samplingFetch(acc, r * uv + h.xy, r * dx, r * dy, vec2(c, s), share, baseOnly);
+}
+#endif
+
+// One projection's reads, blended to sum to 1.
+SampledMaps samplingProjection(vec2 uv, vec2 dx, vec2 dy, int projection, bool baseOnly) {
+    SampledMaps acc = samplingZero();
+#ifndef LIT_SAMPLING_HEX
+    float total = samplingFetch(acc, uv, dx, dy, vec2(1.0, 0.0), 1.0, baseOnly);
+#else
     vec4 p = samplingParams[0];
     vec2 lattice = uv / p.y * 3.4641016;
     vec2 sk = vec2(lattice.x - 0.57735027 * lattice.y, 1.15470054 * lattice.y);
     ivec2 b = ivec2(floor(sk));
     vec2 f = fract(sk);
     float z = 1.0 - f.x - f.y;
-    vec3 bary = vec3(z, f.y, f.x);
-    ivec2 cells[3];
-    cells[0] = b; cells[1] = b + ivec2(0, 1); cells[2] = b + ivec2(1, 0);
-    if (z <= 0.0) {
-        bary = vec3(-z, 1.0 - f.y, 1.0 - f.x);
-        cells[0] = b + ivec2(1, 1); cells[1] = b + ivec2(1, 0); cells[2] = b + ivec2(0, 1);
-    }
+    bool upper = z <= 0.0;
+    vec3 bary = upper ? vec3(-z, 1.0 - f.y, 1.0 - f.x) : vec3(z, f.y, f.x);
     vec3 share = pow(samplingGain3(bary, p.w), vec3(p.z));
     share /= share.x + share.y + share.z;
     share = mix(vec3(0.0), share, greaterThanEqual(share, vec3(samplingParams[1].x)));
-    share /= share.x + share.y + share.z;
     uint salt = samplingSeed + uint(projection) * 0x9e3779b9u;
-    for (int k = 0; k < 3; k++) {
-        if (share[k] <= 0.0) continue;
-        vec3 h = samplingHash3(cells[k], salt);
-#if LIT_SAMPLING_ROTATION == 0
-        float angle = h.z * 6.2831853;
-#elif LIT_SAMPLING_ROTATION == 1
-        float angle = h.z >= 0.5 ? 3.14159265 : 0.0;
-#else
-        float angle = 0.0;
+    float total = 0.0;
+    if (share.x > 0.0) total += samplingHexFetch(acc, uv, dx, dy, upper ? b + ivec2(1, 1) : b, salt, share.x, baseOnly);
+    if (share.y > 0.0) total += samplingHexFetch(acc, uv, dx, dy, upper ? b + ivec2(1, 0) : b + ivec2(0, 1), salt, share.y, baseOnly);
+    if (share.z > 0.0) total += samplingHexFetch(acc, uv, dx, dy, upper ? b + ivec2(0, 1) : b + ivec2(1, 0), salt, share.z, baseOnly);
 #endif
-        float c = cos(angle), s = sin(angle);
-        mat2 r = mat2(c, s, -s, c);
-        samplingPush(taps, r * uv + h.xy, r * dx, r * dy, vec2(c, s), share[k] * weight, projection);
-    }
+    float k = 1.0 / max(total, 1e-20);
+    acc.base *= k;
+    acc.emissive *= k;
+    acc.metallicRoughness *= k;
+    acc.occlusion *= k;
+    acc.Nt *= k;
+    return acc;
 }
-#endif
 
-// The fragment's reads; screen derivatives, so in uniform control flow.
-SamplingTaps samplingTaps(vec3 world, vec3 vertexNormal, vec2 uv0) {
-    SamplingTaps taps;
-    taps.count = 0;
+// Every map through the material's sampling (the base colour alone with baseOnly). Takes screen
+// derivatives: call it in uniform control flow.
+SampledMaps samplingMaps(vec3 world, vec3 vertexNormal, vec2 uv0, bool baseOnly) {
     float perMetre = 1.0 / samplingParams[0].x;
     vec3 dwx = dFdx(world) * perMetre;
     vec3 dwy = dFdy(world) * perMetre;
     vec2 duvx = dFdx(uv0);
     vec2 duvy = dFdy(uv0);
-    vec3 n = vertexNormal * inversesqrt(max(dot(vertexNormal, vertexNormal), 1e-20));
-    taps.normal = n;
 #if LIT_SAMPLING_MAPPING == 0
-    vec3 projections = vec3(1.0, 0.0, 0.0);
-#elif LIT_SAMPLING_MAPPING == 1
+    return samplingProjection(uv0, duvx, duvy, 0, baseOnly);
+#else
+    vec3 n = vertexNormal * inversesqrt(max(dot(vertexNormal, vertexNormal), 1e-20));
+#if LIT_SAMPLING_MAPPING == 1
     vec3 projections = vec3(0.0);
     projections[LIT_SAMPLING_AXIS] = 1.0;
 #else
@@ -241,104 +288,31 @@ SamplingTaps samplingTaps(vec3 world, vec3 vertexNormal, vec2 uv0) {
     projections = mix(vec3(0.0), projections, greaterThanEqual(projections, vec3(samplingParams[1].z)));
     projections /= max(projections.x + projections.y + projections.z, 1e-20);
 #endif
+    SampledMaps maps = samplingZero();
     for (int projection = 0; projection < 3; projection++) {
         float weight = projections[projection];
         if (weight <= 0.0) continue;
-#if LIT_SAMPLING_MAPPING == 0
-        vec2 uv = uv0, dx = duvx, dy = duvy;
-#else
-        vec2 uv = samplingProject(world, projection) * perMetre;
-        vec2 dx = samplingProject(dwx, projection), dy = samplingProject(dwy, projection);
-#endif
-#ifdef LIT_SAMPLING_HEX
-        samplingHex(taps, uv, dx, dy, weight, projection);
-#else
-        samplingPush(taps, uv, dx, dy, vec2(1.0, 0.0), weight, projection);
-#endif
-    }
-    return taps;
-}
-
-vec4 samplingRead(sampler2D t, SamplingTaps taps) {
-    vec4 sum = vec4(0.0);
-    for (int i = 0; i < taps.count; i++) {
-        sum += taps.weight[i] * textureGrad(t, taps.uv[i], taps.dx[i], taps.dy[i]);
-    }
-    return sum;
-}
-
-#ifdef LIT_BASE_COLOR_TEXTURE
-// The base colour texture through the reads; hex tiling weighs each copy by its luminance or
-// height within its projection, and the other maps read with those weights.
-vec4 samplingBaseColor(inout SamplingTaps taps) {
-#ifndef LIT_SAMPLING_HEX
-    return samplingRead(baseColorTexture, taps);
-#else
-    vec4 colors[SAMPLING_MAX_TAPS];
-    vec3 before = vec3(0.0), after = vec3(0.0);
-    for (int i = 0; i < taps.count; i++) {
-        vec4 c = textureGrad(baseColorTexture, taps.uv[i], taps.dx[i], taps.dy[i]);
-        colors[i] = c;
-#ifdef LIT_SAMPLING_HEIGHT_ALPHA
-        float detail = c.a;
-#else
-        float detail = dot(c.rgb, vec3(0.299, 0.587, 0.114));
-#endif
-        int p = taps.projection[i];
-        before[p] += taps.weight[i];
-        taps.weight[i] *= 0.4 + 0.6 * detail;
-        after[p] += taps.weight[i];
-    }
-    vec4 sum = vec4(0.0);
-    for (int i = 0; i < taps.count; i++) {
-        int p = taps.projection[i];
-        taps.weight[i] *= before[p] / max(after[p], 1e-20);
-        sum += taps.weight[i] * colors[i];
-    }
-#ifdef LIT_SAMPLING_HEIGHT_ALPHA
-    sum.a = 1.0;
-#endif
-    return sum;
-#endif
-}
-#else
-vec4 samplingBaseColor(inout SamplingTaps taps) { return vec4(1.0); }
-#endif
-
-// The base colour alpha the shadow pass's cut-out tests (render-engine coverage_base_color).
-vec4 samplingCoverage(vec3 world, vec3 normal, vec2 uv) {
-    SamplingTaps taps = samplingTaps(world, normal, uv);
-    return samplingBaseColor(taps);
-}
-
-#ifdef LIT_NORMAL_MAP
-// The normal map through the reads, each copy's xy turned back: for the mesh's UVs a tangent-space
-// normal in Nt; for world mappings Nt.z and, in Nw, the xy parts along each projection's u and v
-// on the surface, so no tangents are needed.
-void samplingNormal(inout vec3 Nt, inout vec3 Nw, SamplingTaps taps) {
-    Nt = vec3(0.0);
-    Nw = vec3(0.0);
-    vec3 n = taps.normal;
-    for (int i = 0; i < taps.count; i++) {
-        vec3 t = textureGrad(normalMapTexture, taps.uv[i], taps.dx[i], taps.dy[i]).rgb * 2.0 - 1.0;
-        vec2 r = taps.rot[i];
-        vec2 xy = vec2(r.x * t.x + r.y * t.y, -r.y * t.x + r.x * t.y);
-        float w = taps.weight[i];
-#if LIT_SAMPLING_MAPPING == 0
-        Nt += w * vec3(xy, t.z);
-#else
-        vec3 T = samplingAxisU(taps.projection[i]);
-        vec3 B = samplingAxisV(taps.projection[i]);
+        SampledMaps one = samplingProjection(
+            samplingProject(world, projection) * perMetre, samplingProject(dwx, projection), samplingProject(dwy, projection), projection, baseOnly);
+        maps.base += weight * one.base;
+        maps.emissive += weight * one.emissive;
+        maps.metallicRoughness += weight * one.metallicRoughness;
+        maps.occlusion += weight * one.occlusion;
+        vec3 T = samplingAxisU(projection);
+        vec3 B = samplingAxisV(projection);
         T -= n * dot(n, T);
         B -= n * dot(n, B);
-        T *= inversesqrt(max(dot(T, T), 1e-12));
-        B *= inversesqrt(max(dot(B, B), 1e-12));
-        Nw += w * (xy.x * T + xy.y * B);
-        Nt.z += w * t.z;
-#endif
+        maps.Nw += weight * (one.Nt.x * T * inversesqrt(max(dot(T, T), 1e-12)) + one.Nt.y * B * inversesqrt(max(dot(B, B), 1e-12)));
+        maps.Nt.z += weight * one.Nt.z;
     }
-}
+    return maps;
 #endif
+}
+
+// The base colour the shadow pass's cut-out tests (render-engine coverage_base_color).
+vec4 samplingCoverage(vec3 world, vec3 normal, vec2 uv) {
+    return samplingMaps(world, normal, uv, true).base;
+}
 #endif
 `;
 
