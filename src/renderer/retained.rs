@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{
     cull::Obb,
+    mesh_pool::VertexKind,
     world::{MaterialId, MeshId, ShadowCasting, World},
 };
 use bytemuck::Zeroable;
@@ -28,7 +29,10 @@ use std::collections::HashMap;
 /// and in a draw sorted by pipeline, material and mesh. Skinned instances are boxed and blended
 /// ones sorted each frame; one with a shadow proxy casts in another draw than its own.
 fn gridded(key: &DrawKey, shadow: &ShadowCasting) -> bool {
-    !key.skinned && !key.phase.sorted() && !shadow.has_proxy() && !key.virtual_mesh
+    key.vertex != VertexKind::Skinned
+        && !key.phase.sorted()
+        && !shadow.has_proxy()
+        && !key.virtual_mesh
 }
 
 /// How an instance with `key` casts: as it asks, except water, which never casts (#200).
@@ -230,7 +234,7 @@ impl RetainedInstances {
                 .expect("a loose key is listed");
             self.loose.remove(at);
         }
-        if key.skinned {
+        if key.vertex == VertexKind::Skinned {
             self.skinned.retain(|&b| b != slot);
         }
     }
@@ -253,7 +257,7 @@ impl RetainedInstances {
             let at = self.loose.partition_point(|k| k.draw_order(&key).is_lt());
             self.loose.insert(at, key);
         }
-        if key.skinned {
+        if key.vertex == VertexKind::Skinned {
             self.skinned.push(slot);
         }
     }

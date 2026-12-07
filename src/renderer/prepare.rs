@@ -20,6 +20,7 @@ use super::{
 use crate::{
     cull::{Frustum, Obb},
     material::AlphaMode,
+    mesh_pool::VertexKind,
     scene::{FogFalloff, MAX_CASCADES, OverlayQuad, Scene, ShadowFilter, Tonemapping},
     sky::SkyTargets,
     virtual_geometry::{CutView, VirtualGeometry},
@@ -778,6 +779,10 @@ pub(super) fn derive_instance(
     let mesh = world.mesh(instance.mesh);
     let m = instance.world_from_local;
     let skinned = mesh.skinned;
+    assert!(
+        !(gpu_material.water && mesh.compact.is_some()),
+        "a water material on a compact mesh: water needs full vertices"
+    );
     match (skinned, instance.skin) {
         (true, None) => panic!("an instance of a skinned mesh needs a skin"),
         (false, Some(_)) => panic!("a skin on an instance of an unskinned mesh"),
@@ -797,7 +802,7 @@ pub(super) fn derive_instance(
         material: instance.material,
         mesh: instance.mesh,
         view_z: 0.0,
-        skinned,
+        vertex: mesh.vertex_kind(),
         virtual_mesh: mesh.clusters.is_some(),
         index,
     };
@@ -815,7 +820,9 @@ pub(super) fn derive_instance(
     };
     let normal = Mat3::from_mat4(m).inverse().transpose();
     let data = InstanceData {
-        world_from_local: m,
+        // A compact mesh's vertices are quantized: its row undoes that (`crate::compact`). The
+        // quantum is uniform, so the normal matrix stays `m`'s.
+        world_from_local: mesh.compact.map_or(m, |q| m * q),
         normal_from_local: [
             normal.x_axis.extend(0.0),
             normal.y_axis.extend(0.0),
@@ -927,15 +934,15 @@ fn write_instances(
     // Instances of cluster meshes drawn at a cut.
     let mut virtual_keys: Vec<DrawKey> = Vec::new();
     let mut new_group = |groups: &mut Vec<Draw>, key: &DrawKey, at: u32| {
-        let gpu = (gpu_on && !key.phase.sorted() && !key.skinned).then(|| {
+        let gpu = (gpu_on && !key.phase.sorted() && key.vertex != VertexKind::Skinned).then(|| {
             let mesh = world.mesh(key.mesh);
-            gpu_rows.push(GroupRow::new(mesh.aabb, mesh.index_count, mesh.at));
+            gpu_rows.push(GroupRow::new(mesh.row_aabb(), mesh.index_count, mesh.at));
             gpu_rows.len() as u32 - 1
         });
         groups.push(Draw {
             face: key.face,
             phase: key.phase,
-            skinned: key.skinned,
+            vertex: key.vertex,
             mesh: key.mesh,
             material: key.material,
             instances: at..at,
@@ -1023,7 +1030,7 @@ fn write_instances(
                         groups.push(Draw {
                             face: key.face,
                             phase: key.phase,
-                            skinned: key.skinned,
+                            vertex: key.vertex,
                             mesh: key.mesh,
                             material: key.material,
                             instances: at..at,
@@ -1072,7 +1079,7 @@ fn write_instances(
                 _ => groups.push(Draw {
                     face: key.face,
                     phase: key.phase,
-                    skinned: key.skinned,
+                    vertex: key.vertex,
                     mesh: key.mesh,
                     material: key.material,
                     instances: at..at,
@@ -1115,8 +1122,12 @@ fn write_instances(
                 let Some(mesh) = proxy else { return own };
                 assert_eq!(
                     world.mesh(mesh).skinned,
-                    key.skinned,
+                    key.vertex == VertexKind::Skinned,
                     "a shadow proxy is skinned exactly when its instance is"
+                );
+                assert!(
+                    key.vertex != VertexKind::Compact && world.mesh(mesh).compact.is_none(),
+                    "compact meshes take and are no shadow proxies"
                 );
                 *by_draw
                     .entry((key.phase, key.face, key.material, mesh))
@@ -1124,7 +1135,7 @@ fn write_instances(
                         groups.push(Draw {
                             face: key.face,
                             phase: key.phase,
-                            skinned: key.skinned,
+                            vertex: key.vertex,
                             mesh,
                             material: key.material,
                             instances: rows.len() as u32..rows.len() as u32,

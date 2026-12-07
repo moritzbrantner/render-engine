@@ -213,7 +213,7 @@ impl Renderer {
                 Phase::Opaque..Phase::End,
                 true,
                 |d: &Draw| {
-                    shadow_pipeline_index(d.skinned, shadow.local, d.face, d.phase != Phase::Opaque)
+                    shadow_pipeline_index(d.vertex, shadow.local, d.face, d.phase != Phase::Opaque)
                 },
             );
         }
@@ -232,7 +232,7 @@ impl Renderer {
                 viewport.main_draws.clone(),
                 Phase::Opaque..Phase::Water,
                 false,
-                |d: &Draw| prepass_index(d.skinned, d.face, d.phase == Phase::Mask),
+                |d: &Draw| prepass_index(d.vertex, d.face, d.phase == Phase::Mask),
             );
             drop(pass);
             ssao.encode_compute(encoder, self, &stamps);
@@ -258,7 +258,7 @@ impl Renderer {
                     plane.draws.clone(),
                     Phase::Opaque..Phase::Water,
                     false,
-                    |d: &Draw| lit_pipeline_index(d.skinned, d.face ^ 1, d.phase),
+                    |d: &Draw| lit_pipeline_index(d.vertex, d.face ^ 1, d.phase),
                 );
             }
         }
@@ -280,7 +280,7 @@ impl Renderer {
         let soft = viewport.particles.soft();
         let last = if soft { Resolve::Keep } else { Resolve::Hdr };
         let clear_color = viewport.clear_color;
-        let lit_index = |d: &Draw| lit_pipeline_index(d.skinned, d.face, d.phase);
+        let lit_index = |d: &Draw| lit_pipeline_index(d.vertex, d.face, d.phase);
         let (lit_pipelines, water_pipelines, cluster_group) = match &viewport.clustered {
             Some(c) => (
                 &*c.pipelines,

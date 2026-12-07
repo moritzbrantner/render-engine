@@ -110,6 +110,9 @@ pub enum ClusterError {
     Parent {
         group: u32,
     },
+    /// The mesh cannot be stored in compact vertices
+    /// ([`World::add_compact_cluster_mesh`](crate::world::World::add_compact_cluster_mesh)).
+    Compact(crate::compact::CompactError),
 }
 
 impl std::fmt::Display for ClusterError {
@@ -133,6 +136,7 @@ impl std::fmt::Display for ClusterError {
             Self::Parent { group } => {
                 write!(f, "no group has the parent bounds of group {group}")
             }
+            Self::Compact(e) => e.fmt(f),
         }
     }
 }

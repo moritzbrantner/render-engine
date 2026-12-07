@@ -7,6 +7,7 @@ use super::{
     warm_up::{Family, LazyPipelines},
 };
 use crate::{
+    mesh_pool::VertexKind,
     particle_pass::ParticlePipelines,
     particle_sim::SimPipelines,
     scene::{Cubemap, Tonemapping},
@@ -28,23 +29,22 @@ pub(super) fn face_variant(mirrored: bool, double_sided: bool) -> usize {
 
 /// Index into `Renderer::shadow_pipelines`, in the order `Renderer::new` creates them.
 pub(super) fn shadow_pipeline_index(
-    skinned: bool,
+    vertex: VertexKind,
     local: bool,
     face: usize,
     masked: bool,
 ) -> usize {
-    ((usize::from(skinned) * 2 + usize::from(local)) * FACE_VARIANTS + face) * 2
-        + usize::from(masked)
+    ((vertex as usize * 2 + usize::from(local)) * FACE_VARIANTS + face) * 2 + usize::from(masked)
 }
 
 /// Index into `Renderer::lit_pipelines`, in the order `Renderer::new` creates them.
-pub(super) fn lit_pipeline_index(skinned: bool, face: usize, phase: Phase) -> usize {
+pub(super) fn lit_pipeline_index(vertex: VertexKind, face: usize, phase: Phase) -> usize {
     let phase = match phase {
         Phase::Opaque => 0,
         Phase::Mask => 1,
         _ => 2,
     };
-    (usize::from(skinned) * FACE_VARIANTS + face) * 3 + phase
+    (vertex as usize * FACE_VARIANTS + face) * 3 + phase
 }
 
 pub(super) fn primitive(face: usize) -> wgpu::PrimitiveState {
@@ -82,6 +82,25 @@ pub(super) fn unskinned_streams() -> [Option<wgpu::VertexBufferLayout<'static>>;
     ]
 }
 
+/// Compact vertices' streams (`crate::compact`): quantized positions, the normal and colour, and
+/// uv and tangent read at stride 0, in the plain streams' slots.
+pub(super) fn compact_streams() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
+    [
+        stream(8, &streams::COMPACT_POSITIONS[..]),
+        stream(8, &streams::COMPACT_NORMALS[..]),
+        stream(0, &streams::CONSTANT_SURFACE[..]),
+    ]
+}
+
+/// The streams a mesh of `vertex` kind is drawn from.
+pub(super) fn streams_of(vertex: VertexKind) -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
+    match vertex {
+        VertexKind::Plain => unskinned_streams().to_vec(),
+        VertexKind::Skinned => skinned_streams(),
+        VertexKind::Compact => compact_streams().to_vec(),
+    }
+}
+
 /// The unskinned streams plus the joints and weights.
 pub(super) fn skinned_streams() -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
     let mut streams_list = unskinned_streams().to_vec();
@@ -95,13 +114,9 @@ pub(super) fn skinned_streams() -> Vec<Option<wgpu::VertexBufferLayout<'static>>
 /// An opaque caster's shadow streams: its positions (and joints and weights), the normal and
 /// surface streams' slots left empty (#174).
 pub(super) fn opaque_shadow_streams(
-    skinned: bool,
+    vertex: VertexKind,
 ) -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
-    let all = if skinned {
-        skinned_streams()
-    } else {
-        unskinned_streams().to_vec()
-    };
+    let all = streams_of(vertex);
     let mut streams_list = vec![all[0].clone(), None, None];
     streams_list.extend(all[3..].iter().cloned());
     streams_list

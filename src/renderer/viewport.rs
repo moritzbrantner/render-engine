@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     cull::Frustum,
+    mesh_pool::VertexKind,
     particle_pass::ParticleFrame,
     scene::{Cubemap, Tonemapping},
     sky::SkyTargets,
@@ -502,7 +503,7 @@ pub(super) struct DrawKey {
     pub(super) mesh: MeshId,
     /// Blended instances: the origin's view-space depth, set each frame.
     pub(super) view_z: f32,
-    pub(super) skinned: bool,
+    pub(super) vertex: VertexKind,
     /// Whether its mesh has a cluster hierarchy (`World::add_cluster_mesh`).
     pub(super) virtual_mesh: bool,
     /// The instance's row in the instance buffer: a retained instance's world slot, or the
@@ -534,19 +535,14 @@ impl DrawKey {
 
     /// Whether both draw with the same pipeline, material and mesh.
     pub(super) fn same_draw(&self, other: &Self) -> bool {
-        (
-            self.phase,
-            self.face,
-            self.material,
-            self.mesh,
-            self.skinned,
-        ) == (
-            other.phase,
-            other.face,
-            other.material,
-            other.mesh,
-            other.skinned,
-        )
+        (self.phase, self.face, self.material, self.mesh, self.vertex)
+            == (
+                other.phase,
+                other.face,
+                other.material,
+                other.mesh,
+                other.vertex,
+            )
     }
 }
 
@@ -556,7 +552,7 @@ impl DrawKey {
 pub(super) struct Draw {
     pub(super) face: usize,
     pub(super) phase: Phase,
-    pub(super) skinned: bool,
+    pub(super) vertex: VertexKind,
     pub(super) mesh: MeshId,
     pub(super) material: MaterialId,
     pub(super) instances: Range<u32>,
