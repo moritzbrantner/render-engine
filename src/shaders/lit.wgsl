@@ -125,6 +125,11 @@ struct Material {
     water_effects: vec4<f32>,
     // x the wear in [0, 1] when `MATERIAL_WEAR` is set (#215).
     wear: vec4<f32>,
+    // `MATERIAL_SAMPLING` (#263, `world.rs` `sampling_uniform`): x the `SAMPLING_*` bits, y the
+    // seed; [metres per tile, hex scale, exponent, contrast], [hex skip, triplanar sharpness,
+    // triplanar skip, macro scale (m)], [macro strength, 0, 0, 0].
+    sampling_mode: vec4<u32>,
+    sampling: array<vec4<f32>, 3>,
 }
 
 const MATERIAL_BASE_COLOR_TEXTURE: u32 = 1u;
@@ -237,6 +242,16 @@ fn textured_base_color(uv: vec2<f32>) -> vec4<f32> {
     return color;
 }
 
+// The base colour the cut-outs of the shadow pass and the prepass test: as `textured_base_color`,
+// or through the material's sampling (#263), the same taps as the main pass.
+fn coverage_base_color(uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
+    if ((material.flags & MATERIAL_SAMPLING) != 0u) {
+        var taps = sampling_taps(world, normal, uv);
+        return material.base_color * sampling_base_color(&taps);
+    }
+    return textured_base_color(uv);
+}
+
 // ---------------------------------------------------------------- shadow pass
 
 // Shadow pancaking, as in Bevy: casters between the sun and the cascade's near plane clamp onto
@@ -251,24 +266,34 @@ struct ShadowOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) unclipped_depth: f32,
+    // For a world-mapped material's cut-out (#263): the world position and normal.
+    @location(2) world: vec3<f32>,
+    @location(3) normal: vec3<f32>,
 }
 
-fn shadow_vertex(world_from_local: mat4x4<f32>, position: vec3<f32>, uv: vec2<f32>) -> ShadowOut {
+fn shadow_vertex(
+    world_from_local: mat4x4<f32>,
+    position: vec3<f32>,
+    uv: vec2<f32>,
+    normal: vec3<f32>,
+) -> ShadowOut {
     let world = world_from_local * vec4(position, 1.0);
     var out: ShadowOut;
     out.clip = cascade_clip_from_world * world;
     out.uv = uv;
+    out.world = world.xyz;
+    out.normal = linear_part(world_from_local) * normal;
     out.unclipped_depth = out.clip.z;
     return out;
 }
 
 fn shadow_unskinned(in: VertexIn) -> ShadowOut {
-    return shadow_vertex(instances[visible[in.instance]].world_from_local, in.position, in.uv);
+    return shadow_vertex(instances[visible[in.instance]].world_from_local, in.position, in.uv, in.normal);
 }
 
 fn shadow_skinned(in: SkinnedVertexIn) -> ShadowOut {
     let model = skinned_world_from_local(visible[in.instance], in.joint_indices, in.joint_weights);
-    return shadow_vertex(model, in.position, in.uv);
+    return shadow_vertex(model, in.position, in.uv, in.normal);
 }
 
 @vertex
@@ -310,12 +335,12 @@ struct SkinnedShadowVertexIn {
 }
 
 fn shadow_opaque(in: ShadowVertexIn) -> ShadowOut {
-    return shadow_vertex(instances[visible[in.instance]].world_from_local, in.position, vec2(0.0));
+    return shadow_vertex(instances[visible[in.instance]].world_from_local, in.position, vec2(0.0), vec3(0.0));
 }
 
 fn shadow_opaque_skinned(in: SkinnedShadowVertexIn) -> ShadowOut {
     let model = skinned_world_from_local(visible[in.instance], in.joint_indices, in.joint_weights);
-    return shadow_vertex(model, in.position, vec2(0.0));
+    return shadow_vertex(model, in.position, vec2(0.0), vec3(0.0));
 }
 
 @vertex
@@ -342,15 +367,15 @@ fn shadow_opaque_emulated_skinned_vs(in: SkinnedShadowVertexIn) -> ShadowOut {
     return out;
 }
 
-fn shadow_alpha_discard(uv: vec2<f32>) {
-    if (textured_base_color(uv).a < material.alpha_cutoff) {
+fn shadow_alpha_discard(in: ShadowOut) {
+    if (coverage_base_color(in.uv, in.world, in.normal).a < material.alpha_cutoff) {
         discard;
     }
 }
 
 @fragment
 fn shadow_masked_fs(in: ShadowOut) {
-    shadow_alpha_discard(in.uv);
+    shadow_alpha_discard(in);
 }
 
 @fragment
@@ -360,7 +385,7 @@ fn shadow_emulated_fs(in: ShadowOut) -> @builtin(frag_depth) f32 {
 
 @fragment
 fn shadow_emulated_masked_fs(in: ShadowOut) -> @builtin(frag_depth) f32 {
-    shadow_alpha_discard(in.uv);
+    shadow_alpha_discard(in);
     return min(in.unclipped_depth, 1.0);
 }
 
@@ -922,6 +947,10 @@ struct MaterialSample {
     // leaves it zero-initialised, as water and lit particles do).
     ssao: f32,
     ssao_applies: bool,
+    // A world-mapped normal map (#263, `sampling_normal`): its tangential part in the world, the
+    // normal part in `Nt.z`.
+    world_mapped: bool,
+    Nw: vec3<f32>,
 }
 
 // The screen-space ambient occlusion at the fragment's pixel, when the viewport has it.
@@ -943,6 +972,9 @@ fn ssao_multibounce(visibility: f32, base_color: vec3<f32>) -> vec3<f32> {
 }
 
 fn sample_material(in: VertexOut) -> MaterialSample {
+    if ((material.flags & MATERIAL_SAMPLING) != 0u) {
+        return sample_material_sampled(in);
+    }
     var m: MaterialSample;
     // Bevy: vertex colour, times the material colour, times the texture.
     m.base_color = in.color * material.base_color;
@@ -967,6 +999,351 @@ fn sample_material(in: VertexOut) -> MaterialSample {
     }
     if ((material.flags & MATERIAL_NORMAL_MAP) != 0u) {
         m.Nt = textureSample(normal_map_texture, normal_map_sampler, in.uv).rgb * 2.0 - 1.0;
+    }
+    if ((material.flags & MATERIAL_WEAR) != 0u) {
+        apply_wear(&m, in);
+    }
+    return m;
+}
+
+// ---------------------------------------------------------------- non-repetitive sampling (#263)
+
+// `material::Sampling` (shader-lab#42's research, `shaders/sampling-cost.wgsl`): where the maps
+// are read (the mesh's UVs or a world-space projection), hex tiling's randomly offset and
+// rotated copies (Mikkelsen 2022), and ALU macro noise. `world.rs`'s `sampling_uniform` packs the
+// modes; `material::sampling` and three-lighting's GLSL compute the same hash and lattice.
+const MATERIAL_SAMPLING: u32 = 4096u;
+const SAMPLING_PLANAR: u32 = 1u;
+const SAMPLING_TRIPLANAR: u32 = 2u;
+const SAMPLING_HEX: u32 = 16u;
+const SAMPLING_HEIGHT_ALPHA: u32 = 128u;
+const SAMPLING_MACRO: u32 = 256u;
+// One projection of three hex copies, or three projections of three: at most nine reads a map.
+const SAMPLING_MAX_TAPS: u32 = 9u;
+
+// sampling-hash-begin
+// pcg3d, Jarzynski & Olano 2020 (JCGT 9(3)): integer-only, bit-exact on every backend.
+fn pcg3d(v0: vec3<u32>) -> vec3<u32> {
+    var v = v0 * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v = v ^ (v >> vec3<u32>(16u));
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
+}
+
+// A lattice cell's three uniform numbers in [0, 1) (`material::sampling::hash3`).
+fn sampling_hash3(cell: vec2<i32>, salt: u32) -> vec3<f32> {
+    let h = pcg3d(vec3<u32>(bitcast<u32>(cell.x), bitcast<u32>(cell.y), salt));
+    return vec3<f32>(h >> vec3<u32>(8u)) * (1.0 / 16777216.0);
+}
+// sampling-hash-end
+
+// Value noise in [-1, 1] and four octaves of it (the macro variation).
+fn sampling_value_noise(p: vec2<f32>, salt: u32) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let a = sampling_hash3(i, salt).x;
+    let b = sampling_hash3(i + vec2<i32>(1, 0), salt).x;
+    let c = sampling_hash3(i + vec2<i32>(0, 1), salt).x;
+    let d = sampling_hash3(i + vec2<i32>(1, 1), salt).x;
+    return mix(mix(a, b, w.x), mix(c, d, w.x), w.y) * 2.0 - 1.0;
+}
+
+fn sampling_fbm(p0: vec2<f32>, salt: u32) -> f32 {
+    var amplitude = 0.5;
+    var p = p0;
+    var sum = 0.0;
+    for (var octave = 0u; octave < 4u; octave++) {
+        sum += amplitude * sampling_value_noise(p, salt + octave * 7919u);
+        p = mat2x2<f32>(1.6, 1.2, -1.2, 1.6) * p;
+        amplitude *= 0.5;
+    }
+    return sum;
+}
+
+// The reads of one fragment: per copy its UV, its UV derivatives (rotated with it), its rotation
+// (cos, sin), its weight and its projection (0: along x, 1: along y, 2: along z).
+struct SamplingTaps {
+    count: u32,
+    uv: array<vec2<f32>, SAMPLING_MAX_TAPS>,
+    dx: array<vec2<f32>, SAMPLING_MAX_TAPS>,
+    dy: array<vec2<f32>, SAMPLING_MAX_TAPS>,
+    rot: array<vec2<f32>, SAMPLING_MAX_TAPS>,
+    weight: array<f32, SAMPLING_MAX_TAPS>,
+    projection: array<u32, SAMPLING_MAX_TAPS>,
+    // World mappings: the vertex normal and whether the maps are world-projected.
+    normal: vec3<f32>,
+    world: bool,
+}
+
+// A projection's (u, v) from a world position, or a world-space derivative (linear).
+fn sampling_project(p: vec3<f32>, projection: u32) -> vec2<f32> {
+    switch projection {
+        case 0u: {
+            return vec2(p.z, -p.y);
+        }
+        case 2u: {
+            return vec2(p.x, -p.y);
+        }
+        default: {
+            return p.xz;
+        }
+    }
+}
+
+// The world directions in which a projection's u and v grow.
+fn sampling_axes(projection: u32) -> mat2x3<f32> {
+    switch projection {
+        case 0u: {
+            return mat2x3<f32>(vec3(0.0, 0.0, 1.0), vec3(0.0, -1.0, 0.0));
+        }
+        case 2u: {
+            return mat2x3<f32>(vec3(1.0, 0.0, 0.0), vec3(0.0, -1.0, 0.0));
+        }
+        default: {
+            return mat2x3<f32>(vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0));
+        }
+    }
+}
+
+fn sampling_push(
+    taps: ptr<function, SamplingTaps>,
+    uv: vec2<f32>,
+    dx: vec2<f32>,
+    dy: vec2<f32>,
+    rot: vec2<f32>,
+    weight: f32,
+    projection: u32,
+) {
+    let i = (*taps).count;
+    (*taps).uv[i] = uv;
+    (*taps).dx[i] = dx;
+    (*taps).dy[i] = dy;
+    (*taps).rot[i] = rot;
+    (*taps).weight[i] = weight;
+    (*taps).projection[i] = projection;
+    (*taps).count = i + 1u;
+}
+
+// Mikkelsen's `Gain3` (`material::sampling::gain3`).
+fn sampling_gain3(x: vec3<f32>, contrast: f32) -> vec3<f32> {
+    let k = log(1.0 - contrast) / log(0.5);
+    let s = 2.0 * step(vec3(0.5), x);
+    let m = 2.0 * (1.0 - s);
+    let r = 0.5 * s + 0.25 * m * pow(max(vec3(0.0), s + x * m), vec3(k));
+    return r / (r.x + r.y + r.z);
+}
+
+// Hex tiling of one projection's (u, v) (`material::sampling::{tri_grid, hex_weights}`): the
+// copies of the three vertices of its triangle lattice cell whose share is kept.
+fn sampling_hex(
+    taps: ptr<function, SamplingTaps>,
+    uv: vec2<f32>,
+    dx: vec2<f32>,
+    dy: vec2<f32>,
+    weight: f32,
+    projection: u32,
+) {
+    let p = material.sampling[0];
+    let skip = material.sampling[1].x;
+    let lattice = uv / p.y * 3.4641016;
+    let sk = vec2(lattice.x - 0.57735027 * lattice.y, 1.15470054 * lattice.y);
+    let b = vec2<i32>(floor(sk));
+    let f = fract(sk);
+    let z = 1.0 - f.x - f.y;
+    var bary = vec3(z, f.y, f.x);
+    var cells = array<vec2<i32>, 3>(b, b + vec2(0, 1), b + vec2(1, 0));
+    if (z <= 0.0) {
+        bary = vec3(-z, 1.0 - f.y, 1.0 - f.x);
+        cells = array<vec2<i32>, 3>(b + vec2(1, 1), b + vec2(1, 0), b + vec2(0, 1));
+    }
+    var share = pow(sampling_gain3(bary, p.w), vec3(p.z));
+    share /= share.x + share.y + share.z;
+    share = select(vec3(0.0), share, share >= vec3(skip));
+    share /= share.x + share.y + share.z;
+    let salt = material.sampling_mode.y + projection * 0x9e3779b9u;
+    let rotation = (material.sampling_mode.x >> 5u) & 3u;
+    for (var k = 0u; k < 3u; k++) {
+        if (share[k] <= 0.0) {
+            continue;
+        }
+        let h = sampling_hash3(cells[k], salt);
+        var angle = h.z * 6.2831853;
+        if (rotation == 1u) {
+            angle = select(0.0, 3.14159265, h.z >= 0.5);
+        } else if (rotation == 2u) {
+            angle = 0.0;
+        }
+        let c = cos(angle);
+        let s = sin(angle);
+        let r = mat2x2<f32>(c, s, -s, c);
+        sampling_push(taps, r * uv + h.xy, r * dx, r * dy, vec2(c, s), share[k] * weight, projection);
+    }
+}
+
+// The fragment's reads. Called in uniform control flow (it takes screen derivatives).
+fn sampling_taps(world: vec3<f32>, vertex_normal: vec3<f32>, uv0: vec2<f32>) -> SamplingTaps {
+    var taps: SamplingTaps;
+    let bits = material.sampling_mode.x;
+    let mapping = bits & 3u;
+    let hex = (bits & SAMPLING_HEX) != 0u;
+    let per_metre = 1.0 / material.sampling[0].x;
+    let dwx = dpdx(world) * per_metre;
+    let dwy = dpdy(world) * per_metre;
+    let duvx = dpdx(uv0);
+    let duvy = dpdy(uv0);
+    let n = vertex_normal * inverseSqrt(max(dot(vertex_normal, vertex_normal), 1e-20));
+    taps.normal = n;
+    taps.world = mapping != 0u;
+    // The projections' weights: one for the mesh's UVs or a planar mapping, by the normal for
+    // triplanar (those under `skip_below` dropped).
+    var projections = vec3(0.0);
+    if (mapping == SAMPLING_PLANAR) {
+        projections[(bits >> 2u) & 3u] = 1.0;
+    } else if (mapping == SAMPLING_TRIPLANAR) {
+        projections = pow(abs(n), vec3(material.sampling[1].y));
+        projections /= max(projections.x + projections.y + projections.z, 1e-20);
+        projections = select(vec3(0.0), projections, projections >= vec3(material.sampling[1].z));
+        projections /= max(projections.x + projections.y + projections.z, 1e-20);
+    }
+    for (var projection = 0u; projection < 3u; projection++) {
+        var uv = uv0;
+        var dx = duvx;
+        var dy = duvy;
+        var weight = 1.0;
+        if (mapping != 0u) {
+            weight = projections[projection];
+            if (weight <= 0.0) {
+                continue;
+            }
+            uv = sampling_project(world, projection) * per_metre;
+            dx = sampling_project(dwx, projection);
+            dy = sampling_project(dwy, projection);
+        }
+        if (hex) {
+            sampling_hex(&taps, uv, dx, dy, weight, projection);
+        } else {
+            sampling_push(&taps, uv, dx, dy, vec2(1.0, 0.0), weight, projection);
+        }
+        if (mapping == 0u) {
+            break;
+        }
+    }
+    return taps;
+}
+
+// One map through the reads, weighted.
+fn sampling_read(t: texture_2d<f32>, s: sampler, taps: ptr<function, SamplingTaps>) -> vec4<f32> {
+    var sum = vec4(0.0);
+    for (var i = 0u; i < (*taps).count; i++) {
+        sum += (*taps).weight[i] * textureSampleGrad(t, s, (*taps).uv[i], (*taps).dx[i], (*taps).dy[i]);
+    }
+    return sum;
+}
+
+// The base colour texture through the reads (white without one). Hex tiling weighs each copy by
+// its luminance or height here (`material::sampling::blend_weights`), within its projection, and
+// the other maps then read with those weights; the height-weighted texture's alpha is 1.
+fn sampling_base_color(taps: ptr<function, SamplingTaps>) -> vec4<f32> {
+    if ((material.flags & MATERIAL_BASE_COLOR_TEXTURE) == 0u) {
+        return vec4(1.0);
+    }
+    let bits = material.sampling_mode.x;
+    if ((bits & SAMPLING_HEX) == 0u) {
+        return sampling_read(base_color_texture, base_color_sampler, taps);
+    }
+    let height = (bits & SAMPLING_HEIGHT_ALPHA) != 0u;
+    var colors: array<vec4<f32>, SAMPLING_MAX_TAPS>;
+    var before = vec3(0.0);
+    var after = vec3(0.0);
+    for (var i = 0u; i < (*taps).count; i++) {
+        let c = textureSampleGrad(
+            base_color_texture, base_color_sampler, (*taps).uv[i], (*taps).dx[i], (*taps).dy[i]);
+        colors[i] = c;
+        let detail = select(dot(c.rgb, vec3(0.299, 0.587, 0.114)), c.a, height);
+        let p = (*taps).projection[i];
+        before[p] += (*taps).weight[i];
+        (*taps).weight[i] *= 0.4 + 0.6 * detail;
+        after[p] += (*taps).weight[i];
+    }
+    var sum = vec4(0.0);
+    for (var i = 0u; i < (*taps).count; i++) {
+        let p = (*taps).projection[i];
+        (*taps).weight[i] *= before[p] / max(after[p], 1e-20);
+        sum += (*taps).weight[i] * colors[i];
+    }
+    if (height) {
+        sum.a = 1.0;
+    }
+    return sum;
+}
+
+// The normal map through the reads, each copy's xy turned back by its rotation: for the mesh's
+// UVs a tangent-space normal in `Nt`; for world mappings `Nt.z` and, in `tangential`, the xy
+// parts in the world along each projection's u and v on the surface (their surface gradients'
+// directions), so no tangents are needed.
+fn sampling_normal(m: ptr<function, MaterialSample>, taps: ptr<function, SamplingTaps>) {
+    var Nt = vec3(0.0);
+    var tangential = vec3(0.0);
+    let n = (*taps).normal;
+    for (var i = 0u; i < (*taps).count; i++) {
+        let t = textureSampleGrad(
+            normal_map_texture, normal_map_sampler, (*taps).uv[i], (*taps).dx[i], (*taps).dy[i]
+        ).rgb * 2.0 - 1.0;
+        let r = (*taps).rot[i];
+        let xy = vec2(r.x * t.x + r.y * t.y, -r.y * t.x + r.x * t.y);
+        let w = (*taps).weight[i];
+        if ((*taps).world) {
+            let axes = sampling_axes((*taps).projection[i]);
+            let T = axes[0] - n * dot(n, axes[0]);
+            let B = axes[1] - n * dot(n, axes[1]);
+            let T_unit = T * inverseSqrt(max(dot(T, T), 1e-12));
+            let B_unit = B * inverseSqrt(max(dot(B, B), 1e-12));
+            tangential += w * (xy.x * T_unit + xy.y * B_unit);
+            Nt.z += w * t.z;
+        } else {
+            Nt += w * vec3(xy, t.z);
+        }
+    }
+    (*m).Nt = Nt;
+    (*m).Nw = tangential;
+}
+
+// `sample_material` through the material's sampling.
+fn sample_material_sampled(in: VertexOut) -> MaterialSample {
+    var m: MaterialSample;
+    var taps = sampling_taps(in.world, in.normal, in.uv);
+    m.world_mapped = taps.world;
+    m.base_color = in.color * material.base_color * sampling_base_color(&taps);
+    if ((material.sampling_mode.x & SAMPLING_MACRO) != 0u) {
+        let k = material.sampling[1].w;
+        let strength = material.sampling[2].x;
+        let variation = sampling_fbm(in.world.xz / k, material.sampling_mode.y + 999u);
+        m.base_color = vec4(m.base_color.rgb * (1.0 + strength * variation), m.base_color.a);
+    }
+    m.emissive = material.emissive.rgb;
+    if ((material.flags & MATERIAL_EMISSIVE_TEXTURE) != 0u) {
+        m.emissive *= sampling_read(emissive_texture, emissive_sampler, &taps).rgb;
+    }
+    m.metallic = material.metallic;
+    m.perceptual_roughness = material.perceptual_roughness;
+    if ((material.flags & MATERIAL_METALLIC_ROUGHNESS_TEXTURE) != 0u) {
+        let mr = sampling_read(metallic_roughness_texture, metallic_roughness_sampler, &taps);
+        m.perceptual_roughness *= mr.g;
+        m.metallic *= mr.b;
+    }
+    m.reflectance = material.reflectance;
+    m.diffuse_occlusion = 1.0;
+    if ((material.flags & MATERIAL_OCCLUSION_TEXTURE) != 0u) {
+        m.diffuse_occlusion = sampling_read(occlusion_texture, occlusion_sampler, &taps).r;
+    }
+    if ((material.flags & MATERIAL_NORMAL_MAP) != 0u) {
+        sampling_normal(&m, &taps);
     }
     if ((material.flags & MATERIAL_WEAR) != 0u) {
         apply_wear(&m, in);
@@ -1135,6 +1512,9 @@ fn lit_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locat
 // materials flip it on back faces and apply their normal map like `shade`, but do not
 // renormalise an unmapped one; unlit ones write the vertex normal.
 fn prepass_normal(in: VertexOut, is_front: bool) -> vec4<f32> {
+    if ((material.flags & (MATERIAL_SAMPLING | MATERIAL_UNLIT)) == MATERIAL_SAMPLING) {
+        return vec4(sampled_normal(in, is_front) * 0.5 + vec3(0.5), 1.0);
+    }
     var Nt = vec3(0.0);
     if ((material.flags & MATERIAL_NORMAL_MAP) != 0u) {
         Nt = textureSample(normal_map_texture, normal_map_sampler, in.uv).rgb * 2.0 - 1.0;
@@ -1160,6 +1540,31 @@ fn prepass_normal(in: VertexOut, is_front: bool) -> vec4<f32> {
     return vec4(normal * 0.5 + vec3(0.5), 1.0);
 }
 
+// A sampled material's shading normal (#263), as `shade` computes it.
+fn sampled_normal(in: VertexOut, is_front: bool) -> vec3<f32> {
+    let m = sample_material_sampled(in);
+    let double_sided = (material.flags & MATERIAL_DOUBLE_SIDED) != 0u;
+    let has_tangents = instances[in.instance].flags.x != 0u;
+    let normal_map = (material.flags & MATERIAL_NORMAL_MAP) != 0u;
+    var world_normal = in.normal;
+    if (double_sided && !is_front && ((!has_tangents && !normal_map) || m.world_mapped)) {
+        world_normal = -world_normal;
+    }
+    if (m.world_mapped && normal_map) {
+        return normalize(m.Nw + m.Nt.z * world_normal);
+    }
+    if (has_tangents && normal_map) {
+        let T = in.tangent.xyz;
+        let B = in.tangent.w * cross(world_normal, T);
+        var Nt = m.Nt;
+        if (double_sided && !is_front) {
+            Nt = -Nt;
+        }
+        return normalize(Nt.x * T + Nt.y * B + Nt.z * world_normal);
+    }
+    return world_normal;
+}
+
 @fragment
 fn prepass_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     return prepass_normal(in, is_front);
@@ -1168,7 +1573,7 @@ fn prepass_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location
 // Alpha-masked materials cut out like the main pass (vertex colour × material × texture).
 @fragment
 fn prepass_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    let alpha = in.color.a * textured_base_color(in.uv).a;
+    let alpha = in.color.a * coverage_base_color(in.uv, in.world, in.normal).a;
     let normal = prepass_normal(in, is_front);
     if (alpha < material.alpha_cutoff) {
         discard;
@@ -1185,9 +1590,11 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
     let normal_mapped = has_tangents && (material.flags & MATERIAL_NORMAL_MAP) != 0u;
 
     // Bevy `prepare_world_normal`: back faces of double-sided materials flip the normal, unless
-    // the mesh has tangents or the material a normal map (then the normal map flips it).
+    // the mesh has tangents or the material a normal map (then the normal map flips it); a
+    // world-mapped one (#263) flips it as well and keeps its tangential part.
     var world_normal = in.normal;
-    if (double_sided && !is_front && !has_tangents && (material.flags & MATERIAL_NORMAL_MAP) == 0u) {
+    let unmapped = !has_tangents && (material.flags & MATERIAL_NORMAL_MAP) == 0u;
+    if (double_sided && !is_front && (unmapped || m.world_mapped)) {
         world_normal = -world_normal;
     }
 
@@ -1196,7 +1603,9 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
         color = m.base_color;
     } else {
         var N = normalize(world_normal);
-        if (normal_mapped) {
+        if (m.world_mapped && (material.flags & MATERIAL_NORMAL_MAP) != 0u) {
+            N = normalize(m.Nw + m.Nt.z * world_normal);
+        } else if (normal_mapped) {
             // Bevy `calculate_tbn_mikktspace` + `apply_normal_mapping`: no renormalisation or
             // Gram-Schmidt before the map is applied.
             let T = in.tangent.xyz;

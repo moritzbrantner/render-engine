@@ -143,6 +143,264 @@ pub struct StandardMaterial {
     /// Ages the material from a wear mask (#215; `None`, the default, draws it exactly as
     /// without).
     pub wear: Option<Wear>,
+    /// How its textures are mapped and tiled (#263; `None`, the default, samples every map once
+    /// at `TEXCOORD_0`, exactly as without): world-space mapping, stochastic hex tiling and macro
+    /// variation that break up a ground texture's visible repeat.
+    pub sampling: Option<Sampling>,
+}
+
+/// Non-repetitive material sampling (#263): where the textures are read from
+/// ([`Mapping`]), whether each read blends randomly offset and rotated copies so the texture no
+/// longer repeats on a lattice ([`Stochastic`]), and a slow world-space tint on top
+/// ([`MacroVariation`]). Every map of the material (base colour, emissive, metallic-roughness,
+/// occlusion, normal) follows the same taps and weights, and so do alpha-masked shadows and the
+/// ambient occlusion prepass. The consumer passes the parameters; asset-tooling's kit metadata
+/// will supply per-material defaults (asset-tooling#951).
+///
+/// The choice is per material and explicit: stochastic tiling suits stochastic materials (grass,
+/// dirt, gravel, rock, sand) and cuts the stones, boards and yarn of structured ones (cobbles,
+/// planks, weaves), which keep [`Stochastic::None`]. [`Sampling::default`] is all off, the same
+/// frames as `None`.
+///
+/// The lattice and the macro noise are hashed with integer-only `pcg3d` ([`sampling::pcg3d`])
+/// keyed by the lattice cell in the mapping's space and the material's seed, so a world-space
+/// mapping is continuous across instances and terrain chunks; under [`Mapping::Uv0`] the lattice
+/// follows each mesh's UVs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sampling {
+    pub mapping: Mapping,
+    pub stochastic: Stochastic,
+    pub macro_variation: MacroVariation,
+}
+
+impl Sampling {
+    /// Whether it samples as `None` does: `Uv0`, no stochastic tiling and no macro variation.
+    pub fn is_plain(&self) -> bool {
+        self.mapping == Mapping::Uv0
+            && self.stochastic == Stochastic::None
+            && self.macro_variation == MacroVariation::None
+    }
+}
+
+/// A world axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Axis {
+    X,
+    #[default]
+    Y,
+    Z,
+}
+
+/// Where a material's textures are read from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Mapping {
+    /// The mesh's `TEXCOORD_0`, as without sampling; normal maps use the mesh's tangents.
+    #[default]
+    Uv0,
+    /// World position projected along `up` (`Y`: u = x, v = z, as a ground plane's UVs in
+    /// metres), one texture repeat every `metres_per_tile` (asset-tooling's kit metadata calls it
+    /// `metresPerTile`). Needs no UVs or tangents: normal maps are applied in the tangent frame
+    /// of the projection's u and v on the surface (their surface gradients). Steep faces smear
+    /// along `up`.
+    WorldPlanar { up: Axis, metres_per_tile: f32 },
+    /// World position projected along all three axes (u, v: z and −y along x, x and z along y, x
+    /// and −y along z), blended by the surface normal's components raised to `sharpness` (4 is
+    /// usual), every `metres_per_tile`. A projection whose blend weight is below `skip_below` is
+    /// not sampled (the others renormalise): flat ground costs one projection. Needs no UVs or
+    /// tangents, like [`Mapping::WorldPlanar`].
+    Triplanar {
+        metres_per_tile: f32,
+        sharpness: f32,
+        skip_below: f32,
+    },
+}
+
+/// Whether reads blend randomly placed copies of the texture.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Stochastic {
+    /// One read per map (per projection), repeating strictly.
+    #[default]
+    None,
+    /// Hex tiling (Mikkelsen 2022, "Practical Real-Time Hex-Tiling", JCGT 11).
+    Hex(HexTiling),
+}
+
+/// Hex tiling's parameters (#263): each read blends the three vertices of the triangle lattice
+/// cell it falls in, each a copy of the texture offset and rotated at random (hashed from the
+/// vertex and [`HexTiling::seed`]), weighted by the barycentric position sharpened by
+/// [`HexTiling::contrast`] and [`HexTiling::exponent`] and by each copy's luminance or height, so
+/// the brighter or higher detail wins at the seams instead of a soft cross-fade. Reads use
+/// `textureSampleGrad` with the copy's rotated derivatives, so mipmapping and anisotropic
+/// filtering stay correct; tangent-space normals are rotated back by each copy's angle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HexTiling {
+    /// The lattice's size in texture repeats (hexagons ≈ 0.58 of it across). 1 keeps the
+    /// texture's identity; smaller cells chop its features, larger ones bring duplicates back
+    /// (shader-lab#42, experiment 1b).
+    pub scale: f32,
+    pub rotation: HexRotation,
+    pub weight: HexWeight,
+    /// How sharply each copy's weight falls off towards its cell's edge (Mikkelsen's 7).
+    pub exponent: f32,
+    /// Mikkelsen's fall-off contrast in (0, 1): 0.5 leaves the barycentric weights as they
+    /// are, more sharpens them (0.6).
+    pub contrast: f32,
+    /// Copies whose share of the weight is below this are not read (1e-3): most pixels then
+    /// read one or two copies instead of three, for about half of hex tiling's extra cost.
+    pub skip_below: f32,
+    /// Decorrelates materials and layers that would otherwise pick the same offsets.
+    pub seed: u32,
+}
+
+impl Default for HexTiling {
+    /// The research defaults (shader-lab#42): 1 repeat, free rotation, luminance weighted,
+    /// exponent 7, contrast 0.6, copies under 1e-3 skipped, seed 0.
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            rotation: HexRotation::Free,
+            weight: HexWeight::Luminance,
+            exponent: 7.0,
+            contrast: 0.6,
+            skip_below: 1e-3,
+            seed: 0,
+        }
+    }
+}
+
+/// How hex tiling's copies are rotated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HexRotation {
+    /// Any angle: isotropic materials (grass, gravel, rock).
+    #[default]
+    Free,
+    /// 0° or 180°: directional materials whose grain must keep its direction (bark, rippled
+    /// sand).
+    Flip,
+    /// Offsets only.
+    None,
+}
+
+/// What weighs hex tiling's copies against each other at the seams.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HexWeight {
+    /// The base colour's luminance: the brighter detail wins.
+    #[default]
+    Luminance,
+    /// The base colour texture's alpha as height (asset-tooling's terrain kits keep height
+    /// there): the higher detail wins. The texture's alpha is then height only; the material's
+    /// alpha is its base colour's and the vertex colour's.
+    HeightAlpha,
+}
+
+/// A slow, world-space variation of the base colour on top of the texture.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum MacroVariation {
+    #[default]
+    None,
+    /// ALU value noise (four octaves) over world x and z: the base colour is scaled by up to
+    /// 1 ± `strength` with features about `scale_m` metres across. 9 m at 0.18 is the research
+    /// default (`MacroVariation::NOISE`). Needs no texture.
+    Noise { scale_m: f32, strength: f32 },
+}
+
+impl MacroVariation {
+    /// 9 m at ±18 % (shader-lab#42).
+    pub const NOISE: Self = Self::Noise {
+        scale_m: 9.0,
+        strength: 0.18,
+    };
+}
+
+/// The sampling's integer hash and lattice on the CPU (#263): the numbers `lit.wgsl` and
+/// three-lighting's GLSL compute, for consumers that place by them and for tests.
+pub mod sampling {
+    use glam::{IVec2, Vec2, Vec3};
+
+    /// pcg3d (Jarzynski & Olano 2020, "Hash Functions for GPU Rendering", JCGT 9(3)):
+    /// integer-only, so bit-exact on every backend, unlike `fract(sin(…))`.
+    pub const fn pcg3d(v: [u32; 3]) -> [u32; 3] {
+        let mut x = v[0].wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let mut y = v[1].wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let mut z = v[2].wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        x = x.wrapping_add(y.wrapping_mul(z));
+        y = y.wrapping_add(z.wrapping_mul(x));
+        z = z.wrapping_add(x.wrapping_mul(y));
+        x ^= x >> 16;
+        y ^= y >> 16;
+        z ^= z >> 16;
+        x = x.wrapping_add(y.wrapping_mul(z));
+        y = y.wrapping_add(z.wrapping_mul(x));
+        z = z.wrapping_add(x.wrapping_mul(y));
+        [x, y, z]
+    }
+
+    /// A lattice cell's three uniform numbers in [0, 1) under `salt` (the top 24 bits of each).
+    pub fn hash3(cell: IVec2, salt: u32) -> Vec3 {
+        let h = pcg3d([cell.x as u32, cell.y as u32, salt]);
+        Vec3::new((h[0] >> 8) as f32, (h[1] >> 8) as f32, (h[2] >> 8) as f32) / 16_777_216.0
+    }
+
+    /// The triangle lattice cell `uv` (in texture repeats, over the lattice scale) falls in:
+    /// its barycentric weights and its three vertices.
+    pub fn tri_grid(uv: Vec2) -> (Vec3, [IVec2; 3]) {
+        let uv = uv * 3.464_101_6;
+        let sk = Vec2::new(uv.x - 0.577_350_3 * uv.y, 1.154_700_5 * uv.y);
+        let b = sk.floor().as_ivec2();
+        let f = sk - sk.floor();
+        let z = 1.0 - f.x - f.y;
+        if z > 0.0 {
+            (
+                Vec3::new(z, f.y, f.x),
+                [b, b + IVec2::new(0, 1), b + IVec2::new(1, 0)],
+            )
+        } else {
+            (
+                Vec3::new(-z, 1.0 - f.y, 1.0 - f.x),
+                [b + IVec2::ONE, b + IVec2::new(1, 0), b + IVec2::new(0, 1)],
+            )
+        }
+    }
+
+    /// Mikkelsen's `Gain3`: barycentric weights sharpened (`contrast` > 0.5) or softened, summing
+    /// to 1.
+    pub fn gain3(w: Vec3, contrast: f32) -> Vec3 {
+        let k = (1.0 - contrast).ln() / 0.5f32.ln();
+        let g = |x: f32| {
+            let s = if x >= 0.5 { 2.0 } else { 0.0 };
+            let m = 2.0 * (1.0 - s);
+            0.5 * s + 0.25 * m * (s + x * m).max(0.0).powf(k)
+        };
+        let r = Vec3::new(g(w.x), g(w.y), g(w.z));
+        r / (r.x + r.y + r.z)
+    }
+
+    /// The share of each copy before the luminance or height weighting:
+    /// `gain3(w, contrast)^exponent`, normalised, with copies under `skip_below` dropped and the
+    /// rest renormalised. The shader reads only the copies with a weight.
+    pub fn hex_weights(w: Vec3, contrast: f32, exponent: f32, skip_below: f32) -> Vec3 {
+        let g = gain3(w, contrast);
+        let p = Vec3::new(g.x.powf(exponent), g.y.powf(exponent), g.z.powf(exponent));
+        let p = p / (p.x + p.y + p.z);
+        let kept = Vec3::select(p.cmpge(Vec3::splat(skip_below)), p, Vec3::ZERO);
+        kept / (kept.x + kept.y + kept.z)
+    }
+
+    /// The final blend: `shares` (from [`hex_weights`]) times each copy's detail factor,
+    /// `0.4 + 0.6 × luminance` (or height), normalised.
+    pub fn blend_weights(shares: Vec3, detail: Vec3) -> Vec3 {
+        let w = shares * (Vec3::splat(0.4) + 0.6 * detail);
+        let sum = w.x + w.y + w.z;
+        if sum > 0.0 { w / sum } else { shares }
+    }
+
+    /// A copy's tangent-space normal `n` read with the copy turned by `angle` (radians), turned
+    /// back into the unrotated texture's frame, as the shader does.
+    pub fn rotate_back(n: Vec3, angle: f32) -> Vec3 {
+        let (s, c) = angle.sin_cos();
+        // The copy reads at R·uv; its xy is in that frame: Rᵀ brings it back.
+        Vec3::new(c * n.x + s * n.y, -s * n.x + c * n.y, n.z)
+    }
 }
 
 /// How a material ages from its texture's wear mask (#215): asset-tooling's Outpost kit wear
@@ -278,6 +536,7 @@ impl Default for StandardMaterial {
             double_sided: false,
             unlit: false,
             wear: None,
+            sampling: None,
         }
     }
 }
