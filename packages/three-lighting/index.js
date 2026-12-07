@@ -613,6 +613,7 @@ export function specularAntiAliasingRoughness(perceptualRoughness, normalChange,
 
 /** Bevy `AlphaMode`: 'opaque', 'mask' (with `alphaCutoff`) or 'blend'. */
 const ALPHA_MODES = ['opaque', 'mask', 'blend'];
+const BACK_FACE_NORMALS = ['flip', 'keep', 'mirror'];
 
 const TEXTURE_DEFINES = {
   baseColorTexture: 'LIT_BASE_COLOR_TEXTURE',
@@ -648,12 +649,14 @@ export class LitMaterial extends ShaderMaterial {
     alphaMode = 'opaque',
     alphaCutoff = 0.5,
     doubleSided = false,
+    backFaceNormals = 'flip',
     unlit = false,
     wear = null,
     sampling = null,
     specularAntiAliasing = null,
   } = {}) {
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
+    if (!BACK_FACE_NORMALS.includes(backFaceNormals)) throw new Error(`unknown backFaceNormals ${backFaceNormals}`);
     const textures = { baseColorTexture, emissiveTexture, metallicRoughnessTexture, normalMapTexture, occlusionTexture };
     const defines = { ...NO_LOCAL_LIGHTS };
     for (const [name, define] of Object.entries(TEXTURE_DEFINES)) {
@@ -662,6 +665,9 @@ export class LitMaterial extends ShaderMaterial {
     if (alphaMode === 'mask') defines.LIT_ALPHA_MASK = '';
     if (alphaMode === 'blend') defines.LIT_ALPHA_BLEND = '';
     if (doubleSided) defines.LIT_DOUBLE_SIDED = '';
+    // Kept or mirrored back faces (#278); flipped ones need no define.
+    if (doubleSided && backFaceNormals === 'keep') defines.LIT_BACK_FACE_KEEP = '';
+    if (doubleSided && backFaceNormals === 'mirror') defines.LIT_BACK_FACE_MIRROR = '';
     if (unlit) defines.LIT_UNLIT = '';
     if (wear) {
       if (!(wear.kind in WEAR_KINDS)) throw new Error(`unknown wear kind ${wear.kind}`);
@@ -716,6 +722,7 @@ export class LitMaterial extends ShaderMaterial {
     this.toneMapped = false;
     this.alphaMode = alphaMode;
     this.doubleSided = doubleSided;
+    this.backFaceNormals = backFaceNormals;
     this.unlit = unlit;
     this.wearKind = wear ? wear.kind : null;
     this.sampling = sampled;

@@ -209,6 +209,10 @@ upgrade that changes a default shows up as a deliberate scenario change:
   `NoFrustumCulling` (they are always in view). Mesh streams are split (positions, normals,
   surface attributes, joints and weights) so a CPU-side pose can rewrite positions and normals
   alone; Bevy interleaves, which does not change the image;
+- foliage back faces (#278): `foliage_cards_flip` gives Bevy `double_sided: true` and
+  `cull_mode: None`, `foliage_cards_keep` (`BackFaceNormals::Keep`) `double_sided: false` with
+  `cull_mode: None`, which draws back faces without flipping their normals. Bevy has no mirrored
+  mode;
 - HUD overlay (#101): `hud_overlay` draws `sun_shadows` with `Scene::overlay` as Bevy UI
   `Node`s (`PositionType::Absolute`, `Val::Px` position and size, a linear `BackgroundColor`,
   `UiTargetCamera` on the scenario's camera, `GlobalZIndex` in list order) with

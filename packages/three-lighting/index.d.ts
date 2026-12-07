@@ -388,6 +388,12 @@ export interface LitMaterialParameters {
   alphaCutoff?: number;
   /** Draws back faces too, with the normal flipped (glTF `doubleSided`). */
   doubleSided?: boolean;
+  /**
+   * How a double-sided material's back faces shade (render-engine `BackFaceNormals`, #278):
+   * 'flip' (default, Bevy), 'keep' the authored normal (foliage cards), or 'mirror' it through
+   * the face's plane.
+   */
+  backFaceNormals?: BackFaceNormals;
   /** Outputs the base colour as is, without lighting or exposure (glTF `KHR_materials_unlit`). */
   unlit?: boolean;
   /** Ages the material from a wear mask (#215); none by default. */
@@ -425,6 +431,7 @@ export class LitMaterial extends ShaderMaterial {
   readonly isLitMaterial: true;
   readonly alphaMode: AlphaMode;
   readonly doubleSided: boolean;
+  readonly backFaceNormals: BackFaceNormals;
   readonly unlit: boolean;
   /** The wear mask's kind, or null without wear. */
   readonly wearKind: import('./wear.js').WearKind | null;
@@ -433,6 +440,9 @@ export class LitMaterial extends ShaderMaterial {
   /** The specular anti-aliasing parameters, or null without it. */
   readonly specularAntiAliasing: { variance: number; threshold: number } | null;
 }
+
+/** A double-sided LitMaterial's back-face normals (render-engine `BackFaceNormals`, #278). */
+export type BackFaceNormals = 'flip' | 'keep' | 'mirror';
 
 /** Which plane a WaterMaterial's ripples and current live in (render-engine `FlowSpace`). */
 export type FlowSpace = 'world' | 'uv';

@@ -29,6 +29,7 @@ pub fn find(name: &str) -> Option<Scenario> {
     all.extend(scenarios::sky_day_cycle());
     all.extend(scenarios::bloom());
     all.extend(scenarios::ssao());
+    all.extend(scenarios::foliage_cards());
     all.into_iter().find(|s| s.name == name)
 }
 
