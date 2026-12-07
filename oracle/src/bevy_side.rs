@@ -849,6 +849,7 @@ impl SceneSet<'_, '_> {
                             EngineAlphaMode::Opaque => AlphaMode::Opaque,
                             EngineAlphaMode::Mask(cutoff) => AlphaMode::Mask(cutoff),
                             EngineAlphaMode::Blend => AlphaMode::Blend,
+                            EngineAlphaMode::AlphaToCoverage => AlphaMode::AlphaToCoverage,
                         },
                         // Kept back faces (#278): both faces drawn, the normal not flipped.
                         double_sided: mat.double_sided

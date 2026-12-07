@@ -37,14 +37,25 @@ pub(super) fn shadow_pipeline_index(
     ((vertex as usize * 2 + usize::from(local)) * FACE_VARIANTS + face) * 2 + usize::from(masked)
 }
 
-/// Index into `Renderer::lit_pipelines`, in the order `Renderer::new` creates them.
-pub(super) fn lit_pipeline_index(vertex: VertexKind, face: usize, phase: Phase) -> usize {
-    let phase = match phase {
+/// The main pass's pipelines per vertex kind and face variant: opaque, masked, blended and
+/// alpha-to-coverage (#276).
+pub(super) const LIT_SLOTS: usize = 4;
+
+/// Index into `Renderer::lit_pipelines`, in the order `Renderer::new` creates them; `coverage`
+/// picks the alpha-to-coverage pipeline for a masked draw whose material asks for it.
+pub(super) fn lit_pipeline_index(
+    vertex: VertexKind,
+    face: usize,
+    phase: Phase,
+    coverage: bool,
+) -> usize {
+    let slot = match phase {
         Phase::Opaque => 0,
+        Phase::Mask if coverage => 3,
         Phase::Mask => 1,
         _ => 2,
     };
-    (vertex as usize * FACE_VARIANTS + face) * 3 + phase
+    (vertex as usize * FACE_VARIANTS + face) * LIT_SLOTS + slot
 }
 
 pub(super) fn primitive(face: usize) -> wgpu::PrimitiveState {

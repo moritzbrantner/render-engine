@@ -10,7 +10,7 @@ use super::{
     viewport::{Draw, Phase, SHADOW_VIEW_STRIDE, Targets, Viewport},
     warm_up::LazyPipelines,
 };
-use crate::world::World;
+use crate::{material::AlphaMode, world::World};
 use std::ops::Range;
 
 /// Where a frame writes GPU timestamps: a begin and an end query per pass, in pass order from
@@ -269,7 +269,8 @@ impl Renderer {
                     plane.draws.clone(),
                     Phase::Opaque..Phase::Water,
                     false,
-                    |d: &Draw| lit_pipeline_index(d.vertex, d.face ^ 1, d.phase),
+                    // Single-sampled: alpha-to-coverage materials cut out like masked ones.
+                    |d: &Draw| lit_pipeline_index(d.vertex, d.face ^ 1, d.phase, false),
                 );
             }
         }
@@ -291,7 +292,11 @@ impl Renderer {
         let soft = viewport.particles.soft();
         let last = if soft { Resolve::Keep } else { Resolve::Hdr };
         let clear_color = viewport.clear_color;
-        let lit_index = |d: &Draw| lit_pipeline_index(d.vertex, d.face, d.phase);
+        let lit_index = |d: &Draw| {
+            let coverage = d.phase == Phase::Mask
+                && world.material(d.material).material.alpha_mode == AlphaMode::AlphaToCoverage;
+            lit_pipeline_index(d.vertex, d.face, d.phase, coverage)
+        };
         let (lit_pipelines, water_pipelines, cluster_group) = match &viewport.clustered {
             Some(c) => (
                 &*c.pipelines,

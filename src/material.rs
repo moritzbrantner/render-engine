@@ -106,6 +106,13 @@ pub enum AlphaMode {
     /// front by instance origin, without depth writes. Casts shadows at the material's
     /// `blend_shadow_alpha_cutoff` (default 0.05, like Bevy).
     Blend,
+    /// Alpha-to-coverage under the main pass's 4× MSAA (#276; Bevy `AlphaToCoverage`): the alpha,
+    /// sharpened around 0.5 by its screen-space derivative (Golus 2017), sets how many of a
+    /// pixel's samples the fragment covers, so leaf and grass edges are anti-aliased instead of
+    /// hard and shimmering; drawn with the masked ones, depth written. Shadows and the SSAO
+    /// prepass cut out below 0.05 like Bevy's; single-sampled passes (the water reflections)
+    /// cut out at 0.5, as Bevy does without MSAA.
+    AlphaToCoverage,
 }
 
 /// A metallic-roughness PBR material (Bevy `StandardMaterial`, the subset glTF core uses). Every

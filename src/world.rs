@@ -256,6 +256,8 @@ pub(crate) mod flags {
     pub const WIND: u32 = 1 << 16;
     /// Its branch and leaf weights come from the vertex colour.
     pub const WIND_VERTEX_COLOR: u32 = 1 << 17;
+    /// [`AlphaMode::AlphaToCoverage`] (#276), with [`ALPHA_MASK`].
+    pub const ALPHA_TO_COVERAGE: u32 = 1 << 18;
 }
 
 /// `MaterialUniform::sampling_mode.x` (mirrored in `lit.wgsl`'s `SAMPLING_*`): the mapping in
@@ -1531,6 +1533,11 @@ impl World {
             AlphaMode::Blend => {
                 f |= flags::ALPHA_BLEND;
                 m.blend_shadow_alpha_cutoff
+            }
+            // Bevy's: the main pass sharpens around 0.5, its prepasses cut out at 0.05.
+            AlphaMode::AlphaToCoverage => {
+                f |= flags::ALPHA_MASK | flags::ALPHA_TO_COVERAGE;
+                0.5
             }
         };
         let uniform = MaterialUniform {

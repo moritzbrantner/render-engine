@@ -396,6 +396,24 @@ impl Assets {
         self.textures.push(texture_data(&image, srgb, sampler));
         self.textures.len() - 1
     }
+
+    /// A texture from RGBA8 texels made in code, with the same mip chain as a loaded one.
+    pub fn add_rgba(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        srgb: bool,
+        sampler: Sampler,
+    ) -> usize {
+        let image = image::RgbaImage::from_raw(width, height, rgba).expect("width × height × 4");
+        self.textures.push(texture_data(
+            &image::DynamicImage::ImageRgba8(image),
+            srgb,
+            sampler,
+        ));
+        self.textures.len() - 1
+    }
 }
 
 /// Bevy's glTF loader sampler mapping (`texture_sampler`).
