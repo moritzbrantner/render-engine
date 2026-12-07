@@ -6,7 +6,9 @@
 // and `layouts`), so both browser backends draw the same content. Timed like
 // `render_engine_web::timing::frame_times`: 500 ms untimed, then batches of 64 frames between
 // waits, medians of the `Lighting.render` call and, with EXT_disjoint_timer_query_webgl2, of the
-// GPU time. Leaves the result in `globalThis.result`. ?frames=300
+// GPU time. Leaves the result in `globalThis.result`. ?frames=300; ?variant= and ?workload= limit
+// the run, ?anisotropy=1,4,8,16 (#262) and ?sampling=plain,macro,hex,hex_macro (#263) time each
+// texture anisotropy and material sampling mode, as the WebGPU page does.
 
 import {
   BufferAttribute,
@@ -28,7 +30,14 @@ const KIT = '/target/kits/procedural-materials/';
 const VARIANTS = ['default', '2048-normal', '1024'];
 const WARMUP_MS = 500;
 const BATCH = 64;
-const frames = Number(new URLSearchParams(location.search).get('frames') ?? 300);
+const query = new URLSearchParams(location.search);
+const frames = Number(query.get('frames') ?? 300);
+const only = (key, value) => !query.has(key) || query.get(key) === value;
+const LEVELS = (query.get('anisotropy') ?? '1').split(',').map(Number);
+// `examples/material_bench/scene.rs`'s `set_sampling` modes, on the swatches' UVs.
+const SAMPLING = { plain: null, macro: { macro: {} }, hex: { hex: {} }, hex_macro: { hex: {}, macro: {} } };
+const MODES = (query.get('sampling') ?? 'plain').split(',');
+for (const mode of MODES) if (!(mode in SAMPLING)) throw new Error(`unknown sampling mode ${mode}`);
 const median = (v) => (v.length ? [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)] : null);
 const round3 = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 1000) / 1000);
 
@@ -61,6 +70,7 @@ async function run() {
   const transcodes = [];
   const results = [];
   for (const variant of VARIANTS) {
+    if (!only('variant', variant)) continue;
     const doc = JSON.parse(layouts(kit, variant));
     const target = new WebGLRenderTarget(doc.width, doc.height, {
       type: UnsignedByteType,
@@ -94,23 +104,45 @@ async function run() {
           return [m.role, texture];
         }),
       );
-      const material = new LitMaterial({
-        metallic: 1,
-        perceptualRoughness: 1,
-        baseColorTexture: maps.baseColor,
-        normalMapTexture: maps.normal,
-        metallicRoughnessTexture: maps.orm,
-      });
-      return { geometry: g, material, bytes };
+      // One LitMaterial per sampling mode (its modes are compile-time defines).
+      const materials = new Map();
+      const material = (mode) => {
+        if (!materials.has(mode)) {
+          materials.set(
+            mode,
+            new LitMaterial({
+              metallic: 1,
+              perceptualRoughness: 1,
+              baseColorTexture: maps.baseColor,
+              normalMapTexture: maps.normal,
+              metallicRoughnessTexture: maps.orm,
+              sampling: SAMPLING[mode],
+            }),
+          );
+        }
+        return materials.get(mode);
+      };
+      return { geometry: g, maps, material, materials, bytes };
     });
     transcodes.push({ variant, encoding: 'rgba8', transcode_ms: round3(transcodeMs), upload_ms: round3(uploadMs) });
 
-    for (const w of doc.workloads) {
+    const runs = doc.workloads.flatMap((w) =>
+      only('workload', w.workload) ? MODES.flatMap((mode) => LEVELS.map((level) => ({ w, mode, level }))) : [],
+    );
+    for (const { w, mode, level } of runs) {
+      for (const p of parts) {
+        for (const t of Object.values(p.maps)) {
+          if (t.anisotropy !== level) {
+            t.anisotropy = level;
+            t.needsUpdate = true;
+          }
+        }
+      }
       const scene = new Scene();
       const byMaterial = new Map();
       for (const p of w.placements) byMaterial.set(p.material, [...(byMaterial.get(p.material) ?? []), p.matrix]);
       for (const [m, matrices] of byMaterial) {
-        const mesh = new InstancedMesh(parts[m].geometry, parts[m].material, matrices.length);
+        const mesh = new InstancedMesh(parts[m].geometry, parts[m].material(mode), matrices.length);
         matrices.forEach((matrix, i) => mesh.setMatrixAt(i, new Matrix4().fromArray(matrix)));
         mesh.frustumCulled = false;
         scene.add(mesh);
@@ -166,6 +198,8 @@ async function run() {
         encoding: 'rgba8',
         workload: w.workload,
         material: w.material,
+        anisotropy: level,
+        sampling: mode,
         instances: w.placements.length,
         draws: calls,
         texture_bytes: used.reduce((n, p) => n + p.bytes, 0),
@@ -182,8 +216,8 @@ async function run() {
     }
     for (const p of parts) {
       p.geometry.dispose();
-      for (const t of ['baseColorTexture', 'normalMapTexture', 'metallicRoughnessTexture']) p.material.uniforms[t].value?.dispose();
-      p.material.dispose();
+      for (const t of Object.values(p.maps)) t.dispose();
+      for (const m of p.materials.values()) m.dispose();
     }
     target.dispose();
   }
