@@ -4,7 +4,7 @@
 
 use render_engine::{
     glam::{Mat4, Quat, Vec2, Vec3, Vec4},
-    material::{AlphaMode, Sampler, StandardMaterial, TextureData},
+    material::{AlphaMode, BackFaceNormals, Sampler, StandardMaterial, TextureData},
     mesh::{MeshData, Shape},
     renderer::Renderer,
     scene::{OverlayImage, Scene},
@@ -38,6 +38,8 @@ pub struct Material {
     pub occlusion_texture: Option<usize>,
     pub alpha_mode: AlphaMode,
     pub double_sided: bool,
+    /// Bevy draws `Keep` as `double_sided: false` with `cull_mode: None`; it has no `Mirror`.
+    pub back_face_normals: BackFaceNormals,
     pub unlit: bool,
 }
 
@@ -58,6 +60,7 @@ impl Default for Material {
             occlusion_texture: None,
             alpha_mode: m.alpha_mode,
             double_sided: m.double_sided,
+            back_face_normals: m.back_face_normals,
             unlit: m.unlit,
         }
     }
@@ -80,6 +83,7 @@ impl Material {
             occlusion_texture: t(self.occlusion_texture),
             alpha_mode: self.alpha_mode,
             double_sided: self.double_sided,
+            back_face_normals: self.back_face_normals,
             unlit: self.unlit,
             ..StandardMaterial::default()
         }

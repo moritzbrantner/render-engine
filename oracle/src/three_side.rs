@@ -13,7 +13,7 @@
 use crate::content::{Assets, Geometry, MeshInstance};
 use crate::particles::{Driver, ParticleScenario, Spawn};
 use crate::scenarios::Scenario;
-use render_engine::material::AlphaMode;
+use render_engine::material::{AlphaMode, BackFaceNormals};
 use render_engine::mesh::MeshData;
 use render_engine::particles;
 use render_engine::scene::{FogFalloff, LightShadows, Scene, ShadowFilter, Tonemapping};
@@ -251,6 +251,11 @@ fn scene_document(
                     _ => 0.5,
                 },
                 "doubleSided": m.double_sided,
+                "backFaceNormals": match m.back_face_normals {
+                    BackFaceNormals::Flip => "flip",
+                    BackFaceNormals::Keep => "keep",
+                    BackFaceNormals::Mirror => "mirror",
+                },
                 "unlit": m.unlit,
             },
         }));

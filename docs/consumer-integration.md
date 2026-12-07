@@ -1566,6 +1566,13 @@ Structured materials (cobbles, planks) keep `Stochastic::None`. On the web:
 'height', seed: 7 }, macro: {} } })`. Evidence, cost and the field mapping:
 [Non-repetitive sampling](non-repetitive-sampling.md).
 
+## Foliage cards (#278)
+
+Grass and leaf cards whose authored normals point up or out of the plant keep them on their back
+faces with `back_face_normals: BackFaceNormals::Keep` (or `Mirror`) on a double-sided material;
+the default `Flip` is Bevy's and turns such cards dark on half their faces. On the web:
+`new LitMaterial({ doubleSided: true, backFaceNormals: 'keep' })`. See [Foliage](foliage.md).
+
 ## Not covered yet
 
 - Stars, clouds and moon phases: the sky is Bevy's clear atmosphere; the moon is a full disc.

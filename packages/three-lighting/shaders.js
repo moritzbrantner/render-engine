@@ -1097,7 +1097,17 @@ void main() {
 #endif
     bool hasTangents = vHasTangents > 0.5;
     vec3 worldNormal = vNormal;
-#if defined(LIT_DOUBLE_SIDED) && defined(LIT_SAMPLING_WORLD)
+#if defined(LIT_DOUBLE_SIDED) && defined(LIT_BACK_FACE_MIRROR)
+    // Mirrored back faces (#278): the vertex normal reflected through the face's plane, its
+    // geometric normal from the position's screen derivatives; a normal map applies unchanged.
+    vec3 faceNormal = cross(dFdx(vWorld), dFdy(vWorld));
+    float faceLength2 = dot(faceNormal, faceNormal);
+    if (!gl_FrontFacing && faceLength2 > 0.0) {
+        worldNormal = vNormal - (2.0 * dot(vNormal, faceNormal) / faceLength2) * faceNormal;
+    }
+#elif defined(LIT_DOUBLE_SIDED) && defined(LIT_BACK_FACE_KEEP)
+    // Kept back faces (#278): the authored normal and normal map as on the front.
+#elif defined(LIT_DOUBLE_SIDED) && defined(LIT_SAMPLING_WORLD)
     // A world-mapped material (#263) flips it too and keeps its tangential part.
     if (!gl_FrontFacing) {
         worldNormal = -worldNormal;
@@ -1124,7 +1134,7 @@ void main() {
         vec3 T = vTangent.xyz;
         vec3 B = vTangent.w * cross(worldNormal, T);
         vec3 Nt = m.Nt;
-#ifdef LIT_DOUBLE_SIDED
+#if defined(LIT_DOUBLE_SIDED) && !defined(LIT_BACK_FACE_KEEP) && !defined(LIT_BACK_FACE_MIRROR)
         if (!gl_FrontFacing) {
             Nt = -Nt;
         }

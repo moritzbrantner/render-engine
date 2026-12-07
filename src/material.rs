@@ -136,8 +136,13 @@ pub struct StandardMaterial {
     /// opaque silhouette. Does not change main-pass blending or opaque/masked shadows.
     pub blend_shadow_alpha_cutoff: f32,
     /// Draws back faces too, with the normal flipped (glTF `doubleSided`; Bevy `double_sided`
-    /// with `cull_mode: None`).
+    /// with `cull_mode: None`). [`Self::back_face_normals`] says how a back face's normal
+    /// differs from its front's.
     pub double_sided: bool,
+    /// How a [`Self::double_sided`] material's back faces shade (#278): flipped like Bevy (the
+    /// default), with the authored normal kept (foliage cards whose normals point up or out of
+    /// the plant), or mirrored through the face. Ignored on single-sided materials.
+    pub back_face_normals: BackFaceNormals,
     /// Outputs the base colour as is, without lighting or exposure (glTF `KHR_materials_unlit`).
     pub unlit: bool,
     /// Ages the material from a wear mask (#215; `None`, the default, draws it exactly as
@@ -151,6 +156,49 @@ pub struct StandardMaterial {
     /// default, shades as without): normal-mapped ground, rock and bark seen at a distance stop
     /// sparkling and shimmering as the camera moves.
     pub specular_anti_aliasing: Option<SpecularAntiAliasing>,
+}
+
+/// How the back faces of a double-sided material shade (#278), as engines offer for vegetation
+/// (HDRP's double-sided normal mode). Front faces are never changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BackFaceNormals {
+    /// The normal points out of the back face: the vertex normal is negated, or with a normal
+    /// map its tangent-space normal (Bevy `prepare_world_normal`, glTF `doubleSided`).
+    #[default]
+    Flip,
+    /// The authored normal as is, normal map included: both faces of a grass or leaf card shade
+    /// alike, by normals the asset points up or away from the plant's centre. What Bevy draws
+    /// with `double_sided: false` and `cull_mode: None`.
+    Keep,
+    /// The vertex normal reflected through the face's plane (from the screen derivatives of the
+    /// position): its part along the face's geometric normal flips, the part in the plane stays.
+    /// A card's upward-bent normal keeps leaning up on both faces while each face still faces
+    /// its viewer. A normal map applies unchanged around the mirrored normal.
+    Mirror,
+}
+
+impl BackFaceNormals {
+    /// The two bits `lit.wgsl` reads (`BACK_FACE_*`).
+    pub(crate) fn index(self) -> u32 {
+        match self {
+            Self::Flip => 0,
+            Self::Keep => 1,
+            Self::Mirror => 2,
+        }
+    }
+
+    /// A back face's vertex normal `n`, given the face's geometric normal `face` (either
+    /// orientation), before any normal map: the reference for `lit.wgsl`'s `facing_normal`.
+    pub fn back_face_normal(self, n: Vec3, face: Vec3) -> Vec3 {
+        match self {
+            Self::Flip => -n,
+            Self::Keep => n,
+            Self::Mirror => {
+                let g = face.normalize_or_zero();
+                n - 2.0 * n.dot(g) * g
+            }
+        }
+    }
 }
 
 /// Geometric specular anti-aliasing (#264; Kaplanyan et al. 2016, "Stable Specular Highlights",
@@ -589,6 +637,7 @@ impl Default for StandardMaterial {
             alpha_mode: AlphaMode::Opaque,
             blend_shadow_alpha_cutoff: 0.05,
             double_sided: false,
+            back_face_normals: BackFaceNormals::Flip,
             unlit: false,
             wear: None,
             sampling: None,

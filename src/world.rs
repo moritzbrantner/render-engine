@@ -188,6 +188,9 @@ pub(crate) mod flags {
     /// [`SpecularAntiAliasing`](crate::material::SpecularAntiAliasing) (#264): its variance and
     /// threshold are `MaterialUniform::sampling[2].yz`.
     pub const SPECULAR_AA: u32 = 8192;
+    /// A double-sided material's [`BackFaceNormals`](crate::material::BackFaceNormals) (#278),
+    /// two bits.
+    pub const BACK_FACE_SHIFT: u32 = 14;
 }
 
 /// `MaterialUniform::sampling_mode.x` (mirrored in `lit.wgsl`'s `SAMPLING_*`): the mapping in
@@ -1422,6 +1425,9 @@ impl World {
         ];
         if m.double_sided {
             f |= flags::DOUBLE_SIDED;
+            if water.is_none() {
+                f |= m.back_face_normals.index() << flags::BACK_FACE_SHIFT;
+            }
         }
         if let Some(w) = m.wear {
             f |= w.kind.index() << flags::WEAR_KIND_SHIFT;

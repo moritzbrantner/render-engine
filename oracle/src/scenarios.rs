@@ -41,10 +41,11 @@ pub enum Feature {
     Culling,
     Skinning,
     Overlay,
+    Foliage,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 10] = [
+    pub const ALL: [Feature; 11] = [
         Feature::Shadows,
         Feature::Tonemap,
         Feature::Ibl,
@@ -55,6 +56,7 @@ impl Feature {
         Feature::Culling,
         Feature::Skinning,
         Feature::Overlay,
+        Feature::Foliage,
     ];
 
     pub fn id(self) -> &'static str {
@@ -69,6 +71,7 @@ impl Feature {
             Feature::Culling => "culling",
             Feature::Skinning => "skinning",
             Feature::Overlay => "overlay",
+            Feature::Foliage => "foliage",
         }
     }
 
@@ -84,6 +87,7 @@ impl Feature {
             Feature::Culling => "Culling",
             Feature::Skinning => "Skinning",
             Feature::Overlay => "HUD overlay",
+            Feature::Foliage => "Foliage",
         }
     }
 
@@ -100,6 +104,7 @@ impl Feature {
             Feature::Culling => &[30],
             Feature::Skinning => &[36],
             Feature::Overlay => &[103],
+            Feature::Foliage => &[],
         }
     }
 
@@ -126,6 +131,7 @@ pub fn all() -> Vec<Scenario> {
     all.push(hud_overlay_shapes());
     all.extend(bloom());
     all.extend(ssao());
+    all.extend(foliage_cards());
     all
 }
 
@@ -1247,6 +1253,119 @@ pub fn ssao_settings(name: &str) -> Option<AmbientOcclusion> {
         }),
         _ => None,
     }
+}
+
+/// `foliage_cards_keep` and `foliage_cards_flip` (#278): grass tufts of three crossed,
+/// double-sided blade cards whose authored normals all point up (as asset kits author grass so
+/// it shades like the ground), backlit by a low sun. Kept back faces shade like the fronts
+/// (Bevy: `double_sided: false`, `cull_mode: None`); flipped ones, Bevy's `double_sided`, turn
+/// the up normal down and render the camera-facing halves dark.
+pub fn foliage_cards() -> [Scenario; 2] {
+    use render_engine::material::BackFaceNormals;
+    let mut blade = render_engine::mesh::MeshData::default();
+    for k in 0..3 {
+        let (s, c) = (k as f32 * 60f32.to_radians()).sin_cos();
+        let side = Vec3::new(c, 0.0, s);
+        let base = blade.positions.len() as u32;
+        for (x, y) in [(-0.14, 0.0), (0.14, 0.0), (0.03, 0.85), (-0.03, 0.85)] {
+            blade.positions.push(side * x + Vec3::Y * y);
+            blade.normals.push(Vec3::Y);
+            blade.uvs.push(Vec2::new(x + 0.5, 1.0 - y));
+        }
+        blade.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+    }
+    let mut assets = Assets::default();
+    assets.meshes.push(blade);
+    let mut objects = vec![MeshInstance::new(
+        Shape::Plane(Vec2::splat(20.0)),
+        Vec3::ZERO,
+        Material {
+            base_color: rgb(0.20, 0.16, 0.10),
+            perceptual_roughness: 0.9,
+            ..Material::default()
+        },
+    )];
+    let grass = |back_face_normals| Material {
+        base_color: rgb(0.16, 0.36, 0.07),
+        perceptual_roughness: 0.75,
+        double_sided: true,
+        back_face_normals,
+        ..Material::default()
+    };
+    let tufts = |back_face_normals| {
+        (0..45).map(move |i| {
+            let (col, row) = ((i % 9) as f32, (i / 9) as f32);
+            let jitter = ((i * 37 % 11) as f32 / 11.0 - 0.5) * 0.3;
+            MeshInstance {
+                geometry: Geometry::Mesh(0),
+                translation: Vec3::new((col - 4.0) * 0.55 + jitter, 0.0, (row - 2.5) * 0.6),
+                rotation: Quat::from_rotation_y((i * 47 % 360) as f32 * 1f32.to_radians()),
+                scale: Vec3::splat(0.8 + 0.4 * ((i * 13 % 7) as f32 / 7.0)),
+                material: grass(back_face_normals),
+                skin: None,
+            }
+        })
+    };
+    let scene = Scene {
+        camera: Camera {
+            eye: Vec3::new(0.4, 1.3, 4.2),
+            target: Vec3::new(0.0, 0.35, 0.0),
+            fov_y: 45f32.to_radians(),
+            near: 0.1,
+            ev100: 11.5,
+            shadow_filter: ShadowFilter::Gaussian,
+            tonemapping: Tonemapping::TonyMcMapface,
+        },
+        clear_color: rgb(0.45, 0.55, 0.70),
+        // Low, from behind the tufts towards the camera.
+        sun: Some(Sun {
+            direction: Vec3::new(0.3, -0.35, 1.0).normalize(),
+            color: rgb(1.0, 0.85, 0.65),
+            illuminance: 20_000.0,
+            shadows: Some(SunShadows::single_cascade(12.0)),
+        }),
+        ambient: Ambient {
+            color: rgb(0.75, 0.85, 1.0),
+            brightness: 800.0,
+        },
+        point_lights: Vec::new(),
+        spot_lights: Vec::new(),
+        shadow_maps: ShadowMapSizes::default(),
+        environment: None,
+        fog: None,
+        overlay: Vec::new(),
+        time: 0.0,
+        moon: None,
+        sky: None,
+    };
+    let keep = {
+        objects.extend(tufts(BackFaceNormals::Keep));
+        Scenario {
+            name: "foliage_cards_keep",
+            capability: "double-sided foliage cards keeping their authored normals (#278)",
+            feature: Feature::Foliage,
+            width: 1280,
+            height: 720,
+            scene: scene.clone(),
+            objects: objects.clone(),
+            assets,
+        }
+    };
+    let mut assets = Assets::default();
+    assets.meshes.push(keep.assets.meshes[0].clone());
+    objects.truncate(1);
+    objects.extend(tufts(BackFaceNormals::Flip));
+    let flip = Scenario {
+        name: "foliage_cards_flip",
+        capability: "double-sided foliage cards with flipped back-face normals (Bevy's default)",
+        feature: Feature::Foliage,
+        width: 1280,
+        height: 720,
+        scene,
+        objects,
+        assets,
+    };
+    [keep, flip]
 }
 
 /// `ssao_courtyard` and `ssao_courtyard_low` (#232): a stone corner under the Tiergarten

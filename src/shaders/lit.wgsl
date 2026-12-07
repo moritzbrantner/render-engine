@@ -1501,17 +1501,14 @@ fn prepass_normal(in: VertexOut, is_front: bool) -> vec4<f32> {
     if ((material.flags & MATERIAL_UNLIT) != 0u) {
         return vec4(in.normal * 0.5 + vec3(0.5), 1.0);
     }
-    let double_sided = (material.flags & MATERIAL_DOUBLE_SIDED) != 0u;
     let has_tangents = instances[in.instance].flags.x != 0u;
-    var world_normal = in.normal;
-    if (double_sided && !is_front && !has_tangents && (material.flags & MATERIAL_NORMAL_MAP) == 0u) {
-        world_normal = -world_normal;
-    }
+    let facing = facing_normal(in, is_front, !has_tangents && (material.flags & MATERIAL_NORMAL_MAP) == 0u);
+    let world_normal = facing.normal;
     var normal = world_normal;
     if (has_tangents && (material.flags & MATERIAL_NORMAL_MAP) != 0u) {
         let T = in.tangent.xyz;
         let B = in.tangent.w * cross(world_normal, T);
-        if (double_sided && !is_front) {
+        if (facing.flip_tangent_space) {
             Nt = -Nt;
         }
         normal = normalize(Nt.x * T + Nt.y * B + Nt.z * world_normal);
@@ -1522,13 +1519,10 @@ fn prepass_normal(in: VertexOut, is_front: bool) -> vec4<f32> {
 // A sampled material's shading normal (#263), as `shade` computes it.
 fn sampled_normal(in: VertexOut, is_front: bool) -> vec3<f32> {
     let m = sample_material_sampled(in);
-    let double_sided = (material.flags & MATERIAL_DOUBLE_SIDED) != 0u;
     let has_tangents = instances[in.instance].flags.x != 0u;
     let normal_map = (material.flags & MATERIAL_NORMAL_MAP) != 0u;
-    var world_normal = in.normal;
-    if (double_sided && !is_front && ((!has_tangents && !normal_map) || m.world_mapped)) {
-        world_normal = -world_normal;
-    }
+    let facing = facing_normal(in, is_front, (!has_tangents && !normal_map) || m.world_mapped);
+    let world_normal = facing.normal;
     if (m.world_mapped && normal_map) {
         return normalize(m.Nw + m.Nt.z * world_normal);
     }
@@ -1536,7 +1530,7 @@ fn sampled_normal(in: VertexOut, is_front: bool) -> vec3<f32> {
         let T = in.tangent.xyz;
         let B = in.tangent.w * cross(world_normal, T);
         var Nt = m.Nt;
-        if (double_sided && !is_front) {
+        if (facing.flip_tangent_space) {
             Nt = -Nt;
         }
         return normalize(Nt.x * T + Nt.y * B + Nt.z * world_normal);
@@ -1560,22 +1554,60 @@ fn prepass_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @l
     return normal;
 }
 
+// A double-sided material's back-face normal mode (#278, `material::BackFaceNormals`), bits 14
+// and 15 of the flags: 0 flips (Bevy), keep, mirror.
+const MATERIAL_BACK_FACE_SHIFT: u32 = 14u;
+const BACK_FACE_KEEP: u32 = 1u;
+const BACK_FACE_MIRROR: u32 = 2u;
+
+// The vertex normal a fragment shades around and whether a normal map's tangent-space normal
+// flips. `flip_vertex`: where Bevy flips the vertex normal itself (no tangents and no normal map,
+// or a world-mapped material); elsewhere the flipped normal map turns it.
+struct FacingNormal {
+    normal: vec3<f32>,
+    flip_tangent_space: bool,
+}
+
+fn facing_normal(in: VertexOut, is_front: bool, flip_vertex: bool) -> FacingNormal {
+    var out = FacingNormal(in.normal, false);
+    if ((material.flags & MATERIAL_DOUBLE_SIDED) == 0u) {
+        return out;
+    }
+    let mode = (material.flags >> MATERIAL_BACK_FACE_SHIFT) & 3u;
+    if (mode == BACK_FACE_MIRROR) {
+        // Through the face's plane, its geometric normal from the position's screen derivatives
+        // (taken before the facing selects, in uniform control flow).
+        let face = cross(dpdx(in.world), dpdy(in.world));
+        let length2 = dot(face, face);
+        if (!is_front && length2 > 0.0) {
+            out.normal = in.normal - (2.0 * dot(in.normal, face) / length2) * face;
+        }
+        return out;
+    }
+    if (is_front || mode == BACK_FACE_KEEP) {
+        return out;
+    }
+    if (flip_vertex) {
+        out.normal = -in.normal;
+    }
+    out.flip_tangent_space = true;
+    return out;
+}
+
 // Bevy `pbr_fragment` + `apply_pbr_lighting` + `main_pass_post_lighting_processing`. Front faces
 // come from the pipeline, which winds mirrored instances clockwise (Bevy's
 // `winding_corrected_front_facing`).
 fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
-    let double_sided = (material.flags & MATERIAL_DOUBLE_SIDED) != 0u;
     let has_tangents = instances[in.instance].flags.x != 0u;
     let normal_mapped = has_tangents && (material.flags & MATERIAL_NORMAL_MAP) != 0u;
 
     // Bevy `prepare_world_normal`: back faces of double-sided materials flip the normal, unless
     // the mesh has tangents or the material a normal map (then the normal map flips it); a
-    // world-mapped one (#263) flips it as well and keeps its tangential part.
-    var world_normal = in.normal;
+    // world-mapped one (#263) flips it as well and keeps its tangential part. Kept or mirrored
+    // back faces (#278) in `facing_normal`.
     let unmapped = !has_tangents && (material.flags & MATERIAL_NORMAL_MAP) == 0u;
-    if (double_sided && !is_front && (unmapped || m.world_mapped)) {
-        world_normal = -world_normal;
-    }
+    let facing = facing_normal(in, is_front, unmapped || m.world_mapped);
+    let world_normal = facing.normal;
 
     var color: vec4<f32>;
     if ((material.flags & MATERIAL_UNLIT) != 0u) {
@@ -1590,7 +1622,7 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
             let T = in.tangent.xyz;
             let B = in.tangent.w * cross(world_normal, T);
             var Nt = m.Nt;
-            if (double_sided && !is_front) {
+            if (facing.flip_tangent_space) {
                 Nt = -Nt;
             }
             N = normalize(Nt.x * T + Nt.y * B + Nt.z * world_normal);

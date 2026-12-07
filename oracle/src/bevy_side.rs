@@ -54,7 +54,7 @@ use bevy::{
 use bevy_hanabi as hanabi;
 use render_engine::particles::{Orient, ParticleBlend, TextureMapping};
 use render_engine::{
-    material::{AlphaMode as EngineAlphaMode, TextureData},
+    material::{AlphaMode as EngineAlphaMode, BackFaceNormals, TextureData},
     mesh::{MeshData, Shape},
     scene::{
         Cubemap, FogFalloff as EngineFogFalloff, LightShadows, ShadowFilter,
@@ -812,7 +812,15 @@ impl SceneSet<'_, '_> {
                             EngineAlphaMode::Mask(cutoff) => AlphaMode::Mask(cutoff),
                             EngineAlphaMode::Blend => AlphaMode::Blend,
                         },
-                        double_sided: mat.double_sided,
+                        // Kept back faces (#278): both faces drawn, the normal not flipped.
+                        double_sided: mat.double_sided
+                            && match mat.back_face_normals {
+                                BackFaceNormals::Flip => true,
+                                BackFaceNormals::Keep => false,
+                                BackFaceNormals::Mirror => {
+                                    panic!("Bevy has no mirrored back-face normals")
+                                }
+                            },
                         // What Bevy's glTF loader sets for `doubleSided`.
                         cull_mode: (!mat.double_sided).then_some(Face::Back),
                         unlit: mat.unlit,
