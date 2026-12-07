@@ -596,6 +596,21 @@ export function textureFromData({ width, height, srgb, levels, sampler = DEFAULT
   return texture;
 }
 
+/** Geometric specular anti-aliasing's defaults (render-engine `SpecularAntiAliasing::default`, #264). */
+export const SPECULAR_AA_DEFAULTS = Object.freeze({ variance: 0.03, threshold: 0.05 });
+
+/**
+ * The perceptual roughness a LitMaterial with `specularAntiAliasing` shades with, from its own and
+ * the summed squared lengths of the shading normal's screen derivatives (render-engine
+ * `SpecularAntiAliasing::roughness`): never lower, and unchanged where the normal does not vary.
+ */
+export function specularAntiAliasingRoughness(perceptualRoughness, normalChange, { variance, threshold } = SPECULAR_AA_DEFAULTS) {
+  const kernel = Math.min(2 * Math.max(0, variance) * normalChange, Math.max(0, threshold));
+  if (!(kernel > 0)) return perceptualRoughness;
+  const alpha = perceptualRoughness * perceptualRoughness;
+  return Math.max(Math.sqrt(Math.sqrt(Math.min(alpha * alpha + kernel, 1))), perceptualRoughness);
+}
+
 /** Bevy `AlphaMode`: 'opaque', 'mask' (with `alphaCutoff`) or 'blend'. */
 const ALPHA_MODES = ['opaque', 'mask', 'blend'];
 
@@ -636,6 +651,7 @@ export class LitMaterial extends ShaderMaterial {
     unlit = false,
     wear = null,
     sampling = null,
+    specularAntiAliasing = null,
   } = {}) {
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     const textures = { baseColorTexture, emissiveTexture, metallicRoughnessTexture, normalMapTexture, occlusionTexture };
@@ -653,6 +669,9 @@ export class LitMaterial extends ShaderMaterial {
       defines.LIT_WEAR = '';
       defines.LIT_WEAR_KIND = WEAR_KINDS[wear.kind];
     }
+    // Geometric specular anti-aliasing (#264): `true` for the defaults, or { variance, threshold }.
+    const specularAa = specularAntiAliasing ? { ...SPECULAR_AA_DEFAULTS, ...(specularAntiAliasing === true ? {} : specularAntiAliasing) } : null;
+    if (specularAa) defines.LIT_SPECULAR_AA = '';
     const sampled = resolveSampling(sampling);
     if (sampled) Object.assign(defines, samplingDefines(sampled));
     const samplingUniforms = sampled
@@ -678,6 +697,9 @@ export class LitMaterial extends ShaderMaterial {
         ...(wear ? { wearMask: { value: wear.mask }, wearAmount: { value: wear.amount ?? 0 } } : {}),
         // Non-repetitive sampling (#263): its numbers; the modes are defines.
         ...samplingUniforms,
+        ...(specularAa
+          ? { specularAntiAliasing: { value: new Vector2(Math.max(0, specularAa.variance), Math.min(1, Math.max(0, specularAa.threshold))) } }
+          : {}),
         ...frameUniforms(),
       },
       defines,
@@ -697,6 +719,7 @@ export class LitMaterial extends ShaderMaterial {
     this.unlit = unlit;
     this.wearKind = wear ? wear.kind : null;
     this.sampling = sampled;
+    this.specularAntiAliasing = specularAa;
   }
 
   /**

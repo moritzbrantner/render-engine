@@ -7,7 +7,7 @@
 // `render_engine_web::timing::frame_times`: 500 ms untimed, then batches of 64 frames between
 // waits, medians of the `Lighting.render` call and, with EXT_disjoint_timer_query_webgl2, of the
 // GPU time. Leaves the result in `globalThis.result`. ?frames=300; ?variant= and ?workload= limit
-// the run, ?anisotropy=1,4,8,16 (#262) and ?sampling=plain,macro,hex,hex_macro (#263) time each
+// the run, ?anisotropy=1,4,8,16 (#262) and ?sampling=plain,macro,hex,hex_macro,specular_aa (#263, #264) time each
 // texture anisotropy and material sampling mode, as the WebGPU page does.
 
 import {
@@ -35,7 +35,7 @@ const frames = Number(query.get('frames') ?? 300);
 const only = (key, value) => !query.has(key) || query.get(key) === value;
 const LEVELS = (query.get('anisotropy') ?? '1').split(',').map(Number);
 // `examples/material_bench/scene.rs`'s `set_sampling` modes, on the swatches' UVs.
-const SAMPLING = { plain: null, macro: { macro: {} }, hex: { hex: {} }, hex_macro: { hex: {}, macro: {} } };
+const SAMPLING = { plain: null, macro: { macro: {} }, hex: { hex: {} }, hex_macro: { hex: {}, macro: {} }, specular_aa: null };
 const MODES = (query.get('sampling') ?? 'plain').split(',');
 for (const mode of MODES) if (!(mode in SAMPLING)) throw new Error(`unknown sampling mode ${mode}`);
 const median = (v) => (v.length ? [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)] : null);
@@ -117,6 +117,7 @@ async function run() {
               normalMapTexture: maps.normal,
               metallicRoughnessTexture: maps.orm,
               sampling: SAMPLING[mode],
+              specularAntiAliasing: mode === 'specular_aa',
             }),
           );
         }

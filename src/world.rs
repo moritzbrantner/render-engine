@@ -185,6 +185,9 @@ pub(crate) mod flags {
     /// A [`Sampling`](crate::material::Sampling) that is not plain (#263); its modes are in
     /// `MaterialUniform::sampling_mode`.
     pub const SAMPLING: u32 = 4096;
+    /// [`SpecularAntiAliasing`](crate::material::SpecularAntiAliasing) (#264): its variance and
+    /// threshold are `MaterialUniform::sampling[2].yz`.
+    pub const SPECULAR_AA: u32 = 8192;
 }
 
 /// `MaterialUniform::sampling_mode.x` (mirrored in `lit.wgsl`'s `SAMPLING_*`): the mapping in
@@ -202,7 +205,8 @@ mod sampling_bits {
 
 /// A [`Sampling`](crate::material::Sampling)'s uniform: the mode bits and seed, and
 /// `[metres per tile, hex scale, exponent, contrast]`, `[hex skip, triplanar sharpness,
-/// triplanar skip, macro scale (m)]`, `[macro strength, 0, 0, 0]`.
+/// triplanar skip, macro scale (m)]`, `[macro strength, specular AA variance, specular AA
+/// threshold (#264, filled in by `material_uniform`), 0]`.
 fn sampling_uniform(s: &crate::material::Sampling) -> ([u32; 4], [Vec4; 3]) {
     use crate::material::{Axis, HexRotation, HexWeight, MacroVariation, Mapping, Stochastic};
     use sampling_bits::*;
@@ -1425,13 +1429,18 @@ impl World {
         if m.unlit {
             f |= flags::UNLIT;
         }
-        let (sampling_mode, sampling) = match m.sampling.filter(|s| !s.is_plain()) {
+        let (sampling_mode, mut sampling) = match m.sampling.filter(|s| !s.is_plain()) {
             Some(s) if water.is_none() => {
                 f |= flags::SAMPLING;
                 sampling_uniform(&s)
             }
             _ => ([0; 4], [Vec4::ZERO; 3]),
         };
+        if let Some(aa) = m.specular_anti_aliasing.filter(|_| water.is_none()) {
+            f |= flags::SPECULAR_AA;
+            sampling[2].y = aa.variance.max(0.0);
+            sampling[2].z = aa.threshold.clamp(0.0, 1.0);
+        }
         let alpha_cutoff = match m.alpha_mode {
             AlphaMode::Opaque => 0.0,
             AlphaMode::Mask(cutoff) => {

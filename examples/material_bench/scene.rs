@@ -587,7 +587,8 @@ pub fn add(world: &mut World, swatches: &[Swatch], maps: &[Vec<Map>]) -> Added {
 
 /// The material sampling modes to time (#263; `--sampling`, `?sampling=`): `plain` (none), `macro`
 /// (macro noise), `hex` (hex tiling at the research defaults, on the swatches' UVs) and
-/// `hex_macro`, from a comma-separated list; `plain` alone without one.
+/// `hex_macro`, and `specular_aa` (plain with geometric specular anti-aliasing, #264), from a
+/// comma-separated list; `plain` alone without one.
 pub fn sampling_modes(list: Option<&str>) -> Vec<String> {
     list.map_or_else(
         || vec!["plain".to_owned()],
@@ -614,10 +615,21 @@ pub fn set_sampling(world: &mut World, added: &Added, mode: &str) {
             macro_variation: MacroVariation::NOISE,
             ..Sampling::default()
         }),
-        other => panic!("unknown sampling mode {other}: plain, macro, hex or hex_macro"),
+        "specular_aa" => None,
+        other => panic!("unknown mode {other}: plain, macro, hex, hex_macro or specular_aa"),
     };
+    // Geometric specular anti-aliasing (#264) at its defaults, on plain sampling.
+    let specular_anti_aliasing =
+        (mode == "specular_aa").then(render_engine::material::SpecularAntiAliasing::default);
     for (&(_, id), m) in added.parts.iter().zip(&added.materials) {
-        world.set_material(id, &StandardMaterial { sampling, ..*m });
+        world.set_material(
+            id,
+            &StandardMaterial {
+                sampling,
+                specular_anti_aliasing,
+                ..*m
+            },
+        );
     }
 }
 

@@ -127,7 +127,8 @@ struct Material {
     wear: vec4<f32>,
     // `MATERIAL_SAMPLING` (#263, `world.rs` `sampling_uniform`): x the `SAMPLING_*` bits, y the
     // seed; [metres per tile, hex scale, exponent, contrast], [hex skip, triplanar sharpness,
-    // triplanar skip, macro scale (m)], [macro strength, 0, 0, 0].
+    // triplanar skip, macro scale (m)], [macro strength, specular AA variance and threshold
+    // (`MATERIAL_SPECULAR_AA`, #264), 0].
     sampling_mode: vec4<u32>,
     sampling: array<vec4<f32>, 3>,
 }
@@ -1012,6 +1013,8 @@ fn sample_material(in: VertexOut) -> MaterialSample {
 // rotated copies (Mikkelsen 2022), and ALU macro noise. `world.rs`'s `sampling_uniform` packs the
 // modes; `material::sampling` and three-lighting's GLSL compute the same hash and lattice.
 const MATERIAL_SAMPLING: u32 = 4096u;
+// Geometric specular anti-aliasing (#264, `specular_anti_aliasing_roughness`).
+const MATERIAL_SPECULAR_AA: u32 = 8192u;
 const SAMPLING_PLANAR: u32 = 1u;
 const SAMPLING_TRIPLANAR: u32 = 2u;
 const SAMPLING_HEX: u32 = 16u;
@@ -1592,9 +1595,13 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
             }
             N = normalize(Nt.x * T + Nt.y * B + Nt.z * world_normal);
         }
+        var shaded = m;
+        if ((material.flags & MATERIAL_SPECULAR_AA) != 0u) {
+            shaded.perceptual_roughness = specular_anti_aliasing_roughness(m.perceptual_roughness, N);
+        }
         // Emissive light is scaled by alpha and exposed like the rest (Bevy, `emissive.a` = 1).
         let emissive = m.emissive * m.base_color.a * mix(1.0, frame.flags.x, material.emissive.a);
-        color = vec4(lit_radiance(in, world_normal, N, m) + emissive, m.base_color.a);
+        color = vec4(lit_radiance(in, world_normal, N, shaded) + emissive, m.base_color.a);
     }
     if (frame.water_min.w > 0.5) {
         return water_volume_shade(in, color);
@@ -1971,4 +1978,20 @@ fn apply_fog_over(input: vec3<f32>, world: vec3<f32>, distance: f32) -> vec3<f32
     let inscattering_factor = 1.0 - 1.0 / exp(distance * frame.fog_bi.xyz);
     return input * (1.0 - extinction_factor * fog_color.a)
         + fog_color.rgb * inscattering_factor * fog_color.a;
+}
+
+// ---------------------------------------------------------------- specular anti-aliasing (#264)
+
+// Kaplanyan et al. 2016 as Filament filters normals (`material::SpecularAntiAliasing::roughness`):
+// the shading normal's variance across the pixel, from its screen derivatives, widens the GGX
+// lobe, α² += min(2 · variance · (|∂N/∂x|² + |∂N/∂y|²), threshold). Never lowers the roughness,
+// and leaves it as it is where the normal does not change. In uniform control flow (derivatives).
+fn specular_anti_aliasing_roughness(perceptual_roughness: f32, N: vec3<f32>) -> f32 {
+    let du = dpdx(N);
+    let dv = dpdy(N);
+    let variance = material.sampling[2].y * (dot(du, du) + dot(dv, dv));
+    let kernel = min(2.0 * variance, material.sampling[2].z);
+    let alpha = perceptual_roughness * perceptual_roughness;
+    let filtered = max(sqrt(sqrt(min(alpha * alpha + kernel, 1.0))), perceptual_roughness);
+    return select(perceptual_roughness, filtered, kernel > 0.0);
 }

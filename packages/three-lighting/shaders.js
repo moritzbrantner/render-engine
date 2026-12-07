@@ -1067,6 +1067,21 @@ vec3 applyFog(vec3 inputColor, vec3 world) {
 `;
 
 export const litFragment = /* glsl */ `${litShading}
+#ifdef LIT_SPECULAR_AA
+// render-engine specular_anti_aliasing_roughness (#264, Kaplanyan et al. 2016 as Filament filters
+// normals): the shading normal's variance across the pixel widens the GGX lobe; never lowers the
+// roughness, and leaves it where the normal does not change.
+uniform vec2 specularAntiAliasing;
+float specularAntiAliasingRoughness(float perceptualRoughness, vec3 N) {
+    vec3 du = dFdx(N);
+    vec3 dv = dFdy(N);
+    float variance = specularAntiAliasing.x * (dot(du, du) + dot(dv, dv));
+    float kernel = min(2.0 * variance, specularAntiAliasing.y);
+    float alpha = perceptualRoughness * perceptualRoughness;
+    float filtered = max(sqrt(sqrt(min(alpha * alpha + kernel, 1.0))), perceptualRoughness);
+    return kernel > 0.0 ? filtered : perceptualRoughness;
+}
+#endif
 // Bevy pbr_fragment + apply_pbr_lighting + main_pass_post_lighting_processing, with
 // alpha_discard for masked materials. Front faces follow three's winding, which flips for
 // mirroring model matrices (Bevy's winding_corrected_front_facing).
@@ -1116,6 +1131,9 @@ void main() {
 #endif
         N = normalize(Nt.x * T + Nt.y * B + Nt.z * worldNormal);
     }
+#endif
+#ifdef LIT_SPECULAR_AA
+    m.perceptualRoughness = specularAntiAliasingRoughness(m.perceptualRoughness, N);
 #endif
     color = vec4(litRadiance(worldNormal, N, m), m.baseColor.a);
 #endif

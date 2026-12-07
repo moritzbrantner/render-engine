@@ -324,6 +324,15 @@ export interface Sampler {
   anisotropyClamp?: number | null;
 }
 
+/** Geometric specular anti-aliasing's defaults (render-engine `SpecularAntiAliasing::default`). */
+export const SPECULAR_AA_DEFAULTS: Readonly<{ variance: number; threshold: number }>;
+/** The perceptual roughness it shades with (render-engine `SpecularAntiAliasing::roughness`). */
+export function specularAntiAliasingRoughness(
+  perceptualRoughness: number,
+  normalChange: number,
+  params?: { variance: number; threshold: number },
+): number;
+
 /** glTF's default: repeat, trilinear, the page's anisotropy. */
 export const DEFAULT_SAMPLER: Readonly<Sampler>;
 
@@ -385,6 +394,12 @@ export interface LitMaterialParameters {
   wear?: import('./wear.js').Wear | null;
   /** Non-repetitive sampling (#263): world mapping, hex tiling, macro variation; none by default. */
   sampling?: import('./sampling.js').Sampling | null;
+  /**
+   * Geometric specular anti-aliasing (render-engine `SpecularAntiAliasing`, #264): widens the
+   * specular lobe where the shading normal varies within a pixel. `true` for the defaults; none by
+   * default.
+   */
+  specularAntiAliasing?: boolean | { variance?: number; threshold?: number } | null;
 }
 
 /**
@@ -415,6 +430,8 @@ export class LitMaterial extends ShaderMaterial {
   readonly wearKind: import('./wear.js').WearKind | null;
   /** The resolved sampling, or null when plain. */
   readonly sampling: ReturnType<typeof import('./sampling.js').resolveSampling>;
+  /** The specular anti-aliasing parameters, or null without it. */
+  readonly specularAntiAliasing: { variance: number; threshold: number } | null;
 }
 
 /** Which plane a WaterMaterial's ripples and current live in (render-engine `FlowSpace`). */
