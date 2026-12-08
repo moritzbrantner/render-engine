@@ -87,7 +87,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked                                   # includes a headless render (needs any wgpu adapter)
 bun test packages                                     # three-lighting unit tests (no GPU)
 (cd oracle && cargo test --release --locked)
-cargo run --release --locked --manifest-path oracle/Cargo.toml                    # GPU: image + GPU-time gates
+bash scripts/gpu-timing.sh run -- cargo run --release --locked --manifest-path oracle/Cargo.toml   # GPU: image + GPU-time gates (build first; the lease, #349)
 cargo run --release --locked --manifest-path oracle/Cargo.toml -- --only sun_shadows --no-timing   # debugging; --list
 WGPU_FORCE_FALLBACK_ADAPTER=1 cargo run --release --locked --manifest-path oracle/Cargo.toml -- --no-timing   # as CI: lavapipe
 cargo run --release --locked --manifest-path oracle/Cargo.toml -- --calibrate   # particle gates: Bevy vs itself (D9)
@@ -110,6 +110,17 @@ lavapipe against the slices' images (`scripts/browser-gate.sh`, D8). Markdown-on
 `main` requires the `merge-ready` check. The FLIP gate is enforced on CI. The GPU-time gate is a
 **local gate**: run the oracle on the GPU for any PR that changes passes or shaders and paste its
 table into the PR.
+
+**Timing on a shared machine (#349).** Several agents share this machine's GPU. Every GPU timing
+(the oracle's GPU-time gate, the examples' `--time`, the web benchmarks, A/B comparisons) runs
+under `scripts/gpu-timing.sh`: an exclusive `flock` lease on `$HOME/.cache/gpu-timing.lock`, the
+one lock file agents in every repository use (worldgen, mmorpg and asset-tooling timings too), so
+timings never overlap. Build first; renders, builds and tests take no lease.
+`bash scripts/gpu-timing.sh run -- <command>` times one command;
+`bash scripts/gpu-timing.sh ab --rounds 3 --a '<before>' --b '<after>'` alternates two, each line
+prefixed `a<round>`/`b<round>`: quote the fastest of each side and the spread. It reports a run
+`CONTAMINATED` when other compute apps (renders and browsers without a lease) shared the GPU;
+say so beside the numbers.
 
 ## Execution scope
 
