@@ -44,7 +44,7 @@ all = { level = "warn", priority = -1 }
 # this workspace that depends on the engine, never the other way round (D7).
 render-engine-kits = { path = "kits" }
 # `examples/sampling.rs` transcodes its kit maps itself; the examples write PNGs and JSON reports.
-basisu = "=0.1.0"
+basisu = "=0.1.1"
 # `examples/kit_review.rs` only (#348): the oracle's FLIP of each level against full detail.
 nv-flip = "=0.1.2"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
