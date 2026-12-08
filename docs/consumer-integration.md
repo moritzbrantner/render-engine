@@ -1684,7 +1684,7 @@ import { GrassField, GrassSpecies, GrassView, grassGroundColor } from '@moritzbr
 
 const grass = new GrassField({ species: [GrassSpecies.MEADOW, GrassSpecies.SHORT], view: GrassView.HIGH });
 scene.add(grass);
-const tile = grass.addTile({ origin: [x0, z0], size: 32, samples: 33, heights, coverage }); // coverage: samples² × 4 bytes
+const tile = grass.addTile({ origin: [x0, z0], size: 32, samples: 33, heights, coverage, split: 'mainDiagonal' }); // coverage: samples² × 4 bytes
 // Each frame, before lighting.render: cull, place what is missing (grass.budgetMs, 4 by default), draw.
 grass.update(camera, drawingBufferHeight);
 lighting.render(renderer, scene, camera);

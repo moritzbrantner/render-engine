@@ -58,6 +58,12 @@ test('presets and helpers follow render-engine', () => {
   expect(grassSupport('webgpu')).toEqual({ supported: true, placement: 'gpu' });
   expect(hash3(-3, 7, 11).length).toBe(3);
   expect(() => new GrassField().addTile({ ...fixture.tile, samples: 3 })).toThrow();
+  expect(() => new GrassField().addTile({ ...fixture.tile, split: 'diagonal' })).toThrow();
+  // Tiles of different samples share a field, as a chunk's levels of detail do (#308).
+  const mixed = new GrassField({ species: fixture.species });
+  mixed.addTile(fixture.tile);
+  const coarse = { origin: [100, 100], size: 16, samples: 9, heights: new Float32Array(81), coverage: new Uint8Array(81 * 4) };
+  expect(() => mixed.addTile(coarse)).not.toThrow();
 });
 
 /** The blades a field draws this frame, as its shader keeps them (`grassVertex`), by key. */

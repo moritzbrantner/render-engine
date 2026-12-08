@@ -314,12 +314,17 @@ class ClumpGrid {
 // ---------------------------------------------------------------------------------- tiles
 
 /**
- * A tile checked and flattened: `{ origin: [x, z], size, samples, heights, coverage }` with
+ * A tile checked and flattened: `{ origin: [x, z], size, samples, heights, coverage, split }` with
  * heights `samples²` world y (m, rows along +z) and coverage `samples² × 4` bytes (one channel
- * per species, 0 none to 255 full), or `samples²` arrays of four.
+ * per species, 0 none to 255 full), or `samples²` arrays of four; `split` the diagonal its cells
+ * are split along (render-engine `TileSplit`, #308): 'mainDiagonal' (the default) or
+ * 'antiDiagonal'.
  */
+const TILE_SPLITS = ['mainDiagonal', 'antiDiagonal'];
 function resolveTile(tile) {
   const n = tile.samples;
+  const split = tile.split ?? 'mainDiagonal';
+  if (!TILE_SPLITS.includes(split)) throw new Error(`unknown grass tile split ${split}`);
   if (!(Number.isInteger(n) && n >= 2)) throw new Error('a grass tile needs at least 2 samples per side');
   if (!(tile.size > 0)) throw new Error('a grass tile needs a positive size');
   if (tile.heights.length !== n * n) throw new Error('a grass tile needs one height per sample');
@@ -343,6 +348,7 @@ function resolveTile(tile) {
     end: [fround(origin[0] + size), fround(origin[1] + size)],
     heights,
     coverage: Uint8Array.from(coverage),
+    anti: split === 'antiDiagonal',
     lo,
     hi,
   };
@@ -370,6 +376,11 @@ function locatedHeight(t) {
   const h = t.heights;
   const h00 = h[k];
   const h11 = h[k + n + 1];
+  if (t.anti) {
+    // From (x + 1, z) to (x, z + 1) (#308).
+    if (LFX + LFZ <= 1) return h00 + (h[k + 1] - h00) * LFX + (h[k + n] - h00) * LFZ;
+    return h11 + (h[k + n] - h11) * (1 - LFX) + (h[k + 1] - h11) * (1 - LFZ);
+  }
   if (LFX >= LFZ) return h00 + (h[k + 1] - h00) * LFX + (h11 - h[k + 1]) * LFZ;
   return h00 + (h11 - h[k + n]) * LFX + (h[k + n] - h00) * LFZ;
 }
@@ -1120,7 +1131,6 @@ export class GrassField extends Group {
   #inView = [];
   #clip = new Matrix4();
   #eye = new Vector3();
-  #samples = null;
 
   /** The species (up to four, `GrassSpecies`-shaped); every square places its blades again. */
   setSpecies(species) {
@@ -1150,13 +1160,11 @@ export class GrassField extends Group {
   /**
    * Adds a tile of ground (`{ origin: [x, z], size, samples, heights, coverage }`, render-engine
    * `GrassTile`: heights `samples²` world y in metres, rows along +z; coverage `samples² × 4`
-   * bytes, one channel per species; every tile of a field has the same `samples`). Returns its
-   * handle for `removeTile`.
+   * bytes, one channel per species; `split` the terrain's diagonal, `TileSplit`; tiles may differ in
+   * `samples`, as a chunk's levels of detail do, #308). Returns its handle for `removeTile`.
    */
   addTile(tile) {
     const t = resolveTile(tile);
-    this.#samples ??= t.samples;
-    if (t.samples !== this.#samples) throw new Error('every grass tile of a field has the same samples per side');
     const handle = this.#next++;
     const squares = tileParts(t).map((part) => new Square(t, part));
     for (const square of squares) square.grows = this.#grows(square);

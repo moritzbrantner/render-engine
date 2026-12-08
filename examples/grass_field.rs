@@ -15,7 +15,7 @@
 
 use glam::{Vec2, Vec3, Vec4};
 use render_engine::{
-    grass::{GrassSpecies, GrassTile, GrassView},
+    grass::{GrassSpecies, GrassTile, GrassView, TileSplit},
     headless::Headless,
     material::StandardMaterial,
     mesh::MeshData,
@@ -83,6 +83,8 @@ fn tile(tx: i32, tz: i32) -> GrassTile {
         samples: SAMPLES,
         heights,
         coverage: cover,
+        // As `ground` triangulates.
+        split: TileSplit::MainDiagonal,
     }
 }
 
