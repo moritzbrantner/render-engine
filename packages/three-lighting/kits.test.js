@@ -1,0 +1,158 @@
+// The kits module (render-engine-kits, #347) on the shared fixture kit: it reads the manifest and
+// descriptor as the Rust reader does (`kits/tests/fixtures/expected.json`, written by
+// `kits/tests/fixture.rs`), and its presets make the LitMaterial options render-engine's do.
+import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import {
+  BARK_DETAIL_REPEATS,
+  Kit,
+  LOD_TIERS,
+  bakedLevel,
+  foliage,
+  kitMaterialConventions,
+  leafWind,
+  lodSwitches,
+  plantWind,
+  selectLevel,
+} from './kits.js';
+
+const fixtures = resolve(import.meta.dir, '../../kits/tests/fixtures');
+const json = (path) => JSON.parse(readFileSync(resolve(fixtures, path), 'utf8'));
+const expected = json('expected.json');
+const manifest = json('kit/manifest.json');
+const kit = new Kit(manifest, json(`kit/${Kit.descriptorPaths(manifest)[0]}`));
+
+/** `a` and `b` equal, numbers to five significant digits (Rust computes in f32). */
+function same(a, b, at = 'expected') {
+  if (typeof a === 'number' && typeof b === 'number') {
+    if (Math.abs(a - b) > 1e-5 * Math.max(Math.abs(a), 1)) throw new Error(`${at}: ${a} != ${b}`);
+  } else if (Array.isArray(a)) {
+    expect(Array.isArray(b), at).toBe(true);
+    expect(b.length, at).toBe(a.length);
+    a.forEach((v, i) => same(v, b[i], `${at}[${i}]`));
+  } else if (a && typeof a === 'object') {
+    expect(Object.keys(b ?? {}).sort(), at).toEqual(Object.keys(a).sort());
+    for (const k of Object.keys(a)) same(a[k], b[k], `${at}.${k}`);
+  } else {
+    expect(b, at).toEqual(a);
+  }
+}
+
+const metres = (d) => (Number.isFinite(d) ? d : null);
+const DISTANCES = [1, 30, 59, 61, 100, 250, 500];
+
+function chainReading(chain) {
+  const perTier = (view) =>
+    Object.fromEntries(
+      LOD_TIERS.map((tier) => {
+        const v = { ...view(tier), tier };
+        return [
+          tier,
+          {
+            switches: lodSwitches(chain, v).map(([i, end]) => [i, metres(end)]),
+            select: DISTANCES.map((d) => selectLevel(chain, d, v)),
+          },
+        ];
+      }),
+    );
+  return {
+    center: chain.center,
+    radius: chain.radius,
+    maxDistance: chain.maxDistance,
+    levels: chain.levels.map((l) => ({
+      level: l.level,
+      variant: l.variant,
+      baked: l.baked,
+      triangles: l.triangles,
+      minScreenSize: l.minScreenSize,
+      tiers: l.tiers,
+      silhouetteIoU: l.silhouetteIoU,
+    })),
+    reference: perTier(() => ({ fovY: chain.policy.referenceFovY, scale: 1 })),
+    wide: perTier(() => ({ fovY: (50 * Math.PI) / 180, scale: 1.5 })),
+  };
+}
+
+test('manifest and descriptor read as the Rust reader reads them', () => {
+  same(expected.keys, kit.keys(), 'keys');
+  same(expected.descriptorPaths, Kit.descriptorPaths(manifest), 'descriptorPaths');
+  same(expected.filesOf, kit.filesOf('fixture.kit.rock', 'lod2.baked'), 'filesOf');
+  same(expected.lodVariants, Object.fromEntries(kit.keys().map((k) => [k, kit.lodVariants(k)])), 'lodVariants');
+  same(expected.individuals, {
+    'fixture.kit.tree': kit.individuals('fixture.kit.tree'),
+    'fixture.kit.rock': kit.individuals('fixture.kit.rock'),
+  });
+  same(expected.species, kit.species(), 'species');
+  same(expected.crowns, Object.fromEntries(kit.keys().flatMap((k) => (kit.crown(k) ? [[k, kit.crown(k)]] : []))), 'crowns');
+  same(expected.pieces, {
+    outcrop: kit.piece('fixture.kit.outcrop')?.kind ?? null,
+    grassMaxDistance: kit.piece('fixture.kit.grass')?.maxDistance ?? null,
+  });
+});
+
+test('LOD chains switch and select alike', () => {
+  const chains = Object.fromEntries(kit.keys().flatMap((k) => (kit.lodChain(k) ? [[k, chainReading(kit.lodChain(k))]] : [])));
+  same(expected.chains, chains, 'chains');
+});
+
+test('surface detail fields and material conventions', () => {
+  const surface = (material, key) => {
+    const f = kit.surfaceDetail(material, key);
+    const moss = f.moss && { ...f.moss };
+    const wetness = f.wetness && { amount: f.wetness.amount, darkening: f.wetness.darkening, perceptualRoughness: f.wetness.perceptualRoughness, mask: f.wetness.mask };
+    return { map: f.map, key: f.key, ...f.detailNormal, moss, wetness };
+  };
+  same(expected.surfaceDetail, { kit: surface('fixture-rock'), rock: surface('fixture-rock', 'fixture.kit.rock') }, 'surfaceDetail');
+  for (const [name, path] of [
+    ['tree', 'kit/scenes/fixture.kit.tree/default.gltf'],
+    ['baked', 'kit/scenes/fixture.kit.rock/lod2.baked.gltf'],
+  ]) {
+    const gltf = json(path);
+    expected.materials[name].forEach((m, i) => {
+      const c = kitMaterialConventions(gltf, i);
+      same(
+        { name: m.name, normalMapSpace: m.normalMapSpace, channels: m.channels },
+        {
+          name: c.name,
+          normalMapSpace: c.normalMapSpace,
+          channels: {
+            baseColor: c.baseColorChannel,
+            metallicRoughness: c.metallicRoughnessChannel,
+            normal: c.normalMapChannel,
+            occlusion: c.occlusionChannel,
+            emissive: c.emissiveChannel,
+          },
+        },
+        `materials.${name}[${i}]`,
+      );
+    });
+  }
+});
+
+test('presets make render-engine’s materials', () => {
+  same(expected.presets, {
+    plantAttribute: plantWind(10, 'attribute'),
+    plantHeight: plantWind(10, 'height'),
+    leaves: leafWind(plantWind(10, 'height')),
+    barkDetailRepeats: BARK_DETAIL_REPEATS,
+  });
+  const cards = foliage({ alphaMode: 'mask', alphaCutoff: 0.4 }, { height: 10, weights: 'height' });
+  expect(cards.alphaMode).toBe('alphaToCoverage');
+  expect(cards.backFaceNormals).toBe('keep');
+  expect(cards.wind.flutter).toBe(0.03);
+  const trunk = foliage({ alphaMode: 'opaque' }, { height: 10, weights: 'height' }, 'bark-texture');
+  expect(trunk.wind.flutter).toBe(0);
+  expect(trunk.detailNormal).toMatchObject({ texture: 'bark-texture', strength: 2.5, fadeStart: 15, fadeEnd: 40 });
+  expect(trunk.moss.amount).toBe(0.7);
+  expect(foliage({ alphaMode: 'opaque' }, { height: 10 }).moss).toBeNull();
+  expect(bakedLevel({}, 'uv1')).toEqual({ normalMapSpace: 'object', normalMapChannel: 'uv1', occlusionChannel: 'uv1' });
+});
+
+test('the crown volume: all of it on cards and hulls, its shade alone on the bark inside', () => {
+  const crown = { centre: [0, 6, 0], radii: [3, 3, 3], nearShare: 0.15, farShare: 0.9, sheen: [0.02, 0.02, 0.01] };
+  expect(foliage({ alphaMode: 'mask' }, { height: 10, crown }).foliageVolume).toEqual(crown);
+  const inside = foliage({ alphaMode: 'opaque' }, { height: 10, crown }, 'bark-texture').foliageVolume;
+  expect(inside).toMatchObject({ nearShare: 0, farShare: 0, sheen: [0, 0, 0], radii: [3, 3, 3] });
+  expect(foliage({ alphaMode: 'opaque' }, { height: 10, crown }).foliageVolume).toEqual(crown);
+});

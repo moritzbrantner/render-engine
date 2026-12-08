@@ -1,0 +1,867 @@
+{
+  "chains": {
+    "fixture.kit.grass": {
+      "center": [
+        0.0,
+        0.20000000298023224,
+        0.0
+      ],
+      "levels": [
+        {
+          "baked": null,
+          "level": "lod0",
+          "minScreenSize": 0.052000001072883606,
+          "silhouetteIoU": null,
+          "tiers": [
+            "high",
+            "mid",
+            "low"
+          ],
+          "triangles": 4,
+          "variant": "default"
+        },
+        {
+          "baked": null,
+          "level": "lod1",
+          "minScreenSize": 0.0,
+          "silhouetteIoU": null,
+          "tiers": [
+            "high",
+            "mid",
+            "low"
+          ],
+          "triangles": 2,
+          "variant": "lod1"
+        }
+      ],
+      "maxDistance": 60.0,
+      "radius": 1.2000000476837158,
+      "reference": {
+        "high": {
+          "select": [
+            0,
+            0,
+            1,
+            null,
+            null,
+            null,
+            null
+          ],
+          "switches": [
+            [
+              0,
+              39.97040557861328
+            ],
+            [
+              1,
+              60.0
+            ]
+          ]
+        },
+        "low": {
+          "select": [
+            0,
+            1,
+            1,
+            null,
+            null,
+            null,
+            null
+          ],
+          "switches": [
+            [
+              0,
+              19.98520278930664
+            ],
+            [
+              1,
+              60.0
+            ]
+          ]
+        },
+        "mid": {
+          "select": [
+            0,
+            1,
+            1,
+            null,
+            null,
+            null,
+            null
+          ],
+          "switches": [
+            [
+              0,
+              26.646936416625977
+            ],
+            [
+              1,
+              60.0
+            ]
+          ]
+        }
+      },
+      "wide": {
+        "high": {
+          "select": [
+            0,
+            0,
+            0,
+            null,
+            null,
+            null,
+            null
+          ],
+          "switches": [
+            [
+              0,
+              60.0
+            ],
+            [
+              1,
+              60.0
+            ]
+          ]
+        },
+        "low": {
+          "select": [
+            0,
+            0,
+            1,
+            null,
+            null,
+            null,
+            null
+          ],
+          "switches": [
+            [
+              0,
+              37.11646270751953
+            ],
+            [
+              1,
+              60.0
+            ]
+          ]
+        },
+        "mid": {
+          "select": [
+            0,
+            0,
+            1,
+            null,
+            null,
+            null,
+            null
+          ],
+          "switches": [
+            [
+              0,
+              49.48862075805664
+            ],
+            [
+              1,
+              60.0
+            ]
+          ]
+        }
+      }
+    },
+    "fixture.kit.rock": {
+      "center": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "levels": [
+        {
+          "baked": null,
+          "level": "lod0",
+          "minScreenSize": 0.05770000070333481,
+          "silhouetteIoU": null,
+          "tiers": [
+            "high",
+            "mid"
+          ],
+          "triangles": 2000,
+          "variant": "default"
+        },
+        {
+          "baked": null,
+          "level": "lod1",
+          "minScreenSize": 0.019200000911951065,
+          "silhouetteIoU": 0.9700000286102295,
+          "tiers": [
+            "high",
+            "mid",
+            "low"
+          ],
+          "triangles": 1000,
+          "variant": "lod1"
+        },
+        {
+          "baked": "lod2.baked",
+          "level": "lod2",
+          "minScreenSize": 0.008700000122189522,
+          "silhouetteIoU": 0.9300000071525574,
+          "tiers": [
+            "high",
+            "mid",
+            "low"
+          ],
+          "triangles": 400,
+          "variant": "lod2"
+        },
+        {
+          "baked": "lod3.baked",
+          "level": "lod3",
+          "minScreenSize": 0.0,
+          "silhouetteIoU": 0.8999999761581421,
+          "tiers": [
+            "mid",
+            "low"
+          ],
+          "triangles": 120,
+          "variant": "lod3"
+        },
+        {
+          "baked": null,
+          "level": "impostor",
+          "minScreenSize": 0.0,
+          "silhouetteIoU": null,
+          "tiers": [
+            "high"
+          ],
+          "triangles": 8,
+          "variant": "impostor"
+        }
+      ],
+      "maxDistance": null,
+      "radius": 2.0,
+      "reference": {
+        "high": {
+          "select": [
+            0,
+            0,
+            0,
+            1,
+            1,
+            2,
+            4
+          ],
+          "switches": [
+            [
+              0,
+              60.03642272949219
+            ],
+            [
+              1,
+              180.4219512939453
+            ],
+            [
+              2,
+              398.172607421875
+            ],
+            [
+              4,
+              null
+            ]
+          ]
+        },
+        "low": {
+          "select": [
+            1,
+            1,
+            1,
+            1,
+            2,
+            3,
+            3
+          ],
+          "switches": [
+            [
+              1,
+              90.21097564697266
+            ],
+            [
+              2,
+              199.0863037109375
+            ],
+            [
+              3,
+              null
+            ]
+          ]
+        },
+        "mid": {
+          "select": [
+            0,
+            0,
+            1,
+            1,
+            1,
+            2,
+            3
+          ],
+          "switches": [
+            [
+              0,
+              40.02428436279297
+            ],
+            [
+              1,
+              120.28130340576172
+            ],
+            [
+              2,
+              265.4483947753906
+            ],
+            [
+              3,
+              null
+            ]
+          ]
+        }
+      },
+      "wide": {
+        "high": {
+          "select": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            2
+          ],
+          "switches": [
+            [
+              0,
+              111.49949645996094
+            ],
+            [
+              1,
+              335.0791931152344
+            ],
+            [
+              2,
+              739.485107421875
+            ],
+            [
+              4,
+              null
+            ]
+          ]
+        },
+        "low": {
+          "select": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            2,
+            3
+          ],
+          "switches": [
+            [
+              1,
+              167.5395965576172
+            ],
+            [
+              2,
+              369.7425537109375
+            ],
+            [
+              3,
+              null
+            ]
+          ]
+        },
+        "mid": {
+          "select": [
+            0,
+            0,
+            0,
+            0,
+            1,
+            2,
+            3
+          ],
+          "switches": [
+            [
+              0,
+              74.33300018310547
+            ],
+            [
+              1,
+              223.38612365722656
+            ],
+            [
+              2,
+              492.9900817871094
+            ],
+            [
+              3,
+              null
+            ]
+          ]
+        }
+      }
+    },
+    "fixture.kit.tree": {
+      "center": [
+        0.0,
+        5.0,
+        0.0
+      ],
+      "levels": [
+        {
+          "baked": null,
+          "level": "lod0",
+          "minScreenSize": 0.23090000450611115,
+          "silhouetteIoU": null,
+          "tiers": [
+            "high",
+            "mid",
+            "low"
+          ],
+          "triangles": 4,
+          "variant": "default"
+        },
+        {
+          "baked": null,
+          "level": "lod1",
+          "minScreenSize": 0.07699999958276749,
+          "silhouetteIoU": null,
+          "tiers": [
+            "high",
+            "mid",
+            "low"
+          ],
+          "triangles": 4,
+          "variant": "lod1"
+        },
+        {
+          "baked": null,
+          "level": "lod2",
+          "minScreenSize": 0.0,
+          "silhouetteIoU": null,
+          "tiers": [
+            "high",
+            "mid",
+            "low"
+          ],
+          "triangles": 2,
+          "variant": "lod2"
+        }
+      ],
+      "maxDistance": null,
+      "radius": 8.0,
+      "reference": {
+        "high": {
+          "select": [
+            0,
+            0,
+            0,
+            1,
+            1,
+            2,
+            2
+          ],
+          "switches": [
+            [
+              0,
+              60.01041793823242
+            ],
+            [
+              1,
+              179.95333862304688
+            ],
+            [
+              2,
+              null
+            ]
+          ]
+        },
+        "low": {
+          "select": [
+            0,
+            0,
+            1,
+            1,
+            2,
+            2,
+            2
+          ],
+          "switches": [
+            [
+              0,
+              30.00520896911621
+            ],
+            [
+              1,
+              89.97666931152344
+            ],
+            [
+              2,
+              null
+            ]
+          ]
+        },
+        "mid": {
+          "select": [
+            0,
+            0,
+            1,
+            1,
+            1,
+            2,
+            2
+          ],
+          "switches": [
+            [
+              0,
+              40.0069465637207
+            ],
+            [
+              1,
+              119.96888732910156
+            ],
+            [
+              2,
+              null
+            ]
+          ]
+        }
+      },
+      "wide": {
+        "high": {
+          "select": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            2
+          ],
+          "switches": [
+            [
+              0,
+              111.45120239257812
+            ],
+            [
+              1,
+              334.2088623046875
+            ],
+            [
+              2,
+              null
+            ]
+          ]
+        },
+        "low": {
+          "select": [
+            0,
+            0,
+            1,
+            1,
+            1,
+            2,
+            2
+          ],
+          "switches": [
+            [
+              0,
+              55.72560119628906
+            ],
+            [
+              1,
+              167.10443115234375
+            ],
+            [
+              2,
+              null
+            ]
+          ]
+        },
+        "mid": {
+          "select": [
+            0,
+            0,
+            0,
+            0,
+            1,
+            2,
+            2
+          ],
+          "switches": [
+            [
+              0,
+              74.30079650878906
+            ],
+            [
+              1,
+              222.805908203125
+            ],
+            [
+              2,
+              null
+            ]
+          ]
+        }
+      }
+    }
+  },
+  "crowns": {
+    "fixture.kit.tree": {
+      "center": [
+        0.0,
+        6.5,
+        0.20000000298023224
+      ],
+      "radii": [
+        3.5,
+        3.0,
+        3.75
+      ]
+    }
+  },
+  "descriptorPaths": [
+    "attachments/descriptor.json"
+  ],
+  "filesOf": [
+    "scenes/fixture.kit.rock/lod2.baked.gltf",
+    "resources/quad.bin",
+    "resources/white.png"
+  ],
+  "individuals": {
+    "fixture.kit.rock": [
+      "fixture.kit.rock"
+    ],
+    "fixture.kit.tree": [
+      "fixture.kit.tree",
+      "fixture.kit.tree-2",
+      "fixture.kit.tree-3"
+    ]
+  },
+  "keys": [
+    "fixture.kit.grass",
+    "fixture.kit.outcrop",
+    "fixture.kit.rock",
+    "fixture.kit.tree",
+    "fixture.kit.tree-2",
+    "fixture.kit.tree-3",
+    "fixture.kit.tree-young"
+  ],
+  "lodVariants": {
+    "fixture.kit.grass": [
+      "default",
+      "lod1"
+    ],
+    "fixture.kit.outcrop": [
+      "default"
+    ],
+    "fixture.kit.rock": [
+      "default",
+      "lod1",
+      "lod2",
+      "lod3",
+      "impostor"
+    ],
+    "fixture.kit.tree": [
+      "default",
+      "lod1",
+      "lod2"
+    ],
+    "fixture.kit.tree-2": [
+      "default"
+    ],
+    "fixture.kit.tree-3": [
+      "default"
+    ],
+    "fixture.kit.tree-young": [
+      "default"
+    ]
+  },
+  "materials": {
+    "baked": [
+      {
+        "alphaCutoff": null,
+        "alphaMode": "opaque",
+        "channels": {
+          "baseColor": "uv0",
+          "emissive": "uv0",
+          "metallicRoughness": "uv1",
+          "normal": "uv1",
+          "occlusion": "uv1"
+        },
+        "doubleSided": false,
+        "emissive": [
+          4.0,
+          2.0,
+          0.0
+        ],
+        "name": "fixture-baked",
+        "normalMapSpace": "object",
+        "textures": [
+          "resources/white.png",
+          "resources/white.png",
+          "resources/white.png",
+          "resources/white.png",
+          "resources/white.png"
+        ]
+      }
+    ],
+    "tree": [
+      {
+        "alphaCutoff": null,
+        "alphaMode": "opaque",
+        "channels": {
+          "baseColor": "uv0",
+          "emissive": "uv0",
+          "metallicRoughness": "uv0",
+          "normal": "uv0",
+          "occlusion": "uv0"
+        },
+        "doubleSided": false,
+        "emissive": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "name": "fixture-bark",
+        "normalMapSpace": "tangent",
+        "textures": [
+          "resources/white.png"
+        ]
+      },
+      {
+        "alphaCutoff": 0.4000000059604645,
+        "alphaMode": "mask",
+        "channels": {
+          "baseColor": "uv0",
+          "emissive": "uv0",
+          "metallicRoughness": "uv0",
+          "normal": "uv0",
+          "occlusion": "uv0"
+        },
+        "doubleSided": true,
+        "emissive": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "name": "fixture-leaves",
+        "normalMapSpace": "tangent",
+        "textures": [
+          "resources/white.png"
+        ]
+      }
+    ]
+  },
+  "pieces": {
+    "grassMaxDistance": 60.0,
+    "outcrop": "outcrop"
+  },
+  "presets": {
+    "barkDetailRepeats": 14.933333396911621,
+    "leaves": {
+      "branch": 0.05000000074505806,
+      "flutter": 0.029999999329447746,
+      "height": 10.0,
+      "sway": 0.17999999225139618,
+      "weights": "height"
+    },
+    "plantAttribute": {
+      "branch": 0.05000000074505806,
+      "flutter": 0.029999999329447746,
+      "height": 10.0,
+      "sway": 0.17999999225139618,
+      "weights": "attribute"
+    },
+    "plantHeight": {
+      "branch": 0.05000000074505806,
+      "flutter": 0.0,
+      "height": 10.0,
+      "sway": 0.17999999225139618,
+      "weights": "height"
+    }
+  },
+  "species": {
+    "boulder": [
+      "fixture.kit.rock"
+    ],
+    "grass-short": [
+      "fixture.kit.grass"
+    ],
+    "oak": [
+      "fixture.kit.tree",
+      "fixture.kit.tree-2",
+      "fixture.kit.tree-3"
+    ],
+    "oak-young": [
+      "fixture.kit.tree-young"
+    ],
+    "outcrop": [
+      "fixture.kit.outcrop"
+    ]
+  },
+  "surfaceDetail": {
+    "kit": {
+      "fadeEnd": 24.0,
+      "fadeStart": 8.0,
+      "key": "surface-detail.stone-rough",
+      "map": "stone-rough",
+      "moss": {
+        "amount": 1.0,
+        "color": [
+          0.07000000029802322,
+          0.10000000149011612,
+          0.03500000014901161
+        ],
+        "facing": 0.3499999940395355,
+        "flatten": 0.6000000238418579,
+        "mask": "vertexColor.a",
+        "perceptualRoughness": 0.8999999761581421,
+        "softness": 0.25
+      },
+      "strength": 0.8500000238418579,
+      "uvScale": 4.5,
+      "wetness": {
+        "amount": 1.0,
+        "darkening": 0.44999998807907104,
+        "mask": "texture.g",
+        "perceptualRoughness": 0.15000000596046448
+      }
+    },
+    "rock": {
+      "fadeEnd": 24.0,
+      "fadeStart": 8.0,
+      "key": "surface-detail.stone-rough",
+      "map": "stone-rough",
+      "moss": {
+        "amount": 1.0,
+        "color": [
+          0.07000000029802322,
+          0.10000000149011612,
+          0.03500000014901161
+        ],
+        "facing": 0.3499999940395355,
+        "flatten": 0.6000000238418579,
+        "mask": "vertexColor.a",
+        "perceptualRoughness": 0.8999999761581421,
+        "softness": 0.25
+      },
+      "strength": 0.8500000238418579,
+      "uvScale": 6.25,
+      "wetness": {
+        "amount": 1.0,
+        "darkening": 0.44999998807907104,
+        "mask": "texture.g",
+        "perceptualRoughness": 0.15000000596046448
+      }
+    }
+  }
+}

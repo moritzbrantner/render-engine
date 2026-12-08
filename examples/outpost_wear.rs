@@ -8,25 +8,21 @@
 //! cargo run --release --example outpost_wear -- --time       # main-pass GPU time, wear off and on
 //! ```
 //!
-//! Each shot writes `<roof>-<view>.png`: wear 0 | 0.5 | 1 side by side. The kit loading follows
-//! `kit_showcase.rs` (glTF by the `gltf` crate, KTX2 transcoded to RGBA8 by `basisu`); it is
-//! consumer code, the engine reads no files (technical decisions D7). Materials age by their
-//! name, as mmorpg's browser client maps them (`web/src/world/outpost-wear.ts`).
+//! Each shot writes `<roof>-<view>.png`: wear 0 | 0.5 | 1 side by side. The kit is read through
+//! `render-engine-kits` (#347); it is consumer code, the engine reads no files (technical
+//! decisions D7). Materials age by their name, as mmorpg's browser client maps them
+//! (`web/src/world/outpost-wear.ts`).
 
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat4, Vec3};
 use render_engine::{
     headless::Headless,
-    material::{Sampler, StandardMaterial, TextureData, Wear, WearKind},
-    mesh::MeshData,
+    material::{StandardMaterial, Wear, WearKind},
     renderer::Viewport,
     scene::*,
     world::{Instance, MaterialId, MeshId, TextureId, World},
 };
-use serde_json::Value as Json;
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-};
+use render_engine_kits::{Dir, Kit, Loader, scene::TextureRef};
+use std::{collections::HashMap, path::PathBuf};
 
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 640;
@@ -34,192 +30,50 @@ const WEARS: [f32; 3] = [0.0, 0.5, 1.0];
 /// Modules per roof: the kit's roof modules are 2 m long (x), their ridge along x.
 const MODULES: usize = 8;
 
-fn read(path: &Path) -> Vec<u8> {
-    std::fs::read(path).unwrap_or_else(|e| {
-        panic!(
-            "{}: {e} (run `bash scripts/fetch-kits.sh outpost-kit` first)",
-            path.display()
-        )
-    })
-}
-
-/// `base`'s directory joined with a relative `uri`.
-fn resolve(base: &Path, uri: &str) -> PathBuf {
-    let mut out = base.parent().unwrap().to_path_buf();
-    for part in uri.split('/') {
-        match part {
-            ".." => {
-                out.pop();
-            }
-            "." | "" => {}
-            p => out.push(p),
-        }
-    }
-    out
-}
-
-/// A Basis Universal KTX2 texture with its own mip chain, transcoded to RGBA8.
-fn ktx2(bytes: &[u8], format: wgpu::TextureFormat) -> TextureData {
-    let t = basisu::Transcoder::new(bytes).expect("a Basis Universal KTX2");
-    let (width, height) = t.base_dimensions();
-    TextureData {
-        width,
-        height,
-        format,
-        levels: (0..t.level_count())
-            .map(|l| {
-                t.transcode(l, basisu::TargetFormat::Rgba32, basisu::DecodeFlags::NONE)
-                    .expect("transcodes")
-            })
-            .collect(),
-        sampler: Sampler::default(),
-    }
-}
-
 /// A glTF scene's primitives: mesh, material and the material's name.
 struct Module {
     parts: Vec<(MeshId, StandardMaterial, String)>,
 }
 
-/// Loads a kit scene's primitives (positions in the scene's space) and their textures.
-fn load(world: &mut World, cache: &mut HashMap<PathBuf, TextureId>, path: &Path) -> Module {
-    let bytes = read(path);
-    // `KHR_texture_basisu` puts a texture's source in an extension the gltf crate does not
-    // resolve: images are looked up in the JSON.
-    let json: Json = serde_json::from_slice(&bytes).unwrap();
-    let gltf = gltf::Gltf::from_slice_without_validation(&bytes).expect("glTF");
-    let buffers: Vec<Vec<u8>> = gltf
-        .buffers()
-        .map(|b| match b.source() {
-            gltf::buffer::Source::Uri(uri) => read(&resolve(path, uri)),
-            gltf::buffer::Source::Bin => panic!("kit entries use external buffers"),
-        })
-        .collect();
-    let mut texture = |index: Option<usize>, srgb: bool, world: &mut World| {
-        let t = &json["textures"][index?];
-        let source = t["extensions"]["KHR_texture_basisu"]["source"].as_u64()?;
-        let file = resolve(path, json["images"][source as usize]["uri"].as_str()?);
-        let format = if srgb {
-            wgpu::TextureFormat::Rgba8UnormSrgb
-        } else {
-            wgpu::TextureFormat::Rgba8Unorm
-        };
-        Some(
-            *cache
-                .entry(file.clone())
-                .or_insert_with(|| world.add_texture(&ktx2(&read(&file), format))),
-        )
-    };
-    let scene = gltf
-        .default_scene()
-        .or_else(|| gltf.scenes().next())
-        .unwrap();
-    let mut stack: Vec<(gltf::Node, Mat4)> = scene.nodes().map(|n| (n, Mat4::IDENTITY)).collect();
-    let mut parts = Vec::new();
-    while let Some((node, parent)) = stack.pop() {
-        let local = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
-        stack.extend(node.children().map(|c| (c, local)));
-        let Some(mesh) = node.mesh() else { continue };
-        for primitive in mesh.primitives() {
-            let reader = primitive.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
-            let Some(positions) = reader.read_positions() else {
-                continue;
-            };
-            let mut data = MeshData {
-                positions: positions
-                    .map(|p| local.transform_point3(Vec3::from(p)))
-                    .collect(),
-                ..MeshData::default()
-            };
-            let normals = local.inverse().transpose();
-            data.normals = reader
-                .read_normals()
-                .map(|n| {
-                    n.map(|n| {
-                        normals
-                            .transform_vector3(Vec3::from(n))
-                            .normalize_or(Vec3::Y)
-                    })
-                    .collect()
-                })
-                .unwrap_or_else(|| vec![Vec3::Y; data.positions.len()]);
-            if let Some(uvs) = reader.read_tex_coords(0) {
-                data.uvs = uvs.into_f32().map(Vec2::from).collect();
-            }
-            data.indices = reader
-                .read_indices()
-                .map(|i| i.into_u32().collect())
-                .unwrap_or_else(|| (0..data.positions.len() as u32).collect());
-            let m = primitive.material();
-            let pbr = m.pbr_metallic_roughness();
-            let normal_map = texture(
-                m.normal_texture().map(|t| t.texture().index()),
-                false,
-                world,
-            );
-            if normal_map.is_some() && data.generate_tangents().is_err() {
-                data.tangents.clear();
-            }
-            let material = StandardMaterial {
-                base_color: Vec4::from(pbr.base_color_factor()),
-                base_color_texture: texture(
-                    pbr.base_color_texture().map(|t| t.texture().index()),
-                    true,
-                    world,
-                ),
-                metallic: pbr.metallic_factor(),
-                perceptual_roughness: pbr.roughness_factor(),
-                metallic_roughness_texture: texture(
-                    pbr.metallic_roughness_texture()
-                        .map(|t| t.texture().index()),
-                    false,
-                    world,
-                ),
-                normal_map_texture: normal_map.filter(|_| !data.tangents.is_empty()),
-                occlusion_texture: texture(
-                    m.occlusion_texture().map(|t| t.texture().index()),
-                    false,
-                    world,
-                ),
-                double_sided: m.double_sided(),
-                ..StandardMaterial::default()
-            };
-            let name = m.name().unwrap_or_default().to_owned();
-            parts.push((world.add_mesh(&data), material, name));
-        }
+/// A variant of the kit's roof module.
+fn load(world: &mut World, loader: &mut Loader, kit: &Kit<Dir>, variant: &str) -> Module {
+    let model = loader
+        .model(world, kit, "outpost.kit.roof", variant)
+        .unwrap_or_else(|e| panic!("{e}"));
+    Module {
+        parts: model
+            .parts
+            .into_iter()
+            .map(|p| (p.mesh, p.standard, p.name))
+            .collect(),
     }
-    Module { parts }
 }
 
 /// The kit's wear masks by texture (`outpost-wear-<texture>`'s base colour), as data.
 fn wear_masks(
     world: &mut World,
-    cache: &mut HashMap<PathBuf, TextureId>,
-    kit: &Path,
+    loader: &mut Loader,
+    kit: &Kit<Dir>,
 ) -> HashMap<String, TextureId> {
-    let path = kit.join("scenes/outpost.kit.wear-masks/default.gltf");
-    let json: Json = serde_json::from_slice(&read(&path)).unwrap();
+    let path = kit
+        .scene_path("outpost.kit.wear-masks", "default")
+        .expect("the kit's wear masks");
+    let materials = render_engine_kits::scene::read_materials(kit.files(), path)
+        .unwrap_or_else(|e| panic!("{e}"));
     let mut masks = HashMap::new();
-    for m in json["materials"].as_array().unwrap() {
-        let Some(name) = m["name"]
-            .as_str()
-            .and_then(|n| n.strip_prefix("outpost-wear-"))
+    for m in materials {
+        let (Some(name), Some(texture)) =
+            (m.name.strip_prefix("outpost-wear-"), &m.base_color_texture)
         else {
             continue;
         };
-        let t = m["pbrMetallicRoughness"]["baseColorTexture"]["index"]
-            .as_u64()
-            .unwrap();
-        let source = json["textures"][t as usize]["extensions"]["KHR_texture_basisu"]["source"]
-            .as_u64()
-            .unwrap();
-        let file = resolve(
-            &path,
-            json["images"][source as usize]["uri"].as_str().unwrap(),
-        );
-        let id = *cache.entry(file.clone()).or_insert_with(|| {
-            world.add_texture(&ktx2(&read(&file), wgpu::TextureFormat::Rgba8Unorm))
-        });
+        let data = TextureRef {
+            srgb: false,
+            ..texture.clone()
+        };
+        let id = loader
+            .texture(world, kit, &data)
+            .unwrap_or_else(|e| panic!("{e}"));
         masks.insert(name.to_owned(), id);
     }
     masks
@@ -324,31 +178,20 @@ fn views() -> [(&'static str, Vec3, Vec3); 2] {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let kit = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/kits/outpost-kit");
+    let kit = Kit::open(Dir(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/kits/outpost-kit")
+    ))
+    .unwrap_or_else(|e| panic!("{e} (run `bash scripts/fetch-kits.sh outpost-kit` first)"));
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/outpost-wear");
     std::fs::create_dir_all(&out).unwrap();
     let gpu = Headless::new().expect("an adapter");
     eprintln!("adapter: {} ({:?})", gpu.adapter.name, gpu.adapter.backend);
     let mut world = World::new(gpu.renderer());
-    let mut cache = HashMap::new();
-    let masks = wear_masks(&mut world, &mut cache, &kit);
+    let mut loader = Loader::default();
+    let masks = wear_masks(&mut world, &mut loader, &kit);
     let roofs = [
-        (
-            "shingle",
-            load(
-                &mut world,
-                &mut cache,
-                &kit.join("scenes/outpost.kit.roof/default.gltf"),
-            ),
-        ),
-        (
-            "slate",
-            load(
-                &mut world,
-                &mut cache,
-                &kit.join("scenes/outpost.kit.roof/slate.gltf"),
-            ),
-        ),
+        ("shingle", load(&mut world, &mut loader, &kit, "default")),
+        ("slate", load(&mut world, &mut loader, &kit, "slate")),
     ];
     // Placed off the metre grid, as a town places its buildings.
     let origin = Vec3::new(0.37, 0.0, -0.21);

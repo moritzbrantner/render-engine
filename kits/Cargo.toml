@@ -1,0 +1,30 @@
+# render-engine-kits (#347): asset-tooling's kits read into render-engine's `MeshData`,
+# `TextureData` and `StandardMaterial`, with their LOD chains, baked levels and descriptor fields.
+# A crate of its own (like `web/`), never a dependency of `render-engine`, so the engine reads no
+# files (D7). It takes bytes: a native consumer reads a kit directory (`Dir`), a browser feeds it
+# what its page fetched. A member of the repository's workspace, so its tests and the examples
+# that read kits share the engine's lockfile.
+[package]
+name = "render-engine-kits"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.98"
+publish = false
+description = "Reads asset-tooling's kits (manifest, descriptor, glTF, KTX2) into render-engine's types"
+
+[dependencies]
+render-engine = { path = ".." }
+# glTF accessors (strides, normalized integers, sparse); `extras` names custom attributes such
+# as `_WIND`. Extensions the crate does not model (`KHR_texture_basisu`) are read from the JSON.
+gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names", "allow_empty_texture", "extras"] }
+# Basis Universal KTX2 transcoding, pure Rust, so the crate builds for wasm32 as well.
+basisu = "=0.1.0"
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+serde_json = "=1.0.157"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

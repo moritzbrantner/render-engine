@@ -12,8 +12,8 @@ struct Cluster {
 }
 
 struct Asset {
-    source: Prop,
-    lods: Vec<Prop>,
+    source: Model,
+    lods: Vec<Model>,
     clusters: Vec<Cluster>,
     groups: Vec<[f32; 5]>,
     source_triangles: u64,
@@ -56,10 +56,9 @@ fn load(
     name: &str,
     kind: &str,
 ) -> Asset {
-    let mut textures = Textures::default();
-    let mut kit = Kit::open(kit_path.to_owned());
-    let source_path = kit.entries.get(name).expect("kit entry").clone();
-    let source = load_prop(world, &mut textures, &kit, name);
+    let mut loader = Loader::default();
+    let kit = open(kit_path.to_owned());
+    let source = super::load(world, &mut loader, &kit, name, "default");
     assert_eq!(
         source.parts.len(),
         1,
@@ -71,23 +70,10 @@ fn load(
         .into_iter()
         .filter(|_| matches!(kind, "all" | "discrete"))
     {
-        let path = source_path.with_file_name(format!("{lod}.gltf"));
-        if path.exists() {
-            let json: Json = serde_json::from_slice(&read(&path)).unwrap();
-            let count: u64 = json["meshes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .flat_map(|m| m["primitives"].as_array().unwrap())
-                .map(|pr| {
-                    let accessor = pr["indices"].as_u64().unwrap() as usize;
-                    json["accessors"][accessor]["count"].as_u64().unwrap() / 3
-                })
-                .sum();
-            lod_triangles.push(count);
-            kit.entries.insert(name.to_owned(), path);
-            let prop = load_prop(world, &mut textures, &kit, name);
+        if kit.has(name, lod) {
+            let prop = super::load(world, &mut loader, &kit, name, lod);
             assert_eq!(prop.parts.len(), 1);
+            lod_triangles.push(prop.triangles as u64);
             lods.push(prop);
         }
     }
@@ -117,40 +103,12 @@ fn load(
     // The reference format omits colors/tangents and quantizes normals. Restore the
     // source attributes for this geometry-selection experiment so loss of material
     // attributes cannot masquerade as a cluster-LOD quality/performance tradeoff.
-    let gltf = gltf::Gltf::from_slice_without_validation(&read(&source_path)).unwrap();
-    assert!(
-        gltf.nodes()
-            .all(|n| Mat4::from_cols_array_2d(&n.transform().matrix()) == Mat4::IDENTITY),
-        "experiment attribute remap requires baked node transforms"
-    );
-    let buffers: Vec<_> = gltf
-        .buffers()
-        .map(|b| match b.source() {
-            gltf::buffer::Source::Uri(uri) => read(&resolve(&source_path, uri)),
-            _ => panic!("external kit buffers required"),
-        })
-        .collect();
-    let primitive = gltf.meshes().next().unwrap().primitives().next().unwrap();
-    let reader = primitive.reader(|b| Some(buffers[b.index()].as_slice()));
-    let mut original = MeshData {
-        positions: reader.read_positions().unwrap().map(Vec3::from).collect(),
-        normals: reader
-            .read_normals()
-            .unwrap()
-            .map(|n| Vec3::from(n).normalize_or(Vec3::Y))
-            .collect(),
-        uvs: reader
-            .read_tex_coords(0)
-            .unwrap()
-            .into_f32()
-            .map(Vec2::from)
-            .collect(),
-        indices: reader.read_indices().unwrap().into_u32().collect(),
-        colors: reader
-            .read_colors(0)
-            .map_or_else(Vec::new, |c| c.into_rgba_f32().map(Vec4::from).collect()),
-        ..Default::default()
-    };
+    let mut original = kit
+        .scene(name, "default")
+        .unwrap_or_else(|e| panic!("{e}"))
+        .parts
+        .swap_remove(0)
+        .mesh;
     original.generate_tangents().expect("source tangent basis");
     let key = |p: Vec3, uv: Vec2| {
         [p.x, p.y, p.z, uv.x, uv.y].map(|v| if v == 0.0 { 0 } else { v.to_bits() })
@@ -321,16 +279,7 @@ fn select(
                     Mode::Lod(i) => &asset.lods[i],
                     _ => &asset.source,
                 };
-                for &(mesh, material) in &prop.parts {
-                    instances.push(Instance {
-                        mesh,
-                        material,
-                        world_from_local: transform,
-                        skin: None,
-                        shadow: Default::default(),
-                        appearance: Default::default(),
-                    });
-                }
+                instances.extend(prop.instances(transform));
             }
             Mode::Cluster(threshold) => {
                 errors.clear();
@@ -357,7 +306,7 @@ fn select(
                         triangles += u64::from(cluster.triangles);
                         instances.push(Instance {
                             mesh: cluster.mesh,
-                            material: asset.source.parts[0].1,
+                            material: asset.source.parts[0].material,
                             world_from_local: transform,
                             skin: None,
                             shadow: Default::default(),

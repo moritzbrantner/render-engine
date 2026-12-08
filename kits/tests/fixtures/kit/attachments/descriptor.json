@@ -1,0 +1,348 @@
+{
+ "schema": "fixture-descriptor-v1",
+ "units": "metre",
+ "up": "+Y",
+ "lodPolicy": {
+  "schema": "kit-lod-chain-v1",
+  "metric": "projected-bounding-sphere-height-fraction",
+  "referenceFovYDegrees": 60,
+  "tiers": {
+   "high": {
+    "minScreenSizeScale": 1,
+    "resolution": [
+     1920,
+     1080
+    ]
+   },
+   "mid": {
+    "minScreenSizeScale": 1.5,
+    "resolution": [
+     1920,
+     1080
+    ]
+   },
+   "low": {
+    "minScreenSizeScale": 2,
+    "resolution": [
+     1280,
+     720
+    ]
+   }
+  }
+ },
+ "lodBake": {
+  "recipe": "lod-bake-v1",
+  "pages": [
+   {
+    "material": "fixture-baked",
+    "edge": 512,
+    "used": 0.5
+   }
+  ]
+ },
+ "surfaceDetail": {
+  "schema": "surface-detail-fields-v1",
+  "release": "surface-detail",
+  "materials": {
+   "fixture-rock": {
+    "detailNormal": {
+     "map": "stone-rough",
+     "key": "surface-detail.stone-rough",
+     "tileMetres": 0.8,
+     "uvScale": 4.5,
+     "strength": 0.85,
+     "fadeStart": 8,
+     "fadeEnd": 24
+    },
+    "moss": {
+     "color": [
+      0.07,
+      0.1,
+      0.035
+     ],
+     "perceptualRoughness": 0.9,
+     "amount": 1,
+     "facing": 0.35,
+     "softness": 0.25,
+     "flatten": 0.6,
+     "mask": "vertexColor.a"
+    },
+    "wetness": {
+     "amount": 1,
+     "darkening": 0.45,
+     "perceptualRoughness": 0.15,
+     "mask": "texture.g"
+    }
+   }
+  }
+ },
+ "assets": [
+  {
+   "key": "fixture.kit.tree",
+   "kind": "oak",
+   "individual": 1,
+   "bounds": {
+    "min": [
+     -4,
+     -0.3,
+     -4
+    ],
+    "max": [
+     4,
+     10,
+     4
+    ]
+   },
+   "crown": {
+    "center": [
+     0,
+     6.5,
+     0.2
+    ],
+    "radii": [
+     3.5,
+     3,
+     3.75
+    ]
+   },
+   "lods": {
+    "boundingSphere": {
+     "center": [
+      0,
+      5,
+      0
+     ],
+     "radius": 8
+    },
+    "levels": [
+     {
+      "variant": "default",
+      "minScreenSize": 0.2309,
+      "referenceMaxDistance": 60,
+      "triangles": 4
+     },
+     {
+      "variant": "lod1",
+      "minScreenSize": 0.077,
+      "referenceMaxDistance": 180,
+      "triangles": 4
+     },
+     {
+      "variant": "lod2",
+      "minScreenSize": 0,
+      "referenceMaxDistance": null,
+      "triangles": 2
+     }
+    ]
+   }
+  },
+  {
+   "key": "fixture.kit.tree-2",
+   "kind": "oak",
+   "individual": 2
+  },
+  {
+   "key": "fixture.kit.tree-3",
+   "kind": "oak",
+   "individual": 3
+  },
+  {
+   "key": "fixture.kit.tree-young",
+   "kind": "oak-young",
+   "individual": 1
+  },
+  {
+   "key": "fixture.kit.rock",
+   "kind": "boulder",
+   "bounds": {
+    "min": [
+     -1.5,
+     0,
+     -1.5
+    ],
+    "max": [
+     1.5,
+     2,
+     1.5
+    ]
+   },
+   "lods": {
+    "boundingSphere": {
+     "center": [
+      0,
+      1,
+      0
+     ],
+     "radius": 2
+    },
+    "levels": [
+     {
+      "variant": "default",
+      "minScreenSize": 0.0577,
+      "referenceMaxDistance": 60,
+      "triangles": 2000
+     },
+     {
+      "variant": "lod1",
+      "minScreenSize": 0,
+      "referenceMaxDistance": null,
+      "triangles": 1000
+     }
+    ]
+   },
+   "lodChain": {
+    "boundingSphere": {
+     "center": [
+      0,
+      1,
+      0
+     ],
+     "radius": 2
+    },
+    "coverage": "solid",
+    "levels": [
+     {
+      "level": "lod0",
+      "variant": "default",
+      "triangles": 2000,
+      "share": 1,
+      "minScreenSize": 0.0577,
+      "referenceMaxDistance": 60,
+      "tiers": [
+       "high",
+       "mid"
+      ]
+     },
+     {
+      "level": "lod1",
+      "variant": "lod1",
+      "triangles": 1000,
+      "share": 0.5,
+      "minScreenSize": 0.0192,
+      "referenceMaxDistance": 180,
+      "tiers": [
+       "high",
+       "mid",
+       "low"
+      ],
+      "silhouette": {
+       "iou": 0.97,
+       "pixels": 63
+      }
+     },
+     {
+      "level": "lod2",
+      "variant": "lod2",
+      "triangles": 400,
+      "share": 0.2,
+      "minScreenSize": 0.0087,
+      "referenceMaxDistance": 400,
+      "tiers": [
+       "high",
+       "mid",
+       "low"
+      ],
+      "silhouette": {
+       "iou": 0.93,
+       "pixels": 42
+      }
+     },
+     {
+      "level": "lod3",
+      "variant": "lod3",
+      "triangles": 120,
+      "share": 0.06,
+      "minScreenSize": 0,
+      "referenceMaxDistance": null,
+      "tiers": [
+       "mid",
+       "low"
+      ],
+      "silhouette": {
+       "iou": 0.9,
+       "pixels": 24
+      }
+     },
+     {
+      "level": "impostor",
+      "variant": "impostor",
+      "triangles": 8,
+      "share": 0.004,
+      "minScreenSize": 0,
+      "referenceMaxDistance": null,
+      "tiers": [
+       "high"
+      ]
+     }
+    ]
+   },
+   "lodBake": {
+    "levels": [
+     {
+      "level": "lod2",
+      "variant": "lod2.baked",
+      "triangles": 400,
+      "texels": 128,
+      "material": "fixture-baked"
+     }
+    ]
+   },
+   "surfaceDetail": {
+    "fixture-rock": {
+     "uvScale": 6.25
+    }
+   }
+  },
+  {
+   "key": "fixture.kit.grass",
+   "kind": "grass-short",
+   "collision": "none",
+   "maxDistance": 60,
+   "lods": {
+    "boundingSphere": {
+     "center": [
+      0,
+      0.2,
+      0
+     ],
+     "radius": 1.2
+    },
+    "levels": [
+     {
+      "variant": "default",
+      "minScreenSize": 0.052,
+      "referenceMaxDistance": 40,
+      "triangles": 4
+     },
+     {
+      "variant": "lod1",
+      "minScreenSize": 0,
+      "referenceMaxDistance": 60,
+      "triangles": 2
+     }
+    ]
+   }
+  }
+ ],
+ "outcrops": {
+  "frame": "the rock's foot on the ground",
+  "entries": [
+   {
+    "key": "fixture.kit.outcrop",
+    "kind": "outcrop",
+    "bounds": {
+     "min": [
+      -6,
+      -1,
+      -6
+     ],
+     "max": [
+      6,
+      14,
+      6
+     ]
+    }
+   }
+  ]
+ }
+}
