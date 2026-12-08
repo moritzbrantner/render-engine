@@ -20,7 +20,7 @@ their narration:
 | Repository | Part |
 | --- | --- |
 | worldgen (`ScatterWorkbench`, worldgen#137) | Terrain and ecology: slope, moisture, water distance, **sun** exposure and **soil** fields; trees, shrubs and rocks with spacing competition; grass coverage thinned under tree crowns (**canopy competition**) and split between grass species by their responses (`grass_species`). Deterministic, tile-invariant. |
-| asset-tooling | Trees, pines, bushes and rocks (Greyhaven kits): three seeded individuals of each tree and pine (`<key>`, `<key>-2`, `<key>-3`) and per-vertex wind weights (`_WIND`: branch, leaf flutter, phase), asset-tooling#987; broadleaf trees grown by space colonization with twig-cluster crowns, asset-tooling#1015. |
+| asset-tooling | Trees, pines, bushes and rocks (Greyhaven kits): three seeded individuals of each tree and pine (`<key>`, `<key>-2`, `<key>-3`) and per-vertex wind weights (`_WIND`: branch, leaf flutter, phase), asset-tooling#987; broadleaf trees grown by space colonization with twig-cluster crowns (asset-tooling#1015, #1020) and conifers in whorled branches carrying sprig sprays (asset-tooling#1016), no opaque crown cores or shells. |
 | render-engine | The grass blades (generated every frame), foliage shading, wind, LOD, culling and drawing; this benchmark. |
 
 ## Grass field
@@ -234,6 +234,14 @@ sorted too (meadow 6.45 → 5.92 ms, elevated 5.71 → 5.45, close 6.57 → 6.32
 top of the prepass), and the prepass after the opaque draws (0.15 ms slower on the meadow pose,
 0.35 ms elevated: opaque fragments behind crowns were shaded).
 
+The simplified broadleaf crowns (asset-tooling#1020) and the rebuilt conifers (asset-tooling#1016),
+re-pinned by #331, against the grown broadleaves and the shelled conifers before them, measured
+without the masked depth prepass (every main-pass fragment lit): fragments per pixel, after mode, meadow 6.82 → 5.07, close 6.87 → 5.55, forest_edge 11.96 → 9.87,
+woodland 8.99 → 8.17, elevated 6.13 → 4.94, canopy 3.28 → 2.53, below the cored kits' 5.75 on the
+meadow. GPU milliseconds were not comparable this time (other sessions' browser runs shared the
+GPU; alternated runs swung by up to 60 %); the kits also carry fewer triangles (a spruce 6 197 →
+3 866) and download 11.1 MB of pines instead of 14.0.
+
 Per view, grass GPU ms / whole frame: medium 0.44 / 5.13 (meadow), 0.77 / 5.37 (close),
 1.06 / 8.64 (forest edge), 0.17 / 7.76, 0.19 / 3.06, 0.11 / 4.93, 0.03 / 3.57; low 0.21 / 4.90,
 0.35 / 4.95, 0.59 / 8.18, 0.07 / 7.67, 0.09 / 2.96, 0.01 / 4.85, 0.00 / 3.55.
@@ -332,24 +340,25 @@ walk's 601 000 blades (10 MB on low); the tiles themselves stay on the CPU.
 | Edge-on blades | — | turned to the camera | turned up to 30° to the camera |
 | Wind | scrolling noise bends and tints | scrolled 2-D Perlin + sine bob | advected 2-D gusts + per-blade sway and flick, gust brightening |
 | Far distance | lower-detail models | terrain texture | terrain coloured by `ground_color` |
-| Trees | clump normals, shadow proxies, edge-on fade, interior shade | — | kit card crowns (broadleaves: grown twig clusters), three individuals a species; translucency, alpha-to-coverage, edge-on fade, branch and leaf wind (`_WIND`), cross-fades |
+| Trees | clump normals, shadow proxies, edge-on fade, interior shade | — | kit card crowns (grown twig clusters, whorled conifer sprays), three individuals a species; translucency, alpha-to-coverage, edge-on fade, branch and leaf wind (`_WIND`), cross-fades |
 
 Remaining deficiencies, with their follow-ups:
 
-- **Trees are where the gap is largest.** A species' three individuals differ in height, lean
-  and branching and sway branch by branch (asset-tooling#987). The broadleaf trees are grown
-  (asset-tooling#1015, re-pinned by #323): branches by space colonization carrying twig clusters
-  of true-size leaves, sky through every crown and no opaque core (the meadow, close and
-  elevated poses show them; the woodland and slope poses have none). Their forks are crude, and
-  from below (canopy) the crowns read sparse, with clusters floating where the thinnest shoots
-  are not drawn. The bark's detail normals (#325) show in sunlight but little in the shade under
-  a crown. The crowns' olive-yellow is the kit's sunlit palette (oak `#7d8f33`, R/G 0.87),
-  not the translucency (off, the hue moves by 0.003): asset-tooling#1020 refreshes it and
-  simplifies the crowns. The conifers are the eyesore now: spruces and firs are opaque cones
-  per whorl with a fringe of sprigs (stacked lampshades) and Scots pines a few opaque puffs on a
-  pole (the woodland's "balls"), asset-tooling#1016. Baked bark normals are asset-tooling#1013's
-  fourth slice, impostors past the last LOD its third and #319. The nature kit's bushes have no
-  `_WIND` yet and bend whole. Edge-on cards fade out (#299, `CardFade::FOLIAGE`,
+- **Trees are still where the gap is largest**, though no crown is a blob any more. A species'
+  three individuals differ in height, lean and branching and sway branch by branch
+  (asset-tooling#987). The broadleaf trees are grown (asset-tooling#1015, simplified by #1020,
+  re-pinned by #331): branches by space colonization with bark to their tips, carrying fuller
+  twig clusters of true-size leaves in fresher greens, sky through every crown and no opaque
+  core. The conifers are rebuilt (asset-tooling#1016, #331): spruces and firs in drooping whorls
+  carrying fishbone sprig sprays with gaps between the whorls and the trunk showing through,
+  Scots pines grown into needle pads on trunks that are not ruler-straight, their bark grey at
+  the foot and orange above; no shells. Left: the forks are crude; the bark's detail normals
+  (#325) show in sunlight but little in the shade under a crown, and baked bark and leaf normals
+  are asset-tooling#1023; the sapling keeps its old cored crown; distant Scots pines read a little
+  leafy; the windswept pine's `lod2` hull breaks up (beyond 220 m only); impostors past the last
+  LOD are asset-tooling#1013's third slice and #319, baked LOD normals asset-tooling#1024. Cut-out
+  crowns no longer shade what stands behind them: the masked depth prepass (#327). The nature kit's bushes have no `_WIND` yet
+  and bend whole. Edge-on cards fade out (#299, `CardFade::FOLIAGE`,
   [foliage](foliage.md#edge-on-card-fade-299)).
 - **Shimmer is higher** than the card grass's at every pose (table): far more blade detail is on
   screen than the cards' sparse tufts, and the after trees' alpha-to-coverage and dither
