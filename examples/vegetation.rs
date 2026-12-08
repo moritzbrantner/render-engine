@@ -144,9 +144,11 @@ struct Model {
     switch: Vec<f32>,
 }
 
-/// A placed model.
+/// A placed model: the one the before mode draws and the after mode's (one of the kit's individuals of
+/// that tree, asset-tooling#987, when the kit has them).
 struct Placed {
     model: usize,
+    after_model: usize,
     world_from_local: Mat4,
     origin: Vec3,
     tint: Vec3,
@@ -342,25 +344,34 @@ impl Bench {
                 continue;
             }
             let key = keys[(hash(&p.id, 1) * keys.len() as f32) as usize % keys.len()];
-            let model = *index.entry(key.to_owned()).or_insert_with(|| {
-                let kit = kits
-                    .entry(kit_name)
-                    .or_insert_with(|| Kit::open(root.join(kit_name)));
-                let levels = load_levels(&mut world, &mut textures, kit, key);
-                // The kits' screen-size LOD at about these distances (greyhaven-trees.md).
-                let switch: &[f32] = if kit_name == "greyhaven-nature" {
-                    &[40.0, 120.0]
-                } else {
-                    &[60.0, 220.0]
-                };
-                models.push(model(
-                    &mut world,
-                    levels,
-                    switch,
-                    kit_name != "greyhaven-nature" || key.contains("bush"),
-                ));
-                models.len() - 1
-            });
+            let kit = kits
+                .entry(kit_name)
+                .or_insert_with(|| Kit::open(root.join(kit_name)));
+            // The after mode: one of the kit's individuals of that tree (`<key>-2`, `<key>-3`), when it has
+            // them; the before mode draws the first, as the games do.
+            let individual = 1 + (hash(&p.id, 4) * 3.0) as usize % 3;
+            let after_key = Some(format!("{key}-{individual}"))
+                .filter(|k| individual > 1 && kit.entries.contains_key(k))
+                .unwrap_or_else(|| key.to_owned());
+            let mut model_of = |key: &str| {
+                *index.entry(key.to_owned()).or_insert_with(|| {
+                    let levels = load_levels(&mut world, &mut textures, kit, key);
+                    // The kits' screen-size LOD at about these distances (greyhaven-trees.md).
+                    let switch: &[f32] = if kit_name == "greyhaven-nature" {
+                        &[40.0, 120.0]
+                    } else {
+                        &[60.0, 220.0]
+                    };
+                    models.push(model(
+                        &mut world,
+                        levels,
+                        switch,
+                        kit_name != "greyhaven-nature" || key.contains("bush"),
+                    ));
+                    models.len() - 1
+                })
+            };
+            let (model, after_model) = (model_of(key), model_of(&after_key));
             let origin = Vec3::new(
                 p.position[0] as f32,
                 p.position[1] as f32,
@@ -373,6 +384,7 @@ impl Bench {
             let warm = hash(&p.id, 3) - 0.5;
             placed.push(Placed {
                 model,
+                after_model,
                 world_from_local: Mat4::from_scale_rotation_translation(
                     scale,
                     Quat::from_rotation_y(yaw),
@@ -422,6 +434,7 @@ impl Bench {
                 let origin = Vec3::new(p.x, valley.height_at(p), p.y);
                 patches.push(Placed {
                     model: m,
+                    after_model: m,
                     world_from_local: Mat4::from_scale_rotation_translation(
                         Vec3::splat(0.9 + 0.3 * hash(&key, 8)),
                         Quat::from_rotation_y(hash(&key, 9) * std::f32::consts::TAU),
@@ -448,8 +461,15 @@ impl Bench {
     /// before mode the meadow patches (their last level cut off).
     fn instances(&self, mode: Mode, eye: Vec3) -> Vec<Instance> {
         let mut out = self.ground.clone();
+        let model = |p: &Placed| {
+            if mode == Mode::After {
+                p.after_model
+            } else {
+                p.model
+            }
+        };
         let push = |p: &Placed, level: usize, fade: f32, out: &mut Vec<Instance>| {
-            for &(mesh, before, after) in &self.models[p.model].levels[level].parts {
+            for &(mesh, before, after) in &self.models[model(p)].levels[level].parts {
                 out.push(Instance {
                     mesh,
                     material: if mode == Mode::After { after } else { before },
@@ -468,7 +488,7 @@ impl Bench {
             }
         };
         for p in &self.placed {
-            let m = &self.models[p.model];
+            let m = &self.models[model(p)];
             let d = (p.origin - eye).length();
             let level = m
                 .switch
