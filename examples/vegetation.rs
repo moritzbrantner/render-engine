@@ -7,7 +7,8 @@
 //!   (2 × 1 m, scattered by the same coverage, kit LOD to 40 m and cut off at 60 m) and the kit
 //!   trees with their kit materials (masked cards, still, hard LOD switches);
 //! - `after`: the GPU grass field (#298) on worldgen's per-species coverage, and the same trees
-//!   with alpha-to-coverage, translucency, wind and dithered LOD cross-fades.
+//!   with alpha-to-coverage, translucency, edge-on card fades (#299), wind and dithered LOD
+//!   cross-fades.
 //!
 //! ```text
 //! bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow
@@ -32,8 +33,8 @@ use render_engine::{
     grass::GrassView,
     headless::Headless,
     material::{
-        AlphaMode, Axis, BackFaceNormals, HexTiling, MacroVariation, Mapping, Sampler, Sampling,
-        StandardMaterial, Stochastic, TextureData, Translucency,
+        AlphaMode, Axis, BackFaceNormals, CardFade, HexTiling, MacroVariation, Mapping, Sampler,
+        Sampling, StandardMaterial, Stochastic, TextureData, Translucency,
     },
     renderer::Viewport,
     scene::*,
@@ -152,7 +153,8 @@ struct Placed {
 }
 
 /// The after-mode material of a kit material: alpha-to-coverage cards with Bevy's diffuse
-/// transmission and a forward scatter, both faces lit alike, and the whole plant in the wind.
+/// transmission and a forward scatter, both faces lit alike, fading as they turn edge-on (#299),
+/// and the whole plant in the wind.
 fn after_material(m: &StandardMaterial, height: f32) -> StandardMaterial {
     let wind = FoliageWind {
         sway: 0.018 * height,
@@ -167,6 +169,7 @@ fn after_material(m: &StandardMaterial, height: f32) -> StandardMaterial {
             double_sided: true,
             back_face_normals: BackFaceNormals::Keep,
             translucency: Some(Translucency::FOLIAGE),
+            card_fade: Some(CardFade::FOLIAGE),
             wind: Some(FoliageWind {
                 flutter: 0.03,
                 ..wind

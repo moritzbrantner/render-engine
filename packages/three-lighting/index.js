@@ -617,6 +617,27 @@ export const TRANSLUCENCY_DEFAULTS = Object.freeze({ diffuseTransmission: 0.4, t
 /** Foliage under a low sun (render-engine `Translucency::FOLIAGE`). */
 export const FOLIAGE_TRANSLUCENCY = Object.freeze({ ...TRANSLUCENCY_DEFAULTS, forwardScatter: 2 });
 
+/** Leaf cards' edge-on fade (render-engine `CardFade::FOLIAGE`, #299): whole down to about 70°, gone at about 84°. */
+export const FOLIAGE_CARD_FADE = Object.freeze({ start: 0.35, end: 0.1 });
+
+/** A card fade's numbers as the shaders take them: `start` in [0, 1], `end` in [0, start]. */
+function clampCardFade({ start, end }) {
+  const s = Math.min(Math.max(start, 0), 1);
+  return { start: s, end: Math.min(Math.max(end, 0), s) };
+}
+
+/**
+ * The coverage an edge-on card fade keeps at `facing`, the |cos| of the angle between the card's
+ * face and the view (render-engine `card_fade`, WGSL's smoothstep): 1 above `start`, 0 below
+ * `end`, smooth between.
+ */
+export function cardFadeCoverage(facing, fade = FOLIAGE_CARD_FADE) {
+  const { start, end } = clampCardFade(fade);
+  if (!(start > end)) return facing < end ? 0 : 1;
+  const t = Math.min(Math.max((facing - end) / (start - end), 0), 1);
+  return t * t * (3 - 2 * t);
+}
+
 /**
  * The perceptual roughness a LitMaterial with `specularAntiAliasing` shades with, from its own and
  * the summed squared lengths of the shading normal's screen derivatives (render-engine
@@ -675,6 +696,7 @@ export class LitMaterial extends ShaderMaterial {
     instanceFade = false,
     wind = null,
     translucency = null,
+    cardFade = null,
   } = {}) {
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     if (!BACK_FACE_NORMALS.includes(backFaceNormals)) throw new Error(`unknown backFaceNormals ${backFaceNormals}`);
@@ -711,6 +733,11 @@ export class LitMaterial extends ShaderMaterial {
     const translucentParams = translucency ? { ...TRANSLUCENCY_DEFAULTS, ...(translucency === true ? {} : translucency) } : null;
     const translucent = translucentParams && translucentParams.diffuseTransmission > 0 ? Object.freeze(translucentParams) : null;
     if (translucent) defines.LIT_TRANSLUCENCY = '';
+    // Edge-on card fade (#299): `true` for FOLIAGE_CARD_FADE, or { start, end }; cut-out cards
+    // only, the camera's pass only (shadows keep the whole card).
+    const cutOut = alphaMode === 'mask' || alphaMode === 'alphaToCoverage';
+    const cardFaded = cardFade && cutOut ? Object.freeze(clampCardFade({ ...FOLIAGE_CARD_FADE, ...(cardFade === true ? {} : cardFade) })) : null;
+    if (cardFaded) defines.LIT_CARD_FADE = '';
     const sampled = resolveSampling(sampling);
     if (sampled) Object.assign(defines, samplingDefines(sampled));
     const samplingUniforms = sampled
@@ -753,6 +780,7 @@ export class LitMaterial extends ShaderMaterial {
               },
             }
           : {}),
+        ...(cardFaded ? { cardFade: { value: new Vector2(cardFaded.start, cardFaded.end) } } : {}),
         ...frameUniforms(),
       },
       defines,
@@ -779,6 +807,7 @@ export class LitMaterial extends ShaderMaterial {
     this.specularAntiAliasing = specularAa;
     this.wind = plant;
     this.translucency = translucent;
+    this.cardFade = cardFaded;
   }
 
   /**

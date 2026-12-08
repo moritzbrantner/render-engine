@@ -172,6 +172,9 @@ struct Material {
     reflectance: f32,
     alpha_cutoff: f32,
     flags: u32,
+    // `MATERIAL_CARD_FADE` (#299): the facing at which a cut-out card starts to fade, and at which
+    // it is gone.
+    card_fade: vec2<f32>,
     // A water material's parameters (`water.wgsl`; zero for others): xyz absorption (1/m), w
     // ripple strength; rgb scattering albedo, w ripple drift (m/s); xy current (m/s), z ripple
     // scale (m), w 1 when the current follows TEXCOORD_0; x fallback depth (m), y refraction, z 1
@@ -212,6 +215,8 @@ const MATERIAL_WEAR: u32 = 512u;
 const MATERIAL_WEAR_KIND_SHIFT: u32 = 10u;
 // `AlphaMode::AlphaToCoverage` (#276; with the mask bit).
 const MATERIAL_ALPHA_TO_COVERAGE: u32 = 262144u;
+// `material::CardFade` (#299): cut-out cards fade as they turn edge-on to the camera.
+const MATERIAL_CARD_FADE: u32 = 524288u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
@@ -1695,8 +1700,13 @@ fn lit_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) 
 // the sharpened alpha, as Bevy's.
 @fragment
 fn lit_coverage_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    let fade = card_fade(in.world);
     var m = sample_material(in);
     m.base_color.a = (m.base_color.a - material.alpha_cutoff) / max(fwidth(m.base_color.a), 0.0001) + 0.5;
+    // An edge-on card covers fewer samples (#299).
+    if ((material.flags & MATERIAL_CARD_FADE) != 0u) {
+        m.base_color.a = min(m.base_color.a, 1.0) * fade;
+    }
     // No coverage writes nothing: skip its shading (Bevy shades it, to the same image).
     if (m.base_color.a <= 0.0 || faded_out(in.instance, in.clip.xy)) {
         discard;
@@ -1704,6 +1714,18 @@ fn lit_coverage_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @loc
     screen_space_occlusion(&m, in);
     // water-reflection-clip (`renderer/reflection.rs` discards what is under a reflection's plane)
     return shade(in, is_front, m);
+}
+
+// The edge-on card fade (#299, `material::CardFade`): 1 while the card's face (the triangle's own,
+// from screen derivatives: foliage kits bend the authored normals out of the crown) turns to the
+// camera by more than `card_fade.x`, 0 below `card_fade.y`. Called in uniform control flow.
+fn card_fade(world: vec3<f32>) -> f32 {
+    let face = cross(dpdx(world), dpdy(world));
+    if ((material.flags & MATERIAL_CARD_FADE) == 0u) {
+        return 1.0;
+    }
+    let facing = abs(dot(normalize(face), normalize(frame.eye.xyz - world)));
+    return smoothstep(material.card_fade.y, material.card_fade.x, facing);
 }
 
 // The cut-out of an alpha-masked caster or prepass draw: the material's cutoff, Bevy's 0.05 for
@@ -1715,8 +1737,10 @@ fn prepass_alpha_cutoff() -> f32 {
 // Alpha-masked materials (Bevy `alpha_discard`).
 @fragment
 fn lit_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    let fade = card_fade(in.world);
     var m = sample_material(in);
-    if (m.base_color.a < material.alpha_cutoff || faded_out(in.instance, in.clip.xy)) {
+    // An edge-on card erodes (#299).
+    if (m.base_color.a * fade < material.alpha_cutoff || faded_out(in.instance, in.clip.xy)) {
         discard;
     }
     m.base_color.a = 1.0;
@@ -1787,7 +1811,8 @@ fn prepass_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location
 // Alpha-masked materials cut out like the main pass (vertex colour × material × texture).
 @fragment
 fn prepass_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    let alpha = in.color.a * coverage_base_color(in.uv, in.world, in.normal).a;
+    let fade = card_fade(in.world);
+    let alpha = in.color.a * coverage_base_color(in.uv, in.world, in.normal).a * fade;
     let normal = prepass_normal(in, is_front);
     if (alpha < prepass_alpha_cutoff() || faded_out(in.instance, in.clip.xy)) {
         discard;

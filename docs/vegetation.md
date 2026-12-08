@@ -164,7 +164,8 @@ turned by a quarter pixel, wind off.
 
 The rest of each after frame's growth is the trees' new materials: the after frame without its
 grass costs 4.67, 4.60, 7.57, 7.58, 2.86, 4.82 and 3.53 ms (translucency's back lobe and
-alpha-to-coverage on every leaf card).
+alpha-to-coverage on every leaf card). The edge-on card fade (#299), measured after this table,
+adds 0.04–0.05 ms on the woodland and forest-edge poses.
 
 Per view, grass GPU ms / whole frame: medium 0.44 / 5.13 (meadow), 0.77 / 5.37 (close),
 1.06 / 8.64 (forest edge), 0.17 / 7.76, 0.19 / 3.06, 0.11 / 4.93, 0.03 / 3.57; low 0.21 / 4.90,
@@ -191,14 +192,15 @@ squares (0.05–0.4 ms of GPU placement).
 | Edge-on blades | — | turned to the camera | turned up to 30° to the camera |
 | Wind | scrolling noise bends and tints | scrolled 2-D Perlin + sine bob | advected 2-D gusts + per-blade sway and flick, gust brightening |
 | Far distance | lower-detail models | terrain texture | terrain coloured by `ground_color` |
-| Trees | clump normals, shadow proxies, edge-on fade, interior shade | — | kit card crowns; translucency, alpha-to-coverage, wind, cross-fades |
+| Trees | clump normals, shadow proxies, edge-on fade, interior shade | — | kit card crowns; translucency, alpha-to-coverage, edge-on fade, wind, cross-fades |
 
 Remaining deficiencies, with their follow-ups:
 
 - **Trees are where the gap is largest.** Kit crowns are card clusters of one mesh per species;
   individuals differ only by tint, scale and yaw, and the wind bends whole plants (the kits'
-  `COLOR_0` is a tint, so no branch hierarchy): asset-tooling#987. Edge-on cards still show as
-  slivers and lines (kodiakwhale's view-angle fade): #299.
+  `COLOR_0` is a tint, so no branch hierarchy): asset-tooling#987. Edge-on cards fade out
+  (#299, `CardFade::FOLIAGE`, [foliage](foliage.md#edge-on-card-fade-299)), but the pine kit's
+  crowns keep their dark inner shells, which read as blobs at mid distance.
 - **Shimmer is higher** than the card grass's at every pose (table): far more blade detail is on
   screen than the cards' sparse tufts, and the after trees' alpha-to-coverage and dither
   cross-fades move under sub-pixel motion too. A blade is never narrower than 1.2 px, so

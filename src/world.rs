@@ -278,6 +278,8 @@ pub(crate) mod flags {
     pub const WIND_VERTEX_COLOR: u32 = 1 << 17;
     /// [`AlphaMode::AlphaToCoverage`] (#276), with [`ALPHA_MASK`].
     pub const ALPHA_TO_COVERAGE: u32 = 1 << 18;
+    /// A [`CardFade`](crate::material::CardFade) (#299): `MaterialUniform::card_fade`.
+    pub const CARD_FADE: u32 = 1 << 19;
 }
 
 /// `MaterialUniform::sampling_mode.x` (mirrored in `lit.wgsl`'s `SAMPLING_*`): the mapping in
@@ -378,7 +380,10 @@ struct MaterialUniform {
     /// `PREMULTIPLIED_ALPHA_CUTOFF`).
     alpha_cutoff: f32,
     flags: u32,
-    _pad: [u32; 3],
+    _pad: u32,
+    /// The [`CardFade`](crate::material::CardFade) (#299; zero without): the facing at which
+    /// a card starts to fade, and at which it is gone.
+    card_fade: [f32; 2],
     /// A [`WaterMaterial`]'s parameters (zero for others): xyz absorption (1/m), w ripple
     /// strength.
     water_absorption: Vec4,
@@ -1656,6 +1661,13 @@ impl World {
                 0.5
             }
         };
+        // The edge-on card fade (#299): cut-out cards only.
+        let card_fade = m
+            .card_fade
+            .filter(|_| f & flags::ALPHA_MASK != 0 && water.is_none());
+        if card_fade.is_some() {
+            f |= flags::CARD_FADE;
+        }
         let uniform = MaterialUniform {
             base_color: m.base_color,
             emissive: m.emissive.extend(1.0),
@@ -1664,7 +1676,11 @@ impl World {
             reflectance: m.reflectance,
             alpha_cutoff,
             flags: f,
-            _pad: [0; 3],
+            _pad: 0,
+            card_fade: card_fade.map_or([0.0; 2], |c| {
+                let start = c.start.clamp(0.0, 1.0);
+                [start, c.end.clamp(0.0, start)]
+            }),
             water_absorption: water.map_or(Vec4::ZERO, |w| {
                 w.absorption.max(Vec3::ZERO).extend(w.ripple_strength)
             }),

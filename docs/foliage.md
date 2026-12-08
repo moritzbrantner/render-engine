@@ -109,3 +109,27 @@ Cost, `cargo run --release --example translucency` (24 000 leaf cards in 300 bus
 lights, 1920×1080, RTX 3060 Ti, median GPU ms; none / transmission / foliage): low 0.425 / 0.454 /
 0.455, medium 0.531 / 0.585 / 0.586, high 0.605 / 0.660 / 0.662. The lobe costs a second shadow
 lookup per light on translucent fragments only.
+
+## Edge-on card fade (#299)
+
+Leaf and grass cards turned edge-on to the camera show as hard slivers and lines.
+`StandardMaterial::card_fade = Some(CardFade { start, end })` fades an alpha-masked or
+alpha-to-coverage card out as it turns away (kodiakwhale's view-angle fade): it keeps all of its
+coverage while the |cos| between its face and the view is above `start` and none below `end`,
+`smoothstep` between. The face is the triangle's own, from the position's screen derivatives, not
+the authored normal, which foliage kits bend out of the crown. Masked cards erode (alpha times the
+fade before the cut-off), alpha-to-coverage cards drop samples, the SSAO prepass cuts out alike.
+Shadows are seen from the light and keep the whole card. Opaque, blended and water materials
+ignore it; without it frames are byte-identical. `CardFade::FOLIAGE` (the default) keeps a card
+whole down to about 70° from facing the camera and drops it at about 84°.
+
+No Bevy counterpart: `tests/card_fade.rs` checks that a card facing the camera or at 60° draws
+exactly as without the fade, that one at 87° is gone and one at 78.5° covers less (masked and
+alpha-to-coverage), and that the edge-on card keeps its shadow; three-lighting
+(`LitMaterial({ cardFade: true | { start, end } })`, `cardFadeCoverage`) is checked the same way in
+headless Chromium (`card-fade.test.js`).
+
+The vegetation benchmark's trees use it (`examples/vegetation.rs`, `docs/vegetation.md`): it changes
+0.1–0.9 % of each pose's pixels (the thin needle and leaf streaks along the crowns) for 0.04–0.05 ms
+of GPU time on the woodland and forest-edge poses (7.90 → 7.94 and 9.49 → 9.54 ms, RTX 3060 Ti,
+1080p).

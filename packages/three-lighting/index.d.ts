@@ -428,7 +428,27 @@ export interface LitMaterialParameters {
    * optional forward scatter towards the sun. `true` for `TRANSLUCENCY_DEFAULTS`; none by default.
    */
   translucency?: boolean | Partial<Translucency> | null;
+  /**
+   * Edge-on card fade (render-engine `CardFade`, #299): a 'mask' or 'alphaToCoverage' card keeps
+   * its coverage while the |cos| between its face (the triangle's own, from screen derivatives)
+   * and the view is above `start` and has none below `end`, so leaf cards never show as slivers.
+   * Shadows keep the whole card; other alpha modes ignore it. `true` for `FOLIAGE_CARD_FADE`;
+   * none by default.
+   */
+  cardFade?: boolean | Partial<CardFade> | null;
 }
+
+/** LitMaterial's edge-on card fade (render-engine `CardFade`, #299). */
+export interface CardFade {
+  /** |cos| between face and view below which the card starts to fade. */
+  start: number;
+  /** |cos| below which it is gone (at most `start`). */
+  end: number;
+}
+/** Leaf cards (render-engine `CardFade::FOLIAGE`): whole down to about 70° from facing, gone at about 84°. */
+export const FOLIAGE_CARD_FADE: Readonly<CardFade>;
+/** The coverage a card fade keeps at `facing`, the |cos| between face and view (render-engine `card_fade`). */
+export function cardFadeCoverage(facing: number, fade?: CardFade): number;
 
 /** LitMaterial translucency (render-engine `Translucency`, #274). */
 export interface Translucency {
@@ -481,6 +501,8 @@ export class LitMaterial extends ShaderMaterial {
   readonly wind: Readonly<Required<import('./wind.js').FoliageWind>> | null;
   /** The resolved translucency, or null without it. */
   readonly translucency: Readonly<Translucency> | null;
+  /** The resolved card fade, or null without it (or for an opaque or blended material). */
+  readonly cardFade: Readonly<CardFade> | null;
 }
 
 /** A double-sided LitMaterial's back-face normals (render-engine `BackFaceNormals`, #278). */
