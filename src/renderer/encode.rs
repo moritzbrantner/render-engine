@@ -255,6 +255,12 @@ impl Renderer {
             ssao.encode_compute(encoder, self, &stamps);
         }
 
+        // The mist grid (#301): the height fog's mist volumes once per tile, before any pass
+        // that fogs.
+        if let Some(grid) = &viewport.mist_grid {
+            grid.encode(encoder, self, &stamps);
+        }
+
         // Water reflections (#228): the opaque and alpha-masked draws of each plane's mirrored
         // view into its layer, with the lit pass's lighting through the per-fragment loop; the
         // mirror flips the winding, so each draw takes its other face variant.

@@ -21,6 +21,7 @@ mod gpu_cut;
 mod grass;
 mod grid;
 mod lights;
+mod mist_grid;
 mod pipelines;
 mod prepare;
 mod projection;
@@ -143,6 +144,12 @@ pub struct Renderer {
     shafts_pipelines: std::sync::OnceLock<shafts::ShaftsPipelines>,
     /// The grass placement and blade pipelines, compiled by the first frame with grass (#298).
     grass_pipelines: std::sync::OnceLock<grass::GrassPipelines>,
+    /// The mist grid's compute pipeline, compiled by the first frame that fills one (#301).
+    mist_grid_pipeline: std::sync::OnceLock<mist_grid::MistGridPipeline>,
+    /// A 1² texture bound in the frame group while a viewport has no mist grid, and the grid's
+    /// sampler.
+    no_mist_grid: wgpu::TextureView,
+    mist_grid_sampler: wgpu::Sampler,
     /// A 1² texture bound in the lighting group while a viewport has no ambient occlusion.
     no_ambient_occlusion: wgpu::TextureView,
 }

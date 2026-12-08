@@ -539,6 +539,7 @@ impl Renderer {
         sets.into_iter().map(LazyPipelines::compiled).sum::<usize>()
             + self.underwater_pipelines.get().map_or(0, |u| u.draws.len())
             + self.shafts_pipelines.get().map_or(0, |_| 2)
+            + self.mist_grid_pipeline.get().map_or(0, |_| 1)
             + self.particles.compiled()
             + self.sky.get().map_or(0, |_| SKY_PIPELINES)
             + self.grass_compiled()

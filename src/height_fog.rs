@@ -145,6 +145,41 @@ pub struct MistVolume {
     pub density: f32,
 }
 
+/// How a viewport's fogged surfaces integrate the [`MistVolume`]s (#301,
+/// `Viewport::set_mist_evaluation`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MistEvaluation {
+    /// Once per frame into a grid: per tile of an even split of the view (72 down, as many
+    /// across as keeps them square: about 15 px at 1080p), the volumes' optical depth along the
+    /// tile's centre ray at 64 distances from the eye (quadratic between the nearest and
+    /// farthest volume), computed analytically as [`PerFragment`](Self::PerFragment) does; each
+    /// fogged fragment of the main view interpolates it, so its cost no longer grows with the
+    /// volumes or the overdraw. Exact at the slices and tile centres, interpolated between them.
+    /// Water reflections integrate per fragment.
+    #[default]
+    Grid,
+    /// Each fogged fragment integrates every volume along its own ray (the reference, and
+    /// three-lighting's WebGL 2 port).
+    PerFragment,
+}
+
+/// The bounds a viewpoint at `eye` sees the mist `volumes` within: the nearest and farthest
+/// distance (m) of any volume's bounding sphere, 0 inside one; `None` without volumes.
+pub(crate) fn mist_distances(volumes: &[MistVolume], eye: Vec3) -> Option<(f32, f32)> {
+    let spheres = volumes
+        .iter()
+        .take(MAX_MIST_VOLUMES)
+        .map(|v| match v.shape {
+            MistShape::Sphere { center, radius } => (center, radius),
+            MistShape::Box { min, max, .. } => ((min + max) * 0.5, (max - min).length() * 0.5),
+        });
+    spheres.fold(None, |range, (center, radius)| {
+        let d = center.distance(eye);
+        let (near, far) = ((d - radius).max(0.0), d + radius);
+        Some(range.map_or((near, far), |(n, f): (f32, f32)| (n.min(near), f.max(far))))
+    })
+}
+
 /// Where a [`MistVolume`] is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MistShape {

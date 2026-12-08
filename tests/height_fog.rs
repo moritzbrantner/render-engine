@@ -6,7 +6,7 @@
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
     headless::Headless,
-    height_fog::{HeightFog, MistShape, MistVolume, optical_depth},
+    height_fog::{HeightFog, MistEvaluation, MistShape, MistVolume, optical_depth},
     material::*,
     mesh::*,
     renderer::Viewport,
@@ -53,6 +53,18 @@ fn centre(
     transform: Mat4,
     color: Vec3,
 ) -> [u8; 4] {
+    centre_by(gpu, fog, MistEvaluation::Grid, scene, transform, color)
+}
+
+/// [`centre`] with the mist volumes integrated by `evaluation` (#301).
+fn centre_by(
+    gpu: &Headless,
+    fog: Option<HeightFog>,
+    evaluation: MistEvaluation,
+    scene: &Scene,
+    transform: Mat4,
+    color: Vec3,
+) -> [u8; 4] {
     let mut world = World::new(gpu.renderer());
     let plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(400.0))));
     let material = world.add_material(&StandardMaterial {
@@ -63,6 +75,7 @@ fn centre(
     });
     let mut viewport = Viewport::new(gpu.renderer(), SIZE, SIZE);
     viewport.set_height_fog(fog);
+    viewport.set_mist_evaluation(evaluation);
     let frame = gpu
         .render(
             &mut viewport,
@@ -128,7 +141,6 @@ fn fogged_surfaces_take_the_references_colour() {
         let s = scene(eye, target, None);
         let t = (-optical_depth(&fog, eye, target, f32::INFINITY)).exp();
         assert!((0.1..0.9).contains(&t), "a telling transmittance: {t}");
-        let fogged = centre(&gpu, Some(fog), &s, transform, surface);
         let reference = centre(
             &gpu,
             None,
@@ -136,10 +148,15 @@ fn fogged_surfaces_take_the_references_colour() {
             transform,
             surface * t + fog_color * (1.0 - t),
         );
-        assert!(
-            close(fogged, reference),
-            "{fogged:?} vs {reference:?} (t = {t})"
-        );
+        // The mist grid (#301) and the per-fragment reference alike.
+        for evaluation in [MistEvaluation::Grid, MistEvaluation::PerFragment] {
+            let fogged = centre_by(&gpu, Some(fog.clone()), evaluation, &s, transform, surface);
+            assert!(
+                close(fogged, reference),
+                "{evaluation:?}: {fogged:?} vs {reference:?} (t = {t})"
+            );
+        }
+        let fogged = centre(&gpu, Some(fog), &s, transform, surface);
         assert!(!close(fogged, centre(&gpu, None, &s, transform, surface)));
     }
 }
@@ -189,4 +206,143 @@ fn clear_fog_draws_as_without_and_the_sun_glow_brightens_towards_the_sun() {
         glow[0] > plain[0] + 10 && glow[0] > glow[2],
         "{glow:?} vs {plain:?}"
     );
+}
+
+/// The mist grid (#301) draws a whole frame as the per-fragment reference does: a ground and
+/// boxes at several distances seen through a hard and a soft box and two spheres of mist, some
+/// round the camera, some across its view; the grid fills one pass, holds 64 slices per tile, 72
+/// tiles down, and goes with the volumes.
+#[test]
+fn the_mist_grid_draws_the_frame_as_each_fragment_would() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let (width, height) = (256, 144);
+    let mut world = World::new(gpu.renderer());
+    let plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(400.0))));
+    let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::splat(1.0))));
+    let material = world.add_material(&StandardMaterial {
+        base_color: Vec4::new(0.3, 0.5, 0.2, 1.0),
+        unlit: true,
+        double_sided: true,
+        ..StandardMaterial::default()
+    });
+    let instance = |mesh, world_from_local| Instance {
+        mesh,
+        material,
+        world_from_local,
+        skin: None,
+        shadow: Default::default(),
+        appearance: Default::default(),
+    };
+    let mut instances = vec![instance(plane, Mat4::IDENTITY)];
+    for (i, z) in [-4.0f32, -9.0, -15.0, -24.0, -40.0, -70.0]
+        .into_iter()
+        .enumerate()
+    {
+        let x = (i as f32 - 2.5) * 2.0;
+        instances.push(instance(
+            cube,
+            Mat4::from_translation(Vec3::new(x, 1.0, z)) * Mat4::from_scale(Vec3::splat(2.0)),
+        ));
+    }
+    let fog = HeightFog::new(Vec3::new(0.7, 0.75, 0.8), 0.0, 0.0, 0.0)
+        .with_volume(MistVolume {
+            // Round the camera, hard-faced, thinning with height.
+            shape: MistShape::Box {
+                min: Vec3::new(-30.0, -1.0, -30.0),
+                max: Vec3::new(30.0, 4.0, 5.0),
+                falloff: 0.5,
+                edge: 0.0,
+            },
+            density: 0.05,
+        })
+        .with_volume(MistVolume {
+            shape: MistShape::Box {
+                min: Vec3::new(5.0, -1.0, -50.0),
+                max: Vec3::new(25.0, 6.0, -35.0),
+                falloff: 0.2,
+                edge: 2.0,
+            },
+            density: 0.15,
+        })
+        .with_volume(MistVolume {
+            shape: MistShape::Sphere {
+                center: Vec3::new(-2.0, 0.5, -12.0),
+                radius: 4.0,
+            },
+            density: 0.3,
+        })
+        .with_volume(MistVolume {
+            shape: MistShape::Sphere {
+                center: Vec3::new(6.0, 1.0, -20.0),
+                radius: 2.5,
+            },
+            density: 0.4,
+        });
+    let s = scene(Vec3::new(0.0, 2.0, 2.0), Vec3::new(0.0, 0.5, -20.0), None);
+    let render = |fog: Option<HeightFog>, evaluation| {
+        let mut viewport = Viewport::new(gpu.renderer(), width, height);
+        viewport.set_height_fog(fog);
+        viewport.set_mist_evaluation(evaluation);
+        let frame = gpu.render(&mut viewport, &world, &s, &instances).unwrap();
+        (
+            frame,
+            viewport.pass_labels(),
+            viewport.memory().mist_grid_bytes,
+        )
+    };
+    let (grid, labels, bytes) = render(Some(fog.clone()), MistEvaluation::Grid);
+    assert!(labels.contains(&"mist grid"), "{labels:?}");
+    let tiles = 128 * 72; // 72 down, square across
+    assert_eq!(bytes, tiles * 64 * 2, "64 half floats a tile");
+    let (reference, labels, bytes) = render(Some(fog.clone()), MistEvaluation::PerFragment);
+    assert!(
+        !labels.contains(&"mist grid") && bytes == 0,
+        "{labels:?}, {bytes}"
+    );
+    let (plain, labels, bytes) = render(None, MistEvaluation::Grid);
+    assert!(
+        !labels.contains(&"mist grid") && bytes == 0,
+        "{labels:?}, {bytes}"
+    );
+    assert!(
+        difference(&reference, &plain).0 > 5.0,
+        "the mist is telling"
+    );
+    let (mean, largest, share) = difference(&grid, &reference);
+    if let Ok(dir) = std::env::var("HEIGHT_FOG_TEST_DUMP") {
+        for (name, frame) in [("grid", &grid), ("per_fragment", &reference)] {
+            image::save_buffer(
+                format!("{dir}/{name}.png"),
+                &frame.rgba,
+                width,
+                height,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+        }
+    }
+    assert!(
+        mean < 0.3 && share < 0.01,
+        "grid against per fragment: {mean:.3} levels on average, at most {largest}, {:.2} % of pixels by more than 2",
+        share * 100.0
+    );
+}
+
+/// The mean absolute difference per channel, the largest, and the share of pixels differing by
+/// more than 2 levels in a channel.
+fn difference(
+    a: &render_engine::headless::Frame,
+    b: &render_engine::headless::Frame,
+) -> (f64, u8, f64) {
+    let (mut sum, mut largest, mut moved) = (0u64, 0u8, 0u64);
+    for (pa, pb) in a.rgba.chunks(4).zip(b.rgba.chunks(4)) {
+        let d = (0..3).map(|c| pa[c].abs_diff(pb[c])).max().unwrap();
+        sum += (0..3)
+            .map(|c| u64::from(pa[c].abs_diff(pb[c])))
+            .sum::<u64>();
+        largest = largest.max(d);
+        moved += u64::from(d > 2);
+    }
+    let pixels = (a.rgba.len() / 4) as f64;
+    (sum as f64 / (pixels * 3.0), largest, moved as f64 / pixels)
 }

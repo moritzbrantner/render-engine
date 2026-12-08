@@ -110,6 +110,10 @@ pub struct Viewport {
     /// The light shafts (#279, `set_light_shafts`), and their target while they draw.
     pub(super) light_shafts: crate::height_fog::LightShafts,
     pub(super) shafts: Option<super::shafts::ShaftsPart>,
+    /// How fogged surfaces integrate the mist volumes (#301, `set_mist_evaluation`), and the
+    /// grid while the frame fills one.
+    pub(super) mist_evaluation: crate::height_fog::MistEvaluation,
+    pub(super) mist_grid: Option<super::mist_grid::MistGrid>,
     pub(super) targets: Targets,
     /// The tone-mapping bind group for the operator it was built for.
     pub(super) tonemap: Option<(Tonemapping, wgpu::BindGroup)>,
@@ -255,6 +259,10 @@ pub struct ViewportMemory {
     /// (32 bytes each, [`GrassView::max_blades`](crate::grass::GrassView::max_blades) near and
     /// far), the jobs, the indirect draws and the uniforms.
     pub grass_bytes: u64,
+    /// The mist grid (#301): 2 bytes per slice, 64 slices per tile, 72 tiles down and as many
+    /// across as keeps them square (1.1 MiB at 16:9), held while the height fog has mist
+    /// volumes ([`Viewport::set_mist_evaluation`]).
+    pub mist_grid_bytes: u64,
 }
 
 /// The CPU-side work the last [`Renderer::prepare`] did for a viewport, counted where it is
@@ -638,6 +646,8 @@ impl Viewport {
             height_fog: None,
             light_shafts: crate::height_fog::LightShafts::Off,
             shafts: None,
+            mist_evaluation: crate::height_fog::MistEvaluation::Grid,
+            mist_grid: None,
             targets: Targets::new(renderer, (width, height), (width, height)),
             tonemap: None,
             frame_buffer: device.create_buffer(&wgpu::BufferDescriptor {
@@ -1047,7 +1057,8 @@ impl Viewport {
 
     /// One label per timed pass, in the order [`Renderer::encode`] writes their timestamps: the
     /// sky's compute passes, the GPU culling pass, the GPU cut's pass, the shadow passes, the
-    /// ambient occlusion's prepass and three compute passes when it is on, a `water reflection`
+    /// ambient occlusion's prepass and three compute passes when it is on, the `mist grid` while
+    /// the height fog's mist volumes fill one (#301), a `water reflection`
     /// pass per plane (each followed by its `water reflection haze` with a sky), the main pass (three parts
     /// with a sky, an `underwater` part while the camera looks from inside the water volume, a
     /// `water` part before the transparent one when water is visible, then the
@@ -1070,6 +1081,9 @@ impl Viewport {
         labels.extend(self.shadow_passes.iter().map(|_| "shadow"));
         if let Some(ssao) = &self.ssao {
             labels.extend(ssao.pass_labels());
+        }
+        if self.mist_grid.is_some() {
+            labels.push("mist grid");
         }
         if let Some(r) = &self.reflections {
             // With a sky, each plane's haze pass follows it (#272).
@@ -1155,6 +1169,10 @@ impl Viewport {
                 .grass
                 .as_ref()
                 .map_or(0, super::grass::GrassFrame::memory),
+            mist_grid_bytes: self
+                .mist_grid
+                .as_ref()
+                .map_or(0, super::mist_grid::MistGrid::memory),
         }
     }
 }

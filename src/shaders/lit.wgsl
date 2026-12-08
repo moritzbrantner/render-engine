@@ -81,6 +81,9 @@ struct Frame {
     height_fog_glow: vec4<f32>,
     mist_count: vec4<u32>,
     mist: array<vec4<f32>, 24>,
+    // The mist grid (#301, `mist_grid_depth`), while `mist_count.y` is 1: x, y the distances (m)
+    // of its first and last slice, zw its tiles across and down.
+    mist_grid: vec4<f32>,
     // The light shafts (#279, `light_shafts.wgsl`): the inverse of `clip_from_world`; x steps,
     // y how far (m) they march, z render pixels per marched texel, w 1 while they draw.
     world_from_clip: mat4x4<f32>,
@@ -216,6 +219,10 @@ const MATERIAL_ALPHA_TO_COVERAGE: u32 = 262144u;
 @group(0) @binding(2) var<storage, read> visible: array<u32>;
 // The joint palettes of the frame's skins; a skinned instance's run starts at `flags.z`.
 @group(0) @binding(3) var<storage, read> joint_matrices: array<mat4x4<f32>>;
+// The mist grid (#301): per tile, the mist volumes' optical depth at each slice distance, 4
+// slices a texel (`mist_grid_texel`), and its linear clamping sampler.
+@group(0) @binding(4) var mist_grid_texture: texture_2d<f32>;
+@group(0) @binding(5) var mist_grid_sampler: sampler;
 // Main pass only.
 @group(1) @binding(0) var shadow_maps: texture_depth_2d_array;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
@@ -2387,6 +2394,71 @@ fn height_fog_depth_along(origin: vec3<f32>, dir: vec3<f32>, length: f32) -> f32
     return depth;
 }
 
+// ---------------------------------------------------------------- mist grid (#301)
+
+// Slices per tile (`mist_grid::SLICES`).
+const MIST_SLICES: u32 = 64u;
+
+// The grid's tiles across and down: they split the view evenly (`mist_grid::ROWS` down).
+fn mist_grid_columns() -> vec2<u32> {
+    return vec2<u32>(frame.mist_grid.zw);
+}
+
+// Slice `k`'s distance from the eye (m): quadratic from the first to the last, finer near.
+fn mist_slice_distance(k: u32) -> f32 {
+    let s = f32(k) / f32(MIST_SLICES - 1u);
+    return mix(frame.mist_grid.x, frame.mist_grid.y, s * s);
+}
+
+// The grid's texel holding slices `4g` to `4g + 3` of `tile`: the slice groups lie side by side,
+// 4 across and 4 down, each as large as the tiles.
+fn mist_grid_texel(tile: vec2<u32>, g: u32) -> vec2<u32> {
+    return vec2(g % 4u, g / 4u) * mist_grid_columns() + tile;
+}
+
+// The grid's 4 slices of group `g` at `tile` (tile units, centres at +0.5), filtered between
+// the tiles around it but never into the next group.
+fn mist_grid_sample(tile: vec2<f32>, g: u32) -> vec4<f32> {
+    let columns = vec2<f32>(mist_grid_columns());
+    let at = vec2<f32>(f32(g % 4u), f32(g / 4u)) * columns + clamp(tile, vec2(0.5), columns - 0.5);
+    return textureSampleLevel(mist_grid_texture, mist_grid_sampler, at / (columns * 4.0), 0.0);
+}
+
+// The grid tile coordinate (tile units, centres at +0.5) of the main view's pixel at `world`.
+fn mist_grid_tile(world: vec3<f32>) -> vec2<f32> {
+    let clip = frame.clip_from_world * vec4(world, 1.0);
+    return (vec2(clip.x, -clip.y) / clip.w * 0.5 + 0.5) * frame.mist_grid.zw;
+}
+
+// The mist volumes' optical depth over the first `length` metres of the view ray through `tile`,
+// interpolated between the tiles and the slices around `length` (none before the first slice,
+// all of it beyond the last).
+fn mist_grid_depth(tile: vec2<f32>, length: f32) -> f32 {
+    let range = max(frame.mist_grid.y - frame.mist_grid.x, 1e-6);
+    let k = sqrt(clamp((length - frame.mist_grid.x) / range, 0.0, 1.0)) * f32(MIST_SLICES - 1u);
+    let k0 = min(u32(k), MIST_SLICES - 2u);
+    let fk = k - f32(k0);
+    let c = k0 % 4u;
+    let group = mist_grid_sample(tile, k0 / 4u);
+    var next: f32;
+    if (c < 3u) {
+        next = group[c + 1u];
+    } else {
+        next = mist_grid_sample(tile, k0 / 4u + 1u).x;
+    }
+    return mix(group[c], next, fk);
+}
+
+// The height layer's optical depth over the first `length` metres of the unit `dir` from the eye;
+// none without a layer.
+fn height_layer_depth_from_eye(dir: vec3<f32>, length: f32) -> f32 {
+    if (frame.height_fog_color.w <= 0.0) {
+        return 0.0;
+    }
+    let y = frame.eye.y;
+    return height_layer_depth(y, y + dir.y * length, length);
+}
+
 // The height fog's sun glow lobe along the unit view direction `dir`.
 fn height_fog_lobe(dir: vec3<f32>) -> f32 {
     return pow(max(dot(dir, frame.direction_to_light.xyz), 0.0), frame.height_fog.z);
@@ -2463,7 +2535,18 @@ fn apply_height_fog(
     let eye = frame.eye.xyz;
     var depth: f32;
     var marched = 1.0;
-    if (near > 0.0) {
+    if (frame.mist_count.y != 0u && frame.water_reflection.x < 0.5) {
+        // The main view with the mist grid (#301): the layer analytically, the mist volumes from
+        // the grid. Water reflections, a mirrored view, integrate them below.
+        let tile = mist_grid_tile(eye + view_to_world);
+        depth = height_layer_depth_from_eye(dir, reach) + mist_grid_depth(tile, reach);
+        if (near >= reach) {
+            // All of the ray is marched: no glow left here.
+            marched = exp(-depth);
+        } else if (near > 0.0) {
+            marched = exp(-(height_layer_depth_from_eye(dir, near) + mist_grid_depth(tile, near)));
+        }
+    } else if (near > 0.0) {
         let near_depth = height_fog_depth_along(eye, dir, near);
         depth = near_depth;
         if (reach > near) {
@@ -2482,6 +2565,14 @@ fn apply_height_fog(
             * (marched - transmittance);
     }
     return color;
+}
+
+// Whether the light shafts march all of the height fog's glow over `distance` metres of the view
+// ray along `view_to_world` (#301): then `apply_height_fog` adds none of it, so the fragment needs
+// no shadow for it.
+fn height_fog_glow_marched(view_to_world: vec3<f32>, distance: f32) -> bool {
+    return frame.shafts.w > 0.5 && frame.water_reflection.x < 0.5
+        && min(distance, length(view_to_world)) <= frame.shafts.y;
 }
 
 // ---------------------------------------------------------------- Bevy distance fog
@@ -2514,7 +2605,8 @@ fn apply_fog_over(input_color: vec3<f32>, world: vec3<f32>, distance: f32) -> ve
         if (frame.fog_directional_light_color.a > 0.0) {
             shadow = sun_shadow(world, normalize(-view_to_world));
         } else if (frame.height_fog_glow.a > 0.0 && frame.height_fog.w > 0.5
-            && height_fog_lobe(normalize(view_to_world)) >= 0.002) {
+            && height_fog_lobe(normalize(view_to_world)) >= 0.002
+            && !height_fog_glow_marched(view_to_world, distance)) {
             shadow = sun_shadow_tap(world, normalize(-view_to_world));
         }
     }

@@ -110,6 +110,11 @@ impl Renderer {
         frame.height_fog_glow = fog.glow;
         frame.mist_count = UVec4::new(fog.count, 0, 0, 0);
         frame.mist = fog.volumes;
+        // The mist grid (#301): the volumes once per tile, for every fogged fragment.
+        if let Some(grid) = self.prepare_mist_grid(viewport, cam.eye) {
+            frame.mist_count.y = 1;
+            frame.mist_grid = grid;
+        }
         // The light shafts (#279) march the height fog's sun glow through the sun's shadows.
         let shafts = viewport.light_shafts;
         let shafts_on = shafts != crate::height_fog::LightShafts::Off
@@ -350,30 +355,46 @@ impl Renderer {
             r.frame_groups.iter_mut().for_each(|g| *g = None);
         }
         if viewport.frame_group.is_none() {
-            viewport.frame_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("frame"),
-                layout: &self.frame_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: viewport.frame_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: viewport.instance_buffer.buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: viewport.visible_buffer.buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: viewport.joint_buffer.buffer.as_entire_binding(),
-                    },
-                ],
-            }));
+            viewport.frame_group = Some(
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("frame"),
+                    layout: &self.frame_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: viewport.frame_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: viewport.instance_buffer.buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: viewport.visible_buffer.buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: viewport.joint_buffer.buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(
+                                viewport
+                                    .mist_grid
+                                    .as_ref()
+                                    .map_or(&self.no_mist_grid, |g| &g.view),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::Sampler(&self.mist_grid_sampler),
+                        },
+                    ],
+                }),
+            );
         }
         if let Some(r) = &mut viewport.reflections {
+            // The mirrored views integrate the mist per fragment and read no grid.
             let rest = [
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -386,6 +407,14 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: viewport.joint_buffer.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&self.no_mist_grid),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&self.mist_grid_sampler),
                 },
             ];
             for k in 0..r.planes.len() {
@@ -791,6 +820,7 @@ fn frame_uniform(
         height_fog_glow: Vec4::ZERO,
         mist_count: UVec4::ZERO,
         mist: [Vec4::ZERO; 3 * crate::height_fog::MAX_MIST_VOLUMES],
+        mist_grid: Vec4::ZERO,
         world_from_clip: clip_from_world.inverse(),
         shafts: Vec4::ZERO,
         ao_clip_from_world: Mat4::ZERO,
