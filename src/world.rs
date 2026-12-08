@@ -296,6 +296,8 @@ pub(crate) mod flags {
     pub const WETNESS: u32 = 1 << 23;
     /// Its [`WetHeight`](crate::material::WetHeight): `MaterialUniform::wet_height`.
     pub const WET_HEIGHT: u32 = 1 << 24;
+    /// An object-space normal map (#329, `NormalMapSpace::Object`), with `NORMAL_MAP`.
+    pub const OBJECT_NORMAL_MAP: u32 = 1 << 25;
 }
 
 /// Texture slots a lit material's bind group holds (base colour, emissive, metallic-roughness,
@@ -1759,6 +1761,11 @@ impl World {
             .filter(|_| f & flags::ALPHA_MASK != 0 && water.is_none());
         if card_fade.is_some() {
             f |= flags::CARD_FADE;
+        }
+        if f & flags::NORMAL_MAP != 0
+            && m.normal_map_space == crate::material::NormalMapSpace::Object
+        {
+            f |= flags::OBJECT_NORMAL_MAP;
         }
         let uniform = MaterialUniform {
             base_color: m.base_color,

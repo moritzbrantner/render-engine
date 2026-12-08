@@ -228,6 +228,8 @@ const MATERIAL_WEAR_KIND_SHIFT: u32 = 10u;
 const MATERIAL_ALPHA_TO_COVERAGE: u32 = 262144u;
 // `material::CardFade` (#299): cut-out cards fade as they turn edge-on to the camera.
 const MATERIAL_CARD_FADE: u32 = 524288u;
+// An object-space normal map (#329, `material::NormalMapSpace::Object`; with the normal map bit).
+const MATERIAL_OBJECT_NORMAL_MAP: u32 = 33554432u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
@@ -1969,7 +1971,9 @@ fn prepass_normal(in: VertexOut, is_front: bool) -> vec4<f32> {
     let facing = facing_normal(in, is_front, !has_tangents && (material.flags & MATERIAL_NORMAL_MAP) == 0u);
     let world_normal = facing.normal;
     var normal = world_normal;
-    if (has_tangents && (material.flags & MATERIAL_NORMAL_MAP) != 0u) {
+    if ((material.flags & MATERIAL_OBJECT_NORMAL_MAP) != 0u) {
+        normal = object_space_normal(in, facing, Nt);
+    } else if (has_tangents && (material.flags & MATERIAL_NORMAL_MAP) != 0u) {
         let T = in.tangent.xyz;
         let B = in.tangent.w * cross(world_normal, T);
         if (facing.flip_tangent_space) {
@@ -1989,6 +1993,9 @@ fn sampled_normal(in: VertexOut, is_front: bool) -> vec3<f32> {
     let world_normal = facing.normal;
     if (m.world_mapped && normal_map) {
         return normalize(m.Nw + m.Nt.z * world_normal);
+    }
+    if (normal_map && (material.flags & MATERIAL_OBJECT_NORMAL_MAP) != 0u) {
+        return object_space_normal(in, facing, m.Nt);
     }
     if (has_tangents && normal_map) {
         let T = in.tangent.xyz;
@@ -2059,12 +2066,31 @@ fn facing_normal(in: VertexOut, is_front: bool, flip_vertex: bool) -> FacingNorm
     return out;
 }
 
+// An object-space normal map's normal (#329) in the world: the map's local normal through the
+// instance's normal matrix (inverse transpose, so non-uniform scales and mirrors stay right). A
+// flipped back face turns it, as it turns a tangent-space map; a mirrored one (#278) mirrors it
+// through the plane the vertex normal was mirrored through, recovered from the two normals.
+fn object_space_normal(in: VertexOut, facing: FacingNormal, Nt: vec3<f32>) -> vec3<f32> {
+    var N = normalize(instance_normal_matrix(in.instance) * Nt);
+    if (facing.flip_tangent_space) {
+        return -N;
+    }
+    let d = in.normal - facing.normal;
+    if (dot(d, d) > 1e-8) {
+        let f = normalize(d);
+        N = N - 2.0 * dot(N, f) * f;
+    }
+    return N;
+}
+
 // Bevy `pbr_fragment` + `apply_pbr_lighting` + `main_pass_post_lighting_processing`. Front faces
 // come from the pipeline, which winds mirrored instances clockwise (Bevy's
 // `winding_corrected_front_facing`).
 fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
     let has_tangents = instances[in.instance].flags.x != 0u;
-    let normal_mapped = has_tangents && (material.flags & MATERIAL_NORMAL_MAP) != 0u;
+    let object_mapped = (material.flags & MATERIAL_OBJECT_NORMAL_MAP) != 0u;
+    let normal_mapped = has_tangents && !object_mapped
+        && (material.flags & MATERIAL_NORMAL_MAP) != 0u;
 
     // Bevy `prepare_world_normal`: back faces of double-sided materials flip the normal, unless
     // the mesh has tangents or the material a normal map (then the normal map flips it); a
@@ -2081,6 +2107,8 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
         var N = normalize(world_normal);
         if (m.world_mapped && (material.flags & MATERIAL_NORMAL_MAP) != 0u) {
             N = normalize(m.Nw + m.Nt.z * world_normal);
+        } else if (object_mapped) {
+            N = object_space_normal(in, facing, m.Nt);
         } else if (normal_mapped) {
             // Bevy `calculate_tbn_mikktspace` + `apply_normal_mapping`: no renormalisation or
             // Gram-Schmidt before the map is applied.

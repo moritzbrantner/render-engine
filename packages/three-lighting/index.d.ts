@@ -402,6 +402,12 @@ export interface LitMaterialParameters {
    * the face's plane.
    */
   backFaceNormals?: BackFaceNormals;
+  /**
+   * How `normalMapTexture` encodes its normals (render-engine `NormalMapSpace`, #329): 'tangent'
+   * (default, glTF) or 'object', the mesh's own normal turned by the object's normal matrix: no
+   * tangents needed, for levels of detail baked onto unique UVs and for terrain. Rigid meshes.
+   */
+  normalMapSpace?: NormalMapSpace;
   /** Outputs the base colour as is, without lighting or exposure (glTF `KHR_materials_unlit`). */
   unlit?: boolean;
   /** Ages the material from a wear mask (#215); none by default. */
@@ -504,6 +510,7 @@ export class LitMaterial extends ShaderMaterial {
   readonly alphaMode: AlphaMode;
   readonly doubleSided: boolean;
   readonly backFaceNormals: BackFaceNormals;
+  readonly normalMapSpace: NormalMapSpace;
   readonly unlit: boolean;
   /** The wear mask's kind, or null without wear. */
   readonly wearKind: import('./wear.js').WearKind | null;
@@ -529,6 +536,7 @@ export class LitMaterial extends ShaderMaterial {
 
 /** A double-sided LitMaterial's back-face normals (render-engine `BackFaceNormals`, #278). */
 export type BackFaceNormals = 'flip' | 'keep' | 'mirror';
+export type NormalMapSpace = 'tangent' | 'object';
 
 /** Whether a pixel of an instance at `fade` is drawn by its dither value `noise` in [0, 1) (render-engine `world::fade_keeps`). */
 export function fadeKeeps(fade: number, noise: number): boolean;
