@@ -1647,12 +1647,14 @@ along. On the web: `lighting.wind = { direction: [1, 0], strength: 0.5 }` and
 Grass is not instances: the engine generates its blades every frame on the GPU from the ground
 the consumer describes. Give the world up to four species and square tiles of heights and a
 coverage per species (worldgen's `GrassSpeciesCoverage`, UNORM8 like asset-tooling's masks); draw
-the terrain yourself, triangulated along each lattice cell's (x, z)–(x + 1, z + 1) diagonal so the
-roots sit on it, and colour it under dense grass with `GrassSpecies::ground_color()` so the
-grass hands over to it at the view's distance without a line.
+the terrain yourself and name the diagonal its lattice cells are split along
+(`TileSplit::MainDiagonal` from (x, z) to (x + 1, z + 1), `AntiDiagonal` from (x + 1, z) to
+(x, z + 1), #308) so the roots sit on it, and colour it under dense grass with
+`GrassSpecies::ground_color()` so the grass hands over to it at the view's distance without a
+line.
 
 ```rust
-use render_engine::grass::{GrassSpecies, GrassTile, GrassView};
+use render_engine::grass::{GrassSpecies, GrassTile, GrassView, TileSplit};
 
 world.set_grass_species(&[GrassSpecies::MEADOW, GrassSpecies::SHORT, GrassSpecies::TALL_DRY]);
 let tile = world.add_grass_tile(&GrassTile {
@@ -1661,6 +1663,7 @@ let tile = world.add_grass_tile(&GrassTile {
     samples: 33,                // per side, the same for every tile of a world
     heights,                    // 33² world y (m), rows along +z
     coverage,                   // 33² × [u8; 4], one channel per species
+    split: TileSplit::MainDiagonal, // the terrain mesh's own
 });
 viewport.set_grass(Some(GrassView::HIGH)); // the default; MEDIUM and LOW for cheaper profiles
 // world.remove_grass_tile(tile) when the chunk streams out.

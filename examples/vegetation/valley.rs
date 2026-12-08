@@ -214,6 +214,8 @@ impl Valley {
             samples: n as u32,
             heights,
             coverage,
+            // As `terrain_mesh` triangulates.
+            split: TileSplit::MainDiagonal,
         }
     }
 

@@ -37,7 +37,8 @@ struct GrassSpecies {
 struct GrassTile {
     // x, z of the first sample, size, spacing (m).
     area: vec4<f32>,
-    // x: samples per side, y: first height word, z: first coverage word.
+    // x: samples per side, y: first height word, z: first coverage word, w: 1 when its cells split
+    // along the anti-diagonal (`TileSplit::AntiDiagonal`, #308).
     data: vec4<u32>,
 }
 
@@ -121,6 +122,13 @@ fn tile_height(tile: GrassTile, l: Located) -> f32 {
     let h10 = bitcast<f32>(tile_data[o + 1u]);
     let h01 = bitcast<f32>(tile_data[o + l.n]);
     let h11 = bitcast<f32>(tile_data[o + l.n + 1u]);
+    if (tile.data.w == 1u) {
+        // From (x + 1, z) to (x, z + 1) (#308).
+        if (l.f.x + l.f.y <= 1.0) {
+            return h00 + (h10 - h00) * l.f.x + (h01 - h00) * l.f.y;
+        }
+        return h11 + (h01 - h11) * (1.0 - l.f.x) + (h10 - h11) * (1.0 - l.f.y);
+    }
     if (l.f.x >= l.f.y) {
         return h00 + (h10 - h00) * l.f.x + (h11 - h10) * l.f.y;
     }
