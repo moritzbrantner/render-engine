@@ -901,11 +901,18 @@ pub struct WaterReflections {
     /// [`World::set_coarser_level`](crate::world::World::set_coarser_level) declares, stopping
     /// at a mesh without one; a mesh without links draws itself. 0 draws the camera's levels.
     pub lod_bias: u32,
+    /// Skips a plane none of whose water the camera saw in a recent frame (#301): the main pass
+    /// counts the samples of a box round each plane's water (0.25 m larger) that pass its
+    /// depth test, read back a few frames later without waiting, so a lake behind a ruin draws
+    /// no pass. A plane whose water reappears draws again once its count arrives (2–3 frames,
+    /// while the water shows the environment's reflection). `false` draws every plane.
+    pub skip_hidden: bool,
 }
 
 impl Default for WaterReflections {
     /// Half resolution, two planes, every frame, 0.25 m, skipping planes that reflect under
-    /// 2.5 % or cover under 0.1 % of the frame, one level of detail coarser than the camera.
+    /// 2.5 % or cover under 0.1 % of the frame, one level of detail coarser than the camera, skipping
+    /// planes whose water is hidden.
     fn default() -> Self {
         Self {
             scale: 0.5,
@@ -915,6 +922,7 @@ impl Default for WaterReflections {
             min_reflectance: 0.025,
             min_coverage: 0.001,
             lod_bias: 1,
+            skip_hidden: true,
         }
     }
 }

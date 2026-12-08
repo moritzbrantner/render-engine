@@ -170,6 +170,9 @@ impl Renderer {
                 // The retained water too (#271): the copy is synced here, before its rows.
                 viewport.retained.sync(world);
                 let clip_from_world = clip_from_view * view_from_world;
+                // Hidden water draws no plane (#301): the counts read back so far, then this
+                // frame's boxes.
+                r.read_counts(device);
                 r.choose_planes(
                     world,
                     &viewport.retained,
@@ -178,6 +181,7 @@ impl Renderer {
                     viewport.water_volume.as_ref(),
                     clip_from_world,
                 );
+                r.write_counts(device, queue);
             }
             (frame.water_reflection, frame.water_reflection_heights) = r.water_fields();
             viewport.work.upload_bytes += r.write_frames(queue, &frame);

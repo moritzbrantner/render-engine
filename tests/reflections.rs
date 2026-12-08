@@ -621,3 +621,71 @@ fn reflections_draw_coarser_levels() {
         "a removed level"
     );
 }
+
+/// #301: a plane whose water the camera cannot see draws no pass once the main pass's counts
+/// arrive, and the frame does not change; visible water keeps its plane, `skip_hidden: false`
+/// draws the hidden one, and the plane draws again a few frames after its water reappears.
+#[test]
+fn hidden_water_draws_no_plane() {
+    let gpu = Headless::new().expect("an adapter");
+    let mut world = World::new(gpu.renderer());
+    let plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(12.0))));
+    let water_plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(40.0))));
+    let painted = world.add_material(&unlit(Vec3::new(0.9, 0.7, 0.5)));
+    let water = world.add_water_material(&mirror_water());
+    let look = scene(EYE, TARGET);
+    let surface = placed(water_plane, water, Mat4::IDENTITY);
+    let bank = placed(plane, painted, wall(-6.0, 0.0));
+    // A wall 1.5 m in front of the camera hides everything behind it.
+    let screen = placed(plane, painted, wall(2.5, 1.0));
+    let hidden = [surface, bank, screen];
+    let open = [surface, bank];
+    // Frames until the counts are back: mapped two prepares after their frame, then read.
+    let settle = 6;
+    let run = |settings: WaterReflections, sequence: &[&[Instance]]| {
+        let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+        viewport.set_water_reflections(gpu.renderer(), Some(settings));
+        sequence
+            .iter()
+            .map(|instances| {
+                let frame = gpu.render(&mut viewport, &world, &look, instances).unwrap();
+                (reflection_passes(&viewport), frame)
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let frames = run(WaterReflections::default(), &vec![&hidden[..]; settle]);
+    assert_eq!(frames[0].0, 1, "the first frame has no counts yet");
+    assert_eq!(
+        frames[settle - 1].0,
+        0,
+        "then the hidden water's plane is skipped"
+    );
+    assert_eq!(
+        frames[0].1.rgba,
+        frames[settle - 1].1.rgba,
+        "and nothing changes"
+    );
+
+    let kept = WaterReflections {
+        skip_hidden: false,
+        ..WaterReflections::default()
+    };
+    let frames = run(kept, &vec![&hidden[..]; settle]);
+    assert_eq!(frames[settle - 1].0, 1);
+
+    let frames = run(WaterReflections::default(), &vec![&open[..]; settle]);
+    assert!(
+        frames.iter().all(|(passes, _)| *passes == 1),
+        "visible water keeps its plane"
+    );
+
+    // Hidden, then the wall goes: the plane draws again within a few frames.
+    let mut sequence = vec![&hidden[..]; settle];
+    sequence.extend(vec![&open[..]; settle]);
+    let frames = run(WaterReflections::default(), &sequence);
+    assert_eq!(frames[settle - 1].0, 0);
+    assert_eq!(frames[2 * settle - 1].0, 1);
+    let back = frames[settle..].iter().position(|(p, _)| *p == 1).unwrap();
+    assert!(back <= 4, "back after {back} frames");
+}

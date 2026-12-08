@@ -32,6 +32,7 @@ mod stagger;
 mod textures;
 mod viewport;
 mod warm_up;
+mod water_occlusion;
 
 pub(crate) use bindings::TrackedPass;
 pub use bindings::{EncodeWork, StateCalls};
