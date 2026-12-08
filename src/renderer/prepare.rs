@@ -1584,8 +1584,9 @@ fn cull_views(
     // The water reflections' mirrored views (#228), after the shadow views.
     if let Some(r) = &mut viewport.reflections {
         let first = 1 + viewport.shadow_passes.len() as u32;
+        let levels = r.settings().lod_bias;
         for (k, plane) in r.planes.iter_mut().enumerate() {
-            plane.draws = culler.cull(
+            let draws = culler.cull(
                 &mut viewport.draws,
                 first + k as u32,
                 ViewKind::Camera,
@@ -1593,6 +1594,10 @@ fn cull_views(
                 None,
                 0.0,
             );
+            // Coarser than the camera's levels (#294).
+            let end =
+                super::reflection::coarser_draws(&mut viewport.draws, draws.start, levels, world);
+            plane.draws = draws.start..end;
         }
     }
     let Culler {

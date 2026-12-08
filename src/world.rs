@@ -191,6 +191,21 @@ impl Default for ShadowCasting {
     }
 }
 
+/// What a mesh is one level of detail coarser ([`World::set_coarser_level`], #294): the views
+/// that draw coarser than the camera, the water reflections' mirrored views
+/// ([`WaterReflections::lod_bias`](crate::material::WaterReflections::lod_bias)), draw an
+/// instance of the mesh with this instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CoarserLevel {
+    /// The coarser level's mesh, drawn with the instance's transform, material and skin: the
+    /// same vertex streams (skinned exactly when the mesh is, neither compact) and a material
+    /// both levels share, as one level's primitives share their materials with the next.
+    Mesh(MeshId),
+    /// The coarser level has no such part (a tree's leaf cards, which its coarser shell
+    /// replaces): the instance is not drawn there.
+    Dropped,
+}
+
 /// The vertex streams as the shaders read them: positions (location 0) and normals (1) on
 /// their own, so a new pose rewrites just those, then [`SurfaceVertex`] and, for skinned
 /// meshes, [`SkinVertex`].
@@ -529,6 +544,8 @@ pub struct World {
     /// Bound for every texture slot a material leaves empty (the shader skips it).
     white: GpuTexture,
     meshes: Slots<GpuMesh>,
+    /// Each mesh's next coarser level ([`World::set_coarser_level`]), by mesh slot.
+    coarser: Vec<Option<CoarserLevel>>,
     /// The meshes' vertex and index buffers.
     pub(crate) mesh_pool: MeshPool,
     textures: Slots<GpuTexture>,
@@ -632,6 +649,7 @@ impl World {
             queue,
             white,
             meshes: Slots::new(),
+            coarser: Vec::new(),
             mesh_pool: MeshPool::default(),
             textures: Slots::new(),
             materials: Slots::new(),
@@ -974,6 +992,15 @@ impl World {
     }
 
     pub fn remove_mesh(&mut self, mesh: MeshId) {
+        // Its links go with it, from it and to it, so a reused slot starts without any.
+        if let Some(link) = self.coarser.get_mut(mesh.0 as usize) {
+            *link = None;
+        }
+        for link in &mut self.coarser {
+            if *link == Some(CoarserLevel::Mesh(mesh)) {
+                *link = None;
+            }
+        }
         if let Some(gpu) = self.meshes.remove(mesh.0) {
             self.mesh_pool
                 .free(gpu.at, gpu.vertex_count, gpu.pool_indices);
@@ -981,6 +1008,56 @@ impl World {
                 self.cut_tables.remove(&table.rows);
             }
         }
+    }
+
+    /// Declares `mesh`'s next coarser level of detail (#294), or with `None` that it has none
+    /// (the default). The engine picks no level itself: the consumer draws the level it chooses
+    /// for the camera, and views that draw coarser, the water reflections' mirrored views
+    /// ([`WaterReflections::lod_bias`](crate::material::WaterReflections::lod_bias)), follow
+    /// these links from it, one per level, stopping at a mesh without one. A link to a
+    /// [`CoarserLevel::Mesh`] of other vertex streams (skinned where `mesh` is not, or either
+    /// compact) is not followed. Removing either mesh removes the link.
+    pub fn set_coarser_level(&mut self, mesh: MeshId, coarser: Option<CoarserLevel>) {
+        assert!(
+            self.meshes.get(mesh.0).is_some(),
+            "set_coarser_level on a removed mesh"
+        );
+        if let Some(CoarserLevel::Mesh(c)) = coarser {
+            assert!(self.meshes.get(c.0).is_some(), "a removed coarser level");
+            assert_ne!(c, mesh, "a mesh is not its own coarser level");
+        }
+        let i = mesh.0 as usize;
+        if self.coarser.len() <= i {
+            self.coarser.resize(i + 1, None);
+        }
+        self.coarser[i] = coarser;
+    }
+
+    /// The level `levels` coarser than `mesh` ([`World::set_coarser_level`]): `None` when one
+    /// on the way is [`CoarserLevel::Dropped`], else the coarsest reached when the links end
+    /// first.
+    pub(crate) fn coarser_level(&self, mesh: MeshId, levels: u32) -> Option<MeshId> {
+        let mut at = mesh;
+        for _ in 0..levels {
+            match self.coarser.get(at.0 as usize).copied().flatten() {
+                None => break,
+                Some(CoarserLevel::Dropped) => return None,
+                Some(CoarserLevel::Mesh(next)) => {
+                    // A level of other streams would read the instance's row wrongly.
+                    let kind = self.mesh(at).vertex_kind();
+                    if kind == VertexKind::Compact
+                        || self
+                            .meshes
+                            .get(next.0)
+                            .is_none_or(|m| m.vertex_kind() != kind)
+                    {
+                        break;
+                    }
+                    at = next;
+                }
+            }
+        }
+        Some(at)
     }
 
     /// The cluster meshes' group and cluster tables.

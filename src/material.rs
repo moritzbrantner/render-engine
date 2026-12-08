@@ -896,11 +896,16 @@ pub struct WaterReflections {
     /// Every plane's pass is cut to the part of the frame its water covers (with the reach of
     /// its ripples), so its cost follows its size. 0 draws every plane.
     pub min_coverage: f32,
+    /// How many levels of detail coarser than the camera the mirrored views draw (#294): each
+    /// instance's mesh follows that many of the links
+    /// [`World::set_coarser_level`](crate::world::World::set_coarser_level) declares, stopping
+    /// at a mesh without one; a mesh without links draws itself. 0 draws the camera's levels.
+    pub lod_bias: u32,
 }
 
 impl Default for WaterReflections {
     /// Half resolution, two planes, every frame, 0.25 m, skipping planes that reflect under
-    /// 2.5 % or cover under 0.1 % of the frame.
+    /// 2.5 % or cover under 0.1 % of the frame, one level of detail coarser than the camera.
     fn default() -> Self {
         Self {
             scale: 0.5,
@@ -909,6 +914,7 @@ impl Default for WaterReflections {
             plane_tolerance: 0.25,
             min_reflectance: 0.025,
             min_coverage: 0.001,
+            lod_bias: 1,
         }
     }
 }

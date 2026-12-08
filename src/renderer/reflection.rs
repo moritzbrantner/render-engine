@@ -19,6 +19,7 @@ use super::{
     gpu::FrameUniform,
     pipelines::{lit_pipelines, lit_source},
     retained::RetainedInstances,
+    viewport::Draw,
     warm_up::LazyPipelines,
 };
 use crate::{
@@ -237,6 +238,7 @@ impl Reflections {
             plane_tolerance: settings.plane_tolerance.max(0.0),
             min_reflectance: settings.min_reflectance.max(0.0),
             min_coverage: settings.min_coverage.max(0.0),
+            lod_bias: settings.lod_bias,
         };
         let size = (
             ((render.0 as f32 * settings.scale).round() as u32).max(1),
@@ -540,6 +542,36 @@ impl Reflections {
         pass.set_scissor_rect(x, y, width, height);
         pass
     }
+}
+
+/// A mirrored view's draws, `draws[start..]`, `levels` coarser than the camera's (#294,
+/// `WaterReflections::lod_bias`): each draw's mesh follows the links
+/// `World::set_coarser_level` declares, and the draws of a level that drops the part go.
+/// Draws of a selected cut or culled on the GPU keep their mesh. Returns the views' new end.
+pub(super) fn coarser_draws(
+    draws: &mut Vec<Draw>,
+    start: usize,
+    levels: u32,
+    world: &World,
+) -> usize {
+    if levels == 0 {
+        return draws.len();
+    }
+    let mut kept = start;
+    for i in start..draws.len() {
+        let d = &mut draws[i];
+        if d.gpu.is_none() && d.indices.is_none() && d.cut.is_none() {
+            match world.coarser_level(d.mesh, levels) {
+                Some(mesh) => d.mesh = mesh,
+                None => continue,
+            }
+        }
+        // Kept draws stay in their order; dropped ones end up past `kept`.
+        draws.swap(kept, i);
+        kept += 1;
+    }
+    draws.truncate(kept);
+    kept
 }
 
 /// The mirror in the horizontal plane at `height`: y → 2·height − y.

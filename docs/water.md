@@ -138,6 +138,20 @@ environment-only reflection is the cheap fallback). `src/renderer/reflection.rs`
   the mirrored frustum cut to it, so its cost follows its size (byte-identical on the water;
   with `update_interval` > 1 the whole frame, since the water then reads an older layer). Both
   thresholds at 0 draw every plane.
+- **Coarser levels (#294).** The mirrored views draw each instance `lod_bias` levels of detail
+  coarser than the camera (1 by default). The engine picks no level: the consumer draws the
+  level it chooses for the camera and declares each level's next coarser one, part by part,
+  with `World::set_coarser_level(mesh, Some(CoarserLevel::Mesh(coarser)))`, or
+  `CoarserLevel::Dropped` for a part the coarser level lacks (a tree's leaf cards, which its
+  shell replaces). A mirrored view follows those links from the camera's mesh, stopping at a
+  mesh without one, and draws the result with the instance's transform, material and skin
+  (so the levels share their vertex streams and materials, as asset-tooling's levels do; a link
+  to other streams is not followed). Without links, or at 0, nothing changes; the camera's
+  view never does. Per viewport, so a quality tier can keep the camera's levels. Why a level
+  offset over links, not a reflection mesh per instance: the consumer's level choice stays its
+  own (hysteresis, cross-fades), the links are declared once per mesh rather than per instance
+  and frame, and the instance rows stay as they are. Native and WebGPU, with the reflections;
+  three-lighting has neither on WebGL 2 (`waterReflectionSupport`).
 - **On the water.** Because the camera's projection is kept, a water fragment finds what it
   reflects at its own screen position in the layer of the plane nearest it (within the
   tolerance), moved by its ripples' tilt and blurred over five taps with its roughness. Where the
@@ -414,6 +428,23 @@ Stillwater's volume: its plane is no longer drawn); shore-day 3.64 → 3.81 / 3.
 5.64 → 5.85 / 5.15, waterline 3.75 → 3.64 / 6.02, within the runs' noise. In those views the
 water spans most of the lower frame and is seen near grazing, so their passes are still drawn
 and cut to nearly the whole frame; the mirrored trees are the cost.
+
+Coarser levels in the mirror (#294; `kit_showcase --reflection-lod`, 1920×1080, RTX 3060 Ti,
+Vulkan, GPU p50 / p95 of 300 frames, one run): 320 Greyhaven conifers and broadleaf trees
+around a 50 m lake, each at the level mmorpg's picker chooses for the camera (59 at L0, 261 at
+L1), their levels linked part by part, under a sun with four cascades and the default
+reflections (half size, two planes):
+
+| `lod_bias` | Frame GPU ms | Water reflection GPU ms | Triangles in shadow and reflection views |
+| ---: | ---: | ---: | ---: |
+| 0 | 4.38 / 4.48 | 0.70 / 0.71 | 1,923,686 |
+| 1 | 3.79 / 3.89 | 0.12 / 0.12 | 1,604,039 |
+
+The frames differ only in the lake's rows (547–786 of 1080; nothing above or below the water
+changes). Top bias 0, middle bias 1, bottom their difference ×4: the reflected trees keep their
+silhouettes, masses and colours, the L1 leaf cards becoming L2's leaf shells.
+
+![The lake at bias 0, at bias 1 and their difference](water/reflection_lod.jpg)
 
 ### Underwater evidence (#230)
 

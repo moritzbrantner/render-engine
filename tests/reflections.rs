@@ -2,7 +2,7 @@
 //! reflect the frame is unchanged; a wall on the bank is mirrored with water's analytical
 //! reflectance; what is under the water is not reflected; an object out of view moves in the
 //! reflection; surfaces at different heights take a plane each; the targets follow the render
-//! scale.
+//! scale; the mirrored views draw coarser levels of detail (#294).
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
@@ -548,4 +548,76 @@ fn the_mirrored_scene_takes_the_skys_haze() {
         placed(near_wall, black, wall(-12.0, 0.0)),
     );
     assert_eq!((planes, hazes), (1, 0));
+}
+
+/// #294: the mirrored views draw each mesh `lod_bias` levels coarser along the links
+/// `World::set_coarser_level` declares: a figure seen only in the water reflects exactly as its
+/// coarser level placed in its stead does, a dropped level not at all, and the links end where
+/// they end; at 0, or without links, nothing changes. The camera's own view keeps its level.
+#[test]
+fn reflections_draw_coarser_levels() {
+    let gpu = Headless::new().expect("an adapter");
+    let mut world = World::new(gpu.renderer());
+    let water_plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(40.0))));
+    let tall = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::new(0.6, 1.8, 0.6))));
+    let short = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::new(0.6, 0.9, 0.6))));
+    let thin = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::new(0.2, 1.8, 0.2))));
+    let figure = world.add_material(&unlit(Vec3::new(0.9, 0.2, 0.1)));
+    let water = world.add_water_material(&mirror_water());
+    // Looking steeply down: the figure beyond the frame's top edge is seen only in the water.
+    let down = scene(Vec3::new(0.0, 3.0, 2.0), Vec3::new(0.0, 0.0, 0.5));
+    let render = |world: &World, look: &Scene, mesh: Option<MeshId>, lod_bias: u32| {
+        let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+        viewport.set_water_reflections(
+            gpu.renderer(),
+            Some(WaterReflections {
+                lod_bias,
+                ..WaterReflections::default()
+            }),
+        );
+        let mut instances = vec![placed(water_plane, water, Mat4::IDENTITY)];
+        instances.extend(
+            mesh.map(|m| placed(m, figure, Mat4::from_translation(Vec3::new(0.0, 0.9, -1.6)))),
+        );
+        gpu.render(&mut viewport, world, look, &instances)
+            .unwrap()
+            .rgba
+    };
+    let as_tall = render(&world, &down, Some(tall), 1);
+    let as_short = render(&world, &down, Some(short), 1);
+    let as_thin = render(&world, &down, Some(thin), 1);
+    let without = render(&world, &down, None, 1);
+    assert_ne!(as_tall, as_short, "the levels reflect apart");
+    assert_ne!(as_tall, without);
+
+    world.set_coarser_level(tall, Some(CoarserLevel::Mesh(short)));
+    world.set_coarser_level(short, Some(CoarserLevel::Mesh(thin)));
+    assert_eq!(render(&world, &down, Some(tall), 0), as_tall, "bias 0");
+    assert_eq!(render(&world, &down, Some(tall), 1), as_short, "one level");
+    assert_eq!(render(&world, &down, Some(tall), 2), as_thin, "two levels");
+    assert_eq!(
+        render(&world, &down, Some(tall), 5),
+        as_thin,
+        "past the last"
+    );
+
+    world.set_coarser_level(tall, Some(CoarserLevel::Dropped));
+    assert_eq!(render(&world, &down, Some(tall), 1), without, "dropped");
+    // Seen directly, the figure keeps its own level.
+    let level = scene(Vec3::new(0.0, 1.5, 4.0), Vec3::new(0.0, 0.9, -1.6));
+    assert_ne!(
+        render(&world, &level, Some(tall), 1),
+        render(&world, &level, None, 1),
+        "the camera still draws it"
+    );
+
+    world.set_coarser_level(tall, None);
+    assert_eq!(render(&world, &down, Some(tall), 1), as_tall, "no link");
+    world.set_coarser_level(tall, Some(CoarserLevel::Mesh(short)));
+    world.remove_mesh(short);
+    assert_eq!(
+        render(&world, &down, Some(tall), 1),
+        as_tall,
+        "a removed level"
+    );
 }
