@@ -1542,6 +1542,16 @@ viewport.set_water_volume(camera_near_lake.then_some(lake_volume));
   (the default, and the low tier) keeps the environment-only reflection and the frame as before.
   Not with `Culling::GpuIndirect`; WebGL 2 reports it unsupported (`waterReflectionSupport`).
   [Details](water.md#local-reflections-228).
+- Coarser levels in the mirror (#294): declare each level's next coarser mesh, part by part,
+  once per mesh, and the mirrored views draw `WaterReflections::lod_bias` levels (1 by default)
+  coarser than the level the consumer chose for the camera; the camera's view is unchanged.
+
+```rust,ignore
+// A tree's L1 bark, leaf core and leaf cards; its L2 has bark and core only.
+world.set_coarser_level(l1_bark, Some(CoarserLevel::Mesh(l2_bark)));
+world.set_coarser_level(l1_core, Some(CoarserLevel::Mesh(l2_core)));
+world.set_coarser_level(l1_cards, Some(CoarserLevel::Dropped));
+```
 
 On the web, `@moritzbrantner/three-lighting` has the same material:
 

@@ -146,8 +146,9 @@ export function underwaterSupport(backend) {
  * Whether local reflections on water (render-engine#228, `Viewport::set_water_reflections`: the
  * opaque scene mirrored in each water plane, read by the water in place of the environment) run
  * on `backend`: on WebGPU they are render-engine's own passes; this WebGL 2 port keeps the
- * environment-only reflection, as render-engine's low tier does. `{ supported: true }` or
- * `{ supported: false, reason }`.
+ * environment-only reflection, as render-engine's low tier does, and with it their coarser
+ * levels of detail (render-engine#294, `WaterReflections::lod_bias` over
+ * `World::set_coarser_level`'s links). `{ supported: true }` or `{ supported: false, reason }`.
  */
 export function waterReflectionSupport(backend) {
   return backend === 'webgpu'

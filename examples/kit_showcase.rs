@@ -9,6 +9,7 @@
 //! cargo run --release --example kit_showcase -- --scaling      # particle-count scaling
 //! cargo run --release --example kit_showcase -- --plain combat_bursts   # emitters only
 //! cargo run --release --example kit_showcase -- --ssao campfire_day [--motion] [--time]  # ambient occlusion on/off (#232)
+//! cargo run --release --example kit_showcase -- --reflection-lod   # reflections one level coarser (#294)
 //! ```
 //!
 //! `--plain <scene>` draws only the scene's emitters, over a plain background (no terrain, props,
@@ -42,6 +43,8 @@ use std::{
     time::Instant,
 };
 
+#[path = "kit_showcase/reflection_lod.rs"]
+mod reflection_lod;
 #[path = "kit_showcase/virtual_geometry.rs"]
 mod virtual_geometry;
 
@@ -1679,6 +1682,10 @@ fn main() {
         let path = out.join(format!("{name}.plain.png"));
         save(&frame, &path);
         println!("{}", path.display());
+        return;
+    }
+    if args.iter().any(|a| a == "--reflection-lod") {
+        reflection_lod::run(&a, &gpu, &out);
         return;
     }
     if let Some(at) = args.iter().position(|a| a == "--ssao") {
