@@ -551,9 +551,13 @@ Remaining deficiencies, with their follow-ups:
   core. The conifers are rebuilt (asset-tooling#1016, #331): spruces and firs in drooping whorls
   carrying fishbone sprig sprays with gaps between the whorls and the trunk showing through,
   Scots pines grown into needle pads on trunks that are not ruler-straight, their bark grey at
-  the foot and orange above; no shells. Left: the forks are crude; the bark's detail normals
-  (#325) show in sunlight but little in the shade under a crown, and baked bark and leaf normals
-  are asset-tooling#1023; the sapling keeps its old cored crown; distant Scots pines read a little
+  the foot and orange above; no shells. Both kits carry normal maps (asset-tooling#1023,
+  re-pinned by #351): bark relief per bark cell, every painted leaf tilted, folded at its midrib,
+  cupped and quilted between its veins, pine needles rolled, on top of the crown-shaped card
+  normals; their crowns darker inside with warmer rims, and each piece's crown ellipsoid in its
+  descriptor. Main-pass fragments unchanged; the downloads grow to 13.3 MB (trees) and 16.1 MB
+  (pines), mostly tangents. Left: the forks are crude; the bushes, old growth and deadwood have no
+  normal maps yet (asset-tooling#1023's remainder); the sapling keeps its old cored crown; distant Scots pines read a little
   leafy; the windswept pine's `lod2` hull breaks up (beyond 220 m only); impostors past the last
   LOD are asset-tooling#1013's third slice and #319, baked LOD normals asset-tooling#1024. Cut-out
   crowns no longer shade what stands behind them: the masked depth prepass (#327). The nature kit's bushes have no `_WIND` yet

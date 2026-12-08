@@ -24,8 +24,8 @@ pins=(
   "zoo-effects zoo-effects.tar c80955de8bde3ccdf4f83e04664310cfa8f9095e87f4f440e08d1d8ec5f86bcf"
   "procedural-materials procedural-materials.tar 2412eb8ecf5f87ecf2e2d8e69cb34750c5c0490eeb4be91d66889faf65a5c42d"
   "outpost-kit outpost.kit.tar 7e48ff9189ca346c76b19f90b9e2252746fd0acf6dd6a136e87e58243e2b4955"
-  "greyhaven-trees greyhaven-trees.kit.tar 89a2e2f20f4863d541ed7f83cac585bd92c284e519f775d2b62c29457d99eae3"
-  "greyhaven-pines greyhaven-pines.kit.tar c16721ef0b4cd0730a262834607a7f777c47a69985380e7d8ec702344c41ccf7"
+  "greyhaven-trees greyhaven-trees.kit.tar ffb9ab9dc300325f6642c797672c14a2c30ef796680506fccd9dc14d39b68a94"
+  "greyhaven-pines greyhaven-pines.kit.tar 22ed57ce6fb9229e11250152c7282cee3eaccb5b019c95d1b681ac0f19f2dcf7"
   "greyhaven-meadow greyhaven-meadow.kit.tar 49e095850b62dcca55e2a63a04cb01b5814a025a7a122e6a7962ef27a5a1b4c5"
   "surface-detail surface-detail.tar bec5a320856fdfe494917c444eaaf91753900b35e850b8bb14d89198be39242c"
 )
