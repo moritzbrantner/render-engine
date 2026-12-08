@@ -54,6 +54,9 @@ pub struct EncodeWork {
     pub set: StateCalls,
     /// State calls left out: the pass had that state bound already.
     pub skipped: StateCalls,
+    /// Draws left out because their pipeline variant was still compiling in the background
+    /// (`Renderer::set_async_pipelines`, #322, #335).
+    pub compiling: u32,
 }
 
 impl EncodeWork {
@@ -189,6 +192,11 @@ impl<'e, 'r, 'w> TrackedPass<'e, 'r, 'w> {
         self.pass.set_index_buffer(slice, format);
         self.index = Some(state);
         self.work.set.index_buffers += 1;
+    }
+
+    /// A draw left out: its pipeline is still compiling in the background (#322).
+    pub(crate) fn left_out(&mut self) {
+        self.work.compiling += 1;
     }
 
     pub(crate) fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {

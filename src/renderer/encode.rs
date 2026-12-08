@@ -62,8 +62,8 @@ struct SceneDraws<'a> {
     world: &'a World,
     frame_group: &'a wgpu::BindGroup,
     indirect: Option<&'a wgpu::Buffer>,
-    /// Skip draws whose pipeline is still compiling in the browser (`Renderer::set_async_pipelines`,
-    /// #322).
+    /// Leave out draws whose pipeline is still compiling in the background
+    /// (`Renderer::set_async_pipelines`, #322).
     asynchronous: bool,
 }
 
@@ -93,19 +93,20 @@ impl<'a> SceneDraws<'a> {
             pass,
             pipelines,
             draws,
-            |d| phases.contains(&d.phase),
+            |_, d| phases.contains(&d.phase),
             shadow,
             index,
         );
     }
 
-    /// [`Self::draw`] of the draws `keep` keeps.
+    /// [`Self::draw`] of the draws `keep(i, d)` keeps, `i` being the draw's place in the
+    /// viewport's draws.
     fn draw_kept(
         &self,
         pass: &mut TrackedPass<'_, 'a, '_>,
         pipelines: &'a LazyPipelines,
         draws: Range<usize>,
-        keep: impl Fn(&Draw) -> bool,
+        keep: impl Fn(usize, &Draw) -> bool,
         shadow: bool,
         index: impl Fn(&Draw) -> usize,
     ) {
@@ -114,11 +115,24 @@ impl<'a> SceneDraws<'a> {
         let (mut pipeline_bound, mut material_bound) = (None, None);
         // The mesh slab whose buffers are bound, and whether all its streams are.
         let mut slab_bound = None;
-        for d in self.viewport.draws[draws].iter().filter(|d| keep(d)) {
+        // The last variant found still compiling in the background (#322).
+        let mut compiling = None;
+        for (_, d) in draws
+            .clone()
+            .zip(&self.viewport.draws[draws])
+            .filter(|(i, d)| keep(*i, d))
+        {
             let pipeline = index(d);
             if pipeline_bound != Some(pipeline) {
                 // Still compiling in the background (#322): drawn from the frame it is ready.
-                let Some(ready) = pipelines.ready(pipeline, self.asynchronous) else {
+                let ready = if compiling == Some(pipeline) {
+                    None
+                } else {
+                    pipelines.ready(pipeline, self.asynchronous)
+                };
+                let Some(ready) = ready else {
+                    compiling = Some(pipeline);
+                    pass.left_out();
                     continue;
                 };
                 pass.pipeline(ready);
@@ -180,23 +194,34 @@ impl<'a> SceneDraws<'a> {
         statistics: Option<&wgpu::QuerySet>,
     ) {
         // A masked draw records both parts or, while either pipeline is still compiling in the
-        // browser (#322), neither: its depth alone would hide what is behind it.
-        let both_ready = |d: &Draw| {
-            d.phase != Phase::Mask
-                || !self.asynchronous
-                || [Masked::Depth, Masked::Shade]
-                    .into_iter()
-                    .all(|part| pipelines.ready(index(d, part), true).is_some())
+        // background (#322), neither: its depth alone would hide what is behind it. Decided once
+        // for both parts, since natively a pipeline worker can finish one in between (#335).
+        let draws = self.viewport.main_draws.clone();
+        let compiling: Vec<bool> = if self.asynchronous {
+            self.viewport.draws[draws.clone()]
+                .iter()
+                .map(|d| {
+                    d.phase == Phase::Mask
+                        && ![Masked::Depth, Masked::Shade]
+                            .into_iter()
+                            .all(|part| pipelines.ready(index(d, part), true).is_some())
+                })
+                .collect()
+        } else {
+            Vec::new()
         };
+        for _ in compiling.iter().filter(|c| **c) {
+            pass.left_out();
+        }
+        let both_ready = |i: usize| !compiling.get(i - draws.start).copied().unwrap_or(false);
         if let Some(q) = statistics {
             pass.raw().begin_pipeline_statistics_query(q, 2);
         }
-        let draws = self.viewport.main_draws.clone();
         self.draw_kept(
             pass,
             pipelines,
             draws.clone(),
-            |d| d.phase == Phase::Mask && both_ready(d),
+            |i, d| d.phase == Phase::Mask && both_ready(i),
             false,
             |d| index(d, Masked::Depth),
         );
@@ -207,8 +232,8 @@ impl<'a> SceneDraws<'a> {
         self.draw_kept(
             pass,
             pipelines,
-            draws,
-            |d| d.phase < Phase::Water && both_ready(d),
+            draws.clone(),
+            |i, d| d.phase < Phase::Water && both_ready(i),
             false,
             |d| index(d, Masked::Shade),
         );
@@ -449,6 +474,7 @@ impl Renderer {
                     world,
                     scene.frame_group,
                     lighting_group,
+                    scene.asynchronous,
                 );
             }
             if stats.is_some() {
@@ -602,6 +628,7 @@ impl Renderer {
                     world,
                     scene.frame_group,
                     lighting_group,
+                    scene.asynchronous,
                 );
             }
             if stats.is_some() {
@@ -631,6 +658,7 @@ impl Renderer {
                 world,
                 scene.frame_group,
                 lighting_group,
+                scene.asynchronous,
             );
         }
         // Light shafts (#279) into the resolved frame, before bloom.

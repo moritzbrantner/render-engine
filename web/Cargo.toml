@@ -65,6 +65,14 @@ name = "budget_bench"
 path = "examples/budget_bench/main.rs"
 crate-type = ["cdylib"]
 
+# First draws of new pipeline variants (#335, `web/first-draws/`, `scripts/web-first-draws.sh`):
+# `examples/first_draws/scene.rs` with pipelines compiled on the frame, warmed up or compiled in
+# the background, frame by frame, like the native `first_draws`.
+[[example]]
+name = "first_draws"
+path = "examples/first_draws/main.rs"
+crate-type = ["cdylib"]
+
 [dev-dependencies]
 glam = "=0.34.3"
 serde_json = "=1.0.157"

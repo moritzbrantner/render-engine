@@ -3,14 +3,17 @@
 //! draws with, and `Renderer::warm_up` compiles the ones a consumer names ahead, without
 //! changing the frame.
 
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
     headless::Headless,
-    material::{StandardMaterial, WaterMaterial},
+    material::*,
     mesh::{MeshData, Shape},
-    renderer::{LightAssignment, Viewport, Warmup},
+    particles::*,
+    renderer::{AmbientOcclusion, Bloom, EncodeWork, LightAssignment, Renderer, Viewport, Warmup},
     scene::*,
-    world::{Instance, ShadowCasting, World},
+    wgpu,
+    wind::{FoliageWind, Wind, WindWeights},
+    world::{Appearance, Instance, ShadowCasting, World},
 };
 
 const SIZE: (u32, u32) = (160, 90);
@@ -196,7 +199,7 @@ fn declared_materials_compile_before_their_first_draw() {
             .render(&mut viewport, &world, &scene(), &instances)
             .expect("frame")
             .rgba;
-        // Natively the background compiles of #322 change nothing.
+        // The frame compiled what it drew: nothing is left to compile in the background.
         renderer.set_async_pipelines(true);
         assert_eq!(renderer.pipelines_compiling(), 0);
         (rgba, renderer.compiled_pipelines() - before)
@@ -206,4 +209,334 @@ fn declared_materials_compile_before_their_first_draw() {
     assert!(compiled_lazily > 3, "the frame compiled {compiled_lazily}");
     assert_eq!(compiled_on_the_frame, 0, "the warm-up covered the frame");
     assert_eq!(lazy, warmed, "the frame is the same after the warm-up");
+}
+
+/// A world with a draw of every kind (#322): opaque, masked, blended, alpha-to-coverage,
+/// double-sided and wind materials, one with a detail normal, moss and wetness, a skinned mesh,
+/// water, a mirrored and a fading retained instance and, with `particles`, an emitter. Returns
+/// the world and the listed instances.
+fn mixed_world(renderer: &Renderer, particles: bool) -> (World, Vec<Instance>) {
+    let mut world = World::new(renderer);
+    let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::splat(0.6))));
+    let ground = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(10.0))));
+    let mut skinned = MeshData::shape(Shape::Cuboid(Vec3::splat(0.5)));
+    skinned.joints = vec![[1, 0, 0, 0]; skinned.positions.len()];
+    skinned.weights = vec![Vec4::X; skinned.positions.len()];
+    let skinned = world.add_mesh(&skinned);
+    let skin = world.add_skin(&[Mat4::IDENTITY, Mat4::from_translation(Vec3::Y * 0.2)]);
+    let detail = world.add_texture(&TextureData {
+        width: 2,
+        height: 2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        levels: vec![
+            [[96, 128, 255, 255], [160, 128, 255, 255]]
+                .concat()
+                .repeat(2),
+        ],
+        sampler: Sampler::default(),
+    });
+    let base = StandardMaterial {
+        base_color: Vec4::new(0.7, 0.6, 0.5, 0.6),
+        ..StandardMaterial::default()
+    };
+    let materials = [
+        StandardMaterial {
+            detail_normal: Some(DetailNormal::new(detail, 4.0)),
+            moss: Some(Moss::FOREST),
+            wetness: Some(Wetness::SOAKED),
+            ..base
+        },
+        StandardMaterial {
+            alpha_mode: AlphaMode::Mask(0.5),
+            double_sided: true,
+            ..base
+        },
+        StandardMaterial {
+            alpha_mode: AlphaMode::Blend,
+            ..base
+        },
+        StandardMaterial {
+            alpha_mode: AlphaMode::AlphaToCoverage,
+            ..base
+        },
+        StandardMaterial {
+            wind: Some(FoliageWind {
+                sway: 0.3,
+                height: 1.0,
+                branch: 0.0,
+                flutter: 0.0,
+                weights: WindWeights::Height,
+            }),
+            ..base
+        },
+    ]
+    .map(|m| world.add_material(&m));
+    let water = world.add_water_material(&WaterMaterial::default());
+    let instance = |mesh, material, world_from_local| Instance {
+        mesh,
+        material,
+        world_from_local,
+        skin: None,
+        shadow: ShadowCasting::ALL,
+        appearance: Appearance::default(),
+    };
+    let mut instances = vec![
+        instance(ground, materials[0], Mat4::IDENTITY),
+        instance(
+            ground,
+            water,
+            Mat4::from_scale_rotation_translation(
+                Vec3::splat(0.3),
+                Default::default(),
+                Vec3::new(-2.0, 0.05, 1.5),
+            ),
+        ),
+        Instance {
+            skin: Some(skin),
+            ..instance(
+                skinned,
+                materials[0],
+                Mat4::from_translation(Vec3::new(1.5, 0.3, 1.0)),
+            )
+        },
+    ];
+    for (i, &material) in materials[1..].iter().enumerate() {
+        let at = Vec3::new(i as f32 - 1.5, 0.4, -0.5);
+        instances.push(instance(cube, material, Mat4::from_translation(at)));
+    }
+    // A mirrored and a fading opaque one, retained.
+    world.add_instance(instance(
+        cube,
+        materials[0],
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(-1.0, 1.0, 1.0),
+            Default::default(),
+            Vec3::new(-1.0, 0.4, 1.2),
+        ),
+    ));
+    world.add_instance(Instance {
+        appearance: Appearance {
+            fade: 0.5,
+            ..Appearance::default()
+        },
+        ..instance(
+            cube,
+            materials[0],
+            Mat4::from_translation(Vec3::new(0.2, 0.4, 1.4)),
+        )
+    });
+    if particles {
+        world.add_emitter(&Emitter {
+            capacity: 32,
+            spawner: Spawner::once(32.0),
+            seed: 7,
+            init: vec![
+                InitModifier::PositionSphere {
+                    center: Vec3::new(0.0, 1.5, 0.0),
+                    radius: 0.5,
+                    dimension: ShapeDimension::Volume,
+                },
+                InitModifier::Lifetime(Value::Const(10.0)),
+                InitModifier::Size(Value::Const(0.1)),
+                InitModifier::Color(Value::Const(Vec4::new(1.0, 0.8, 0.6, 0.8))),
+            ],
+            accel: Vec3::ZERO,
+            size_over_life: None,
+            color_over_life: None,
+            orient: Orient::CameraPlane,
+            texture: None,
+            roundness: 0.0,
+            depth_fade: 0.0,
+            blend: ParticleBlend::Alpha,
+            lighting: None,
+            fog: false,
+            active: true,
+            cosmetic: false,
+        });
+    }
+    (world, instances)
+}
+
+/// The mixed world's scene: the sun and a point light, both casting shadows.
+fn mixed_scene() -> Scene {
+    Scene {
+        point_lights: vec![PointLight {
+            position: Vec3::new(1.0, 2.0, 1.0),
+            intensity: 200_000.0,
+            range: 8.0,
+            shadows: Some(LightShadows::POINT),
+            ..PointLight::default()
+        }],
+        ..scene()
+    }
+}
+
+/// Prepares and encodes one frame of `instances` into a target of its own, stepping the
+/// particles first, and returns what `encode` recorded.
+fn encode(
+    gpu: &Headless,
+    viewport: &mut Viewport,
+    world: &mut World,
+    scene: &Scene,
+    instances: &[Instance],
+) -> EncodeWork {
+    let renderer = gpu.renderer();
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    world.step_particles(&mut encoder, 1.0 / 60.0, None);
+    gpu.queue.submit([encoder.finish()]);
+    renderer.prepare(viewport, world, scene, instances);
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: SIZE.0,
+            height: SIZE.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: render_engine::headless::COLOR_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let work = renderer.encode(
+        &mut encoder,
+        viewport,
+        world,
+        &target.create_view(&Default::default()),
+        None,
+    );
+    gpu.queue.submit([encoder.finish()]);
+    work
+}
+
+/// `Warmup::of` (plus what only the scene decides) names every variant the mixed world draws
+/// with, under ambient occlusion, bloom and water reflections: after the warm-up its frames
+/// compile nothing more.
+#[test]
+fn warm_up_of_the_world_covers_its_draws() {
+    let Ok(gpu) = Headless::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let renderer = gpu.renderer();
+    let mut viewport = Viewport::new(renderer, SIZE.0, SIZE.1);
+    // Where the device has what it needs (#232).
+    let _ = viewport.set_ambient_occlusion(renderer, Some(AmbientOcclusion::default()));
+    viewport.set_bloom(renderer, Some(Bloom::EMISSIVE));
+    viewport.set_water_reflections(renderer, Some(WaterReflections::default()));
+    viewport.set_wind(Some(Wind::default()));
+    let (mut world, instances) = mixed_world(renderer, true);
+    let of = Warmup::of(&world);
+    assert_eq!(
+        of,
+        Warmup {
+            skinned: true,
+            mirrored: true,
+            double_sided: true,
+            masked: true,
+            blended: true,
+            water: true,
+            particles: true,
+            wind: true,
+            alpha_to_coverage: true,
+            ..Warmup::default()
+        }
+    );
+    // What the viewport's settings compiled when they were set.
+    let before = renderer.compiled_pipelines();
+    let compiled = before
+        + renderer.warm_up(
+            &viewport,
+            &Warmup {
+                local_shadows: true,
+                ..of
+            },
+        );
+    assert_eq!(renderer.compiled_pipelines(), compiled);
+    let scene = mixed_scene();
+    for _ in 0..3 {
+        let work = encode(&gpu, &mut viewport, &mut world, &scene, &instances);
+        assert!(work.draws > 0);
+    }
+    assert_eq!(
+        renderer.compiled_pipelines(),
+        compiled,
+        "the frames compiled no variant the warm-up left out"
+    );
+}
+
+/// With `Renderer::set_async_pipelines` natively (#335) the first frame leaves out the draws
+/// whose variants are compiling on the pipeline workers, `warm_up` returns without waiting, and
+/// once nothing is compiling the frame is the one that compiled every variant on its first draw.
+#[test]
+fn background_compilation_leaves_out_draws_until_their_variants_are_ready() {
+    let (Ok(waits), Ok(background)) = (Headless::new(), Headless::new()) else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let scene = mixed_scene();
+    let (mut reference_world, instances) = mixed_world(waits.renderer(), true);
+    let (mut world, _) = mixed_world(background.renderer(), true);
+    let mut reference = Viewport::new(waits.renderer(), SIZE.0, SIZE.1);
+    let mut viewport = Viewport::new(background.renderer(), SIZE.0, SIZE.1);
+    background.renderer().set_async_pipelines(true);
+
+    let first = encode(&background, &mut viewport, &mut world, &scene, &instances);
+    assert!(first.compiling > 0, "{first:?}");
+    let full = encode(
+        &waits,
+        &mut reference,
+        &mut reference_world,
+        &scene,
+        &instances,
+    );
+    assert_eq!(full.compiling, 0);
+    assert!(first.draws < full.draws);
+
+    // The frames go on, in step with the reference, until every variant they need is ready.
+    let start = std::time::Instant::now();
+    loop {
+        let work = encode(&background, &mut viewport, &mut world, &scene, &instances);
+        encode(
+            &waits,
+            &mut reference,
+            &mut reference_world,
+            &scene,
+            &instances,
+        );
+        if work.compiling == 0 && background.renderer().pipelines_compiling() == 0 {
+            break;
+        }
+        assert!(
+            start.elapsed().as_secs() < 300,
+            "variants still compiling: {work:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let frame = background
+        .render(&mut viewport, &world, &scene, &instances)
+        .expect("frame");
+    let expected = waits
+        .render(&mut reference, &reference_world, &scene, &instances)
+        .expect("frame");
+    assert!(
+        frame.rgba == expected.rgba,
+        "the frame is the reference's once its variants are ready"
+    );
+    assert_eq!(
+        background.renderer().compiled_pipelines(),
+        waits.renderer().compiled_pipelines()
+    );
+
+    // A warm-up starts the rest and returns; they finish in the background.
+    let started = background.renderer().warm_up(&viewport, &Warmup::ALL);
+    assert!(started > 0);
+    let start = std::time::Instant::now();
+    while background.renderer().pipelines_compiling() > 0 {
+        assert!(start.elapsed().as_secs() < 300, "warm-up still compiling");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(background.renderer().warm_up(&viewport, &Warmup::ALL), 0);
 }
