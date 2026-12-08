@@ -38,8 +38,10 @@ reflections, so shadows and contact occlusion move with the leaves.
 
 - The viewport's wind: `Viewport::set_wind(Some(Wind { direction, strength, gust_strength,
   gust_spacing, gust_speed }))` (direction on the ground plane; strength 0 calm, 1 a fresh breeze;
-  gust fronts `gust_spacing` metres apart travelling at `gust_speed`). `None`, the default, draws
-  every material still. The clock is `Scene::time`; keep it running rather than wrapping it.
+  gusts: local patches about `gust_spacing` metres across, two octaves of value noise drifting
+  downwind at `gust_speed` and changing shape as they go, #298; `wind::gust` is their reference).
+  `None`, the default, draws every material still. The clock is `Scene::time`; keep it running
+  rather than wrapping it.
 - A material's response: `StandardMaterial::wind = Some(FoliageWind { sway, height, branch,
   flutter, weights })`, amplitudes in metres at strength 1. The main bend leans the plant from its
   instance's origin downwind by `sway × (height over the origin / height)²` and keeps each

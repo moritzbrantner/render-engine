@@ -41,6 +41,12 @@ and GPU frame time. See [technical decisions](docs/technical-decisions.md).
   the frame's lights and sky, two scales of ripples advected by a current, modest refraction,
   no shadows; the same on WebGL 2 in three-lighting. No Bevy counterpart, so checked
   analytically ([water](docs/water.md)).
+- **Grass:** blades generated on the GPU every frame from the consumer's tiles of heights and
+  per-species coverage (worldgen's ecology): a global nested lattice (no tile seams, distance
+  thinning without bands), clumps, tapered and arched Bezier blades with 15/7-vertex LODs,
+  per-vertex lighting through the lit pass, and gusts that travel downwind; native and
+  WebGPU. Checked against its CPU reference; benchmarked before and after on worldgen's valley
+  ([vegetation](docs/vegetation.md)).
 - **Outpost wear:** an opt-in `Wear` on a `StandardMaterial` ages it from asset-tooling's Outpost
   kit wear masks as mmorpg's browser client does: plaster stains, wood greys, stone and roofs
   gather grime and moss, and roof units go missing by a per-occurrence hash so the holes do not

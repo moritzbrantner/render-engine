@@ -1,0 +1,962 @@
+//! Vegetation benchmark (#298, `docs/vegetation.md`): worldgen's synthetic valley (amplified,
+//! eroded and scattered by worldgen with sun, soil and canopy competition, worldgen#137) with
+//! asset-tooling's Greyhaven tree, pine and nature kits, rendered at named poses (meadow, forest
+//! edge, dense woodland, the slope, close, ground-level and elevated) in two modes:
+//!
+//! - `before`: what the engine's consumers draw today: asset-tooling's meadow-kit card patches
+//!   (2 × 1 m, scattered by the same coverage, kit LOD to 40 m and cut off at 60 m) and the kit
+//!   trees with their kit materials (masked cards, still, hard LOD switches);
+//! - `after`: the GPU grass field (#298) on worldgen's per-species coverage, and the same trees
+//!   with alpha-to-coverage, translucency, wind and dithered LOD cross-fades.
+//!
+//! ```text
+//! bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow
+//! cargo run --release --example vegetation                       # stills, both modes
+//! cargo run --release --example vegetation -- --time             # + GPU and CPU timing per pose
+//! cargo run --release --example vegetation -- --record meadow    # wind frames (after)
+//! cargo run --release --example vegetation -- --stability        # sub-pixel shimmer per pose
+//! cargo run --release --example vegetation -- --quality medium   # a profile's grass view
+//! ```
+//!
+//! Writes `target/vegetation/<pose>.<mode>.png` and `target/vegetation/report.json`. Evidence,
+//! not a gate.
+
+#[path = "support/kit.rs"]
+mod kit;
+#[path = "vegetation/valley.rs"]
+mod valley;
+
+use glam::{Mat4, Quat, Vec2, Vec3};
+use kit::{Kit, Prop, Textures, load_levels};
+use render_engine::{
+    grass::GrassView,
+    headless::Headless,
+    material::{
+        AlphaMode, Axis, BackFaceNormals, HexTiling, MacroVariation, Mapping, Sampler, Sampling,
+        StandardMaterial, Stochastic, TextureData, Translucency,
+    },
+    renderer::Viewport,
+    scene::*,
+    wind::{FoliageWind, Wind, WindWeights},
+    world::{Appearance, Instance, MaterialId, MeshId, World},
+};
+use serde_json::{Value as Json, json};
+use std::{path::Path, time::Instant};
+use valley::Valley;
+
+const WIDTH: u32 = 1920;
+const HEIGHT: u32 = 1080;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Before,
+    After,
+}
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Before => "before",
+            Mode::After => "after",
+        }
+    }
+}
+
+/// A deterministic value in [0, 1) per key and stream.
+fn hash(key: &str, stream: u32) -> f32 {
+    let mut h: u32 = 0x811c_9dc5 ^ stream.wrapping_mul(0x9e37_79b9);
+    for b in key.bytes() {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb_352d);
+    h ^= h >> 15;
+    (h >> 8) as f32 / 16_777_216.0
+}
+
+/// A tileable grey ground detail texture `size` texels square: value-noise octaves (clods and
+/// litter) and sparse dark specks (pebbles, twigs), sRGB-encoded, with its mean in linear light
+/// (the material divides by it, so the ground keeps its vertex colours on average).
+fn detail_texture(size: u32) -> (TextureData, f32) {
+    let n = size as usize;
+    let lattice = |x: usize, y: usize, period: usize, salt: u32| {
+        let (x, y) = ((x % period) as u32, (y % period) as u32);
+        let mut h = x.wrapping_mul(0x9e37_79b9) ^ y.wrapping_mul(0x85eb_ca6b) ^ salt;
+        h ^= h >> 16;
+        h = h.wrapping_mul(0x7feb_352d);
+        h ^= h >> 15;
+        (h >> 8) as f32 / 16_777_216.0
+    };
+    let noise = |x: f32, y: f32, period: usize, salt: u32| {
+        let (ix, iy) = (x.floor() as usize, y.floor() as usize);
+        let (fx, fy) = (x - x.floor(), y - y.floor());
+        let s = |t: f32| t * t * (3.0 - 2.0 * t);
+        let (sx, sy) = (s(fx), s(fy));
+        let a = lattice(ix, iy, period, salt);
+        let b = lattice(ix + 1, iy, period, salt);
+        let c = lattice(ix, iy + 1, period, salt);
+        let d = lattice(ix + 1, iy + 1, period, salt);
+        (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy
+    };
+    let mut rgba = Vec::with_capacity(n * n * 4);
+    let mut sum = 0.0f64;
+    for y in 0..n {
+        for x in 0..n {
+            let mut v = 0.0;
+            let mut amplitude = 0.5;
+            for (octave, period) in [8usize, 16, 32, 64, 128].into_iter().enumerate() {
+                let f = period as f32 / n as f32;
+                v += amplitude * noise(x as f32 * f, y as f32 * f, period, octave as u32 * 7919);
+                amplitude *= 0.55;
+            }
+            let speck = lattice(x, y, n, 0x5eed);
+            let pebble = if speck > 0.985 { 0.55 } else { 1.0 };
+            let linear = ((0.35 + 0.9 * (v - 0.45)) * pebble).clamp(0.05, 1.0);
+            sum += f64::from(linear);
+            let srgb = (if linear <= 0.003_130_8 {
+                linear * 12.92
+            } else {
+                1.055 * linear.powf(1.0 / 2.4) - 0.055
+            } * 255.0)
+                .round() as u8;
+            rgba.extend([srgb, srgb, srgb, 255]);
+        }
+    }
+    let texture = TextureData {
+        width: size,
+        height: size,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        levels: kit::box_mips(rgba, size, size),
+        sampler: Sampler::default(),
+    };
+    (texture, (sum / (n * n) as f64) as f32)
+}
+
+/// One level of a model: each part's mesh with its before and after material.
+struct Level {
+    parts: Vec<(MeshId, MaterialId, MaterialId)>,
+}
+
+/// A tree, shrub or rock with its levels and the distances where each coarser one takes over.
+struct Model {
+    levels: Vec<Level>,
+    switch: Vec<f32>,
+}
+
+/// A placed model.
+struct Placed {
+    model: usize,
+    world_from_local: Mat4,
+    origin: Vec3,
+    tint: Vec3,
+}
+
+/// The after-mode material of a kit material: alpha-to-coverage cards with Bevy's diffuse
+/// transmission and a forward scatter, both faces lit alike, and the whole plant in the wind.
+fn after_material(m: &StandardMaterial, height: f32) -> StandardMaterial {
+    let wind = FoliageWind {
+        sway: 0.018 * height,
+        height,
+        branch: 0.05,
+        flutter: 0.0,
+        weights: WindWeights::Height,
+    };
+    match m.alpha_mode {
+        AlphaMode::Mask(_) => StandardMaterial {
+            alpha_mode: AlphaMode::AlphaToCoverage,
+            double_sided: true,
+            back_face_normals: BackFaceNormals::Keep,
+            translucency: Some(Translucency::FOLIAGE),
+            wind: Some(FoliageWind {
+                flutter: 0.03,
+                ..wind
+            }),
+            ..*m
+        },
+        _ => StandardMaterial {
+            wind: Some(wind),
+            ..*m
+        },
+    }
+}
+
+fn model(world: &mut World, levels: Vec<Prop>, switch: &[f32], wind: bool) -> Model {
+    let height = levels[0].max.y.max(0.5);
+    Model {
+        levels: levels
+            .into_iter()
+            .map(|prop| Level {
+                parts: prop
+                    .parts
+                    .iter()
+                    .zip(&prop.materials)
+                    .map(|(&(mesh, before), m)| {
+                        let after = if wind {
+                            world.add_material(&after_material(m, height))
+                        } else {
+                            before
+                        };
+                        (mesh, before, after)
+                    })
+                    .collect(),
+            })
+            .collect(),
+        switch: switch.to_vec(),
+    }
+}
+
+struct Bench {
+    world: World,
+    valley: Valley,
+    ground: Vec<Instance>,
+    models: Vec<Model>,
+    placed: Vec<Placed>,
+    /// The before mode's meadow patches: the model (kit LOD 0 and 1) and where.
+    patches: Vec<Placed>,
+    load_ms: f64,
+}
+
+/// The asset key worldgen names, as kit entries to pick from.
+fn candidates(asset: &str) -> (&'static str, &'static [&'static str]) {
+    match asset {
+        "greyhaven.nature.tree.broadleaf" => (
+            "greyhaven-trees",
+            &[
+                "greyhaven-trees.kit.oak",
+                "greyhaven-trees.kit.beech",
+                "greyhaven-trees.kit.alder",
+                "greyhaven-trees.kit.birch",
+                "greyhaven-trees.kit.oak-young",
+                "greyhaven-trees.kit.beech-young",
+            ],
+        ),
+        "greyhaven.nature.tree.conifer" => (
+            "greyhaven-pines",
+            &[
+                "greyhaven-pines.kit.scots-pine",
+                "greyhaven-pines.kit.spruce",
+                "greyhaven-pines.kit.spruce-young",
+                "greyhaven-pines.kit.scots-pine-windswept",
+                "greyhaven-pines.kit.spruce-pole",
+            ],
+        ),
+        a if a.starts_with("greyhaven.nature.bush.") => (
+            "greyhaven-nature",
+            &[
+                "greyhaven.nature.bush.1",
+                "greyhaven.nature.bush.2",
+                "greyhaven.nature.bush.3",
+            ],
+        ),
+        a if a.contains("rock") || a.contains("stone") => (
+            "greyhaven-nature",
+            &[
+                "greyhaven.nature.rock.1",
+                "greyhaven.nature.rock.2",
+                "greyhaven.nature.rock.3",
+            ],
+        ),
+        _ => ("", &[]),
+    }
+}
+
+impl Bench {
+    fn build(gpu: &Headless) -> Self {
+        let valley = Valley::build();
+        let start = Instant::now();
+        let mut world = World::new(gpu.renderer());
+        world.set_grass_species(&valley::SPECIES);
+        // The ground's hue comes from its vertex colours (soil, litter, grass); a procedural
+        // grey detail texture (normalised to a mean of 1) breaks it up, world-mapped every 3 m
+        // with hex tiling and macro variation so it never repeats.
+        let (detail, mean) = detail_texture(256);
+        let detail = world.add_texture(&detail);
+        let ground_material = world.add_material(&StandardMaterial {
+            base_color: (Vec3::ONE / mean).extend(1.0),
+            base_color_texture: Some(detail),
+            perceptual_roughness: 0.95,
+            sampling: Some(Sampling {
+                mapping: Mapping::WorldPlanar {
+                    up: Axis::Y,
+                    metres_per_tile: 3.0,
+                },
+                stochastic: Stochastic::Hex(HexTiling::default()),
+                macro_variation: MacroVariation::NOISE,
+            }),
+            ..StandardMaterial::default()
+        });
+        let mut ground = Vec::new();
+        for (c, r) in valley.tile_corners() {
+            world.add_grass_tile(&valley.tile(c, r));
+            let mesh = world.add_mesh(&valley.ground_mesh(c, r));
+            ground.push(Instance {
+                mesh,
+                material: ground_material,
+                world_from_local: Mat4::IDENTITY,
+                skin: None,
+                shadow: Default::default(),
+                appearance: Default::default(),
+            });
+        }
+        let root = Path::new("target/kits");
+        let mut textures = Textures::default();
+        let mut kits: std::collections::HashMap<&str, Kit> = Default::default();
+        let mut models = Vec::new();
+        let mut index: std::collections::HashMap<String, usize> = Default::default();
+        let mut placed = Vec::new();
+        // Ground-level cameras stand in the open: nothing placed right at them or in the first
+        // metres of their view.
+        let cameras: Vec<(Vec2, Vec2)> = poses(&valley)
+            .iter()
+            .filter(|p| p.eye.y - valley.height_at(Vec2::new(p.eye.x, p.eye.z)) < 3.0)
+            .map(|p| {
+                let forward = Vec2::new(p.target.x - p.eye.x, p.target.z - p.eye.z).normalize();
+                (Vec2::new(p.eye.x, p.eye.z), forward)
+            })
+            .collect();
+        let blocks = |at: Vec2| {
+            cameras.iter().any(|&(eye, forward)| {
+                let along = (at - eye).dot(forward).clamp(0.0, 14.0);
+                (at - (eye + forward * along)).length() < 2.5 + 0.1 * along
+                    || (at - eye).length() < 4.0
+            })
+        };
+        for p in &valley.placements {
+            let (kit_name, keys) = candidates(&p.asset);
+            let at = Vec2::new(p.position[0] as f32, p.position[2] as f32) / 100.0;
+            if keys.is_empty() || blocks(at) {
+                continue;
+            }
+            let key = keys[(hash(&p.id, 1) * keys.len() as f32) as usize % keys.len()];
+            let model = *index.entry(key.to_owned()).or_insert_with(|| {
+                let kit = kits
+                    .entry(kit_name)
+                    .or_insert_with(|| Kit::open(root.join(kit_name)));
+                let levels = load_levels(&mut world, &mut textures, kit, key);
+                // The kits' screen-size LOD at about these distances (greyhaven-trees.md).
+                let switch: &[f32] = if kit_name == "greyhaven-nature" {
+                    &[40.0, 120.0]
+                } else {
+                    &[60.0, 220.0]
+                };
+                models.push(model(
+                    &mut world,
+                    levels,
+                    switch,
+                    kit_name != "greyhaven-nature" || key.contains("bush"),
+                ));
+                models.len() - 1
+            });
+            let origin = Vec3::new(
+                p.position[0] as f32,
+                p.position[1] as f32,
+                p.position[2] as f32,
+            ) / 100.0;
+            let yaw = f32::from(p.yaw) / 65_536.0 * std::f32::consts::TAU;
+            let scale = Vec3::new(p.scale[0] as f32, p.scale[1] as f32, p.scale[2] as f32) / 1000.0;
+            // Each individual a little lighter or darker, warmer or cooler.
+            let v = 0.88 + 0.24 * hash(&p.id, 2);
+            let warm = hash(&p.id, 3) - 0.5;
+            placed.push(Placed {
+                model,
+                world_from_local: Mat4::from_scale_rotation_translation(
+                    scale,
+                    Quat::from_rotation_y(yaw),
+                    origin,
+                ),
+                origin,
+                tint: Vec3::new(v * (1.0 + 0.08 * warm), v, v * (1.0 - 0.1 * warm)),
+            });
+        }
+        // The before mode's grass: meadow-kit patches on a jittered 1.6 m lattice, kept by the
+        // same coverage and picked by its dominant species.
+        let meadow = Kit::open(root.join("greyhaven-meadow"));
+        let mut patch_models = std::collections::HashMap::new();
+        let mut patches = Vec::new();
+        let cell = 1.6;
+        let size = valley.size();
+        let (nx, nz) = ((size.x / cell) as i32, (size.y / cell) as i32);
+        for j in 0..nz {
+            for i in 0..nx {
+                let key = format!("{i}:{j}");
+                let p = valley.origin
+                    + Vec2::new(i as f32 + hash(&key, 4), j as f32 + hash(&key, 5)) * cell;
+                let cov = valley.coverage_at(p);
+                let total = (cov[0] + cov[1] + cov[2]).min(1.0);
+                if hash(&key, 6) >= total * 0.9 {
+                    continue;
+                }
+                let dominant = (0..3).max_by(|&a, &b| cov[a].total_cmp(&cov[b])).unwrap();
+                let flower = hash(&key, 7);
+                let entry = match dominant {
+                    0 if flower < 0.12 => [
+                        "greyhaven-meadow.kit.flowers-mixed",
+                        "greyhaven-meadow.kit.flowers-yellow",
+                        "greyhaven-meadow.kit.flowers-white",
+                        "greyhaven-meadow.kit.flowers-red",
+                    ][(flower * 33.0) as usize % 4],
+                    0 if flower < 0.55 => "greyhaven-meadow.kit.grass-clump",
+                    0 => "greyhaven-meadow.kit.grass-tall",
+                    1 => "greyhaven-meadow.kit.grass-short",
+                    _ => "greyhaven-meadow.kit.grass-dry",
+                };
+                let m = *patch_models.entry(entry).or_insert_with(|| {
+                    let levels = load_levels(&mut world, &mut textures, &meadow, entry);
+                    models.push(model(&mut world, levels, &[40.0, 60.0], false));
+                    models.len() - 1
+                });
+                let origin = Vec3::new(p.x, valley.height_at(p), p.y);
+                patches.push(Placed {
+                    model: m,
+                    world_from_local: Mat4::from_scale_rotation_translation(
+                        Vec3::splat(0.9 + 0.3 * hash(&key, 8)),
+                        Quat::from_rotation_y(hash(&key, 9) * std::f32::consts::TAU),
+                        origin,
+                    ),
+                    origin,
+                    tint: Vec3::ONE,
+                });
+            }
+        }
+        Self {
+            world,
+            valley,
+            ground,
+            models,
+            placed,
+            patches,
+            load_ms: start.elapsed().as_secs_f64() * 1e3,
+        }
+    }
+
+    /// This frame's instances for an eye at `eye`: the ground, the placed models at their level
+    /// for the distance (after: cross-faded over the last 8 % before a switch), and in the
+    /// before mode the meadow patches (their last level cut off).
+    fn instances(&self, mode: Mode, eye: Vec3) -> Vec<Instance> {
+        let mut out = self.ground.clone();
+        let push = |p: &Placed, level: usize, fade: f32, out: &mut Vec<Instance>| {
+            for &(mesh, before, after) in &self.models[p.model].levels[level].parts {
+                out.push(Instance {
+                    mesh,
+                    material: if mode == Mode::After { after } else { before },
+                    world_from_local: p.world_from_local,
+                    skin: None,
+                    shadow: Default::default(),
+                    appearance: Appearance {
+                        tint: if mode == Mode::After {
+                            p.tint
+                        } else {
+                            Vec3::ONE
+                        },
+                        fade,
+                    },
+                });
+            }
+        };
+        for p in &self.placed {
+            let m = &self.models[p.model];
+            let d = (p.origin - eye).length();
+            let level = m
+                .switch
+                .iter()
+                .filter(|&&s| d >= s)
+                .count()
+                .min(m.levels.len() - 1);
+            let next = m.switch.get(level).copied();
+            match (mode, next) {
+                (Mode::After, Some(s)) if level + 1 < m.levels.len() && d > 0.92 * s => {
+                    let t = ((d - 0.92 * s) / (0.08 * s)).clamp(0.0, 1.0);
+                    push(p, level, 1.0 - t, &mut out);
+                    push(p, level + 1, -t, &mut out);
+                }
+                _ => push(p, level, 1.0, &mut out),
+            }
+        }
+        if mode == Mode::Before {
+            for p in &self.patches {
+                let d = (p.origin - eye).length();
+                let m = &self.models[p.model];
+                if d < m.switch[1] {
+                    let level = usize::from(d >= m.switch[0]).min(m.levels.len() - 1);
+                    push(p, level, 1.0, &mut out);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A named camera.
+struct Pose {
+    name: &'static str,
+    /// What it shows.
+    about: &'static str,
+    eye: Vec3,
+    target: Vec3,
+    /// Hours on the default day cycle.
+    hour: f32,
+}
+
+fn poses(v: &Valley) -> Vec<Pose> {
+    let at = |x: f32, z: f32, above: f32| Vec3::new(x, v.height_at(Vec2::new(x, z)) + above, z);
+    vec![
+        Pose {
+            name: "meadow",
+            about: "ground level across the valley meadow towards the forest edge",
+            eye: at(118.0, 150.0, 1.7),
+            target: at(60.0, 105.0, 3.0),
+            hour: 9.5,
+        },
+        Pose {
+            name: "close",
+            about: "close to the grass at knee height",
+            eye: at(122.0, 170.0, 0.55),
+            target: at(116.0, 162.0, 0.0),
+            hour: 9.5,
+        },
+        Pose {
+            name: "forest_edge",
+            about: "the meadow meeting the woodland on the western slope",
+            eye: at(96.0, 118.0, 1.7),
+            target: at(70.0, 80.0, 4.0),
+            hour: 16.5,
+        },
+        Pose {
+            name: "woodland",
+            about: "inside the dense woodland, its floor grass under the crowns",
+            eye: at(40.0, 62.0, 1.7),
+            target: at(22.0, 40.0, 3.0),
+            hour: 11.0,
+        },
+        Pose {
+            name: "slope",
+            about: "up the sunny eastern hillside and its dry grass",
+            eye: at(150.0, 110.0, 1.7),
+            target: at(200.0, 120.0, 12.0),
+            hour: 15.0,
+        },
+        Pose {
+            name: "elevated",
+            about: "from 25 m over the valley: patches, clearings and edges",
+            eye: at(150.0, 215.0, 25.0),
+            target: at(70.0, 110.0, 0.0),
+            hour: 10.0,
+        },
+        Pose {
+            name: "far",
+            about: "the whole valley from the eastern ridge: distant grass into terrain",
+            eye: at(236.0, 232.0, 32.0),
+            target: at(60.0, 70.0, 0.0),
+            hour: 10.5,
+        },
+    ]
+}
+
+fn scene(pose: &Pose, time: f32) -> Scene {
+    let to_sun = DayCycle::default().to_sun(pose.hour);
+    Scene {
+        camera: Camera {
+            eye: pose.eye,
+            target: pose.target,
+            fov_y: 50f32.to_radians(),
+            near: 0.05,
+            ev100: 14.0,
+            shadow_filter: ShadowFilter::Gaussian,
+            tonemapping: Tonemapping::TonyMcMapface,
+        },
+        clear_color: Vec3::ZERO,
+        sun: Some(Sun {
+            direction: -to_sun,
+            color: Vec3::ONE,
+            illuminance: RAW_SUNLIGHT,
+            shadows: Some(SunShadows {
+                max_distance: 150.0,
+                ..SunShadows::default()
+            }),
+        }),
+        moon: None,
+        sky: Some(Sky::default()),
+        point_lights: vec![],
+        spot_lights: vec![],
+        shadow_maps: ShadowMapSizes::default(),
+        ambient: Ambient {
+            color: Vec3::ONE,
+            brightness: 0.0,
+        },
+        environment: None,
+        fog: None,
+        overlay: Vec::new(),
+        time,
+    }
+}
+
+fn save(frame: &render_engine::headless::Frame, path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image::save_buffer(
+        path,
+        &frame.rgba,
+        frame.width,
+        frame.height,
+        image::ExtendedColorType::Rgba8,
+    )
+    .unwrap();
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+/// Sets the viewport up for `mode` under `view`.
+fn configure(viewport: &mut Viewport, mode: Mode, view: GrassView, wind: bool) {
+    viewport.set_grass((mode == Mode::After).then_some(view));
+    viewport.set_wind((wind && mode == Mode::After).then_some(Wind::default()));
+}
+
+/// The CPU time of `prepare` and `encode` (ms per frame) and the submit's.
+fn cpu_ms(
+    gpu: &Headless,
+    viewport: &mut Viewport,
+    b: &Bench,
+    scene: &Scene,
+    instances: &[Instance],
+    frames: usize,
+) -> f64 {
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("vegetation target"),
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: render_engine::headless::COLOR_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let r = gpu.renderer();
+    median(
+        (0..frames)
+            .map(|_| {
+                let start = Instant::now();
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                r.prepare(viewport, &b.world, scene, instances);
+                r.encode(&mut encoder, viewport, &b.world, &view, None);
+                gpu.queue.submit([encoder.finish()]);
+                let ms = start.elapsed().as_secs_f64() * 1e3;
+                let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+                ms
+            })
+            .collect(),
+    )
+}
+
+/// Fragment shader invocations per pixel of the main pass (all its parts), where the device
+/// counts them.
+fn overdraw(
+    gpu: &Headless,
+    viewport: &mut Viewport,
+    b: &Bench,
+    scene: &Scene,
+    instances: &[Instance],
+) -> Option<f64> {
+    if !gpu
+        .device
+        .features()
+        .contains(wgpu::Features::PIPELINE_STATISTICS_QUERY)
+    {
+        return None;
+    }
+    let query_set = gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+        label: Some("fragment statistics"),
+        ty: wgpu::QueryType::PipelineStatistics(
+            wgpu::PipelineStatisticsTypes::FRAGMENT_SHADER_INVOCATIONS,
+        ),
+        count: 2,
+    });
+    let resolve = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("statistics resolve"),
+        size: 16,
+        usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("statistics readback"),
+        size: 16,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    viewport.set_fragment_statistics(Some(query_set.clone()));
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("statistics target"),
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: render_engine::headless::COLOR_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let r = gpu.renderer();
+    r.prepare(viewport, &b.world, scene, instances);
+    let parts = 2;
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    r.encode(&mut encoder, viewport, &b.world, &view, None);
+    encoder.resolve_query_set(&query_set, 0..parts, &resolve, 0);
+    encoder.copy_buffer_to_buffer(&resolve, 0, &readback, 0, 16);
+    gpu.queue.submit([encoder.finish()]);
+    viewport.set_fragment_statistics(None);
+    let slice = readback.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    let words: Vec<u64> = bytemuck::cast_slice(&slice.get_mapped_range().expect("mapped")).to_vec();
+    let total: u64 = words[..parts as usize].iter().sum();
+    Some(total as f64 / f64::from(WIDTH * HEIGHT))
+}
+
+/// Mean 8-bit channel difference between a frame and the same frame with the camera turned by a
+/// quarter pixel: how much the vegetation shimmers under the smallest motion.
+fn shimmer(
+    gpu: &Headless,
+    viewport: &mut Viewport,
+    b: &Bench,
+    pose: &Pose,
+    instances: &[Instance],
+) -> f64 {
+    let s = scene(pose, 0.0);
+    let a = gpu.render(viewport, &b.world, &s, instances).unwrap().rgba;
+    let forward = (pose.target - pose.eye).normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    let pixel = 2.0 * (s.camera.fov_y * 0.5).tan() / HEIGHT as f32;
+    let distance = (pose.target - pose.eye).length();
+    let mut moved = s.clone();
+    moved.camera.target += right * (0.25 * pixel * distance);
+    let c = gpu
+        .render(viewport, &b.world, &moved, instances)
+        .unwrap()
+        .rgba;
+    a.iter()
+        .zip(&c)
+        .map(|(x, y)| f64::from(x.abs_diff(*y)))
+        .sum::<f64>()
+        / a.len() as f64
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let flag = |name: &str| args.iter().any(|a| a == name);
+    let value = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1).cloned())
+    };
+    let view = match value("--quality").as_deref() {
+        Some("low") => GrassView::LOW,
+        Some("medium") => GrassView::MEDIUM,
+        _ => GrassView::HIGH,
+    };
+    let modes: Vec<Mode> = match value("--mode").as_deref() {
+        Some("before") => vec![Mode::Before],
+        Some("after") => vec![Mode::After],
+        _ => vec![Mode::Before, Mode::After],
+    };
+    let only = value("--pose");
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut bench = Bench::build(&gpu);
+    let out = Path::new("target/vegetation");
+    std::fs::create_dir_all(out).unwrap();
+    println!(
+        "valley {}×{} samples at {} m; worldgen {:.0} ms; load {:.0} ms; {} placed, {} patches",
+        bench.valley.columns,
+        bench.valley.rows,
+        bench.valley.step,
+        bench.valley.generation_ms,
+        bench.load_ms,
+        bench.placed.len(),
+        bench.patches.len()
+    );
+    let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    let mut report = Vec::new();
+
+    if flag("--maps") {
+        // worldgen's fields top-down, one pixel per sample: the grass species' coverage (red
+        // meadow, green woodland floor, blue dry grass), the soil and the canopy's shade.
+        let v = &bench.valley;
+        let (w, h) = (v.columns as u32, v.rows as u32);
+        let grass: Vec<u8> = v
+            .grass
+            .iter()
+            .flat_map(|c| [c[0], c[1], c[2], 255])
+            .collect();
+        let field = |f: &[f32]| -> Vec<u8> {
+            f.iter()
+                .flat_map(|&x| {
+                    let g = (x.clamp(0.0, 1.0) * 255.0) as u8;
+                    [g, g, g, 255]
+                })
+                .collect()
+        };
+        for (name, data) in [
+            ("map-grass", grass),
+            ("map-soil", field(&v.soil)),
+            ("map-canopy", field(&v.canopy)),
+        ] {
+            image::save_buffer(
+                out.join(format!("{name}.png")),
+                &data,
+                w,
+                h,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        let n = v.grass.len() as f32;
+        let covered = v
+            .grass
+            .iter()
+            .filter(|c| c[0] as u32 + c[1] as u32 + c[2] as u32 > 128)
+            .count();
+        println!("covered over half: {:.0} %", 100.0 * covered as f32 / n);
+        return;
+    }
+
+    if let Some(name) = value("--record") {
+        // Wind frames at 30 fps for four seconds, after mode.
+        let pose = poses(&bench.valley)
+            .into_iter()
+            .find(|p| p.name == name)
+            .expect("a pose");
+        configure(&mut viewport, Mode::After, view, true);
+        let instances = bench.instances(Mode::After, pose.eye);
+        let dir = out.join(format!("record-{name}"));
+        for k in 0..120 {
+            let frame = gpu
+                .render(
+                    &mut viewport,
+                    &bench.world,
+                    &scene(&pose, k as f32 / 30.0),
+                    &instances,
+                )
+                .unwrap();
+            save(&frame, &dir.join(format!("{k:04}.png")));
+        }
+        println!("{} frames in {}", 120, dir.display());
+        return;
+    }
+
+    for pose in poses(&bench.valley) {
+        if only.as_deref().is_some_and(|o| o != pose.name) {
+            continue;
+        }
+        for &mode in &modes {
+            configure(&mut viewport, mode, view, true);
+            let instances = bench.instances(mode, pose.eye);
+            let s = scene(&pose, 1.5);
+            let frame = gpu
+                .render(&mut viewport, &bench.world, &s, &instances)
+                .unwrap();
+            save(
+                &frame,
+                &out.join(format!("{}.{}.png", pose.name, mode.name())),
+            );
+            let counts = pollster::block_on(gpu.renderer().read_grass_counts(&viewport));
+            let work = viewport.grass_work();
+            let mut entry = json!({
+                "pose": pose.name,
+                "about": pose.about,
+                "mode": mode.name(),
+                "instances": instances.len(),
+                "grass": {
+                    "tiles": work.tiles,
+                    "jobs": work.jobs,
+                    "candidates": work.candidates,
+                    "near_blades": counts.map(|c| c.0),
+                    "far_blades": counts.map(|c| c.1),
+                    "vertices": counts.map(|c| 15 * u64::from(c.0) + 7 * u64::from(c.1)),
+                    "triangles": counts.map(|c| 13 * u64::from(c.0) + 5 * u64::from(c.1)),
+                },
+                "memory": {
+                    "grass_world_bytes": if mode == Mode::After { bench.world.grass_memory() } else { 0 },
+                    "grass_viewport_bytes": viewport.memory().grass_bytes,
+                },
+            });
+            if flag("--time") {
+                let frames = 200;
+                if let Ok(t) = gpu.gpu_frame_times(
+                    &mut viewport,
+                    &mut bench.world,
+                    &s,
+                    &instances,
+                    frames,
+                    None,
+                ) {
+                    let labels = viewport.pass_labels();
+                    let per_pass = |label: &str| {
+                        median(
+                            t.passes
+                                .iter()
+                                .map(|p| {
+                                    labels
+                                        .iter()
+                                        .zip(p)
+                                        .filter(|(l, _)| **l == label)
+                                        .map(|(_, v)| v)
+                                        .sum::<f64>()
+                                })
+                                .collect(),
+                        )
+                    };
+                    entry["gpu_ms"] = json!({
+                        "frame": median(t.total.clone()),
+                        "grass_place": per_pass("grass"),
+                        "lit_opaque": per_pass("lit opaque"),
+                        "shadows": per_pass("shadow"),
+                    });
+                }
+                // The grass's whole cost: the same frame without it (the blades draw inside
+                // the opaque part).
+                if mode == Mode::After {
+                    viewport.set_grass(None);
+                    if let Ok(t) = gpu.gpu_frame_times(
+                        &mut viewport,
+                        &mut bench.world,
+                        &s,
+                        &instances,
+                        frames,
+                        None,
+                    ) {
+                        let without = median(t.total.clone());
+                        entry["gpu_ms"]["without_grass"] = json!(without);
+                        entry["gpu_ms"]["grass"] =
+                            json!(entry["gpu_ms"]["frame"].as_f64().unwrap_or(0.0) - without);
+                    }
+                    entry["fragments_per_pixel_without_grass"] =
+                        json!(overdraw(&gpu, &mut viewport, &bench, &s, &instances));
+                    viewport.set_grass(Some(view));
+                }
+                entry["cpu_ms"] = json!(cpu_ms(&gpu, &mut viewport, &bench, &s, &instances, 100));
+                entry["fragments_per_pixel"] =
+                    json!(overdraw(&gpu, &mut viewport, &bench, &s, &instances));
+            }
+            if flag("--stability") {
+                configure(&mut viewport, mode, view, false);
+                entry["shimmer"] = json!(shimmer(&gpu, &mut viewport, &bench, &pose, &instances));
+            }
+            println!("{entry}");
+            report.push(entry);
+        }
+    }
+    std::fs::write(
+        out.join("report.json"),
+        serde_json::to_string_pretty(&Json::Array(report)).unwrap(),
+    )
+    .unwrap();
+}

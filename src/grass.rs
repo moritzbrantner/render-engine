@@ -1,0 +1,1029 @@
+//! Procedural grass (#298): blades generated on the GPU every frame from the consumer's tiles of
+//! ground heights and coverage, in the way of Ghost of Tsushima's grass (Wohllaib, GDC 2021).
+//!
+//! The consumer owns the ground and the ecology: it gives the [`World`](crate::world::World) up to
+//! [`MAX_GRASS_SPECIES`] [`GrassSpecies`] and square [`GrassTile`]s of heights and a coverage per
+//! species (worldgen's `GrassCoverage`), and draws the terrain itself. The engine places, culls,
+//! shapes, animates and shades the blades; a viewport's [`GrassView`] sets how far and how dense.
+//!
+//! ## Placement
+//!
+//! Each species has its own global lattice of square cells, `1 / √density` metres on a side,
+//! addressed from world (0, 0): blades do not depend on tiles, so tiles never show seams. Cells
+//! are nested in [`LEVELS`] levels: a cell whose indices are both multiples of 2^ℓ (but not of
+//! 2^(ℓ+1)) is of level ℓ; its candidate blade is jittered over its whole 2^ℓ × 2^ℓ block, so
+//! every level is a stratified sample of the ground on its own. Each candidate has a rank `g`:
+//! level ℓ spreads its candidates evenly over (4^-(ℓ+1), 4^-ℓ], the top level over (0, 4^-ℓ].
+//! A candidate is kept where `g ≤ t`, its threshold: the coverage there times the view's
+//! [`distance_density`]. The kept share is exactly `t`, and the blades kept at a lower threshold
+//! are a subset of those kept at a higher one; so far ground keeps fewer blades, thinning
+//! continuously with distance (about constant blades per pixel beyond [`GrassView::near`]) with
+//! no band where a level switches, and a tile only evaluates the levels its nearest point can
+//! keep. Kept blades grow from the ground as their rank nears the threshold (no pops) and widen
+//! as their neighbours thin out (the same coverage on screen).
+//!
+//! Blades gather in clumps (a Voronoi lattice per species, [`GrassSpecies::clump_size`]): a clump
+//! shares height, brightness and lean, is taller and denser at its centre, and its blades fan out
+//! from it. A low-frequency field dries patches of the field ([`GrassSpecies::dryness`]).
+//!
+//! [`place`] is the CPU reference of the placement (`grass_place.wgsl`), for tests and for
+//! consumers that need the blades (e.g. to keep them out of a footprint).
+
+use crate::material::sampling::hash3;
+use glam::{IVec2, Vec2, Vec3, Vec4};
+
+/// How many species a world's grass has at most: one coverage channel each.
+pub const MAX_GRASS_SPECIES: usize = 4;
+/// Levels of the nested lattice (ℓ = 0 to `LEVELS − 1`). The top level keeps one blade in
+/// 4^(`LEVELS` − 1) = 256 at its coarsest, enough for a twelfth of the full-density radius.
+pub const LEVELS: u32 = 5;
+const TOP: u32 = LEVELS - 1;
+
+/// Hash salts of the placement's streams, shared with `grass_place.wgsl`.
+pub(crate) mod salt {
+    /// The species' own salt: the species index times this, plus a stream below.
+    pub const SPECIES: u32 = 0x9e37_79b9;
+    pub const CANDIDATE: u32 = 0x1b87_3593;
+    pub const BLADE: u32 = 0x2c1b_3c6d;
+    pub const CLUMP: u32 = 0x297a_2d39;
+    pub const CLUMP_TRAITS: u32 = 0x6eed_0e9d;
+    pub const EDGE: u32 = 0x5bd1_e995;
+    pub const DRY: u32 = 0x68e3_1da4;
+    pub const PATCH: u32 = 0x1656_67b1;
+    pub const FIELD: u32 = 0x27d4_eb2f;
+}
+
+/// One kind of grass: blade shape, clumping and colours. Every length is in metres, colours are
+/// linear RGB. The presets are starting points; a consumer usually keeps its species in its own
+/// declarative configuration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrassSpecies {
+    /// Blades per square metre at full coverage, near the camera.
+    pub density: f32,
+    /// The shortest and tallest blades: clumps and blades pick between them.
+    pub height: [f32; 2],
+    /// The blade's width at its root; it tapers to a point.
+    pub width: f32,
+    /// How much a blade arches over: 0 straight, 1 rising upright and bending over near the top.
+    pub curvature: f32,
+    /// The mean lean of a blade from vertical (radians), outwards from its clump.
+    pub lean: f32,
+    /// The size of a clump (the Voronoi cell); blades of a clump share height, colour and lean.
+    pub clump_size: f32,
+    /// How strongly blades follow their clump, 0 (independent) to 1.
+    pub clumping: f32,
+    /// The colour at the root and at the tip.
+    pub root_color: Vec3,
+    pub tip_color: Vec3,
+    /// The colour of dry blades, which [`Self::dryness`] mixes in by patches.
+    pub dry_color: Vec3,
+    /// The share of the field that is dry, in patches of about 9 m.
+    pub dryness: f32,
+    /// Brightness and hue variation between clumps and blades, 0 to 1.
+    pub variation: f32,
+    /// Bevy's perceptual roughness of the blades.
+    pub perceptual_roughness: f32,
+    /// The share of light passing through a blade (Bevy's diffuse transmission, #274).
+    pub translucency: f32,
+    /// How much darker the root is than the tip, 0 to 1: occlusion and self-shadowing within the
+    /// sward, which the shadow maps cannot resolve.
+    pub root_occlusion: f32,
+    /// How stiff the blades are in the wind: 1 the default response, 2 bends half as far.
+    pub stiffness: f32,
+    /// How much noise breaks up the edges of the coverage (clearings and soil), 0 to 1.
+    pub edge_noise: f32,
+}
+
+impl GrassSpecies {
+    /// A lush meadow grass, 25–60 cm.
+    pub const MEADOW: Self = Self {
+        density: 800.0,
+        height: [0.25, 0.6],
+        width: 0.016,
+        curvature: 0.55,
+        lean: 0.3,
+        clump_size: 0.45,
+        clumping: 0.6,
+        root_color: Vec3::new(0.022, 0.05, 0.012),
+        tip_color: Vec3::new(0.11, 0.24, 0.035),
+        dry_color: Vec3::new(0.34, 0.28, 0.11),
+        dryness: 0.3,
+        variation: 0.65,
+        perceptual_roughness: 0.55,
+        translucency: 0.35,
+        root_occlusion: 0.55,
+        stiffness: 1.0,
+        edge_noise: 0.6,
+    };
+
+    /// Short grass of grazed ground and woodland floors, 8–20 cm.
+    pub const SHORT: Self = Self {
+        density: 1100.0,
+        height: [0.07, 0.18],
+        width: 0.011,
+        curvature: 0.35,
+        lean: 0.35,
+        clump_size: 0.3,
+        clumping: 0.4,
+        root_color: Vec3::new(0.02, 0.045, 0.01),
+        tip_color: Vec3::new(0.1, 0.21, 0.035),
+        dry_color: Vec3::new(0.26, 0.22, 0.09),
+        dryness: 0.15,
+        variation: 0.4,
+        perceptual_roughness: 0.6,
+        translucency: 0.3,
+        root_occlusion: 0.55,
+        stiffness: 1.6,
+        edge_noise: 0.7,
+    };
+
+    /// Tall dry grass of sunny slopes, 50–110 cm.
+    pub const TALL_DRY: Self = Self {
+        density: 320.0,
+        height: [0.5, 1.1],
+        width: 0.01,
+        curvature: 0.7,
+        lean: 0.35,
+        clump_size: 0.6,
+        clumping: 0.75,
+        root_color: Vec3::new(0.04, 0.05, 0.015),
+        tip_color: Vec3::new(0.28, 0.26, 0.09),
+        dry_color: Vec3::new(0.38, 0.30, 0.13),
+        dryness: 0.55,
+        variation: 0.55,
+        perceptual_roughness: 0.5,
+        translucency: 0.4,
+        root_occlusion: 0.6,
+        stiffness: 0.8,
+        edge_noise: 0.5,
+    };
+
+    /// The colour the ground under dense grass of this species should have, so that the grass
+    /// hands over to the terrain beyond [`GrassView::distance`] without a line: the blades' mean
+    /// colour seen from above (mostly their upper part, darkened at the root), with the dry share.
+    pub fn ground_color(&self) -> Vec3 {
+        let green = self.root_color.lerp(self.tip_color, 0.72) * (1.0 - 0.25 * self.root_occlusion);
+        green.lerp(self.dry_color * 0.9, self.dryness * 0.5)
+    }
+
+    /// The side of a cell of the finest level: one candidate blade each.
+    pub(crate) fn cell(&self) -> f32 {
+        1.0 / self.density.max(1e-3).sqrt()
+    }
+}
+
+/// A square of ground the grass grows on: heights and the coverage of each species on a lattice
+/// of `samples × samples` points spanning `size` metres from `origin` along +x and +z, rows along
+/// +z. Tiles of one world have the same `samples`; they may overlap or leave gaps (a blade
+/// belongs to the tile its root falls in, half-open: `[origin, origin + size)`).
+///
+/// Heights are interpolated over each lattice cell's two triangles split along the diagonal from
+/// its (x, z) corner to its (x + 1, z + 1) corner: a terrain mesh triangulated the same way has
+/// every root on its surface. Coverage (0 none, 255 full density) is interpolated bilinearly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GrassTile {
+    /// World x and z of the lattice's first sample (m).
+    pub origin: Vec2,
+    /// Side length (m).
+    pub size: f32,
+    /// Samples per side, at least 2.
+    pub samples: u32,
+    /// World y of every sample (m), `samples²`, row-major.
+    pub heights: Vec<f32>,
+    /// Coverage of species 0 to 3 at every sample.
+    pub coverage: Vec<[u8; 4]>,
+}
+
+impl GrassTile {
+    /// The lattice spacing (m).
+    pub fn spacing(&self) -> f32 {
+        self.size / (self.samples - 1) as f32
+    }
+
+    pub(crate) fn validate(&self) {
+        let n = self.samples as usize;
+        assert!(
+            self.samples >= 2,
+            "a grass tile needs at least 2 samples per side"
+        );
+        assert!(self.size > 0.0, "a grass tile needs a positive size");
+        assert_eq!(self.heights.len(), n * n, "one height per sample");
+        assert_eq!(self.coverage.len(), n * n, "one coverage per sample");
+    }
+
+    /// The lattice cell `p` (world x, z) falls in, clamped to the tile, and where in it.
+    fn locate(&self, p: Vec2) -> (usize, usize, Vec2) {
+        let last = (self.samples - 2) as f32;
+        let local = (p - self.origin) / self.spacing();
+        let c = local.floor().clamp(Vec2::ZERO, Vec2::splat(last));
+        let f = (local - c).clamp(Vec2::ZERO, Vec2::ONE);
+        (c.x as usize, c.y as usize, f)
+    }
+
+    /// The ground height at `p` (world x, z), on the lattice's triangles.
+    pub fn height_at(&self, p: Vec2) -> f32 {
+        let (c, r, f) = self.locate(p);
+        let n = self.samples as usize;
+        let h = |dc: usize, dr: usize| self.heights[(r + dr) * n + c + dc];
+        let (h00, h10, h01, h11) = (h(0, 0), h(1, 0), h(0, 1), h(1, 1));
+        if f.x >= f.y {
+            h00 + (h10 - h00) * f.x + (h11 - h10) * f.y
+        } else {
+            h00 + (h11 - h01) * f.x + (h01 - h00) * f.y
+        }
+    }
+
+    /// The smooth ground normal at `p`: the gradient of the bilinear heights.
+    pub fn normal_at(&self, p: Vec2) -> Vec3 {
+        let (c, r, f) = self.locate(p);
+        let n = self.samples as usize;
+        let h = |dc: usize, dr: usize| self.heights[(r + dr) * n + c + dc];
+        let (h00, h10, h01, h11) = (h(0, 0), h(1, 0), h(0, 1), h(1, 1));
+        let s = self.spacing();
+        let dx = ((h10 - h00) * (1.0 - f.y) + (h11 - h01) * f.y) / s;
+        let dz = ((h01 - h00) * (1.0 - f.x) + (h11 - h10) * f.x) / s;
+        Vec3::new(-dx, 1.0, -dz).normalize()
+    }
+
+    /// The coverage of every species at `p`, 0 to 1.
+    pub fn coverage_at(&self, p: Vec2) -> Vec4 {
+        let (c, r, f) = self.locate(p);
+        let n = self.samples as usize;
+        let v = |dc: usize, dr: usize| {
+            let k = self.coverage[(r + dr) * n + c + dc];
+            Vec4::new(k[0] as f32, k[1] as f32, k[2] as f32, k[3] as f32) / 255.0
+        };
+        let bottom = v(0, 0).lerp(v(1, 0), f.x);
+        let top = v(0, 1).lerp(v(1, 1), f.x);
+        bottom.lerp(top, f.y)
+    }
+
+    /// The lowest and highest sample.
+    pub(crate) fn height_range(&self) -> (f32, f32) {
+        self.heights
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), &h| (lo.min(h), hi.max(h)))
+    }
+
+    /// The tile in up to 4 × 4 squares of whole lattice cells, partitioning it exactly: their
+    /// bounds are the tile's own edges and the same shared values between neighbours.
+    pub(crate) fn parts(&self) -> Vec<TilePart> {
+        let cells = self.samples - 1;
+        let per_side = [4, 2, 1]
+            .into_iter()
+            .find(|s| cells.is_multiple_of(*s))
+            .unwrap_or(1);
+        let step = cells / per_side;
+        let n = self.samples as usize;
+        let edge = |k: u32| {
+            if k == per_side {
+                self.size
+            } else {
+                (k * step) as f32 * self.spacing()
+            }
+        };
+        let mut parts = Vec::with_capacity((per_side * per_side) as usize);
+        for j in 0..per_side {
+            for i in 0..per_side {
+                let (mut lo, mut hi, mut cov) = (f32::MAX, f32::MIN, [0u8; 4]);
+                for r in (j * step)..=((j + 1) * step) {
+                    for c in (i * step)..=((i + 1) * step) {
+                        let k = r as usize * n + c as usize;
+                        lo = lo.min(self.heights[k]);
+                        hi = hi.max(self.heights[k]);
+                        for s in 0..4 {
+                            cov[s] = cov[s].max(self.coverage[k][s]);
+                        }
+                    }
+                }
+                parts.push(TilePart {
+                    min: self.origin + Vec2::new(edge(i), edge(j)),
+                    max: self.origin + Vec2::new(edge(i + 1), edge(j + 1)),
+                    heights: (lo, hi),
+                    max_coverage: cov,
+                });
+            }
+        }
+        parts
+    }
+}
+
+/// How a viewport draws a world's grass: how far, how dense and how many blades at most.
+/// [`GrassView::HIGH`] by default; the quality profiles pick theirs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrassView {
+    /// Beyond this distance (m) no blade is drawn; blades shrink into the ground over its last
+    /// quarter, so the terrain's colour ([`GrassSpecies::ground_color`]) takes over.
+    pub distance: f32,
+    /// Within this distance (m) every candidate blade grows; beyond it the density falls with the
+    /// square of the distance (about the same blades per pixel), the blades widening to keep the
+    /// coverage.
+    pub near: f32,
+    /// The share of the blades kept everywhere, 0 to 1 (a cheaper profile); the blades widen by
+    /// its inverse square root.
+    pub density: f32,
+    /// Up to this distance (m) blades have 7 segments (15 vertices), beyond it 3 (7 vertices);
+    /// the near blades fold into the far shape over the last quarter, so the switch does not show.
+    pub lod_distance: f32,
+    /// The most blades drawn per frame, near and far each: the size of the viewport's blade
+    /// buffers (32 bytes a blade). Blades beyond it are dropped, nearest first kept is not
+    /// guaranteed, so leave headroom.
+    pub max_blades: u32,
+}
+
+impl GrassView {
+    pub const HIGH: Self = Self {
+        distance: 120.0,
+        near: 12.0,
+        density: 1.0,
+        lod_distance: 24.0,
+        max_blades: 400_000,
+    };
+    pub const MEDIUM: Self = Self {
+        distance: 90.0,
+        near: 9.0,
+        density: 0.7,
+        lod_distance: 16.0,
+        max_blades: 250_000,
+    };
+    pub const LOW: Self = Self {
+        distance: 60.0,
+        near: 6.0,
+        density: 0.45,
+        lod_distance: 10.0,
+        max_blades: 120_000,
+    };
+}
+
+impl Default for GrassView {
+    fn default() -> Self {
+        Self::HIGH
+    }
+}
+
+/// The share of candidate blades `view` keeps at `distance` metres from the eye (before
+/// coverage): all within [`GrassView::near`], then falling with the distance squared, faded out
+/// over the last quarter of [`GrassView::distance`], times [`GrassView::density`].
+pub fn distance_density(view: &GrassView, distance: f32) -> f32 {
+    let near = view.near.max(0.01);
+    let falloff = if distance > near {
+        (near / distance) * (near / distance)
+    } else {
+        1.0
+    };
+    let fade = 1.0 - smoothstep(0.75 * view.distance, view.distance, distance);
+    falloff * fade * view.density.clamp(0.0, 1.0)
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The finest lattice level a threshold of at most `t_max` can keep: levels below it reject
+/// every candidate (their ranks exceed 4^-(ℓ+1) ≥ `t_max`). `None` when nothing is kept.
+pub fn first_level(t_max: f32) -> Option<u32> {
+    if t_max <= 0.0 {
+        return None;
+    }
+    (0..TOP).find(|&l| level_floor(l) <= t_max).or(Some(TOP))
+}
+
+/// 4^-(ℓ+1): the lowest rank of level ℓ (0 for the top level).
+fn level_floor(level: u32) -> f32 {
+    if level >= TOP {
+        0.0
+    } else {
+        1.0 / (1u32 << (2 * (level + 1))) as f32
+    }
+}
+
+/// A candidate's rank from its level and a uniform number.
+pub(crate) fn rank(level: u32, u: f32) -> f32 {
+    let top = 1.0 / (1u32 << (2 * level.min(TOP))) as f32;
+    if level >= TOP {
+        top * u
+    } else {
+        // (4^-(ℓ+1), 4^-ℓ]: the floor plus three quarters of the level's top, times u.
+        top * 0.25 * (1.0 + 3.0 * u)
+    }
+}
+
+/// The level of the lattice cell `(i, j)`: how many times both indices halve, at most the top.
+#[cfg(test)]
+fn cell_level(cell: IVec2) -> u32 {
+    let bits = (cell.x | cell.y) as u32;
+    bits.trailing_zeros().min(TOP)
+}
+
+/// One kept blade as the placement decides it (the CPU reference of `grass_place.wgsl`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blade {
+    pub species: u32,
+    /// The lattice cell of its candidate, on its species' finest level.
+    pub cell: IVec2,
+    /// Its root on the ground (m).
+    pub root: Vec3,
+    /// Its rank and the threshold that kept it (`rank ≤ threshold`).
+    pub rank: f32,
+    pub threshold: f32,
+    /// Its full height (m), before it grows in or fades out with distance.
+    pub height: f32,
+    /// The height it is drawn at this frame (m): grown in as its rank nears the threshold and
+    /// shrunk over the far fade.
+    pub drawn_height: f32,
+    /// The unit direction it faces and leans to, on the ground plane (x, z).
+    pub facing: Vec2,
+    /// Its lean from vertical (radians).
+    pub lean: f32,
+    /// Its tone (0 to 1): the brightness and hue its clump, its patch and the field give it;
+    /// its own brightness (0 to 1); the dryness there (0 to 1).
+    pub tone: f32,
+    pub blade_value: f32,
+    pub dryness: f32,
+}
+
+/// The species' salt for `stream`.
+pub(crate) fn species_salt(species: u32, stream: u32) -> u32 {
+    species.wrapping_add(1).wrapping_mul(salt::SPECIES) ^ stream
+}
+
+use crate::wind::noise as value_noise;
+
+/// The candidate of `cell` (a level-`level` cell of `species`) and whether it is kept on `tile`
+/// for an eye `distance`-weighted by `view`; the reference of `grass_place.wgsl`'s `candidate`.
+fn candidate(
+    tile: &GrassTile,
+    s: &GrassSpecies,
+    species: u32,
+    cell: IVec2,
+    level: u32,
+    view: &GrassView,
+    eye: Vec3,
+) -> Option<Blade> {
+    let c = s.cell();
+    let block = (1u32 << level) as f32;
+    let u = hash3(cell, species_salt(species, salt::CANDIDATE));
+    let p = Vec2::new(
+        (cell.x as f32 + u.x * block) * c,
+        (cell.y as f32 + u.y * block) * c,
+    );
+    let end = tile.origin + Vec2::splat(tile.size);
+    if p.x < tile.origin.x || p.y < tile.origin.y || p.x >= end.x || p.y >= end.y {
+        return None;
+    }
+    let cov = tile.coverage_at(p)[species as usize];
+    if cov <= 0.0 {
+        return None;
+    }
+    // Noise breaks up the coverage's transitions (clearings, soil) without moving full or
+    // empty ground.
+    let edge = value_noise(p / 1.3, species_salt(species, salt::EDGE));
+    let cov = ((cov - 0.5) * (1.0 + 2.0 * s.edge_noise) + 0.5 + s.edge_noise * (edge - 0.5))
+        .clamp(0.0, 1.0);
+    // The clump: the nearest of the 3 × 3 jittered centres around the clump cell.
+    let q = p / s.clump_size;
+    let qc = IVec2::new(q.x.floor() as i32, q.y.floor() as i32);
+    let mut best = (f32::MAX, IVec2::ZERO, Vec2::ZERO);
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let k = qc + IVec2::new(dx, dz);
+            let h = hash3(k, species_salt(species, salt::CLUMP));
+            let centre = Vec2::new(k.x as f32 + h.x, k.y as f32 + h.y);
+            let d = (q - centre).length_squared();
+            if d < best.0 {
+                best = (d, k, centre);
+            }
+        }
+    }
+    let (d2, clump, centre) = best;
+    // 0 at the clump's centre, about 1 at its edge.
+    let edge_share = d2.min(1.0);
+    let tuft = 1.0 - 0.5 * s.clumping * edge_share;
+    let eye_distance = (Vec3::new(p.x, tile.height_at(p), p.y) - eye).length();
+    let threshold = cov * tuft * distance_density(view, eye_distance);
+    let g = rank(level, u.z);
+    if g > threshold {
+        return None;
+    }
+    let b = hash3(cell, species_salt(species, salt::BLADE));
+    let t = hash3(clump, species_salt(species, salt::CLUMP_TRAITS));
+    let height_share = b.x + (t.x - b.x) * s.clumping;
+    let profile = 1.0 - 0.45 * s.clumping * edge_share;
+    // Patches of taller and shorter grass a few metres across.
+    let patch = value_noise(p / 5.5, species_salt(species, salt::PATCH));
+    let height = (s.height[0] + (s.height[1] - s.height[0]) * height_share)
+        * profile
+        * (0.55 + 0.45 * cov)
+        * (1.0 + s.variation * (patch - 0.5));
+    // This frame's height: grown in as the rank nears the threshold, shrunk over the far fade;
+    // blades still under 4 mm are not drawn.
+    let fade = 1.0 - smoothstep(0.75 * view.distance, view.distance, eye_distance);
+    let grow = smoothstep(0.0, 1.0, (threshold - g) / (0.25 * threshold).max(1e-12));
+    let drawn_height = height * grow * (0.35 + 0.65 * fade);
+    if drawn_height < 0.004 {
+        return None;
+    }
+    // Facing: the blade's own direction, turned out of its clump.
+    let angle = b.y * std::f32::consts::TAU;
+    let own = Vec2::new(angle.cos(), angle.sin());
+    let out = (q - centre).normalize_or(own);
+    let facing = own.lerp(out, 0.7 * s.clumping).normalize_or(own);
+    let lean = s.lean * (0.4 + 0.8 * b.z) * (1.0 + 0.6 * s.clumping * edge_share);
+    let dryness = value_noise(p / 9.0, species_salt(species, salt::DRY));
+    let dryness = smoothstep(0.85 - 0.6 * s.dryness, 1.15 - 0.6 * s.dryness, dryness);
+    // Brightness and hue at three scales: the clump, the patch and the field (23 m).
+    let field = value_noise(p / 23.0, species_salt(species, salt::FIELD));
+    let tone =
+        (0.5 + 0.6 * (t.y - 0.5) + 0.9 * (patch - 0.5) + 0.7 * (field - 0.5)).clamp(0.0, 1.0);
+    Some(Blade {
+        species,
+        cell,
+        root: Vec3::new(p.x, tile.height_at(p), p.y),
+        rank: g,
+        threshold,
+        height,
+        drawn_height,
+        facing,
+        lean,
+        tone,
+        blade_value: b.x * 0.5 + u.z * 0.5,
+        dryness,
+    })
+}
+
+/// The jobs a square `[min, max)` needs for `species`: per level from the first one its nearest
+/// point (`nearest` metres from the eye) keeps, the blocks of that level that touch it.
+pub(crate) fn tile_levels(
+    min: Vec2,
+    max: Vec2,
+    s: &GrassSpecies,
+    view: &GrassView,
+    nearest: f32,
+) -> Vec<LevelBlocks> {
+    let Some(first) = first_level(distance_density(view, nearest)) else {
+        return Vec::new();
+    };
+    let c = f64::from(s.cell());
+    let cells = |a: f32| (f64::from(a) / c).floor() as i64;
+    let (cx0, cz0) = (cells(min.x), cells(min.y));
+    let (cx1, cz1) = (cells(max.x), cells(max.y));
+    (first..LEVELS)
+        .map(|level| {
+            let (bx0, bz0) = (cx0 >> level, cz0 >> level);
+            LevelBlocks {
+                level,
+                start: IVec2::new(bx0 as i32, bz0 as i32),
+                count: [
+                    ((cx1 >> level) - bx0 + 1) as u32,
+                    ((cz1 >> level) - bz0 + 1) as u32,
+                ],
+            }
+        })
+        .collect()
+}
+
+/// The blocks of one level that touch a tile: `count` blocks along x and z from block `start`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LevelBlocks {
+    pub level: u32,
+    pub start: IVec2,
+    pub count: [u32; 2],
+}
+
+impl LevelBlocks {
+    /// The cell of candidate `k` (x fastest), or `None` when that block's corner is of a higher
+    /// level (its candidate belongs to the next level's blocks).
+    pub fn cell(&self, k: u32) -> Option<IVec2> {
+        let b = self.start + IVec2::new((k % self.count[0]) as i32, (k / self.count[0]) as i32);
+        if self.level < TOP && b.x & 1 == 0 && b.y & 1 == 0 {
+            return None;
+        }
+        Some(b << self.level)
+    }
+
+    pub fn candidates(&self) -> u32 {
+        self.count[0] * self.count[1]
+    }
+}
+
+/// The nearest point of a tile's box (its ground plus `above` metres) to `eye`.
+pub(crate) fn nearest_distance(origin: Vec2, size: f32, y: (f32, f32), eye: Vec3) -> f32 {
+    let min = Vec3::new(origin.x, y.0, origin.y);
+    let max = Vec3::new(origin.x + size, y.1, origin.y + size);
+    (eye.clamp(min, max) - eye).length()
+}
+
+/// Every blade of `tile` that `view` keeps with the eye at `eye`, ignoring the frustum: the CPU
+/// reference of the GPU placement, in candidate order per species and level.
+pub fn place(
+    tile: &GrassTile,
+    species: &[GrassSpecies],
+    view: &GrassView,
+    eye: Vec3,
+) -> Vec<Blade> {
+    tile.validate();
+    let (lo, hi) = tile.height_range();
+    let mut blades = Vec::new();
+    for (k, s) in species.iter().enumerate().take(MAX_GRASS_SPECIES) {
+        let tall = s.height[1];
+        let nearest = nearest_distance(tile.origin, tile.size, (lo, hi + tall), eye);
+        let end = tile.origin + Vec2::splat(tile.size);
+        for job in tile_levels(tile.origin, end, s, view, nearest) {
+            for i in 0..job.candidates() {
+                let Some(cell) = job.cell(i) else { continue };
+                if let Some(blade) = candidate(tile, s, k as u32, cell, job.level, view, eye) {
+                    blades.push(blade);
+                }
+            }
+        }
+    }
+    blades
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tile(origin: Vec2, size: f32, spacing: f32) -> GrassTile {
+        let samples = (size / spacing).round() as u32 + 1;
+        let mut heights = Vec::new();
+        let mut coverage = Vec::new();
+        for r in 0..samples {
+            for c in 0..samples {
+                let p = origin + Vec2::new(c as f32, r as f32) * spacing;
+                heights.push(0.3 * (p.x * 0.11).sin() + 0.2 * (p.y * 0.07).cos());
+                // A clearing in the middle, full grass around it.
+                let d = (p - Vec2::new(16.0, 16.0)).length();
+                let cov = ((d - 4.0) / 6.0).clamp(0.0, 1.0);
+                coverage.push([(cov * 255.0) as u8, ((1.0 - cov) * 255.0) as u8, 0, 0]);
+            }
+        }
+        GrassTile {
+            origin,
+            size,
+            samples,
+            heights,
+            coverage,
+        }
+    }
+
+    #[test]
+    fn ranks_keep_exactly_the_threshold_share() {
+        // Per level, the share of all candidates is 3/4 · 4^-ℓ (the top level 4^-ℓ); the share
+        // with rank ≤ t is t for every t.
+        let n = 200_000;
+        for &t in &[1.0, 0.6, 0.25, 0.1, 0.03, 0.01, 0.002] {
+            let mut kept = 0;
+            for i in 0..n {
+                let cell = IVec2::new(i % 1000, i / 1000);
+                let u = hash3(cell, 7).z;
+                if rank(cell_level(cell), u) <= t {
+                    kept += 1;
+                }
+            }
+            let share = kept as f32 / n as f32;
+            assert!((share - t).abs() < 0.01 + 0.05 * t, "t {t}: kept {share}");
+        }
+    }
+
+    #[test]
+    fn skipped_levels_keep_nothing() {
+        for &t in &[1.0, 0.3, 0.25, 0.2, 0.06, 0.0625, 0.01, 0.003, 0.0001] {
+            let first = first_level(t).unwrap();
+            for level in 0..first {
+                // The lowest rank of a skipped level is above the threshold.
+                assert!(rank(level, 0.0) > t, "t {t}: level {level} could keep");
+            }
+        }
+        assert_eq!(first_level(0.0), None);
+    }
+
+    #[test]
+    fn tiles_do_not_change_the_blades() {
+        let view = GrassView::HIGH;
+        let species = [GrassSpecies::MEADOW, GrassSpecies::SHORT];
+        let eye = Vec3::new(3.0, 1.7, -2.0);
+        let whole = place(&tile(Vec2::ZERO, 32.0, 1.0), &species, &view, eye);
+        let mut parts = Vec::new();
+        for (x, z) in [(0.0, 0.0), (16.0, 0.0), (0.0, 16.0), (16.0, 16.0)] {
+            parts.extend(place(
+                &tile(Vec2::new(x, z), 16.0, 1.0),
+                &species,
+                &view,
+                eye,
+            ));
+        }
+        let key = |b: &Blade| (b.species, b.cell.x, b.cell.y);
+        let mut a: Vec<_> = whole.iter().map(|b| (key(b), b.root.to_array())).collect();
+        let mut b: Vec<_> = parts.iter().map(|b| (key(b), b.root.to_array())).collect();
+        a.sort_by_key(|x| x.0);
+        b.sort_by_key(|x| x.0);
+        assert!(a.len() > 10_000, "{} blades", a.len());
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(x.0, y.0);
+            for k in 0..3 {
+                assert!((x.1[k] - y.1[k]).abs() < 1e-4, "{x:?} {y:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn farther_ground_keeps_a_subset() {
+        let view = GrassView::HIGH;
+        let species = [GrassSpecies::MEADOW];
+        let t = tile(Vec2::new(32.0, 0.0), 32.0, 1.0);
+        let near = place(&t, &species, &view, Vec3::new(20.0, 1.7, 16.0));
+        let far = place(&t, &species, &view, Vec3::new(-10.0, 1.7, 16.0));
+        assert!(far.len() < near.len() / 2, "{} {}", far.len(), near.len());
+        let near_cells: std::collections::HashSet<_> = near.iter().map(|b| b.cell).collect();
+        assert!(far.iter().all(|b| near_cells.contains(&b.cell)));
+    }
+
+    #[test]
+    fn clearings_hold_no_grass_of_the_open_species() {
+        let view = GrassView::HIGH;
+        let blades = place(
+            &tile(Vec2::ZERO, 32.0, 1.0),
+            &[GrassSpecies::MEADOW],
+            &view,
+            Vec3::new(16.0, 1.7, 16.0),
+        );
+        assert!(
+            blades
+                .iter()
+                .all(|b| (Vec2::new(b.root.x, b.root.z) - Vec2::splat(16.0)).length() > 3.5)
+        );
+    }
+
+    #[test]
+    fn roots_lie_on_the_triangulated_ground() {
+        let t = tile(Vec2::ZERO, 8.0, 1.0);
+        // On a lattice point, and on the diagonal between two.
+        assert!((t.height_at(Vec2::new(3.0, 5.0)) - t.heights[5 * 9 + 3]).abs() < 1e-6);
+        let mid = 0.5 * (t.heights[2 * 9 + 2] + t.heights[3 * 9 + 3]);
+        assert!((t.height_at(Vec2::new(2.5, 2.5)) - mid).abs() < 1e-5);
+    }
+}
+
+// ------------------------------------------------------------------------------ GPU storage
+
+/// A [`GrassSpecies`] as `grass_place.wgsl` and `grass.wgsl` read it (`GrassSpecies` there).
+#[repr(C)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct SpeciesUniform {
+    shape: Vec4,
+    heights: Vec4,
+    root_color: Vec4,
+    tip_color: Vec4,
+    dry_color: Vec4,
+    surface: Vec4,
+    tone: Vec4,
+}
+
+impl SpeciesUniform {
+    fn new(s: &GrassSpecies) -> Self {
+        Self {
+            shape: Vec4::new(s.cell(), s.lean, s.curvature.clamp(0.0, 1.0), s.width),
+            heights: Vec4::new(
+                s.height[0],
+                s.height[1].max(s.height[0]),
+                s.clump_size.max(0.01),
+                s.clumping.clamp(0.0, 1.0),
+            ),
+            root_color: s.root_color.extend(0.0),
+            tip_color: s.tip_color.extend(0.0),
+            dry_color: s.dry_color.extend(0.0),
+            surface: Vec4::new(
+                s.translucency.clamp(0.0, 1.0),
+                s.root_occlusion.clamp(0.0, 1.0),
+                s.stiffness.max(0.05),
+                s.edge_noise.clamp(0.0, 1.0),
+            ),
+            tone: Vec4::new(
+                s.dryness.clamp(0.0, 1.0),
+                s.variation.clamp(0.0, 1.0),
+                s.perceptual_roughness.clamp(0.089, 1.0),
+                0.0,
+            ),
+        }
+    }
+}
+
+/// A tile slot as `grass_place.wgsl` reads it (`GrassTile` there).
+#[repr(C)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct TileUniform {
+    area: Vec4,
+    data: [u32; 4],
+}
+
+/// What the CPU keeps of a tile: enough to cull it and to schedule its jobs.
+#[derive(Clone, Debug)]
+pub(crate) struct TileMeta {
+    pub origin: Vec2,
+    pub size: f32,
+    /// Its lowest and highest ground (m).
+    pub heights: (f32, f32),
+    /// Its squares of up to 4 × 4 (a whole number of lattice cells each), so the placement culls
+    /// and thins at that grain.
+    pub parts: Vec<TilePart>,
+}
+
+/// A square of a tile: `[min, max)` on x and z (m), the ground it spans and its coverage.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TilePart {
+    pub min: Vec2,
+    pub max: Vec2,
+    pub heights: (f32, f32),
+    pub max_coverage: [u8; 4],
+}
+
+/// A world's grass: its species and tiles on the GPU, every tile in a slot of the same size
+/// (`2 × samples²` words: heights, then the packed coverage).
+pub(crate) struct GrassStore {
+    pub species: Vec<GrassSpecies>,
+    pub species_buffer: Option<wgpu::Buffer>,
+    tiles: Vec<Option<TileMeta>>,
+    free: Vec<u32>,
+    samples: Option<u32>,
+    headers: Vec<TileUniform>,
+    data: Vec<u32>,
+    pub header_buffer: Option<wgpu::Buffer>,
+    pub data_buffer: Option<wgpu::Buffer>,
+    /// Bumped whenever a buffer is replaced, so viewports rebuild their bind groups.
+    pub serial: u64,
+}
+
+impl GrassStore {
+    pub fn new() -> Self {
+        Self {
+            species: Vec::new(),
+            species_buffer: None,
+            tiles: Vec::new(),
+            free: Vec::new(),
+            samples: None,
+            headers: Vec::new(),
+            data: Vec::new(),
+            header_buffer: None,
+            data_buffer: None,
+            serial: 0,
+        }
+    }
+
+    /// Whether there is anything to draw.
+    pub fn is_empty(&self) -> bool {
+        self.species.is_empty() || self.tiles.iter().all(Option::is_none)
+    }
+
+    /// The live tiles and their slots.
+    pub fn tiles(&self) -> impl Iterator<Item = (u32, &TileMeta)> {
+        self.tiles
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| t.as_ref().map(|t| (i as u32, t)))
+    }
+
+    pub fn set_species(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, s: &[GrassSpecies]) {
+        assert!(
+            s.len() <= MAX_GRASS_SPECIES,
+            "a world's grass has at most {MAX_GRASS_SPECIES} species"
+        );
+        self.species = s.to_vec();
+        let mut rows = [SpeciesUniform::default(); MAX_GRASS_SPECIES];
+        for (row, species) in rows.iter_mut().zip(s) {
+            *row = SpeciesUniform::new(species);
+        }
+        let buffer = self.species_buffer.get_or_insert_with(|| {
+            self.serial += 1;
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("grass species"),
+                size: std::mem::size_of_val(&rows) as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        queue.write_buffer(buffer, 0, bytemuck::cast_slice(&rows));
+    }
+
+    pub fn add_tile(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        tile: &GrassTile,
+    ) -> u32 {
+        tile.validate();
+        let n = *self.samples.get_or_insert(tile.samples);
+        assert_eq!(
+            tile.samples, n,
+            "every grass tile of a world has the same samples per side"
+        );
+        let slot = self.free.pop().unwrap_or_else(|| {
+            self.tiles.push(None);
+            (self.tiles.len() - 1) as u32
+        });
+        let words = 2 * (n * n) as usize;
+        let first = slot as usize * words;
+        if self.data.len() < first + words {
+            self.data.resize(first + words, 0);
+        }
+        for (k, h) in tile.heights.iter().enumerate() {
+            self.data[first + k] = h.to_bits();
+        }
+        for (k, c) in tile.coverage.iter().enumerate() {
+            self.data[first + (n * n) as usize + k] = u32::from_le_bytes(*c);
+        }
+        if self.headers.len() <= slot as usize {
+            self.headers
+                .resize(slot as usize + 1, TileUniform::default());
+        }
+        self.headers[slot as usize] = TileUniform {
+            area: Vec4::new(tile.origin.x, tile.origin.y, tile.size, tile.spacing()),
+            data: [n, first as u32, (first + (n * n) as usize) as u32, 0],
+        };
+        self.tiles[slot as usize] = Some(TileMeta {
+            origin: tile.origin,
+            size: tile.size,
+            heights: tile.height_range(),
+            parts: tile.parts(),
+        });
+        self.upload(device, queue, slot, first, words);
+        slot
+    }
+
+    pub fn remove_tile(&mut self, slot: u32) {
+        if let Some(t) = self.tiles.get_mut(slot as usize)
+            && t.take().is_some()
+        {
+            self.free.push(slot);
+        }
+    }
+
+    /// Writes slot `slot` (its header and `words` data words from `first`), growing the buffers
+    /// (and writing them whole) when they are too small.
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        slot: u32,
+        first: usize,
+        words: usize,
+    ) {
+        let header_bytes = std::mem::size_of::<TileUniform>() as u64;
+        let need_headers = self.headers.len() as u64 * header_bytes;
+        let need_data = self.data.len() as u64 * 4;
+        let grow = |buffer: &mut Option<wgpu::Buffer>, need: u64, label| {
+            if buffer.as_ref().is_some_and(|b| b.size() >= need) {
+                return false;
+            }
+            *buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: need.next_power_of_two().max(256),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            true
+        };
+        let headers_grown = grow(&mut self.header_buffer, need_headers, "grass tiles");
+        let data_grown = grow(&mut self.data_buffer, need_data, "grass tile data");
+        let (headers, data) = (
+            self.header_buffer.as_ref().expect("grown"),
+            self.data_buffer.as_ref().expect("grown"),
+        );
+        if headers_grown {
+            queue.write_buffer(headers, 0, bytemuck::cast_slice(&self.headers));
+        } else {
+            queue.write_buffer(
+                headers,
+                u64::from(slot) * header_bytes,
+                bytemuck::bytes_of(&self.headers[slot as usize]),
+            );
+        }
+        if data_grown {
+            queue.write_buffer(data, 0, bytemuck::cast_slice(&self.data));
+        } else {
+            queue.write_buffer(
+                data,
+                first as u64 * 4,
+                bytemuck::cast_slice(&self.data[first..first + words]),
+            );
+        }
+        if headers_grown || data_grown {
+            self.serial += 1;
+        }
+    }
+
+    /// GPU bytes held.
+    pub fn memory(&self) -> u64 {
+        [&self.species_buffer, &self.header_buffer, &self.data_buffer]
+            .iter()
+            .filter_map(|b| b.as_ref().map(wgpu::Buffer::size))
+            .sum()
+    }
+
+    /// The tallest blade of any species (m), for culling bounds.
+    pub fn tallest(&self) -> f32 {
+        self.species.iter().map(|s| s.height[1]).fold(0.0, f32::max)
+    }
+}

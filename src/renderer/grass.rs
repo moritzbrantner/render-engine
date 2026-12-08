@@ -1,0 +1,707 @@
+//! The grass field's GPU side (#298, `grass.rs`): each frame `prepare` culls the world's grass
+//! tiles against the frustum and the view's distance and lists one job per visible tile, species
+//! and lattice level; a compute pass (`grass_place.wgsl`) places, culls and shapes every
+//! candidate blade of those jobs into a near and a far list; the main pass draws both lists with
+//! two indirect draws (15 and 7 vertices a blade, `grass.wgsl`) in a part of its own after the
+//! opaque draws.
+
+use super::{
+    DEPTH_FORMAT, Growable, HDR_FORMAT, Renderer, SAMPLE_COUNT, Stamps, TrackedPass, Viewport,
+    pipelines::lit_source,
+};
+use crate::{
+    grass::{GrassView, MAX_GRASS_SPECIES, distance_density, nearest_distance, tile_levels},
+    world::World,
+};
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3, Vec4};
+use std::sync::OnceLock;
+
+/// Bytes of a placed blade (`GrassBlade` in `grass_place.wgsl`).
+const BLADE_BYTES: u64 = 32;
+/// Threads per placement workgroup.
+const GROUP: u32 = 64;
+/// Vertices of a near and a far blade (7 and 3 segments).
+const NEAR_VERTICES: u32 = 15;
+const FAR_VERTICES: u32 = 7;
+/// Blades per instance of the near and far draws: one instance draws a batch of blades through
+/// a static 16-bit index buffer (`index_buffer`), so vertex warps are full and shared vertices
+/// reused, instead of one tiny strip per instance.
+const NEAR_BATCH: u32 = 4096;
+const FAR_BATCH: u32 = 8192;
+/// Words of the draws buffer: two `DrawIndexedIndirectArgs` (near at 0, far at 5), then the near
+/// and far blade counts (10, 11).
+const DRAW_WORDS: usize = 12;
+/// The draws buffer at the start of a frame: each draw's full batch of indices, no instance yet;
+/// no blades.
+const DRAW_RESET: [u32; DRAW_WORDS] = [
+    NEAR_BATCH * (NEAR_VERTICES - 2) * 3,
+    0,
+    0,
+    0,
+    0,
+    FAR_BATCH * (FAR_VERTICES - 2) * 3,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+];
+
+/// The triangle list of `batch` blades of `vertices` each (a strip per blade).
+fn index_buffer(device: &wgpu::Device, vertices: u32, batch: u32) -> wgpu::Buffer {
+    let mut indices: Vec<u16> = Vec::with_capacity((batch * (vertices - 2) * 3) as usize);
+    for blade in 0..batch {
+        let base = blade * vertices;
+        for k in 0..vertices - 2 {
+            indices.extend([base + k, base + k + 1, base + k + 2].map(|i| i as u16));
+        }
+    }
+    wgpu::util::DeviceExt::create_buffer_init(
+        device,
+        &wgpu::util::BufferInitDescriptor {
+            label: Some("grass indices"),
+            contents: bytemuck::cast_slice(&indices),
+            usage: wgpu::BufferUsages::INDEX,
+        },
+    )
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct FrameUniform {
+    planes: [Vec4; 5],
+    eye: Vec4,
+    view: Vec4,
+    wind: Vec4,
+    wind_gust: Vec4,
+    counts: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Job {
+    tile: u32,
+    species: u32,
+    level: u32,
+    first_group: u32,
+    start: [i32; 2],
+    count: [u32; 2],
+    /// The square of its tile, `[min, max)` on x and z.
+    rect: [f32; 4],
+}
+
+/// What a frame's grass placement did on the CPU.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GrassWork {
+    /// Tiles in the frustum and within the view's distance.
+    pub tiles: u32,
+    /// Jobs (tile, species, level) dispatched.
+    pub jobs: u32,
+    /// Candidate blades the placement tests.
+    pub candidates: u64,
+}
+
+/// The grass's compute pipeline and its draw pipelines, compiled by the first frame with grass.
+pub(super) struct GrassPipelines {
+    place_layout: wgpu::BindGroupLayout,
+    place: wgpu::ComputePipeline,
+    draw_layout: wgpu::BindGroupLayout,
+    /// The near and far draws' batches of blades as triangle lists.
+    near_indices: wgpu::Buffer,
+    far_indices: wgpu::Buffer,
+    /// Near and far. Blades are lit per vertex, through the reference light loop (a vertex has
+    /// no pixel to look its light cluster up by).
+    draws: OnceLock<[wgpu::RenderPipeline; 2]>,
+}
+
+/// `lit.wgsl`'s block between `// <name>-begin` and `// <name>-end`.
+fn lit_block(name: &str) -> &'static str {
+    let lit = include_str!("../shaders/lit.wgsl");
+    let begin = lit
+        .find(&format!("// {name}-begin"))
+        .expect("lit.wgsl has the block's begin marker");
+    let end = lit
+        .find(&format!("// {name}-end"))
+        .expect("lit.wgsl has the block's end marker");
+    &lit[begin..end]
+}
+
+/// The placement's module: `lit.wgsl`'s hash and gust blocks, then `grass_place.wgsl`.
+fn place_source() -> String {
+    [
+        lit_block("sampling-hash"),
+        lit_block("wind-gust"),
+        include_str!("../shaders/grass_place.wgsl"),
+    ]
+    .join("\n")
+}
+
+impl GrassPipelines {
+    fn new(renderer: &Renderer) -> Self {
+        let device = &renderer.device;
+        let entry = |binding, ty, visibility| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty,
+            count: None,
+        };
+        let buffer = |ty| wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let uniform = buffer(wgpu::BufferBindingType::Uniform);
+        let read = buffer(wgpu::BufferBindingType::Storage { read_only: true });
+        let write = buffer(wgpu::BufferBindingType::Storage { read_only: false });
+        let compute = wgpu::ShaderStages::COMPUTE;
+        let place_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("grass place"),
+            entries: &[
+                entry(0, uniform, compute),
+                entry(1, uniform, compute),
+                entry(2, read, compute),
+                entry(3, read, compute),
+                entry(4, read, compute),
+                entry(5, write, compute),
+                entry(6, write, compute),
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("grass place"),
+            source: wgpu::ShaderSource::Wgsl(place_source().into()),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("grass place"),
+            bind_group_layouts: &[Some(&place_layout)],
+            immediate_size: 0,
+        });
+        let place = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("grass place"),
+            layout: Some(&layout),
+            module: &module,
+            entry_point: Some("place"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let draw = wgpu::ShaderStages::VERTEX_FRAGMENT;
+        let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("grass draw"),
+            entries: &[
+                entry(0, read, wgpu::ShaderStages::VERTEX),
+                entry(1, uniform, draw),
+                entry(2, uniform, draw),
+                // The blade counts, read past the last batch's end.
+                entry(3, read, wgpu::ShaderStages::VERTEX),
+            ],
+        });
+        Self {
+            place_layout,
+            place,
+            draw_layout,
+            near_indices: index_buffer(device, NEAR_VERTICES, NEAR_BATCH),
+            far_indices: index_buffer(device, FAR_VERTICES, FAR_BATCH),
+            draws: OnceLock::new(),
+        }
+    }
+
+    /// The near and far draw pipelines.
+    fn draws(&self, renderer: &Renderer) -> &[wgpu::RenderPipeline; 2] {
+        self.draws.get_or_init(|| {
+            let device = &renderer.device;
+            let source = lit_source(include_str!("../shaders/lit.wgsl"));
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("grass"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            let groups = [
+                Some(&renderer.frame_layout),
+                Some(&renderer.lighting_layout),
+                Some(&self.draw_layout),
+            ];
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("grass"),
+                bind_group_layouts: &groups,
+                immediate_size: 0,
+            });
+            let pipeline = |entry: &str| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: SAMPLE_COUNT,
+                        ..Default::default()
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some("grass_fs"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: HDR_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            [pipeline("grass_near_vs"), pipeline("grass_far_vs")]
+        })
+    }
+}
+
+impl Renderer {
+    fn grass_pipelines(&self) -> &GrassPipelines {
+        self.grass_pipelines
+            .get_or_init(|| GrassPipelines::new(self))
+    }
+}
+
+/// One viewport's grass: its per-frame jobs and the blades the placement writes.
+pub(super) struct GrassFrame {
+    frame_buffer: wgpu::Buffer,
+    view_buffer: wgpu::Buffer,
+    jobs: Growable,
+    jobs_cpu: Vec<Job>,
+    blades: wgpu::Buffer,
+    near_capacity: u32,
+    far_capacity: u32,
+    /// The two indirect draws, whose instance counts the placement appends to.
+    draws: wgpu::Buffer,
+    /// The draws' starting values (index counts, no instances, no blades), copied over them at
+    /// the start of every encoded frame: a prepared frame may be encoded more than once.
+    draws_reset: wgpu::Buffer,
+    place_group: Option<wgpu::BindGroup>,
+    draw_groups: Option<[wgpu::BindGroup; 2]>,
+    /// The world and its grass buffers' serial the groups were built for.
+    bound: (u64, u64),
+    /// Workgroups to dispatch along x and y; none when no tile is in view.
+    groups: (u32, u32),
+    pub(super) work: GrassWork,
+}
+
+impl GrassFrame {
+    fn new(device: &wgpu::Device, view: &GrassView) -> Self {
+        // The far list's binding starts after the near list's, at a 256-byte boundary.
+        let near_capacity = view.max_blades.max(8).next_multiple_of(8);
+        let far_capacity = view.max_blades.max(8);
+        Self {
+            frame_buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("grass frame"),
+                size: std::mem::size_of::<FrameUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            view_buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("grass view"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            jobs: Growable::new(device, "grass jobs", wgpu::BufferUsages::STORAGE),
+            jobs_cpu: Vec::new(),
+            blades: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("grass blades"),
+                size: u64::from(near_capacity + far_capacity) * BLADE_BYTES,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            near_capacity,
+            far_capacity,
+            draws_reset: wgpu::util::DeviceExt::create_buffer_init(
+                device,
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("grass draws reset"),
+                    contents: bytemuck::cast_slice(&DRAW_RESET),
+                    usage: wgpu::BufferUsages::COPY_SRC,
+                },
+            ),
+            draws: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("grass draws"),
+                size: (DRAW_WORDS * 4) as u64,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::INDIRECT
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            place_group: None,
+            draw_groups: None,
+            bound: (0, 0),
+            groups: (0, 0),
+            work: GrassWork::default(),
+        }
+    }
+
+    /// Whether the compute pass and the grass part run this frame.
+    pub(super) fn active(&self) -> bool {
+        self.groups.0 > 0
+    }
+
+    pub(super) fn memory(&self) -> u64 {
+        self.frame_buffer.size()
+            + self.view_buffer.size()
+            + self.jobs.buffer.size()
+            + self.blades.size()
+            + self.draws.size()
+    }
+
+    pub(super) fn encode_place(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &Renderer,
+        stamps: &Stamps,
+    ) {
+        // Reset here, not in `prepare`: a prepared frame may be encoded more than once.
+        encoder.copy_buffer_to_buffer(
+            &self.draws_reset,
+            0,
+            &self.draws,
+            0,
+            (DRAW_WORDS * 4) as u64,
+        );
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("grass"),
+            timestamp_writes: stamps.compute(),
+        });
+        pass.set_pipeline(&renderer.grass_pipelines().place);
+        pass.set_bind_group(0, self.place_group.as_ref(), &[]);
+        pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
+    }
+
+    /// The near and far blades, in the main pass's opaque part (groups 0 and 1 bound).
+    pub(super) fn draw<'r>(&'r self, pass: &mut TrackedPass<'_, 'r, '_>, renderer: &'r Renderer) {
+        let p = renderer.grass_pipelines();
+        let pipelines = p.draws(renderer);
+        let groups = self.draw_groups.as_ref().expect("prepared");
+        for (k, (pipeline, indices)) in pipelines
+            .iter()
+            .zip([&p.near_indices, &p.far_indices])
+            .enumerate()
+        {
+            pass.pipeline(pipeline);
+            pass.bind_group(2, Some(&groups[k]), &[]);
+            pass.index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.draw_indexed_indirect(&self.draws, 20 * k as u64);
+        }
+    }
+}
+
+/// An IEEE half's value (`unpack2x16float`'s, for reading blades back).
+fn f16_to_f32(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = i32::from((h >> 10) & 0x1f);
+    let mantissa = f32::from(h & 0x3ff);
+    sign * match exponent {
+        0 => mantissa * 2f32.powi(-24),
+        31 => f32::INFINITY,
+        e => (1.0 + mantissa / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
+/// The frustum's planes from a reverse-Z infinite projection: left, right, bottom, top, near,
+/// inside where `dot(xyz, p) + w >= 0`.
+fn frustum_planes(clip_from_world: Mat4) -> [Vec4; 5] {
+    let m = clip_from_world.transpose();
+    let (r0, r1, r2, r3) = (m.x_axis, m.y_axis, m.z_axis, m.w_axis);
+    [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3 - r2].map(|p| p / p.truncate().length().max(1e-12))
+}
+
+/// Whether a box is at least partly inside every plane.
+fn box_in(planes: &[Vec4; 5], min: Vec3, max: Vec3) -> bool {
+    planes.iter().all(|p| {
+        let n = p.truncate();
+        let far = Vec3::select(n.cmpge(Vec3::ZERO), max, min);
+        n.dot(far) + p.w >= 0.0
+    })
+}
+
+impl Renderer {
+    /// The frame's grass (#298): culls the world's tiles, lists the jobs of the visible ones and
+    /// writes the placement's uniforms; drops the viewport's grass state when there is none.
+    pub(super) fn prepare_grass(
+        &self,
+        viewport: &mut Viewport,
+        world: &World,
+        clip_from_world: Mat4,
+        eye: Vec3,
+        time: f32,
+        fov_y: f32,
+    ) {
+        let store = world.grass();
+        let Some(view) = viewport.grass_view.filter(|_| !store.is_empty()) else {
+            viewport.grass = None;
+            return;
+        };
+        let device = &self.device;
+        if viewport
+            .grass
+            .as_ref()
+            .is_none_or(|g| g.far_capacity != view.max_blades.max(8))
+        {
+            viewport.grass = Some(GrassFrame::new(device, &view));
+            viewport.work.allocations += 1;
+        }
+        let frame = viewport.grass.as_mut().expect("just made");
+        let planes = frustum_planes(clip_from_world);
+        let tallest = store.tallest();
+        frame.jobs_cpu.clear();
+        let mut work = GrassWork::default();
+        let mut groups = 0u32;
+        // Every visible square of every tile in view, nearest first: the blades then append
+        // roughly front to back (workgroups run about in dispatch order), so the near ones
+        // hide the farther ones from early depth testing.
+        let mut squares: Vec<(f32, u32, crate::grass::TilePart)> = Vec::new();
+        for (slot, tile) in store.tiles() {
+            let (lo, hi) = (tile.heights.0 - 0.05, tile.heights.1 + tallest + 0.05);
+            let min = Vec3::new(tile.origin.x, lo, tile.origin.y);
+            let max = Vec3::new(tile.origin.x + tile.size, hi, tile.origin.y + tile.size);
+            let nearest = nearest_distance(tile.origin, tile.size, (lo, hi), eye);
+            if nearest >= view.distance || !box_in(&planes, min, max) {
+                continue;
+            }
+            work.tiles += 1;
+            for part in &tile.parts {
+                let (lo, hi) = (part.heights.0 - 0.05, part.heights.1 + tallest + 0.05);
+                let min = Vec3::new(part.min.x, lo, part.min.y);
+                let max = Vec3::new(part.max.x, hi, part.max.y);
+                let nearest = (eye.clamp(min, max) - eye).length();
+                if nearest < view.distance && box_in(&planes, min, max) {
+                    squares.push((nearest, slot, *part));
+                }
+            }
+        }
+        squares.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (nearest, slot, part) in squares {
+            if distance_density(&view, nearest) <= 0.0 {
+                continue;
+            }
+            for (k, species) in store.species.iter().enumerate().take(MAX_GRASS_SPECIES) {
+                if part.max_coverage[k] == 0 {
+                    continue;
+                }
+                for blocks in tile_levels(part.min, part.max, species, &view, nearest) {
+                    let candidates = blocks.candidates();
+                    frame.jobs_cpu.push(Job {
+                        tile: slot,
+                        species: k as u32,
+                        level: blocks.level,
+                        first_group: groups,
+                        start: blocks.start.to_array(),
+                        count: blocks.count,
+                        rect: [part.min.x, part.min.y, part.max.x, part.max.y],
+                    });
+                    groups += candidates.div_ceil(GROUP);
+                    work.candidates += u64::from(candidates);
+                }
+            }
+        }
+        work.jobs = frame.jobs_cpu.len() as u32;
+        frame.work = work;
+        frame.groups = if groups == 0 {
+            (0, 0)
+        } else {
+            (groups.min(65_535), groups.div_ceil(65_535))
+        };
+        if groups == 0 {
+            return;
+        }
+        let queue = &self.queue;
+        let jobs_bytes = (frame.jobs_cpu.len() * std::mem::size_of::<Job>()) as u64;
+        let jobs_grown = frame.jobs.reserve(device, jobs_bytes);
+        queue.write_buffer(&frame.jobs.buffer, 0, bytemuck::cast_slice(&frame.jobs_cpu));
+        let (wind, mut wind_gust) = crate::wind::frame_fields(viewport.wind);
+        wind_gust.z = 2.0 * (0.5 * fov_y).tan() / viewport.render_height.max(1) as f32;
+        queue.write_buffer(
+            &frame.frame_buffer,
+            0,
+            bytemuck::bytes_of(&FrameUniform {
+                planes,
+                eye: eye.extend(time),
+                view: Vec4::new(view.near, view.distance, view.density, view.lod_distance),
+                wind,
+                wind_gust,
+                counts: [
+                    frame.jobs_cpu.len() as u32,
+                    frame.near_capacity,
+                    frame.far_capacity,
+                    0,
+                ],
+            }),
+        );
+        queue.write_buffer(
+            &frame.view_buffer,
+            0,
+            bytemuck::bytes_of(&Vec4::new(
+                view.near,
+                view.distance,
+                view.density,
+                view.lod_distance,
+            )),
+        );
+        let bound = (world.id(), store.serial);
+        if jobs_grown || frame.bound != bound || frame.place_group.is_none() {
+            let p = self.grass_pipelines();
+            let species = store.species_buffer.as_ref().expect("species set");
+            fn whole(b: &wgpu::Buffer) -> wgpu::BindingResource<'_> {
+                b.as_entire_binding()
+            }
+            frame.place_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("grass place"),
+                layout: &p.place_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: whole(&frame.frame_buffer),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: whole(species),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: whole(store.header_buffer.as_ref().expect("tiles added")),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: whole(store.data_buffer.as_ref().expect("tiles added")),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: whole(&frame.jobs.buffer),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: whole(&frame.blades),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: whole(&frame.draws),
+                    },
+                ],
+            }));
+            let list = |offset: u64, blades: u32| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("grass draw"),
+                    layout: &p.draw_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &frame.blades,
+                                offset,
+                                size: wgpu::BufferSize::new(u64::from(blades) * BLADE_BYTES),
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: whole(species),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: whole(&frame.view_buffer),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: whole(&frame.draws),
+                        },
+                    ],
+                })
+            };
+            frame.draw_groups = Some([
+                list(0, frame.near_capacity),
+                list(
+                    u64::from(frame.near_capacity) * BLADE_BYTES,
+                    frame.far_capacity,
+                ),
+            ]);
+            frame.bound = bound;
+        }
+    }
+
+    /// The blades the last frame's grass placement kept, near and far (reads back: for tools
+    /// and tests). Natively the future completes on its first poll (`pollster::block_on`).
+    pub async fn read_grass_counts(&self, viewport: &Viewport) -> Option<(u32, u32)> {
+        let frame = viewport.grass.as_ref().filter(|g| g.active())?;
+        let bytes = crate::readback::read_buffer(
+            &self.device,
+            &self.queue,
+            &frame.draws,
+            (DRAW_WORDS * 4) as u64,
+            "grass draws readback",
+        )
+        .await?;
+        let words: &[u32] = bytemuck::cast_slice(&bytes);
+        Some((words[10], words[11]))
+    }
+
+    /// The blades the last frame's placement kept: root (m) and height (m) of each, near ones
+    /// first (reads back: for tests).
+    #[doc(hidden)]
+    pub async fn read_grass_blades(&self, viewport: &Viewport) -> Option<Vec<Vec4>> {
+        let (near, far) = self.read_grass_counts(viewport).await?;
+        let frame = viewport.grass.as_ref()?;
+        let bytes = crate::readback::read_buffer(
+            &self.device,
+            &self.queue,
+            &frame.blades,
+            frame.blades.size(),
+            "grass blades readback",
+        )
+        .await?;
+        let words: &[u32] = bytemuck::cast_slice(&bytes);
+        let blade = |i: usize| {
+            let w = &words[i * 8..i * 8 + 8];
+            let height = f16_to_f32((w[3] & 0xffff) as u16);
+            Vec4::new(
+                f32::from_bits(w[0]),
+                f32::from_bits(w[1]),
+                f32::from_bits(w[2]),
+                height,
+            )
+        };
+        let mut out: Vec<Vec4> = (0..near as usize).map(blade).collect();
+        let base = frame.near_capacity as usize;
+        out.extend((0..far as usize).map(|i| blade(base + i)));
+        Some(out)
+    }
+}
+
+impl Renderer {
+    /// Compiles the grass's placement and blade pipelines if they are not yet (`Warmup::grass`);
+    /// how many it compiled.
+    pub(super) fn warm_up_grass(&self) -> usize {
+        let fresh = self.grass_pipelines.get().is_none();
+        let p = self.grass_pipelines();
+        let drawn = p.draws.get().is_some();
+        p.draws(self);
+        usize::from(fresh) + if drawn { 0 } else { 2 }
+    }
+
+    /// How many grass pipelines are compiled.
+    pub(super) fn grass_compiled(&self) -> usize {
+        self.grass_pipelines
+            .get()
+            .map_or(0, |p| 1 + if p.draws.get().is_some() { 2 } else { 0 })
+    }
+}

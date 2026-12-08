@@ -189,15 +189,19 @@ pub(super) fn prepass_pipelines(
 }
 
 /// The main pass's module: `lit` (`lit.wgsl`, or its clustered variant) followed by the water
-/// surface's entry point (`water.wgsl`), which shades with its functions. Lit pipelines never
-/// touch the water's bindings, so their layouts need not have them.
+/// surface's entry point (`water.wgsl`) and the grass blades' (`grass.wgsl`, #298), which shade
+/// with its functions. Lit pipelines never touch the water's or the grass's bindings, so their
+/// layouts need not have them.
 pub(super) fn lit_source(lit: &str) -> String {
     let water = include_str!("../shaders/water.wgsl");
+    let grass = include_str!("../shaders/grass.wgsl");
     let volume = WATER_VOLUME_SOURCE;
-    let mut out = String::with_capacity(lit.len() + water.len() + volume.len() + 2);
+    let mut out = String::with_capacity(lit.len() + water.len() + grass.len() + volume.len() + 3);
     out.push_str(lit);
     out.push('\n');
     out.push_str(water);
+    out.push('\n');
+    out.push_str(grass);
     out.push('\n');
     out.push_str(volume);
     out
@@ -453,7 +457,7 @@ impl Renderer {
         });
         let cube = |binding| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
                 view_dimension: wgpu::TextureViewDimension::Cube,
@@ -461,13 +465,14 @@ impl Renderer {
             },
             count: None,
         };
-        // Main pass: lights, shadow maps and the environment map.
+        // Main pass: lights, shadow maps and the environment map. The vertex stage reads them too:
+        // grass blades (#298) are lit per vertex.
         let lighting_entries = [
             cube(3),
             cube(4),
             wgpu::BindGroupLayoutEntry {
                 binding: 6,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
                     has_dynamic_offset: false,
@@ -477,7 +482,7 @@ impl Renderer {
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 7,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Depth,
                     view_dimension: wgpu::TextureViewDimension::CubeArray,
@@ -487,7 +492,7 @@ impl Renderer {
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 8,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 // The blocker search's depth sampler: linear natively (Bevy's). WebGPU rejects a
                 // filtering sampler on a depth texture, so the browser point-samples it.
                 ty: wgpu::BindingType::Sampler(if cfg!(target_arch = "wasm32") {
@@ -499,13 +504,15 @@ impl Renderer {
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 5,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
+            // The sun's shadow maps are read in the vertex stage too: grass blades (#298) take
+            // their sun shadow per vertex.
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Depth,
                     view_dimension: wgpu::TextureViewDimension::D2Array,
@@ -515,13 +522,13 @@ impl Renderer {
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                 count: None,
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 9,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -531,7 +538,7 @@ impl Renderer {
             },
             wgpu::BindGroupLayoutEntry {
                 binding: 10,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
@@ -883,6 +890,7 @@ impl Renderer {
             ssao_pipelines: std::sync::OnceLock::new(),
             underwater_pipelines: std::sync::OnceLock::new(),
             shafts_pipelines: std::sync::OnceLock::new(),
+            grass_pipelines: std::sync::OnceLock::new(),
             no_ambient_occlusion: device
                 .create_texture_with_data(
                     queue,

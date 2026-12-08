@@ -1642,6 +1642,35 @@ vertex colours carry branch and leaf weights), driven by `Scene::time`; shadows 
 along. On the web: `lighting.wind = { direction: [1, 0], strength: 0.5 }` and
 `new LitMaterial({ wind: grassWind(0.6) })`.
 
+## Procedural grass (#298)
+
+Grass is not instances: the engine generates its blades every frame on the GPU from the ground
+the consumer describes. Give the world up to four species and square tiles of heights and a
+coverage per species (worldgen's `GrassSpeciesCoverage`, UNORM8 like asset-tooling's masks); draw
+the terrain yourself, triangulated along each lattice cell's (x, z)–(x + 1, z + 1) diagonal so the
+roots sit on it, and colour it under dense grass with `GrassSpecies::ground_color()` so the
+grass hands over to it at the view's distance without a line.
+
+```rust
+use render_engine::grass::{GrassSpecies, GrassTile, GrassView};
+
+world.set_grass_species(&[GrassSpecies::MEADOW, GrassSpecies::SHORT, GrassSpecies::TALL_DRY]);
+let tile = world.add_grass_tile(&GrassTile {
+    origin: Vec2::new(x0, z0), // world x, z of the first sample (m)
+    size: 32.0,                 // m, half-open: [origin, origin + size)
+    samples: 33,                // per side, the same for every tile of a world
+    heights,                    // 33² world y (m), rows along +z
+    coverage,                   // 33² × [u8; 4], one channel per species
+});
+viewport.set_grass(Some(GrassView::HIGH)); // the default; MEDIUM and LOW for cheaper profiles
+// world.remove_grass_tile(tile) when the chunk streams out.
+```
+
+Every blade comes from a global lattice per species, so tiles never show seams and may be added
+in any order; `grass::place` is the CPU reference of the placement. The wind (`set_wind`) bends
+the blades with the same gust field as `FoliageWind` materials. Native and WebGPU; three-lighting
+(WebGL 2) does not draw it yet. See [Vegetation](vegetation.md).
+
 ## Alpha-to-coverage foliage (#276)
 
 Leaf and grass cards cut out with `AlphaMode::Mask` get hard edges that shimmer as they move,

@@ -53,6 +53,7 @@ pub mod compact;
 mod cull;
 mod cut_tables;
 pub mod grading;
+pub mod grass;
 pub mod headless;
 pub mod height_fog;
 pub mod ktx;

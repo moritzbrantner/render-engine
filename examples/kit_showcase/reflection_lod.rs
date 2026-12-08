@@ -42,6 +42,7 @@ fn tree(p: &mut Placer, nature: &Kit, key: &str) -> Vec<Prop> {
                     key.to_owned(),
                     nature.root.join(format!("scenes/{key}/{level}.gltf")),
                 )]),
+                lods: HashMap::new(),
             };
             load_prop(p.world, &mut p.textures, &kit, key)
         })
