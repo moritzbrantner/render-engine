@@ -30,7 +30,7 @@ struct GrassSpecies {
     dry_color: vec4<f32>,
     // x: translucency, y: root occlusion, z: stiffness, w: edge noise.
     surface: vec4<f32>,
-    // x: dryness, y: variation, z: perceptual roughness.
+    // x: dryness, y: variation, z: perceptual roughness, w: broad blades (#341).
     tone: vec4<f32>,
 }
 
@@ -58,7 +58,7 @@ struct GrassBlade {
     root: vec3<f32>,
     // f16 height, f16 width (m).
     size: u32,
-    // snorm16 x, z of the facing.
+    // The facing's angle (unorm16 of a turn) and the canopy it stands in (#341, `canopy_word`).
     facing: u32,
     // snorm16 x, z of the ground normal.
     ground: u32,
@@ -181,6 +181,22 @@ fn grass_falloff(d: f32) -> f32 {
 
 fn grass_fade(d: f32) -> f32 {
     return 1.0 - smoothstep(0.75 * gf.view.y, gf.view.y, d);
+}
+
+// The facing word (#341): its angle (unorm16 of a turn) and the canopy it stands in
+// (`canopy_word`).
+fn grass_facing_word(facing: vec2<f32>, canopy: u32) -> u32 {
+    let turn = fract(atan2(facing.y, facing.x) / 6.283185307179586 + 1.0);
+    return (u32(turn * 65536.0) & 0xffffu) | (canopy << 16u);
+}
+
+// The canopy (#341): its cover (6 bits), the clump's top over 1.6 times the species' tallest
+// blade (6) and how far out in the clump (4), rounded.
+fn canopy_word(cover: f32, top: f32, edge: f32) -> u32 {
+    let c = u32(floor(saturate(cover) * 63.0 + 0.5));
+    let t = u32(floor(saturate(top) * 63.0 + 0.5));
+    let e = u32(floor(saturate(edge) * 15.0 + 0.5));
+    return c | (t << 6u) | (e << 12u);
 }
 
 // `grass::clump_depth`, `clump_level` and `clump_cover` (#340).
@@ -329,8 +345,12 @@ fn place(
     let height_share = bh.x + (tr.x - bh.x) * clumping;
     let profile = 1.0 - 0.45 * clumping * edge_share;
     let patchy = wind_noise(p / 5.5, species_salt(si, SALT_PATCH));
-    var height = (sp.heights.x + (sp.heights.y - sp.heights.x) * height_share)
-        * profile * (0.55 + 0.45 * cov) * (1.0 + sp.tone.y * (patchy - 0.5));
+    // Clumps differ in height (#341); the canopy's top is its clump's centre.
+    let scale = (1.0 + 0.8 * clumping * (tr.x - 0.5)) * (0.55 + 0.45 * cov)
+        * (1.0 + sp.tone.y * (patchy - 0.5));
+    var height = (sp.heights.x + (sp.heights.y - sp.heights.x) * height_share) * profile * scale;
+    let canopy_top = (sp.heights.x + (sp.heights.y - sp.heights.x) * mix(0.75, tr.x, clumping))
+        * scale;
     if (!in_frustum(root + vec3(0.0, 0.5 * height, 0.0), 0.6 * height + 0.05)) {
         return;
     }
@@ -342,10 +362,12 @@ fn place(
     if (height < 0.004) {
         return;
     }
-    // Never narrower than about a pixel at the blade's distance (`wind_gust.z`: metres per
-    // pixel per metre of distance): thinner blades alias and shimmer as the camera moves.
+    // A quarter wider up close (#341). Never narrower than about a pixel at the blade's
+    // distance (`wind_gust.z`: metres per pixel per metre of distance): thinner blades alias and
+    // shimmer as the camera moves.
+    let widen = 1.0 + 0.25 * (1.0 - smoothstep(0.25 * gf.view.x, gf.view.x, d));
     let width = max(
-        sp.shape.w * min(inverseSqrt(max(falloff * density, 0.04)), 5.0),
+        sp.shape.w * widen * min(inverseSqrt(max(falloff * density, 0.04)), 5.0),
         1.2 * gf.wind_gust.z * d,
     );
     let angle = bh.y * 6.283185307179586;
@@ -363,7 +385,7 @@ fn place(
     var dryness = wind_noise(p / 9.0, species_salt(si, SALT_DRY));
     dryness = smoothstep(0.85 - 0.6 * sp.tone.x, 1.15 - 0.6 * sp.tone.x, dryness);
     let field = wind_noise(p / 23.0, species_salt(si, SALT_FIELD));
-    let tone = clamp(0.5 + 0.6 * (tr.y - 0.5) + 0.9 * (patchy - 0.5) + 0.7 * (field - 0.5), 0.0, 1.0);
+    let tone = clamp(0.5 + 0.8 * (tr.y - 0.5) + 1.2 * (patchy - 0.5) + 1.0 * (field - 0.5), 0.0, 1.0);
 
     // The wind (#273): the gust field at the root and each blade's own sway and flick.
     var tilt = facing * lean;
@@ -385,14 +407,14 @@ fn place(
     let morph = smoothstep(0.75 * lod, lod, d);
     var traits = si & 3u;
     traits |= (u32(tone * 127.0) & 127u) << 2u;
-    traits |= (u32(clamp(0.5 * bh.x + 0.5 * u.z, 0.0, 1.0) * 127.0) & 127u) << 9u;
+    traits |= (u32(bh.x * 127.0) & 127u) << 9u;
     traits |= (u32(dryness * 63.0) & 63u) << 16u;
     traits |= (u32(morph * 31.0) & 31u) << 22u;
     traits |= (u32(gust * 31.0) & 31u) << 27u;
     var blade: GrassBlade;
     blade.root = root;
     blade.size = pack2x16float(vec2(height, width));
-    blade.facing = pack2x16snorm(facing);
+    blade.facing = grass_facing_word(facing, canopy_word(cover * tuft, canopy_top / (1.6 * sp.heights.y), edge_share));
     blade.ground = pack2x16snorm(n.xz);
     blade.tilt = pack2x16float(tilt);
     blade.traits = traits;
