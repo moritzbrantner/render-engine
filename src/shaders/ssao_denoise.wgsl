@@ -1,5 +1,7 @@
 // Bevy 0.20 `ssao/spatial_denoise.wesl`: a 3×3 edge-preserving (bilateral) filter with uniform
 // weights, one pixel per invocation, applied once (XeGTAO applies its own twice).
+// `renderer/ssao.rs` prepends `ao_texel`: the visibility alone, or with the depth it was
+// computed at for the lit pass's reprojection (#301).
 
 @group(0) @binding(0) var ambient_occlusion_noisy: texture_2d<f32>;
 @group(0) @binding(1) var depth_differences: texture_2d<u32>;
@@ -68,5 +70,5 @@ fn spatial_denoise(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
     let denoised_visibility = sum / sum_weight;
 
-    textureStore(ambient_occlusion, pixel_coordinates, vec4<f32>(denoised_visibility, 0.0, 0.0, 0.0));
+    textureStore(ambient_occlusion, pixel_coordinates, ao_texel(pixel_coordinates, denoised_visibility));
 }

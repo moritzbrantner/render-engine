@@ -77,6 +77,9 @@ pub(super) struct FrameUniform {
     /// march, z render pixels per marched texel, w 1 while they draw.
     pub(super) world_from_clip: Mat4,
     pub(super) shafts: Vec4,
+    /// Screen-space ambient occlusion from the main pass's depth (#301): the previous frame's
+    /// `clip_from_world`, whose pixels the AO texture holds.
+    pub(super) ao_clip_from_world: Mat4,
 }
 
 /// One point or spot light, laid out like Bevy's `GpuClusteredLight`.

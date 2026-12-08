@@ -1,8 +1,9 @@
 // Bevy 0.20 `ssao/preprocess_depth.wesl`: the prepass depth into a chain of five levels, the
 // first a copy, each later one a weighted average of four texels of the one before (McGuire et
 // al. 2012, "Scalable Ambient Obscurance", section 2.2), so far samples read fewer texels.
+// `renderer/ssao.rs` prepends the input depth (binding 0) and `input_depths`: the prepass's
+// depth, or sample 0 of the main pass's (#301).
 
-@group(0) @binding(0) var input_depth: texture_depth_2d;
 @group(0) @binding(1) var preprocessed_depth_mip0: texture_storage_2d<AO_FORMAT, write>;
 @group(0) @binding(2) var preprocessed_depth_mip1: texture_storage_2d<AO_FORMAT, write>;
 @group(0) @binding(3) var preprocessed_depth_mip2: texture_storage_2d<AO_FORMAT, write>;
@@ -41,9 +42,7 @@ fn preprocess_depth(@builtin(global_invocation_id) global_id: vec3<u32>, @builti
     let pixel_coordinates1 = pixel_coordinates0 + vec2<i32>(1i, 0i);
     let pixel_coordinates2 = pixel_coordinates0 + vec2<i32>(0i, 1i);
     let pixel_coordinates3 = pixel_coordinates0 + vec2<i32>(1i, 1i);
-    let input_depth_size = vec2<f32>(textureDimensions(input_depth));
-    let depths_uv = (vec2<f32>(pixel_coordinates0) + view.viewport.xy) / input_depth_size;
-    let depths = textureGather(input_depth, point_clamp_sampler, depths_uv, vec2<i32>(1i, 1i));
+    let depths = input_depths(pixel_coordinates0);
     textureStore(preprocessed_depth_mip0, pixel_coordinates0, vec4<f32>(depths.w, 0.0, 0.0, 0.0));
     textureStore(preprocessed_depth_mip0, pixel_coordinates1, vec4<f32>(depths.z, 0.0, 0.0, 0.0));
     textureStore(preprocessed_depth_mip0, pixel_coordinates2, vec4<f32>(depths.x, 0.0, 0.0, 0.0));

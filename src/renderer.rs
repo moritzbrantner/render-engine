@@ -43,7 +43,10 @@ pub(crate) use pipelines::WATER_VOLUME_SOURCE;
 #[cfg(test)]
 pub(crate) use projection::perspective_infinite_reverse;
 pub use projection::{Cascade, look_at};
-pub use ssao::{AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionUnsupported};
+pub use ssao::{
+    AmbientOcclusion, AmbientOcclusionDepth, AmbientOcclusionQuality, AmbientOcclusionUnsupported,
+    MAIN_PASS_DEPTH_TOLERANCE,
+};
 pub(crate) use viewport::Growable;
 pub use viewport::{
     Culling, GpuCullingUnsupported, MIN_RENDER_SCALE, PrepareWork, Viewport, ViewportMemory,

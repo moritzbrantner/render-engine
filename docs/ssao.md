@@ -48,6 +48,47 @@ the 4× MSAA main pass, so at a silhouette pixel a fragment may read the occlusi
 in front of it or behind it: a one-pixel difference along edges, which is where the comparison
 with Bevy differs (below).
 
+## From the main pass's depth (#301)
+
+`AmbientOcclusion { depth: AmbientOcclusionDepth::MainPass, .. }` draws no prepass. The prepass
+draws the camera's opaque and masked geometry a second time, and with dense alpha-masked grass and
+foliage that is the expensive part: 1.5–2.1 ms at 1080p in mmorpg's Wolfrun ruins (mmorpg#1719),
+against about 0.3 ms for the compute passes. Instead:
+
+- The main pass stores its MSAA depth (it is discarded otherwise), and the next frame's depth
+  chain starts from sample 0 of it, with the camera that drew it.
+- The occlusion pass rebuilds each pixel's normal from that depth: on each axis the difference to
+  the neighbour whose depth is closer, so a silhouette pixel takes its own surface's slope.
+- The denoised texture (`Rgba16Float`) keeps the depth beside the visibility.
+- The lit pass reprojects each fragment with the previous frame's `clip_from_world` and takes the
+  visibility at that pixel, unless the depth stored there lies more than 10 %
+  (`MAIN_PASS_DEPTH_TOLERANCE`) from the fragment's: a surface the previous frame did not see
+  (disoccluded by a moving camera or object) takes no occlusion for that frame, as does every
+  fragment of the first frame after turning it on, a resize or a render-scale change.
+
+What differs from the prepass: the normals are geometric (normal maps do not shape the
+occlusion), alpha-to-coverage foliage occludes where sample 0 is covered rather than where the
+prepass's 0.05 cut-out is, everything the main pass writes depth for occludes (water surfaces
+too), and moving surfaces carry last frame's occlusion one frame late. Oracle scenarios keep the
+prepass (Bevy's).
+
+`kit_showcase -- --ssao campfire_day [--time]` renders and times both (Greyhaven glade,
+1280×720, RTX 3060 Ti, GPU ms p50 / p95):
+
+| SSAO | Frame | Prepass | Depth chain | Occlusion | Denoise | Textures MiB | Draws |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| off | 2.651 / 2.779 | – | – | – | – | 0 | 155 |
+| High, prepass | 3.112 / 3.234 | 0.108 / 0.109 | 0.014 / 0.015 | 0.250 / 0.251 | 0.031 / 0.032 | 16.40 | 172 |
+| High, main pass | 3.114 / 3.244 | – | 0.020 / 0.021 | 0.272 / 0.272 | 0.044 / 0.045 | 14.65 | 155 |
+
+The glade has no grass, so its prepass is cheap (0.11 ms) and the two cost the same: the main
+pass's depth costs about 0.1 ms at 720p instead (sample 0 of the MSAA depth, rebuilt normals,
+the wider AO texture, storing the main pass's depth and the reprojection), and saves the whole
+prepass, so a frame gains what its prepass cost less that. The still frames differ by 0.34 levels
+on average, 0.22 % of pixels by more than 8 (the rocks' normal-mapped creases, foliage edges).
+`tests/ssao.rs` checks that the first frame is the plain one, that the second darkens the contact
+as the prepass does (within 0.5 levels on average) and that a sidestep keeps it.
+
 ## Resources and quality
 
 - **Textures** at the render size: prepass depth (4 bytes a pixel) and normals (4), the depth

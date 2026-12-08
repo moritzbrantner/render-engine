@@ -40,7 +40,7 @@ struct Frame {
     fog_be: vec4<f32>,
     fog_bi: vec4<f32>,
     // x: point lights, y: spot lights (after the point lights in `lights`), z: 1 with screen-space
-    // ambient occlusion (#232).
+    // ambient occlusion (#232), 2 with it from the main pass's previous depth (#301).
     light_counts: vec4<u32>,
     // xyz: unit direction towards the moon, w: 1 when there is a moon.
     moon_direction_to_light: vec4<f32>,
@@ -85,6 +85,9 @@ struct Frame {
     // y how far (m) they march, z render pixels per marched texel, w 1 while they draw.
     world_from_clip: mat4x4<f32>,
     shafts: vec4<f32>,
+    // Screen-space ambient occlusion from the main pass's depth (#301, `light_counts.z` 2): the
+    // previous frame's `clip_from_world`, whose pixels the AO texture holds.
+    ao_clip_from_world: mat4x4<f32>,
 }
 
 // A point or spot light, laid out like Bevy's `ClusteredLight`.
@@ -1106,11 +1109,30 @@ struct MaterialSample {
     translucency: vec4<f32>,
 }
 
-// The screen-space ambient occlusion at the fragment's pixel, when the viewport has it.
+// How far, relative to its depth, a reprojected fragment may lie from the depth the occlusion was
+// computed at (`ssao::MAIN_PASS_DEPTH_TOLERANCE`).
+const AO_DEPTH_TOLERANCE: f32 = 0.1;
+
+// The screen-space ambient occlusion at the fragment's pixel, when the viewport has it
+// (`light_counts.z` 1). From the main pass's depth (#301, 2) the texture holds the previous
+// frame's pixels: the fragment takes the occlusion where it lay then, unless the depth there
+// says that frame saw another surface.
 fn screen_space_occlusion(m: ptr<function, MaterialSample>, in: VertexOut) {
-    if (frame.light_counts.z != 0u) {
+    if (frame.light_counts.z == 1u) {
         (*m).ssao = textureLoad(ambient_occlusion_texture, vec2<i32>(in.clip.xy), 0i).r;
         (*m).ssao_applies = true;
+    } else if (frame.light_counts.z == 2u) {
+        let clip = frame.ao_clip_from_world * vec4(in.world, 1.0);
+        let size = vec2<i32>(textureDimensions(ambient_occlusion_texture));
+        let ndc = clip.xyz / clip.w;
+        let pixel = vec2<i32>(floor((vec2(ndc.x, -ndc.y) * 0.5 + 0.5) * vec2<f32>(size)));
+        if (clip.w > 0.0 && all(pixel >= vec2(0i)) && all(pixel < size)) {
+            let texel = textureLoad(ambient_occlusion_texture, pixel, 0i);
+            if (abs(texel.g - ndc.z) <= AO_DEPTH_TOLERANCE * ndc.z) {
+                (*m).ssao = texel.r;
+                (*m).ssao_applies = true;
+            }
+        }
     }
 }
 

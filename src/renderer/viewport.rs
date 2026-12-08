@@ -987,6 +987,7 @@ impl Viewport {
                     renderer,
                     ssao.settings(),
                     render,
+                    &self.targets.depth_view,
                 ));
                 self.lighting_group = None;
             }
@@ -1027,8 +1028,8 @@ impl Viewport {
             labels.push("gpu cut");
         }
         labels.extend(self.shadow_passes.iter().map(|_| "shadow"));
-        if self.ssao.is_some() {
-            labels.extend(["ssao prepass", "ssao depth", "ssao", "ssao denoise"]);
+        if let Some(ssao) = &self.ssao {
+            labels.extend(ssao.pass_labels());
         }
         if let Some(r) = &self.reflections {
             // With a sky, each plane's haze pass follows it (#272).
