@@ -1,7 +1,8 @@
 //! Vegetation benchmark (#298, `docs/vegetation.md`): worldgen's synthetic valley (amplified,
 //! eroded and scattered by worldgen with sun, soil and canopy competition, worldgen#137) with
 //! asset-tooling's Greyhaven tree, pine and nature kits, rendered at named poses (meadow, forest
-//! edge, dense woodland, the slope, close, ground-level and elevated) in two modes:
+//! edge, dense woodland, the slope, close, ground-level, elevated and mmorpg's game camera) in two
+//! modes:
 //!
 //! - `before`: what the engine's consumers draw today: asset-tooling's meadow-kit card patches
 //!   (2 × 1 m, scattered by the same coverage, kit LOD to 40 m and cut off at 60 m) and the kit
@@ -594,6 +595,15 @@ struct Pose {
 
 fn poses(v: &Valley) -> Vec<Pose> {
     let at = |x: f32, z: f32, above: f32| Vec3::new(x, v.height_at(Vec2::new(x, z)) + above, z);
+    // mmorpg's game camera (#341): 12 m over the ground, pitched 0.42 rad down, across the
+    // meadow towards the forest edge.
+    let game_eye = at(138.0, 166.0, 12.0);
+    let (pitch, heading) = (0.42f32, Vec2::new(-58.0, -45.0).normalize());
+    let game_view = Vec3::new(
+        heading.x * pitch.cos(),
+        -pitch.sin(),
+        heading.y * pitch.cos(),
+    );
     vec![
         Pose {
             name: "meadow",
@@ -643,6 +653,13 @@ fn poses(v: &Valley) -> Vec<Pose> {
             eye: at(236.0, 232.0, 32.0),
             target: at(60.0, 70.0, 0.0),
             hour: 10.5,
+        },
+        Pose {
+            name: "game",
+            about: "mmorpg's game camera over the meadow: 12 m up, 0.42 rad down",
+            eye: game_eye,
+            target: game_eye + game_view * 30.0,
+            hour: 10.0,
         },
         Pose {
             name: "canopy",

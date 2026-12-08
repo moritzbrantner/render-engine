@@ -14,17 +14,21 @@
 //! 2^(ℓ+1)) is of level ℓ; its candidate blade is jittered over its whole 2^ℓ × 2^ℓ block, so
 //! every level is a stratified sample of the ground on its own. Each candidate has a rank `g`:
 //! level ℓ spreads its candidates evenly over (4^-(ℓ+1), 4^-ℓ], the top level over (0, 4^-ℓ].
-//! A candidate is kept where `g ≤ t`, its threshold: the coverage there times the view's
-//! [`distance_density`]. The kept share is exactly `t`, and the blades kept at a lower threshold
-//! are a subset of those kept at a higher one; so far ground keeps fewer blades, thinning
-//! continuously with distance (about constant blades per pixel beyond [`GrassView::near`]) with
-//! no band where a level switches, and a tile only evaluates the levels its nearest point can
-//! keep. Kept blades grow from the ground as their rank nears the threshold (no pops) and widen
-//! as their neighbours thin out (the same coverage on screen).
+//! A candidate is kept where `g ≤ t`, its threshold: the share the coverage keeps there (below)
+//! times the view's [`distance_density`]. The kept share is exactly `t`, and the blades kept at a
+//! lower threshold are a subset of those kept at a higher one; so far ground keeps fewer blades,
+//! thinning continuously with distance (about constant blades per pixel beyond
+//! [`GrassView::near`]) with no band where a level switches, and a tile only evaluates the levels
+//! its nearest point can keep. Kept blades grow from the ground as their rank nears the threshold
+//! (no pops) and widen as their neighbours thin out (the same coverage on screen).
 //!
 //! Blades gather in clumps (a Voronoi lattice per species, [`GrassSpecies::clump_size`]): a clump
 //! shares height, brightness and lean, is taller and denser at its centre, and its blades fan out
-//! from it. A low-frequency field dries patches of the field ([`GrassSpecies::dryness`]).
+//! from it. Coverage picks clumps, not blades (#340): each clump has its own rank, and low
+//! coverage grows the few clumps of lowest rank from their centres, each at the species' full
+//! density with bare ground between, higher coverage more and larger ones until they close up; the
+//! share of the ground kept is the coverage still (`clump_cover`). A low-frequency field dries
+//! patches of the field ([`GrassSpecies::dryness`]).
 //!
 //! [`place`] is the CPU reference of the placement (`grass_place.wgsl`), for tests and for
 //! consumers that need the blades (e.g. to keep them out of a footprint).
@@ -427,6 +431,53 @@ pub(crate) fn rank(level: u32, u: f32) -> f32 {
     }
 }
 
+/// How much of a clump's keeping (#340) goes by where in the clump a blade stands rather than by
+/// the clump's own rank: 0 keeps whole clumps, ½ grows them from their centres as evenly as it
+/// picks them. At most ½ ([`clump_level`] assumes it).
+const CLUMP_RADIAL: f32 = 0.45;
+/// The width of a kept clump's soft edge, in the share of ground it spans, at half coverage.
+const CLUMP_SOFT: f32 = 0.12;
+
+/// Where a point lies in its clump, `d2` its squared distance from the clump's centre in clump
+/// cells: the share of the clump's ground nearer its centre, about uniform over the Voronoi cells
+/// of the jittered clump lattice (fitted to their nearest-centre distances: within 0.01).
+pub(crate) fn clump_depth(d2: f32) -> f32 {
+    1.0 - (-(3.18 + 3.73 * d2) * d2).exp()
+}
+
+/// The value of `v = (1 − b)·r + b·d` below which a share `cov` of the ground lies, for `r` (a
+/// clump's rank) and `d` ([`clump_depth`]) both uniform: the inverse of their trapezoidal
+/// distribution.
+fn clump_level(cov: f32) -> f32 {
+    let (a, b) = (1.0 - CLUMP_RADIAL, CLUMP_RADIAL);
+    let corner = 0.5 * b / a;
+    if cov <= corner {
+        (2.0 * a * b * cov).sqrt()
+    } else if cov < 1.0 - corner {
+        a * cov + 0.5 * b
+    } else {
+        1.0 - (2.0 * a * b * (1.0 - cov).max(0.0)).sqrt()
+    }
+}
+
+/// The share of candidate blades a point keeps for its coverage, before the tuft and the
+/// distance (#340): coverage picks clumps, not blades. Each clump has its own rank (`clump_rank`,
+/// uniform); a point is kept where its clump's rank and its own [`clump_depth`] fall under the
+/// coverage's level, so low coverage grows a few clumps from their centres, at full density with
+/// bare ground between, and higher coverage more clumps, grown larger, until they close up. The
+/// edge is soft (a ramp `CLUMP_SOFT` wide), and the kept share of the ground stays `cov`. Species
+/// that clump little (`clumping` under ½) keep some single blades between the clumps: twice
+/// `clumping` of the share goes by clumps, the rest by blades, as before.
+pub(crate) fn clump_cover(cov: f32, clump_rank: f32, d2: f32, clumping: f32) -> f32 {
+    if cov <= 0.0 || cov >= 1.0 {
+        return cov.clamp(0.0, 1.0);
+    }
+    let v = (1.0 - CLUMP_RADIAL) * clump_rank + CLUMP_RADIAL * clump_depth(d2);
+    let soft = CLUMP_SOFT * 4.0 * cov * (1.0 - cov);
+    let kept = ((clump_level(cov) - v) / soft.max(1e-6) + 0.5).clamp(0.0, 1.0);
+    cov + (kept - cov) * (2.0 * clumping).min(1.0)
+}
+
 /// The level of the lattice cell `(i, j)`: how many times both indices halve, at most the top.
 #[cfg(test)]
 fn cell_level(cell: IVec2) -> u32 {
@@ -517,15 +568,16 @@ fn candidate(
     let (d2, clump, centre) = best;
     // 0 at the clump's centre, about 1 at its edge.
     let edge_share = d2.min(1.0);
+    let t = hash3(clump, species_salt(species, salt::CLUMP_TRAITS));
+    let cover = clump_cover(cov, t.z, d2, s.clumping);
     let tuft = 1.0 - 0.5 * s.clumping * edge_share;
     let eye_distance = (Vec3::new(p.x, tile.height_at(p), p.y) - eye).length();
-    let threshold = cov * tuft * distance_density(view, eye_distance);
+    let threshold = cover * tuft * distance_density(view, eye_distance);
     let g = rank(level, u.z);
     if g > threshold {
         return None;
     }
     let b = hash3(cell, species_salt(species, salt::BLADE));
-    let t = hash3(clump, species_salt(species, salt::CLUMP_TRAITS));
     let height_share = b.x + (t.x - b.x) * s.clumping;
     let profile = 1.0 - 0.45 * s.clumping * edge_share;
     // Patches of taller and shorter grass a few metres across.
@@ -758,6 +810,115 @@ mod tests {
         assert!(far.len() < near.len() / 2, "{} {}", far.len(), near.len());
         let near_cells: std::collections::HashSet<_> = near.iter().map(|b| b.cell).collect();
         assert!(far.iter().all(|b| near_cells.contains(&b.cell)));
+    }
+
+    /// A flat 24 m tile of one coverage everywhere.
+    fn uniform(coverage: f32) -> GrassTile {
+        let samples = 25;
+        GrassTile {
+            origin: Vec2::ZERO,
+            size: 24.0,
+            samples,
+            heights: vec![0.0; (samples * samples) as usize],
+            coverage: vec![
+                [(coverage * 255.0).round() as u8, 0, 0, 0];
+                (samples * samples) as usize
+            ],
+            split: TileSplit::MainDiagonal,
+        }
+    }
+
+    #[test]
+    fn low_coverage_grows_whole_clumps_at_the_same_share() {
+        // Edge noise off, so the coverage is the share of the ground (#340); the whole tile
+        // within the view's full density.
+        let species = [GrassSpecies {
+            edge_noise: 0.0,
+            ..GrassSpecies::MEADOW
+        }];
+        let view = GrassView {
+            near: 60.0,
+            ..GrassView::HIGH
+        };
+        let eye = Vec3::new(12.0, 1.7, 12.0);
+        let full = place(&uniform(1.0), &species, &view, eye);
+        // Neighbours within 12 cm of each blade, on average: a measure of the density blades
+        // stand at.
+        let crowding = |blades: &[Blade]| {
+            let mut cells: std::collections::HashMap<(i32, i32), Vec<Vec2>> = Default::default();
+            let at = |b: &Blade| Vec2::new(b.root.x, b.root.z);
+            for b in blades {
+                let p = at(b);
+                cells
+                    .entry(((p.x / 0.12).floor() as i32, (p.y / 0.12).floor() as i32))
+                    .or_default()
+                    .push(p);
+            }
+            let mut sum = 0usize;
+            for b in blades {
+                let p = at(b);
+                let (cx, cz) = ((p.x / 0.12).floor() as i32, (p.y / 0.12).floor() as i32);
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        if let Some(c) = cells.get(&(cx + dx, cz + dz)) {
+                            sum += c.iter().filter(|q| (**q - p).length() < 0.12).count();
+                        }
+                    }
+                }
+            }
+            // Less the blade itself.
+            sum as f32 / blades.len() as f32 - 1.0
+        };
+        let dense = crowding(&full);
+        for coverage in [0.15, 0.3, 0.5, 0.7] {
+            let blades = place(&uniform(coverage), &species, &view, eye);
+            let share = blades.len() as f32 / full.len() as f32;
+            // The same share of the blades as of the ground (kept clumps favour their centres,
+            // where the tuft is densest: a few per cent more).
+            assert!(
+                share > 0.92 * coverage && share < 1.12 * coverage,
+                "coverage {coverage}: {share} of the blades"
+            );
+            // Each blade stands as crowded as at full coverage, not thinned out with it.
+            let crowded = crowding(&blades) / dense;
+            assert!(crowded > 0.6, "coverage {coverage}: crowding {crowded}");
+        }
+    }
+
+    #[test]
+    fn clump_cover_keeps_the_coverage_share() {
+        // Over clumps of uniform rank and points of uniform depth in them, the kept share is the
+        // coverage, at every coverage and however much a species clumps.
+        let n = 400;
+        for clumping in [0.0, 0.3, 0.6, 1.0] {
+            for coverage in [0.02, 0.1, 0.25, 0.5, 0.75, 0.9, 0.98, 1.0] {
+                let mut sum = 0.0;
+                for i in 0..n {
+                    for j in 0..n {
+                        let depth = (j as f32 + 0.5) / n as f32;
+                        // The squared distance at which `clump_depth` is `depth`.
+                        let (mut lo, mut hi) = (0.0f32, 4.0f32);
+                        for _ in 0..40 {
+                            let mid = 0.5 * (lo + hi);
+                            if clump_depth(mid) < depth {
+                                lo = mid;
+                            } else {
+                                hi = mid;
+                            }
+                        }
+                        sum += clump_cover(coverage, (i as f32 + 0.5) / n as f32, lo, clumping);
+                    }
+                }
+                let share = sum / (n * n) as f32;
+                assert!(
+                    (share - coverage).abs() < 0.01,
+                    "clumping {clumping}, coverage {coverage}: {share}"
+                );
+            }
+        }
+        // Nothing grows without coverage, and full coverage keeps everything.
+        assert_eq!(clump_cover(0.0, 0.0, 0.0, 1.0), 0.0);
+        assert_eq!(clump_cover(1.0, 0.99, 0.9, 1.0), 1.0);
     }
 
     #[test]

@@ -150,6 +150,36 @@ function firstLevel(t) {
   return TOP;
 }
 
+// Clumps at low coverage (#340, render-engine `grass::clump_cover`): coverage picks clumps by
+// their own rank and grows them from their centres, rather than thinning single blades.
+const CLUMP_RADIAL = 0.45;
+const CLUMP_SOFT = 0.12;
+const CLUMP_FIELDS = 5;
+
+/** Where a point lies in its clump (`d2` its squared distance from the centre, in clump cells). */
+function clumpDepth(d2) {
+  return 1 - Math.exp(-(3.18 + 3.73 * d2) * d2);
+}
+
+/** The value of the clumps' rank and depth below which a share `cov` of the ground lies. */
+function clumpLevel(cov) {
+  const a = 1 - CLUMP_RADIAL;
+  const b = CLUMP_RADIAL;
+  const corner = (0.5 * b) / a;
+  if (cov <= corner) return Math.sqrt(2 * a * b * cov);
+  if (cov < 1 - corner) return a * cov + 0.5 * b;
+  return 1 - Math.sqrt(2 * a * b * Math.max(1 - cov, 0));
+}
+
+/** The share of candidates a point keeps for its coverage, before the tuft and the distance. */
+export function clumpCover(cov, clumpRank, d2, clumping) {
+  if (cov <= 0 || cov >= 1) return clamp(cov, 0, 1);
+  const v = (1 - CLUMP_RADIAL) * clumpRank + CLUMP_RADIAL * clumpDepth(d2);
+  const soft = CLUMP_SOFT * 4 * cov * (1 - cov);
+  const kept = clamp((clumpLevel(cov) - v) / Math.max(soft, 1e-6) + 0.5, 0, 1);
+  return cov + (kept - cov) * Math.min(2 * clumping, 1);
+}
+
 const LEVEL_TOP = [1, 1 / 4, 1 / 16, 1 / 64, 1 / 256];
 const LEVEL_QUARTER = LEVEL_TOP.map((t) => fround(t * 0.25));
 
@@ -257,13 +287,13 @@ class ClumpGrid {
     this.nx = Math.floor(x1 / size) + 3 - this.ix;
     this.nz = Math.floor(z1 / size) + 3 - this.iz;
     const n = this.nx * this.nz;
-    // x, z of each centre (in clump cells), then t.x, t.y of each cell's traits.
-    this.cells = new Float64Array(n * 4);
+    // x, z of each centre (in clump cells), then t.x, t.y and t.z (its rank, #340) of its traits.
+    this.cells = new Float64Array(n * CLUMP_FIELDS);
     const clumpSalt = speciesSalt(species, SALT_CLUMP);
     const traitSalt = speciesSalt(species, SALT_CLUMP_TRAITS);
     for (let j = 0; j < this.nz; j++) {
       for (let i = 0; i < this.nx; i++) {
-        const k = (j * this.nx + i) * 4;
+        const k = (j * this.nx + i) * CLUMP_FIELDS;
         const [cx, cz] = [this.ix + i, this.iz + j];
         hash(cx, cz, clumpSalt);
         this.cells[k] = cx + H0;
@@ -271,6 +301,7 @@ class ClumpGrid {
         hash(cx, cz, traitSalt);
         this.cells[k + 2] = H0;
         this.cells[k + 3] = H1;
+        this.cells[k + 4] = H2;
       }
     }
   }
@@ -463,9 +494,10 @@ export class Candidates {
 
 /**
  * Places the candidates of `square` (`{ min, max }` of a tile `t`) for species `sp` whose share
- * (rank over coverage × tuft: kept where the distance's share of blades is at least that) is in
- * `(tLo, tHi]`, appending them to `out` (render-engine `grass::candidate`, without the eye), from
- * where `at` (`{ level, row, tested }`) left off. Past `deadline` (`performance.now()`) it stops
+ * (rank over cover × tuft, the cover being the share its coverage keeps there, #340: kept where
+ * the distance's share of blades is at least that) is in `(tLo, tHi]`, appending them to `out`
+ * (render-engine `grass::candidate`, without the eye), from where `at` (`{ level, row, tested }`)
+ * left off. Past `deadline` (`performance.now()`) it stops
  * after a row, keeping its place in `at`; returns whether it finished. `at.tested` counts the
  * candidates tested.
  */
@@ -490,6 +522,7 @@ export function placeSquare(t, square, sp, memo, tLo, tHi, out, at, deadline = I
   const h = t.heights;
   let tested = 0;
   const tuftLow = 1 - 0.5 * clumping;
+  const clumpShare = Math.min(2 * clumping, 1);
   for (let level = at.level; level < GRASS_LEVELS; level++, at.row = null) {
     // A share of at most tHi needs a rank of at most tHi.
     if (!(levelFloor(level) < tHi)) continue;
@@ -523,11 +556,15 @@ export function placeSquare(t, square, sp, memo, tLo, tHi, out, at, deadline = I
         locate(t, px, pz);
         let cov = locatedCoverage(t, sp.index);
         if (cov <= 0) continue;
-        // Its share's bounds from the coverage alone (any edge noise, any tuft): outside the band,
-        // it is not placed (above) or placed already (below).
+        // Its share's bounds from the coverage alone (any edge noise, any clump, any tuft): outside
+        // the band, it is not placed (above) or placed already (below). A clump the coverage keeps
+        // keeps every blade (#340) unless the coverage is surely none; one it drops keeps none
+        // unless the coverage is surely full.
         const spread = (cov - 0.5) * (1 + 2 * en) + 0.5;
-        if (g > clamp(spread + 0.5 * en, 0, 1) * tHi) continue;
-        if (g <= clamp(spread - 0.5 * en, 0, 1) * tuftLow * tLo) continue;
+        const covHi = clamp(spread + 0.5 * en, 0, 1);
+        const covLo = clamp(spread - 0.5 * en, 0, 1);
+        if (g > (covHi + ((covHi > 0 ? 1 : 0) - covHi) * clumpShare) * tHi) continue;
+        if (g <= (covLo + ((covLo >= 1 ? 1 : 0) - covLo) * clumpShare) * tuftLow * tLo) continue;
         // Noise breaks up the coverage's transitions without moving full or empty ground.
         const edge = noise.edge.at(px, pz);
         cov = clamp((cov - 0.5) * (1 + 2 * en) + 0.5 + en * (edge - 0.5), 0, 1);
@@ -541,7 +578,7 @@ export function placeSquare(t, square, sp, memo, tLo, tHi, out, at, deadline = I
         for (let dz = -1; dz <= 1; dz++) {
           const row = (qcz + dz - clumps.iz) * clumps.nx - clumps.ix;
           for (let dx = -1; dx <= 1; dx++) {
-            const k = (row + qcx + dx) * 4;
+            const k = (row + qcx + dx) * CLUMP_FIELDS;
             const ex = qx - centres[k];
             const ez = qz - centres[k + 1];
             const d = ex * ex + ez * ez;
@@ -552,7 +589,7 @@ export function placeSquare(t, square, sp, memo, tLo, tHi, out, at, deadline = I
           }
         }
         const edgeShare = Math.min(best, 1);
-        const cover = cov * (1 - 0.5 * clumping * edgeShare);
+        const cover = clumpCover(cov, centres[bestK + 4], best, clumping) * (1 - 0.5 * clumping * edgeShare);
         // Its share: an eye keeps it where the distance keeps that share of the blades (the
         // threshold, coverage × tuft × share, is at least its rank). Over 1, none does.
         const share = g / cover;
@@ -722,8 +759,8 @@ export function placeGrass(tile, species, view, eye) {
 
 // ---------------------------------------------------------------------------------- packing
 
-// The blade's stored shape, 36 bytes: root and share (rank over coverage × tuft; f32 ×4); then
-// u32 words: coverage × tuft (unorm16) and full height (unorm16 of HEIGHT_RANGE m), facing
+// The blade's stored shape, 36 bytes: root and share (rank over cover × tuft; f32 ×4); then
+// u32 words: cover × tuft (unorm16) and full height (unorm16 of HEIGHT_RANGE m), facing
 // (snorm16 ×2), ground normal x, z (snorm16 ×2), traits (species 2 bits, tone 7, blade value 7,
 // dryness 6, lean 10 of π); the wind's u.x (10 bits), b.x (11) and b.z (11). `grassVertex` reads it.
 export const HEIGHT_RANGE = 16;
