@@ -7,7 +7,12 @@
 //   node examples/grass_web/run.mjs
 //
 // Writes target/grass_field/<pose>.<view>.web.png and target/grass_field/web.json. GRASS_ANGLE=gl
-// runs ANGLE on the system's OpenGL instead of Vulkan.
+// runs ANGLE on the system's OpenGL instead of Vulkan. For the placement (#333): GRASS_MODES
+// (`workers,main`) picks its modes; GRASS_PACKAGE (a served path) loads another copy of
+// three-lighting, an earlier commit's for a before/after (`git archive <rev>
+// packages/three-lighting | tar -x -C target/base`, `ln -s ../../src target/base/src`,
+// GRASS_PACKAGE=/target/base/packages/three-lighting GRASS_MODES=main); GRASS_SHOTS=0 skips the
+// frames; GRASS_LABEL names the report (`web.<label>.json`).
 
 import { createServer } from 'node:http';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -100,7 +105,11 @@ const page = await browser.newPage();
 const logs = [];
 page.on('console', (m) => logs.push(`${m.type()}: ${m.text()}`));
 page.on('pageerror', (e) => logs.push(`pageerror: ${e.message}`));
-await page.goto(`http://127.0.0.1:${server.address().port}/examples/grass_web/index.html`);
+const query = new URLSearchParams();
+if (process.env.GRASS_PACKAGE) query.set('pkg', process.env.GRASS_PACKAGE);
+if (process.env.GRASS_MODES) query.set('modes', process.env.GRASS_MODES);
+if (process.env.GRASS_SHOTS === '0') query.set('shots', '0');
+await page.goto(`http://127.0.0.1:${server.address().port}/examples/grass_web/index.html?${query}`);
 const result = await (await page.waitForFunction(() => window.grassResult, null, { timeout: 1_800_000, polling: 1000 })).jsonValue();
 const version = browser.version();
 await browser.close();
@@ -130,11 +139,26 @@ for (const { png, ...shot } of result.shots) {
     `| ${shot.pose} | ${shot.view} | ${shot.blades.near} / ${shot.blades.far} | ${n ? `${n.near_blades} / ${n.far_blades}` : '–'} | ${f(shot.gpuMs.grass)} (${f(shot.gpuMs.frame)}) | ${f(n?.gpu_ms?.grass)} (${f(n?.gpu_ms?.frame)}) | ${f(shot.cpuMs.update)} | ${diff ? `${diff.mean.toFixed(2)}, ${(100 * diff.over).toFixed(1)} %` : '–'} |`,
   );
 }
-console.log('\n| view | cold fill (frames at 4 ms) | update ms median / p95 / max / mean | placed blades/s | blades kept |');
-console.log('| --- | --- | --- | --- | --- |');
-for (const w of result.walks) {
-  const u = w.updateMs;
-  console.log(`| ${w.view} | ${w.framesToFill ?? '> 600'} | ${u.median} / ${u.p95} / ${u.max} / ${u.mean} | ${w.placedPerSecond} | ${w.cachedBlades} |`);
+const ms = (s) => `${s.median} / ${s.p95} / ${s.max}`;
+console.log('\n| mode | view | pose | cold fill: s (frames) | update ms median / p95 / max | frame CPU ms median / p95 / max |');
+console.log('| --- | --- | --- | --- | --- | --- |');
+for (const p of result.placement) {
+  const mode = `${p.mode} (${p.workers} workers)`;
+  for (const f of p.fills) {
+    const fill = f.filled ? `${(f.filled.ms / 1000).toFixed(2)} (${f.filled.frames})` : 'not within 20 s';
+    console.log(`| ${mode} | ${p.view} | ${f.pose} | ${fill} | ${ms(f.updateMs)} | ${ms(f.frameMs)} |`);
+  }
 }
-await writeFile(join(out, 'web.json'), JSON.stringify({ renderer: result.renderer, chromium: version, shots, walks: result.walks }, null, 2));
+console.log('\n| mode | view | move | caught up (frames) | squares waiting of in view, median / p95 (share) | update ms median / p95 / max | frame CPU ms median / p95 / max | blades kept |');
+console.log('| --- | --- | --- | --- | --- | --- | --- | --- |');
+for (const p of result.placement) {
+  for (const m of p.moves) {
+    const w = m.pending;
+    console.log(
+      `| ${p.mode} (${p.workers}) | ${p.view} | ${m.move} ${m.speed} m/s | ${m.caughtUp ?? 'never'} | ${w.median} / ${w.p95} of ${m.squares} (${(100 * w.share).toFixed(0)} %) | ${ms(m.updateMs)} | ${ms(m.frameMs)} | ${m.cachedBlades} |`,
+    );
+  }
+}
+const label = process.env.GRASS_LABEL ? `web.${process.env.GRASS_LABEL}.json` : 'web.json';
+await writeFile(join(out, label), JSON.stringify({ renderer: result.renderer, chromium: version, cores: result.cores, shots, placement: result.placement }, null, 2));
 process.exit(errors.length ? 1 : 0);
