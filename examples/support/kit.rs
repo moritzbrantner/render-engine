@@ -112,6 +112,10 @@ pub(crate) struct Kit {
     pub(crate) entries: HashMap<String, PathBuf>,
     /// Entry key → its coarser levels (`lod1.gltf`, `lod2.gltf`, …), finest first.
     pub(crate) lods: HashMap<String, Vec<PathBuf>>,
+    /// Entry key → the crown its descriptor declares (asset-tooling#1023: `crown`, the ellipsoid
+    /// round its full-detail leaf or needle cards, `center` and `radii` in metres in the piece's
+    /// frame), for the pieces with foliage in kits that declare one.
+    pub(crate) crowns: HashMap<String, (Vec3, Vec3)>,
 }
 
 impl Kit {
@@ -119,6 +123,7 @@ impl Kit {
         let manifest: Json = serde_json::from_slice(&read(&root.join("manifest.json"))).unwrap();
         let mut entries = HashMap::new();
         let mut lods: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        let mut crowns = HashMap::new();
         for a in manifest["assets"].as_array().unwrap() {
             let path = a["path"].as_str().unwrap();
             let key = a["key"].as_str().unwrap().to_owned();
@@ -126,6 +131,34 @@ impl Kit {
                 entries.insert(key, root.join(path));
             } else if path.contains("/lod") && path.ends_with(".gltf") {
                 lods.entry(key).or_default().push(root.join(path));
+            }
+            // The kit's descriptor rides on one of its pieces as `<kit>-descriptor`.
+            for attachment in a["attachments"].as_array().into_iter().flatten() {
+                let descriptor = attachment["name"]
+                    .as_str()
+                    .is_some_and(|name| name.ends_with("-descriptor"));
+                let Some(path) = attachment["path"].as_str().filter(|_| descriptor) else {
+                    continue;
+                };
+                let descriptor: Json = serde_json::from_slice(&read(&root.join(path))).unwrap();
+                for piece in descriptor["assets"].as_array().into_iter().flatten() {
+                    let vec3 = |v: &Json| {
+                        let c: Vec<f32> = v
+                            .as_array()?
+                            .iter()
+                            .filter_map(|x| x.as_f64().map(|x| x as f32))
+                            .collect();
+                        (c.len() == 3).then(|| Vec3::new(c[0], c[1], c[2]))
+                    };
+                    let crown = &piece["crown"];
+                    if let (Some(key), Some(centre), Some(radii)) = (
+                        piece["key"].as_str(),
+                        vec3(&crown["center"]),
+                        vec3(&crown["radii"]),
+                    ) {
+                        crowns.insert(key.to_owned(), (centre, radii));
+                    }
+                }
             }
         }
         for levels in lods.values_mut() {
@@ -135,6 +168,7 @@ impl Kit {
             root,
             entries,
             lods,
+            crowns,
         }
     }
 
@@ -167,6 +201,8 @@ pub(crate) struct Prop {
     /// The materials of `parts`, as added.
     pub(crate) materials: Vec<StandardMaterial>,
     pub(crate) max: Vec3,
+    /// Each part's bounds (entry space): its smallest and largest corner.
+    pub(crate) bounds: Vec<(Vec3, Vec3)>,
     /// Whether any part carries the foliage wind's weights, `_WIND` (#312).
     pub(crate) wind_weights: bool,
 }
@@ -246,6 +282,7 @@ pub(crate) fn load_path(world: &mut World, textures: &mut Textures, path: &Path)
     let mut parts = Vec::new();
     let mut materials = Vec::new();
     let mut wind_weights = false;
+    let mut bounds = Vec::new();
     while let Some((node, parent)) = stack.pop() {
         let local = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
         stack.extend(node.children().map(|c| (c, local)));
@@ -262,9 +299,12 @@ pub(crate) fn load_path(world: &mut World, textures: &mut Textures, path: &Path)
                     .collect(),
                 ..MeshData::default()
             };
+            let mut part = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             for p in &data.positions {
                 max = max.max(*p);
+                part = (part.0.min(*p), part.1.max(*p));
             }
+            bounds.push(part);
             data.normals = reader.read_normals().map_or_else(
                 || vec![Vec3::Y; data.positions.len()],
                 |n| {
@@ -349,6 +389,7 @@ pub(crate) fn load_path(world: &mut World, textures: &mut Textures, path: &Path)
         parts,
         materials,
         max,
+        bounds,
         wind_weights,
     }
 }

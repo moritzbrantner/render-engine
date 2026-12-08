@@ -1,15 +1,16 @@
 //! Vegetation benchmark (#298, `docs/vegetation.md`): worldgen's synthetic valley (amplified,
 //! eroded and scattered by worldgen with sun, soil and canopy competition, worldgen#137) with
 //! asset-tooling's Greyhaven tree, pine and nature kits, rendered at named poses (meadow, forest
-//! edge, dense woodland, the slope, close, ground-level, elevated and mmorpg's game camera) in two
-//! modes:
+//! edge, dense woodland, the slope, close, ground-level, elevated, mmorpg's game camera, under a
+//! crown and against a low sun) in two modes:
 //!
 //! - `before`: what the engine's consumers draw today: asset-tooling's meadow-kit card patches
 //!   (2 × 1 m, scattered by the same coverage, kit LOD to 40 m and cut off at 60 m) and the kit
 //!   trees with their kit materials (masked cards, still, hard LOD switches);
 //! - `after`: the GPU grass field (#298) on worldgen's per-species coverage, and the same trees
-//!   with alpha-to-coverage, translucency, edge-on card fades (#299), wind and dithered LOD
-//!   cross-fades.
+//!   with alpha-to-coverage, translucency, edge-on card fades (#299), wind, dithered LOD
+//!   cross-fades and their crowns' volume (#342), the far sun cascades cast through the kits'
+//!   crown hulls.
 //!
 //! ```text
 //! bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow surface-detail
@@ -18,6 +19,7 @@
 //! cargo run --release --example vegetation -- --record meadow    # wind frames (after)
 //! cargo run --release --example vegetation -- --stability        # sub-pixel shimmer per pose
 //! cargo run --release --example vegetation -- --quality medium   # a profile's grass view
+//! cargo run --release --example vegetation -- --no-crown --no-proxies   # after, without #342
 //! ```
 //!
 //! Writes `target/vegetation/<pose>.<mode>.png` and `target/vegetation/report.json`. Evidence,
@@ -34,13 +36,14 @@ use render_engine::{
     grass::GrassView,
     headless::Headless,
     material::{
-        AlphaMode, Axis, BackFaceNormals, CardFade, DetailNormal, HexTiling, MacroVariation,
-        Mapping, Moss, Sampler, Sampling, StandardMaterial, Stochastic, TextureData, Translucency,
+        AlphaMode, Axis, BackFaceNormals, CardFade, DetailNormal, FoliageVolume, HexTiling,
+        MacroVariation, Mapping, Moss, Sampler, Sampling, StandardMaterial, Stochastic,
+        TextureData, Translucency,
     },
     renderer::Viewport,
     scene::*,
     wind::{FoliageWind, Wind, WindWeights},
-    world::{Appearance, Instance, MaterialId, MeshId, TextureId, World},
+    world::{Appearance, Instance, MaterialId, MeshId, ShadowCasting, TextureId, World},
 };
 use serde_json::{Value as Json, json};
 use std::{path::Path, time::Instant};
@@ -134,9 +137,10 @@ fn detail_texture(size: u32) -> (TextureData, f32) {
     (texture, (sum / (n * n) as f64) as f32)
 }
 
-/// One level of a model: each part's mesh with its before and after material.
+/// One level of a model: each part's mesh with its before and after material, and how it casts
+/// in the after mode.
 struct Level {
-    parts: Vec<(MeshId, MaterialId, MaterialId)>,
+    parts: Vec<(MeshId, MaterialId, MaterialId, ShadowCasting)>,
 }
 
 /// A tree, shrub or rock with its levels and the distances where each coarser one takes over.
@@ -159,11 +163,15 @@ struct Placed {
 /// transmission and a forward scatter, both faces lit alike, fading as they turn edge-on (#299),
 /// and the whole plant in the wind: by its height, or by the kit's `_WIND` weights where it has
 /// them (#312), which leave `COLOR_0` the kits' tint.
+///
+/// `crown`, the piece's crown volume (#342): its cards lean to the crown's normal and take its
+/// interior shade, sheen and glowing rim; the bark inside takes the shade alone.
 fn after_material(
     m: &StandardMaterial,
     height: f32,
     weights: WindWeights,
     bark: Option<TextureId>,
+    crown: Option<FoliageVolume>,
 ) -> StandardMaterial {
     let wind = FoliageWind {
         sway: 0.018 * height,
@@ -188,10 +196,12 @@ fn after_material(
                 flutter: 0.03,
                 ..wind
             }),
+            foliage_volume: crown,
             ..*m
         },
         _ => StandardMaterial {
             wind: Some(wind),
+            foliage_volume: crown,
             // Bark (#325): the shared tiling bark normals make faceted low-side tubes read as round,
             // furrowed bark up close, and moss gathers on the tops of limbs and on the root flare.
             // Trees are seen from farther than the ground the set's 8–24 m fade is for.
@@ -235,15 +245,52 @@ fn bark_detail(world: &mut World, dir: &Path) -> [TextureId; 2] {
 
 /// A kit model's levels, with after-mode materials when `wind`; `bark` the detail map of its bark,
 /// on every level but the last (a hull and the trunk, far beyond the detail's fade).
+///
+/// The after mode also gives the plants their crown (#342): the ellipsoid their kit declares
+/// (`declared`, asset-tooling#1023), else one inscribed in the full-detail level's leaf cards'
+/// bounds (the nature kit's bushes), whose normals, shade, sheen and rim the cards and the
+/// coarsest level take, and whose shade alone the bark inside does. And the far sun cascades cast
+/// less: in the last the trunk casts the coarsest level (the kit's crown hull) in the cards'
+/// place, solid and cheap where its texels are coarse; in the one before it the full detail casts
+/// the next level's cards and bark, which keep the dappled shadows the game camera sees.
 fn model(
     world: &mut World,
     levels: Vec<Prop>,
     switch: &[f32],
     wind: bool,
     bark: Option<TextureId>,
+    crown: bool,
+    declared: Option<(Vec3, Vec3)>,
 ) -> Model {
     let height = levels[0].max.y.max(0.5);
     let count = levels.len();
+    let cards = |m: &StandardMaterial| matches!(m.alpha_mode, AlphaMode::Mask(_));
+    // The crown its kit declares (asset-tooling#1023), else the box of its leaf cards.
+    let fitted = levels[0]
+        .bounds
+        .iter()
+        .zip(&levels[0].materials)
+        .filter(|&(_, m)| cards(m))
+        .map(|(&b, _)| b)
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+        .map(|(min, max)| FoliageVolume::from_bounds(min, max));
+    let crown = declared
+        .map(|(centre, radii)| FoliageVolume::crown(centre, radii))
+        .or(fitted)
+        .filter(|_| wind && crown);
+    // The coarsest level stands in for the cards in the last sun cascade, when it has none
+    // itself; in the one before it the full detail casts the next level's cards and bark.
+    let hull = (wind && count >= 3 && !levels[count - 1].materials.iter().any(cards))
+        .then(|| levels[count - 1].parts[0].0);
+    let coarser = |leaves: bool| {
+        let next = &levels[1.min(count - 1)];
+        next.parts
+            .iter()
+            .zip(&next.materials)
+            .find(|&(_, m)| cards(m) == leaves)
+            .map(|(&(mesh, _), _)| mesh)
+    };
+    let (coarser_cards, coarser_bark) = (coarser(true), coarser(false));
     Model {
         levels: levels
             .into_iter()
@@ -260,12 +307,53 @@ fn model(
                             WindWeights::Height
                         };
                         let bark = bark.filter(|_| level + 1 < count.max(2));
+                        let inside = bark.is_some() && !cards(m);
+                        let crown = crown.map(|c| {
+                            if inside {
+                                FoliageVolume {
+                                    near_share: 0.0,
+                                    far_share: 0.0,
+                                    sheen: Vec3::ZERO,
+                                    ..c
+                                }
+                            } else {
+                                c
+                            }
+                        });
                         let after = if wind {
-                            world.add_material(&after_material(m, height, weights, bark))
+                            world.add_material(&after_material(m, height, weights, bark, crown))
                         } else {
                             before
                         };
-                        (mesh, before, after)
+                        let shadow = match hull {
+                            Some(hull) if level + 1 < count => {
+                                let next = match (level, cards(m)) {
+                                    (0, true) => coarser_cards,
+                                    (0, false) => coarser_bark,
+                                    _ => None,
+                                };
+                                let far = usize::from(HULL_CASCADE);
+                                // The cascade before the hull's casts the next level.
+                                let before_far = |c: usize| next.filter(|_| c + 1 == far);
+                                if cards(m) {
+                                    // The cards stop before the hull's cascade.
+                                    ShadowCasting {
+                                        sun_cascades: HULL_CASCADE,
+                                        proxies: std::array::from_fn(before_far),
+                                        ..ShadowCasting::ALL
+                                    }
+                                } else {
+                                    ShadowCasting {
+                                        proxies: std::array::from_fn(|c| {
+                                            if c >= far { Some(hull) } else { before_far(c) }
+                                        }),
+                                        ..ShadowCasting::ALL
+                                    }
+                                }
+                            }
+                            _ => ShadowCasting::ALL,
+                        };
+                        (mesh, before, after, shadow)
                     })
                     .collect(),
             })
@@ -273,6 +361,10 @@ fn model(
         switch: switch.to_vec(),
     }
 }
+
+/// The sun cascade (0 the nearest) from which the kits' crown hull casts in place of the cards
+/// (#342): the last of the default four, 61 to 150 m. The one before it casts the next level.
+const HULL_CASCADE: u8 = 3;
 
 struct Bench {
     world: World,
@@ -283,6 +375,8 @@ struct Bench {
     /// The before mode's meadow patches: the model (kit LOD 0 and 1) and where.
     patches: Vec<Placed>,
     load_ms: f64,
+    /// Whether the after mode's cards leave the far sun cascades to their hull (#342).
+    proxies: bool,
 }
 
 /// The asset key worldgen names, as kit entries to pick from.
@@ -330,7 +424,9 @@ fn candidates(asset: &str) -> (&'static str, &'static [&'static str]) {
 }
 
 impl Bench {
-    fn build(gpu: &Headless) -> Self {
+    /// `crown`: whether the after mode's plants take their crown volume (#342); `proxies`: whether
+    /// their cards leave the far cascades to the hull.
+    fn build(gpu: &Headless, crown: bool, proxies: bool) -> Self {
         let valley = Valley::build();
         let start = Instant::now();
         let mut world = World::new(gpu.renderer());
@@ -378,8 +474,8 @@ impl Bench {
         // metres of their view.
         let cameras: Vec<(Vec2, Vec2)> = poses(&valley)
             .iter()
-            // The canopy pose stands under its tree on purpose.
-            .filter(|p| p.name != "canopy")
+            // The canopy and backlit poses frame their tree on purpose.
+            .filter(|p| p.name != "canopy" && p.name != "backlit")
             .filter(|p| p.eye.y - valley.height_at(Vec2::new(p.eye.x, p.eye.z)) < 3.0)
             .map(|p| {
                 let forward = Vec2::new(p.target.x - p.eye.x, p.target.z - p.eye.z).normalize();
@@ -429,6 +525,8 @@ impl Bench {
                         switch,
                         kit_name != "greyhaven-nature" || key.contains("bush"),
                         bark,
+                        crown,
+                        kit.crowns.get(key).copied(),
                     ));
                     models.len() - 1
                 })
@@ -490,7 +588,15 @@ impl Bench {
                 };
                 let m = *patch_models.entry(entry).or_insert_with(|| {
                     let levels = load_levels(&mut world, &mut textures, &meadow, entry);
-                    models.push(model(&mut world, levels, &[40.0, 60.0], false, None));
+                    models.push(model(
+                        &mut world,
+                        levels,
+                        &[40.0, 60.0],
+                        false,
+                        None,
+                        false,
+                        None,
+                    ));
                     models.len() - 1
                 });
                 let origin = Vec3::new(p.x, valley.height_at(p), p.y);
@@ -515,6 +621,7 @@ impl Bench {
             placed,
             patches,
             load_ms: start.elapsed().as_secs_f64() * 1e3,
+            proxies,
         }
     }
 
@@ -531,13 +638,17 @@ impl Bench {
             }
         };
         let push = |p: &Placed, level: usize, fade: f32, out: &mut Vec<Instance>| {
-            for &(mesh, before, after) in &self.models[model(p)].levels[level].parts {
+            for &(mesh, before, after, shadow) in &self.models[model(p)].levels[level].parts {
                 out.push(Instance {
                     mesh,
                     material: if mode == Mode::After { after } else { before },
                     world_from_local: p.world_from_local,
                     skin: None,
-                    shadow: Default::default(),
+                    shadow: if mode == Mode::After && self.proxies {
+                        shadow
+                    } else {
+                        ShadowCasting::ALL
+                    },
                     appearance: Appearance {
                         tint: if mode == Mode::After {
                             p.tint
@@ -667,6 +778,13 @@ fn poses(v: &Valley) -> Vec<Pose> {
             eye: at(101.6, 117.2, 1.6),
             target: at(98.2, 114.1, 7.5),
             hour: 9.5,
+        },
+        Pose {
+            name: "backlit",
+            about: "the meadow's oak against a low sun (13°): its rim glows, its core stays dark",
+            eye: at(120.0, 125.0, 1.7),
+            target: at(98.2, 114.1, 8.0),
+            hour: 17.0,
         },
     ]
 }
@@ -889,7 +1007,8 @@ fn main() {
     };
     let only = value("--pose");
     let gpu = Headless::new().expect("a wgpu adapter");
-    let mut bench = Bench::build(&gpu);
+    // The crown volume and the hull shadows (#342), on unless turned off to compare.
+    let mut bench = Bench::build(&gpu, !flag("--no-crown"), !flag("--no-proxies"));
     let out = Path::new("target/vegetation");
     std::fs::create_dir_all(out).unwrap();
     println!(

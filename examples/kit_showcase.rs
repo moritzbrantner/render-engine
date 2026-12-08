@@ -92,6 +92,10 @@ fn ground(
         parts: vec![(world.add_mesh(&mesh), material)],
         materials: vec![desc],
         max: Vec3::new(size / 2.0, 0.0, size / 2.0),
+        bounds: vec![(
+            Vec3::new(-size / 2.0, 0.0, -size / 2.0),
+            Vec3::new(size / 2.0, 0.0, size / 2.0),
+        )],
         wind_weights: false,
     }
 }

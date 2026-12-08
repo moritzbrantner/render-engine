@@ -144,7 +144,7 @@ tall dry grass on sunny thin-soiled slopes) and dresses it with asset-tooling's 
 pine and nature kits (`scripts/fetch-kits.sh`; tint, yaw and scale per plant from the
 placement). Ground: worldgen's eroded heights, coloured by soil, litter under crowns and each
 grass species' `ground_color`, broken up by a procedural grey detail texture (world-mapped hex
-tiling with macro variation). Nine poses, under Bevy's atmosphere at 1920×1080:
+tiling with macro variation). Ten poses, under Bevy's atmosphere at 1920×1080:
 
 | Pose | Shows |
 | --- | --- |
@@ -157,6 +157,7 @@ tiling with macro variation). Nine poses, under Bevy's atmosphere at 1920×1080:
 | far | the whole valley from the eastern ridge: distant grass into terrain |
 | canopy | under the meadow's oak, looking up its trunk into the crown (#325) |
 | game | mmorpg's game camera: 12 m over the meadow, pitched 0.42 rad down (#340, #341) |
+| backlit | the meadow's oak against a low sun (13°, 17:00): its rim glows, its core stays dark (#342) |
 
 Two modes: **before** is what consumers draw today: asset-tooling's meadow-kit card patches
 (2 × 1 m, on a jittered 1.6 m lattice kept by the same coverage, kit LOD at 40 m, cut off at
@@ -170,7 +171,14 @@ mode keeps the first, as the games draw today), a tint per plant and dithered LO
 (#277). Their bark takes asset-tooling's shared tiling bark normals (its `surface-detail` set:
 broadleaf and conifer, 7 repeats a bark cell, so about 0.4 m on a big trunk, strength 2.5, faded
 out from 15 to 40 m; `StandardMaterial::detail_normal`, #314) and moss on the tops of limbs
-(`Moss`, #325).
+(`Moss`, #325). Each tree, pine and bush lights as its crown's volume (#342,
+[foliage](foliage.md#crown-volume-342)): the crown its kit declares (asset-tooling#1023: the
+descriptor's `crown`, an ellipsoid round the full-detail cards from their 2nd to 98th percentile
+on each axis), else one inscribed in the full-detail level's leaf cards' bounds (the nature kit's
+bushes), on the cards, the bark inside (its shade alone) and the coarsest level, with
+`FoliageVolume::crown`'s tuning. The far sun cascades cast less: in the last (61 to 150 m) the
+trunk casts the kit's crown hull (`lod2`; a bush's coarsest core) in the cards' place, and in the
+one before it (25 to 61 m) the full detail casts the next level's cards and bark. `--no-crown` and `--no-proxies` turn either off.
 
 ```sh
 bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow surface-detail
@@ -191,6 +199,27 @@ cargo run --release --example vegetation -- --maps            # worldgen's cover
 | elevated | ![elevated before](vegetation/elevated.before.jpg) | ![elevated after](vegetation/elevated.after.jpg) |
 | far | ![far before](vegetation/far.before.jpg) | ![far after](vegetation/far.after.jpg) |
 | canopy | ![canopy before](vegetation/canopy.before.jpg) | ![canopy after](vegetation/canopy.after.jpg) |
+| game | ![game before](vegetation/game.before.jpg) | ![game after](vegetation/game.after.jpg) |
+| backlit | ![backlit before](vegetation/backlit.before.jpg) | ![backlit after](vegetation/backlit.after.jpg) |
+
+The crown volume and shadow proxies (#342) alone: the after mode without them (left,
+`--no-crown --no-proxies`) and with them (right), crops at full resolution.
+
+| Pose | Without → with the crown volume |
+| --- | --- |
+| backlit | ![backlit crowns](vegetation/crown-backlit.jpg) |
+| meadow | ![meadow crowns](vegetation/crown-meadow.jpg) |
+| canopy | ![canopy crowns](vegetation/crown-canopy.jpg) |
+| forest_edge | ![forest edge crowns](vegetation/crown-forest_edge.jpg) |
+| woodland | ![woodland crowns](vegetation/crown-woodland.jpg) |
+| game | ![game camera crowns](vegetation/crown-game.jpg) |
+
+Against the low sun the oak's glow gathers at its sunward rim and its core goes dark, where
+every card glowed alike; on the meadow and from above (elevated) the crowns have a lit top and a
+shaded underside; under the canopy the clusters near the trunk darken against the outer ones. Near
+leaves keep most of their own lean (the woodland's spruce at arm's length), so up close the
+change is the interior shade. At mmorpg's game camera the crowns read as masses while the shadows
+under them stay dappled (the next level's cards); only crowns beyond 61 m cast their solid hulls.
 
 Wind over the meadow (after; 4 s, a crop at 640 px): ![wind](vegetation/wind-meadow.webp)
 
@@ -355,6 +384,38 @@ woodland 8.99 → 8.17, elevated 6.13 → 4.94, canopy 3.28 → 2.53, below the 
 meadow. GPU milliseconds were not comparable this time (other sessions' browser runs shared the
 GPU; alternated runs swung by up to 60 %); the kits also carry fewer triangles (a spruce 6 197 →
 3 866) and download 11.1 MB of pines instead of 14.0.
+
+The crown volume (#342), its shading alone (`--no-proxies`) and with the shadow proxies (the
+next level's cards into the third sun cascade, the crown hulls into the last), against the after
+frame without either (`--no-crown --no-proxies`), on the kits re-pinned by #351, 2026-12-08
+(`--time --stability`, RTX 3060 Ti, 1920×1080). Each side is the fastest of three alternated
+rounds under `scripts/gpu-timing.sh ab` (#349): without against crown and proxies ran clean, the
+rounds within 0.16 ms; without against the shading alone was reported CONTAMINATED (another
+session's mmorpg client on the GPU, single rounds up to 2 ms slower, the fastest within 0.05 ms
+of the clean run's). Shadow passes are every sun cascade's:
+
+| Pose | GPU ms without → crown → crown and proxies | shadow passes ms | lit opaque part ms | shimmer |
+| --- | --- | --- | --- | --- |
+| meadow | 3.78 → 3.84 → 3.64 | 0.75 → 0.76 → 0.54 | 1.90 → 1.97 → 1.97 | 2.58 → 2.58 → 2.58 |
+| close | 4.49 → 4.55 → 4.35 | 0.69 → 0.70 → 0.49 | 2.63 → 2.70 → 2.69 | 2.58 → 2.58 → 2.58 |
+| forest_edge | 5.65 → 5.74 → 5.62 | 1.09 → 1.10 → 0.86 | 3.20 → 3.30 → 3.30 | 3.79 → 3.79 → 3.79 |
+| woodland | 4.89 → 4.97 → 4.47 | 2.14 → 2.15 → 1.58 | 1.65 → 1.75 → 1.75 | 1.83 → 1.82 → 1.81 |
+| slope | 2.48 → 2.51 → 2.41 | 0.45 → 0.45 → 0.34 | 1.01 → 1.05 → 1.05 | 1.67 → 1.66 → 1.66 |
+| elevated | 3.14 → 3.23 → 3.08 | 0.51 → 0.51 → 0.35 | 1.72 → 1.81 → 1.80 | 2.29 → 2.29 → 2.28 |
+| far | 2.57 → 2.66 → 2.59 | 0.42 → 0.42 → 0.35 | 1.40 → 1.48 → 1.47 | 1.56 → 1.55 → 1.56 |
+| game | 3.70 → 3.73 → 3.54 | 0.63 → 0.63 → 0.42 | 1.91 → 1.94 → 1.93 | 2.41 → 2.40 → 2.39 |
+| canopy | 2.44 → 2.53 → 2.26 | 0.90 → 0.91 → 0.64 | 0.83 → 0.91 → 0.90 | 1.63 → 1.56 → 1.56 |
+| backlit | 4.26 → 4.34 → 4.20 | 0.85 → 0.86 → 0.71 | 2.16 → 2.25 → 2.25 | 2.83 → 2.82 → 2.82 |
+
+The crown's shading costs 0.03–0.09 ms (an ellipsoid, a ray through it and one more GGX lobe per
+leaf fragment, in the lit pass). The proxies take 0.07–0.56 ms (16–33 %) off the shadow passes:
+the leaf cards' alpha-tested casters were most of them. So every frame but the far one (+0.02)
+ends cheaper than without either, by up to 0.42 ms (woodland). Hulls in the third cascade too
+saved 0.04–0.32 ms more but turned the dappled shadows the game camera looks down on into heavy
+blobs, so that cascade casts the next level's cards instead. The shimmer moves by at most 0.07.
+It is measured over the whole frame, which grass blades and near cards dominate. The far crowns'
+shadows no longer sparkle in coarse texels, but they cover few of a frame's pixels, and they are
+solid masses where the cut-out cards let some light through.
 
 Per view, grass GPU ms / whole frame: medium 0.44 / 5.13 (meadow), 0.77 / 5.37 (close),
 1.06 / 8.64 (forest edge), 0.17 / 7.76, 0.19 / 3.06, 0.11 / 4.93, 0.03 / 3.57; low 0.21 / 4.90,
@@ -539,7 +600,7 @@ bring them back to the before runs' range.
 | Edge-on blades | — | turned to the camera | turned up to 30° to the camera |
 | Wind | scrolling noise bends and tints | scrolled 2-D Perlin + sine bob | advected 2-D gusts + per-blade sway and flick, gust brightening |
 | Far distance | lower-detail models | terrain texture | terrain coloured by `ground_color` |
-| Trees | clump normals, shadow proxies, edge-on fade, interior shade | — | kit card crowns (grown twig clusters, whorled conifer sprays), three individuals a species; translucency, alpha-to-coverage, edge-on fade, branch and leaf wind (`_WIND`), cross-fades |
+| Trees | clump normals, shadow proxies, edge-on fade, interior shade | — | kit card crowns (grown twig clusters, whorled conifer sprays), three individuals a species; translucency, alpha-to-coverage, edge-on fade, branch and leaf wind (`_WIND`), cross-fades; crown-volume normals by distance, interior shade, the sun through the crown (glowing rim, dark core), leaf sheen, shadow proxies: crown hulls in the last cascade, the next level's cards before it (#342) |
 
 Remaining deficiencies, with their follow-ups:
 
@@ -562,7 +623,15 @@ Remaining deficiencies, with their follow-ups:
   LOD are asset-tooling#1013's third slice and #319, baked LOD normals asset-tooling#1024. Cut-out
   crowns no longer shade what stands behind them: the masked depth prepass (#327). The nature kit's bushes have no `_WIND` yet
   and bend whole. Edge-on cards fade out (#299, `CardFade::FOLIAGE`,
-  [foliage](foliage.md#edge-on-card-fade-299)).
+  [foliage](foliage.md#edge-on-card-fade-299)). Crowns light as one mass (#342,
+  [foliage](foliage.md#crown-volume-342)): a lit and a shaded side, a darker interior, a sheen on
+  the sunlit side, a rim that glows against a low sun over a dark core, and cheaper shadows in the
+  far cascades. Left there: a crown is an ellipsoid (the kits declare each piece's), which
+  suits a broadleaf's dome better than a spruce's cone: its lowest, widest whorls count as under
+  the crown. Beyond 61 m the hull shadows let no light through where cut-out cards did (a
+  solid blob under a birch seen from 25 m up), and a crown crossing 61 m changes from card to
+  hull self-shadowing over the cascades' blend. Measured natively only: three-lighting has the same terms
+  (`LitMaterial({ foliageVolume })`, checked by its test), but this benchmark has no WebGL 2 page.
 - **Shimmer is higher** than the card grass's at every pose (table): far more blade detail is on
   screen than the cards' sparse tufts, and the after trees' alpha-to-coverage and dither
   cross-fades move under sub-pixel motion too. A blade is never narrower than 1.2 px, so

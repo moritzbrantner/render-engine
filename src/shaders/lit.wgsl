@@ -214,6 +214,13 @@ struct Material {
     wetness: vec4<f32>,
     wet_height: vec4<f32>,
     surface_masks: vec4<u32>,
+    // `MATERIAL_FOLIAGE_VOLUME` (#342, `foliage_volume`): the crown's centre (mesh frame, m) and
+    // near share; its half-axes (m) and far share; the far share's distance (m), the interior
+    // shade, the density and the self-shadow share; the sheen (linear RGB) and its roughness.
+    volume_centre: vec4<f32>,
+    volume_radii: vec4<f32>,
+    volume: vec4<f32>,
+    volume_sheen: vec4<f32>,
 }
 
 const MATERIAL_BASE_COLOR_TEXTURE: u32 = 1u;
@@ -245,6 +252,8 @@ const MATERIAL_UV1_SURFACE_MASK: u32 = 128u;
 fn uv_of(slot: u32, uv: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
     return select(uv, uv1, (material.uv_channels & slot) != 0u);
 }
+// `material::FoliageVolume` (#342): leaves shade as their crown's volume.
+const MATERIAL_FOLIAGE_VOLUME: u32 = 67108864u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
@@ -1196,6 +1205,13 @@ struct MaterialSample {
     // vertex, and their transmitted lobe takes it too. Zero-initialised, `lit_radiance`
     // filters the shadow maps itself.
     sun_shadow: vec2<f32>,
+    // A crown's volume (#342, `foliage_volume_light`), when `volume.w` is 1: x the share of the
+    // indirect light the crown's interior takes, y the sun's optical depth on the sunlit front, z
+    // on the transmitted light; the crown's normal and the leaf sheen (rgb, w perceptual
+    // roughness). Zero-initialised: none.
+    volume: vec4<f32>,
+    volume_normal: vec3<f32>,
+    volume_sheen: vec4<f32>,
 }
 
 // How far, relative to its depth, a reprojected fragment may lie from the depth the occlusion was
@@ -1953,6 +1969,106 @@ fn surface_detail(
     return N;
 }
 
+// ---------------------------------------------------------------- foliage volume (#342)
+
+// `material::FoliageVolume`: the ellipsoid a crown's leaves fill, in the instance's frame (the
+// normal matrix's transpose is the inverse of its linear part). `FoliageVolume::{gradient, depth,
+// share, light_path}` are the CPU reference; three-lighting's `LIT_FOLIAGE_VOLUME` computes the
+// same.
+struct CrownPoint {
+    // The fragment in the ellipsoid's unit sphere.
+    q: vec3<f32>,
+    // The crown's outward world normal there (unit; `vertex` at the very centre).
+    normal: vec3<f32>,
+    // The inverse of the instance's linear part: world directions into the mesh's frame.
+    local_from_world: mat3x3<f32>,
+}
+
+fn crown_point(in: VertexOut, vertex: vec3<f32>) -> CrownPoint {
+    let normal_matrix = instance_normal_matrix(in.instance);
+    var out: CrownPoint;
+    out.local_from_world = transpose(normal_matrix);
+    let local = out.local_from_world * (in.world - instances[in.instance].world_from_local[3].xyz);
+    let radii = material.volume_radii.xyz;
+    out.q = (local - material.volume_centre.xyz) / radii;
+    let gradient = normal_matrix * (out.q / radii);
+    let length2 = dot(gradient, gradient);
+    out.normal = select(vertex, gradient * inverseSqrt(length2), length2 > 1e-12);
+    return out;
+}
+
+// The shading normal `N_in` (unit, a normal map's included) leaning towards the crown's normal
+// by the share for the fragment's distance; the map's slope off the vertex normal stays on top.
+fn foliage_volume_normal(in: VertexOut, crown: CrownPoint, N_in: vec3<f32>, world_normal: vec3<f32>) -> vec3<f32> {
+    let vertex = normalize(world_normal);
+    let t = smoothstep(0.0, material.volume.x, distance(frame.eye.xyz, in.world));
+    // Fading out beyond the shell: a trunk below the crown keeps its own normals.
+    let share = mix(material.volume_centre.w, material.volume_radii.w, t)
+        * (1.0 - smoothstep(1.2, 1.8, length(crown.q)));
+    let N = mix(vertex, crown.normal, share) + (N_in - vertex * dot(N_in, vertex));
+    let length2 = dot(N, N);
+    return select(crown.normal, N * inverseSqrt(length2), length2 > 1e-12);
+}
+
+// How far, in radii, light from `towards_light` (world, unit) crosses the crown before it reaches
+// the fragment: from the ellipsoid's shell to the fragment inside, or across it for one outside.
+fn foliage_volume_path(crown: CrownPoint, towards_light: vec3<f32>) -> f32 {
+    let d = (crown.local_from_world * towards_light) / material.volume_radii.xyz;
+    let length2 = dot(d, d);
+    if (length2 <= 0.0) {
+        return 0.0;
+    }
+    let dir = d * inverseSqrt(length2);
+    let b = dot(crown.q, dir);
+    let c = dot(crown.q, crown.q) - 1.0;
+    let disc = b * b - c;
+    if (disc <= 0.0) {
+        return 0.0;
+    }
+    let root = sqrt(disc);
+    return max(-b + root - max(-b - root, 0.0), 0.0);
+}
+
+// The crown's volume on a lit fragment: its shading normal (returned) and, for `lit_radiance`,
+// the interior's shade, the sun's optical depth through the crown and the sheen.
+fn foliage_volume(
+    in: VertexOut,
+    m: ptr<function, MaterialSample>,
+    N_in: vec3<f32>,
+    world_normal: vec3<f32>,
+) -> vec3<f32> {
+    let crown = crown_point(in, normalize(world_normal));
+    let depth = saturate(1.0 - length(crown.q));
+    var tau = 0.0;
+    if (frame.flags.z > 0.5) {
+        tau = material.volume.z * foliage_volume_path(crown, frame.direction_to_light.xyz);
+    }
+    (*m).volume = vec4(material.volume.y * depth, tau * material.volume.w, tau, 1.0);
+    (*m).volume_normal = crown.normal;
+    (*m).volume_sheen = material.volume_sheen;
+    return foliage_volume_normal(in, crown, N_in, world_normal);
+}
+
+// The leaf sheen (#342): a GGX lobe of the light on the crown's normal, without Fresnel (a
+// reflectance of 1 times the sheen's colour) or multiscatter.
+fn leaf_sheen(L: vec3<f32>, light_color: vec3<f32>, disk_size: f32, m: MaterialSample, P: vec3<f32>, V: vec3<f32>) -> vec3<f32> {
+    var s: Surface;
+    s.P = P;
+    s.N = m.volume_normal;
+    s.V = V;
+    s.R = vec3(0.0);
+    s.NdotV = max(dot(m.volume_normal, V), 0.0001);
+    s.roughness = perceptual_roughness_to_roughness(m.volume_sheen.w);
+    s.diffuse_color = vec3(0.0);
+    s.F0 = vec3(1.0);
+    s.f_ab = vec2(1.0, 0.0);
+    // Tinted by the leaf's hue (its base colour over its largest channel): light scattered just
+    // under the waxy surface, not a white glint.
+    let b = m.base_color.rgb;
+    let hue = b / max(max(b.r, b.g), max(b.b, 1e-4));
+    return directional_light(L, light_color, disk_size, s) * (m.volume_sheen.rgb * hue);
+}
+
 // Opaque and blended materials.
 @fragment
 fn lit_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
@@ -2108,6 +2224,10 @@ fn prepass_normal(in: VertexOut, is_front: bool) -> vec4<f32> {
         }
         normal = normalize(Nt.x * T + Nt.y * B + Nt.z * world_normal);
     }
+    if ((material.flags & MATERIAL_FOLIAGE_VOLUME) != 0u) {
+        // As `shade` leans it under a crown's volume (#342).
+        normal = foliage_volume_normal(in, crown_point(in, normalize(world_normal)), normalize(normal), world_normal);
+    }
     return vec4(normal * 0.5 + vec3(0.5), 1.0);
 }
 
@@ -2119,22 +2239,25 @@ fn sampled_normal(in: VertexOut, is_front: bool) -> vec3<f32> {
     let world_normal_map = world_mapped_normal(m);
     let facing = facing_normal(in, is_front, (!has_tangents && !normal_map) || world_normal_map);
     let world_normal = facing.normal;
+    var N = world_normal;
     if (world_normal_map && normal_map) {
-        return normalize(m.Nw + m.Nt.z * world_normal);
-    }
-    if (normal_map && (material.flags & MATERIAL_OBJECT_NORMAL_MAP) != 0u) {
-        return object_space_normal(in, facing, m.Nt);
-    }
-    if (has_tangents && normal_map) {
+        N = normalize(m.Nw + m.Nt.z * world_normal);
+    } else if (normal_map && (material.flags & MATERIAL_OBJECT_NORMAL_MAP) != 0u) {
+        N = object_space_normal(in, facing, m.Nt);
+    } else if (has_tangents && normal_map) {
         let T = in.tangent.xyz;
         let B = in.tangent.w * cross(world_normal, T);
         var Nt = m.Nt;
         if (facing.flip_tangent_space) {
             Nt = -Nt;
         }
-        return normalize(Nt.x * T + Nt.y * B + Nt.z * world_normal);
+        N = normalize(Nt.x * T + Nt.y * B + Nt.z * world_normal);
     }
-    return world_normal;
+    if ((material.flags & MATERIAL_FOLIAGE_VOLUME) != 0u) {
+        // As `shade` leans it under a crown's volume (#342).
+        N = foliage_volume_normal(in, crown_point(in, normalize(world_normal)), normalize(N), world_normal);
+    }
+    return N;
 }
 
 @fragment
@@ -2250,6 +2373,10 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
             N = normalize(Nt.x * T + Nt.y * B + Nt.z * world_normal);
         }
         var shaded = m;
+        // The crown's volume (#342): its normal under the map's detail, and its light.
+        if ((material.flags & MATERIAL_FOLIAGE_VOLUME) != 0u) {
+            N = foliage_volume(in, &shaded, N, world_normal);
+        }
         // Detail normals, moss and wetness (#314).
         if ((material.flags & MATERIAL_SURFACE_DETAIL) != 0u) {
             N = surface_detail(in, &shaded, N, world_normal, facing.flip_tangent_space);
@@ -2403,6 +2530,8 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
 
     let V = normalize(frame.eye.xyz - in.world);
     let NdotV = max(dot(N, V), 0.0001);
+    // In a crown's volume (#342, `foliage_volume`).
+    let volume = m.volume.w > 0.5;
 
     // Bevy `calculate_diffuse_color`: diffuse transmission (#274) takes its share of the diffuse.
     let diffuse_transmission = m.translucency.x;
@@ -2495,8 +2624,15 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
                 shadow = sun_shadow(in.world, world_normal);
             }
         }
-        direct += directional_light(
-            frame.direction_to_light.xyz, frame.sun_color.rgb, frame.disks.x, surface) * shadow;
+        var sun = directional_light(
+            frame.direction_to_light.xyz, frame.sun_color.rgb, frame.disks.x, surface);
+        if (volume) {
+            // In a crown (#342): the sun softened by its way through the crown, and the leaves'
+            // sheen on the crown's normal.
+            sun = (sun + leaf_sheen(frame.direction_to_light.xyz, frame.sun_color.rgb,
+                frame.disks.x, m, in.world, V)) * exp(-m.volume.y);
+        }
+        direct += sun * shadow;
         if (transmission.enabled) {
             var transmitted_shadow = 1.0;
             if (frame.flags.y > 0.5) {
@@ -2513,6 +2649,10 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
             if (m.translucency.z > 0.0) {
                 scatter += m.translucency.z * pow(saturate(dot(-V, L)), max(m.translucency.w, 1.0));
             }
+            if (volume) {
+                // Through the crown (#342): the rim seen against the sun glows, the core does not.
+                scatter *= exp(-m.volume.z);
+            }
             transmitted += directional_light(L, frame.sun_color.rgb, frame.disks.x,
                 transmission.surface) * (transmitted_shadow * scatter);
         }
@@ -2525,15 +2665,26 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
                 frame.moon_color.rgb, frame.disks.y, transmission.surface);
         }
     }
+    // A crown's interior (#342) takes a share of the indirect light, through the leaves too.
+    let interior = 1.0 - m.volume.x;
     if (transmission.enabled) {
         // Bevy `ambient_light` with the lobe's colour, no specular and no occlusion, then the
         // environment's diffuse light through the back (F0 1, `F_ab` 0.1).
-        transmitted += env_brdf_approx(transmission.surface.diffuse_color, F_AB(1.0, 1.0))
-            * frame.ambient_color.rgb;
+        if (volume) {
+            transmitted += env_brdf_approx(transmission.surface.diffuse_color, F_AB(1.0, 1.0))
+                * frame.ambient_color.rgb * interior;
+        } else {
+            transmitted += env_brdf_approx(transmission.surface.diffuse_color, F_AB(1.0, 1.0))
+                * frame.ambient_color.rgb;
+        }
         if (frame.environment.z > 0.5) {
             let env = environment_map_light(-N, V, perceptual_roughness, roughness, vec3(1.0),
                 0.0, vec3(1.0), vec3(0.0), vec2(0.1));
-            transmitted += env.diffuse * transmission.surface.diffuse_color;
+            if (volume) {
+                transmitted += env.diffuse * transmission.surface.diffuse_color * interior;
+            } else {
+                transmitted += env.diffuse * transmission.surface.diffuse_color;
+            }
         }
     }
 
@@ -2563,6 +2714,9 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
     }
     indirect += (diffuse_ambient + specular_ambient * specular_occlusion) * frame.ambient_color.rgb
         * diffuse_occlusion;
+    if (volume) {
+        indirect *= interior;
+    }
 
     // Bevy: exposure × (transmitted + direct + indirect).
     return frame.flags.x * (transmitted + direct + indirect);

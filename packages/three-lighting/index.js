@@ -67,6 +67,7 @@ import { FrameBlock, frameBlockBytes } from './frame-block.js';
 import { PassLists } from './pass-lists.js';
 import { WEAR_KINDS } from './wear.js';
 import { resolveSurfaceDetail } from './surface-detail.js';
+import { resolveFoliageVolume } from './foliage-volume.js';
 import { DEFAULT_COLOR_GRADING, gradingFlags, resolveColorGrading, whiteBalance } from './grading.js';
 import { resolveWind, windFrameFields, windMaterialFields } from './wind.js';
 import { heightFogFrameFields } from './height-fog.js';
@@ -105,6 +106,7 @@ export * from './backend.js';
 export * from './particles.js';
 export * from './wear.js';
 export * from './surface-detail.js';
+export * from './foliage-volume.js';
 export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
@@ -732,6 +734,7 @@ export class LitMaterial extends ShaderMaterial {
     wetness = null,
     surfaceMaskTexture = null,
     surfaceMaskChannel = 'uv0',
+    foliageVolume = null,
   } = {}) {
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     if (!BACK_FACE_NORMALS.includes(backFaceNormals)) throw new Error(`unknown backFaceNormals ${backFaceNormals}`);
@@ -798,6 +801,9 @@ export class LitMaterial extends ShaderMaterial {
     Object.assign(defines, surface.defines);
     if (surface.defines.LIT_SURFACE_MASK !== undefined && surfaceMaskChannel === 'uv1') defines.LIT_SURFACE_MASK_UV1 = '';
     if (Object.keys(defines).some((d) => d.endsWith('_UV1'))) defines.LIT_UV1 = '';
+    // The crown's volume (#342): { centre, radii } in the object's frame and any of CROWN_DEFAULTS'.
+    const crown = resolveFoliageVolume(foliageVolume, unlit);
+    Object.assign(defines, crown.defines);
     const sampled = resolveSampling(sampling);
     if (sampled) Object.assign(defines, samplingDefines(sampled));
     const samplingUniforms = sampled
@@ -842,6 +848,7 @@ export class LitMaterial extends ShaderMaterial {
           : {}),
         ...(cardFaded ? { cardFade: { value: new Vector2(cardFaded.start, cardFaded.end) } } : {}),
         ...surface.uniforms,
+        ...crown.uniforms,
         ...frameUniforms(),
       },
       defines,
@@ -884,6 +891,7 @@ export class LitMaterial extends ShaderMaterial {
     this.detailNormal = surface.detailNormal;
     this.moss = surface.moss;
     this.wetness = surface.wetness;
+    this.foliageVolume = crown.volume;
   }
 
   /**
