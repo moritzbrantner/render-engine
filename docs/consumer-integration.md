@@ -1814,7 +1814,7 @@ keeps coplanar surfaces apart (complementary fades). The image is the one before
 where two cards cross. The single-sampled water reflections still cut out and shade at once.
 Nothing to set up; `Viewport::set_fragment_statistics` takes a set of three, the prepass counting
 into the third. The vegetation benchmark's after frames ([cost](vegetation.md#cost)) drop by
-TODO ms.
+1.0–4.0 ms, their lit fragments per pixel by 56–86 %.
 
 ## Not covered yet
 
