@@ -154,14 +154,20 @@ struct Placed {
 
 /// The after-mode material of a kit material: alpha-to-coverage cards with Bevy's diffuse
 /// transmission and a forward scatter, both faces lit alike, fading as they turn edge-on (#299),
-/// and the whole plant in the wind.
-fn after_material(m: &StandardMaterial, height: f32) -> StandardMaterial {
+/// and the whole plant in the wind: by its height, or by the kit's `_WIND` weights where it has
+/// them (#312), which leave `COLOR_0` the kits' tint.
+fn after_material(m: &StandardMaterial, height: f32, weights: WindWeights) -> StandardMaterial {
     let wind = FoliageWind {
         sway: 0.018 * height,
         height,
         branch: 0.05,
-        flutter: 0.0,
-        weights: WindWeights::Height,
+        // By height the trunk would flutter too; `_WIND` keeps flutter to the leaves.
+        flutter: if weights == WindWeights::Attribute {
+            0.03
+        } else {
+            0.0
+        },
+        weights,
     };
     match m.alpha_mode {
         AlphaMode::Mask(_) => StandardMaterial {
@@ -194,8 +200,13 @@ fn model(world: &mut World, levels: Vec<Prop>, switch: &[f32], wind: bool) -> Mo
                     .iter()
                     .zip(&prop.materials)
                     .map(|(&(mesh, before), m)| {
+                        let weights = if prop.wind_weights {
+                            WindWeights::Attribute
+                        } else {
+                            WindWeights::Height
+                        };
                         let after = if wind {
-                            world.add_material(&after_material(m, height))
+                            world.add_material(&after_material(m, height, weights))
                         } else {
                             before
                         };

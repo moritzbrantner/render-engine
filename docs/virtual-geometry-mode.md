@@ -117,7 +117,8 @@ ordinary instances; the cut is selected and culled as `CutSelection` says, besid
 ### Compact vertices
 
 `World::add_compact_cluster_mesh(&data, quantum)` and `World::add_compact_mesh(&mesh, quantum)`
-store a mesh at 16 bytes a vertex instead of 64 (`src/compact.rs`). Worldgen's viewer made the
+store a mesh at 16 bytes a vertex instead of 68 (64 before the wind weights of #312;
+`src/compact.rs`). Worldgen's viewer made the
 same move, from 36 to 16 bytes.
 
 - **Layout:**

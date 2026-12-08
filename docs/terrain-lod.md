@@ -101,8 +101,9 @@ vertices (at the game's 4 m, 1 089).
 - **GPU**: the passes' timestamps per frame (shadow cascades, lit, tone map, blit), frames
   submitted back to back and read every 16.
 - **Bytes**: uploaded per frame (the world's `upload_bytes`, averaged over the trajectory) and
-  the mesh bytes resident at most (64 bytes a vertex and 4 an index, as the engine stores them;
-  the cluster mesh with every level and its cut tables).
+  the mesh bytes resident at most (bytes a vertex and 4 an index, as the engine stores them: 64
+  in the runs below, 68 since the wind weights of #312; the cluster mesh with every level and its
+  cut tables).
 - **Draws and triangles**: submitted to the main view and summed over the shadow views
   (`PrepareWork`; the GPU cut's from its readback). Reported, never the verdict (#216).
 

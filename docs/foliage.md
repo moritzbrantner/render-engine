@@ -49,10 +49,18 @@ reflections, so shadows and contact occlusion move with the leaves.
   phase (from its origin) keep a field from moving in lockstep. Branches bob at a mid frequency
   (`branch`), leaves flutter along their normal (`flutter`).
 - Weights: `WindWeights::Height` (default) takes the branch and leaf weights from the height too,
-  for grass and cards without authoring; `WindWeights::VertexColor` reads them from `COLOR_0`
-  (red branch, green leaf flutter, blue a phase offset), the asset-side hierarchy of trees
-  (trunk weight 0, branch tips 1). The colour is then data and no longer tints the base colour;
-  its alpha still does. `FoliageWind::grass(h)` and `FoliageWind::tree(h)` are starting points.
+  for grass and cards without authoring. Trees carry the asset-side hierarchy (trunk weight 0,
+  branch tips 1) per vertex: `WindWeights::Attribute` (#312) reads it from its own attribute,
+  `MeshData::wind`, and leaves `COLOR_0` a tint; `WindWeights::VertexColor` reads it from
+  `COLOR_0`, which is then data and no longer tints the base colour (its alpha still does).
+  `FoliageWind::grass(h)` and `FoliageWind::tree(h)` (attribute weights) are starting points.
+- The attribute's contract: glTF `_WIND`, VEC4 of UNSIGNED_BYTE, normalized, one per vertex:
+  the branch weight, the leaf flutter weight, a phase offset (0 to 1, desynchronising branches)
+  and a spare byte, as asset-tooling's tree kits write it (asset-tooling#987). On the GPU it is
+  four more bytes in the surface vertex stream (location 7, `Unorm8x4`); a mesh without it reads
+  zeros and moves on the main bend alone, and compact meshes have none (`add_compact_mesh`
+  refuses a mesh with it). `examples/support/kit.rs` reads it (the `gltf` crate's `extras`
+  feature names it `Semantic::Extras("WIND")`).
 
 `wind::displace` is the CPU reference of `lit.wgsl`'s `wind_displace` and three-lighting's
 `windDisplace` (`tests/wind.rs` and `wind.test.js` check both against the same vectors). Normals
@@ -65,12 +73,17 @@ their row's origin, not the mesh's: wind is meant for plain and skinned meshes.
 
 three-lighting: `lighting.wind = { direction: [x, z], strength, gustStrength, gustSpacing,
 gustSpeed }` with `lighting.time`, and `new LitMaterial({ wind: { sway, height, branch, flutter,
-weights: 'height' | 'vertexColor' } })` (`grassWind(h)`, `treeWind(h)`); the main pass and the
-cascade, spot and point shadows move alike. Its unsupported SSAO has nothing to move.
+weights: 'height' | 'vertexColor' | 'attribute' } })` (`grassWind(h)`, `treeWind(h)`); the main
+pass and the cascade, spot and point shadows move alike. `'attribute'` reads the geometry's
+`_wind` attribute (GLTFLoader's name for `_WIND`; normalized `Uint8Array`, 4 a vertex), zero where
+it has none. Its unsupported SSAO has nothing to move.
 
 No Bevy counterpart: the oracle's scenarios still pass unchanged (frames without wind are
 byte-identical), and `tests/wind.rs` checks that still air changes nothing, that wind moves the
-lit pass and a shadow whose caster is out of view, and that the SSAO prepass moves along.
+lit pass and a shadow whose caster is out of view, and that the SSAO prepass moves along; and,
+for `Attribute`, that a card moves in all three exactly as the same card with those weights in
+its colour under `VertexColor` while keeping its tint, and stays on the main bend without the
+attribute. `wind.test.js` checks the same on WebGL 2.
 
 Cost, `cargo run --release --example foliage -- --wind` (30 000 grass tufts and 60 trees with
 9 600 leaf cards at 1920×1080, RTX 3060 Ti, median GPU ms over 300 frames):

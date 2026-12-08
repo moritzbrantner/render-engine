@@ -718,6 +718,8 @@ export class LitMaterial extends ShaderMaterial {
     // Foliage wind (#273): the vertices move in Lighting.wind.
     if (plant) defines.LIT_WIND = '';
     if (plant?.weights === 'vertexColor') defines.LIT_WIND_VERTEX_COLOR = '';
+    // From the geometry's `_wind` attribute (#312): the colour keeps tinting.
+    if (plant?.weights === 'attribute') defines.LIT_WIND_ATTRIBUTE = '';
     if (wear) {
       if (!(wear.kind in WEAR_KINDS)) throw new Error(`unknown wear kind ${wear.kind}`);
       if (!wear.mask) throw new Error('wear needs its mask');
@@ -794,8 +796,8 @@ export class LitMaterial extends ShaderMaterial {
       alphaToCoverage: alphaMode === 'alphaToCoverage',
       forceSinglePass: true,
     });
-    // Attributes the mesh does not have: no tangents, white vertex colours, no fade.
-    this.defaultAttributeValues = { ...this.defaultAttributeValues, tangent: [0, 0, 0, 0], color: [1, 1, 1, 1], instanceFade: [1] };
+    // Attributes the mesh does not have: no tangents, white vertex colours, no fade, no wind weights.
+    this.defaultAttributeValues = { ...this.defaultAttributeValues, tangent: [0, 0, 0, 0], color: [1, 1, 1, 1], instanceFade: [1], _wind: [0, 0, 0, 0] };
     this.isLitMaterial = true;
     this.toneMapped = false;
     this.instanceFade = Boolean(instanceFade);
@@ -1606,6 +1608,10 @@ export class Lighting {
           if (material.wind.weights === 'vertexColor') {
             m.defines.LIT_WIND_VERTEX_COLOR = '';
             m.defaultAttributeValues = { ...m.defaultAttributeValues, color: [1, 1, 1, 1] };
+          }
+          if (material.wind.weights === 'attribute') {
+            m.defines.LIT_WIND_ATTRIBUTE = '';
+            m.defaultAttributeValues = { ...m.defaultAttributeValues, _wind: [0, 0, 0, 0] };
           }
           m.uniforms.windMaterial = material.uniforms.windMaterial;
           m.uniforms.windFrame = this.uniforms.windFrame;

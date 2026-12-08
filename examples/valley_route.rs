@@ -466,7 +466,7 @@ struct Storage {
 }
 
 impl Storage {
-    /// The engine's bytes for `mesh`: 64 a vertex (16 compact) and 4 an index.
+    /// The engine's bytes for `mesh`: 68 a vertex (16 compact) and 4 an index.
     fn bytes(self, mesh: &MeshData) -> u64 {
         mesh.positions.len() as u64 * self.vertex_bytes()
             + self.index_bytes(mesh.positions.len(), mesh.indices.len())
@@ -485,7 +485,7 @@ impl Storage {
     }
 
     fn vertex_bytes(self) -> u64 {
-        if self.quantum.is_some() { 16 } else { 64 }
+        if self.quantum.is_some() { 16 } else { 68 }
     }
 
     fn add(self, world: &mut World, mesh: &MeshData) -> MeshId {
@@ -1171,7 +1171,7 @@ fn main() {
 }
 
 /// Per cluster of a hierarchy: its bounds, its parent's and the bytes it would hold as a page of
-/// its own (its indices and the vertices they use, at the engine's 64 bytes a vertex).
+/// its own (its indices and the vertices they use, at the engine's 68 bytes a vertex).
 fn pages(data: &ClusterMeshData, storage: Storage) -> Vec<(LodBounds, Option<LodBounds>, u64)> {
     data.clusters
         .iter()

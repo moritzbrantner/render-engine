@@ -127,8 +127,9 @@ Two modes: **before** is what consumers draw today: asset-tooling's meadow-kit c
 (2 × 1 m, on a jittered 1.6 m lattice kept by the same coverage, kit LOD at 40 m, cut off at
 60 m) and the kit trees with their kit materials (masked, still, hard LOD switches). **After** is
 the grass field on worldgen's per-species coverage and the same trees with alpha-to-coverage,
-translucency (#274), wind (#273, height weights: the kits' `COLOR_0` is a tint), back-face
-normals kept (#278), a tint per individual and dithered LOD cross-fades (#277).
+translucency (#274), wind (#273; by the kits' `_WIND` weights where a kit has them, #312, else by
+height: their `COLOR_0` is a tint), back-face normals kept (#278), a tint per individual and
+dithered LOD cross-fades (#277).
 
 ```sh
 bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow

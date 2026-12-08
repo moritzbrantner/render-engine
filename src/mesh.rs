@@ -30,6 +30,11 @@ pub struct MeshData {
     pub joints: Vec<[u16; 4]>,
     /// `WEIGHTS_0`: one weight per joint index; one per position when `joints` is set.
     pub weights: Vec<Vec4>,
+    /// `_WIND` (#312; VEC4, UNSIGNED_BYTE, normalized): the foliage wind's weights for
+    /// [`WindWeights::Attribute`](crate::wind::WindWeights::Attribute): the branch weight, the
+    /// leaf flutter weight and a phase (0 to 1, as 0 to 255), and a spare byte. Empty reads as
+    /// zeros: the plant moves on its main bend alone.
+    pub wind: Vec<[u8; 4]>,
     pub indices: Vec<u32>,
 }
 
