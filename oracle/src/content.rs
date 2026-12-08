@@ -293,6 +293,8 @@ impl Assets {
                         .read_weights(0)
                         .map(|w| w.into_f32().map(Vec4::from).collect())
                         .unwrap_or_default(),
+                    // The props carry no foliage wind weights (`_WIND`, #312).
+                    wind: Vec::new(),
                     indices: r.read_indices().expect("indexed").into_u32().collect(),
                 };
                 let m = prim.material();
