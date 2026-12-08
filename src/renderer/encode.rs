@@ -89,15 +89,32 @@ impl<'a> SceneDraws<'a> {
         shadow: bool,
         index: impl Fn(&Draw) -> usize,
     ) {
+        self.draw_kept(
+            pass,
+            pipelines,
+            draws,
+            |d| phases.contains(&d.phase),
+            shadow,
+            index,
+        );
+    }
+
+    /// [`Self::draw`] of the draws `keep` keeps.
+    fn draw_kept(
+        &self,
+        pass: &mut TrackedPass<'_, 'a, '_>,
+        pipelines: &'a LazyPipelines,
+        draws: Range<usize>,
+        keep: impl Fn(&Draw) -> bool,
+        shadow: bool,
+        index: impl Fn(&Draw) -> usize,
+    ) {
         let world = self.world;
         pass.bind_group(0, Some(self.frame_group), &[]);
         let (mut pipeline_bound, mut material_bound) = (None, None);
         // The mesh slab whose buffers are bound, and whether all its streams are.
         let mut slab_bound = None;
-        for d in self.viewport.draws[draws]
-            .iter()
-            .filter(|d| phases.contains(&d.phase))
-        {
+        for d in self.viewport.draws[draws].iter().filter(|d| keep(d)) {
             let pipeline = index(d);
             if pipeline_bound != Some(pipeline) {
                 // Still compiling in the background (#322): drawn from the frame it is ready.
@@ -162,15 +179,24 @@ impl<'a> SceneDraws<'a> {
         index: impl Fn(&Draw, Masked) -> usize,
         statistics: Option<&wgpu::QuerySet>,
     ) {
+        // A masked draw records both parts or, while either pipeline is still compiling in the
+        // browser (#322), neither: its depth alone would hide what is behind it.
+        let both_ready = |d: &Draw| {
+            d.phase != Phase::Mask
+                || !self.asynchronous
+                || [Masked::Depth, Masked::Shade]
+                    .into_iter()
+                    .all(|part| pipelines.ready(index(d, part), true).is_some())
+        };
         if let Some(q) = statistics {
             pass.raw().begin_pipeline_statistics_query(q, 2);
         }
         let draws = self.viewport.main_draws.clone();
-        self.draw(
+        self.draw_kept(
             pass,
             pipelines,
             draws.clone(),
-            Phase::Mask..Phase::Water,
+            |d| d.phase == Phase::Mask && both_ready(d),
             false,
             |d| index(d, Masked::Depth),
         );
@@ -178,11 +204,11 @@ impl<'a> SceneDraws<'a> {
             pass.raw().end_pipeline_statistics_query();
             pass.raw().begin_pipeline_statistics_query(q, 0);
         }
-        self.draw(
+        self.draw_kept(
             pass,
             pipelines,
             draws,
-            Phase::Opaque..Phase::Water,
+            |d| d.phase < Phase::Water && both_ready(d),
             false,
             |d| index(d, Masked::Shade),
         );
