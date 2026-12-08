@@ -45,6 +45,8 @@ all = { level = "warn", priority = -1 }
 render-engine-kits = { path = "kits" }
 # `examples/sampling.rs` transcodes its kit maps itself; the examples write PNGs and JSON reports.
 basisu = "=0.1.0"
+# `examples/kit_review.rs` only (#348): the oracle's FLIP of each level against full detail.
+nv-flip = "=0.1.2"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 serde_json = "=1.0.157"
 # `examples/material_bench.rs --emit-glsl` only (#214): the GPU generation prototype's WGSL as
