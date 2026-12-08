@@ -154,7 +154,7 @@ for (const workers of [0, 2]) {
   });
 }
 
-test('the workers draw what the main thread draws, in the same order', async () => {
+test('the workers draw what the main thread draws', async () => {
   const view = { ...fixture.view, maxBlades: 1e9 };
   const cam = camera(fixture.eye, [0, 0, 0]);
   const fields = [0, 3].map((workers) => new GrassField({ species: fixture.species, view, budgetMs: Infinity, workers }));
@@ -162,25 +162,23 @@ test('the workers draw what the main thread draws, in the same order', async () 
     field.addTile(fixture.tile);
     await settle(field, cam);
   }
-  // Each square's blades, as drawn: the same arrays, though placed in bands of other sizes.
-  const squares = fields.map((f) => f.children.filter((m) => m.visible).map((m) => m.geometry));
-  expect(squares[0].length).toBe(squares[1].length);
-  expect(squares[0].length).toBeGreaterThan(4);
-  const byOrigin = (gs) => new Map(gs.map((g) => [`${g.attributes.grassRoot.array[0]},${g.attributes.grassRoot.array[2]}`, g]));
-  const [main, workers] = squares.map(byOrigin);
-  let compared = 0;
-  for (const [key, a] of main) {
-    const b = workers.get(key);
-    expect(b).toBeDefined();
-    expect(b.instanceCount).toBe(a.instanceCount);
-    for (const name of ['grassRoot', 'grassData', 'grassWind']) {
-      const size = a.attributes[name].itemSize;
-      const [x, y] = [a.attributes[name].array, b.attributes[name].array];
-      for (let i = 0; i < a.instanceCount * size; i++) if (x[i] !== y[i]) throw new Error(`${name} ${key} differs at ${i}`);
+  // Every blade drawn, packed as stored: the same, though placed in bands (and kept over pages)
+  // of other sizes.
+  const blades = fields.map((f) => {
+    const all = new Map();
+    for (const m of f.children.filter((m) => m.visible)) {
+      const { grassRoot, grassData, grassWind } = m.geometry.attributes;
+      for (let i = 0; i < m.geometry.instanceCount; i++) {
+        const r = grassRoot.array.subarray(i * 4, i * 4 + 4);
+        all.set(`${grassData.array[i * 4 + 3] & 3},${r[0]},${r[2]}`, [...r, ...grassData.array.subarray(i * 4, i * 4 + 4), grassWind.array[i]].join());
+      }
     }
-    compared += a.instanceCount;
-  }
-  console.log(JSON.stringify({ squares: main.size, compared }));
+    return all;
+  });
+  expect(blades[0].size).toBeGreaterThan(1000);
+  expect(blades[1].size).toBe(blades[0].size);
+  for (const [key, packed] of blades[0]) expect(blades[1].get(key)).toBe(packed);
+  console.log(JSON.stringify({ blades: blades[0].size, meshes: fields.map((f) => f.children.filter((m) => m.visible).length) }));
   for (const f of fields) f.dispose();
 });
 
