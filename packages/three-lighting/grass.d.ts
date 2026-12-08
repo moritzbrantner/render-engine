@@ -124,14 +124,17 @@ export interface GrassWork {
   drawn: number;
   /** Blade instances drawn, near (15 vertices) and far (7); the shader drops those not kept. */
   blades: { near: number; far: number };
-  /** Candidates placed, and tested, this update. */
+  /** Candidates placed (on the workers: appended), and tested, this update. */
   placed: number;
   tested: number;
-  /** Squares in view still waiting to be placed (beyond `budgetMs`). */
+  /** Squares in view still short of the blades their nearest point keeps (waiting or being placed). */
   pending: number;
   /** Blades kept by all squares. */
   cached: number;
-  /** Main-thread milliseconds of the update, and of its placing. */
+  /** Workers placing the blades (0: the main thread does, within `budgetMs`), and their jobs in flight. */
+  workers: number;
+  jobs: number;
+  /** Main-thread milliseconds of the update, and of its placing (or appending the workers' blades). */
   ms: number;
   placeMs: number;
 }
@@ -139,13 +142,22 @@ export interface GrassWork {
 /**
  * Procedural grass on WebGL 2 (render-engine `World::set_grass_species`, `World::add_grass_tile`,
  * `Viewport::set_grass`): add it to the scene, give it species and tiles in world coordinates,
- * and call `update(camera, height)` each frame before `Lighting.render`, which lights it.
+ * and call `update(camera, height)` each frame before `Lighting.render`, which lights it. The
+ * blades are placed in a small pool of module workers (#333, `grass-worker.js` beside this module),
+ * nearest squares and those ahead first, or on the main thread where workers are unavailable.
  */
 export class GrassField extends Group {
-  constructor(options?: { species?: readonly Partial<GrassSpeciesParams>[]; view?: GrassViewParams; budgetMs?: number });
+  constructor(options?: {
+    species?: readonly Partial<GrassSpeciesParams>[];
+    view?: GrassViewParams;
+    /** Main-thread milliseconds each `update` may spend placing (without workers) or appending blades; 4. */
+    budgetMs?: number;
+    /** Module workers placing the blades: by default a quarter of the cores, 1 to 4; 0 places them on the main thread. */
+    workers?: number;
+  });
   readonly isGrassField: true;
   view: GrassViewParams;
-  /** Main-thread milliseconds each `update` may spend placing blades (at least one square). */
+  /** Main-thread milliseconds each `update` may spend placing (without workers) or appending blades (at least one square). */
   budgetMs: number;
   /** Frames a square out of view keeps its blades. */
   keepFrames: number;
@@ -159,5 +171,11 @@ export class GrassField extends Group {
   removeTile(handle: number): void;
   /** This frame's grass for `camera` drawing `height` pixels high. */
   update(camera: Camera, height: number): void;
+  /**
+   * Resolves once the workers have placed what the squares in view at the last `update` need (the
+   * next `update` appends and draws it, within `budgetMs`); at once without workers. For tests,
+   * captures and benchmarks.
+   */
+  settled(): Promise<void>;
   dispose(): void;
 }

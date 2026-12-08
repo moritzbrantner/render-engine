@@ -260,19 +260,35 @@ squares (0.05–0.4 ms of GPU placement).
 WebGL 2 has no compute shaders, so three-lighting's `GrassField` splits the placement in two
 ([API](consumer-integration.md#procedural-grass-298)):
 
-- **On the main thread**, per 8 m square of each tile (the squares `prepare` culls), what does not
+- **On the CPU**, per 8 m square of each tile (the squares `prepare` culls), what does not
   depend on the eye: the same lattice, levels, ranks, coverage, edge noise, clumps, heights,
   facing, lean, tone and dryness as `grass::place`, in f32 where it decides a blade's cell and
-  root (`placeGrass` is the reference itself in JavaScript). A square keeps its blades in the
-  order of their *share*, rank over coverage × tuft: a blade is kept where the distance's share
-  of blades (`grass::distance_density`) is at least its own, so every eye keeps a prefix of that
-  order, and thinning with distance is drawing fewer of them. A square draws the prefix its
-  nearest point keeps and places more (the blades between what it has and twice what it needs,
-  appended in order) only when the camera comes close enough to need them; receding, it lets
-  them go, and out of view for `keepFrames` (120) it frees them. Placing runs within `budgetMs`
-  (4 ms) an update, nearest squares first, each square's job resumable row by row and no larger
-  than the budget can append; a square still being placed draws what it has, a coarser thinning
-  of itself.
+  root (`placeGrass` is the reference itself in JavaScript, `grass-place.js`). A square keeps its
+  blades in the order of their *share*, rank over coverage × tuft: a blade is kept where the
+  distance's share of blades (`grass::distance_density`) is at least its own, so every eye keeps
+  a prefix of that order, and thinning with distance is drawing fewer of them. A square draws the
+  prefix its nearest point keeps and places more (the blades between what it has and twice what
+  it needs, appended in order) only when the camera comes close enough to need them; receding, it
+  lets them go, and out of view for `keepFrames` (120) it frees them. A square still being
+  placed draws what it has, a coarser thinning of itself.
+- **Off the main thread** (#333): the placing runs in a small pool of module workers
+  (`grass-worker.js`; `workers`, by default a quarter of the cores, 1 to 4), which keep a copy of
+  each tile (sent once, transferred) and the noise and clump lattices of the squares they placed
+  last. Every update orders the squares in view nearest first, a square ahead in the camera's
+  heading (where it went since the last update, else where it looks) counting as up to 30 %
+  nearer, and the workers take the next squares from that queue as each job comes back, between
+  updates too, two jobs a worker (one running, one waiting). A job places a band of each of up to
+  16 squares' shares, about 8 192 blades in all and at most that many a square, so far squares
+  share a message and a near square fills in over a few jobs. The bands come back packed (the
+  36-byte blades) in transferred arrays, which the next `update` appends and three.js uploads, so
+  the main thread only culls, appends, uploads and draws. A square keeps its blades over a page or
+  a few that never grow, each its own mesh, so a blade is uploaded once (a grown array is a new
+  buffer three.js uploads whole). Jobs still waiting whose squares all left the view are cancelled
+  (a running one finishes, and its blades are kept); bands of a square freed, a tile removed or
+  species changed meanwhile are dropped. Where workers are unavailable (`workers: 0`, no
+  `Worker`, or one failing to load, say a bundler that left the module out: the field warns
+  once), the main thread places within `budgetMs` (4 ms) an update, each square's job resumable
+  row by row and no larger than the budget can append.
 - **On the GPU**, per blade vertex: the rest of `grass_place.wgsl` (the share against the
   distance's at the blade's own distance, the frustum, growing in, the far fade, the 1.2 px width
   floor, the wind's bend from the gust field, the near-to-far morph, at render-engine's stored
@@ -310,23 +326,86 @@ On WebGL 2 the grass costs 1.35–2× its native GPU time near the ground (more 
 prefix a square keeps at its nearest point, every blade of a square the frustum cuts; and the
 lighting through ANGLE) and up to 1.3× from above; the frames are within 0.0–1.4 steps of the
 native ones on average, the differences being single near blades, whose sway phases are stored
-at 10 and 11 bits.
+at 10 and 11 bits. Placed in workers (#333), the frames draw the same blades, with the same
+differences against the native ones.
 
-The main thread, steady (nothing to place): `update` 0.0–0.1 ms (the browser's timer resolution).
-Placing, in Chromium's V8 (`run.mjs`'s walk: the field from cold, the camera walking at 5 m/s
-for 10 s at 60 updates a second, `budgetMs` 4):
+The main thread, steady (nothing to place): `update` 0.0–0.1 ms (the browser's timer resolution),
+`update` and the frame's render 0.4–1.8 ms.
 
-| View | updates until all in view is placed | `update` ms median / p95 / max / mean | blades placed a second | blades kept |
-| --- | --- | --- | --- | --- |
-| high | not within 600 | 4.3 / 5.8 / 7.8 / 4.4 | 112 000 | 601 000 |
-| medium | 322 | 4.1 / 5.3 / 6.9 / 3.7 | 129 000 | 665 000 |
-| low | 88 | 0.7 / 4.7 / 6.1 / 1.9 | 69 000 | 288 000 |
+### Placing off the main thread (#333)
 
-Placing costs 1.7–2.4 µs of an update a blade placed in V8 (culling and the candidates it tests
-included). At `HIGH` the walk outpaces it in this dense meadow: squares ahead draw a coarser
-thinning of themselves until they catch up. Memory: 36 bytes a kept blade on the GPU
-and as much in JavaScript (three keeps the arrays to append to), 22 MB each for the `HIGH`
-walk's 601 000 blades (10 MB on low); the tiles themselves stay on the CPU.
+`run.mjs` then times the placing as a page's frame loop meets it: 60 frames a second of wall time,
+the frame rendered every frame and the page yielding between frames, so the workers' answers come
+in as they would. Per view, from cold (every square freed): the time until every square in each
+pose's view has what its nearest point keeps, the camera still; then a walk (5 m/s) and a flight
+(15 m/s, 4 m higher) from the meadow pose for 10 s, counting after the first second the squares
+in view still short of blades each frame. Before: three-lighting as on `main` at `2a55ba8`, placing on
+the main thread within `budgetMs` (4 ms; `GRASS_PACKAGE`). After: 4 workers (16 cores), before the
+squares kept their blades in pages (a third round with the pages, below, is within these). RTX 3060 Ti,
+Chromium 159 on ANGLE's Vulkan, 2026-12-08, the machine loaded by other sessions (load 25–45 on 16
+cores); two alternating rounds each, both shown.
+
+| View | Pose | new view filled, before → after (s) |
+| --- | --- | --- |
+| high | meadow | 11.35, 10.44 → 0.84, 0.91 |
+| high | close | 7.36, 7.71 → 0.67, 0.71 |
+| high | elevated | 2.67, 2.67 → 0.30, 0.24 |
+| medium | meadow | 4.42, 4.30 → 0.49, 0.39 |
+| medium | close | 3.50, 3.52 → 0.45, 0.35 |
+| medium | elevated | 0.97, 0.95 → 0.09, 0.11 |
+| low | meadow | 1.70, 1.65 → 0.27, 0.25 |
+| low | close | 1.34, 1.37 → 0.14, 0.32 |
+| low | elevated | 0.20, 0.22 → 0.04, 0.08 |
+
+| View | Move | squares waiting per frame, median of in view (mean share): before → after | `update` ms median / p95: before → after | frame CPU ms median / p95: before → after | blades kept at the end: before → after |
+| --- | --- | --- | --- | --- | --- |
+| high | walk | 189, 188 of 191 (99 %) → 4, 4 (2 %) | 4.4 / 6.7, 4.4 / 7.4 → 0.8 / 2.6, 0.9 / 3.7 | 5.6 / 8.7, 5.4 / 9.1 → 3.4 / 8.1, 3.8 / 9.8 | 350 000, 440 000 → 1 240 000, 1 232 000 |
+| high | flight | 169, 169 of 170 (100 %) → 8, 8 (6–7 %) | 4.4 / 7.2, 4.4 / 6.9 → 1.4 / 4.2, 1.3 / 3.8 | 5.4 / 9.5, 5.4 / 8.3 → 5.2 / 13.1, 4.6 / 10.9 | 223 000, 221 000 → 1 643 000, 1 645 000 |
+| medium | walk | 110, 109 of 114 (94–96 %) → 3, 3 (3 %) | 4.3 / 6.4, 4.4 / 7.6 → 0.5 / 3.1, 0.5 / 2.5 | 5.4 / 7.9, 5.4 / 8.8 → 2.5 / 7.4, 2.2 / 6.0 | 546 000, 588 000 → 657 000, 662 000 |
+| medium | flight | 111, 111 of 112 (99 %) → 6, 8 (7 %, 24 %) | 4.3 / 7.7, 4.3 / 6.8 → 0.9 / 3.5, 0.8 / 4.4 | 5.2 / 8.9, 5.3 / 8.1 → 4.3 / 10.4, 2.8 / 12.7 | 237 000, 222 000 → 983 000, 1 009 000 |
+| low | walk | 0, 0 of 57 (11–12 %) → 2, 3 (3 %, 11 %) | 4.2 / 6.7, 4.2 / 6.6 → 0.4 / 2.1, 0.3 / 3.9 | 5.1 / 8.6, 5.1 / 8.5 → 2.2 / 6.3, 1.5 / 17.4 | 298 000, 297 000 → 281 000, 288 000 |
+| low | flight | 53, 53 of 56 (88–90 %) → 4, 6 (9 %, 18 %) | 4.3 / 6.7, 4.3 / 6.4 → 0.6 / 3.4, 0.4 / 4.8 | 5.3 / 8.1, 5.3 / 7.8 → 2.9 / 7.6, 1.8 / 15.3 | 283 000, 285 000 → 514 000, 516 000 |
+
+A new view fills 6–15× sooner, and in motion the field keeps up: a few squares at the edge of
+the view wait (those just come into it or nearer than last frame) instead of nearly all, and the
+squares hold 3–7× the blades on the move. The main thread's `update` falls from the 4 ms budget
+to under 1.5 ms (median), appending the bands (0.1–0.8 ms) and culling, and the frame's CPU by
+1–3 ms. Its p95 rises by up to 4 ms while a view fills: three.js uploads the appended blades
+(bufferSubData, and a new page's buffer when a square fills one) at ten times the old rate.
+Where a frame budget is tight, `budgetMs` caps the appending per update. Four workers placed the
+meadow pose's 1.04 million blades in 0.84–0.91 s and the close pose's 1.28 million in 0.67–0.71 s,
+1.1–1.9 million blades a second, about 2–3 µs a blade on each worker of the loaded machine (the
+main thread took 1.7–2.4 µs). With the pages, a third round: new views at `HIGH` filled in
+1.01 / 0.74 / 0.27 s, 2–8 % of the squares waited in motion, `update` 0.4–1.2 ms (median).
+
+Memory: 36 bytes a kept blade on the GPU and as much in JavaScript (three keeps the arrays to
+append to), 45 MB each for the `HIGH` walk's 1.24 million blades, plus the pages' spare room (a
+new page has room for what its square should still get, at most 4× what it will have); each worker keeps a copy of
+the tiles (here 64 tiles of 33² samples, 0.5 MB) and the lattices of its last 64 squares (up to
+about 4 MB).
+
+### worldgen's river route (#333)
+
+worldgen's flight (`apps/web-three/scripts/river-route.py`, WebGL 2 lane, worldgen `a0951f9`
+with this three-lighting's grass files swapped into its `node_modules` for the run, the WebGPU
+lane not built), Chromium 159 at 1920×1080, the same machine and load. As the script runs it,
+the frame rate uncapped and one route frame a frame, the 30 s route flew at 1.9–2× real time
+before and 2.8–3.5× after; with the script's two frame-rate flags dropped, at 60 Hz.
+
+| | uncapped, before (3 runs) → after (3 runs, the last with the pages) | 60 Hz, before → after (with the pages) |
+| --- | --- | --- |
+| flight CPU ms p50 / p95 | 7.2–7.5 / 9.8–11.0 → 2.7–3.2 / 9.7–10.6 | 7.3 / 10.6 → 5.1 / 11.6 |
+| flight's longest frame (ms) | 55–117 → 132 (290–398 before the pages) | 103 → 137 |
+| squares in view still short of blades: median (mean share) | 68 of 69 (84 %) → 52–60 of 69 (63–67 %) | 68 of 69 (89 %) → 59 of 69 (67 %) |
+| a still's view filled (s): `low`, `downstream`, `water`, `grass`, `rock`, `landscape` | 5.7–5.8, 15.2–16.4, 10.2–12.1, 21.4–25.1, 15.1–20.4, 13.5–17.0 → 0.8–0.9, 2.3–4.7, 1.8–2.9, 4.1–5.9, 3.2–4.5, 3.5–4.1 | 12.0, 30.8, 20.6, 43.2, 36.0, 30.7 → 1.4, 3.1, 2.5, 4.4, 3.8, 3.7 |
+
+A still's view fills 3–10× sooner, and the flight's main-thread CPU falls by 2–5 ms (p50).
+In motion the field catches up where the route slows (at its end 0–5 of 40–50 squares wait
+after, 24–34 before, at 60 Hz), but over its fast middle the four workers are busy throughout
+and most squares still trail what their nearest point keeps, a coarser thinning of itself;
+`workers` raises the pool where cores are free. The squares' growing arrays made the flight's
+worst frames longer at first (1 581 grown arrays, 1.1 GB of new buffers in 12 s): the pages
+bring them back to the before runs' range.
 
 ## Against the references
 

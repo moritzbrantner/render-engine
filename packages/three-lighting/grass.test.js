@@ -1,8 +1,9 @@
 // Procedural grass on WebGL 2 (#304, render-engine `grass`, #298): `placeGrass` keeps the blades
 // render-engine's CPU reference keeps (tests/fixtures/grass/place.json, written by tests/grass.rs),
-// a GrassField's squares hold and draw exactly those blades as the camera moves, and in headless
-// Chromium (SwiftShader) the field draws, bends in the wind, stands still in still air and leaves
-// a scene without grass as it was.
+// a GrassField's squares hold and draw exactly those blades as the camera moves, placed on the main
+// thread or in its module workers alike (#333), and in headless Chromium (SwiftShader) the field,
+// placed in workers served as they are, draws, bends in the wind, stands still in still air and
+// leaves a scene without grass as it was.
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
@@ -99,44 +100,166 @@ function camera(eye, target) {
   return c;
 }
 
-test('a field’s squares draw the reference’s blades as the camera comes and goes', () => {
-  const view = { ...fixture.view, maxBlades: 1e9 };
-  const field = new GrassField({ species: fixture.species, view, budgetMs: Infinity });
-  field.addTile(fixture.tile);
-  // From far off towards the tile and back: squares extend their blades, then let them go.
-  const target = [0, 0, 0];
-  const path = [[-28, 4, 2], [-20, 3, 2], [-16, 2.2, 2], fixture.eye, [-16, 2.2, 2], [-28, 4, 2]];
-  const cached = [];
-  for (const eye of path) {
-    field.update(camera(eye, target), 64);
-    const ours = drawn(field, eye, view);
-    // The reference's blades with this eye, roots in f32 like the stored ones.
-    const reference = placeGrass(fixture.tile, fixture.species, view, eye);
-    let missing = 0;
-    for (const b of reference) {
-      const k = `${b.species},${Math.fround(b.root[0])},${Math.fround(b.root[2])}`;
-      if (!ours.has(k)) missing++;
-    }
-    const extra = ours.size - (reference.length - missing);
-    cached.push(field.work.cached);
-    expect(field.work.pending).toBe(0);
-    // The stored share (f32) and height (16 bits) may move a blade across its threshold or the
-    // 4 mm it needs to be drawn: a few per mille.
-    console.log(JSON.stringify({ eye, reference: reference.length, missing, extra, cached: field.work.cached }));
-    expect(missing * 1000).toBeLessThanOrEqual(reference.length * 3);
-    expect(Math.abs(extra) * 1000).toBeLessThanOrEqual(reference.length * 3);
+/** An update that places everything in view: on the workers, then appended; or at once. */
+async function settle(field, cam) {
+  field.update(cam, 64);
+  for (let k = 0; k < 50 && field.work.pending > 0; k++) {
+    await field.settled();
+    field.update(cam, 64);
   }
-  // Coming closer places more; back far off, the squares let go of what that view no longer needs.
-  expect(cached[3]).toBeGreaterThan(4 * cached[0]);
-  expect(cached[5]).toBeLessThan(cached[3] / 2);
-  // Beyond the view's distance, and out of view, for longer than `keepFrames`: nothing is kept.
-  // Out of view for long enough, squares free everything.
-  field.keepFrames = 0;
-  field.update(camera([-60, 6, 2], [-120, 0, 2]), 64);
-  field.update(camera([-60, 6, 2], [-120, 0, 2]), 64);
+}
+
+// On the main thread (`workers: 0`, as where workers are unavailable) and on the workers (#333).
+for (const workers of [0, 2]) {
+  test(`a field’s squares draw the reference’s blades as the camera comes and goes (${workers} workers)`, async () => {
+    const view = { ...fixture.view, maxBlades: 1e9 };
+    const field = new GrassField({ species: fixture.species, view, budgetMs: Infinity, workers });
+    field.addTile(fixture.tile);
+    // From far off towards the tile and back: squares extend their blades, then let them go.
+    const target = [0, 0, 0];
+    const path = [[-28, 4, 2], [-20, 3, 2], [-16, 2.2, 2], fixture.eye, [-16, 2.2, 2], [-28, 4, 2]];
+    const cached = [];
+    for (const eye of path) {
+      await settle(field, camera(eye, target));
+      expect(field.work.workers).toBe(workers);
+      const ours = drawn(field, eye, view);
+      // The reference's blades with this eye, roots in f32 like the stored ones.
+      const reference = placeGrass(fixture.tile, fixture.species, view, eye);
+      let missing = 0;
+      for (const b of reference) {
+        const k = `${b.species},${Math.fround(b.root[0])},${Math.fround(b.root[2])}`;
+        if (!ours.has(k)) missing++;
+      }
+      const extra = ours.size - (reference.length - missing);
+      cached.push(field.work.cached);
+      expect(field.work.pending).toBe(0);
+      // The stored share (f32) and height (16 bits) may move a blade across its threshold or the
+      // 4 mm it needs to be drawn: a few per mille.
+      console.log(JSON.stringify({ workers, eye, reference: reference.length, missing, extra, cached: field.work.cached }));
+      expect(missing * 1000).toBeLessThanOrEqual(reference.length * 3);
+      expect(Math.abs(extra) * 1000).toBeLessThanOrEqual(reference.length * 3);
+    }
+    // Coming closer places more; back far off, the squares let go of what that view no longer needs.
+    expect(cached[3]).toBeGreaterThan(4 * cached[0]);
+    expect(cached[5]).toBeLessThan(cached[3] / 2);
+    // Beyond the view's distance, and out of view, for longer than `keepFrames`: nothing is kept.
+    // Out of view for long enough, squares free everything.
+    field.keepFrames = 0;
+    field.update(camera([-60, 6, 2], [-120, 0, 2]), 64);
+    field.update(camera([-60, 6, 2], [-120, 0, 2]), 64);
+    expect(field.work.squares).toBe(0);
+    expect(field.work.cached).toBe(0);
+    expect(field.children.length).toBe(0);
+    field.dispose();
+  });
+}
+
+test('the workers draw what the main thread draws', async () => {
+  const view = { ...fixture.view, maxBlades: 1e9 };
+  const cam = camera(fixture.eye, [0, 0, 0]);
+  const fields = [0, 3].map((workers) => new GrassField({ species: fixture.species, view, budgetMs: Infinity, workers }));
+  for (const field of fields) {
+    field.addTile(fixture.tile);
+    await settle(field, cam);
+  }
+  // Every blade drawn, packed as stored: the same, though placed in bands (and kept over pages)
+  // of other sizes.
+  const blades = fields.map((f) => {
+    const all = new Map();
+    for (const m of f.children.filter((m) => m.visible)) {
+      const { grassRoot, grassData, grassWind } = m.geometry.attributes;
+      for (let i = 0; i < m.geometry.instanceCount; i++) {
+        const r = grassRoot.array.subarray(i * 4, i * 4 + 4);
+        all.set(`${grassData.array[i * 4 + 3] & 3},${r[0]},${r[2]}`, [...r, ...grassData.array.subarray(i * 4, i * 4 + 4), grassWind.array[i]].join());
+      }
+    }
+    return all;
+  });
+  expect(blades[0].size).toBeGreaterThan(1000);
+  expect(blades[1].size).toBe(blades[0].size);
+  for (const [key, packed] of blades[0]) expect(blades[1].get(key)).toBe(packed);
+  console.log(JSON.stringify({ blades: blades[0].size, meshes: fields.map((f) => f.children.filter((m) => m.visible).length) }));
+  for (const f of fields) f.dispose();
+});
+
+test('a field places on the main thread when its workers fail', async () => {
+  const view = { ...fixture.view, maxBlades: 1e9 };
+  const cam = camera(fixture.eye, [0, 0, 0]);
+  const reference = placeGrass(fixture.tile, fixture.species, view, fixture.eye).length;
+  const [Real, warn] = [globalThis.Worker, console.warn];
+  const warnings = [];
+  console.warn = (m) => warnings.push(m);
+  try {
+    // A worker that fails to load (a bundler that left it out), and one that cannot be made.
+    globalThis.Worker = class {
+      constructor() {
+        setTimeout(() => this.onerror?.({ message: 'not found' }), 5);
+      }
+      postMessage() {}
+      terminate() {}
+    };
+    const failing = new GrassField({ species: fixture.species, view, budgetMs: Infinity, workers: 2 });
+    failing.addTile(fixture.tile);
+    failing.update(cam, 64);
+    expect(failing.work.workers).toBe(2);
+    expect(failing.work.pending).toBeGreaterThan(0);
+    await failing.settled();
+    failing.update(cam, 64);
+    expect(failing.work.workers).toBe(0);
+    expect(failing.work.pending).toBe(0);
+    expect(drawn(failing, fixture.eye, view).size).toBeGreaterThan(reference * 0.99);
+    failing.dispose();
+    globalThis.Worker = class {
+      constructor() {
+        throw new Error('no workers here');
+      }
+    };
+    const none = new GrassField({ species: fixture.species, view, budgetMs: Infinity, workers: 2 });
+    none.addTile(fixture.tile);
+    none.update(cam, 64);
+    expect(none.work.workers).toBe(0);
+    expect(none.work.pending).toBe(0);
+    none.dispose();
+  } finally {
+    globalThis.Worker = Real;
+    console.warn = warn;
+  }
+  expect(warnings).toEqual(['GrassField: placing on the main thread (not found)', 'GrassField: placing on the main thread (no workers here)']);
+});
+
+test('jobs of squares that left the view, of a removed tile or of old species come to nothing', async () => {
+  const view = { ...fixture.view, maxBlades: 1e9 };
+  const near = camera(fixture.eye, [0, 0, 0]);
+  const away = camera(fixture.eye, [-120, 0, 2]);
+  const field = new GrassField({ species: fixture.species, view, budgetMs: Infinity, workers: 1 });
+  const tile = field.addTile(fixture.tile);
+  // Looking away at once: the jobs not yet started are cancelled (one already running is kept).
+  field.update(near, 64);
+  expect(field.work.jobs).toBeGreaterThan(0);
+  field.update(away, 64);
+  expect(field.work.squares).toBe(0);
+  await field.settled();
+  field.update(away, 64);
+  expect(field.work.jobs).toBe(0);
+  const kept = field.work.cached;
+  // A tile removed while its squares are being placed: nothing of it comes back.
+  field.update(near, 64);
+  field.removeTile(tile);
+  await field.settled();
+  field.update(near, 64);
   expect(field.work.squares).toBe(0);
   expect(field.work.cached).toBe(0);
   expect(field.children.length).toBe(0);
+  // New species while placing: the blades of the old ones are dropped, the new ones placed.
+  field.addTile(fixture.tile);
+  field.update(near, 64);
+  field.setSpecies(fixture.species.slice(0, 1));
+  await settle(field, near);
+  const reference = placeGrass(fixture.tile, fixture.species.slice(0, 1), view, fixture.eye);
+  const ours = drawn(field, fixture.eye, view);
+  expect([...ours.keys()].every((k) => k.startsWith('0,'))).toBe(true);
+  expect(Math.abs(ours.size - reference.length) * 1000).toBeLessThanOrEqual(reference.length * 3);
+  console.log(JSON.stringify({ kept, reference: reference.length, ours: ours.size }));
   field.dispose();
 });
 
@@ -150,7 +273,7 @@ const page = String.raw`<!doctype html>
 
   const luts = await loadToneMappingLuts();
   const fixture = await (await fetch('/tests/fixtures/grass/place.json')).json();
-  window.run = () => {
+  window.run = async () => {
     const [W, H] = [96, 64];
     const renderer = new THREE.WebGLRenderer({ canvas: document.createElement('canvas'), antialias: false });
     const target = new THREE.WebGLRenderTarget(W, H, { type: THREE.UnsignedByteType, colorSpace: THREE.SRGBColorSpace, depthBuffer: true });
@@ -186,6 +309,11 @@ const page = String.raw`<!doctype html>
     const empty = same(frame(1), bare);
     field.addTile(fixture.tile);
     field.update(camera, H);
+    // Placed in module workers served as they are (#333), then appended.
+    for (let k = 0; k < 50 && field.work.pending > 0; k++) {
+      await field.settled();
+      field.update(camera, H);
+    }
     const work = JSON.parse(JSON.stringify(field.work));
     lighting.wind = null;
     const grassy = frame(1);
@@ -240,6 +368,8 @@ test.skipIf(!browser)('the field draws, bends in the wind and stands still in st
   expect(r.error).toBe(0);
   expect(r.empty).toBe(true);
   expect(r.removed).toBe(true);
+  expect(r.work.workers).toBeGreaterThan(0);
+  expect(r.work.pending).toBe(0);
   expect(r.work.blades.near).toBeGreaterThan(1000);
   expect(r.work.blades.far).toBeGreaterThan(1000);
   expect(r.shows).toBeGreaterThan(4000);

@@ -1811,10 +1811,12 @@ in any order; `grass::place` is the CPU reference of the placement. The wind (`s
 the blades with the same gust field as `FoliageWind` materials. See [Vegetation](vegetation.md).
 
 On WebGL 2 (#304), three-lighting's `GrassField` draws the same blades. It has no compute pass,
-so it places them on the main thread, per 8 m square, keeping each square's blades until the
-camera comes close enough to need more, within a time budget per frame (a square still being
-placed draws a coarser thinning of itself meanwhile); the vertex shader shapes, bends and lights
-them as render-engine does. Tiles and species are the same data, in world coordinates:
+so it places them on the CPU, per 8 m square, keeping each square's blades until the camera comes
+close enough to need more (a square still being placed draws a coarser thinning of itself
+meanwhile); the vertex shader shapes, bends and lights them as render-engine does. The placing
+runs in a small pool of module workers (#333), nearest squares and those ahead first; the main
+thread only culls, appends the placed blades and draws. Tiles and species are the same data, in
+world coordinates:
 
 ```js
 import { GrassField, GrassSpecies, GrassView, grassGroundColor } from '@moritzbrantner/three-lighting';
@@ -1822,16 +1824,30 @@ import { GrassField, GrassSpecies, GrassView, grassGroundColor } from '@moritzbr
 const grass = new GrassField({ species: [GrassSpecies.MEADOW, GrassSpecies.SHORT], view: GrassView.HIGH });
 scene.add(grass);
 const tile = grass.addTile({ origin: [x0, z0], size: 32, samples: 33, heights, coverage, split: 'mainDiagonal' }); // coverage: samples² × 4 bytes
-// Each frame, before lighting.render: cull, place what is missing (grass.budgetMs, 4 by default), draw.
+// Each frame, before lighting.render: cull, append what the workers placed, queue what is missing, draw.
 grass.update(camera, drawingBufferHeight);
 lighting.render(renderer, scene, camera);
 // grass.removeTile(tile) when the chunk streams out; grass.view = GrassView.MEDIUM for a cheaper profile.
+// Before a capture: grass.update(camera, h); await grass.settled(); grass.update(camera, h).
 ```
 
 `lighting.wind` and `lighting.time` bend it, the sun's cascades shadow it (it casts none) and the
 fog covers it, as a `LitMaterial`. `placeGrass` is `grass::place` in JavaScript (the same blades,
 checked against `tests/fixtures/grass/place.json`); `grass.work` reports each update's squares,
-blades and main-thread time; `grassSupport(backend)` says where the blades are placed.
+those still short of blades (`pending`), blades, workers and main-thread time;
+`grassSupport(backend)` says where the blades are placed.
+
+The workers are `grass-worker.js` beside `grass.js`, created with `new Worker(new URL(
+'./grass-worker.js', import.meta.url), { type: 'module' })`: `vite build` bundles it with its
+imports, and a page serving the package unbundled serves it as it is (it imports only
+`grass-place.js`, no `three`). Vite 8's dev server finds it pre-bundled or not; Vite 7's only when
+the package is not pre-bundled (`optimizeDeps: { exclude: ['@moritzbrantner/three-lighting'] }`,
+as worldgen has for the LUTs): a copy Vite 7 pre-bundled looks for it beside the bundle in
+`.vite/deps`, misses, and the field warns and places on the main thread (checked with Vite 7.3.7
+and 8.4.1, dev and `vite build`, 2026-12-08). `new GrassField({ workers })` sets the pool's size (by default a
+quarter of the cores, 1 to 4); `workers: 0`, a browser without `Worker` or a worker that fails to
+load places on the main thread, within `budgetMs` (4 ms) an update, as before #333. With workers,
+`budgetMs` bounds the update's appending instead.
 
 ## Alpha-to-coverage foliage (#276)
 
