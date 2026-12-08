@@ -364,7 +364,13 @@ fn the_reference_fixture_matches_the_placement() {
     for r in 0..samples {
         for c in 0..samples {
             let p = origin + Vec2::new(c as f32, r as f32) * spacing;
-            heights.push(0.35 * (p.x * 0.21).sin() + 0.25 * (p.y * 0.17).cos() + 0.02 * p.x);
+            // Twisted cells split along the anti-diagonal (#308): the port must follow the split.
+            heights.push(
+                0.35 * (p.x * 0.21).sin()
+                    + 0.25 * (p.y * 0.17).cos()
+                    + 0.02 * p.x
+                    + 0.3 * (p.x * 0.9).sin() * (p.y * 0.8).sin(),
+            );
             // Meadow around a clearing of short grass, with an empty corner.
             let d = (p - Vec2::new(1.0, -1.0)).length();
             let open = ((d - 2.5) / 3.0).clamp(0.0, 1.0);
@@ -379,7 +385,7 @@ fn the_reference_fixture_matches_the_placement() {
         samples,
         heights,
         coverage,
-        split: TileSplit::MainDiagonal,
+        split: TileSplit::AntiDiagonal,
     };
     let species = [
         GrassSpecies {
@@ -409,6 +415,7 @@ fn the_reference_fixture_matches_the_placement() {
             "samples": tile.samples,
             "heights": tile.heights.iter().map(|&h| r(h)).collect::<Vec<_>>(),
             "coverage": tile.coverage.iter().flatten().collect::<Vec<_>>(),
+            "split": "antiDiagonal",
         },
         "species": species.iter().map(|s| json!({
             "density": s.density, "height": [r(s.height[0]), r(s.height[1])], "width": r(s.width),
@@ -463,4 +470,5 @@ fn the_reference_fixture_matches_the_placement() {
         &fixture["tile"]["heights"]
     ));
     assert_eq!(committed["tile"]["coverage"], fixture["tile"]["coverage"]);
+    assert_eq!(committed["tile"]["split"], fixture["tile"]["split"]);
 }
