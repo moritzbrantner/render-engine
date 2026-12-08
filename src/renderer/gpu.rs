@@ -73,6 +73,9 @@ pub(super) struct FrameUniform {
     pub(super) height_fog_glow: Vec4,
     pub(super) mist_count: UVec4,
     pub(super) mist: [Vec4; 3 * crate::height_fog::MAX_MIST_VOLUMES],
+    /// The mist grid (#301), while `mist_count.y` is 1: the distances (m) of its first and last
+    /// slice, and the render size (px).
+    pub(super) mist_grid: Vec4,
     /// The light shafts (#279): the inverse of `clip_from_world`; x steps, y how far (m) they
     /// march, z render pixels per marched texel, w 1 while they draw.
     pub(super) world_from_clip: Mat4,

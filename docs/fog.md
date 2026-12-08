@@ -24,7 +24,8 @@ directional_light_color, directional_light_exponent, volumes }))`:
   Bevy's filtered lookup), so mist glows towards the sun.
 
 Each lit fragment, water surface and fogged particle integrates the layer and the volumes along
-its view ray analytically (the exponential integral, split where the ray crosses the base; a
+its view ray analytically (the volumes once per frame into the [mist grid](#mist-grid-301) it
+samples; the exponential integral, split where the ray crosses the base; a
 quadratic for spheres; slab tests for boxes, two nested ones with a soft edge) and blends
 `color` in by `1 − e^-depth`. The height fog applies before the distance fog, and the sky's
 aerial perspective applies over both. As with the distance fog, the clear colour and the sky are
@@ -61,6 +62,49 @@ volumes about 0.15 (the soft box most: two slab tests) and the glow's single sha
 the glow skips the tap where its lobe is under 0.2 % of its peak.
 
 ![The foliage meadow on high without and with height fog and mist](fog/height-fog-high.jpg)
+
+### Mist grid (#301)
+
+Every lit fragment integrating every volume made the mist's cost grow with the volumes and the
+overdraw: at mmorpg's Wolfrun arch (mmorpg#1719), with grass and leaf cards several deep, it took
+about 2 ms of the lit pass. Now the volumes are integrated once per frame into a grid
+(`MistEvaluation::Grid`, the default; `renderer/mist_grid.rs`, `mist_grid.wgsl`):
+
+- **One compute pass** (`mist grid`) before the main pass: per tile of an even split of the view
+  (72 down, as many across as keeps them square: about 15 px at 1080p, the same angular size at
+  every resolution and render scale), the volumes' optical depth from the eye along the tile's
+  centre ray at 64 distances, quadratic between the nearest and the farthest volume's bounding
+  sphere, by the same `mist_depth` as before. It is an `Rgba16Float` texture, 4 slices a texel
+  and the 16 slice groups side by side (1.1 MiB at 16:9).
+- **Each fogged fragment** of the main view (lit, water, fogged particles) takes the volumes'
+  depth from it with one hardware-filtered sample (two where the slices around its distance
+  straddle a group): bilinear between tiles, linear between slices, none before the first slice
+  and all of it beyond the last. The layer stays analytic per fragment (and is skipped at zero
+  density), so frames without mist volumes are byte-identical. Water reflections, a mirrored
+  view, still integrate per fragment.
+- **The glow's shadow tap** is skipped where the light shafts march all of the ray (the
+  fragment lies within `shaft_distance`): the analytic glow there is exactly zero, so the frame
+  does not change.
+
+`Viewport::set_mist_evaluation(MistEvaluation::PerFragment)` keeps the per-fragment reference;
+three-lighting (WebGL 2) integrates per fragment and needs no change. `tests/height_fog.rs`
+checks both against the CPU reference (within one 8-bit step) and a whole frame of hard and soft
+boxes and spheres at several distances against each other (at most 2 levels apart, 0.04 on
+average).
+
+`cargo run --release --example foliage -- --quality high [--height-fog | --shafts]`, the meadow
+above at 1920×1080 on an RTX 3060 Ti, median GPU ms over 300 frames, before and after (two
+alternating runs each):
+
+| Frame | Before | After | Lit pass before → after |
+| --- | ---: | ---: | --- |
+| height fog and mist | 1.457 | 1.403 / 1.411 | 1.023 → 0.942 |
+| the same with light shafts (high) | 2.778 | 2.645 | 1.068 → 0.908 |
+
+The grid pass costs about 0.02 ms. The fog's share of the frame falls from 0.33 to 0.28 ms, and
+with the shafts the skipped shadow taps save another 0.08 ms; the meadow's frames differ by at
+most 1 level (mean 0.003). The saving grows with the overdraw and the volumes, so the ruins,
+whose mist cost 6× the meadow's, gain more than these numbers.
 
 ## Light shafts (#279)
 

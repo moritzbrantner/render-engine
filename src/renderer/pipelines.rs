@@ -453,6 +453,25 @@ impl Renderer {
                     },
                     count: None,
                 },
+                // The mist grid (#301): the fog reads the mist volumes' optical depth from it,
+                // per fragment, and per vertex where a draw is lit per vertex (grass, #298),
+                // filtered.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let cube = |binding| wgpu::BindGroupLayoutEntry {
@@ -891,6 +910,27 @@ impl Renderer {
             underwater_pipelines: std::sync::OnceLock::new(),
             shafts_pipelines: std::sync::OnceLock::new(),
             grass_pipelines: std::sync::OnceLock::new(),
+            mist_grid_pipeline: std::sync::OnceLock::new(),
+            no_mist_grid: device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("no mist grid"),
+                    size: wgpu::Extent3d::default(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: super::mist_grid::FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default()),
+            mist_grid_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("mist grid"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                ..Default::default()
+            }),
             no_ambient_occlusion: device
                 .create_texture_with_data(
                     queue,
