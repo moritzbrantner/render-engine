@@ -83,7 +83,8 @@ fn fragment_invocations(
         ty: wgpu::QueryType::PipelineStatistics(
             wgpu::PipelineStatisticsTypes::FRAGMENT_SHADER_INVOCATIONS,
         ),
-        count: 2,
+        // The lit opaque and transparent parts, and the masked depth prepass (#327).
+        count: 3,
     });
     viewport.set_fragment_statistics(Some(query_set.clone()));
     let resolve = gpu.device.create_buffer(&wgpu::BufferDescriptor {

@@ -174,8 +174,8 @@ pub struct Viewport {
     /// The clustered light assignment's state (the default); `None` is the per-fragment loop.
     pub(super) clustered: Option<ClusteredLights>,
     /// A pipeline-statistics query set the main pass writes (`FRAGMENT_SHADER_INVOCATIONS`,
-    /// one query per lit pass part: the opaque part, then the transparent one with a sky). For
-    /// profiling only.
+    /// one query per lit pass part: the opaque part, then the transparent one with a sky; and
+    /// the masked depth prepass that starts the opaque part, #327). For profiling only.
     pub(super) fragment_statistics: Option<wgpu::QuerySet>,
     /// While the frame draws water: the scene colour behind it and its lighting group.
     pub(super) water: Option<WaterTargets>,
@@ -728,9 +728,10 @@ impl Viewport {
     }
 
     /// Has the main pass count fragment shader invocations into `query_set` (a
-    /// [`wgpu::QueryType::PipelineStatistics`] set of two): one count per lit pass part (the grass
-    /// blades, #298, count with the opaque one). Needs `PIPELINE_STATISTICS_QUERY`. `None` stops.
-    /// For profiling.
+    /// [`wgpu::QueryType::PipelineStatistics`] set of three): one count per lit pass part (the grass
+    /// blades, #298, count with the opaque one), then the alpha-masked draws' depth prepass that
+    /// starts the opaque part (#327; the shading of those draws counts with the opaque part).
+    /// Needs `PIPELINE_STATISTICS_QUERY`. `None` stops. For profiling.
     pub fn set_fragment_statistics(&mut self, query_set: Option<wgpu::QuerySet>) {
         self.fragment_statistics = query_set;
     }

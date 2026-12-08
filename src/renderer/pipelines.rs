@@ -38,21 +38,42 @@ pub(super) fn shadow_pipeline_index(
 }
 
 /// The main pass's pipelines per vertex kind and face variant: opaque, masked, blended and
-/// alpha-to-coverage (#276).
-pub(super) const LIT_SLOTS: usize = 4;
+/// alpha-to-coverage (#276), then the masked and alpha-to-coverage ones' depth prepass and
+/// shading over it (#327, [`Masked`]).
+pub(super) const LIT_SLOTS: usize = 8;
+
+/// How the main pass draws an alpha-masked draw (#327).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Masked {
+    /// Cut out and shaded at once, writing depth: the single-sampled water reflections.
+    Whole,
+    /// Cut out into the depth alone, no colour written.
+    Depth,
+    /// Cut out again and shaded where the depth kept is its own (`Equal`, no depth writes),
+    /// after `Depth`.
+    Shade,
+}
 
 /// Index into `Renderer::lit_pipelines`, in the order `Renderer::new` creates them; `coverage`
-/// picks the alpha-to-coverage pipeline for a masked draw whose material asks for it.
+/// picks the alpha-to-coverage pipeline for a masked draw whose material asks for it, `masked`
+/// its part (other phases ignore both).
 pub(super) fn lit_pipeline_index(
     vertex: VertexKind,
     face: usize,
     phase: Phase,
     coverage: bool,
+    masked: Masked,
 ) -> usize {
     let slot = match phase {
         Phase::Opaque => 0,
-        Phase::Mask if coverage => 3,
-        Phase::Mask => 1,
+        Phase::Mask => {
+            usize::from(coverage) * 2
+                + match masked {
+                    Masked::Whole => 1,
+                    Masked::Depth => 4,
+                    Masked::Shade => 5,
+                }
+        }
         _ => 2,
     };
     (vertex as usize * FACE_VARIANTS + face) * LIT_SLOTS + slot

@@ -588,7 +588,8 @@ fn shadow_emulated_masked_fs(in: ShadowOut) -> @builtin(frag_depth) f32 {
 // ---------------------------------------------------------------- main pass
 
 struct VertexOut {
-    @builtin(position) clip: vec4<f32>,
+    // Invariant: the masked depth prepass and the shading over it (#327) compute the same depth.
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) @interpolate(flat) instance: u32,
@@ -1903,11 +1904,7 @@ fn lit_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) 
 fn lit_coverage_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let fade = card_fade(in.world);
     var m = sample_material(in);
-    m.base_color.a = (m.base_color.a - material.alpha_cutoff) / max(fwidth(m.base_color.a), 0.0001) + 0.5;
-    // An edge-on card covers fewer samples (#299).
-    if ((material.flags & MATERIAL_CARD_FADE) != 0u) {
-        m.base_color.a = min(m.base_color.a, 1.0) * fade;
-    }
+    m.base_color.a = coverage_alpha(m.base_color.a, fade);
     // No coverage writes nothing: skip its shading (Bevy shades it, to the same image).
     if (m.base_color.a <= 0.0 || faded_out(in.instance, in.clip.xy)) {
         discard;
@@ -1915,6 +1912,17 @@ fn lit_coverage_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @loc
     screen_space_occlusion(&m, in);
     // water-reflection-clip (`renderer/reflection.rs` discards what is under a reflection's plane)
     return shade(in, is_front, m);
+}
+
+// The alpha that sets an alpha-to-coverage fragment's coverage: sharpened around the cutoff by
+// its screen-space derivative; an edge-on card covers fewer samples (#299). Called in uniform
+// control flow.
+fn coverage_alpha(alpha: f32, fade: f32) -> f32 {
+    var a = (alpha - material.alpha_cutoff) / max(fwidth(alpha), 0.0001) + 0.5;
+    if ((material.flags & MATERIAL_CARD_FADE) != 0u) {
+        a = min(a, 1.0) * fade;
+    }
+    return a;
 }
 
 // The edge-on card fade (#299, `material::CardFade`): 1 while the card's face (the triangle's own,
@@ -1948,6 +1956,48 @@ fn lit_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @locat
     screen_space_occlusion(&m, in);
     // water-reflection-clip (`renderer/reflection.rs` discards what is under a reflection's plane)
     return shade(in, is_front, m);
+}
+
+// ---------------------------------------------------------------- masked depth prepass (#327)
+
+// Under MSAA the main pass draws its alpha-masked and alpha-to-coverage draws twice
+// (`Renderer::encode`): first into the depth alone, cut out as `lit_masked_fs` and
+// `lit_coverage_fs` cut out but from the base colour's alpha alone, then through those shaders
+// where the depth kept is theirs (`Equal`, no depth writes). Each visible sample is shaded once,
+// whichever cards were drawn first; the second draw still cuts out, so of two coplanar surfaces
+// (complementary fades, #277) each keeps its own samples.
+@fragment
+fn masked_depth_fs(in: VertexOut) -> @location(0) vec4<f32> {
+    let fade = card_fade(in.world);
+    if (cutout_alpha(in) * fade < material.alpha_cutoff || faded_out(in.instance, in.clip.xy)) {
+        discard;
+    }
+    return vec4(0.0);
+}
+
+// Its coverage from the sharpened alpha (the pipeline's `alpha_to_coverage_enabled`); the colour
+// is not written.
+@fragment
+fn coverage_depth_fs(in: VertexOut) -> @location(0) vec4<f32> {
+    let fade = card_fade(in.world);
+    let alpha = coverage_alpha(cutout_alpha(in), fade);
+    if (alpha <= 0.0 || faded_out(in.instance, in.clip.xy)) {
+        discard;
+    }
+    return vec4(0.0, 0.0, 0.0, alpha);
+}
+
+// The alpha `sample_material` gives the fragment, the same products in the same order, so that
+// the prepass and the shading over it cut out the same samples.
+fn cutout_alpha(in: VertexOut) -> f32 {
+    if ((material.flags & MATERIAL_SAMPLING) != 0u) {
+        return (in.color * material.base_color * sampling_maps(in.world, in.normal, in.uv, true).base).a;
+    }
+    var color = in.color * material.base_color;
+    if ((material.flags & MATERIAL_BASE_COLOR_TEXTURE) != 0u) {
+        color *= textureSample(base_color_texture, base_color_sampler, in.uv);
+    }
+    return color.a;
 }
 
 // ---------------------------------------------------------------- ambient occlusion prepass
