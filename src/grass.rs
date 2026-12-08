@@ -174,12 +174,13 @@ impl GrassSpecies {
 
 /// A square of ground the grass grows on: heights and the coverage of each species on a lattice
 /// of `samples × samples` points spanning `size` metres from `origin` along +x and +z, rows along
-/// +z. Tiles of one world have the same `samples`; they may overlap or leave gaps (a blade
-/// belongs to the tile its root falls in, half-open: `[origin, origin + size)`).
+/// +z. Tiles of one world may have different `samples` (a chunk's level of detail, #308); they may
+/// overlap or leave gaps (a blade belongs to the tile its root falls in, half-open:
+/// `[origin, origin + size)`).
 ///
-/// Heights are interpolated over each lattice cell's two triangles split along the diagonal from
-/// its (x, z) corner to its (x + 1, z + 1) corner: a terrain mesh triangulated the same way has
-/// every root on its surface. Coverage (0 none, 255 full density) is interpolated bilinearly.
+/// Heights are interpolated over each lattice cell's two triangles, split as `split` says: give
+/// the split of the terrain mesh drawn under the grass, and every root lies on its surface.
+/// Coverage (0 none, 255 full density) is interpolated bilinearly.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GrassTile {
     /// World x and z of the lattice's first sample (m).
@@ -192,6 +193,20 @@ pub struct GrassTile {
     pub heights: Vec<f32>,
     /// Coverage of species 0 to 3 at every sample.
     pub coverage: Vec<[u8; 4]>,
+    /// Which diagonal splits each lattice cell into the triangles its heights lie on.
+    pub split: TileSplit,
+}
+
+/// The diagonal a [`GrassTile`]'s lattice cells are split along (#308): the one the terrain mesh
+/// under the grass is triangulated along, so blades root on the drawn ground.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TileSplit {
+    /// From a cell's (x, z) corner to its (x + 1, z + 1) corner.
+    #[default]
+    MainDiagonal,
+    /// From its (x + 1, z) corner to its (x, z + 1) corner (triangles `[a, c, b]`, `[b, c, d]` of
+    /// a row-major lattice).
+    AntiDiagonal,
 }
 
 impl GrassTile {
@@ -226,10 +241,13 @@ impl GrassTile {
         let n = self.samples as usize;
         let h = |dc: usize, dr: usize| self.heights[(r + dr) * n + c + dc];
         let (h00, h10, h01, h11) = (h(0, 0), h(1, 0), h(0, 1), h(1, 1));
-        if f.x >= f.y {
-            h00 + (h10 - h00) * f.x + (h11 - h10) * f.y
-        } else {
-            h00 + (h11 - h01) * f.x + (h01 - h00) * f.y
+        match self.split {
+            TileSplit::MainDiagonal if f.x >= f.y => h00 + (h10 - h00) * f.x + (h11 - h10) * f.y,
+            TileSplit::MainDiagonal => h00 + (h11 - h01) * f.x + (h01 - h00) * f.y,
+            TileSplit::AntiDiagonal if f.x + f.y <= 1.0 => {
+                h00 + (h10 - h00) * f.x + (h01 - h00) * f.y
+            }
+            TileSplit::AntiDiagonal => h11 + (h01 - h11) * (1.0 - f.x) + (h10 - h11) * (1.0 - f.y),
         }
     }
 
@@ -665,6 +683,7 @@ mod tests {
             samples,
             heights,
             coverage,
+            split: TileSplit::MainDiagonal,
         }
     }
 
@@ -758,12 +777,75 @@ mod tests {
     }
 
     #[test]
+    fn tile_words_are_reused_first_fit_and_merged() {
+        let mut store = GrassStore::new();
+        let a = store.allocate(10);
+        let b = store.allocate(20);
+        let c = store.allocate(5);
+        assert_eq!((a, b, c, store.data.len()), (0, 10, 30, 35));
+        // A freed run takes smaller tiles first fit; its rest stays free.
+        store.release((b, 20));
+        assert_eq!(store.allocate(15), 10);
+        assert_eq!(store.free_ranges, [(25, 5)]);
+        // Neighbouring runs merge, and a run at the end shortens the data.
+        store.release((a, 10));
+        store.release((10, 15));
+        assert_eq!(store.free_ranges, [(0, 30)]);
+        store.release((c, 5));
+        assert!(store.free_ranges.is_empty() && store.data.is_empty());
+    }
+
+    #[test]
     fn roots_lie_on_the_triangulated_ground() {
-        let t = tile(Vec2::ZERO, 8.0, 1.0);
+        let mut main = tile(Vec2::ZERO, 8.0, 1.0);
+        // A cross term, so the cells twist and the two splits differ inside them.
+        for (k, h) in main.heights.iter_mut().enumerate() {
+            *h += 0.02 * (k % 9) as f32 * (k / 9) as f32;
+        }
         // On a lattice point, and on the diagonal between two.
-        assert!((t.height_at(Vec2::new(3.0, 5.0)) - t.heights[5 * 9 + 3]).abs() < 1e-6);
-        let mid = 0.5 * (t.heights[2 * 9 + 2] + t.heights[3 * 9 + 3]);
-        assert!((t.height_at(Vec2::new(2.5, 2.5)) - mid).abs() < 1e-5);
+        assert!((main.height_at(Vec2::new(3.0, 5.0)) - main.heights[5 * 9 + 3]).abs() < 1e-6);
+        let mid = 0.5 * (main.heights[2 * 9 + 2] + main.heights[3 * 9 + 3]);
+        assert!((main.height_at(Vec2::new(2.5, 2.5)) - mid).abs() < 1e-5);
+        // Either split (#308): every point lies on the plane through its triangle's corners.
+        let anti = GrassTile {
+            split: TileSplit::AntiDiagonal,
+            ..main.clone()
+        };
+        let h = |c: usize, r: usize| Vec3::new(c as f32, main.heights[r * 9 + c], r as f32);
+        let on_plane = |[a, b, c]: [Vec3; 3], p: Vec2| {
+            let n = (b - a).cross(c - a);
+            a.y - (n.x * (p.x - a.x) + n.z * (p.y - a.z)) / n.y
+        };
+        for k in 0..400 {
+            let p = Vec2::new((k % 20) as f32 * 0.37 + 0.05, (k / 20) as f32 * 0.37 + 0.05);
+            let (c, r) = (p.x.floor() as usize, p.y.floor() as usize);
+            let f = p - p.floor();
+            let [a, b, cc, d] = [h(c, r), h(c + 1, r), h(c, r + 1), h(c + 1, r + 1)];
+            let main_triangle = if f.x >= f.y { [a, b, d] } else { [a, d, cc] };
+            let anti_triangle = if f.x + f.y <= 1.0 {
+                [a, b, cc]
+            } else {
+                [d, cc, b]
+            };
+            assert!(
+                (main.height_at(p) - on_plane(main_triangle, p)).abs() < 1e-5,
+                "{p}"
+            );
+            assert!(
+                (anti.height_at(p) - on_plane(anti_triangle, p)).abs() < 1e-5,
+                "{p}"
+            );
+        }
+        // The two splits meet on the lattice and part in the cells' middles.
+        assert_eq!(
+            anti.height_at(Vec2::new(3.0, 5.0)),
+            main.height_at(Vec2::new(3.0, 5.0))
+        );
+        let twisted = (0..64).any(|k| {
+            let p = Vec2::new((k % 8) as f32 + 0.5, (k / 8) as f32 + 0.5);
+            (anti.height_at(p) - main.height_at(p)).abs() > 1e-4
+        });
+        assert!(twisted);
     }
 }
 
@@ -847,7 +929,9 @@ pub(crate) struct GrassStore {
     pub species_buffer: Option<wgpu::Buffer>,
     tiles: Vec<Option<TileMeta>>,
     free: Vec<u32>,
-    samples: Option<u32>,
+    /// Each slot's words in `data` (first, count), and the free runs between them, by start.
+    ranges: Vec<(usize, usize)>,
+    free_ranges: Vec<(usize, usize)>,
     headers: Vec<TileUniform>,
     data: Vec<u32>,
     pub header_buffer: Option<wgpu::Buffer>,
@@ -863,7 +947,8 @@ impl GrassStore {
             species_buffer: None,
             tiles: Vec::new(),
             free: Vec::new(),
-            samples: None,
+            ranges: Vec::new(),
+            free_ranges: Vec::new(),
             headers: Vec::new(),
             data: Vec::new(),
             header_buffer: None,
@@ -914,20 +999,15 @@ impl GrassStore {
         tile: &GrassTile,
     ) -> u32 {
         tile.validate();
-        let n = *self.samples.get_or_insert(tile.samples);
-        assert_eq!(
-            tile.samples, n,
-            "every grass tile of a world has the same samples per side"
-        );
+        let n = tile.samples;
         let slot = self.free.pop().unwrap_or_else(|| {
             self.tiles.push(None);
+            self.ranges.push((0, 0));
             (self.tiles.len() - 1) as u32
         });
         let words = 2 * (n * n) as usize;
-        let first = slot as usize * words;
-        if self.data.len() < first + words {
-            self.data.resize(first + words, 0);
-        }
+        let first = self.allocate(words);
+        self.ranges[slot as usize] = (first, words);
         for (k, h) in tile.heights.iter().enumerate() {
             self.data[first + k] = h.to_bits();
         }
@@ -940,7 +1020,12 @@ impl GrassStore {
         }
         self.headers[slot as usize] = TileUniform {
             area: Vec4::new(tile.origin.x, tile.origin.y, tile.size, tile.spacing()),
-            data: [n, first as u32, (first + (n * n) as usize) as u32, 0],
+            data: [
+                n,
+                first as u32,
+                (first + (n * n) as usize) as u32,
+                u32::from(tile.split == TileSplit::AntiDiagonal),
+            ],
         };
         self.tiles[slot as usize] = Some(TileMeta {
             origin: tile.origin,
@@ -957,6 +1042,57 @@ impl GrassStore {
             && t.take().is_some()
         {
             self.free.push(slot);
+            let range = std::mem::take(&mut self.ranges[slot as usize]);
+            self.release(range);
+        }
+    }
+
+    /// The first of `words` free words in `data`: the first free run long enough (first fit),
+    /// else past the end. Tiles of a world may have any samples per side (#308).
+    fn allocate(&mut self, words: usize) -> usize {
+        if let Some(i) = self.free_ranges.iter().position(|&(_, len)| len >= words) {
+            let (first, len) = self.free_ranges[i];
+            if len == words {
+                self.free_ranges.remove(i);
+            } else {
+                self.free_ranges[i] = (first + words, len - words);
+            }
+            return first;
+        }
+        let first = self.data.len();
+        self.data.resize(first + words, 0);
+        first
+    }
+
+    /// Returns a tile's words to the free runs, merged with its neighbours; a run at the end
+    /// shortens `data` instead.
+    fn release(&mut self, (first, words): (usize, usize)) {
+        if words == 0 {
+            return;
+        }
+        let i = self
+            .free_ranges
+            .partition_point(|&(start, _)| start < first);
+        self.free_ranges.insert(i, (first, words));
+        if i + 1 < self.free_ranges.len() {
+            let (start, len) = self.free_ranges[i + 1];
+            if first + words == start {
+                self.free_ranges[i].1 += len;
+                self.free_ranges.remove(i + 1);
+            }
+        }
+        if i > 0 {
+            let (start, len) = self.free_ranges[i - 1];
+            if start + len == first {
+                self.free_ranges[i - 1].1 += self.free_ranges[i].1;
+                self.free_ranges.remove(i);
+            }
+        }
+        if let Some(&(start, len)) = self.free_ranges.last()
+            && start + len == self.data.len()
+        {
+            self.data.truncate(start);
+            self.free_ranges.pop();
         }
     }
 
