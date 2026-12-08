@@ -65,6 +65,10 @@ out vec4 vTangent;
 out vec4 vColor;
 // 1 when the mesh has tangents (render-engine's per-instance flag).
 flat out float vHasTangents;
+#ifdef LIT_OBJECT_NORMAL_MAP
+// The object's normal matrix, for an object-space normal map (#329).
+flat out mat3 vObjectNormal;
+#endif
 #ifdef LIT_INSTANCE_FADE
 // The instance's dither fade (#277): an InstancedBufferAttribute, 1 where the mesh has none.
 in float instanceFade;
@@ -101,6 +105,9 @@ void main() {
     vWorld = world.xyz;
     vNormal = n;
     vTangent = tangent;
+#ifdef LIT_OBJECT_NORMAL_MAP
+    vObjectNormal = inverseTranspose3x3(mat3(model));
+#endif
     vHasTangents = 0.0;
     if (any(notEqual(tangent, vec4(0.0)))) {
         float sign = determinant(mat3(litObjectMatrix())) < 0.0 ? -1.0 : 1.0;
@@ -147,6 +154,9 @@ in vec2 vUv;
 in vec4 vTangent;
 in vec4 vColor;
 flat in float vHasTangents;
+#ifdef LIT_OBJECT_NORMAL_MAP
+flat in mat3 vObjectNormal;
+#endif
 #ifdef LIT_INSTANCE_FADE
 // The instance's dither fade (#277, render-engine Appearance::fade).
 flat in float vFade;
@@ -1433,6 +1443,22 @@ void main() {
     vec3 N = normalize(worldNormal);
 #if defined(LIT_NORMAL_MAP) && defined(LIT_SAMPLING_WORLD)
     N = normalize(m.Nw + m.Nt.z * worldNormal);
+#elif defined(LIT_OBJECT_NORMAL_MAP)
+    // An object-space normal map (render-engine object_space_normal, #329): the map's local normal
+    // through the object's normal matrix; a flipped back face turns it, a mirrored one mirrors it
+    // through the plane the vertex normal was mirrored through.
+    N = normalize(vObjectNormal * m.Nt);
+#if defined(LIT_DOUBLE_SIDED) && !defined(LIT_BACK_FACE_KEEP) && !defined(LIT_BACK_FACE_MIRROR)
+    if (!gl_FrontFacing) {
+        N = -N;
+    }
+#elif defined(LIT_DOUBLE_SIDED) && defined(LIT_BACK_FACE_MIRROR)
+    vec3 mirrored = vNormal - worldNormal;
+    if (dot(mirrored, mirrored) > 1e-8) {
+        vec3 f = normalize(mirrored);
+        N -= 2.0 * dot(N, f) * f;
+    }
+#endif
 #elif defined(LIT_NORMAL_MAP)
     if (hasTangents) {
         // Bevy calculate_tbn_mikktspace + apply_normal_mapping: no renormalisation or

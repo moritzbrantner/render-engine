@@ -1771,6 +1771,34 @@ Parity: the oracle's `alpha_to_coverage_grass` (FLIP 0.0000 / p99 0.0001 against
 cards, 1920×1080, RTX 3060 Ti, median GPU ms, mask → coverage): low 0.874 → 0.977, medium
 2.487 → 2.833, high 2.873 → 2.937; most of it is the shadows' wider 0.05 cut-out.
 
+## Object-space normal maps (#329)
+
+A coarse level of detail keeps its silhouette and loses its shading; a normal map baked from the
+full detail brings the shading back for one texture sample. Baked levels have unique UVs and often
+no tangents, and terrain chunks are never rotated, so such maps are best kept in **object space**:
+
+```rust
+let level = world.add_material(&StandardMaterial {
+    normal_map_texture: Some(baked),           // RGB = the mesh's local normal × 0.5 + 0.5, linear
+    normal_map_space: NormalMapSpace::Object,  // default: Tangent (glTF)
+    ..lod0_material
+});
+```
+
+The map's normal goes through the instance's normal matrix (inverse transpose: non-uniform scales
+and mirrors stay right), so it needs no tangents and no tangent basis shared with the bake.
+Detail normals (#314) and specular anti-aliasing (#264) layer on it; a double-sided material's
+back faces flip or mirror it as [`BackFaceNormals`](#foliage-cards-278) says; the SSAO prepass
+reads it. Rigid meshes only (on a skinned one it turns with the instance, not the bones), and not
+with `Sampling` (#263), whose hex tiling turns tangent-space normals. Load the texture linear
+(not sRGB). three-lighting: `new LitMaterial({ normalMapTexture, normalMapSpace: 'object' })`.
+
+What it buys, `tests/normal_map_space.rs`: finely bumped ground (a 5 cm egg crate, 131 072
+triangles) against a flat two-triangle plane with a 256 px map baked from it, mean 8-bit
+difference to the full detail 11.4 for the plane alone and 0.78 with its map (8.9 and 0.99 under a
+1.4 × 1 × 0.7 scale); three-lighting 8.2 and 0.64. The bakes themselves are asset-tooling#1024
+(kit LOD chains) and worldgen#158 (terrain).
+
 ## Not covered yet
 
 - Stars, clouds and moon phases: the sky is Bevy's clear atmosphere; the moon is a full disc.

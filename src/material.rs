@@ -133,8 +133,11 @@ pub struct StandardMaterial {
     pub metallic_roughness_texture: Option<TextureId>,
     /// Dielectric specular reflectance, 0.5 = 4% F0.
     pub reflectance: f32,
-    /// Tangent-space normal map (OpenGL convention, +Y up); needs mesh tangents.
+    /// Normal map, in `normal_map_space`: tangent space (OpenGL convention, +Y up) along the
+    /// mesh's tangents, or object space (#329).
     pub normal_map_texture: Option<TextureId>,
+    /// How `normal_map_texture` encodes its normals (#329).
+    pub normal_map_space: NormalMapSpace,
     /// Red channel darkens ambient and environment diffuse light.
     pub occlusion_texture: Option<TextureId>,
     pub alpha_mode: AlphaMode,
@@ -417,6 +420,21 @@ impl Translucency {
         forward_scatter: 2.0,
         forward_scatter_exponent: 8.0,
     };
+}
+
+/// How a normal map encodes its normals (#329).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NormalMapSpace {
+    /// Tangent space (glTF, Bevy; OpenGL convention, +Y up): along the mesh's tangents.
+    #[default]
+    Tangent,
+    /// Object space: the map's RGB is the mesh's own normal (×2 − 1), turned into the world by
+    /// the instance's normal transform, so it needs no tangents and no tangent basis agreed with
+    /// the bake: for levels of detail baked from a finer mesh onto unique UVs, and for terrain.
+    /// Rigid meshes only (on skinned ones it turns with the instance, not the bones); not with
+    /// [`Sampling`], whose hex tiling turns tangent-space normals. Double-sided back faces flip
+    /// or mirror it as [`BackFaceNormals`] says.
+    Object,
 }
 
 /// How the back faces of a double-sided material shade (#278), as engines offer for vegetation
@@ -894,6 +912,7 @@ impl Default for StandardMaterial {
             metallic_roughness_texture: None,
             reflectance: 0.5,
             normal_map_texture: None,
+            normal_map_space: NormalMapSpace::Tangent,
             occlusion_texture: None,
             alpha_mode: AlphaMode::Opaque,
             blend_shadow_alpha_cutoff: 0.05,

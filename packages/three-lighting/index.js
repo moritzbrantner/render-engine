@@ -661,6 +661,7 @@ export function specularAntiAliasingRoughness(perceptualRoughness, normalChange,
 /** Bevy `AlphaMode`: 'opaque', 'mask' (with `alphaCutoff`) or 'blend'. */
 const ALPHA_MODES = ['opaque', 'mask', 'blend', 'alphaToCoverage'];
 const BACK_FACE_NORMALS = ['flip', 'keep', 'mirror'];
+const NORMAL_MAP_SPACES = ['tangent', 'object'];
 
 const TEXTURE_DEFINES = {
   baseColorTexture: 'LIT_BASE_COLOR_TEXTURE',
@@ -692,6 +693,7 @@ export class LitMaterial extends ShaderMaterial {
     emissiveTexture = null,
     metallicRoughnessTexture = null,
     normalMapTexture = null,
+    normalMapSpace = 'tangent',
     occlusionTexture = null,
     alphaMode = 'opaque',
     alphaCutoff = 0.5,
@@ -712,6 +714,7 @@ export class LitMaterial extends ShaderMaterial {
   } = {}) {
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     if (!BACK_FACE_NORMALS.includes(backFaceNormals)) throw new Error(`unknown backFaceNormals ${backFaceNormals}`);
+    if (!NORMAL_MAP_SPACES.includes(normalMapSpace)) throw new Error(`unknown normalMapSpace ${normalMapSpace}`);
     const plant = resolveWind(wind);
     const textures = { baseColorTexture, emissiveTexture, metallicRoughnessTexture, normalMapTexture, occlusionTexture };
     const defines = { ...NO_LOCAL_LIGHTS };
@@ -725,6 +728,8 @@ export class LitMaterial extends ShaderMaterial {
     // Kept or mirrored back faces (#278); flipped ones need no define.
     if (doubleSided && backFaceNormals === 'keep') defines.LIT_BACK_FACE_KEEP = '';
     if (doubleSided && backFaceNormals === 'mirror') defines.LIT_BACK_FACE_MIRROR = '';
+    // Object-space normal maps (render-engine `NormalMapSpace::Object`, #329).
+    if (normalMapTexture && normalMapSpace === 'object') defines.LIT_OBJECT_NORMAL_MAP = '';
     if (unlit) defines.LIT_UNLIT = '';
     // Foliage wind (#273): the vertices move in Lighting.wind.
     if (plant) defines.LIT_WIND = '';
@@ -819,6 +824,7 @@ export class LitMaterial extends ShaderMaterial {
     this.alphaMode = alphaMode;
     this.doubleSided = doubleSided;
     this.backFaceNormals = backFaceNormals;
+    this.normalMapSpace = normalMapSpace;
     this.unlit = unlit;
     this.wearKind = wear ? wear.kind : null;
     this.sampling = sampled;
