@@ -107,6 +107,7 @@ fn build(a: &Assets, gpu: &Headless) -> (World, Scene, Vec<Instance>, [u32; 4]) 
             parts: vec![(plane, bed)],
             materials: vec![],
             max: Vec3::ZERO,
+            wind_weights: false,
         },
         Mat4::from_translation(lake_centre - Vec3::Y * 1.5),
     );
@@ -116,6 +117,7 @@ fn build(a: &Assets, gpu: &Headless) -> (World, Scene, Vec<Instance>, [u32; 4]) 
             parts: vec![(plane, water)],
             materials: vec![],
             max: Vec3::ZERO,
+            wind_weights: false,
         },
         Mat4::from_translation(lake_centre),
     );

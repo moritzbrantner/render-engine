@@ -50,6 +50,50 @@ pub enum WindWeights {
     /// blue a phase offset (0 to 1) that desynchronises branches. The colour is then data and no
     /// longer tints the base colour; its alpha still does.
     VertexColor,
+    /// From their own vertex attribute, `_WIND` ([`MeshData::wind`], #312): the branch weight,
+    /// the leaf flutter weight and the phase offset as [`WindWeights::VertexColor`] reads them, so
+    /// `COLOR_0` keeps tinting. A mesh without it moves on the main bend alone.
+    ///
+    /// [`MeshData::wind`]: crate::mesh::MeshData::wind
+    Attribute,
+}
+
+/// The vertex attributes a [`WindWeights`] reads its weights from, as the shaders see them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindAttributes {
+    /// `COLOR_0`, linear RGBA ([`WindWeights::VertexColor`]).
+    pub color: Vec4,
+    /// `_WIND`, each byte over 255 ([`WindWeights::Attribute`]).
+    pub wind: Vec4,
+}
+
+impl Default for WindAttributes {
+    /// A mesh with neither: white, and no weights.
+    fn default() -> Self {
+        Self {
+            color: Vec4::ONE,
+            wind: Vec4::ZERO,
+        }
+    }
+}
+
+impl WindAttributes {
+    /// A vertex with colour `color` and no `_WIND`.
+    pub fn color(color: Vec4) -> Self {
+        Self {
+            color,
+            ..Self::default()
+        }
+    }
+
+    /// A vertex with `_WIND` `wind`, as [`MeshData::wind`](crate::mesh::MeshData::wind) stores
+    /// it, and no colour.
+    pub fn wind(wind: [u8; 4]) -> Self {
+        Self {
+            wind: Vec4::from_array(wind.map(f32::from)) / 255.0,
+            ..Self::default()
+        }
+    }
 }
 
 /// How a material's plants move in the [`Wind`] (all amplitudes in metres at strength 1).
@@ -81,8 +125,8 @@ impl FoliageWind {
         }
     }
 
-    /// A tree `height` metres tall whose vertex colours carry the branch and leaf weights
-    /// ([`WindWeights::VertexColor`]): a slow trunk sway, branches bobbing a few centimetres,
+    /// A tree `height` metres tall whose `_WIND` attribute carries the branch and leaf weights
+    /// ([`WindWeights::Attribute`]): a slow trunk sway, branches bobbing a few centimetres,
     /// leaves fluttering.
     pub fn tree(height: f32) -> Self {
         Self {
@@ -90,7 +134,7 @@ impl FoliageWind {
             height,
             branch: 0.08,
             flutter: 0.03,
-            weights: WindWeights::VertexColor,
+            weights: WindWeights::Attribute,
         }
     }
 }
@@ -118,8 +162,8 @@ pub(crate) fn material_fields(f: &FoliageWind) -> Vec4 {
 }
 
 /// Where a vertex at `world` (m) is drawn at `time` (s), on a plant whose instance origin is at
-/// `origin`, with world normal `normal` and vertex colour `color`: the reference of `lit.wgsl`'s
-/// `wind_displace` and three-lighting's `windDisplace`.
+/// `origin`, with world normal `normal` and the attributes its weights may come from: the
+/// reference of `lit.wgsl`'s `wind_displace` and three-lighting's `windDisplace`.
 pub fn displace(
     wind: &Wind,
     plant: &FoliageWind,
@@ -127,7 +171,7 @@ pub fn displace(
     world: Vec3,
     origin: Vec3,
     normal: Vec3,
-    color: Vec4,
+    attributes: WindAttributes,
 ) -> Vec3 {
     let (frame, gust) = frame_fields(Some(*wind));
     if frame.z <= 0.0 {
@@ -149,7 +193,14 @@ pub fn displace(
     let h = ((world.y - origin.y).max(0.0) / m.y).min(1.0);
     let (branch_w, flutter_w, offset) = match plant.weights {
         WindWeights::Height => (h, h, 0.0),
-        WindWeights::VertexColor => (color.x, color.y, color.z * TAU),
+        WindWeights::VertexColor => {
+            let c = attributes.color;
+            (c.x, c.y, c.z * TAU)
+        }
+        WindWeights::Attribute => {
+            let w = attributes.wind;
+            (w.x, w.y, w.z * TAU)
+        }
     };
 
     // The main bend: a steady lean plus a slow sway, keeping the distance from the origin.

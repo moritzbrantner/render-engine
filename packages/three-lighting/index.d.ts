@@ -421,7 +421,10 @@ export interface LitMaterialParameters {
    * three's `InstancedMesh.setColorAt`. Off by default.
    */
   instanceFade?: boolean;
-  /** Moves its vertices in `Lighting.wind` (render-engine `FoliageWind`, #273), shadows included; none by default. */
+  /**
+   * Moves its vertices in `Lighting.wind` (render-engine `FoliageWind`, #273), shadows included; none
+   * by default. `weights: 'attribute'` reads the geometry's `_wind` attribute (#312).
+   */
   wind?: import('./wind.js').FoliageWind | null;
   /**
    * Thin-surface translucency (render-engine `Translucency`, #274): Bevy's diffuse transmission

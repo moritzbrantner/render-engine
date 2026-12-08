@@ -217,27 +217,31 @@ pub enum CoarserLevel {
 pub(crate) mod streams {
     pub const POSITIONS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
     pub const NORMALS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![1 => Float32x3];
-    pub const SURFACE: [wgpu::VertexAttribute; 3] =
-        wgpu::vertex_attr_array![2 => Float32x2, 3 => Float32x4, 4 => Float32x4];
+    pub const SURFACE: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+        2 => Float32x2, 3 => Float32x4, 4 => Float32x4, 7 => Unorm8x4
+    ];
     pub const SKIN: [wgpu::VertexAttribute; 2] =
         wgpu::vertex_attr_array![5 => Uint16x4, 6 => Float32x4];
     /// Compact vertices (`crate::compact`): quantized positions, the normal and colour in one
-    /// stream, and uv and tangent read at stride 0 from a constant buffer.
+    /// stream, and uv, tangent and wind weights read at stride 0 from a constant buffer.
     pub const COMPACT_POSITIONS: [wgpu::VertexAttribute; 1] =
         wgpu::vertex_attr_array![0 => Unorm16x4];
     pub const COMPACT_NORMALS: [wgpu::VertexAttribute; 2] =
         wgpu::vertex_attr_array![1 => Snorm8x4, 4 => Unorm8x4];
-    pub const CONSTANT_SURFACE: [wgpu::VertexAttribute; 2] =
-        wgpu::vertex_attr_array![2 => Float32x2, 3 => Float32x4];
+    pub const CONSTANT_SURFACE: [wgpu::VertexAttribute; 3] =
+        wgpu::vertex_attr_array![2 => Float32x2, 3 => Float32x4, 7 => Unorm8x4];
+    /// The constant buffer [`CONSTANT_SURFACE`] reads: all zeros.
+    pub const CONSTANT_SURFACE_BYTES: usize = 28;
 }
 
-/// The attributes a pose leaves alone: uv, tangent and colour.
+/// The attributes a pose leaves alone: uv, tangent, colour and the wind's weights (#312).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct SurfaceVertex {
     uv: [f32; 2],
     tangent: [f32; 4],
     color: [f32; 4],
+    wind: [u8; 4],
 }
 
 /// `JOINTS_0` and `WEIGHTS_0`.
@@ -280,6 +284,8 @@ pub(crate) mod flags {
     pub const ALPHA_TO_COVERAGE: u32 = 1 << 18;
     /// A [`CardFade`](crate::material::CardFade) (#299): `MaterialUniform::card_fade`.
     pub const CARD_FADE: u32 = 1 << 19;
+    /// The wind's branch and leaf weights come from their own attribute, `_WIND` (#312).
+    pub const WIND_ATTRIBUTE: u32 = 1 << 20;
 }
 
 /// `MaterialUniform::sampling_mode.x` (mirrored in `lit.wgsl`'s `SAMPLING_*`): the mapping in
@@ -949,10 +955,10 @@ impl World {
     }
 
     /// Uploads a mesh in compact vertices (#165, `crate::compact`): 16 bytes a vertex instead
-    /// of 64, positions rounded to a grid of `quantum` metres (meshes that share border
+    /// of 68, positions rounded to a grid of `quantum` metres (meshes that share border
     /// vertices keep sharing them exactly when they share the quantum), normals and colours to
     /// 8 bits. It draws through the usual pipelines and materials, like any mesh. Errors for a
-    /// mesh with UVs, tangents or a skin, or one more than 65 535 quanta across.
+    /// mesh with UVs, tangents, wind weights or a skin, or one more than 65 535 quanta across.
     pub fn add_compact_mesh(
         &mut self,
         mesh: &MeshData,
@@ -1636,9 +1642,11 @@ impl World {
         let wind = m.wind.filter(|_| water.is_none());
         if let Some(w) = wind {
             f |= flags::WIND;
-            if w.weights == crate::wind::WindWeights::VertexColor {
-                f |= flags::WIND_VERTEX_COLOR;
-            }
+            f |= match w.weights {
+                crate::wind::WindWeights::Height => 0,
+                crate::wind::WindWeights::VertexColor => flags::WIND_VERTEX_COLOR,
+                crate::wind::WindWeights::Attribute => flags::WIND_ATTRIBUTE,
+            };
         }
         if let Some(aa) = m.specular_anti_aliasing.filter(|_| water.is_none()) {
             f |= flags::SPECULAR_AA;
@@ -1848,6 +1856,7 @@ impl Streams {
             ("uvs", mesh.uvs.len()),
             ("tangents", mesh.tangents.len()),
             ("colors", mesh.colors.len()),
+            ("wind", mesh.wind.len()),
             ("joints", mesh.joints.len()),
         ] {
             assert!(
@@ -1867,6 +1876,7 @@ impl Streams {
                     uv: mesh.uvs.get(i).map_or([0.0; 2], |v| v.to_array()),
                     tangent: mesh.tangents.get(i).map_or([0.0; 4], |v| v.to_array()),
                     color: mesh.colors.get(i).map_or([1.0; 4], |v| v.to_array()),
+                    wind: mesh.wind.get(i).copied().unwrap_or_default(),
                 })
                 .collect(),
             skin: skinned.then(|| {

@@ -1,5 +1,5 @@
-//! Compact vertices (#165): 16 bytes a vertex instead of 64, for meshes that need no UVs,
-//! tangents or skin, such as the cluster meshes of dense terrain.
+//! Compact vertices (#165): 16 bytes a vertex instead of 68, for meshes that need no UVs,
+//! tangents, wind weights or skin, such as the cluster meshes of dense terrain.
 //!
 //! - **Position:** `Unorm16x4`, on a grid of a consumer-chosen `quantum` in metres. A vertex is
 //!   rounded to the nearest multiple of the quantum, so meshes that share border vertices, such
@@ -7,7 +7,7 @@
 //!   a multiple of the quantum below its bounds, at most 65 535 quanta across.
 //! - **Normal:** `Snorm8x4`.
 //! - **Colour:** `Unorm8x4` (linear). Interleaved with the normal in one 8-byte stream.
-//! - **UVs and tangents:** none; they read as zero, like a full mesh without them.
+//! - **UVs, tangents and wind weights:** none; they read as zero, like a full mesh without them.
 //!
 //! The hardware decodes all three into the shaders' usual inputs. The quantization is undone by
 //! the instance's transform: [`Encoded::local_from_quantized`] goes into each instance's row, so
@@ -22,8 +22,8 @@ use glam::{DVec3, Mat4, Vec3};
 pub enum CompactError {
     /// The quantum is not positive and finite.
     Quantum,
-    /// The mesh has UVs, tangents or a skin, which compact vertices drop; or its normals or
-    /// colours are not one per position.
+    /// The mesh has UVs, tangents, wind weights or a skin, which compact vertices drop; or its
+    /// normals or colours are not one per position.
     Attributes,
     /// The mesh spans more than 65 535 quanta along `axis` (0 x, 1 y, 2 z).
     Extent { axis: usize },
@@ -35,7 +35,8 @@ impl std::fmt::Display for CompactError {
             Self::Quantum => write!(f, "a compact mesh needs a positive, finite quantum"),
             Self::Attributes => write!(
                 f,
-                "compact vertices hold positions, normals and colours only: no UVs, tangents or skin"
+                "compact vertices hold positions, normals and colours only: no UVs, tangents, wind \
+                 weights or skin"
             ),
             Self::Extent { axis } => write!(
                 f,
@@ -73,6 +74,7 @@ pub(crate) fn encode(mesh: &MeshData, quantum: f32) -> Result<Encoded, CompactEr
     let n = mesh.positions.len();
     if !mesh.uvs.is_empty()
         || !mesh.tangents.is_empty()
+        || !mesh.wind.is_empty()
         || !mesh.joints.is_empty()
         || !mesh.weights.is_empty()
         || mesh.normals.len() != n
@@ -193,5 +195,8 @@ mod tests {
             encode(&textured, 0.01).err(),
             Some(CompactError::Attributes)
         );
+        let mut swaying = mesh(vec![Vec3::ZERO]);
+        swaying.wind = vec![[255, 128, 0, 0]];
+        assert_eq!(encode(&swaying, 0.01).err(), Some(CompactError::Attributes));
     }
 }

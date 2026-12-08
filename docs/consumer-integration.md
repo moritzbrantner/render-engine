@@ -173,6 +173,7 @@ let mut mesh = MeshData {
     tangents,                        // TANGENT; empty if absent
     colors,                          // COLOR_0 as linear RGBA; empty if absent
     joints, weights,                 // JOINTS_0, WEIGHTS_0 for skinned meshes; else empty
+    wind,                            // _WIND (foliage wind weights, #312); empty if absent
     indices,
 };
 if has_normal_map && mesh.tangents.is_empty() {
@@ -1638,9 +1639,12 @@ the default `Flip` is Bevy's and turns such cards dark on half their faces. On t
 
 Foliage moves in the wind (#273) with `Viewport::set_wind(Some(Wind::default()))` and a
 `FoliageWind` per material (`FoliageWind::grass(0.6)`, or `FoliageWind::tree(8.0)` for trees whose
-vertex colours carry branch and leaf weights), driven by `Scene::time`; shadows and SSAO move
-along. On the web: `lighting.wind = { direction: [1, 0], strength: 0.5 }` and
-`new LitMaterial({ wind: grassWind(0.6) })`.
+glTF `_WIND` attribute carries branch and leaf weights, #312: read it into `MeshData::wind`,
+`primitive.get(&Semantic::Extras("WIND".into()))` with the `gltf` crate's `extras` feature; their
+`COLOR_0` keeps tinting), driven by `Scene::time`; shadows and SSAO move along. On the web:
+`lighting.wind = { direction: [1, 0], strength: 0.5 }` and
+`new LitMaterial({ wind: grassWind(0.6) })`; GLTFLoader names `_WIND` `_wind`, which
+`treeWind(8)` reads.
 
 ## Procedural grass (#298)
 

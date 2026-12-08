@@ -64,10 +64,10 @@ pub struct Tiles {
     pub evicted: usize,
 }
 
-/// Bytes the engine keeps for a mesh: 12 + 12 bytes of position and normal and a 40-byte
-/// surface vertex (uv, tangent, colour) per vertex, 4 per index.
+/// Bytes the engine keeps for a mesh: 12 + 12 bytes of position and normal and a 44-byte
+/// surface vertex (uv, tangent, colour, wind weights) per vertex, 4 per index.
 pub fn mesh_bytes(mesh: &MeshData) -> u64 {
-    mesh.positions.len() as u64 * 64 + mesh.indices.len() as u64 * 4
+    mesh.positions.len() as u64 * 68 + mesh.indices.len() as u64 * 4
 }
 
 impl Tiles {

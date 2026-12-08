@@ -8,16 +8,16 @@ import { hash3 } from './sampling.js';
 export const DEFAULT_WIND = Object.freeze({ direction: [1, 0], strength: 0.5, gustStrength: 0.6, gustSpacing: 25, gustSpeed: 6 });
 
 /** Where a material's branch and leaf weights come from (render-engine `WindWeights`). */
-export const WIND_WEIGHTS = Object.freeze(['height', 'vertexColor']);
+export const WIND_WEIGHTS = Object.freeze(['height', 'vertexColor', 'attribute']);
 
 /** Grass `height` metres tall (render-engine `FoliageWind::grass`). */
 export function grassWind(height) {
   return { sway: 0.2 * height, height, branch: 0, flutter: 0.02 * height, weights: 'height' };
 }
 
-/** A tree `height` metres tall with weights in its vertex colours (render-engine `FoliageWind::tree`). */
+/** A tree `height` metres tall with weights in its `_wind` attribute (render-engine `FoliageWind::tree`). */
 export function treeWind(height) {
-  return { sway: 0.02 * height, height, branch: 0.08, flutter: 0.03, weights: 'vertexColor' };
+  return { sway: 0.02 * height, height, branch: 0.08, flutter: 0.03, weights: 'attribute' };
 }
 
 /** A LitMaterial's `wind` parameter checked and filled in, or null. */
@@ -94,9 +94,10 @@ export function windGust(wind, [x, z], time) {
 
 /**
  * Where a vertex at `world` is drawn at `time` (s) on a plant whose origin is `origin`, with world
- * normal `normal` and vertex colour `color` (render-engine `wind::displace`).
+ * normal `normal`, vertex colour `color` and `_wind` attribute `windAttribute` as the shader reads
+ * it, 0 to 1 (render-engine `wind::displace`).
  */
-export function windDisplace(wind, plant, time, world, origin, normal, color) {
+export function windDisplace(wind, plant, time, world, origin, normal, color = [1, 1, 1, 1], windAttribute = [0, 0, 0, 0]) {
   const [frame, gust] = windFrameFields(wind);
   if (frame[2] <= 0) return [...world];
   const m = windMaterialFields(resolveWind(plant));
@@ -105,8 +106,8 @@ export function windDisplace(wind, plant, time, world, origin, normal, color) {
   const g = gustAt(origin[0], origin[2], time, frame[0], frame[1], gust[0], gust[1]);
   const strength = frame[2] * (1 + frame[3] * g);
   const h = Math.min(Math.max(world[1] - origin[1], 0) / m[1], 1);
-  const vertexColor = resolveWind(plant).weights === 'vertexColor';
-  const [branchW, flutterW, offset] = vertexColor ? [color[0], color[1], color[2] * TAU] : [h, h, 0];
+  const source = { height: null, vertexColor: color, attribute: windAttribute }[resolveWind(plant).weights];
+  const [branchW, flutterW, offset] = source ? [source[0], source[1], source[2] * TAU] : [h, h, 0];
   const lean = m[0] * strength * (0.75 + 0.25 * Math.sin(time * 1.3 + phase)) * h * h;
   const rest = world.map((v, i) => v - origin[i]);
   const bent = rest.map((v, i) => v + dir[i] * lean);
@@ -161,11 +162,16 @@ float windGustAt(vec2 p, float time) {
 `;
 
 // GLSL: `windDisplace` for the lit and shadow vertex stages under LIT_WIND, with the frame's wind
-// and the material's (`windMaterial`).
+// and the material's (`windMaterial`). Under LIT_WIND_ATTRIBUTE (#312) the weights come from the
+// geometry's `_wind` attribute (glTF `_WIND` through GLTFLoader; normalized Uint8 × 4), zero where
+// the geometry has none (`defaultAttributeValues`).
 export const windVertex = /* glsl */ `
 #ifdef LIT_WIND
 ${windGustShader}
 uniform vec4 windMaterial;
+#ifdef LIT_WIND_ATTRIBUTE
+in vec4 _wind;
+#endif
 vec3 windDisplace(vec3 world, vec3 origin, vec3 normal, vec4 color) {
     if (windFrame.z <= 0.0) {
         return world;
@@ -178,10 +184,14 @@ vec3 windDisplace(vec3 world, vec3 origin, vec3 normal, vec4 color) {
     float g = windGustAt(origin.xz, time);
     float strength = windFrame.z * (1.0 + windFrame.w * g);
     float h = min(max(world.y - origin.y, 0.0) / m.y, 1.0);
-#ifdef LIT_WIND_VERTEX_COLOR
+#if defined(LIT_WIND_VERTEX_COLOR)
     float branchW = color.r;
     float flutterW = color.g;
     float offset = color.b * TAU;
+#elif defined(LIT_WIND_ATTRIBUTE)
+    float branchW = _wind.x;
+    float flutterW = _wind.y;
+    float offset = _wind.z * TAU;
 #else
     float branchW = h;
     float flutterW = h;

@@ -268,6 +268,8 @@ struct VertexIn {
     @location(2) uv: vec2<f32>,
     @location(3) tangent: vec4<f32>,
     @location(4) color: vec4<f32>,
+    // `_WIND` (#312): the wind's weights for `MATERIAL_WIND_ATTRIBUTE`; zero without.
+    @location(7) wind: vec4<f32>,
 }
 
 // A skinned mesh's vertex: `VertexIn` plus `JOINTS_0` and `WEIGHTS_0`.
@@ -280,10 +282,11 @@ struct SkinnedVertexIn {
     @location(4) color: vec4<f32>,
     @location(5) joint_indices: vec4<u32>,
     @location(6) joint_weights: vec4<f32>,
+    @location(7) wind: vec4<f32>,
 }
 
 fn unskinned(in: SkinnedVertexIn) -> VertexIn {
-    return VertexIn(in.instance, in.position, in.normal, in.uv, in.tangent, in.color);
+    return VertexIn(in.instance, in.position, in.normal, in.uv, in.tangent, in.color, in.wind);
 }
 
 // Bevy `skin_model`. The palette is in the mesh's local space, so the instance's model matrix
@@ -336,9 +339,19 @@ fn coverage_base_color(uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>) -> ve
 // `Scene::time`. Without wind or a `FoliageWind` the vertex stays where it is.
 const MATERIAL_WIND: u32 = 65536u;
 const MATERIAL_WIND_VERTEX_COLOR: u32 = 131072u;
+// The weights from their own attribute, `_WIND` (#312); the colour keeps tinting.
+const MATERIAL_WIND_ATTRIBUTE: u32 = 1048576u;
 const TAU: f32 = 6.283185307179586;
 
-fn wind_displace(world: vec3<f32>, origin: vec3<f32>, normal: vec3<f32>, color: vec4<f32>) -> vec3<f32> {
+// `color` is the vertex's `COLOR_0`, `wind` its `_WIND`: where `MATERIAL_WIND_VERTEX_COLOR` or
+// `MATERIAL_WIND_ATTRIBUTE` read the weights from.
+fn wind_displace(
+    world: vec3<f32>,
+    origin: vec3<f32>,
+    normal: vec3<f32>,
+    color: vec4<f32>,
+    wind: vec4<f32>,
+) -> vec3<f32> {
     if ((material.flags & MATERIAL_WIND) == 0u || frame.wind.z <= 0.0) {
         return world;
     }
@@ -358,6 +371,10 @@ fn wind_displace(world: vec3<f32>, origin: vec3<f32>, normal: vec3<f32>, color: 
         branch_w = color.r;
         flutter_w = color.g;
         offset = color.b * TAU;
+    } else if ((material.flags & MATERIAL_WIND_ATTRIBUTE) != 0u) {
+        branch_w = wind.x;
+        flutter_w = wind.y;
+        offset = wind.z * TAU;
     }
 
     // The main bend: a steady lean plus a slow sway, keeping the distance from the origin.
@@ -418,6 +435,7 @@ fn shadow_vertex(
     uv: vec2<f32>,
     normal: vec3<f32>,
     color: vec4<f32>,
+    wind: vec4<f32>,
 ) -> ShadowOut {
     var world = (world_from_local * vec4(position, 1.0)).xyz;
     if ((material.flags & MATERIAL_WIND) != 0u) {
@@ -426,7 +444,7 @@ fn shadow_vertex(
         if (any(normal != vec3(0.0))) {
             n = normalize(inverse_transpose_3x3(linear_part(world_from_local)) * normal);
         }
-        world = wind_displace(world, origin_from[3].xyz, n, color);
+        world = wind_displace(world, origin_from[3].xyz, n, color, wind);
     }
     return shadow_out(index, world, uv, linear_part(world_from_local) * normal);
 }
@@ -434,13 +452,22 @@ fn shadow_vertex(
 fn shadow_unskinned(in: VertexIn) -> ShadowOut {
     let index = visible[in.instance];
     let model = instances[index].world_from_local;
-    return shadow_vertex(index, model, model, in.position, in.uv, in.normal, in.color);
+    return shadow_vertex(index, model, model, in.position, in.uv, in.normal, in.color, in.wind);
 }
 
 fn shadow_skinned(in: SkinnedVertexIn) -> ShadowOut {
     let index = visible[in.instance];
     let model = skinned_world_from_local(index, in.joint_indices, in.joint_weights);
-    return shadow_vertex(index, model, instances[index].world_from_local, in.position, in.uv, in.normal, in.color);
+    return shadow_vertex(
+        index,
+        model,
+        instances[index].world_from_local,
+        in.position,
+        in.uv,
+        in.normal,
+        in.color,
+        in.wind,
+    );
 }
 
 @vertex
@@ -566,6 +593,7 @@ fn lit_vertex(
             instances[index].world_from_local[3].xyz,
             world_normal,
             in.color,
+            in.wind,
         ),
         1.0,
     );

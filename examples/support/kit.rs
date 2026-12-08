@@ -167,6 +167,31 @@ pub(crate) struct Prop {
     /// The materials of `parts`, as added.
     pub(crate) materials: Vec<StandardMaterial>,
     pub(crate) max: Vec3,
+    /// Whether any part carries the foliage wind's weights, `_WIND` (#312).
+    pub(crate) wind_weights: bool,
+}
+
+/// glTF `_WIND` (#312): the branch weight, the leaf flutter weight, a phase and a spare value per
+/// vertex, as asset-tooling's tree kits write them (VEC4 of normalized UNSIGNED_BYTE); floats and
+/// normalized shorts are converted.
+fn read_wind(accessor: gltf::Accessor, buffers: &[Vec<u8>]) -> Vec<[u8; 4]> {
+    use gltf::accessor::{DataType, Dimensions, Iter};
+    assert_eq!(accessor.dimensions(), Dimensions::Vec4, "_WIND is a VEC4");
+    let data = |b: gltf::Buffer| buffers.get(b.index()).map(Vec::as_slice);
+    match accessor.data_type() {
+        DataType::U8 => Iter::<[u8; 4]>::new(accessor, data)
+            .expect("_WIND data")
+            .collect(),
+        DataType::U16 => Iter::<[u16; 4]>::new(accessor, data)
+            .expect("_WIND data")
+            .map(|w| w.map(|v| ((u32::from(v) * 255 + 32_767) / 65_535) as u8))
+            .collect(),
+        DataType::F32 => Iter::<[f32; 4]>::new(accessor, data)
+            .expect("_WIND data")
+            .map(|w| w.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8))
+            .collect(),
+        other => panic!("_WIND as {other:?}"),
+    }
 }
 
 #[derive(Default)]
@@ -220,6 +245,7 @@ pub(crate) fn load_path(world: &mut World, textures: &mut Textures, path: &Path)
     let mut max = Vec3::splat(f32::MIN);
     let mut parts = Vec::new();
     let mut materials = Vec::new();
+    let mut wind_weights = false;
     while let Some((node, parent)) = stack.pop() {
         let local = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
         stack.extend(node.children().map(|c| (c, local)));
@@ -255,6 +281,10 @@ pub(crate) fn load_path(world: &mut World, textures: &mut Textures, path: &Path)
             }
             if let Some(colors) = reader.read_colors(0) {
                 data.colors = colors.into_rgba_f32().map(Vec4::from).collect();
+            }
+            if let Some(wind) = primitive.get(&gltf::Semantic::Extras("WIND".into())) {
+                data.wind = read_wind(wind, &buffers);
+                wind_weights = true;
             }
             data.indices = reader.read_indices().map_or_else(
                 || (0..data.positions.len() as u32).collect(),
@@ -319,5 +349,6 @@ pub(crate) fn load_path(world: &mut World, textures: &mut Textures, path: &Path)
         parts,
         materials,
         max,
+        wind_weights,
     }
 }

@@ -78,7 +78,7 @@ const COMPACT_POSITION: u64 = 8;
 const COMPACT_NORMAL: u64 = 8;
 
 /// A shared slab's first size, and its largest: the surface stream (the widest) stays within
-/// 80 MB, the indices within 64 MB, or the device's buffer limit when smaller.
+/// 88 MB, the indices within 64 MB, or the device's buffer limit when smaller.
 const FIRST_VERTICES: u32 = 4096;
 const FIRST_INDICES: u32 = 16_384;
 const MAX_VERTICES: u32 = 1 << 21;
@@ -109,11 +109,11 @@ impl Slab {
             positions: buffer("mesh positions", v * position, vertex),
             normals: buffer("mesh normals", v * normal, vertex),
             surface: if kind == VertexKind::Compact {
-                // Read at stride 0: every vertex's uv and tangent zero, as a full mesh's without
-                // them.
+                // Read at stride 0: every vertex's uv, tangent and wind weights zero, as a full
+                // mesh's without them.
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("mesh constant surface"),
-                    contents: &[0; 24],
+                    contents: &[0; crate::world::streams::CONSTANT_SURFACE_BYTES],
                     usage: usage(vertex),
                 })
             } else {

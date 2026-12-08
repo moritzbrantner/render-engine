@@ -379,6 +379,7 @@ fn the_reference_fixture_matches_the_placement() {
         samples,
         heights,
         coverage,
+        split: TileSplit::MainDiagonal,
     };
     let species = [
         GrassSpecies {

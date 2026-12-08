@@ -93,7 +93,8 @@ void main() {
         n = normalize(inverseTranspose3x3(mat3(model)) * n);
     }
 #ifdef LIT_WIND
-    // Foliage wind (#273), from the object's (or instance's) origin.
+    // Foliage wind (#273), from the object's (or instance's) origin; under LIT_WIND_ATTRIBUTE its
+    // weights come from _wind (#312) and the colour keeps tinting.
     world.xyz = windDisplace(world.xyz, litObjectMatrix()[3].xyz, n, color);
 #endif
     vWorld = world.xyz;
