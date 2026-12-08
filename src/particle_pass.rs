@@ -17,7 +17,7 @@
 use crate::{
     particle_sim::{COUNTER_BYTES, QUAD_BYTES},
     particles::{Emitter, Orient, ParticleBlend, TextureMapping},
-    renderer::{DEPTH_FORMAT, Growable, HDR_FORMAT, SAMPLE_COUNT, TrackedPass},
+    renderer::{DEPTH_FORMAT, Growable, HDR_FORMAT, Lazy, SAMPLE_COUNT, TrackedPass, Variants},
     world::{TextureId, World},
 };
 use bytemuck::{Pod, Zeroable};
@@ -118,12 +118,8 @@ impl Variant {
 }
 
 /// Every [`Variant`]'s pipeline, by [`Variant::index`], each compiled when an emitter first
-/// draws with it or a warm-up asks for it (#245), with its module.
+/// draws with it or a warm-up asks for it (#245), or in the background (#322), with its module.
 pub(crate) struct ParticlePipelines {
-    device: wgpu::Device,
-    /// The lit pass's groups 0 and 1, which shaded particles bind too.
-    frame_layout: wgpu::BindGroupLayout,
-    lighting_layout: wgpu::BindGroupLayout,
     /// The view and emitter uniforms (group 0 unshaded, 2 shaded).
     layout: wgpu::BindGroupLayout,
     /// `layout` plus the scene depth, for soft emitters.
@@ -131,9 +127,20 @@ pub(crate) struct ParticlePipelines {
     /// Each world texture's particle bind group is built with this layout (`World`); group 1
     /// unshaded, 3 shaded.
     pub texture_layout: wgpu::BindGroupLayout,
+    variants: Lazy<ParticleVariants>,
+}
+
+/// What the particle pipelines compile from.
+struct ParticleVariants {
+    device: wgpu::Device,
+    /// The lit pass's groups 0 and 1, which shaded particles bind too.
+    frame_layout: wgpu::BindGroupLayout,
+    lighting_layout: wgpu::BindGroupLayout,
+    layout: wgpu::BindGroupLayout,
+    soft_layout: wgpu::BindGroupLayout,
+    texture_layout: wgpu::BindGroupLayout,
     /// The unshaded and shaded modules.
     shaders: [OnceLock<wgpu::ShaderModule>; 2],
-    pipelines: [OnceLock<wgpu::RenderPipeline>; VARIANTS],
 }
 
 /// Soft or not × shaded or not × two blends.
@@ -235,37 +242,62 @@ impl ParticlePipelines {
             ],
         });
         Self {
-            device: device.clone(),
-            frame_layout: frame_layout.clone(),
-            lighting_layout: lighting_layout.clone(),
+            variants: Lazy::of(ParticleVariants {
+                device: device.clone(),
+                frame_layout: frame_layout.clone(),
+                lighting_layout: lighting_layout.clone(),
+                layout: layout.clone(),
+                soft_layout: soft_layout.clone(),
+                texture_layout: texture_layout.clone(),
+                shaders: Default::default(),
+            }),
             layout,
             soft_layout,
             texture_layout,
-            shaders: Default::default(),
-            pipelines: Default::default(),
         }
     }
 
-    /// Variant `index`'s pipeline, compiled now if this is its first use.
-    fn pipeline(&self, index: usize) -> &wgpu::RenderPipeline {
-        self.pipelines[index].get_or_init(|| self.create(index))
+    /// Queues every variant that is not compiled on the pipeline workers (#335), for
+    /// `Renderer::warm_up` to wait for.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn start(&self) {
+        for i in 0..VARIANTS {
+            self.variants.start(i);
+        }
     }
 
-    /// Compiles every variant that is not yet; how many it compiled (`Renderer::warm_up`).
-    pub(crate) fn warm_up(&self) -> usize {
-        let mut compiled = 0;
-        for (index, slot) in self.pipelines.iter().enumerate() {
-            slot.get_or_init(|| {
-                compiled += 1;
-                self.create(index)
-            });
-        }
-        compiled
+    /// How many variants are not compiled.
+    pub(crate) fn uncompiled(&self) -> usize {
+        VARIANTS - self.variants.compiled()
+    }
+
+    /// Compiles every variant that is not yet, or with `asynchronous` starts compiling it in the
+    /// background (#322, #335); how many it compiled or started (`Renderer::warm_up`).
+    pub(crate) fn warm_up(&self, asynchronous: bool) -> usize {
+        (0..VARIANTS)
+            .filter(|&i| self.variants.warm(i, asynchronous))
+            .count()
     }
 
     /// How many variants are compiled.
     pub(crate) fn compiled(&self) -> usize {
-        self.pipelines.iter().filter(|p| p.get().is_some()).count()
+        self.variants.compiled()
+    }
+
+    /// How many variants are compiling in the background.
+    pub(crate) fn compiling(&self) -> usize {
+        self.variants.compiling()
+    }
+}
+
+impl Variants for ParticleVariants {
+    #[cfg(target_arch = "wasm32")]
+    fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    fn len(&self) -> usize {
+        VARIANTS
     }
 
     fn create(&self, index: usize) -> wgpu::RenderPipeline {
@@ -555,7 +587,8 @@ impl ParticleFrame {
 
     /// Draws the prepared emitters' particles into the main pass (MSAA HDR colour and depth), or,
     /// with a soft emitter, into the particle pass (depth read-only). Shaded emitters bind the
-    /// lit pass's `frame` and `lighting` groups.
+    /// lit pass's `frame` and `lighting` groups. With `asynchronous` (#322, #335) an emitter whose
+    /// variant is not compiled yet starts it compiling and is left out.
     pub(crate) fn draw<'r>(
         &'r self,
         pass: &mut TrackedPass<'_, 'r, '_>,
@@ -563,6 +596,7 @@ impl ParticleFrame {
         world: &'r World,
         frame: &'r wgpu::BindGroup,
         lighting: Option<&'r wgpu::BindGroup>,
+        asynchronous: bool,
     ) {
         let (quads, args) = world.particle_pool().draw_buffers();
         // Emitters are drawn in depth order; consecutive ones often share a pipeline and a
@@ -574,7 +608,11 @@ impl ParticleFrame {
             // Shaded pipelines put the particle groups after the lit pass's two.
             let first = if v.shaded { 2 } else { 0 };
             if pipeline != Some(v) {
-                pass.pipeline(pipelines.pipeline(v.index()));
+                let Some(compiled) = pipelines.variants.ready(v.index(), asynchronous) else {
+                    pass.left_out();
+                    continue;
+                };
+                pass.pipeline(compiled);
                 if v.shaded {
                     pass.bind_group(0, Some(frame), &[]);
                     pass.bind_group(1, lighting, &[]);

@@ -1557,9 +1557,7 @@ impl World {
         self.emitters.items.iter().any(Option::is_some)
     }
 
-    /// Whether any mesh is skinned, and whether any retained instance mirrors it (a negative
-    /// determinant), for `Warmup::of`.
-    /// Whether any mesh is in compact vertices.
+    /// Whether any mesh is in compact vertices, for `Warmup::of`.
     pub(crate) fn has_compact(&self) -> bool {
         self.meshes
             .items
@@ -1568,15 +1566,15 @@ impl World {
             .any(|m| m.compact.is_some())
     }
 
-    pub(crate) fn skinned_and_mirrored(&self) -> (bool, bool) {
+    /// Whether any mesh is skinned, whether any retained instance mirrors it (a negative
+    /// determinant), and whether any retained instance fades (#277), for `Warmup::of`.
+    pub(crate) fn skinned_mirrored_and_fading(&self) -> (bool, bool, bool) {
         let skinned = self.meshes.items.iter().flatten().any(|m| m.skinned);
-        let mirrored = self
-            .instances
-            .items
-            .iter()
-            .flatten()
-            .any(|i| glam::Mat3::from_mat4(i.world_from_local).determinant() < 0.0);
-        (skinned, mirrored)
+        let instances = || self.instances.items.iter().flatten();
+        let mirrored =
+            instances().any(|i| glam::Mat3::from_mat4(i.world_from_local).determinant() < 0.0);
+        let fading = instances().any(|i| i.appearance.fades());
+        (skinned, mirrored, fading)
     }
 
     /// A material's bind group: its uniform and its textures with their samplers.

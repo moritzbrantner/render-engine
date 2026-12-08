@@ -120,10 +120,17 @@ let compiled = renderer.warm_up(&viewport, &warmup);
 ```
 
 `warm_up` compiles for the viewport's current light assignment, ambient occlusion, water
-reflections and tone mapping (call it again after changing those), skips what is compiled
-already, and returns how many pipelines it compiled. `Warmup::ALL` compiles every variant, as
-`Renderer::new` and `Viewport::new` did before. Natively the renderer is `Sync`, so the warm-up
-can run on a thread of its own while the game loads:
+reflections, light shafts, mist grid and tone mapping (call it again after changing those),
+skips what is compiled already, and returns how many pipelines it compiled. `Warmup::ALL`
+compiles every variant, as `Renderer::new` and `Viewport::new` did before. `Warmup::of` covers
+every variant the world's meshes, materials, emitters, grass and retained instances can draw
+with: skinned and compact meshes, mirrored and fading retained instances (#277: a fading opaque
+instance draws with the masked variants), double-sided, masked, blended, alpha-to-coverage, wind
+and water materials, particles and grass (`tests/warm_up.rs` draws such a world after its
+warm-up and checks that nothing more compiles). Natively the main-pass, water, shadow, prepass,
+tone-mapping and particle variants compile in parallel on the pipeline workers (half the
+machine's threads, at most four, #335) while the calling thread compiles the rest. The renderer
+is `Sync`, so the warm-up can also run on a thread of its own while the game loads:
 
 ```rust
 std::thread::scope(|s| {
@@ -156,7 +163,7 @@ Before, `Renderer::new` and `Viewport::new` compiled all 111 of these pipelines.
 frame needs 5, plus 1 for the water; `--warm-up` compiles 7 (`Warmup::of` plus `water`) before the first frame. The
 frames are byte-identical either way (`shooter_frame`'s PNGs before and after).
 
-### Materials declared ahead and background compiles in the browser (#322)
+### Materials declared ahead and background compiles (#322, #335)
 
 A material's surface features (detail normals, moss, wetness, wear, non-repetitive sampling,
 specular anti-aliasing, card fade) are branches of the lit shader on its uniforms, not pipeline
@@ -168,18 +175,42 @@ variants before they first draw:
 renderer.warm_up(&viewport, &Warmup::of(&world).materials(&kit_materials));
 ```
 
-In the browser wgpu creates pipelines with WebGPU's synchronous `createRenderPipeline`: the page's
-thread does not wait, but the GPU process compiles each before anything queued after it, so the
-frame that first draws a variant is late by the whole compile. `Renderer::set_async_pipelines(true)`
-compiles the material draws' variants (main pass, water, shadows, prepass, reflections, tone
-mapping) with `createRenderPipelineAsync` instead, through the `GPUDevice` wgpu exposes (the
-engine swaps its `createRenderPipeline` for the length of its own wgpu call, `renderer/async_pipelines.rs`):
-a draw whose pipeline is not ready is skipped until it is, and `warm_up` starts its variants
-compiling. `Renderer::pipelines_compiling()` counts those not ready, so a loading screen can yield
-to the browser until it is 0. Once ready, the pipeline is the same one, and so are the frames.
-Natively and on wgpu's WebGL 2 backend the switch changes nothing. The sky, particles, grass,
-underwater part, light shafts and the first frame's fixed passes still compile on the frame that
-first needs them, or in `warm_up`.
+A warm-up moves compiles ahead of play; it does not make them cheaper, and a kit loaded mid-play
+or a variant nobody named still stops the frame that first draws it: seconds with a cold driver
+cache, and in the browser the whole page, since wgpu creates pipelines with WebGPU's synchronous
+`createRenderPipeline` (the page's thread does not wait, but the GPU process compiles each before
+anything queued after it). `Renderer::set_async_pipelines(true)` compiles the main-pass, water,
+shadow, prepass, reflection, tone-mapping and particle variants in the background instead: a draw
+whose pipeline is not ready is left out until it is (`EncodeWork::compiling` counts those
+draws), and `warm_up` starts its variants compiling and returns. `Renderer::pipelines_compiling()`
+counts those not ready, so a loading screen can wait for 0 (in the browser, yielding to it
+between checks). Once ready, the pipeline is the same one, and so are the frames.
+
+- **Natively** (#335) the variants compile on the pipeline workers, which frames recorded
+  meanwhile do not wait for. Dropping the renderer cancels the queued compiles and waits for those
+  running: a process that exited while a worker was inside the driver crashed in NVIDIA's driver.
+- **In the browser** (#322) they compile with `createRenderPipelineAsync`, through the
+  `GPUDevice` wgpu exposes: the engine swaps its `createRenderPipeline` for the length of its own
+  wgpu call (`renderer/async_pipelines.rs`), queues wgpu's descriptor and later answers the same
+  call with the compiled pipeline. A quarter of `navigator.hardwareConcurrency` (1 to 4) compile at
+  once (#335): handed every variant at once, Chromium's GPU process held frames up (below). On
+  wgpu's WebGL 2 backend the switch changes nothing.
+
+The sky, grass, underwater part, light shafts, mist grid and the first frame's fixed passes (the
+pipelines `Renderer::new`, `Viewport::new`, `World::new` and the viewport's setters create) still
+compile on the frame that first needs them, or in `warm_up`. The default, off, keeps every frame
+whole, as the oracle, the browser gate and screenshots need.
+
+What to call once the kits are loaded:
+
+- **Native:** `renderer.warm_up(&viewport, &Warmup::of(&world).materials(&kit_materials))` behind
+  the loading screen (in parallel on the workers), or on a thread of its own while the game
+  loads; with `set_async_pipelines(true)` for kits loaded while the game runs.
+- **Browser (WebGPU):** `set_async_pipelines(true)` and the same `warm_up`; keep the loading screen
+  up until `pipelines_compiling()` is 0 where a first frame without the kit is unwanted. A
+  `warm_up` without the switch returns at once there but freezes the page while the GPU process
+  compiles (below).
+- **WebGL 2 (three-lighting):** `Lighting.prepareMaterials` or `Lighting.prepare` (next).
 
 On the WebGL 2 lane, three-lighting's `Lighting.prepareMaterials(renderer, materials, camera)` is
 `Lighting.prepare` for materials no object draws with yet: it compiles each declared `LitMaterial`
@@ -209,6 +240,54 @@ readback:
 | declared warm-up, in the background (`async=1 warm=1`) | 25–27 | its first frame | 5 065–5 484 |
 
 All three end on the same frame, byte for byte.
+
+#### A whole kit's first draws (#335)
+
+`examples/first_draws.rs` and its browser counterpart (`web/examples/first_draws`,
+`scripts/web-first-draws.sh`) draw `examples/first_draws/scene.rs`: plain ground and boxes, then
+at frame 60 a kit of every kind of variant coming into view at once (double-sided masked cards in
+the wind, alpha-to-coverage cards, a blended pane, a rock with a detail normal, moss and wetness,
+a skinned figure, water, a mirrored and a fading copy, lit particles, a point light casting
+shadows), with `--mode` `first-draw` (compiled on the frame), `warm-up` (`warm_up` of the 78
+variants it can draw before the first frame), `async` (`set_async_pipelines(true)`) and
+`async-warm-up` (both). Each run is a fresh process or browser profile with an empty NVIDIA
+shader cache (`__GL_SHADER_DISK_CACHE_PATH`), the modes alternated over three rounds, on the RTX
+3060 Ti on a machine at load 36–63 (other agents' builds and browsers), so the spread is wide.
+Milliseconds; a frame natively is `prepare` to the GPU finishing it, in the browser the time
+between animation frames:
+
+| | longest frame before the kit | longest frame from the kit on | the kit drawn whole after | `warm_up` |
+| --- | ---: | ---: | ---: | ---: |
+| native, `first-draw` | 1 651–9 636 (the first) | 8 597–21 564 | its first frame | – |
+| native, `async` | 54–139 (the first) | 43–166 | 13 039–14 644 | – |
+| native, `warm-up` | 5–93 | 18–95 | its first frame | 10 308–28 174 |
+| native, `async-warm-up` | 43–114 (the first) | 58–188 | 16 293–32 408 | 0.5–0.6 |
+| Chromium 159, `first-draw` | 3 606–4 488 | 10 564–15 254 | its first frame | – |
+| Chromium, `async`, every compile at once (#328) | 500–807 | 444–635 | 6 972–7 937 | – |
+| Chromium, `async`, four at once | 502–563 | 121–171 | 8 262–11 757 | – |
+| Chromium, `async-warm-up`, four at once | 705–801 | 107–627 | 11 754–12 175 | 4.5–9.8 |
+
+Natively the frames never wait for a variant, and the kit is drawn whole once the workers have
+compiled its 17 variants; a `warm_up` that waits compiles the 78 on the workers in parallel:
+14 738–15 457 ms against 23 355–35 803 ms one after another on the calling thread (the same build
+with the workers left out, alternated, load 35–48). In Chromium the frames before the kit hold
+one long frame of 0.5–0.8 s in every background mode: the GPU process compiling the first frame's
+fixed passes, not variants. Handing the browser every compile at once (as #328 did) held a frame
+up for 0.4–0.6 s when the kit appeared; four at a time kept it to 0.1–0.2 s (once 0.6 s, with
+the warm-up, at load 60) and drew the kit up to 4 s later. An earlier sweep of the same queue
+before it was ported onto #328 (load 19–51, three rounds each) gave, for 1, 2 and 4 at once and
+all: 70–193, 87–109, 93–104 and 298–392 ms from the kit on, the kit drawn whole after 13.3–14.1
+(once over a minute), 8.1–11.3, 6.1–8.4 and 5.7–6.2 s. A `warm_up` that waits returns in
+milliseconds in the browser, since `createRenderPipeline` only queues the work, and the GPU
+process then showed no new frame for 13–15 s while it compiled the 78 (those earlier runs).
+
+Firefox 159 could not be measured on this GPU: under `xvfb-run` it was refused a WebGPU device
+("Not enough memory left") or lost it to an out-of-memory error, as
+[the assessment](webgpu-browser-assessment.md) found before. On lavapipe
+(`VK_DRIVER_FILES=…/lvp_icd.json`, one run each, 0.4–0.6 s software frames) the background path
+works there too: the longest frame from the kit on was 7.5 s against 16.9 s compiled on the
+frame. Firefox's `createRenderPipelineAsync` seems to hold up its GPU process while it compiles,
+so there the background shortens the stalls rather than removing them.
 
 The engine creates no `wgpu::PipelineCache`. NVIDIA's and Mesa's Vulkan drivers keep their own
 disk caches, which is what a cold start misses; a wgpu pipeline cache would only repeat them,

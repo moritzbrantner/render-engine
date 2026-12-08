@@ -24,6 +24,8 @@ mod grass;
 mod grid;
 mod lights;
 mod mist_grid;
+#[cfg(not(target_arch = "wasm32"))]
+mod pipeline_workers;
 mod pipelines;
 mod prepare;
 mod projection;
@@ -58,6 +60,7 @@ pub use viewport::{
     Culling, GpuCullingUnsupported, MIN_RENDER_SCALE, PrepareWork, Viewport, ViewportMemory,
 };
 pub use warm_up::Warmup;
+pub(crate) use warm_up::{Lazy, Variants};
 
 use crate::{particle_pass::ParticlePipelines, particle_sim::SimPipelines, sky::SkyPipelines};
 

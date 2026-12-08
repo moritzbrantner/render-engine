@@ -9,16 +9,21 @@
 //!
 //! So the engine calls wgpu as before and swaps the device's `createRenderPipeline` for the
 //! length of that one call, through the `GPUDevice` wgpu exposes ([`wgpu::Device::as_webgpu`]):
-//! [`start`] passes wgpu's own descriptor (its shader module, layout and states, converted exactly
-//! as for a synchronous pipeline) to `createRenderPipelineAsync` and discards what wgpu returns;
-//! once the promise settles, [`finish`] runs the same wgpu call again and answers it with the
-//! compiled `GPURenderPipeline`. The pipeline a draw binds is that one, so frames are unchanged
-//! once it is ready. Nothing stays patched between calls.
+//! [`start`] queues wgpu's own descriptor (its shader module, layout and states, converted exactly
+//! as for a synchronous pipeline) for `createRenderPipelineAsync`, a few compiling at once
+//! (`CONCURRENCY`, #335), and discards what wgpu returns; once the promise settles, [`finish`]
+//! runs the same wgpu call again and answers it with the compiled `GPURenderPipeline`. The
+//! pipeline a draw binds is that one, so frames are unchanged once it is ready. Nothing stays
+//! patched between calls.
 //!
 //! The promises' outcomes are JavaScript values, which are neither `Send` nor `Sync`; they wait in
 //! this thread's registry under a [`Ticket`], so the renderer stays `Sync` as natively.
 
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, VecDeque},
+    rc::Rc,
+};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
 const CREATE: &str = "createRenderPipeline";
@@ -56,7 +61,7 @@ fn hooked<R>(gpu: &JsValue, replacement: &JsValue, create: impl FnOnce() -> R) -
     created
 }
 
-/// Starts compiling the pipeline `create` describes with `createRenderPipelineAsync`, or `None`
+/// Queues the pipeline `create` describes for `createRenderPipelineAsync`, or returns `None`
 /// where the device has no such path (wgpu's WebGL 2 backend, a browser without the method), in
 /// which case nothing was created.
 pub(super) fn start(
@@ -69,30 +74,88 @@ pub(super) fn start(
             .ok()?
             .dyn_into()
             .ok()?;
-    let promise = Rc::new(RefCell::new(None::<js_sys::Promise>));
-    let slot = promise.clone();
-    let this = gpu.clone();
-    let replacement = Closure::<dyn FnMut(JsValue) -> Result<JsValue, JsValue>>::new(
-        move |descriptor: JsValue| {
-            let compiling = create_async.call1(&this, &descriptor)?;
-            *slot.borrow_mut() = Some(compiling.unchecked_into());
-            // wgpu wraps this and the caller drops it unused.
-            Ok(js_sys::Object::new().into())
-        },
-    );
-    drop(hooked(&gpu, replacement.as_ref(), create));
-    let promise = promise.borrow_mut().take()?;
-    let outcome = Outcome::default();
-    let sink = outcome.clone();
-    wasm_bindgen_futures::spawn_local(async move {
-        let settled = wasm_bindgen_futures::JsFuture::from(promise).await;
-        *sink.borrow_mut() = Some(settled);
+    let descriptor = Rc::new(RefCell::new(None::<JsValue>));
+    let slot = descriptor.clone();
+    let replacement = Closure::<dyn FnMut(JsValue) -> JsValue>::new(move |descriptor| {
+        *slot.borrow_mut() = Some(descriptor);
+        // wgpu wraps this and the caller drops it unused.
+        js_sys::Object::new().into()
     });
-    Some(PENDING.with_borrow_mut(|(next, pending)| {
+    drop(hooked(&gpu, replacement.as_ref(), create));
+    let descriptor = descriptor.borrow_mut().take()?;
+    let outcome = Outcome::default();
+    let ticket = PENDING.with_borrow_mut(|(next, pending)| {
         *next += 1;
-        pending.insert(*next, outcome);
-        Ticket(*next)
-    }))
+        pending.insert(*next, outcome.clone());
+        *next
+    });
+    WAITING.with_borrow_mut(|waiting| {
+        waiting.push_back(Waiting {
+            ticket,
+            gpu,
+            create_async,
+            descriptor,
+            outcome,
+        })
+    });
+    issue();
+    Some(Ticket(ticket))
+}
+
+/// A compile waiting for its turn: the device, its `createRenderPipelineAsync` and wgpu's
+/// descriptor.
+struct Waiting {
+    ticket: u64,
+    gpu: JsValue,
+    create_async: js_sys::Function,
+    descriptor: JsValue,
+    outcome: Outcome,
+}
+
+thread_local! {
+    static WAITING: RefCell<VecDeque<Waiting>> = RefCell::default();
+    /// Compiles handed to the browser and not settled.
+    static IN_FLIGHT: Cell<usize> = const { Cell::new(0) };
+    /// How many compile at once: a quarter of `navigator.hardwareConcurrency`, 1 to 4 (#335).
+    /// Handed every variant at once, Chromium's GPU process held a frame up for 0.3–0.4 s when a
+    /// kit's variants all started together; four at a time kept it to 0.1 s
+    /// (`docs/consumer-integration.md`).
+    static CONCURRENCY: usize = {
+        let threads = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("navigator"))
+            .and_then(|n| js_sys::Reflect::get(&n, &JsValue::from_str("hardwareConcurrency")))
+            .ok()
+            .and_then(|t| t.as_f64())
+            .unwrap_or(4.0);
+        ((threads / 4.0) as usize).clamp(1, 4)
+    };
+}
+
+/// Hands waiting compiles to `createRenderPipelineAsync` while fewer than [`CONCURRENCY`] are
+/// in flight, in the order they were queued; one forgotten meanwhile is never compiled.
+fn issue() {
+    while IN_FLIGHT.get() < CONCURRENCY.with(|c| *c) {
+        let Some(job) = WAITING.with_borrow_mut(VecDeque::pop_front) else {
+            return;
+        };
+        if !PENDING.with_borrow(|(_, pending)| pending.contains_key(&job.ticket)) {
+            continue;
+        }
+        let promise = match job.create_async.call1(&job.gpu, &job.descriptor) {
+            Ok(promise) => promise.unchecked_into::<js_sys::Promise>(),
+            Err(error) => {
+                *job.outcome.borrow_mut() = Some(Err(error));
+                continue;
+            }
+        };
+        IN_FLIGHT.set(IN_FLIGHT.get() + 1);
+        let outcome = job.outcome;
+        wasm_bindgen_futures::spawn_local(async move {
+            let settled = wasm_bindgen_futures::JsFuture::from(promise).await;
+            *outcome.borrow_mut() = Some(settled);
+            IN_FLIGHT.set(IN_FLIGHT.get() - 1);
+            issue();
+        });
+    }
 }
 
 /// The compiled pipeline of a settled `ticket`, wrapped by wgpu through `create` (the same

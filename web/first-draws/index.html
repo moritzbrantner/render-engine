@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>render-engine: first draws of pipeline variants on WebGPU</title>
+<style>
+  body { margin: 0; }
+  canvas { display: block; }
+</style>
+<canvas id="view"></canvas>
+<pre id="out">running…</pre>
+<script type="module">
+  // The page of scripts/web-first-draws.sh (#335): examples/first_draws/scene.rs frame by frame
+  // under one way of compiling its pipeline variants.
+  // ?mode=first-draw|warm-up|async|async-warm-up&frames=180
+  import init, { run } from './pkg/first_draws.js';
+
+  const q = new URLSearchParams(location.search);
+  const out = document.getElementById('out');
+  try {
+    await init();
+    const canvas = document.getElementById('view');
+    const result = JSON.parse(await run(canvas, q.get('mode') ?? 'first-draw', Number(q.get('frames') ?? 180)));
+    result.userAgent = navigator.userAgent;
+    globalThis.result = result;
+    out.textContent = JSON.stringify(result, null, 2);
+  } catch (error) {
+    globalThis.result = { error: `${error}\n${error?.stack ?? ""}` };
+    out.textContent = String(error);
+  }
+</script>
