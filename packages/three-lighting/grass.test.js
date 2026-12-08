@@ -77,7 +77,7 @@ function drawn(field, eye, view) {
     const data = g.attributes.grassData.array;
     for (let i = 0; i < g.instanceCount; i++) {
       const r = rootArray.subarray(i * 4, i * 4 + 4);
-      // Its share (rank over coverage × tuft) against the distance's share of blades.
+      // Its share (rank over cover × tuft) against the distance's share of blades.
       const height = (data[i * 4] >>> 16) * (16 / 65535);
       const distance = Math.hypot(r[0] - eye[0], r[1] - eye[1], r[2] - eye[2]);
       const kept = grassDistanceDensity(view, distance);

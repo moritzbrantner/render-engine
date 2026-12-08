@@ -183,6 +183,37 @@ fn grass_fade(d: f32) -> f32 {
     return 1.0 - smoothstep(0.75 * gf.view.y, gf.view.y, d);
 }
 
+// `grass::clump_depth`, `clump_level` and `clump_cover` (#340).
+const CLUMP_RADIAL: f32 = 0.45;
+const CLUMP_SOFT: f32 = 0.12;
+
+fn clump_depth(d2: f32) -> f32 {
+    return 1.0 - exp(-(3.18 + 3.73 * d2) * d2);
+}
+
+fn clump_level(cov: f32) -> f32 {
+    let a = 1.0 - CLUMP_RADIAL;
+    let b = CLUMP_RADIAL;
+    let corner = 0.5 * b / a;
+    if (cov <= corner) {
+        return sqrt(2.0 * a * b * cov);
+    }
+    if (cov < 1.0 - corner) {
+        return a * cov + 0.5 * b;
+    }
+    return 1.0 - sqrt(2.0 * a * b * max(1.0 - cov, 0.0));
+}
+
+fn clump_cover(cov: f32, clump_rank: f32, d2: f32, clumping: f32) -> f32 {
+    if (cov <= 0.0 || cov >= 1.0) {
+        return clamp(cov, 0.0, 1.0);
+    }
+    let v = (1.0 - CLUMP_RADIAL) * clump_rank + CLUMP_RADIAL * clump_depth(d2);
+    let soft = CLUMP_SOFT * 4.0 * cov * (1.0 - cov);
+    let kept = clamp((clump_level(cov) - v) / max(soft, 1e-6) + 0.5, 0.0, 1.0);
+    return cov + (kept - cov) * min(2.0 * clumping, 1.0);
+}
+
 fn in_frustum(centre: vec3<f32>, radius: f32) -> bool {
     for (var i = 0u; i < 5u; i++) {
         if (dot(gf.planes[i].xyz, centre) + gf.planes[i].w < -radius) {
@@ -245,9 +276,10 @@ fn place(
     if (cov <= 0.0) {
         return;
     }
-    // Cheap rejections first: the threshold's upper bound (the edge noise can raise the
-    // coverage at most to `upper`, and the tuft only lowers it) and the frustum with the
-    // tallest blade the species can grow; neither drops a blade the exact test keeps.
+    // Cheap rejections first: ground the edge noise cannot raise above no coverage (`upper`), a
+    // rank above the distance's share (a kept clump keeps every blade, #340, and the tuft only
+    // lowers it), and the frustum with the tallest blade the species can grow; none drops a blade
+    // the exact test keeps.
     let edge_noise = sp.surface.w;
     let root = vec3(p.x, tile_height(tile, at), p.y);
     let d = length(root - gf.eye.xyz);
@@ -256,7 +288,7 @@ fn place(
     let density = clamp(gf.view.z, 0.0, 1.0);
     let g = grass_rank(job.level, u.z);
     let upper = clamp((cov - 0.5) * (1.0 + 2.0 * edge_noise) + 0.5 + 0.5 * edge_noise, 0.0, 1.0);
-    if (g > upper * falloff * fade * density) {
+    if (upper <= 0.0 || g > falloff * fade * density) {
         return;
     }
     let tallest = sp.heights.y * (1.0 + 0.5 * sp.tone.y);
@@ -286,13 +318,14 @@ fn place(
         }
     }
     let edge_share = min(best_d, 1.0);
+    let tr = sampling_hash3(clump, species_salt(si, SALT_CLUMP_TRAITS));
+    let cover = clump_cover(cov, tr.z, best_d, clumping);
     let tuft = 1.0 - 0.5 * clumping * edge_share;
-    let threshold = cov * tuft * falloff * fade * density;
+    let threshold = cover * tuft * falloff * fade * density;
     if (g > threshold) {
         return;
     }
     let bh = sampling_hash3(cell, species_salt(si, SALT_BLADE));
-    let tr = sampling_hash3(clump, species_salt(si, SALT_CLUMP_TRAITS));
     let height_share = bh.x + (tr.x - bh.x) * clumping;
     let profile = 1.0 - 0.45 * clumping * edge_share;
     let patchy = wind_noise(p / 5.5, species_salt(si, SALT_PATCH));

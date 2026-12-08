@@ -33,14 +33,24 @@ On WebGL 2, three-lighting's `GrassField` draws the same blades ([below](#webgl-
 - **Placement** (`grass_place.wgsl`, CPU reference `grass::place`). Each species has a global
   lattice of cells `1/√density` on a side; cells are nested in five levels, each level's
   candidate jittered over its whole block so every level is a stratified sample, and each
-  candidate has a rank. A candidate grows where its rank is under the coverage times the
-  view's distance density: everything within `near`, then the density falls with the distance
-  squared (about constant blades per pixel), faded out over the last quarter of `distance`.
+  candidate has a rank. A candidate grows where its rank is under the share its coverage keeps
+  there (clumps, below) times the view's distance density: everything within `near`, then the
+  density falls with the distance squared (about constant blades per pixel), faded out over the
+  last quarter of `distance`.
   The kept share is exactly the threshold, coarser thresholds keep subsets, and a square of
   ground only evaluates the levels its nearest point can keep. Nothing depends on tiles: no
   seams, any tiling, any order. Blades grow in as their rank nears the threshold and widen as
   their neighbours thin out (the same coverage on screen), so the distance thinning has no band
   and no pop.
+- **Clumps at low coverage** (#340). Coverage picks clumps, not blades: each Voronoi clump has
+  its own rank, and where the coverage is low only the clumps of lowest rank grow, from their
+  centres out, at the species' full density with bare ground between; higher coverage grows more
+  and larger clumps until they close up. A point is kept where its clump's rank mixed with how far
+  out in the clump it stands (55 : 45) is under the coverage's level, the inverse of that mix's
+  distribution, with a soft edge (`grass::clump_cover`); so the kept share of the ground is the
+  coverage still (within 1 %), and the blade counts and cost hold. Species that clump little
+  (`clumping` under ½) keep some single blades between the clumps. The share depends only on
+  the ground, so the distance's thinning keeps its prefix rule and stays continuous.
 - **Variation.** Voronoi clumps per species (`clump_size`, `clumping`) share height, tone and an
   outward lean and are taller and denser at their centre (tufts); patches of taller and shorter
   grass (5.5 m) and a tone from the clump, the patch and the field (23 m) set brightness and hue
@@ -111,7 +121,7 @@ tall dry grass on sunny thin-soiled slopes) and dresses it with asset-tooling's 
 pine and nature kits (`scripts/fetch-kits.sh`; tint, yaw and scale per plant from the
 placement). Ground: worldgen's eroded heights, coloured by soil, litter under crowns and each
 grass species' `ground_color`, broken up by a procedural grey detail texture (world-mapped hex
-tiling with macro variation). Eight poses, under Bevy's atmosphere at 1920×1080:
+tiling with macro variation). Nine poses, under Bevy's atmosphere at 1920×1080:
 
 | Pose | Shows |
 | --- | --- |
@@ -123,6 +133,7 @@ tiling with macro variation). Eight poses, under Bevy's atmosphere at 1920×1080
 | elevated | from 25 m over the valley: patches, clearings and edges |
 | far | the whole valley from the eastern ridge: distant grass into terrain |
 | canopy | under the meadow's oak, looking up its trunk into the crown (#325) |
+| game | mmorpg's game camera: 12 m over the meadow, pitched 0.42 rad down (#340, #341) |
 
 Two modes: **before** is what consumers draw today: asset-tooling's meadow-kit card patches
 (2 × 1 m, on a jittered 1.6 m lattice kept by the same coverage, kit LOD at 40 m, cut off at
@@ -162,6 +173,45 @@ Wind over the meadow (after; 4 s, a crop at 640 px): ![wind](vegetation/wind-mea
 
 Wind in the woodland, the trees by their `_WIND` weights (after; 4 s, a crop at 640 px):
 ![wind in the woodland](vegetation/wind-woodland.webp)
+
+### Clumps at low coverage (#340)
+
+Where the coverage is low the field used to thin every blade alike, stubble over bare ground;
+now it grows the clumps the coverage picks, each at full density, with bare ground between.
+The close pose's thin edge and the meadow pose's path verge, before and after:
+
+![close pose, low coverage](vegetation/clumps-close.jpg)
+![meadow pose, path verge](vegetation/clumps-meadow.jpg)
+
+worldgen's forest floor at the coverage of the owner's screenshot (seed `green hills`, short
+grass at about half coverage on pale sand, from (−100, −80) looking west; worldgen `a0951f9` with
+this branch patched in), WebGPU and WebGL 2 (the near ground's colour is worldgen#163):
+
+![worldgen's forest floor](vegetation/clumps-worldgen.jpg)
+
+The cost holds (RTX 3060 Ti, 2026-12-08, `--time`, after mode; fastest of three alternated runs
+against `main` while other sessions shared the GPU; grass: the frame with it less the frame
+without; blades: near / far kept):
+
+| View | Pose | frame ms, main → #340 | grass ms (placement) | blades, main → #340 |
+| --- | --- | --- | --- | --- |
+| high | meadow | 3.50 → 3.52 | 0.87 (0.31) → 0.90 (0.34) | 40 818 / 131 046 → 41 365 / 131 315 |
+| high | close | 4.13 → 4.15 | 1.46 (0.35) → 1.49 (0.38) | 129 386 / 133 728 → 130 366 / 134 325 |
+| high | slope | 2.28 → 2.34 | 0.43 (0.26) → 0.48 (0.31) | 3 255 / 40 710 → 3 579 / 41 866 |
+| high | game | 3.50 → 3.50 | 1.02 (0.33) → 1.06 (0.36) | 39 186 / 145 074 → 39 551 / 145 455 |
+| medium | meadow | 3.06 → 3.07 | 0.43 → 0.43 | 11 185 / 52 639 → 11 134 / 52 984 |
+| medium | close | 3.44 → 3.43 | 0.76 → 0.76 | 50 801 / 54 454 → 51 433 / 54 688 |
+| medium | slope | 2.08 → 2.10 | 0.21 → 0.23 | 324 / 13 449 → 375 / 13 868 |
+| medium | game | 2.91 → 2.91 | 0.44 → 0.45 | 146 / 60 620 → 147 / 60 875 |
+| low | meadow | 2.82 → 2.82 | 0.19 → 0.19 | 3 434 / 11 398 → 3 371 / 11 524 |
+| low | close | 3.01 → 3.01 | 0.33 → 0.33 | 10 391 / 18 173 → 10 621 / 18 212 |
+| low | slope | 1.95 → 1.96 | 0.08 → 0.09 | 0 / 2 648 → 0 / 2 717 |
+| low | game | 2.61 → 2.61 | 0.13 → 0.14 | 0 / 12 137 → 0 / 12 220 |
+
+The blades kept stay within 3 % (the slope's few near blades 10 %: kept clumps favour their
+centres, where the tuft is densest), and the grass within 0.05 ms: the placement pass takes
+0.02–0.05 ms more, its cheap rejection no longer able to drop low coverage by the coverage alone
+(a kept clump keeps every blade), so more candidates reach the clump search.
 
 ### Cost
 
@@ -264,9 +314,10 @@ WebGL 2 has no compute shaders, so three-lighting's `GrassField` splits the plac
   depend on the eye: the same lattice, levels, ranks, coverage, edge noise, clumps, heights,
   facing, lean, tone and dryness as `grass::place`, in f32 where it decides a blade's cell and
   root (`placeGrass` is the reference itself in JavaScript, `grass-place.js`). A square keeps its
-  blades in the order of their *share*, rank over coverage × tuft: a blade is kept where the
-  distance's share of blades (`grass::distance_density`) is at least its own, so every eye keeps
-  a prefix of that order, and thinning with distance is drawing fewer of them. A square draws the
+  blades in the order of their *share*, rank over cover (the share the coverage keeps there, its
+  clumps, #340) × tuft: a blade is kept where the distance's share of blades
+  (`grass::distance_density`) is at least its own, so every eye keeps a prefix of that order, and
+  thinning with distance is drawing fewer of them. A square draws the
   prefix its nearest point keeps and places more (the blades between what it has and twice what
   it needs, appended in order) only when the camera comes close enough to need them; receding, it
   lets them go, and out of view for `keepFrames` (120) it frees them. A square still being
