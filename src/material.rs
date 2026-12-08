@@ -170,6 +170,39 @@ pub struct StandardMaterial {
     /// Light through thin leaves and grass (#274; `None`, the default, shades as without):
     /// backlit foliage glows instead of reading as dark cut-outs.
     pub translucency: Option<Translucency>,
+    /// Fades alpha-masked and alpha-to-coverage cards out as they turn edge-on to the camera
+    /// (#299; `None`, the default, draws them whole): leaf and grass cards then never show as
+    /// hard slivers and lines.
+    pub card_fade: Option<CardFade>,
+}
+
+/// The edge-on card fade (#299, kodiakwhale's view-angle fade for foliage cards): a cut-out
+/// card keeps all of its coverage while the cosine between its face and the view is above
+/// `start`, and none of it below `end`, smoothly between. The face is the triangle's own
+/// (from screen derivatives), not the authored normal, which foliage kits bend out of the
+/// crown. Masked cards erode (their alpha is scaled before the cut-off); alpha-to-coverage
+/// cards drop samples. The camera's passes only: shadows are seen from the light and keep the
+/// whole card. Opaque, blended and water materials ignore it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CardFade {
+    /// |cos| of the angle between the face and the view below which the card starts to fade.
+    pub start: f32,
+    /// |cos| below which the card is gone (at most `start`).
+    pub end: f32,
+}
+
+impl CardFade {
+    /// Leaf cards: whole down to about 70° from facing the camera, gone at about 84°.
+    pub const FOLIAGE: Self = Self {
+        start: 0.35,
+        end: 0.1,
+    };
+}
+
+impl Default for CardFade {
+    fn default() -> Self {
+        Self::FOLIAGE
+    }
 }
 
 /// Thin-surface translucency (#274): Bevy's diffuse transmission (`diffuse_transmission`,
@@ -700,6 +733,7 @@ impl Default for StandardMaterial {
             specular_anti_aliasing: None,
             wind: None,
             translucency: None,
+            card_fade: None,
         }
     }
 }

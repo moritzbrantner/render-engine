@@ -168,6 +168,10 @@ uniform float reflectance;
 uniform vec4 translucency;
 #endif
 uniform float alphaCutoff;
+#ifdef LIT_CARD_FADE
+// The edge-on card fade (#299): the facing at which a cut-out card starts to fade, and at which it is gone.
+uniform vec2 cardFade;
+#endif
 #ifdef LIT_BASE_COLOR_TEXTURE
 uniform sampler2D baseColorTexture;
 #endif
@@ -1334,8 +1338,18 @@ float specularAntiAliasingRoughness(float perceptualRoughness, vec3 N) {
 // alpha_discard for masked materials. Front faces follow three's winding, which flips for
 // mirroring model matrices (Bevy's winding_corrected_front_facing).
 void main() {
+#ifdef LIT_CARD_FADE
+    // The edge-on card fade (#299, render-engine card_fade): 1 while the card's face (the
+    // triangle's own, from screen derivatives: foliage kits bend the authored normals out of the
+    // crown) turns to the camera by more than cardFade.x, 0 below cardFade.y.
+    float fade = smoothstep(cardFade.y, cardFade.x, abs(dot(normalize(cross(dFdx(vWorld), dFdy(vWorld))), normalize(cameraPosition - vWorld))));
+#endif
     MaterialSample m = sampleMaterial();
 #if defined(LIT_ALPHA_MASK)
+#ifdef LIT_CARD_FADE
+    // An edge-on card erodes.
+    m.baseColor.a *= fade;
+#endif
     if (m.baseColor.a < alphaCutoff) {
         discard;
     }
@@ -1344,6 +1358,10 @@ void main() {
     // Alpha-to-coverage (#276, Bevy ALPHA_TO_COVERAGE): the alpha sharpened around the cutoff
     // sets the fragment's coverage of the multisampled target; nothing is discarded.
     m.baseColor.a = (m.baseColor.a - alphaCutoff) / max(fwidth(m.baseColor.a), 0.0001) + 0.5;
+#ifdef LIT_CARD_FADE
+    // An edge-on card covers fewer samples.
+    m.baseColor.a = min(m.baseColor.a, 1.0) * fade;
+#endif
     // No coverage writes nothing: skip its shading.
     if (m.baseColor.a <= 0.0) {
         discard;
