@@ -54,6 +54,7 @@ mod cull;
 mod cut_tables;
 pub mod grading;
 pub mod headless;
+pub mod height_fog;
 pub mod ktx;
 pub mod material;
 pub mod mesh;

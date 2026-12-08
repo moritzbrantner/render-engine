@@ -424,7 +424,7 @@ void main() {
   color = vec4(litRadiance(vNormal, normalize(vNormal), m), color.a);
 #endif
 #ifdef PARTICLE_FOG
-  if (fogBi.w > 0.5) {
+  if (fogOn()) {
     color.rgb = applyFog(color.rgb, vWorld);
   }
 #endif

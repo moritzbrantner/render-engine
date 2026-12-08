@@ -104,6 +104,12 @@ impl Renderer {
             viewport.water_effects,
         );
         (frame.wind, frame.wind_gust) = crate::wind::frame_fields(viewport.wind);
+        let fog = crate::height_fog::frame_fields(viewport.height_fog.as_ref());
+        frame.height_fog_color = fog.color;
+        frame.height_fog = fog.params;
+        frame.height_fog_glow = fog.glow;
+        frame.mist_count = UVec4::new(fog.count, 0, 0, 0);
+        frame.mist = fog.volumes;
         // The water volume (#230): the frame gains an underwater part while the near plane, a
         // rectangle within `reach` of the eye, may have a corner inside it.
         frame.camera_forward = (cam.target - cam.eye).normalize_or_zero().extend(0.0);
@@ -751,6 +757,11 @@ fn frame_uniform(
         water_reflection_heights: Vec4::ZERO,
         wind: Vec4::ZERO,
         wind_gust: Vec4::ZERO,
+        height_fog_color: Vec4::ZERO,
+        height_fog: Vec4::ZERO,
+        height_fog_glow: Vec4::ZERO,
+        mist_count: UVec4::ZERO,
+        mist: [Vec4::ZERO; 3 * crate::height_fog::MAX_MIST_VOLUMES],
     }
 }
 

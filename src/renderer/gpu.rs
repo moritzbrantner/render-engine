@@ -65,6 +65,14 @@ pub(super) struct FrameUniform {
     /// strength; gust spacing (m), gust speed (m/s). Zero without.
     pub(super) wind: Vec4,
     pub(super) wind_gust: Vec4,
+    /// Height fog (#279, `height_fog::frame_fields`): rgb colour, w density (1/m); x base
+    /// height, y falloff, z sun-glow exponent, w 1 when on; the sun glow (rgb × a); x the mist
+    /// volumes, then three vec4s per volume.
+    pub(super) height_fog_color: Vec4,
+    pub(super) height_fog: Vec4,
+    pub(super) height_fog_glow: Vec4,
+    pub(super) mist_count: UVec4,
+    pub(super) mist: [Vec4; 3 * crate::height_fog::MAX_MIST_VOLUMES],
 }
 
 /// One point or spot light, laid out like Bevy's `GpuClusteredLight`.

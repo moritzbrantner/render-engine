@@ -19,6 +19,7 @@ export * from './wear.js';
 export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
+export * from './height-fog.js';
 
 export type Vec3 = [number, number, number];
 export type Vec4 = [number, number, number, number];
@@ -600,6 +601,8 @@ export class Lighting {
   debandDither: boolean;
   /** The wind LitMaterials with a `wind` move in (render-engine `Viewport::set_wind`, #273); null draws them still. */
   wind: import('./wind.js').Wind | null;
+  /** Fog thickening towards the ground and local mist before the distance fog (render-engine `Viewport::set_height_fog`, #279); null draws without. */
+  heightFog: import('./height-fog.js').HeightFog | null;
   /** The water effects WaterMaterials draw (render-engine `Viewport::set_water_effects`); all by default, `applyQuality` sets the profile's. */
   waterEffects: WaterEffect[];
   /**

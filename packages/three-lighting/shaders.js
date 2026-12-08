@@ -233,6 +233,15 @@ layout(std140) uniform LitFrame {
     vec2 disks;
     float time;
     float waterEffectBits;
+    // Height fog (render-engine height_fog, #279): rgb colour, w density (1/m); x base height,
+    // y falloff, z sun-glow exponent, w 1 when on; the sun glow (rgb × a); x the mist volumes,
+    // then three vec4s each (box: min + density, max + 0, falloff + edge; sphere: centre +
+    // density, radius + 1).
+    vec4 heightFogColor;
+    vec4 heightFog;
+    vec4 heightFogGlow;
+    vec4 mistCount;
+    vec4 mist[24];
 #if LIT_LOCAL_LIGHTS > 0
     vec4 localLights[LIT_LOCAL_LIGHTS * LIGHT_STRIDE];
 #endif
@@ -1124,19 +1133,162 @@ vec4 scatteringAdjustedFogColor(vec3 scattering) {
     return fogColor;
 }
 
-// Bevy apply_fog (one directional light) and the falloffs of fog.wesl, on the exposed colour.
-vec3 applyFog(vec3 inputColor, vec3 world) {
+// Whether a fragment takes fog: the distance fog, the height fog (#279) or both.
+bool fogOn() {
+    return fogBi.w > 0.5 || heightFog.w > 0.5;
+}
+
+// render-engine height fog (#279, lit.wgsl's height fog section).
+float exponentialHeightIntegral(float k, float h0, float h1, float len) {
+    float x = k * (h1 - h0);
+    if (abs(x) < 1e-3) {
+        return len * exp(-k * 0.5 * (h0 + h1));
+    }
+    return len * (exp(-k * h0) - exp(-k * h1)) / x;
+}
+
+float heightLayerDepth(float y0, float y1, float len) {
+    float density = heightFogColor.w;
+    float h0 = y0 - heightFog.x;
+    float h1 = y1 - heightFog.x;
+    if (h0 <= 0.0 && h1 <= 0.0) {
+        return density * len;
+    }
+    float below = 0.0;
+    float above = len;
+    float lo = h0;
+    float hi = h1;
+    if (h0 < 0.0) {
+        float f = h0 / (h0 - h1);
+        below = len * f;
+        above = len * (1.0 - f);
+        lo = 0.0;
+    } else if (h1 < 0.0) {
+        float f = h0 / (h0 - h1);
+        below = len * (1.0 - f);
+        above = len * f;
+        hi = 0.0;
+    }
+    return density * (below + exponentialHeightIntegral(heightFog.y, lo, hi, above));
+}
+
+vec2 mistSlab(vec3 origin, vec3 dir, vec3 lo, vec3 hi, float len) {
+    vec3 safe = mix(dir, vec3(1e-8), lessThan(abs(dir), vec3(1e-8)));
+    vec3 a = (lo - origin) / safe;
+    vec3 b = (hi - origin) / safe;
+    vec3 near = min(a, b);
+    vec3 far = max(a, b);
+    return vec2(max(max(max(near.x, near.y), near.z), 0.0), min(min(min(far.x, far.y), far.z), len));
+}
+
+float mistDepth(int i, vec3 origin, vec3 dir, float len) {
+    vec4 a = mist[3 * i];
+    vec4 b = mist[3 * i + 1];
+    if (b.w > 0.5) {
+        float radius = b.x;
+        vec3 to = a.xyz - origin;
+        float tc = dot(to, dir);
+        float b2 = dot(to, to) - tc * tc;
+        float w2 = radius * radius - b2;
+        if (w2 <= 0.0) {
+            return 0.0;
+        }
+        float w = sqrt(w2);
+        float s0 = max(0.0, tc - w) - tc;
+        float s1 = min(len, tc + w) - tc;
+        if (s1 <= s0) {
+            return 0.0;
+        }
+        float r2 = radius * radius;
+        return a.w * ((1.0 - b2 / r2) * (s1 - s0) - (s1 * s1 * s1 - s0 * s0 * s0) / (3.0 * r2));
+    }
+    vec4 c = mist[3 * i + 2];
+    float edge = c.y;
+    int steps = edge > 0.0 ? 2 : 1;
+    float sum = 0.0;
+    for (int j = 0; j < steps; j++) {
+        float inset = edge > 0.0 ? edge * (float(j) + 0.5) / float(steps) : 0.0;
+        vec2 t = mistSlab(origin, dir, a.xyz + inset, b.xyz - inset, len);
+        if (t.y > t.x) {
+            float y0 = origin.y + dir.y * t.x - a.y;
+            float y1 = origin.y + dir.y * t.y - a.y;
+            sum += exponentialHeightIntegral(c.x, y0, y1, t.y - t.x);
+        }
+    }
+    return a.w * sum / float(steps);
+}
+
+// render-engine sun_shadow_tap: one hardware tap of the cascade that holds world, offset like
+// sampleCascade, without the Gaussian filter or the blend into the next cascade.
+float sunShadowTap(vec3 world, vec3 normal) {
+    float depth = -(viewMatrix * vec4(world, 1.0)).z;
+    int count = int(shadowParams.w + 0.5);
+    for (int i = 0; i < MAX_CASCADES; i++) {
+        if (i < count && depth < cascadeParams[i].x) {
+            vec3 offset = world + shadowParams.y * cascadeParams[i].y * normal + shadowParams.x * directionToLight;
+            vec4 clip = cascadeClipFromWorld[i] * vec4(offset, 1.0);
+            if (clip.w <= 0.0) {
+                return 1.0;
+            }
+            vec3 ndc = clip.xyz / clip.w;
+            if (any(lessThan(ndc.xy, vec2(-1.0))) || ndc.z < 0.0 || any(greaterThan(ndc, vec3(1.0)))) {
+                return 1.0;
+            }
+            return sampleHardware(ndc.xy * 0.5 + 0.5, ndc.z, i);
+        }
+    }
+    return 1.0;
+}
+
+vec3 applyHeightFog(vec3 inputColor, vec3 viewToWorld, float shadow) {
+    float full = length(viewToWorld);
+    if (full <= 0.0) {
+        return inputColor;
+    }
+    vec3 dir = viewToWorld / full;
+    float depth = heightLayerDepth(cameraPosition.y, cameraPosition.y + dir.y * full, full);
+    int count = int(mistCount.x + 0.5);
+    for (int i = 0; i < count; i++) {
+        depth += mistDepth(i, cameraPosition, dir, full);
+    }
+    float transmittance = exp(-depth);
+    vec3 fog = heightFogColor.rgb;
+    if (heightFogGlow.a > 0.0 && hasSun > 0.5) {
+        float lobe = pow(max(dot(dir, directionToLight), 0.0), heightFog.z);
+        fog += lobe * sunColor * exposure * shadow * heightFogGlow.rgb * heightFogGlow.a;
+    }
+    return inputColor * transmittance + fog * (1.0 - transmittance);
+}
+
+// Bevy apply_fog (one directional light) and the falloffs of fog.wesl, on the exposed colour,
+// after the height fog (#279).
+vec3 applyFog(vec3 fragmentColor, vec3 world) {
     vec3 viewToWorld = world - cameraPosition;
     float distance = length(viewToWorld);
+
+    // Bevy's filtered lookup with the distance fog's glow, one hardware tap for the height fog's
+    // alone, none where its lobe is negligible (#279).
+    float shadow = 1.0;
+    if (hasSun > 0.5 && sunShadows > 0.5) {
+        // Bevy approximates the surface normal by the direction to the camera here.
+        if (fogDirectionalLightColor.a > 0.0) {
+            shadow = sunShadow(world, normalize(-viewToWorld));
+        } else if (heightFogGlow.a > 0.0 && heightFog.w > 0.5
+            && pow(max(dot(viewToWorld / distance, directionToLight), 0.0), heightFog.z) >= 0.002) {
+            shadow = sunShadowTap(world, normalize(-viewToWorld));
+        }
+    }
+    vec3 inputColor = fragmentColor;
+    if (heightFog.w > 0.5) {
+        inputColor = applyHeightFog(inputColor, viewToWorld, shadow);
+    }
+    if (fogBi.w < 0.5) {
+        return inputColor;
+    }
 
     vec3 scattering = vec3(0.0);
     if (fogDirectionalLightColor.a > 0.0 && hasSun > 0.5) {
         vec3 contribution = pow(max(dot(viewToWorld / distance, directionToLight), 0.0), fogBe.w) * sunColor * exposure;
-        float shadow = 1.0;
-        if (sunShadows > 0.5) {
-            // Bevy approximates the surface normal by the direction to the camera here.
-            shadow = sunShadow(world, normalize(-viewToWorld));
-        }
         scattering += contribution * shadow;
     }
 
@@ -1259,7 +1411,7 @@ void main() {
 #endif
     color = vec4(litRadiance(worldNormal, N, m), m.baseColor.a);
 #endif
-    if (fogBi.w > 0.5) {
+    if (fogOn()) {
         color.rgb = applyFog(color.rgb, vWorld);
     }
     fragColor = color;
@@ -1571,7 +1723,7 @@ void main() {
 
     float fresnel = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - NdotV, 5.0);
     vec3 through = (1.0 - fresnel) * (1.0 - foam) * transmittance * (hasBed ? 1.0 : 0.0);
-    if (fogBi.w > 0.5) {
+    if (fogOn()) {
         vec3 fogAlone = applyFog(vec3(0.0), vWorld);
         fragColor = vec4(applyFog(surface, vWorld) + through * (bed - fogAlone), 1.0);
     } else {
