@@ -49,3 +49,10 @@ export function underwaterSupport(backend: Backend): { supported: true } | { sup
 
 /** Whether local reflections on water (render-engine's `Viewport::set_water_reflections`) run on `backend`: WebGPU only. */
 export function waterReflectionSupport(backend: Backend): { supported: true } | { supported: false; reason: string };
+
+/**
+ * Whether the procedural grass field (render-engine's `Viewport::set_grass`) draws on `backend`:
+ * on both, placed by render-engine's compute pass on WebGPU and by `GrassField` on the main
+ * thread on WebGL 2.
+ */
+export function grassSupport(backend: Backend): { supported: true; placement: 'gpu' | 'cpu' };

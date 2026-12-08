@@ -1,6 +1,7 @@
 //! Procedural grass (#298): the GPU placement keeps the blades the CPU reference keeps, under
 //! both light assignments the blades draw and move with the wind, and a world without grass
-//! renders exactly as before.
+//! renders exactly as before. The CPU reference's blades for a fixed tile and eye are committed in
+//! `tests/fixtures/grass/place.json`, which three-lighting's port checks its own against (#304).
 
 use glam::{Mat4, Vec2, Vec3};
 use render_engine::{
@@ -248,4 +249,118 @@ fn a_world_without_grass_renders_as_before() {
     assert_eq!(with, without);
     assert_eq!(viewport.pass_labels(), labels);
     assert!(!labels.iter().any(|l| l.contains("grass")));
+}
+
+/// The cross-port reference (#304): `grass::place`'s blades for a 16 m tile of two thinned
+/// species, seen from beside it under a view whose falloff and far fade both cross it. Written
+/// with `GRASS_FIXTURE=write`; otherwise the committed file must still be what `place` keeps.
+/// `packages/three-lighting/grass.test.js` places the same blades in JavaScript.
+#[test]
+fn the_reference_fixture_matches_the_placement() {
+    use serde_json::{Value, json};
+    let (size, samples, origin) = (16.0f32, 17u32, Vec2::new(-8.0, -8.0));
+    let spacing = size / (samples - 1) as f32;
+    let mut heights = Vec::new();
+    let mut coverage = Vec::new();
+    for r in 0..samples {
+        for c in 0..samples {
+            let p = origin + Vec2::new(c as f32, r as f32) * spacing;
+            heights.push(0.35 * (p.x * 0.21).sin() + 0.25 * (p.y * 0.17).cos() + 0.02 * p.x);
+            // Meadow around a clearing of short grass, with an empty corner.
+            let d = (p - Vec2::new(1.0, -1.0)).length();
+            let open = ((d - 2.5) / 3.0).clamp(0.0, 1.0);
+            let empty = p.x > 5.0 && p.y > 5.0;
+            let meadow = if empty { 0.0 } else { open * 255.0 };
+            coverage.push([meadow as u8, ((1.0 - open) * 220.0) as u8, 0, 0]);
+        }
+    }
+    let tile = GrassTile {
+        origin,
+        size,
+        samples,
+        heights,
+        coverage,
+    };
+    let species = [
+        GrassSpecies {
+            density: 60.0,
+            ..GrassSpecies::MEADOW
+        },
+        GrassSpecies {
+            density: 90.0,
+            ..GrassSpecies::SHORT
+        },
+    ];
+    let view = GrassView {
+        distance: 24.0,
+        near: 3.0,
+        density: 0.85,
+        lod_distance: 10.0,
+        max_blades: 100_000,
+    };
+    let eye = Vec3::new(-13.0, 1.7, 2.0);
+    let blades = place(&tile, &species, &view, eye);
+    let r = |v: f32| (f64::from(v) * 1e6).round() / 1e6;
+    let rgb = |v: Vec3| [r(v.x), r(v.y), r(v.z)];
+    let fixture = json!({
+        "tile": {
+            "origin": [tile.origin.x, tile.origin.y],
+            "size": tile.size,
+            "samples": tile.samples,
+            "heights": tile.heights.iter().map(|&h| r(h)).collect::<Vec<_>>(),
+            "coverage": tile.coverage.iter().flatten().collect::<Vec<_>>(),
+        },
+        "species": species.iter().map(|s| json!({
+            "density": s.density, "height": [r(s.height[0]), r(s.height[1])], "width": r(s.width),
+            "curvature": r(s.curvature), "lean": r(s.lean), "clumpSize": r(s.clump_size),
+            "clumping": r(s.clumping), "rootColor": rgb(s.root_color), "tipColor": rgb(s.tip_color),
+            "dryColor": rgb(s.dry_color), "dryness": r(s.dryness), "variation": r(s.variation),
+            "perceptualRoughness": r(s.perceptual_roughness), "translucency": r(s.translucency),
+            "rootOcclusion": r(s.root_occlusion), "stiffness": r(s.stiffness),
+            "edgeNoise": r(s.edge_noise),
+        })).collect::<Vec<_>>(),
+        "view": {
+            "distance": view.distance, "near": view.near, "density": r(view.density),
+            "lodDistance": view.lod_distance, "maxBlades": view.max_blades,
+        },
+        "eye": [r(eye.x), r(eye.y), r(eye.z)],
+        "blades": blades.iter().map(|b| json!([
+            b.species, b.cell.x, b.cell.y, r(b.root.x), r(b.root.y), r(b.root.z), r(b.rank),
+            r(b.threshold), r(b.height), r(b.drawn_height), r(b.facing.x), r(b.facing.y),
+            r(b.lean), r(b.tone), r(b.blade_value), r(b.dryness),
+        ])).collect::<Vec<_>>(),
+    });
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/grass/place.json");
+    if std::env::var("GRASS_FIXTURE").as_deref() == Ok("write") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string(&fixture).unwrap() + "\n").unwrap();
+    }
+    let committed: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
+        .expect("tests/fixtures/grass/place.json (GRASS_FIXTURE=write cargo test --test grass)");
+    let (a, b) = (&committed["blades"], &fixture["blades"]);
+    assert!(
+        (500..5_000).contains(&b.as_array().unwrap().len()),
+        "{} blades",
+        b.as_array().unwrap().len()
+    );
+    assert_eq!(a.as_array().unwrap().len(), b.as_array().unwrap().len());
+    let close = |x: &Value, y: &Value| {
+        let (x, y) = (x.as_array().unwrap(), y.as_array().unwrap());
+        x.len() == y.len()
+            && x.iter()
+                .zip(y)
+                .all(|(p, q)| (p.as_f64().unwrap() - q.as_f64().unwrap()).abs() < 1e-5)
+    };
+    for (x, y) in a.as_array().unwrap().iter().zip(b.as_array().unwrap()) {
+        assert!(close(x, y), "committed {x} placed {y}");
+    }
+    for key in ["species", "view", "eye"] {
+        assert_eq!(committed[key], fixture[key], "{key}");
+    }
+    assert!(close(
+        &committed["tile"]["heights"],
+        &fixture["tile"]["heights"]
+    ));
+    assert_eq!(committed["tile"]["coverage"], fixture["tile"]["coverage"]);
 }

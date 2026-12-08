@@ -102,6 +102,7 @@ export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
 export * from './height-fog.js';
+export * from './grass.js';
 
 /** Bevy `Exposure::exposure()` for an EV100. */
 export function exposureFromEv100(ev100) {
