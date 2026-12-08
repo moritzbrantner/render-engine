@@ -20,6 +20,7 @@ export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
 export * from './height-fog.js';
+export * from './grass.js';
 
 export type Vec3 = [number, number, number];
 export type Vec4 = [number, number, number, number];

@@ -130,12 +130,16 @@ ${wearVertexMain}
 // LitMaterial's fragment stage without its `main`: the material and frame inputs, the lights,
 // shadows, environment light and fog (`litRadiance`, `applyFog`). Lit and fogged particles
 // append their own `main` (particles.js), as render-engine appends `particles_shaded.wgsl` to
-// `lit.wgsl`.
-export const litShading = /* glsl */ `
+// `lit.wgsl`. Its parts: `litPrelude`, the fragment's inputs, the material's uniforms and
+// `litLighting`; the grass blades (grass.js, #304) run the lighting per vertex with inputs of
+// their own in place of the fragment's.
+export const litPrelude = /* glsl */ `
 #define PI 3.141592653589793
 #define MAX_CASCADES ${MAX_CASCADES}
 
-in vec3 vWorld;
+`;
+
+const litFragmentInputs = /* glsl */ `in vec3 vWorld;
 in vec3 vNormal;
 in vec2 vUv;
 in vec4 vTangent;
@@ -155,8 +159,12 @@ bool fadedOut(float fade) {
 }
 #endif
 layout(location = 0) out highp vec4 fragColor;
+// The pixel the local lights' soft shadows rotate their taps by.
+#define LIT_FRAG_COORD gl_FragCoord.xy
 
-// Material (Bevy StandardMaterial, the glTF core subset). Each texture multiplies its factor and
+`;
+
+export const litMaterialUniforms = /* glsl */ `// Material (Bevy StandardMaterial, the glTF core subset). Each texture multiplies its factor and
 // samples TEXCOORD_0; LIT_* defines say which textures are bound and how alpha and faces are used.
 uniform vec4 baseColor;
 uniform vec3 emissive;
@@ -188,7 +196,9 @@ uniform sampler2D occlusionTexture;
 uniform sampler2D normalMapTexture;
 #endif
 
-// Point lights then spot lights, shadow casters first (Bevy's clustered order), LIGHT_STRIDE
+`;
+
+export const litLighting = /* glsl */ `// Point lights then spot lights, shadow casters first (Bevy's clustered order), LIGHT_STRIDE
 // vec4s each, laid out like render-engine's GpuLight: custom data (point: the cube projection's
 // lower-right 2×2 terms; spot: direction x and z, spot scale, spot offset), colour × lm/sr and
 // 1/range², position and radius, (depth bias, normal bias, near z, soft shadow size), (tan of the
@@ -1019,7 +1029,7 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
 #if LIT_LOCAL_LIGHTS > 0
     vec3 R = reflect(-V, N);
     // The main pass renders upside down (Lighting.render), so these are wgpu's (y down).
-    vec2 fragCoord = gl_FragCoord.xy;
+    vec2 fragCoord = LIT_FRAG_COORD;
 #endif
 #if LIT_POINT_LIGHTS > 0
     for (int i = 0; i < LIT_POINT_LIGHTS; i++) {
@@ -1075,13 +1085,22 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
     if (hasSun > 0.5) {
         float shadow = 1.0;
         if (sunShadows > 0.5) {
+#ifdef LIT_GIVEN_SUN_SHADOW
+            // Looked up once by the caller, shared with the transmitted lobe (grass blades).
+            shadow = litSunShadow;
+#else
             shadow = sunShadow(vWorld, worldNormal);
+#endif
         }
         direct += directionalLight(directionToLight, sunColor, disks.x, N, V, NdotV, roughness, diffuseColor, F0, fab) * shadow;
 #ifdef LIT_TRANSLUCENCY
         float tShadow = 1.0;
         if (sunShadows > 0.5) {
+#ifdef LIT_GIVEN_SUN_SHADOW
+            tShadow = litSunShadow;
+#else
             tShadow = sunShadow(tP, -worldNormal);
+#endif
         }
         // The forward scatter (not Bevy's; 0 keeps its lobe).
         float scatter = 1.0;
@@ -1317,6 +1336,8 @@ vec3 applyFog(vec3 fragmentColor, vec3 world) {
 }
 
 `;
+
+export const litShading = litPrelude + litFragmentInputs + litMaterialUniforms + litLighting;
 
 export const litFragment = /* glsl */ `${litShading}
 #ifdef LIT_SPECULAR_AA

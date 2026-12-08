@@ -1668,8 +1668,30 @@ viewport.set_grass(Some(GrassView::HIGH)); // the default; MEDIUM and LOW for ch
 
 Every blade comes from a global lattice per species, so tiles never show seams and may be added
 in any order; `grass::place` is the CPU reference of the placement. The wind (`set_wind`) bends
-the blades with the same gust field as `FoliageWind` materials. Native and WebGPU; three-lighting
-(WebGL 2) does not draw it yet. See [Vegetation](vegetation.md).
+the blades with the same gust field as `FoliageWind` materials. See [Vegetation](vegetation.md).
+
+On WebGL 2 (#304), three-lighting's `GrassField` draws the same blades. It has no compute pass,
+so it places them on the main thread, per 8 m square, keeping each square's blades until the
+camera comes close enough to need more, within a time budget per frame (a square still being
+placed draws a coarser thinning of itself meanwhile); the vertex shader shapes, bends and lights
+them as render-engine does. Tiles and species are the same data, in world coordinates:
+
+```js
+import { GrassField, GrassSpecies, GrassView, grassGroundColor } from '@moritzbrantner/three-lighting';
+
+const grass = new GrassField({ species: [GrassSpecies.MEADOW, GrassSpecies.SHORT], view: GrassView.HIGH });
+scene.add(grass);
+const tile = grass.addTile({ origin: [x0, z0], size: 32, samples: 33, heights, coverage }); // coverage: samples² × 4 bytes
+// Each frame, before lighting.render: cull, place what is missing (grass.budgetMs, 4 by default), draw.
+grass.update(camera, drawingBufferHeight);
+lighting.render(renderer, scene, camera);
+// grass.removeTile(tile) when the chunk streams out; grass.view = GrassView.MEDIUM for a cheaper profile.
+```
+
+`lighting.wind` and `lighting.time` bend it, the sun's cascades shadow it (it casts none) and the
+fog covers it, as a `LitMaterial`. `placeGrass` is `grass::place` in JavaScript (the same blades,
+checked against `tests/fixtures/grass/place.json`); `grass.work` reports each update's squares,
+blades and main-thread time; `grassSupport(backend)` says where the blades are placed.
 
 ## Alpha-to-coverage foliage (#276)
 

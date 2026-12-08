@@ -120,13 +120,11 @@ export function windDisplace(wind, plant, time, world, origin, normal, color) {
   return p;
 }
 
-// GLSL: `windDisplace` for the lit and shadow vertex stages under LIT_WIND, with the frame's wind
-// (`windFrame`, `windGust`: Lighting's) and the material's (`windMaterial`).
-export const windVertex = /* glsl */ `
-#ifdef LIT_WIND
+// GLSL: the frame's wind (`windFrame`, `windGust`: Lighting's) and its gust field `windGustAt`,
+// which the grass blades (grass.js) bend by too.
+export const windGustShader = /* glsl */ `
 uniform vec4 windFrame;
 uniform vec4 windGust;
-uniform vec4 windMaterial;
 // render-engine's gust field (#298, \`wind_gust_at\`): pcg3d value noise, two octaves drifting
 // downwind.
 uvec3 windPcg3d(uvec3 v) {
@@ -160,6 +158,14 @@ float windGustAt(vec2 p, float time) {
     float n = 0.62 * windNoise(q, 0x68bc21ebu) + 0.38 * windNoise(r + vec2(31.7, 17.3), 0x02e5be93u);
     return smoothstep(0.42, 0.72, n);
 }
+`;
+
+// GLSL: `windDisplace` for the lit and shadow vertex stages under LIT_WIND, with the frame's wind
+// and the material's (`windMaterial`).
+export const windVertex = /* glsl */ `
+#ifdef LIT_WIND
+${windGustShader}
+uniform vec4 windMaterial;
 vec3 windDisplace(vec3 world, vec3 origin, vec3 normal, vec4 color) {
     if (windFrame.z <= 0.0) {
         return world;

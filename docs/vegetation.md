@@ -28,6 +28,7 @@ their narration:
 `World::set_grass_species` (up to four `GrassSpecies`) and `World::add_grass_tile` (heights and a
 coverage per species on a square lattice); `Viewport::set_grass(Some(GrassView))` sets how far
 and how dense. How to drive it: [consumer integration](consumer-integration.md#procedural-grass-298).
+On WebGL 2, three-lighting's `GrassField` draws the same blades ([below](#webgl-2-three-lighting-304)).
 
 - **Placement** (`grass_place.wgsl`, CPU reference `grass::place`). Each species has a global
   lattice of cells `1/√density` on a side; cells are nested in five levels, each level's
@@ -89,6 +90,14 @@ density, the view is the game's choice; the quality profiles leave it alone.
   clear; roots lie on the triangulated ground.
 - `wind::tests` and the shared vectors in `tests/wind.rs` and `wind.test.js`: the gust field is
   local and travels downwind; `windGust` and `windDisplace` match the Rust reference.
+- The WebGL 2 port (#304): `tests/grass.rs` writes `grass::place`'s blades for a 16 m tile of two
+  thinned species, seen from beside it, to `tests/fixtures/grass/place.json` (`GRASS_FIXTURE=write`)
+  and checks the committed file still holds them; `grass.test.js` places the same 777 blades in
+  JavaScript (all of them, roots within 0.9 µm, shapes within 4·10⁻⁵), checks a `GrassField`
+  draws exactly the reference's blades as the camera comes, goes and turns away (squares placing
+  more, letting go and freeing theirs), and in headless Chromium that the field draws, bends in
+  the wind, stands still in still air, and that a scene with an empty or removed field renders
+  byte-identically.
 - worldgen: tile invariance, defaults byte-identical, analytic sun, soil and canopy checks
   (worldgen#139, #140).
 
@@ -180,6 +189,79 @@ Worldgen's chain for the valley takes 0.9 s once (amplify, erode, scatter with s
 canopy); grass tiles are uploaded once and generate no per-frame CPU work beyond culling 8 m
 squares (0.05–0.4 ms of GPU placement).
 
+## WebGL 2 (three-lighting, #304)
+
+WebGL 2 has no compute shaders, so three-lighting's `GrassField` splits the placement in two
+([API](consumer-integration.md#procedural-grass-298)):
+
+- **On the main thread**, per 8 m square of each tile (the squares `prepare` culls), what does not
+  depend on the eye: the same lattice, levels, ranks, coverage, edge noise, clumps, heights,
+  facing, lean, tone and dryness as `grass::place`, in f32 where it decides a blade's cell and
+  root (`placeGrass` is the reference itself in JavaScript). A square keeps its blades in the
+  order of their *share*, rank over coverage × tuft: a blade is kept where the distance's share
+  of blades (`grass::distance_density`) is at least its own, so every eye keeps a prefix of that
+  order, and thinning with distance is drawing fewer of them. A square draws the prefix its
+  nearest point keeps and places more (the blades between what it has and twice what it needs,
+  appended in order) only when the camera comes close enough to need them; receding, it lets
+  them go, and out of view for `keepFrames` (120) it frees them. Placing runs within `budgetMs`
+  (4 ms) an update, nearest squares first, each square's job resumable row by row and no larger
+  than the budget can append; a square still being placed draws what it has, a coarser thinning
+  of itself.
+- **On the GPU**, per blade vertex: the rest of `grass_place.wgsl` (the share against the
+  distance's at the blade's own distance, the frustum, growing in, the far fade, the 1.2 px width
+  floor, the wind's bend from the gust field, the near-to-far morph, at render-engine's stored
+  precision) and all of `grass.wgsl`, lit once per vertex by three-lighting's own lit shading
+  (`litLighting` in a vertex stage: sun and moon, point and spot lights, one sun-shadow lookup
+  shared by the transmitted lobe, ambient, the environment or the sky's light, then the fog).
+  A blade the vertex shader does not keep collapses before any lighting. Each square is one
+  instanced draw (36 bytes a blade) of 15-vertex blades within `lodDistance` and 7-vertex ones
+  beyond, which fold onto the same shape there. About half of a square's drawn blades are ones
+  the shader drops, so the port lets twice `maxBlades` be drawn, and beyond that thins every
+  square alike rather than dropping some.
+
+`cargo run --release --example grass_field -- --time` renders a synthetic meadow (8 × 8 tiles of
+32 m; meadow, short and tall dry grass and a clearing; Bevy's atmosphere and `Wind::default()`,
+1920×1080) natively from three poses at each view and exports the scene; `node
+examples/grass_web/run.mjs` renders the same frames on WebGL 2, compares them with the native
+ones and times both. RTX 3060 Ti, 2026-12-08, Vulkan natively and Chromium 159 on ANGLE's Vulkan;
+grass GPU ms: the frame with it minus the frame without, medians of 7 alternating rounds of 30
+frames (other sessions were building on the machine). Blades: native, those placed (kept);
+WebGL 2, those drawn (instances), of which the shader keeps the ones native keeps.
+
+| Pose | View | grass GPU ms native → WebGL 2 | frame native → WebGL 2 | blades native (near / far) | drawn WebGL 2 (near / far) | WebGL 2 against native: mean steps, pixels > 8 steps |
+| --- | --- | --- | --- | --- | --- | --- |
+| meadow | high | 2.11 → 3.54 | 3.18 → 4.64 | 171 142 / 208 113 | 549 893 / 259 271 | 0.64, 2.2 % |
+| meadow | medium | 0.97 → 1.88 | 2.04 → 2.98 | 58 467 / 89 620 | 263 452 / 120 004 | 0.41, 1.3 % |
+| meadow | low | 0.45 → 0.88 | 1.52 → 1.98 | 13 165 / 27 337 | 121 908 / 47 552 | 0.22, 0.6 % |
+| close | high | 2.47 → 3.97 | 3.48 → 5.01 | 182 416 / 208 328 | 425 163 / 269 699 | 1.41, 4.6 % |
+| close | medium | 1.29 → 1.87 | 2.30 → 2.92 | 65 304 / 89 294 | 193 552 / 118 525 | 1.13, 3.5 % |
+| close | low | 0.71 → 0.96 | 1.71 → 2.01 | 18 034 / 26 968 | 78 720 / 43 361 | 0.83, 2.4 % |
+| elevated | high | 0.65 → 0.85 | 1.89 → 2.13 | 0 / 144 916 | 0 / 240 468 | 0.06, 0.2 % |
+| elevated | medium | 0.25 → 0.32 | 1.50 → 1.59 | 0 / 41 216 | 0 / 75 967 | 0.02, 0.1 % |
+| elevated | low | 0.05 → 0.04 | 1.30 → 1.32 | 0 / 5 133 | 0 / 13 457 | 0.00, 0.0 % |
+
+On WebGL 2 the grass costs 1.35–2× its native GPU time near the ground (more blades drawn: the
+prefix a square keeps at its nearest point, every blade of a square the frustum cuts; and the
+lighting through ANGLE) and up to 1.3× from above; the frames are within 0.0–1.4 steps of the
+native ones on average, the differences being single near blades, whose sway phases are stored
+at 10 and 11 bits.
+
+The main thread, steady (nothing to place): `update` 0.0–0.1 ms (the browser's timer resolution).
+Placing, in Chromium's V8 (`run.mjs`'s walk: the field from cold, the camera walking at 5 m/s
+for 10 s at 60 updates a second, `budgetMs` 4):
+
+| View | updates until all in view is placed | `update` ms median / p95 / max / mean | blades placed a second | blades kept |
+| --- | --- | --- | --- | --- |
+| high | not within 600 | 4.3 / 5.8 / 7.8 / 4.4 | 112 000 | 601 000 |
+| medium | 322 | 4.1 / 5.3 / 6.9 / 3.7 | 129 000 | 665 000 |
+| low | 88 | 0.7 / 4.7 / 6.1 / 1.9 | 69 000 | 288 000 |
+
+Placing costs 1.7–2.4 µs of an update a blade placed in V8 (culling and the candidates it tests
+included). At `HIGH` the walk outpaces it in this dense meadow: squares ahead draw a coarser
+thinning of themselves until they catch up. Memory: 36 bytes a kept blade on the GPU
+and as much in JavaScript (three keeps the arrays to append to), 22 MB each for the `HIGH`
+walk's 601 000 blades (10 MB on low); the tiles themselves stay on the CPU.
+
 ## Against the references
 
 | | kodiakwhale | Ghost of Tsushima | Here |
@@ -208,7 +290,11 @@ Remaining deficiencies, with their follow-ups:
   is the usual cure and the engine has none.
 - **Grass casts no shadows** (root darkening stands in), is not in the SSAO prepass or the water
   reflections, and grows no flowers (kodiakwhale's and Ghost of Tsushima's meadows do).
-  three-lighting (WebGL 2) does not draw it: the browser gets it through WebGPU only.
+- **On WebGL 2 the main thread places the blades** ([below](#webgl-2-three-lighting-304)): a
+  field fills in over a few seconds when it first appears or the camera turns to ground it freed,
+  and a camera running towards dense grass at `GrassView::HIGH` outpaces the placement (squares
+  then draw a coarser thinning of themselves until they catch up). A worker or a
+  transform-feedback pass could take it off the main thread; not done.
 - **Measured on one GPU** (RTX 3060 Ti). The low and medium views keep the grass at
   0.01–1.06 ms there; the GTX 1660 and 680M targets of the quality profiles are unmeasured.
 - The synthetic valley's terrain keeps its fixture's periodic relief (terraces in the far

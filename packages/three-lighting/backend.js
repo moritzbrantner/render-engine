@@ -155,3 +155,15 @@ export function waterReflectionSupport(backend) {
     ? { supported: true }
     : { supported: false, reason: `local water reflections are not ported to ${LABEL[backend] ?? backend}; the water reflects the environment only` };
 }
+
+/**
+ * Whether the procedural grass field (render-engine#298, `World::add_grass_tile`,
+ * `Viewport::set_grass`) draws on `backend`, and where its blades are placed: on WebGPU
+ * render-engine's compute pass places them every frame (`placement: 'gpu'`); WebGL 2 has no
+ * compute, so this port's `GrassField` (#304) places them on the main thread per 8 m square, kept
+ * until the camera comes close enough to need more (`placement: 'cpu'`), and shapes, bends and
+ * lights them per vertex as render-engine does. `{ supported: true, placement }`.
+ */
+export function grassSupport(backend) {
+  return { supported: true, placement: backend === 'webgpu' ? 'gpu' : 'cpu' };
+}
