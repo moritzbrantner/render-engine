@@ -74,6 +74,12 @@ export interface GrassTile {
   samples: number;
   heights: ArrayLike<number>;
   coverage: ArrayLike<number> | ArrayLike<readonly [number, number, number, number]>;
+  /**
+   * The diagonal its lattice cells are split along, as the terrain under it is triangulated
+   * (render-engine `TileSplit`, #308): 'mainDiagonal' (the default) from (x, z) to (x + 1, z + 1),
+   * 'antiDiagonal' from (x + 1, z) to (x, z + 1).
+   */
+  split?: 'mainDiagonal' | 'antiDiagonal';
 }
 
 /** One blade the placement keeps (render-engine `grass::Blade`). */
@@ -148,7 +154,7 @@ export class GrassField extends Group {
   readonly farMaterial: ShaderMaterial;
   /** Up to four species; every square places its blades again. */
   setSpecies(species: readonly Partial<GrassSpeciesParams>[]): void;
-  /** Adds a tile; every tile of a field has the same `samples`. Returns its handle. */
+  /** Adds a tile; tiles may differ in `samples` (a chunk's levels of detail). Returns its handle. */
   addTile(tile: GrassTile): number;
   removeTile(handle: number): void;
   /** This frame's grass for `camera` drawing `height` pixels high. */
