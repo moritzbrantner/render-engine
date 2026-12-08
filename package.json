@@ -23,6 +23,10 @@
     "./quality": {
       "types": "./packages/three-lighting/quality.d.ts",
       "import": "./packages/three-lighting/quality.js"
+    },
+    "./kits": {
+      "types": "./packages/three-lighting/kits.d.ts",
+      "import": "./packages/three-lighting/kits.js"
     }
   },
   "scripts": {

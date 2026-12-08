@@ -1,6 +1,9 @@
 [workspace]
 # The Bevy oracle has its own manifest and lockfile (like physics-engine's Rapier oracle) so the
-# engine's own fmt/clippy/test loop never compiles Bevy.
+# engine's own fmt/clippy/test loop never compiles Bevy. The kit reader (#347) is a member: its
+# tests run with the engine's, and the examples that draw kits read them through it.
+members = ["kits"]
+default-members = [".", "kits"]
 exclude = ["oracle"]
 
 [package]
@@ -37,10 +40,10 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 
 [dev-dependencies]
-# `examples/kit_showcase.rs` only: reads asset-tooling bundles (glTF with KTX2/Basis Universal
-# textures, PNG flipbooks) the way the mmorpg native client does; `extras` names custom vertex
-# attributes such as the trees' `_WIND` (#312). The engine itself reads no files (D7).
-gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names", "allow_empty_texture", "extras"] }
+# The examples that draw asset-tooling's kits read them through the kit reader (#347), a crate of
+# this workspace that depends on the engine, never the other way round (D7).
+render-engine-kits = { path = "kits" }
+# `examples/sampling.rs` transcodes its kit maps itself; the examples write PNGs and JSON reports.
 basisu = "=0.1.0"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 serde_json = "=1.0.157"

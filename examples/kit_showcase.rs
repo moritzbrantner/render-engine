@@ -21,10 +21,9 @@
 //! (`step_particles`, `prepare`, `encode`, submit) and, on an adapter with timestamp queries, the
 //! GPU time of the particle simulation and of the whole frame (median, p95, max).
 //!
-//! The kit loading follows the mmorpg native client (`crates/mmorpg-client/src/nature.rs` and
-//! `ground.rs`): glTF read with the `gltf` crate, KTX2 (Basis Universal) textures transcoded to
-//! RGBA8 by `basisu`, PNGs box-filtered into a mip chain. It is consumer code: the engine reads no
-//! files (technical decisions D7).
+//! The kits are read through `render-engine-kits` (#347): glTF, KTX2 (Basis Universal) textures
+//! transcoded to RGBA8, PNGs box-filtered into a mip chain. It is consumer code: the engine reads
+//! no files (technical decisions D7).
 
 use glam::{Mat4, Quat, UVec2, Vec2, Vec3, Vec4};
 use render_engine::{
@@ -34,7 +33,7 @@ use render_engine::{
     particles::*,
     renderer::Viewport,
     scene::*,
-    world::{EmitterId, Instance, MeshId, TextureId, World},
+    world::{EmitterId, Instance, MaterialId, MeshId, TextureId, World},
 };
 use serde_json::Value as Json;
 use std::{
@@ -43,13 +42,58 @@ use std::{
     time::Instant,
 };
 
-#[path = "support/kit.rs"]
-mod kit;
 #[path = "kit_showcase/reflection_lod.rs"]
 mod reflection_lod;
 #[path = "kit_showcase/virtual_geometry.rs"]
 mod virtual_geometry;
-use kit::*;
+use render_engine_kits::{
+    Dir, Loader, Model, ModelPart,
+    texture::{self, Encoding},
+};
+
+type Kit = render_engine_kits::Kit<Dir>;
+
+/// A file the showcase reads itself (the effects' manifests and descriptors, the virtual geometry
+/// experiment's hierarchies).
+fn read(path: &Path) -> Vec<u8> {
+    std::fs::read(path).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e} (run `bash scripts/fetch-kits.sh` first)",
+            path.display()
+        )
+    })
+}
+
+/// A kit in `target/kits/<release>`.
+fn open(dir: PathBuf) -> Kit {
+    Kit::open(Dir(dir)).unwrap_or_else(|e| panic!("{e} (run `bash scripts/fetch-kits.sh` first)"))
+}
+
+/// `key` of `kit` in `variant`, in the world.
+fn load(world: &mut World, loader: &mut Loader, kit: &Kit, key: &str, variant: &str) -> Model {
+    loader
+        .model(world, kit, key, variant)
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// One mesh with one material, as a model of its own (the showcase's ground, water and lake
+/// bed), its box `max`.
+fn single(mesh: MeshId, material: MaterialId, standard: StandardMaterial, max: Vec3) -> Model {
+    Model {
+        parts: vec![ModelPart {
+            mesh,
+            material,
+            standard,
+            name: String::new(),
+            wind_weights: false,
+            min: -max,
+            max,
+        }],
+        min: -max,
+        max,
+        triangles: 0,
+    }
+}
 
 /// `--hard`: every emitter without its depth fade, for before/after comparisons.
 static HARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -71,14 +115,14 @@ const STEP_EMITTER_BYTES: u64 = 768;
 /// ground.rs), not coverage, so the ground is drawn opaque.
 fn ground(
     world: &mut World,
-    textures: &mut Textures,
+    loader: &mut Loader,
     kit: &Kit,
     layer: &str,
     size: f32,
     tile: f32,
-) -> Prop {
-    let layer = load_prop(world, textures, kit, layer);
-    let mut desc = layer.materials[0];
+) -> Model {
+    let layer = load(world, loader, kit, layer, "default");
+    let mut desc = layer.parts[0].standard;
     desc.alpha_mode = AlphaMode::Opaque;
     let material = world.add_material(&desc);
     let mut mesh = MeshData::shape(Shape::Plane(Vec2::splat(size)));
@@ -88,16 +132,12 @@ fn ground(
         .map(|p| Vec2::new(p.x, p.z) / tile)
         .collect();
     mesh.generate_tangents().expect("plane tangents");
-    Prop {
-        parts: vec![(world.add_mesh(&mesh), material)],
-        materials: vec![desc],
-        max: Vec3::new(size / 2.0, 0.0, size / 2.0),
-        bounds: vec![(
-            Vec3::new(-size / 2.0, 0.0, -size / 2.0),
-            Vec3::new(size / 2.0, 0.0, size / 2.0),
-        )],
-        wind_weights: false,
-    }
+    single(
+        world.add_mesh(&mesh),
+        material,
+        desc,
+        Vec3::new(size / 2.0, 0.0, size / 2.0),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -135,11 +175,13 @@ fn load_effects(
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Sampler::default()
         };
-        let data = decode_texture(
+        let data = texture::decode(
             &read(&root.join(asset["path"].as_str().unwrap())),
             true,
             sampler,
-        );
+            Encoding::Rgba8,
+        )
+        .unwrap();
         out.insert(
             key.trim_end_matches(".flipbook").to_owned(),
             FlipbookEffect {
@@ -255,7 +297,7 @@ fn puff_texture(world: &mut World) -> TextureId {
         width: N,
         height: N,
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        levels: box_mips(rgba, N, N),
+        levels: texture::box_mips(rgba, N, N),
         sampler: Sampler {
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
@@ -632,23 +674,23 @@ struct Built {
 
 struct Placer<'a> {
     world: &'a mut World,
-    textures: Textures,
-    props: HashMap<String, Prop>,
+    loader: Loader,
+    props: HashMap<String, Model>,
     instances: Vec<Instance>,
 }
 
 impl Placer<'_> {
-    fn prop(&mut self, kit: &Kit, key: &str) -> Prop {
+    fn prop(&mut self, kit: &Kit, key: &str) -> Model {
         if let Some(p) = self.props.get(key) {
             return p.clone();
         }
-        let p = load_prop(self.world, &mut self.textures, kit, key);
+        let p = load(self.world, &mut self.loader, kit, key, "default");
         self.props.insert(key.to_owned(), p.clone());
         p
     }
 
     /// Places `key` with its base at `at`, turned `yaw` radians and scaled `scale`.
-    fn place(&mut self, kit: &Kit, key: &str, at: Vec3, yaw: f32, scale: f32) -> Prop {
+    fn place(&mut self, kit: &Kit, key: &str, at: Vec3, yaw: f32, scale: f32) -> Model {
         let p = self.prop(kit, key);
         let m = Mat4::from_scale_rotation_translation(
             Vec3::splat(scale),
@@ -659,17 +701,8 @@ impl Placer<'_> {
         p
     }
 
-    fn add(&mut self, p: &Prop, m: Mat4) {
-        for &(mesh, material) in &p.parts {
-            self.instances.push(Instance {
-                mesh,
-                material,
-                world_from_local: m,
-                skin: None,
-                shadow: Default::default(),
-                appearance: Default::default(),
-            });
-        }
+    fn add(&mut self, p: &Model, m: Mat4) {
+        self.instances.extend(p.instances(m));
     }
 }
 
@@ -732,7 +765,7 @@ fn night(eye: Vec3, target: Vec3) -> Scene {
 fn glade(a: &Assets, p: &mut Placer) {
     let g = ground(
         p.world,
-        &mut p.textures,
+        &mut p.loader,
         &a.terrain,
         "greyhaven.terrain.grass",
         80.0,
@@ -741,7 +774,7 @@ fn glade(a: &Assets, p: &mut Placer) {
     p.add(&g, Mat4::IDENTITY);
     let gravel = ground(
         p.world,
-        &mut p.textures,
+        &mut p.loader,
         &a.terrain,
         "greyhaven.terrain.gravel",
         6.0,
@@ -827,7 +860,7 @@ fn build(name: &str, a: &Assets, gpu: &Headless) -> Option<Built> {
     let mut world = World::new(gpu.renderer());
     let mut p = Placer {
         world: &mut world,
-        textures: Textures::default(),
+        loader: Loader::default(),
         props: HashMap::new(),
         instances: Vec::new(),
     };
@@ -957,7 +990,7 @@ fn build(name: &str, a: &Assets, gpu: &Headless) -> Option<Built> {
         "waterfall" => {
             let g = ground(
                 p.world,
-                &mut p.textures,
+                &mut p.loader,
                 &a.terrain,
                 "greyhaven.terrain.rock",
                 60.0,
@@ -1453,9 +1486,9 @@ fn main() {
     });
     std::fs::create_dir_all(&out).unwrap();
     let a = Assets {
-        terrain: Kit::open(kits.join("greyhaven-terrain")),
-        nature: Kit::open(kits.join("greyhaven-nature")),
-        crag: Kit::open(kits.join("crag-kit")),
+        terrain: open(kits.join("greyhaven-terrain")),
+        nature: open(kits.join("greyhaven-nature")),
+        crag: open(kits.join("crag-kit")),
         root: kits.clone(),
     };
     let gpu = Headless::new().expect("a wgpu adapter");

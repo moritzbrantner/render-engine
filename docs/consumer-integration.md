@@ -1984,6 +1984,103 @@ Parity: the oracle's `baked_maps_uv1` (masonry blocks with a tiling rock colour 
 `TEXCOORD_0` and a tangent-space normal map and occlusion baked onto a 3 × 2 atlas on
 `TEXCOORD_1`, Bevy's `UvChannel::Uv1`) passes against Bevy and on the three.js side.
 
+## asset-tooling's kits (#347)
+
+Every consumer read asset-tooling's kits on its own and rebuilt the foliage material by hand, so
+each new kit convention had to be ported several times, and the copies drifted. `render-engine-kits`
+(`kits/` in this repository) is the one reader. It is a crate of its own that depends on the
+engine. The engine never depends on it, so the engine still reads no files (D7). It takes bytes
+through `Files`: `Dir` for a kit directory natively, or a map of path to bytes (or `FromFn`) for
+what a page fetched.
+
+```rust
+use render_engine_kits::{Dir, Kit, Loader, lod::{LodView, Tier}, presets::{self, Plant}};
+
+let kit = Kit::open(Dir("kits/greyhaven-trees".into()))?;  // manifest.json + the descriptor
+let mut loader = Loader::default();                         // textures uploaded once (RGBA8; `Encoding::Bc7` too)
+let oak = loader.lods(&mut world, &kit, "greyhaven-trees.kit.oak", true)?;  // the chain's levels, baked variants preferred
+oak.link_levels(&mut world);                                // World::set_coarser_level by material name (#294)
+let chain = oak.chain.as_ref().unwrap();
+let view = LodView { tier: Tier::High, fov_y: camera.fov_y, scale: instance_scale };
+let switches = chain.switches(view);                        // [(level, where it ends in m)]
+let Some(l) = chain.select(distance, view) else { return };  // None beyond the piece's maxDistance
+for (i, part) in oak.levels[l].parts.iter().enumerate() {
+    let plant = Plant::of(&oak.levels[0], &oak.levels[l]);
+    let material = world.add_material(&presets::foliage(&part.standard, &plant, bark_detail));
+    let shadow = oak.shadow(l, i, 2);                       // far cascades through the hull
+}
+```
+
+What it reads, so a consumer no longer does:
+
+- **Manifest and descriptor.** `Kit::keys`, `variants`, `has`, `files_of` (a scene's glTF,
+  buffers and images, for a page to fetch); the descriptor attachment (`Kit::descriptor_paths`);
+  each entry's `Piece` (bounds, `kind`, `individual`, `crown`, `maxDistance`) wherever the
+  descriptor lists it (`assets`, the crag's `outcrops.entries`, the surface-detail set's
+  `maps`); `Kit::individuals` (`<key>`, `<key>-2`, `<key>-3`, asset-tooling#987) and
+  `Kit::species` (by `kind`).
+- **Scenes** (`scene::read`, `Kit::scene`): node transforms baked in, `POSITION`, `NORMAL`,
+  `TEXCOORD_0`, `TEXCOORD_1`, `TANGENT`, `COLOR_0`, `_WIND` (#312), and the material's factors,
+  alpha mode, sides, `KHR_texture_basisu`, `KHR_materials_emissive_strength`,
+  `KHR_materials_unlit`, each texture's `texCoord` (#337), its glTF sampler, and
+  `extras.normalMapSpace: "object"` (#329). The file's tangents are used where it has them (the
+  kit's normal maps were baked against them). A tangent-space normal map without tangents gets
+  MikkTSpace ones (see #355 for their bitangent sign). Skins and morph targets are not read.
+- **Textures** (`texture::decode`): KTX2 (Basis Universal, ETC1S or UASTC) with the kit's own mip
+  chain, transcoded to RGBA8 or BC7; PNG box-filtered into a mip chain.
+- **Levels** (`lod::LodChain` from `Kit::lod_chain`): `lodChain` (`kit-lod-chain-v1`: tiers,
+  silhouettes), else the older `lods`, with the descriptor's `lodPolicy` (tier scales and
+  resolutions, 60° reference), each level's baked variant (`lodBake.levels`, else
+  `<variant>.baked` in the manifest, asset-tooling#1024), and the scatter `maxDistance`.
+  `Kit::lod_variants` lists a piece's levels without a declared chain (the Outpost's).
+- **Surface detail.** `Kit::surface_detail(material, Some(key))` gives the descriptor's
+  `surfaceDetail` fields (map, UV scale with the entry's own, strength, fade, moss, wetness;
+  asset-tooling#1007), and `SurfaceDetailFields::apply` puts them on a material.
+  `surface::SurfaceDetailSet::read` reads the `surface-detail` set's maps.
+
+**Presets.** The treatments that need no kit data are `StandardMaterial` constructors in the
+engine:
+
+- `foliage_card(wind)`: alpha-to-coverage, `Translucency::FOLIAGE`, `CardFade::FOLIAGE`,
+  `BackFaceNormals::Keep`, double-sided.
+- `bark(wind, detail)`: wind, plus `DetailNormal::bark` and `Moss::BARK` up close.
+- `baked_level(channel)`: an object-space normal map, with it and occlusion read at `channel`.
+
+`FoliageWind::plant(height, weights)` and `.leaves()` give the plants' wind. The crate adds
+`presets::foliage(material, plant, bark)`. It picks the card or bark treatment by alpha mode,
+with the tree kits' bark repeats (`BARK_DETAIL_REPEATS`). three-lighting's `kits` module
+(`@moritzbrantner/three-lighting/kits`) reads the same descriptors: `Kit`, `selectLevel`,
+`lodSwitches`, `surfaceDetail`, `kitMaterialConventions` and the same presets as LitMaterial
+options (`foliageCard`, `bark`, `bakedLevel`, `foliage`, `plantWind`). Both readers are checked
+against one fixture (`kits/tests/fixtures/`).
+
+**Migration for the consumers.** Each adopts it in its own PR; nothing in them changes with this
+one.
+
+- **worldgen.** `apps/wgpu-viewer`'s `meadow_kit.rs`, `outpost_kit.rs`, `forest_kit.rs` and
+  `surface_detail.rs` become `Kit::open(Dir(..))` and `Loader::{model, lods}` (their
+  `transcode_as` and accessor helpers go). `worldgen-forest`'s `foliage_material` becomes
+  `presets::foliage`, with the same numbers (`SWAY_PER_METRE`, `BRANCH`, `FLUTTER`, the bark
+  detail and moss are the engine's now). Its `casting` and `link_levels` become
+  `LodModel::shadow` and `LodModel::link_levels`. The switch distances can come from
+  `LodChain::switches` instead of `TREE_SWITCH` and `BUSH_SWITCH`. The browser's WebGPU lane
+  feeds the same crate what `apps/web-render` fetched (`Kit::descriptor_paths`,
+  `Kit::files_of`). The WebGL 2 lane (`forestLayer.ts`) takes `selectLevel` and `foliage` from
+  three-lighting's `kits`. `Crown` replaces the forest crate's crown sphere where #342's crown
+  volume wants the kits' ellipsoid.
+- **mmorpg.** The native client's kit loaders (`crates/mmorpg-client`'s nature, ground and
+  props loading) and `mmorpg-presentation`'s `foliage.rs` move onto `Loader` and
+  `presets::foliage`. They then read the baked far levels (`loader.lods(.., true)`, which needs
+  object-space normal maps) and the crag's and monuments' surface detail from the descriptor.
+  The web client's loaders keep three's GLTFLoader and `LitMaterial.fromGltf` (which already
+  reads `texCoord` and `normalMapSpace`) and take the LOD chains, individuals and presets from
+  `kits`.
+- **What changes in their frames:** kits that ship `TANGENT` (the crag, the Greyhaven terrain
+  layers, the Outpost, and since #354 the tree and pine kits' bark and leaf normal maps) shade
+  with the file's tangents. The examples here had regenerated them, with the opposite bitangent
+  sign (#355), so those normal maps' relief turns the right way up. With tangents regenerated
+  as before, the migrated examples' stills are identical but for single pixels one level apart.
+
 ## Not covered yet
 
 - Stars, clouds and moon phases: the sky is Bevy's clear atmosphere; the moon is a full disc.

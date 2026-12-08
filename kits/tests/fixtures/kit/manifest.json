@@ -1,0 +1,236 @@
+{
+ "schemaVersion": 1,
+ "profile": "gltf-resources-v1",
+ "assets": [
+  {
+   "key": "fixture.kit.tree",
+   "variant": "default",
+   "path": "scenes/fixture.kit.tree/default.gltf",
+   "attachments": [
+    {
+     "name": "fixture-descriptor",
+     "mediaType": "application/json",
+     "path": "attachments/descriptor.json"
+    }
+   ],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.tree",
+   "variant": "lod1",
+   "path": "scenes/fixture.kit.tree/default.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.tree",
+   "variant": "lod2",
+   "path": "scenes/fixture.kit.tree/lod2.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.tree-2",
+   "variant": "default",
+   "path": "scenes/fixture.kit.tree/default.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.tree-3",
+   "variant": "default",
+   "path": "scenes/fixture.kit.tree/default.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.tree-young",
+   "variant": "default",
+   "path": "scenes/fixture.kit.tree/default.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.rock",
+   "variant": "default",
+   "path": "scenes/fixture.kit.rock/lod2.baked.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.rock",
+   "variant": "lod1",
+   "path": "scenes/fixture.kit.rock/lod2.baked.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.rock",
+   "variant": "lod2",
+   "path": "scenes/fixture.kit.rock/lod2.baked.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.rock",
+   "variant": "lod3",
+   "path": "scenes/fixture.kit.rock/lod2.baked.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.rock",
+   "variant": "lod2.baked",
+   "path": "scenes/fixture.kit.rock/lod2.baked.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.rock",
+   "variant": "lod3.baked",
+   "path": "scenes/fixture.kit.rock/lod2.baked.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.rock",
+   "variant": "impostor",
+   "path": "scenes/fixture.kit.rock/lod2.baked.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.grass",
+   "variant": "default",
+   "path": "scenes/fixture.kit.tree/default.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.grass",
+   "variant": "lod1",
+   "path": "scenes/fixture.kit.tree/lod2.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.outcrop",
+   "variant": "default",
+   "path": "scenes/fixture.kit.rock/lod2.baked.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  }
+ ]
+}

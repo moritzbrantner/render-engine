@@ -25,25 +25,26 @@
 //! Writes `target/vegetation/<pose>.<mode>.png` and `target/vegetation/report.json`. Evidence,
 //! not a gate.
 
-#[path = "support/kit.rs"]
-mod kit;
 #[path = "vegetation/valley.rs"]
 mod valley;
 
 use glam::{Mat4, Quat, Vec2, Vec3};
-use kit::{Kit, Prop, Textures, load_levels};
 use render_engine::{
     grass::GrassView,
     headless::Headless,
     material::{
-        AlphaMode, Axis, BackFaceNormals, CardFade, DetailNormal, FoliageVolume, HexTiling,
-        MacroVariation, Mapping, Moss, Sampler, Sampling, StandardMaterial, Stochastic,
-        TextureData, Translucency,
+        AlphaMode, Axis, FoliageVolume, HexTiling, MacroVariation, Mapping, Sampler, Sampling,
+        StandardMaterial, Stochastic, TextureData,
     },
     renderer::Viewport,
     scene::*,
-    wind::{FoliageWind, Wind, WindWeights},
+    wind::Wind,
     world::{Appearance, Instance, MaterialId, MeshId, ShadowCasting, TextureId, World},
+};
+use render_engine_kits::{
+    Dir, Kit, Loader, Model as KitModel,
+    presets::{self, Plant},
+    surface::SurfaceDetailSet,
 };
 use serde_json::{Value as Json, json};
 use std::{path::Path, time::Instant};
@@ -131,7 +132,7 @@ fn detail_texture(size: u32) -> (TextureData, f32) {
         width: size,
         height: size,
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        levels: kit::box_mips(rgba, size, size),
+        levels: render_engine_kits::texture::box_mips(rgba, size, size),
         sampler: Sampler::default(),
     };
     (texture, (sum / (n * n) as f64) as f32)
@@ -159,88 +160,36 @@ struct Placed {
     tint: Vec3,
 }
 
-/// The after-mode material of a kit material: alpha-to-coverage cards with Bevy's diffuse
-/// transmission and a forward scatter, both faces lit alike, fading as they turn edge-on (#299),
-/// and the whole plant in the wind: by its height, or by the kit's `_WIND` weights where it has
-/// them (#312), which leave `COLOR_0` the kits' tint.
-///
-/// `crown`, the piece's crown volume (#342): its cards lean to the crown's normal and take its
-/// interior shade, sheen and glowing rim; the bark inside takes the shade alone.
-fn after_material(
-    m: &StandardMaterial,
-    height: f32,
-    weights: WindWeights,
-    bark: Option<TextureId>,
-    crown: Option<FoliageVolume>,
-) -> StandardMaterial {
-    let wind = FoliageWind {
-        sway: 0.018 * height,
-        height,
-        branch: 0.05,
-        // By height the trunk would flutter too; `_WIND` keeps flutter to the leaves.
-        flutter: if weights == WindWeights::Attribute {
-            0.03
-        } else {
-            0.0
-        },
-        weights,
-    };
-    match m.alpha_mode {
-        AlphaMode::Mask(_) => StandardMaterial {
-            alpha_mode: AlphaMode::AlphaToCoverage,
-            double_sided: true,
-            back_face_normals: BackFaceNormals::Keep,
-            translucency: Some(Translucency::FOLIAGE),
-            card_fade: Some(CardFade::FOLIAGE),
-            wind: Some(FoliageWind {
-                flutter: 0.03,
-                ..wind
-            }),
-            foliage_volume: crown,
-            ..*m
-        },
-        _ => StandardMaterial {
-            wind: Some(wind),
-            foliage_volume: crown,
-            // Bark (#325): the shared tiling bark normals make faceted low-side tubes read as round,
-            // furrowed bark up close, and moss gathers on the tops of limbs and on the root flare.
-            // Trees are seen from farther than the ground the set's 8–24 m fade is for.
-            detail_normal: bark.map(|texture| DetailNormal {
-                strength: 2.5,
-                fade_start: 15.0,
-                fade_end: 40.0,
-                ..DetailNormal::new(texture, BARK_DETAIL_REPEATS)
-            }),
-            moss: bark.map(|_| Moss {
-                amount: 0.7,
-                facing: 0.55,
-                softness: 0.2,
-                ..Moss::FOREST
-            }),
-            ..*m
-        },
-    }
-}
-
-/// Detail repeats per bark cell of the tree kits' 2 × 2 bark atlas (1024 px cells of 480 px inside
-/// 16 px gutters): a whole number, so the detail wraps around a branch without a seam, as the
-/// bark does. A cell spans a branch's circumference, so on an oak's trunk (2.9 m round) a repeat
-/// is 0.41 m, near the set's 0.5 m.
-const BARK_DETAIL_REPEATS: f32 = 7.0 / (480.0 / 1024.0);
-
 /// asset-tooling's shared tiling bark normals (its `surface-detail` set, asset-tooling#1007):
 /// broadleaf and conifer.
-fn bark_detail(world: &mut World, dir: &Path) -> [TextureId; 2] {
+fn bark_detail(world: &mut World, loader: &mut Loader, dir: &Path) -> [TextureId; 2] {
+    let kit = open(dir);
+    let set = SurfaceDetailSet::read(&kit).unwrap_or_else(|e| panic!("{e}"));
     ["bark-broadleaf", "bark-conifer"].map(|map| {
-        let scene = dir
-            .join("scenes")
-            .join(format!("surface-detail.{map}"))
-            .join("default.gltf");
-        let gltf: Json = serde_json::from_slice(&kit::read(&scene)).expect("detail map glTF");
-        let uri = gltf["images"][0]["uri"].as_str().expect("detail map image");
-        let bytes = kit::read(&kit::resolve(&scene, uri));
-        world.add_texture(&kit::decode_texture(&bytes, false, Sampler::default()))
+        loader
+            .texture(world, &kit, &set.maps[map].texture)
+            .unwrap_or_else(|e| panic!("{e}"))
     })
+}
+
+/// A kit, read from `target/kits/<release>` through `render-engine-kits` (#347).
+fn open(dir: &Path) -> Kit<Dir> {
+    Kit::open(Dir(dir.to_owned()))
+        .unwrap_or_else(|e| panic!("{e} (run `bash scripts/fetch-kits.sh` first)"))
+}
+
+/// `key`'s mesh levels in `kit`, finest first (`default`, `lod1`, …; the bench draws no
+/// impostors, and its last mesh level is the crown hull the far cascades cast).
+fn load_levels(world: &mut World, loader: &mut Loader, kit: &Kit<Dir>, key: &str) -> Vec<KitModel> {
+    kit.lod_variants(key)
+        .into_iter()
+        .filter(|&v| v != "impostor")
+        .map(|v| {
+            loader
+                .model(world, kit, key, v)
+                .unwrap_or_else(|e| panic!("{e}"))
+        })
+        .collect()
 }
 
 /// A kit model's levels, with after-mode materials when `wind`; `bark` the detail map of its bark,
@@ -255,23 +204,21 @@ fn bark_detail(world: &mut World, dir: &Path) -> [TextureId; 2] {
 /// the next level's cards and bark, which keep the dappled shadows the game camera sees.
 fn model(
     world: &mut World,
-    levels: Vec<Prop>,
+    levels: Vec<KitModel>,
     switch: &[f32],
     wind: bool,
     bark: Option<TextureId>,
     crown: bool,
     declared: Option<(Vec3, Vec3)>,
 ) -> Model {
-    let height = levels[0].max.y.max(0.5);
     let count = levels.len();
     let cards = |m: &StandardMaterial| matches!(m.alpha_mode, AlphaMode::Mask(_));
     // The crown its kit declares (asset-tooling#1023), else the box of its leaf cards.
     let fitted = levels[0]
-        .bounds
+        .parts
         .iter()
-        .zip(&levels[0].materials)
-        .filter(|&(_, m)| cards(m))
-        .map(|(&b, _)| b)
+        .filter(|p| cards(&p.standard))
+        .map(|p| (p.min, p.max))
         .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
         .map(|(min, max)| FoliageVolume::from_bounds(min, max));
     let crown = declared
@@ -280,48 +227,35 @@ fn model(
         .filter(|_| wind && crown);
     // The coarsest level stands in for the cards in the last sun cascade, when it has none
     // itself; in the one before it the full detail casts the next level's cards and bark.
-    let hull = (wind && count >= 3 && !levels[count - 1].materials.iter().any(cards))
-        .then(|| levels[count - 1].parts[0].0);
+    let hull = (wind && count >= 3 && !levels[count - 1].parts.iter().any(|p| cards(&p.standard)))
+        .then(|| levels[count - 1].parts[0].mesh);
     let coarser = |leaves: bool| {
-        let next = &levels[1.min(count - 1)];
-        next.parts
+        levels[1.min(count - 1)]
+            .parts
             .iter()
-            .zip(&next.materials)
-            .find(|&(_, m)| cards(m) == leaves)
-            .map(|(&(mesh, _), _)| mesh)
+            .find(|p| cards(&p.standard) == leaves)
+            .map(|p| p.mesh)
     };
     let (coarser_cards, coarser_bark) = (coarser(true), coarser(false));
     Model {
         levels: levels
-            .into_iter()
+            .iter()
             .enumerate()
             .map(|(level, prop)| Level {
                 parts: prop
                     .parts
                     .iter()
-                    .zip(&prop.materials)
-                    .map(|(&(mesh, before), m)| {
-                        let weights = if prop.wind_weights {
-                            WindWeights::Attribute
-                        } else {
-                            WindWeights::Height
-                        };
+                    .map(|part| {
+                        let (mesh, before, m) = (part.mesh, part.material, &part.standard);
                         let bark = bark.filter(|_| level + 1 < count.max(2));
-                        let inside = bark.is_some() && !cards(m);
-                        let crown = crown.map(|c| {
-                            if inside {
-                                FoliageVolume {
-                                    near_share: 0.0,
-                                    far_share: 0.0,
-                                    sheen: Vec3::ZERO,
-                                    ..c
-                                }
-                            } else {
-                                c
-                            }
-                        });
+                        // The kits' foliage treatment (`render-engine-kits`, #347): the crown's
+                        // shade alone on the bark inside it, all of it on cards and hulls.
+                        let plant = Plant {
+                            crown,
+                            ..Plant::of(&levels[0], prop)
+                        };
                         let after = if wind {
-                            world.add_material(&after_material(m, height, weights, bark, crown))
+                            world.add_material(&presets::foliage(m, &plant, bark))
                         } else {
                             before
                         };
@@ -464,9 +398,10 @@ impl Bench {
             });
         }
         let root = Path::new("target/kits");
-        let [broadleaf_bark, conifer_bark] = bark_detail(&mut world, &root.join("surface-detail"));
-        let mut textures = Textures::default();
-        let mut kits: std::collections::HashMap<&str, Kit> = Default::default();
+        let mut loader = Loader::default();
+        let [broadleaf_bark, conifer_bark] =
+            bark_detail(&mut world, &mut loader, &root.join("surface-detail"));
+        let mut kits: std::collections::HashMap<&str, Kit<Dir>> = Default::default();
         let mut models = Vec::new();
         let mut index: std::collections::HashMap<String, usize> = Default::default();
         let mut placed = Vec::new();
@@ -498,16 +433,16 @@ impl Bench {
             let key = keys[(hash(&p.id, 1) * keys.len() as f32) as usize % keys.len()];
             let kit = kits
                 .entry(kit_name)
-                .or_insert_with(|| Kit::open(root.join(kit_name)));
+                .or_insert_with(|| open(&root.join(kit_name)));
             // The after mode: one of the kit's individuals of that tree (`<key>-2`, `<key>-3`), when it has
             // them; the before mode draws the first, as the games do.
             let individual = 1 + (hash(&p.id, 4) * 3.0) as usize % 3;
             let after_key = Some(format!("{key}-{individual}"))
-                .filter(|k| individual > 1 && kit.entries.contains_key(k))
+                .filter(|k| individual > 1 && kit.has(k, "default"))
                 .unwrap_or_else(|| key.to_owned());
             let mut model_of = |key: &str| {
                 *index.entry(key.to_owned()).or_insert_with(|| {
-                    let levels = load_levels(&mut world, &mut textures, kit, key);
+                    let levels = load_levels(&mut world, &mut loader, kit, key);
                     // The kits' screen-size LOD at about these distances (greyhaven-trees.md).
                     let switch: &[f32] = if kit_name == "greyhaven-nature" {
                         &[40.0, 120.0]
@@ -526,7 +461,9 @@ impl Bench {
                         kit_name != "greyhaven-nature" || key.contains("bush"),
                         bark,
                         crown,
-                        kit.crowns.get(key).copied(),
+                        kit.piece(key)
+                            .and_then(|p| p.crown())
+                            .map(|c| (c.center, c.radii)),
                     ));
                     models.len() - 1
                 })
@@ -556,7 +493,7 @@ impl Bench {
         }
         // The before mode's grass: meadow-kit patches on a jittered 1.6 m lattice, kept by the
         // same coverage and picked by its dominant species.
-        let meadow = Kit::open(root.join("greyhaven-meadow"));
+        let meadow = open(&root.join("greyhaven-meadow"));
         let mut patch_models = std::collections::HashMap::new();
         let mut patches = Vec::new();
         let cell = 1.6;
@@ -587,7 +524,7 @@ impl Bench {
                     _ => "greyhaven-meadow.kit.grass-dry",
                 };
                 let m = *patch_models.entry(entry).or_insert_with(|| {
-                    let levels = load_levels(&mut world, &mut textures, &meadow, entry);
+                    let levels = load_levels(&mut world, &mut loader, &meadow, entry);
                     models.push(model(
                         &mut world,
                         levels,

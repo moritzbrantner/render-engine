@@ -1,0 +1,296 @@
+//! A piece's levels of detail as its kit declares them (asset-tooling's
+//! `docs/levels-of-detail.md`): the bounding sphere, each level's variant, triangles and
+//! `minScreenSize`, the tiers that draw it (`kit-lod-chain-v1`'s `lodChain`, else the older
+//! `lods`), the piece's maximum distance, and each level's baked variant (`<variant>.baked`,
+//! asset-tooling#1024) where the kit ships one.
+//!
+//! The rule (`projected-bounding-sphere-height-fraction`): on a tier, walk the levels that list
+//! it, finest first, and draw the first whose `minScreenSize × minScreenSizeScale` is at most
+//! the projected size, `radius × instance scale / (distance × tan(fov_y / 2))`. So a level ends
+//! at `radius × scale / (minScreenSize × minScreenSizeScale × tan(fov_y / 2))`: its
+//! `referenceMaxDistance` on the high tier at the 60° reference.
+
+use render_engine::glam::Vec3;
+use serde_json::Value as Json;
+
+/// asset-tooling's hardware tiers (`LOD_TIERS`): what a chain is sized for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Tier {
+    /// An RTX 3060 Ti-class GPU at 1080p, 60 fps.
+    High,
+    /// A GTX 1660-class GPU at 1080p, 60 fps.
+    Mid,
+    /// A Radeon 680M-class integrated GPU at 720p, 30 fps.
+    Low,
+}
+
+impl Tier {
+    pub const ALL: [Self; 3] = [Self::High, Self::Mid, Self::Low];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Mid => "mid",
+            Self::Low => "low",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.name() == name)
+    }
+}
+
+/// The descriptor's LOD policy: each tier's `minScreenSizeScale` and resolution, and the field of
+/// view `referenceMaxDistance` is stated at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LodPolicy {
+    /// `minScreenSizeScale` per [`Tier`] (high, mid, low): a tier switches to coarser levels
+    /// that much sooner.
+    pub scale: [f32; 3],
+    /// The resolution per tier.
+    pub resolution: [[u32; 2]; 3],
+    /// The vertical field of view (radians) the reference distances are for.
+    pub reference_fov_y: f32,
+}
+
+impl Default for LodPolicy {
+    /// asset-tooling's `LOD_TIERS` at its 60° reference.
+    fn default() -> Self {
+        Self {
+            scale: [1.0, 1.5, 2.0],
+            resolution: [[1920, 1080], [1920, 1080], [1280, 720]],
+            reference_fov_y: 60f32.to_radians(),
+        }
+    }
+}
+
+impl LodPolicy {
+    /// From a descriptor's `lodPolicy` (or, for the older kits, its `lodSelection`), the
+    /// defaults where it says nothing.
+    pub(crate) fn from_descriptor(descriptor: &Json) -> Self {
+        let mut out = Self::default();
+        let policy = if descriptor["lodPolicy"].is_object() {
+            &descriptor["lodPolicy"]
+        } else {
+            &descriptor["lodSelection"]
+        };
+        if let Some(fov) = policy["referenceFovYDegrees"].as_f64() {
+            out.reference_fov_y = (fov as f32).to_radians();
+        }
+        for (i, tier) in Tier::ALL.into_iter().enumerate() {
+            let t = &policy["tiers"][tier.name()];
+            if let Some(s) = t["minScreenSizeScale"].as_f64() {
+                out.scale[i] = s as f32;
+            }
+            if let (Some(w), Some(h)) = (t["resolution"][0].as_u64(), t["resolution"][1].as_u64()) {
+                out.resolution[i] = [w as u32, h as u32];
+            }
+        }
+        out
+    }
+
+    pub fn scale(&self, tier: Tier) -> f32 {
+        self.scale[tier as usize]
+    }
+
+    pub fn resolution(&self, tier: Tier) -> [u32; 2] {
+        self.resolution[tier as usize]
+    }
+}
+
+/// How an instance is seen: on which tier, at what vertical field of view (radians), at what
+/// instance scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LodView {
+    pub tier: Tier,
+    pub fov_y: f32,
+    pub scale: f32,
+}
+
+impl LodView {
+    /// An unscaled instance on `tier` at the policy's reference field of view.
+    pub fn reference(policy: &LodPolicy, tier: Tier) -> Self {
+        Self {
+            tier,
+            fov_y: policy.reference_fov_y,
+            scale: 1.0,
+        }
+    }
+}
+
+/// One level of a chain.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LodLevel {
+    /// `lod0`, `lod1`, … or `impostor`.
+    pub level: String,
+    /// The manifest variant that draws it (`default`, `lod1`, …).
+    pub variant: String,
+    /// Its baked variant (`lod2.baked`): the same mesh on unique UVs with maps baked from full
+    /// detail, its normal map in object space. `None` where the kit ships none.
+    pub baked: Option<String>,
+    pub triangles: Option<u32>,
+    /// The projected size (bounding-sphere diameter over viewport height) down to which it is
+    /// drawn; 0 on the last level.
+    pub min_screen_size: f32,
+    /// Where it ends for an unscaled instance at the reference field of view on the high tier
+    /// (`None`: never).
+    pub reference_max_distance: Option<f32>,
+    /// Whether the high, mid and low tiers draw it.
+    pub tiers: [bool; 3],
+    /// Its silhouette's overlap with LOD0's at its switch, as the kit measured it.
+    pub silhouette_iou: Option<f32>,
+}
+
+/// A piece's levels of detail.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LodChain {
+    /// Its bounding sphere in its own frame.
+    pub center: Vec3,
+    pub radius: f32,
+    /// Finest first.
+    pub levels: Vec<LodLevel>,
+    /// The scatter rule: not drawn beyond this distance (m), whatever its scale or the field of
+    /// view.
+    pub max_distance: Option<f32>,
+    pub policy: LodPolicy,
+}
+
+fn f32_of(v: &Json) -> Option<f32> {
+    v.as_f64().map(|v| v as f32)
+}
+
+impl LodChain {
+    /// From a descriptor entry: its `lodChain`, else its `lods`; `has(variant)` says which
+    /// variants the manifest ships, for baked levels the entry does not list.
+    pub(crate) fn from_piece(
+        piece: &Json,
+        policy: LodPolicy,
+        has: impl Fn(&str) -> bool,
+    ) -> Option<Self> {
+        let (chain, tiered) = if piece["lodChain"]["levels"].is_array() {
+            (&piece["lodChain"], true)
+        } else if piece["lods"]["levels"].is_array() {
+            (&piece["lods"], false)
+        } else {
+            return None;
+        };
+        let sphere = &chain["boundingSphere"];
+        let center = Vec3::new(
+            f32_of(&sphere["center"][0])?,
+            f32_of(&sphere["center"][1])?,
+            f32_of(&sphere["center"][2])?,
+        );
+        let radius = f32_of(&sphere["radius"])?;
+        let baked_listed = |level: &str| {
+            piece["lodBake"]["levels"]
+                .as_array()?
+                .iter()
+                .find(|b| b["level"] == level)?["variant"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        let mut levels = Vec::new();
+        for l in chain["levels"].as_array()? {
+            let variant = l["variant"].as_str()?.to_owned();
+            let level = l["level"].as_str().map_or_else(
+                || {
+                    if variant == "default" {
+                        "lod0".to_owned()
+                    } else {
+                        variant.clone()
+                    }
+                },
+                str::to_owned,
+            );
+            let baked = baked_listed(&level).or_else(|| {
+                let v = format!("{variant}.baked");
+                has(&v).then_some(v)
+            });
+            let tiers = if tiered {
+                let listed = l["tiers"].as_array();
+                Tier::ALL.map(|t| listed.is_none_or(|a| a.iter().any(|n| n == t.name())))
+            } else {
+                [true; 3]
+            };
+            levels.push(LodLevel {
+                level,
+                variant,
+                baked,
+                triangles: l["triangles"].as_u64().map(|t| t as u32),
+                min_screen_size: f32_of(&l["minScreenSize"]).unwrap_or(0.0),
+                reference_max_distance: f32_of(&l["referenceMaxDistance"]),
+                tiers,
+                silhouette_iou: f32_of(&l["silhouette"]["iou"]),
+            });
+        }
+        (!levels.is_empty()).then_some(Self {
+            center,
+            radius,
+            levels,
+            max_distance: f32_of(&piece["maxDistance"]),
+            policy,
+        })
+    }
+
+    /// The projected size the rule compares at `distance` (m): bounding-sphere diameter over
+    /// viewport height.
+    pub fn screen_size(&self, distance: f32, view: LodView) -> f32 {
+        self.radius * view.scale / (distance.max(1e-6) * (view.fov_y * 0.5).tan())
+    }
+
+    /// The levels `tier` draws, finest first (indices into [`LodChain::levels`]).
+    pub fn tier_levels(&self, tier: Tier) -> Vec<usize> {
+        (0..self.levels.len())
+            .filter(|&i| self.levels[i].tiers[tier as usize])
+            .collect()
+    }
+
+    /// The level drawn at `distance`, `None` beyond the maximum distance.
+    pub fn select(&self, distance: f32, view: LodView) -> Option<usize> {
+        if self.max_distance.is_some_and(|m| distance > m) {
+            return None;
+        }
+        let size = self.screen_size(distance, view);
+        let s = self.policy.scale(view.tier);
+        let levels = self.tier_levels(view.tier);
+        levels
+            .iter()
+            .copied()
+            .find(|&i| self.levels[i].min_screen_size * s <= size)
+            .or(levels.last().copied())
+    }
+
+    /// Where level `level` ends on `view`'s tier (m): the distance its projected size falls to
+    /// its `minScreenSize × minScreenSizeScale`, capped by the maximum distance; infinite for a
+    /// last level without one.
+    pub fn end(&self, level: usize, view: LodView) -> f32 {
+        let mss = self.levels[level].min_screen_size * self.policy.scale(view.tier);
+        let end = if mss > 0.0 {
+            self.radius * view.scale / (mss * (view.fov_y * 0.5).tan())
+        } else {
+            f32::INFINITY
+        };
+        self.max_distance.map_or(end, |m| end.min(m))
+    }
+
+    /// Where each of the tier's levels ends, finest first: `(level, end)` (m). A consumer that
+    /// switches by distance hands over at these.
+    pub fn switches(&self, view: LodView) -> Vec<(usize, f32)> {
+        self.tier_levels(view.tier)
+            .into_iter()
+            .map(|i| (i, self.end(i, view)))
+            .collect()
+    }
+
+    /// Where `level` starts to be drawn on `view`'s tier (m): where the tier's level before it
+    /// ends, 0 for the tier's first; `None` if the tier never draws it.
+    pub fn start(&self, level: usize, view: LodView) -> Option<f32> {
+        let levels = self.tier_levels(view.tier);
+        let at = levels.iter().position(|&i| i == level)?;
+        Some(if at == 0 {
+            0.0
+        } else {
+            self.end(levels[at - 1], view)
+        })
+    }
+}

@@ -407,6 +407,18 @@ impl DetailNormal {
             fade_end: 24.0,
         }
     }
+
+    /// Tiling bark relief on trees (#347): stronger than the set recommends, and fading from
+    /// 15 to 40 m, since trees are seen from farther than the ground the set's 8–24 m fade is
+    /// for.
+    pub fn bark(texture: TextureId, uv_scale: f32) -> Self {
+        Self {
+            strength: 2.5,
+            fade_start: 15.0,
+            fade_end: 40.0,
+            ..Self::new(texture, uv_scale)
+        }
+    }
 }
 
 /// Where a moss or wetness mask comes from (#314): its value scales the effect.
@@ -475,6 +487,14 @@ impl Moss {
         softness: 0.15,
         flatten: 0.6,
         mask: SurfaceMask::None,
+    };
+    /// Moss on bark (#347): [`Moss::FOREST`] on the tops of limbs and on the root flare, a
+    /// little thinner and down to steeper slopes.
+    pub const BARK: Self = Self {
+        amount: 0.7,
+        facing: 0.55,
+        softness: 0.2,
+        ..Self::FOREST
     };
     /// Dry lichen: a pale grey-green, patchier (pair with a mask).
     pub const LICHEN: Self = Self {
@@ -1132,6 +1152,56 @@ impl StandardMaterial {
         Self {
             base_color: base_color.extend(1.0),
             ..Self::default()
+        }
+    }
+
+    // Presets (#347): what the consumers do to asset-tooling's kit materials, in one place.
+    // `render-engine-kits` applies them; those needing kit data live there.
+
+    /// Leaf, needle and grass cards: alpha-to-coverage, Bevy's diffuse transmission and a
+    /// forward scatter ([`Translucency::FOLIAGE`]), both faces lit alike (the authored normals
+    /// point out of the plant: [`BackFaceNormals::Keep`]), faded as they turn edge-on
+    /// ([`CardFade::FOLIAGE`]), in `wind` (a plant's, with its leaves' flutter:
+    /// [`FoliageWind::leaves`](crate::wind::FoliageWind::leaves)).
+    pub fn foliage_card(self, wind: Option<crate::wind::FoliageWind>) -> Self {
+        Self {
+            alpha_mode: AlphaMode::AlphaToCoverage,
+            double_sided: true,
+            back_face_normals: BackFaceNormals::Keep,
+            translucency: Some(Translucency::FOLIAGE),
+            card_fade: Some(CardFade::FOLIAGE),
+            wind,
+            ..self
+        }
+    }
+
+    /// Bark, trunks and stems: in the plant's `wind`, and up close (`detail`, for instance
+    /// [`DetailNormal::bark`] with asset-tooling's `surface-detail` bark map) the tiling bark
+    /// relief with moss on the tops of limbs and on the root flare ([`Moss::BARK`]). A far level
+    /// beyond the detail's fade takes `None`, and neither.
+    pub fn bark(
+        self,
+        wind: Option<crate::wind::FoliageWind>,
+        detail: Option<DetailNormal>,
+    ) -> Self {
+        Self {
+            wind,
+            moss: detail.map(|_| Moss::BARK),
+            detail_normal: detail,
+            ..self
+        }
+    }
+
+    /// A level of detail baked from full detail (asset-tooling#1024, #1029): its normal map in
+    /// object space ([`NormalMapSpace::Object`], no tangents), it and the baked occlusion read
+    /// at `channel`: the level's unique UVs, [`UvChannel::Uv1`] where colour tiles on the first
+    /// set.
+    pub fn baked_level(self, channel: UvChannel) -> Self {
+        Self {
+            normal_map_space: NormalMapSpace::Object,
+            normal_map_channel: channel,
+            occlusion_channel: channel,
+            ..self
         }
     }
 }

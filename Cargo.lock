@@ -919,19 +919,30 @@ dependencies = [
  "bevy_mikktspace",
  "bytemuck",
  "glam",
- "gltf",
  "image",
  "js-sys",
  "ktx2",
  "naga",
  "pollster",
  "rand",
+ "render-engine-kits",
  "ruzstd 0.9.1",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wgpu",
  "worldgen-core",
+]
+
+[[package]]
+name = "render-engine-kits"
+version = "0.1.0"
+dependencies = [
+ "basisu",
+ "gltf",
+ "image",
+ "render-engine",
+ "serde_json",
 ]
 
 [[package]]

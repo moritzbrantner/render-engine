@@ -1,0 +1,402 @@
+//! A kit's glTF scene read into render-engine's CPU types: one [`Part`] per triangle
+//! primitive, its node transforms baked into the mesh, and the textures its material names as
+//! kit-relative paths ([`TextureRef`]), which a [`Loader`](crate::Loader) uploads once.
+//!
+//! The kits' conventions, as asset-tooling writes them:
+//! - `_WIND` (VEC4, normalized `UNSIGNED_BYTE`, floats and shorts converted): the foliage wind's
+//!   branch weight, leaf flutter weight and phase ([`MeshData::wind`], render-engine #312);
+//! - `TEXCOORD_1` ([`MeshData::uvs_1`]) and each texture's `texCoord` (its `*_channel`, #337);
+//! - a material's `extras.normalMapSpace: "object"`: a normal map baked in object space, which
+//!   needs no tangents ([`StandardMaterial::baked_level`], #329, asset-tooling#1024);
+//! - `KHR_texture_basisu` (KTX2 sources), `KHR_materials_emissive_strength`,
+//!   `KHR_materials_unlit`;
+//! - tangents from `TANGENT` where the file has them, else MikkTSpace for a tangent-space normal
+//!   map (a mesh MikkTSpace rejects draws without its normal map).
+//!
+//! Skins and morph targets are not read; points and lines are skipped.
+
+use crate::{Error, Files, files::resolve};
+use render_engine::{
+    glam::{Mat3, Mat4, Vec2, Vec3, Vec4},
+    material::{AlphaMode, NormalMapSpace, Sampler, StandardMaterial, UvChannel},
+    mesh::MeshData,
+    wgpu,
+};
+use serde_json::Value as Json;
+
+/// A glTF scene of a kit: its triangle primitives in the scene's frame.
+#[derive(Clone, Debug, Default)]
+pub struct Scene {
+    pub parts: Vec<Part>,
+}
+
+impl Scene {
+    /// The box round every part's positions, `None` without any.
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        let mut points = self.parts.iter().flat_map(|p| &p.mesh.positions).peekable();
+        points.peek()?;
+        Some(points.fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| {
+            (lo.min(*p), hi.max(*p))
+        }))
+    }
+
+    /// Triangles over every part.
+    pub fn triangles(&self) -> usize {
+        self.parts.iter().map(|p| p.mesh.indices.len() / 3).sum()
+    }
+
+    /// Whether any part carries the foliage wind's `_WIND` weights.
+    pub fn wind_weights(&self) -> bool {
+        self.parts.iter().any(|p| !p.mesh.wind.is_empty())
+    }
+}
+
+/// One triangle primitive: its mesh and material.
+#[derive(Clone, Debug)]
+pub struct Part {
+    pub mesh: MeshData,
+    pub material: KitMaterial,
+}
+
+/// A primitive's glTF material: the [`StandardMaterial`] its factors, alpha, sides, normal map
+/// space and UV channels make, without textures, and the textures it names.
+#[derive(Clone, Debug, Default)]
+pub struct KitMaterial {
+    /// The glTF material's name (empty without one). The kit standard gives every level of a
+    /// piece the same material names, so they match parts across levels.
+    pub name: String,
+    pub material: StandardMaterial,
+    pub base_color_texture: Option<TextureRef>,
+    pub metallic_roughness_texture: Option<TextureRef>,
+    pub normal_map_texture: Option<TextureRef>,
+    pub occlusion_texture: Option<TextureRef>,
+    pub emissive_texture: Option<TextureRef>,
+    /// The material's `extras`, as written (`Null` without).
+    pub extras: Json,
+}
+
+impl KitMaterial {
+    /// Every texture it names.
+    pub fn textures(&self) -> impl Iterator<Item = &TextureRef> {
+        [
+            &self.base_color_texture,
+            &self.metallic_roughness_texture,
+            &self.normal_map_texture,
+            &self.occlusion_texture,
+            &self.emissive_texture,
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+/// A texture a material names: the kit-relative image, whether it is colour (sRGB) or data, and
+/// its glTF sampler.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextureRef {
+    pub path: String,
+    pub srgb: bool,
+    pub sampler: Sampler,
+}
+
+/// Reads the glTF scene (JSON with external buffers, or GLB) at kit-relative `path`.
+pub fn read(files: &(impl Files + ?Sized), path: &str) -> Result<Scene, Error> {
+    let bytes = files.read(path)?;
+    let fail = |message: String| Error::new(path, message);
+    let (json_bytes, blob) = if bytes.starts_with(b"glTF") {
+        let glb = gltf::binary::Glb::from_slice(&bytes).map_err(|e| fail(format!("GLB: {e}")))?;
+        (glb.json.into_owned(), glb.bin.map(|b| b.into_owned()))
+    } else {
+        (bytes.to_vec(), None)
+    };
+    // Extensions the gltf crate does not model (`KHR_texture_basisu`) and the extras are read
+    // from the JSON itself.
+    let json: Json = serde_json::from_slice(&json_bytes).map_err(|e| fail(format!("JSON: {e}")))?;
+    let gltf = gltf::Gltf::from_slice_without_validation(&bytes)
+        .map_err(|e| fail(format!("glTF: {e}")))?;
+    let mut buffers = Vec::new();
+    for b in gltf.buffers() {
+        buffers.push(match b.source() {
+            gltf::buffer::Source::Uri(uri) => files.read(&resolve(path, uri)?)?.into_owned(),
+            gltf::buffer::Source::Bin => blob
+                .clone()
+                .ok_or_else(|| fail("a buffer without a URI outside a GLB".into()))?,
+        });
+    }
+    let Some(scene) = gltf.default_scene().or_else(|| gltf.scenes().next()) else {
+        return Ok(Scene::default());
+    };
+    // Depth first from the last root node, as the examples' loaders always went (their part
+    // order is kept).
+    let mut stack: Vec<(gltf::Node, Mat4)> = scene.nodes().map(|n| (n, Mat4::IDENTITY)).collect();
+    let mut parts = Vec::new();
+    while let Some((node, parent)) = stack.pop() {
+        let local = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+        stack.extend(node.children().map(|c| (c, local)));
+        let Some(mesh) = node.mesh() else { continue };
+        for primitive in mesh.primitives() {
+            if primitive.mode() != gltf::mesh::Mode::Triangles {
+                continue;
+            }
+            if let Some(part) = read_primitive(&json, path, &buffers, &primitive, local)? {
+                parts.push(part);
+            }
+        }
+    }
+    Ok(Scene { parts })
+}
+
+/// Every material of the glTF at kit-relative `path`, in its order, without reading its
+/// meshes: for kits that ship textures as materials (the `surface-detail` set's swatches, the
+/// Outpost's wear masks).
+pub fn read_materials(
+    files: &(impl Files + ?Sized),
+    path: &str,
+) -> Result<Vec<KitMaterial>, Error> {
+    let bytes = files.read(path)?;
+    let json_bytes = if bytes.starts_with(b"glTF") {
+        gltf::binary::Glb::from_slice(&bytes)
+            .map_err(|e| Error::new(path, format!("GLB: {e}")))?
+            .json
+            .into_owned()
+    } else {
+        bytes.to_vec()
+    };
+    let json: Json =
+        serde_json::from_slice(&json_bytes).map_err(|e| Error::new(path, format!("JSON: {e}")))?;
+    let count = json["materials"].as_array().map_or(0, Vec::len);
+    (0..count)
+        .map(|i| read_material(&json, path, Some(i)))
+        .collect()
+}
+
+fn read_primitive(
+    json: &Json,
+    path: &str,
+    buffers: &[Vec<u8>],
+    primitive: &gltf::Primitive,
+    local: Mat4,
+) -> Result<Option<Part>, Error> {
+    let reader = primitive.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
+    let Some(positions) = reader.read_positions() else {
+        return Ok(None);
+    };
+    let mut mesh = MeshData {
+        positions: positions
+            .map(|p| local.transform_point3(Vec3::from(p)))
+            .collect(),
+        ..MeshData::default()
+    };
+    let normal_matrix = Mat3::from_mat4(local).inverse().transpose();
+    mesh.normals = reader.read_normals().map_or_else(
+        || vec![Vec3::Y; mesh.positions.len()],
+        |n| {
+            n.map(|n| (normal_matrix * Vec3::from(n)).normalize_or(Vec3::Y))
+                .collect()
+        },
+    );
+    if let Some(uvs) = reader.read_tex_coords(0) {
+        mesh.uvs = uvs.into_f32().map(Vec2::from).collect();
+    }
+    if let Some(uvs) = reader.read_tex_coords(1) {
+        mesh.uvs_1 = uvs.into_f32().map(Vec2::from).collect();
+    }
+    if let Some(colors) = reader.read_colors(0) {
+        mesh.colors = colors.into_rgba_f32().map(Vec4::from).collect();
+    }
+    if let Some(tangents) = reader.read_tangents() {
+        let linear = Mat3::from_mat4(local);
+        // A mirroring transform turns the bitangent round.
+        let sign = linear.determinant().signum();
+        mesh.tangents = tangents
+            .map(|t| {
+                let xyz = (linear * Vec3::new(t[0], t[1], t[2])).normalize_or(Vec3::X);
+                xyz.extend(t[3] * sign)
+            })
+            .collect();
+    }
+    if let Some(wind) = primitive.get(&gltf::Semantic::Extras("WIND".into())) {
+        mesh.wind = read_wind(wind, buffers).map_err(|e| Error::new(path, e))?;
+    }
+    mesh.indices = reader.read_indices().map_or_else(
+        || (0..mesh.positions.len() as u32).collect(),
+        |i| i.into_u32().collect(),
+    );
+    let mut material = read_material(json, path, primitive.material().index())?;
+    if material.normal_map_texture.is_some()
+        && material.material.normal_map_space == NormalMapSpace::Tangent
+        && mesh.tangents.len() != mesh.positions.len()
+        && mesh.generate_tangents().is_err()
+    {
+        // No tangent frame to read it in: the vertex normal alone, as Bevy draws such a mesh.
+        mesh.tangents.clear();
+        material.normal_map_texture = None;
+    }
+    Ok(Some(Part { mesh, material }))
+}
+
+/// glTF `_WIND`: the branch weight, the leaf flutter weight, a phase and a spare value per
+/// vertex, as asset-tooling's tree kits write them (VEC4 of normalized `UNSIGNED_BYTE`); floats
+/// and normalized shorts are converted.
+fn read_wind(accessor: gltf::Accessor, buffers: &[Vec<u8>]) -> Result<Vec<[u8; 4]>, String> {
+    use gltf::accessor::{DataType, Dimensions, Iter};
+    if accessor.dimensions() != Dimensions::Vec4 {
+        return Err("_WIND is not a VEC4".into());
+    }
+    let data = |b: gltf::Buffer| buffers.get(b.index()).map(Vec::as_slice);
+    let missing = || "_WIND has no data".to_owned();
+    Ok(match accessor.data_type() {
+        DataType::U8 => Iter::<[u8; 4]>::new(accessor, data)
+            .ok_or_else(missing)?
+            .collect(),
+        DataType::U16 => Iter::<[u16; 4]>::new(accessor, data)
+            .ok_or_else(missing)?
+            .map(|w| w.map(|v| ((u32::from(v) * 255 + 32_767) / 65_535) as u8))
+            .collect(),
+        DataType::F32 => Iter::<[f32; 4]>::new(accessor, data)
+            .ok_or_else(missing)?
+            .map(|w| w.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8))
+            .collect(),
+        other => return Err(format!("_WIND as {other:?}")),
+    })
+}
+
+fn f32_of(v: &Json, default: f32) -> f32 {
+    v.as_f64().map_or(default, |v| v as f32)
+}
+
+/// Material `index` of the glTF `json` at `path` (glTF's default material for `None`).
+pub(crate) fn read_material(
+    json: &Json,
+    path: &str,
+    index: Option<usize>,
+) -> Result<KitMaterial, Error> {
+    let null = Json::Null;
+    let m = index.map_or(&null, |i| &json["materials"][i]);
+    let pbr = &m["pbrMetallicRoughness"];
+    let texture = |info: &Json, srgb: bool| -> Result<(Option<TextureRef>, UvChannel), Error> {
+        let Some(index) = info["index"].as_u64() else {
+            return Ok((None, UvChannel::Uv0));
+        };
+        let channel = match info["texCoord"].as_u64().unwrap_or(0) {
+            0 => UvChannel::Uv0,
+            1 => UvChannel::Uv1,
+            n => {
+                return Err(Error::new(
+                    path,
+                    format!("texture {index} reads TEXCOORD_{n}: only two UV sets are read"),
+                ));
+            }
+        };
+        let t = &json["textures"][index as usize];
+        let Some(source) = t["extensions"]["KHR_texture_basisu"]["source"]
+            .as_u64()
+            .or_else(|| t["source"].as_u64())
+        else {
+            return Ok((None, channel));
+        };
+        let Some(uri) = json["images"][source as usize]["uri"].as_str() else {
+            return Err(Error::new(
+                path,
+                format!("image {source} has no URI: kits keep their images in files"),
+            ));
+        };
+        let sampler = t["sampler"]
+            .as_u64()
+            .map_or_else(Sampler::default, |s| sampler(&json["samplers"][s as usize]));
+        Ok((
+            Some(TextureRef {
+                path: resolve(path, uri)?,
+                srgb,
+                sampler,
+            }),
+            channel,
+        ))
+    };
+    let (base_color_texture, base_color_channel) = texture(&pbr["baseColorTexture"], true)?;
+    let (metallic_roughness_texture, metallic_roughness_channel) =
+        texture(&pbr["metallicRoughnessTexture"], false)?;
+    let (normal_map_texture, normal_map_channel) = texture(&m["normalTexture"], false)?;
+    let (occlusion_texture, occlusion_channel) = texture(&m["occlusionTexture"], false)?;
+    let (emissive_texture, emissive_channel) = texture(&m["emissiveTexture"], true)?;
+    let factor = |v: &Json, n: usize, default: f32| -> Vec<f32> {
+        (0..n).map(|i| f32_of(&v[i], default)).collect()
+    };
+    let base = factor(&pbr["baseColorFactor"], 4, 1.0);
+    let emissive = factor(&m["emissiveFactor"], 3, 0.0);
+    let strength = f32_of(
+        &m["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"],
+        1.0,
+    );
+    let mut material = StandardMaterial {
+        base_color: Vec4::from_slice(&base),
+        base_color_channel,
+        metallic: f32_of(&pbr["metallicFactor"], 1.0),
+        perceptual_roughness: f32_of(&pbr["roughnessFactor"], 1.0),
+        metallic_roughness_channel,
+        normal_map_channel,
+        occlusion_channel,
+        emissive: Vec3::from_slice(&emissive) * strength,
+        emissive_channel,
+        alpha_mode: match m["alphaMode"].as_str() {
+            Some("MASK") => AlphaMode::Mask(f32_of(&m["alphaCutoff"], 0.5)),
+            Some("BLEND") => AlphaMode::Blend,
+            _ => AlphaMode::Opaque,
+        },
+        double_sided: m["doubleSided"].as_bool().unwrap_or(false),
+        unlit: m["extensions"].get("KHR_materials_unlit").is_some(),
+        ..StandardMaterial::default()
+    };
+    let extras = m["extras"].clone();
+    if extras["normalMapSpace"] == "object" {
+        material = material.baked_level(normal_map_channel);
+        // The preset reads occlusion where the normal map is; the file says where it is.
+        material.occlusion_channel = occlusion_channel;
+    }
+    Ok(KitMaterial {
+        name: m["name"].as_str().unwrap_or_default().to_owned(),
+        material,
+        base_color_texture,
+        metallic_roughness_texture,
+        normal_map_texture,
+        occlusion_texture,
+        emissive_texture,
+        extras,
+    })
+}
+
+/// A glTF sampler: its wrap modes and filters (glTF's defaults, repeat and trilinear, where it
+/// says nothing).
+fn sampler(s: &Json) -> Sampler {
+    let wrap = |v: &Json| match v.as_u64() {
+        Some(33071) => wgpu::AddressMode::ClampToEdge,
+        Some(33648) => wgpu::AddressMode::MirrorRepeat,
+        _ => wgpu::AddressMode::Repeat,
+    };
+    let filter = |v: u64| {
+        if v == 9728 {
+            wgpu::FilterMode::Nearest
+        } else {
+            wgpu::FilterMode::Linear
+        }
+    };
+    let min = s["minFilter"].as_u64();
+    Sampler {
+        address_mode_u: wrap(&s["wrapS"]),
+        address_mode_v: wrap(&s["wrapT"]),
+        mag_filter: s["magFilter"]
+            .as_u64()
+            .map_or(wgpu::FilterMode::Linear, filter),
+        // NEAREST (9728), NEAREST_MIPMAP_* (9984, 9986) sample the nearest texel.
+        min_filter: match min {
+            Some(9728 | 9984 | 9986) => wgpu::FilterMode::Nearest,
+            _ => wgpu::FilterMode::Linear,
+        },
+        // *_MIPMAP_NEAREST (9984, 9985) take the nearest level.
+        mipmap_filter: match min {
+            Some(9984 | 9985) => wgpu::MipmapFilterMode::Nearest,
+            _ => wgpu::MipmapFilterMode::Linear,
+        },
+        ..Sampler::default()
+    }
+}

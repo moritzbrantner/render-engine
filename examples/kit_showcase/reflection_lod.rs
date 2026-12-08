@@ -32,40 +32,29 @@ fn hash(i: u32, stream: u32) -> f32 {
 }
 
 /// A tree's levels, finest first, linked part by part.
-fn tree(p: &mut Placer, nature: &Kit, key: &str) -> Vec<Prop> {
-    let levels: Vec<Prop> = LEVELS
+fn tree(p: &mut Placer, nature: &Kit, key: &str) -> Vec<Model> {
+    let levels: Vec<Model> = LEVELS
         .iter()
-        .map(|level| {
-            let kit = Kit {
-                root: nature.root.clone(),
-                entries: HashMap::from([(
-                    key.to_owned(),
-                    nature.root.join(format!("scenes/{key}/{level}.gltf")),
-                )]),
-                lods: HashMap::new(),
-                crowns: HashMap::new(),
-            };
-            load_prop(p.world, &mut p.textures, &kit, key)
-        })
+        .map(|level| load(p.world, &mut p.loader, nature, key, level))
         .collect();
     // One level's primitives are the next one's by material (bark, leaf core, leaf cards); a
     // part the coarser level lacks is dropped there.
     for pair in levels.windows(2) {
         let (fine, coarse) = (&pair[0], &pair[1]);
-        for (k, &(mesh, _)) in fine.parts.iter().enumerate() {
+        for (k, part) in fine.parts.iter().enumerate() {
             let link = match coarse.parts.get(k) {
-                Some(&(next, _)) => {
-                    let (a, b) = (fine.materials[k], coarse.materials[k]);
+                Some(next) => {
+                    let (a, b) = (part.standard, next.standard);
                     assert_eq!(
                         (a.base_color_texture, a.alpha_mode),
                         (b.base_color_texture, b.alpha_mode),
                         "{key}: part {k} keeps its material"
                     );
-                    CoarserLevel::Mesh(next)
+                    CoarserLevel::Mesh(next.mesh)
                 }
                 None => CoarserLevel::Dropped,
             };
-            p.world.set_coarser_level(mesh, Some(link));
+            p.world.set_coarser_level(part.mesh, Some(link));
         }
     }
     levels
@@ -75,14 +64,14 @@ fn build(a: &Assets, gpu: &Headless) -> (World, Scene, Vec<Instance>, [u32; 4]) 
     let mut world = World::new(gpu.renderer());
     let mut p = Placer {
         world: &mut world,
-        textures: Textures::default(),
+        loader: Loader::default(),
         props: HashMap::new(),
         instances: Vec::new(),
     };
     // Grass tiles of 50 m around a lake of one tile, x −25..25, z −58..−8.
     let grass = ground(
         p.world,
-        &mut p.textures,
+        &mut p.loader,
         &a.terrain,
         "greyhaven.terrain.grass",
         50.0,
@@ -104,24 +93,12 @@ fn build(a: &Assets, gpu: &Headless) -> (World, Scene, Vec<Instance>, [u32; 4]) 
         .world
         .add_material(&StandardMaterial::color(Vec3::new(0.12, 0.1, 0.08)));
     p.add(
-        &Prop {
-            parts: vec![(plane, bed)],
-            materials: vec![],
-            max: Vec3::ZERO,
-            bounds: vec![],
-            wind_weights: false,
-        },
+        &single(plane, bed, StandardMaterial::default(), Vec3::ZERO),
         Mat4::from_translation(lake_centre - Vec3::Y * 1.5),
     );
     let water = p.world.add_water_material(&WaterMaterial::default());
     p.add(
-        &Prop {
-            parts: vec![(plane, water)],
-            materials: vec![],
-            max: Vec3::ZERO,
-            bounds: vec![],
-            wind_weights: false,
-        },
+        &single(plane, water, StandardMaterial::default(), Vec3::ZERO),
         Mat4::from_translation(lake_centre),
     );
     let eye = Vec3::new(0.0, 2.5, 2.0);

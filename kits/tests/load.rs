@@ -1,0 +1,111 @@
+//! The fixture kit in a world: textures once, levels linked, hull shadow proxies, the presets.
+
+use render_engine::{
+    headless::Headless,
+    material::{AlphaMode, BackFaceNormals, NormalMapSpace},
+    scene::MAX_CASCADES,
+    wind::WindWeights,
+    world::World,
+};
+use render_engine_kits::{
+    Dir, Kit, Loader,
+    presets::{self, Plant},
+};
+
+fn kit() -> Kit<Dir> {
+    Kit::open(Dir(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/kit"
+    )
+    .into()))
+    .expect("the fixture kit")
+}
+
+#[test]
+fn levels_share_textures_and_cast_through_the_hull() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let kit = kit();
+    let mut loader = Loader::default();
+    let tree = loader
+        .lods(&mut world, &kit, "fixture.kit.tree", false)
+        .unwrap();
+    assert_eq!(tree.variants, ["default", "lod1", "lod2"]);
+    assert!(tree.chain.is_some());
+    // Bark and leaves name the same image as colour: one texture for every level.
+    assert_eq!(loader.texture_count(), 1);
+    let names = |level: usize| -> Vec<&str> {
+        tree.levels[level]
+            .parts
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect()
+    };
+    assert_eq!(names(0), ["fixture-leaves", "fixture-bark"]);
+    assert_eq!(names(2), ["fixture-bark"]);
+    let far = 2;
+    // The leaves: near cascades only, the hull has no cards.
+    let leaves = tree.shadow(0, 0, far);
+    assert_eq!(leaves.sun_cascades, far as u8);
+    assert_eq!(leaves.proxies, [None; MAX_CASCADES]);
+    // The bark casts through the hull's bark beyond.
+    let bark = tree.shadow(0, 1, far);
+    let hull = Some(tree.levels[2].parts[0].mesh);
+    assert_eq!(bark.proxies, [None, None, hull, hull]);
+    assert_eq!(tree.shadow(2, 0, far), Default::default());
+    tree.link_levels(&mut world);
+
+    // The rock's chain with its baked variants: lod2 as listed, lod3 by the manifest.
+    let rock = loader
+        .lods(&mut world, &kit, "fixture.kit.rock", true)
+        .unwrap();
+    assert_eq!(
+        rock.variants,
+        ["default", "lod1", "lod2.baked", "lod3.baked", "impostor"]
+    );
+    let baked = rock.levels[2].parts[0].standard;
+    assert_eq!(baked.normal_map_space, NormalMapSpace::Object);
+    assert!(baked.normal_map_texture.is_some());
+    // The same image as data (normal, metallic-roughness, occlusion) is a texture of its own.
+    assert_eq!(loader.texture_count(), 2);
+
+    // The foliage presets on the kit's materials.
+    let plant = Plant::of(&tree.levels[0], &tree.levels[0]);
+    assert_eq!(plant.weights, WindWeights::Attribute);
+    assert_eq!(plant.height, 1.0);
+    let cards = presets::foliage(&tree.levels[0].parts[0].standard, &plant, None);
+    assert_eq!(cards.alpha_mode, AlphaMode::AlphaToCoverage);
+    assert_eq!(cards.back_face_normals, BackFaceNormals::Keep);
+    assert!(cards.translucency.is_some() && cards.card_fade.is_some());
+    let image = kit.scene("fixture.kit.tree", "default").unwrap().parts[1]
+        .material
+        .base_color_texture
+        .clone()
+        .unwrap();
+    let detail = loader.texture(&mut world, &kit, &image).unwrap();
+    let bark = presets::foliage(&tree.levels[0].parts[1].standard, &plant, Some(detail));
+    assert!(bark.detail_normal.is_some() && bark.moss.is_some());
+    assert_eq!(
+        bark.wind.unwrap().flutter,
+        0.03,
+        "_WIND: the leaf weight flutters"
+    );
+    let hull = presets::foliage(&tree.levels[2].parts[0].standard, &plant, None);
+    assert!(hull.detail_normal.is_none() && hull.moss.is_none());
+
+    // The crown the descriptor declares (#342): all of it on the cards, its shade alone on the
+    // bark inside.
+    let crowned = plant.with_crown(&kit, "fixture.kit.tree", &tree.levels[0]);
+    let crown = crowned.crown.expect("a declared crown");
+    assert_eq!(crown.centre.to_array(), [0.0, 6.5, 0.2]);
+    let cards = presets::foliage(&tree.levels[0].parts[0].standard, &crowned, None);
+    assert_eq!(cards.foliage_volume, Some(crown));
+    let inside = presets::foliage(&tree.levels[0].parts[1].standard, &crowned, Some(detail))
+        .foliage_volume
+        .unwrap();
+    assert_eq!((inside.near_share, inside.far_share), (0.0, 0.0));
+    assert_eq!(inside.interior_shade, crown.interior_shade);
+    // Without a declared one: the box of the cards.
+    let fitted = plant.with_crown(&kit, "fixture.kit.tree-2", &tree.levels[0]);
+    assert!(fitted.crown.is_some());
+}

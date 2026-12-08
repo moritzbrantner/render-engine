@@ -59,8 +59,8 @@ reflections, so shadows and contact occlusion move with the leaves.
   and a spare byte, as asset-tooling's tree kits write it (asset-tooling#987). On the GPU it is
   four more bytes in the surface vertex stream (location 7, `Unorm8x4`); a mesh without it reads
   zeros and moves on the main bend alone, and compact meshes have none (`add_compact_mesh`
-  refuses a mesh with it). `examples/support/kit.rs` reads it (the `gltf` crate's `extras`
-  feature names it `Semantic::Extras("WIND")`).
+  refuses a mesh with it). The kit reader, `render-engine-kits` (#347), reads it into
+  `MeshData::wind`.
 
 `wind::displace` is the CPU reference of `lit.wgsl`'s `wind_displace` and three-lighting's
 `windDisplace` (`tests/wind.rs` and `wind.test.js` check both against the same vectors). Normals

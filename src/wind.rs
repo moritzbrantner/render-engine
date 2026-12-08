@@ -137,6 +137,36 @@ impl FoliageWind {
             weights: WindWeights::Attribute,
         }
     }
+
+    /// The flutter of leaf and needle cards ([`FoliageWind::leaves`]).
+    pub const LEAF_FLUTTER: f32 = 0.03;
+
+    /// A tree or bush from asset-tooling's kits, `height` metres tall (#347; the vegetation
+    /// benchmark's and worldgen's forests): its top leans 1.8 % of its height, its branches bob
+    /// 5 cm, and with `_WIND` weights ([`WindWeights::Attribute`]) whatever carries a leaf
+    /// weight flutters. By height the trunk would flutter too, so nothing does: the cards take
+    /// [`FoliageWind::leaves`].
+    pub fn plant(height: f32, weights: WindWeights) -> Self {
+        Self {
+            sway: 0.018 * height,
+            height,
+            branch: 0.05,
+            flutter: if weights == WindWeights::Attribute {
+                Self::LEAF_FLUTTER
+            } else {
+                0.0
+            },
+            weights,
+        }
+    }
+
+    /// The same wind on a plant's leaf or needle cards: they flutter ([`Self::LEAF_FLUTTER`]).
+    pub fn leaves(self) -> Self {
+        Self {
+            flutter: Self::LEAF_FLUTTER,
+            ..self
+        }
+    }
 }
 
 const TAU: f32 = std::f32::consts::TAU;

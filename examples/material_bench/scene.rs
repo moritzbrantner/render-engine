@@ -1,8 +1,8 @@
 //! The procedural material benchmark's content (#213), shared by the native example
 //! `material_bench`, the browser's WebGPU page (`web/examples/material_bench`) and, through that
 //! page's wasm, the WebGL 2 fallback page: asset-tooling's pinned `procedural-materials` kit
-//! (asset-tooling #866, `scripts/fetch-kits.sh`), its KTX2 maps transcoded by `basisu`, and the
-//! workloads the materials are timed on.
+//! (asset-tooling #866, `scripts/fetch-kits.sh`) read through `render-engine-kits` (#347), its
+//! KTX2 maps transcoded by `basisu`, and the workloads the materials are timed on.
 //!
 //! The kit's six opaque metallic-roughness materials ship as flat swatch quads in three variants
 //! (`default`: 2048 px colour and ORM with a 1024 px normal; `2048-normal`: everything at
@@ -15,14 +15,15 @@
 //! natively on the files and in the browser on what the page fetched.
 #![allow(dead_code)] // The native and the browser benches each use a part.
 
-use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec3};
 use render_engine::{
     material::{Sampler, StandardMaterial, TextureData},
     mesh::MeshData,
     scene::*,
-    wgpu,
     world::{Instance, InstanceId, MaterialId, MeshId, ShadowCasting, World},
 };
+pub use render_engine_kits::texture::Encoding;
+use render_engine_kits::{FromFn, Kit};
 use serde_json::Value as Json;
 
 /// The kit's materials, in its descriptor's order.
@@ -57,54 +58,6 @@ pub fn anisotropy_levels(list: Option<&str>) -> Vec<u16> {
 const CELL: f32 = 4.0;
 /// The `field` workload's grid: `FIELD × FIELD` swatches.
 const FIELD: u32 = 64;
-
-/// What the KTX2 (Basis Universal) maps are transcoded to before upload.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Encoding {
-    /// Uncompressed, 4 bytes a texel: what the mmorpg clients upload today.
-    Rgba8,
-    /// BC7, 1 byte a texel; needs `TEXTURE_COMPRESSION_BC` (desktop GPUs).
-    Bc7,
-}
-
-impl Encoding {
-    pub const ALL: [Self; 2] = [Self::Rgba8, Self::Bc7];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Rgba8 => "rgba8",
-            Self::Bc7 => "bc7",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|e| e.name() == name)
-    }
-
-    /// Whether a device with `features` can sample it.
-    pub fn supported(self, features: wgpu::Features) -> bool {
-        match self {
-            Self::Rgba8 => true,
-            Self::Bc7 => features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
-        }
-    }
-
-    fn target(self) -> basisu::TargetFormat {
-        match self {
-            Self::Rgba8 => basisu::TargetFormat::Rgba32,
-            Self::Bc7 => basisu::TargetFormat::Bc7Rgba,
-        }
-    }
-
-    fn format(self, srgb: bool) -> wgpu::TextureFormat {
-        match (self, srgb) {
-            (Self::Rgba8, true) => wgpu::TextureFormat::Rgba8UnormSrgb,
-            (Self::Rgba8, false) => wgpu::TextureFormat::Rgba8Unorm,
-            (Self::Bc7, true) => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
-            (Self::Bc7, false) => wgpu::TextureFormat::Bc7RgbaUnorm,
-        }
-    }
-}
 
 /// How the materials are drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,10 +142,16 @@ fn manifest(read: &dyn Fn(&str) -> Vec<u8>) -> Json {
     serde_json::from_slice(&read("manifest.json")).expect("the kit's manifest.json")
 }
 
-/// Kit-relative paths `variant` reads: its six scenes and their buffers and maps. What a page
-/// must fetch before calling [`swatches`].
+/// Kit-relative paths `variant` reads: the kit's descriptor, its six scenes and their buffers and
+/// maps. What a page must fetch before calling [`swatches`].
 pub fn files(manifest: &Json, variant: &str) -> Vec<String> {
     let mut out = vec!["manifest.json".to_owned()];
+    out.extend(
+        Kit::<FromFn<fn(&str) -> Option<Vec<u8>>>>::descriptor_paths(
+            manifest.to_string().as_bytes(),
+        )
+        .expect("the kit's manifest"),
+    );
     for a in manifest["assets"].as_array().expect("assets") {
         if a["variant"] == variant && MATERIALS.contains(&a["key"].as_str().unwrap_or_default()) {
             out.push(a["path"].as_str().expect("path").to_owned());
@@ -206,155 +165,41 @@ pub fn files(manifest: &Json, variant: &str) -> Vec<String> {
     out
 }
 
-/// `base`'s directory joined with a relative `uri`, kit-relative.
-fn resolve(base: &str, uri: &str) -> String {
-    let mut parts: Vec<&str> = base.split('/').collect();
-    parts.pop();
-    for part in uri.split('/') {
-        match part {
-            ".." => {
-                parts.pop();
-            }
-            "." | "" => {}
-            p => parts.push(p),
-        }
-    }
-    parts.join("/")
-}
-
-/// The floats of accessor `index` (normalized integers scaled to 0–1, indices as is).
-fn accessor(json: &Json, buffers: &[Vec<u8>], index: &Json) -> Vec<f32> {
-    let a = &json["accessors"][index.as_u64().expect("accessor index") as usize];
-    let view = &json["bufferViews"][a["bufferView"].as_u64().expect("bufferView") as usize];
-    let buffer = &buffers[view["buffer"].as_u64().unwrap_or(0) as usize];
-    let components = match a["type"].as_str().expect("type") {
-        "SCALAR" => 1,
-        "VEC2" => 2,
-        "VEC3" => 3,
-        "VEC4" => 4,
-        t => panic!("accessor type {t}"),
-    };
-    let (size, normalized) = (
-        match a["componentType"].as_u64().expect("componentType") {
-            5121 => 1,
-            5123 => 2,
-            5125 | 5126 => 4,
-            t => panic!("component type {t}"),
-        },
-        a["normalized"].as_bool().unwrap_or(false),
-    );
-    let start = view["byteOffset"].as_u64().unwrap_or(0) + a["byteOffset"].as_u64().unwrap_or(0);
-    let stride = view["byteStride"]
-        .as_u64()
-        .unwrap_or((size * components) as u64);
-    let mut out = Vec::new();
-    for i in 0..a["count"].as_u64().expect("count") {
-        let at = (start + i * stride) as usize;
-        for c in 0..components {
-            let b = &buffer[at + c * size..at + (c + 1) * size];
-            out.push(match (a["componentType"].as_u64().unwrap(), normalized) {
-                (5126, _) => f32::from_le_bytes(b.try_into().unwrap()),
-                (5121, true) => f32::from(b[0]) / 255.0,
-                (5123, true) => f32::from(u16::from_le_bytes([b[0], b[1]])) / 65535.0,
-                (5121, false) => f32::from(b[0]),
-                (5123, false) => f32::from(u16::from_le_bytes([b[0], b[1]])),
-                (5125, _) => u32::from_le_bytes(b.try_into().unwrap()) as f32,
-                (t, _) => panic!("component type {t}"),
-            });
-        }
-    }
-    out
-}
-
 /// The six swatches of `variant`, in [`MATERIALS`] order.
 pub fn swatches(read: &dyn Fn(&str) -> Vec<u8>, variant: &str) -> Vec<Swatch> {
-    let manifest = manifest(read);
+    let kit = Kit::open(FromFn(|path: &str| Some(read(path)))).unwrap_or_else(|e| panic!("{e}"));
     MATERIALS
         .iter()
         .map(|key| {
-            let asset = manifest["assets"]
-                .as_array()
-                .expect("assets")
-                .iter()
-                .find(|a| a["key"] == *key && a["variant"] == variant)
-                .unwrap_or_else(|| panic!("the kit has no {key} {variant}"));
-            let path = asset["path"].as_str().expect("path");
-            let json: Json = serde_json::from_slice(&read(path)).expect("glTF");
-            let buffers: Vec<Vec<u8>> = json["buffers"]
-                .as_array()
-                .expect("buffers")
-                .iter()
-                .map(|b| read(&resolve(path, b["uri"].as_str().expect("external buffers"))))
-                .collect();
-            let primitive = &json["meshes"][0]["primitives"][0];
-            let attr = |name: &str| accessor(&json, &buffers, &primitive["attributes"][name]);
-            let positions: Vec<Vec3> = attr("POSITION")
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|c| Vec3::from_array(*c))
-                .collect();
-            let (min, max) = positions
+            let mut scene = kit.scene(key, variant).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(scene.parts.len(), 1, "{key}: one swatch quad");
+            let part = scene.parts.swap_remove(0);
+            let (min, max) = part
+                .mesh
+                .positions
                 .iter()
                 .fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| {
                     (lo.min(*p), hi.max(*p))
                 });
-            let mesh = MeshData {
-                positions,
-                normals: attr("NORMAL")
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|c| Vec3::from_array(*c))
-                    .collect(),
-                uvs: attr("TEXCOORD_0")
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|c| Vec2::from_array(*c))
-                    .collect(),
-                tangents: attr("TANGENT")
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|c| Vec4::from_array(*c))
-                    .collect(),
-                colors: attr("COLOR_0")
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|c| Vec4::from_array(*c))
-                    .collect(),
-                indices: accessor(&json, &buffers, &primitive["indices"])
-                    .into_iter()
-                    .map(|i| i as u32)
-                    .collect(),
-                ..MeshData::default()
-            };
-            let material = &json["materials"][0];
-            let map = |texture: &Json, role, srgb| {
-                let t = &json["textures"][texture["index"].as_u64().expect("texture") as usize];
-                let source = t["extensions"]["KHR_texture_basisu"]["source"]
-                    .as_u64()
-                    .expect("KHR_texture_basisu");
-                let uri = json["images"][source as usize]["uri"]
-                    .as_str()
-                    .expect("uri");
+            let m = &part.material;
+            let map = |texture: &Option<render_engine_kits::scene::TextureRef>, role| {
+                let t = texture
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key}: no {role} map"));
                 MapSource {
                     role,
-                    path: resolve(path, uri),
-                    srgb,
+                    path: t.path.clone(),
+                    srgb: t.srgb,
                 }
             };
-            let pbr = &material["pbrMetallicRoughness"];
             Swatch {
                 key: (*key).to_owned(),
-                mesh,
+                mesh: part.mesh,
                 size: (max - min).max_element(),
                 maps: vec![
-                    map(&pbr["baseColorTexture"], "baseColor", true),
-                    map(&material["normalTexture"], "normal", false),
-                    map(&pbr["metallicRoughnessTexture"], "orm", false),
+                    map(&m.base_color_texture, "baseColor"),
+                    map(&m.normal_map_texture, "normal"),
+                    map(&m.metallic_roughness_texture, "orm"),
                 ],
             }
         })
@@ -364,21 +209,8 @@ pub fn swatches(read: &dyn Fn(&str) -> Vec<u8>, variant: &str) -> Vec<Swatch> {
 /// `bytes` (a Basis Universal KTX2 file with its mip chain) transcoded to `encoding`, sampled
 /// the glTF way (repeat, trilinear), as the kit's samplers ask.
 pub fn transcode(bytes: &[u8], srgb: bool, encoding: Encoding) -> TextureData {
-    let t = basisu::Transcoder::new(bytes).expect("a Basis Universal KTX2");
-    let (width, height) = t.base_dimensions();
-    let levels = (0..t.level_count())
-        .map(|l| {
-            t.transcode(l, encoding.target(), basisu::DecodeFlags::NONE)
-                .expect("transcodes")
-        })
-        .collect();
-    TextureData {
-        width,
-        height,
-        format: encoding.format(srgb),
-        levels,
-        sampler: Sampler::default(),
-    }
+    render_engine_kits::texture::decode(bytes, srgb, Sampler::default(), encoding)
+        .expect("a Basis Universal KTX2")
 }
 
 /// Every map of `swatches`, transcoded to `encoding`; `now` is the caller's clock in
