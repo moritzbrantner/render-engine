@@ -60,6 +60,8 @@ export async function renderScenario(base, timedFrames = 0, quality = null) {
     g.setAttribute('position', new BufferAttribute(f32(m.positions), 3));
     g.setAttribute('normal', new BufferAttribute(f32(m.normals), 3));
     if (m.uvs) g.setAttribute('uv', new BufferAttribute(f32(m.uvs), 2));
+    // The second UV set (#337), three's `uv1`.
+    if (m.uvs1) g.setAttribute('uv1', new BufferAttribute(f32(m.uvs1), 2));
     if (m.tangents) g.setAttribute('tangent', new BufferAttribute(f32(m.tangents), 4));
     if (m.colors) g.setAttribute('color', new BufferAttribute(f32(m.colors), 4));
     if (m.joints) {

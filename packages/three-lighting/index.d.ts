@@ -387,6 +387,19 @@ export interface LitMaterialParameters {
   /** Linear; red darkens ambient and environment diffuse light. */
   occlusionTexture?: Texture | null;
   /**
+   * The UV set each texture reads (render-engine `UvChannel`, #337; Bevy's `*_channel`, glTF's
+   * `texCoord`): 'uv0' (default, the mesh's `uv`) or 'uv1' (its `uv1`, TEXCOORD_1), so a map baked
+   * onto unique UVs (normal, occlusion) sits beside colour textures that tile on the first set. A
+   * geometry without `uv1` reads `uv` there, as Bevy does. A world-mapped `sampling` maps only the
+   * textures on 'uv0'. A tangent-space normal map on 'uv1' turns along the mesh's tangents, which
+   * follow `uv`: right where the two sets run the same way; an object-space one needs none.
+   */
+  baseColorChannel?: UvChannel;
+  emissiveChannel?: UvChannel;
+  metallicRoughnessChannel?: UvChannel;
+  normalMapChannel?: UvChannel;
+  occlusionChannel?: UvChannel;
+  /**
    * 'opaque' (default); 'mask': fragments and shadows cut out below `alphaCutoff`; 'blend':
    * straight alpha, drawn after opaque and masked meshes from back to front by object origin,
    * without depth writes, shadows cut out below 0.05.
@@ -456,8 +469,10 @@ export interface LitMaterialParameters {
   moss?: boolean | Partial<import('./surface-detail.js').Moss> | null;
   /** Wet darkening and smoothing (render-engine `Wetness`, #314); `true` for `WETNESS_SOAKED`; none by default. */
   wetness?: boolean | Partial<import('./surface-detail.js').Wetness> | null;
-  /** The mask 'texture.*' moss and wetness masks read (as data, at the mesh's `uv`). */
+  /** The mask 'texture.*' moss and wetness masks read (as data, at `surfaceMaskChannel`). */
   surfaceMaskTexture?: Texture | null;
+  /** The UV set `surfaceMaskTexture` reads (#337): 'uv1' for a mask baked from the source mesh. */
+  surfaceMaskChannel?: UvChannel;
 }
 
 /** LitMaterial's edge-on card fade (render-engine `CardFade`, #299). */
@@ -511,6 +526,8 @@ export class LitMaterial extends ShaderMaterial {
   readonly doubleSided: boolean;
   readonly backFaceNormals: BackFaceNormals;
   readonly normalMapSpace: NormalMapSpace;
+  /** Each bound texture's UV set (#337), by its parameter name. */
+  readonly uvChannels: Readonly<Partial<Record<'baseColorTexture' | 'emissiveTexture' | 'metallicRoughnessTexture' | 'occlusionTexture' | 'normalMapTexture' | 'surfaceMaskTexture', UvChannel>>>;
   readonly unlit: boolean;
   /** The wear mask's kind, or null without wear. */
   readonly wearKind: import('./wear.js').WearKind | null;
@@ -537,6 +554,8 @@ export class LitMaterial extends ShaderMaterial {
 /** A double-sided LitMaterial's back-face normals (render-engine `BackFaceNormals`, #278). */
 export type BackFaceNormals = 'flip' | 'keep' | 'mirror';
 export type NormalMapSpace = 'tangent' | 'object';
+/** The UV set a texture reads (render-engine `UvChannel`, #337). */
+export type UvChannel = 'uv0' | 'uv1';
 
 /** Whether a pixel of an instance at `fade` is drawn by its dither value `noise` in [0, 1) (render-engine `world::fade_keeps`). */
 export function fadeKeeps(fade: number, noise: number): boolean;

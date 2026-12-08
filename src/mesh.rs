@@ -18,6 +18,12 @@ pub struct MeshData {
     pub normals: Vec<Vec3>,
     /// `TEXCOORD_0`; needed by textured materials.
     pub uvs: Vec<Vec2>,
+    /// `TEXCOORD_1` (#337; Bevy `ATTRIBUTE_UV_1`): a second UV set, for the textures a material
+    /// reads at [`UvChannel::Uv1`](crate::material::UvChannel::Uv1), typically maps baked onto
+    /// unique UVs beside colour textures that tile on the first. A mesh with it takes its own
+    /// vertex stream (8 bytes a vertex) and pipelines; without it, the default, it costs nothing
+    /// and `Uv1` reads `TEXCOORD_0`. Not on compact meshes.
+    pub uvs_1: Vec<Vec2>,
     /// `TANGENT`: xyz tangent, w the bitangent sign (MikkTSpace). Needed by normal maps; see
     /// [`MeshData::generate_tangents`].
     pub tangents: Vec<Vec4>,

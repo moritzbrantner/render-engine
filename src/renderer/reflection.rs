@@ -614,7 +614,11 @@ pub(super) fn coarser_draws(
         let d = &mut draws[i];
         if d.gpu.is_none() && d.indices.is_none() && d.cut.is_none() {
             match world.coarser_level(d.mesh, levels) {
-                Some(mesh) => d.mesh = mesh,
+                Some(mesh) => {
+                    d.mesh = mesh;
+                    // Its own streams: a coarser level may have no second UV set (#337).
+                    d.vertex = world.mesh(mesh).vertex_kind();
+                }
                 None => continue,
             }
         }

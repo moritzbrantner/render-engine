@@ -3,7 +3,7 @@
 
 use crate::content::{Assets, Geometry, Material, MeshInstance, OverlayImageRef};
 use render_engine::glam::{Quat, Vec2, Vec3, Vec4};
-use render_engine::material::{AlphaMode, Sampler, TextureData};
+use render_engine::material::{AlphaMode, Sampler, TextureData, UvChannel};
 use render_engine::mesh::Shape;
 use render_engine::renderer::{AmbientOcclusion, AmbientOcclusionQuality, Bloom};
 use render_engine::scene::{
@@ -11,6 +11,7 @@ use render_engine::scene::{
     OverlayQuad, PointLight, RAW_SUNLIGHT, Scene, ShadowFilter, ShadowMapSizes, Sky, SpotLight,
     Sun, SunShadows, Tonemapping,
 };
+use render_engine::wgpu;
 use std::sync::Arc;
 
 pub struct Scenario {
@@ -126,6 +127,7 @@ pub fn all() -> Vec<Scenario> {
     all.push(textured_props());
     all.extend(procedural_materials());
     all.push(anisotropic_ground());
+    all.push(baked_maps_uv1());
     all.push(skinned_figure());
     all.extend(sky_day_cycle());
     all.push(hud_overlay());
@@ -643,6 +645,191 @@ pub fn anisotropic_ground() -> Scenario {
         objects,
         assets,
     }
+}
+
+/// `baked_maps_uv1` (#337): masonry blocks drawn high to low, as asset-tooling bakes its kits: a
+/// tiling rock colour and roughness on the first UV set (one repeat a metre), and a normal map and
+/// occlusion baked onto unique second UVs (`UvChannel::Uv1`, Bevy's `*_channel`): each face its
+/// cell of a 3 × 2 atlas, with a chamfer along its edges and a few round dents, darker in the
+/// dents and crevices. Under a raking 10 000 lx sun with cascaded shadows and the Tiergarten
+/// environment map, whose diffuse light the occlusion darkens. The normal map is tangent space
+/// along the mesh's tangents, which come from the first UVs (Bevy's rule): each face's second UVs
+/// run the same way as its first, so they fit.
+pub fn baked_maps_uv1() -> Scenario {
+    let mut assets = Assets::default();
+    let tiling = Sampler::default();
+    let rock = assets.load_texture("materials/textures/stone.rock.baseColor.png", true, tiling);
+    let orm = assets.load_texture("materials/textures/stone.rock.orm.png", false, tiling);
+    let baked = Sampler {
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        ..Sampler::default()
+    };
+    let (normal, occlusion) = baked_block_maps(256);
+    let normal = assets.add_rgba(256, 256, normal, false, baked);
+    let occlusion = assets.add_rgba(256, 256, occlusion, false, baked);
+    let material = Material {
+        perceptual_roughness: 1.0,
+        base_color_texture: Some(rock),
+        metallic_roughness_texture: Some(orm),
+        normal_map_texture: Some(normal),
+        normal_map_channel: UvChannel::Uv1,
+        occlusion_texture: Some(occlusion),
+        occlusion_channel: UvChannel::Uv1,
+        ..Material::default()
+    };
+    let mut objects = vec![MeshInstance::new(
+        Shape::Plane(Vec2::splat(60.0)),
+        Vec3::ZERO,
+        Material {
+            base_color: rgb(0.32, 0.30, 0.26),
+            perceptual_roughness: 0.9,
+            ..Material::default()
+        },
+    )];
+    for (size, at, turn) in [
+        (Vec3::new(2.0, 1.0, 0.6), Vec3::new(-0.9, 0.5, -0.45), 15.0),
+        (Vec3::splat(0.8), Vec3::new(1.05, 0.4, 0.25), -30.0),
+        (Vec3::new(0.5, 1.6, 0.5), Vec3::new(0.35, 0.8, -1.45), 40.0),
+    ] {
+        assets.meshes.push(baked_block(size));
+        objects.push(MeshInstance {
+            geometry: Geometry::Mesh(assets.meshes.len() - 1),
+            translation: at,
+            rotation: Quat::from_rotation_y(f32::to_radians(turn)),
+            scale: Vec3::ONE,
+            material,
+            skin: None,
+        });
+    }
+    let scene = Scene {
+        camera: Camera {
+            eye: Vec3::new(0.3, 2.3, 3.4),
+            target: Vec3::new(0.0, 0.45, -0.4),
+            fov_y: 45f32.to_radians(),
+            near: 0.1,
+            ev100: 12.0,
+            shadow_filter: ShadowFilter::Gaussian,
+            tonemapping: Tonemapping::TonyMcMapface,
+        },
+        clear_color: rgb(0.45, 0.50, 0.55),
+        sun: Some(Sun {
+            direction: Vec3::new(1.0, -0.5, -0.35).normalize(),
+            color: rgb(1.0, 0.95, 0.88),
+            illuminance: 10_000.0,
+            shadows: Some(SunShadows::default()),
+        }),
+        ambient: Ambient {
+            color: Vec3::ONE,
+            brightness: 0.0,
+        },
+        point_lights: Vec::new(),
+        spot_lights: Vec::new(),
+        shadow_maps: ShadowMapSizes::default(),
+        environment: Some(tiergarten(IBL_INTENSITY)),
+        fog: None,
+        overlay: Vec::new(),
+        time: 0.0,
+        moon: None,
+        sky: None,
+    };
+    Scenario {
+        name: "baked_maps_uv1",
+        capability: "second UV set: tiling colour on UV0, baked normal and occlusion on UV1",
+        feature: Feature::TexturedProps,
+        width: 1280,
+        height: 720,
+        scene,
+        objects,
+        assets,
+    }
+}
+
+/// The atlas cell of each of [`baked_block`]'s faces in its second UVs: 3 × 2 cells, each kept 4
+/// texels (of 256) inside its edges so filtering does not reach the next.
+fn baked_cell(face: usize) -> (Vec2, Vec2) {
+    let size = Vec2::new(1.0 / 3.0, 0.5);
+    let margin = Vec2::splat(4.0 / 256.0);
+    let lo = Vec2::new((face % 3) as f32, (face / 3) as f32) * size;
+    (lo + margin, size - 2.0 * margin)
+}
+
+/// A box of full side lengths `size` with a quad per face (outward normals, as `Shape::Cuboid`'s):
+/// first UVs in metres along the face, second UVs over its [`baked_cell`] the same way round, and
+/// MikkTSpace tangents from the first.
+fn baked_block(size: Vec3) -> render_engine::mesh::MeshData {
+    let mut mesh = render_engine::mesh::MeshData::default();
+    let h = size * 0.5;
+    for (face, n) in [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z]
+        .into_iter()
+        .enumerate()
+    {
+        let u = if n.y.abs() > 0.5 {
+            Vec3::X
+        } else {
+            Vec3::Y.cross(n).normalize()
+        };
+        let v = n.cross(u);
+        let (half_u, half_v) = (u.abs().dot(h), v.abs().dot(h));
+        let (lo, extent) = baked_cell(face);
+        let base = mesh.positions.len() as u32;
+        for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            mesh.positions
+                .push(n * n.abs().dot(h) + u * half_u * a + v * half_v * b);
+            mesh.normals.push(n);
+            mesh.uvs.push(Vec2::new(a * half_u, b * half_v));
+            mesh.uvs_1
+                .push(lo + Vec2::new((a + 1.0) * 0.5, (b + 1.0) * 0.5) * extent);
+        }
+        mesh.indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    mesh.generate_tangents().expect("block tangents");
+    mesh
+}
+
+/// [`baked_block`]'s maps on its second UVs, `size` texels square, RGBA8: a tangent-space normal
+/// map (OpenGL, +Y along the second UVs' v as along the first's) and an occlusion map (R),
+/// computed from a height field per face: a chamfer 8 % of the face wide along its edges and three
+/// round dents. Outside a cell the nearest texel of its face repeats.
+fn baked_block_maps(size: u32) -> (Vec<u8>, Vec<u8>) {
+    let dents = [
+        (Vec2::new(0.30, 0.35), 0.13),
+        (Vec2::new(0.68, 0.62), 0.10),
+        (Vec2::new(0.42, 0.78), 0.07),
+    ];
+    // Depth below the face at `p` in [0, 1]² (in face widths).
+    let depth = |p: Vec2| {
+        let edge = p.x.min(1.0 - p.x).min(p.y).min(1.0 - p.y);
+        let mut d = (0.08 - edge).max(0.0) * 0.6;
+        for (centre, r) in dents {
+            let q = p.distance_squared(centre);
+            if q < r * r {
+                d = d.max(((r * r - q).sqrt() - 0.25 * r) * 0.5);
+            }
+        }
+        d
+    };
+    let (mut normal, mut occlusion) = (Vec::new(), Vec::new());
+    for y in 0..size {
+        for x in 0..size {
+            let uv = (Vec2::new(x as f32, y as f32) + 0.5) / size as f32;
+            let face = (uv.x * 3.0).floor().min(2.0) as usize + 3 * usize::from(uv.y >= 0.5);
+            let (lo, extent) = baked_cell(face);
+            let p = ((uv - lo) / extent).clamp(Vec2::ZERO, Vec2::ONE);
+            let e = 1.0 / 512.0;
+            let dx = (depth(p + Vec2::X * e) - depth(p - Vec2::X * e)) / (2.0 * e);
+            let dy = (depth(p + Vec2::Y * e) - depth(p - Vec2::Y * e)) / (2.0 * e);
+            // The surface is −depth: its normal leans down the slope, away from the deeper side.
+            let n = Vec3::new(dx, dy, 1.0).normalize() * 0.5 + Vec3::splat(0.5);
+            normal.extend((n * 255.0).round().to_array().map(|c| c as u8));
+            normal.push(255);
+            let ao = (1.0 - 3.0 * depth(p)).clamp(0.3, 1.0);
+            let ao = (ao * 255.0).round() as u8;
+            occlusion.extend([ao, ao, ao, 255]);
+        }
+    }
+    (normal, occlusion)
 }
 
 /// A dusk courtyard under low ambient light: a shadow-casting lantern hanging among PBR boxes, a

@@ -19,7 +19,7 @@ use std::ops::Range;
 
 /// Bind group indices and vertex buffer slots the engine's pipelines use.
 const GROUPS: usize = 4;
-const SLOTS: usize = 4;
+const SLOTS: usize = 5;
 /// Dynamic offsets a bound group is compared with; a group set with more is never skipped.
 const OFFSETS: usize = 2;
 

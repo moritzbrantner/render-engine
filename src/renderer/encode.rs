@@ -154,6 +154,10 @@ impl<'a> SceneDraws<'a> {
                 if let Some(skin) = &slab.skin {
                     pass.vertex_buffer(3, skin.slice(..));
                 }
+                // The second UV set (#337); opaque casters' shadows do not read it.
+                if let Some(uv1) = slab.uv1.as_ref().filter(|_| surface) {
+                    pass.vertex_buffer(4, uv1.slice(..));
+                }
                 pass.index_buffer(slab.indices.slice(..), slab.index_format);
                 slab_bound = Some((at.slab, surface));
             }

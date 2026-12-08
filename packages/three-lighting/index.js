@@ -662,6 +662,19 @@ export function specularAntiAliasingRoughness(perceptualRoughness, normalChange,
 const ALPHA_MODES = ['opaque', 'mask', 'blend', 'alphaToCoverage'];
 const BACK_FACE_NORMALS = ['flip', 'keep', 'mirror'];
 const NORMAL_MAP_SPACES = ['tangent', 'object'];
+// The UV set a texture reads (render-engine `UvChannel`, #337): TEXCOORD_0 (three's `uv`) or
+// TEXCOORD_1 (`uv1`).
+const UV_CHANNELS = ['uv0', 'uv1'];
+// Below any UV: a geometry without `uv1` reads this, and the shader falls back to `uv`.
+const UV1_ABSENT = -1e30;
+
+const TEXTURE_UV1_DEFINES = {
+  baseColorTexture: 'LIT_BASE_COLOR_UV1',
+  emissiveTexture: 'LIT_EMISSIVE_UV1',
+  metallicRoughnessTexture: 'LIT_METALLIC_ROUGHNESS_UV1',
+  occlusionTexture: 'LIT_OCCLUSION_UV1',
+  normalMapTexture: 'LIT_NORMAL_MAP_UV1',
+};
 
 const TEXTURE_DEFINES = {
   baseColorTexture: 'LIT_BASE_COLOR_TEXTURE',
@@ -674,7 +687,9 @@ const TEXTURE_DEFINES = {
 /**
  * Bevy `StandardMaterial` (the glTF core subset render-engine covers): linear base colour and
  * alpha, metallic, perceptual roughness, reflectance (0.5 = 4% F0), emissive radiance (cd/m²),
- * each times its texture (`TEXCOORD_0`, three's `uv`); the mesh's `color` attribute (glTF
+ * each times its texture (`TEXCOORD_0`, three's `uv`, or with its `*Channel: 'uv1'`
+ * `TEXCOORD_1`, `uv1`, #337: a map baked onto unique UVs beside tiling ones; a geometry without
+ * `uv1` reads `uv` there, as Bevy does); the mesh's `color` attribute (glTF
  * `COLOR_0`) multiplies the base colour. Normal maps need the mesh's MikkTSpace `tangent`
  * attribute. Alpha modes sort and draw like Bevy's phases (opaque, then masked, then blended back
  * to front by object origin) and masked or blended materials cut their shadows out. On a
@@ -690,11 +705,16 @@ export class LitMaterial extends ShaderMaterial {
     reflectance = 0.5,
     emissive = [0, 0, 0],
     baseColorTexture = null,
+    baseColorChannel = 'uv0',
     emissiveTexture = null,
+    emissiveChannel = 'uv0',
     metallicRoughnessTexture = null,
+    metallicRoughnessChannel = 'uv0',
     normalMapTexture = null,
     normalMapSpace = 'tangent',
+    normalMapChannel = 'uv0',
     occlusionTexture = null,
+    occlusionChannel = 'uv0',
     alphaMode = 'opaque',
     alphaCutoff = 0.5,
     doubleSided = false,
@@ -711,15 +731,31 @@ export class LitMaterial extends ShaderMaterial {
     moss = null,
     wetness = null,
     surfaceMaskTexture = null,
+    surfaceMaskChannel = 'uv0',
   } = {}) {
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     if (!BACK_FACE_NORMALS.includes(backFaceNormals)) throw new Error(`unknown backFaceNormals ${backFaceNormals}`);
     if (!NORMAL_MAP_SPACES.includes(normalMapSpace)) throw new Error(`unknown normalMapSpace ${normalMapSpace}`);
+    const channels = {
+      baseColorTexture: baseColorChannel,
+      emissiveTexture: emissiveChannel,
+      metallicRoughnessTexture: metallicRoughnessChannel,
+      occlusionTexture: occlusionChannel,
+      normalMapTexture: normalMapChannel,
+      surfaceMaskTexture: surfaceMaskChannel,
+    };
+    for (const [name, channel] of Object.entries(channels)) {
+      if (!UV_CHANNELS.includes(channel)) throw new Error(`unknown ${name.replace('Texture', 'Channel')} ${channel}`);
+    }
     const plant = resolveWind(wind);
     const textures = { baseColorTexture, emissiveTexture, metallicRoughnessTexture, normalMapTexture, occlusionTexture };
     const defines = { ...NO_LOCAL_LIGHTS };
     for (const [name, define] of Object.entries(TEXTURE_DEFINES)) {
       if (textures[name]) defines[define] = '';
+    }
+    // Textures on TEXCOORD_1 (#337).
+    for (const [name, define] of Object.entries(TEXTURE_UV1_DEFINES)) {
+      if (textures[name] && channels[name] === 'uv1') defines[define] = '';
     }
     if (alphaMode === 'mask') defines.LIT_ALPHA_MASK = '';
     if (alphaMode === 'alphaToCoverage') defines.LIT_ALPHA_TO_COVERAGE = '';
@@ -760,6 +796,8 @@ export class LitMaterial extends ShaderMaterial {
     // Detail normals, moss and wetness (#314); lit materials only.
     const surface = resolveSurfaceDetail(unlit ? {} : { detailNormal, moss, wetness, surfaceMaskTexture });
     Object.assign(defines, surface.defines);
+    if (surface.defines.LIT_SURFACE_MASK !== undefined && surfaceMaskChannel === 'uv1') defines.LIT_SURFACE_MASK_UV1 = '';
+    if (Object.keys(defines).some((d) => d.endsWith('_UV1'))) defines.LIT_UV1 = '';
     const sampled = resolveSampling(sampling);
     if (sampled) Object.assign(defines, samplingDefines(sampled));
     const samplingUniforms = sampled
@@ -817,7 +855,14 @@ export class LitMaterial extends ShaderMaterial {
       forceSinglePass: true,
     });
     // Attributes the mesh does not have: no tangents, white vertex colours, no fade, no wind weights.
-    this.defaultAttributeValues = { ...this.defaultAttributeValues, tangent: [0, 0, 0, 0], color: [1, 1, 1, 1], instanceFade: [1], _wind: [0, 0, 0, 0] };
+    this.defaultAttributeValues = {
+      ...this.defaultAttributeValues,
+      tangent: [0, 0, 0, 0],
+      color: [1, 1, 1, 1],
+      instanceFade: [1],
+      _wind: [0, 0, 0, 0],
+      uv1: [UV1_ABSENT, 0],
+    };
     this.isLitMaterial = true;
     this.toneMapped = false;
     this.instanceFade = Boolean(instanceFade);
@@ -825,6 +870,10 @@ export class LitMaterial extends ShaderMaterial {
     this.doubleSided = doubleSided;
     this.backFaceNormals = backFaceNormals;
     this.normalMapSpace = normalMapSpace;
+    // Each bound texture's UV set (#337).
+    this.uvChannels = Object.freeze(
+      Object.fromEntries(Object.entries(channels).filter(([name]) => (name === 'surfaceMaskTexture' ? surface.defines.LIT_SURFACE_MASK !== undefined : textures[name]))),
+    );
     this.unlit = unlit;
     this.wearKind = wear ? wear.kind : null;
     this.sampling = sampled;
@@ -840,15 +889,20 @@ export class LitMaterial extends ShaderMaterial {
   /**
    * The LitMaterial for a material three's GLTFLoader made: `MeshStandardMaterial` (or
    * `MeshPhysicalMaterial`, whose extensions are dropped) or, for `KHR_materials_unlit`,
-   * `MeshBasicMaterial`. Maps glTF's factors and textures the way Bevy's glTF loader does.
+   * `MeshBasicMaterial`. Maps glTF's factors and textures the way Bevy's glTF loader does, each
+   * texture at its `texCoord` (three's `texture.channel`, #337). The material's `extras` (three's
+   * `userData`) may state `normalMapSpace: 'object'` for a normal map baked in object space, as
+   * asset-tooling's kits do.
    */
   static fromGltf(material) {
+    const channel = (texture) => (texture?.channel === 1 ? 'uv1' : 'uv0');
     const color = material.color ? [material.color.r, material.color.g, material.color.b] : [1, 1, 1];
     const alphaMode = material.transparent ? 'blend' : material.alphaTest > 0 ? 'mask' : 'opaque';
     const common = {
       baseColor: color,
       alpha: material.opacity ?? 1,
       baseColorTexture: material.map ?? null,
+      baseColorChannel: channel(material.map),
       alphaMode,
       alphaCutoff: alphaMode === 'mask' ? material.alphaTest : 0.5,
       doubleSided: material.side === DoubleSide,
@@ -861,10 +915,15 @@ export class LitMaterial extends ShaderMaterial {
       metallic: material.metalness ?? 0,
       perceptualRoughness: material.roughness ?? 1,
       metallicRoughnessTexture: material.roughnessMap ?? material.metalnessMap ?? null,
+      metallicRoughnessChannel: channel(material.roughnessMap ?? material.metalnessMap),
       normalMapTexture: material.normalMap ?? null,
+      normalMapSpace: material.userData?.normalMapSpace === 'object' ? 'object' : 'tangent',
+      normalMapChannel: channel(material.normalMap),
       occlusionTexture: material.aoMap ?? null,
+      occlusionChannel: channel(material.aoMap),
       emissive: e ? [e.r * strength, e.g * strength, e.b * strength] : [0, 0, 0],
       emissiveTexture: material.emissiveMap ?? null,
+      emissiveChannel: channel(material.emissiveMap),
     });
   }
 }
@@ -1626,6 +1685,11 @@ export class Lighting {
         m.defines = { ...base.defines };
         if (discard) m.defines.LIT_ALPHA_DISCARD = '';
         if (discard && material.uniforms.baseColorTexture.value) m.defines.LIT_BASE_COLOR_TEXTURE = '';
+        if (discard && material.uvChannels.baseColorTexture === 'uv1') {
+          // The cut-out at the base colour's UV set (#337).
+          m.defines.LIT_BASE_COLOR_UV1 = '';
+          m.defaultAttributeValues = { ...m.defaultAttributeValues, uv1: [UV1_ABSENT, 0] };
+        }
         if (material.wind) {
           // Casters move in the wind like the main pass (#273).
           m.defines.LIT_WIND = '';

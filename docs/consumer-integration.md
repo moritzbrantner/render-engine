@@ -93,12 +93,13 @@ let mut viewport = Viewport::new(&renderer, config.width, config.height);
 ### Pipeline compilation and warm-up (#245)
 
 `Renderer::new` and `Viewport::new` compile none of the draw pipelines: the main pass's lit
-variants (rigid or skinned × mirrored × double-sided × opaque, masked or blended, under the
-per-fragment and the clustered light assignment), the water and underwater parts, the water
-reflections, the shadow casters, the ambient occlusion prepass, the particle pass, the sky and
-tone mapping each compile on the frame that first draws with them. A game pays at startup only
-for what its scene uses, which matters with a cold driver shader cache (first launch, or after a
-driver or engine shader change) and on a first visit in the browser.
+variants (rigid or skinned, with or without a second UV set × mirrored × double-sided × opaque,
+masked or blended, under the per-fragment and the clustered light assignment), the water and
+underwater parts, the water reflections, the shadow casters, the ambient occlusion prepass, the
+particle pass, the sky and tone mapping each compile on the frame that first draws with them. A
+game pays at startup only for what its scene uses, which matters with a cold
+driver shader cache (first launch, or after a driver or engine shader change) and on a first visit
+in the browser.
 
 A variant that first appears mid-play (a skinned figure spawning, water coming into view, the
 camera diving) compiles on that frame. To keep that off the play, name what the game will draw
@@ -303,6 +304,7 @@ attributes and textures instead of baking colours into vertices:
 let mut mesh = MeshData {
     positions, normals,              // POSITION, NORMAL
     uvs,                             // TEXCOORD_0; empty if absent
+    uvs_1,                           // TEXCOORD_1 (#337); empty if absent
     tangents,                        // TANGENT; empty if absent
     colors,                          // COLOR_0 as linear RGBA; empty if absent
     joints, weights,                 // JOINTS_0, WEIGHTS_0 for skinned meshes; else empty
@@ -1401,7 +1403,8 @@ counting down from the top row.
 ### Textured glTF materials (web)
 
 `LitMaterial` takes the same textured `StandardMaterial` as the engine: base-colour, emissive,
-metallic-roughness, occlusion and normal-map textures (three `Texture`s sampling the mesh's `uv`),
+metallic-roughness, occlusion and normal-map textures (three `Texture`s sampling the mesh's `uv`,
+or its `uv1` with `*Channel: 'uv1'`, [#337](#second-uv-set-and-baked-maps-337)),
 the mesh's `color` attribute times the base colour, `alphaMode` `'opaque'`, `'mask'` (with
 `alphaCutoff`) or `'blend'`, `doubleSided` and `unlit`. `Lighting.render` draws opaque, then
 masked, then blended meshes (back to front by object origin, like Bevy), and masked and blended
@@ -1418,9 +1421,10 @@ gltf.scene.traverse((o) => {
 samplers, and KTX2 textures keep their own mip chains. Normal maps need MikkTSpace tangents: use
 the file's `TANGENT`, or generate them as the engine does (`computeMikkTSpaceTangents` from
 `three/addons/utils/BufferGeometryUtils.js`). `textureFromData` uploads RGBA8 texels with an
-explicit mip chain and sampler, as the engine's `TextureData` does. Not mapped: `normalTexture.scale`,
-texture transforms, a second UV set (occlusion on `TEXCOORD_1`) and the physical extensions,
-which the engine does not cover either.
+explicit mip chain and sampler, as the engine's `TextureData` does. Each texture reads its glTF
+`texCoord` (`TEXCOORD_1` as three's `uv1`, #337), and a material whose `extras` state
+`normalMapSpace: 'object'` gets an object-space normal map. Not mapped: `normalTexture.scale`,
+texture transforms and the physical extensions, which the engine does not cover either.
 
 ### Instanced meshes, other materials and a page background (web)
 
@@ -1884,9 +1888,10 @@ The map's normal goes through the instance's normal matrix (inverse transpose: n
 and mirrors stay right), so it needs no tangents and no tangent basis shared with the bake.
 Detail normals (#314) and specular anti-aliasing (#264) layer on it; a double-sided material's
 back faces flip or mirror it as [`BackFaceNormals`](#foliage-cards-278) says; the SSAO prepass
-reads it. Rigid meshes only (on a skinned one it turns with the instance, not the bones), and not
-with `Sampling` (#263), whose hex tiling turns tangent-space normals. Load the texture linear
-(not sRGB). three-lighting: `new LitMaterial({ normalMapTexture, normalMapSpace: 'object' })`.
+reads it. Rigid meshes only (on a skinned one it turns with the instance, not the bones). With
+`Sampling` (#263) only on the second UV set ([below](#second-uv-set-and-baked-maps-337)), which
+the sampling leaves alone: on the first its hex tiling and projections would turn it. Load the
+texture linear (not sRGB). three-lighting: `new LitMaterial({ normalMapTexture, normalMapSpace: 'object' })`.
 
 What it buys, `tests/normal_map_space.rs`: finely bumped ground (a 5 cm egg crate, 131 072
 triangles) against a flat two-triangle plane with a 256 px map baked from it, mean 8-bit
@@ -1911,6 +1916,74 @@ Nothing to set up; `Viewport::set_fragment_statistics` takes a set of three, the
 into the third. The vegetation benchmark's after frames ([cost](vegetation.md#cost)) drop by
 1.0–4.0 ms, their lit fragments per pixel by 56–86 %.
 
+## Second UV set and baked maps (#337)
+
+A kit built high to low (asset-tooling#1029) bakes the detailed source's normals and occlusion
+onto unique UVs of the budget mesh, while its walls, crags and masonry keep their tiling colour
+textures for close-up detail. The mesh then carries two UV sets and each texture says which it
+reads, as Bevy's `StandardMaterial` (`UvChannel`, `*_channel`) and glTF's `textureInfo.texCoord`
+do:
+
+```rust
+mesh.uvs = tiling_uvs;                       // TEXCOORD_0: metres over the tiling textures
+mesh.uvs_1 = unique_uvs;                     // TEXCOORD_1: the bake's atlas
+let wall = world.add_material(&StandardMaterial {
+    base_color_texture: Some(rock),          // tiles on TEXCOORD_0 (the default channel)
+    metallic_roughness_texture: Some(rock_orm),
+    normal_map_texture: Some(baked_normals), // linear
+    normal_map_space: NormalMapSpace::Object,
+    normal_map_channel: UvChannel::Uv1,
+    occlusion_texture: Some(baked_occlusion),
+    occlusion_channel: UvChannel::Uv1,
+    ..StandardMaterial::default()
+});
+```
+
+Every texture slot glTF has takes a channel (`base_color_channel`, `emissive_channel`,
+`metallic_roughness_channel`, `normal_map_channel`, `occlusion_channel`), and so does the moss
+and wetness mask (`surface_mask_channel`, a mask baked from the source's cavities). The wear mask
+and the detail normal tile with `TEXCOORD_0`. The lit pass, the masked depth prepass
+([#327](#masked-depth-prepass-327)), masked and blended shadow cut-outs, the SSAO prepass and the
+water reflections read each texture at its set. Without a texture on `Uv1` a material draws
+byte-identically.
+
+- **Normal maps on `Uv1`.** Object space ([above](#object-space-normal-maps-329)) is the baked
+  case: no tangents, nothing to agree with the bake. A tangent-space map there turns along the
+  mesh's tangents, which follow `TEXCOORD_0` (`generate_tangents`, glTF `TANGENT`), as Bevy's do:
+  it is right only where the second set runs the same way as the first (the oracle's
+  `baked_maps_uv1` lays its atlas out so); bake object space otherwise.
+- **`Sampling` (#263)** maps only the textures on `Uv0`. Those on `Uv1` are baked to one place
+  and read there as they are, under world mapping and hex tiling alike, so a triplanar rock
+  colour and an object-space normal map baked on `Uv1` combine (on `Uv0` such a map would turn
+  with the projections and hex copies).
+- **Meshes without `uvs_1`** read `TEXCOORD_0` for `Uv1`, as Bevy falls back.
+
+**What it costs.** The second set is a vertex stream of its own (8 bytes a vertex, location 8),
+bound only for meshes that have one. Widening every mesh's surface stream instead (44 to 52
+bytes) would have cost every vertex 8 bytes, 12 % of a rigid one (68 bytes) and 9 % of a skinned
+one (88), and no pipelines. With the stream, a mesh without the set uploads and keeps what it
+did (`tests/uv_channels.rs` checks the upload), and its pipelines read location 8 from the first
+set's bytes: no new buffer, no new pipeline. Meshes with it are two more vertex kinds (rigid and
+skinned; compact meshes refuse it) with slabs of their own and their own lit, masked and blended
+shadow and prepass pipelines, compiled only where such a mesh is drawn or warmed up for
+(`Warmup::uv1`, set by `Warmup::of` when the world has one): on a viewport without SSAO or water
+reflections, `Warmup::ALL` compiles 123 pipelines without them and 48 more with them. Opaque
+casters' shadows read positions alone and share the other kinds' pipelines. A level of detail
+(`World::set_coarser_level`) or shadow proxy may drop the second set.
+
+**Kit convention.** asset-tooling's kit descriptor states each baked material's
+`normalMapSpace: object`, and its glTF material's `extras` repeat it (`{"normalMapSpace":
+"object"}`), with the maps' `texCoord: 1`. The engine reads no files (D7): the consumer's loader
+maps `TEXCOORD_1` to `MeshData::uvs_1`, each `texCoord` to its channel and the extras to
+`normal_map_space`. three-lighting's `LitMaterial.fromGltf` does all three for three's
+`GLTFLoader` (its `texture.channel` and `material.userData`); by hand,
+`new LitMaterial({ normalMapTexture, normalMapSpace: 'object', normalMapChannel: 'uv1', ... })`
+with the geometry's `uv1` attribute.
+
+Parity: the oracle's `baked_maps_uv1` (masonry blocks with a tiling rock colour and roughness on
+`TEXCOORD_0` and a tangent-space normal map and occlusion baked onto a 3 × 2 atlas on
+`TEXCOORD_1`, Bevy's `UvChannel::Uv1`) passes against Bevy and on the three.js side.
+
 ## Not covered yet
 
 - Stars, clouds and moon phases: the sky is Bevy's clear atmosphere; the moon is a full disc.
@@ -1923,8 +1996,8 @@ into the third. The vegetation benchmark's after frames ([cost](vegetation.md#co
 - glTF, skinned and particle content, the blocking diagnostics and the opt-in GPU paths in the
   browser build ([#129](https://github.com/moritzbrantner/render-engine/issues/129); see
   [Browser (WebGPU)](#browser-webgpu)).
-- glTF features outside the core metallic-roughness model: texture transforms, a second UV set,
-  clearcoat, transmission.
+- glTF features outside the core metallic-roughness model: texture transforms, clearcoat,
+  transmission.
 - Water: planar or screen-space reflections of nearby objects, caustics, foam, waves and
   underwater views ([water](water.md#gaps)).
 

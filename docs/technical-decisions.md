@@ -171,7 +171,11 @@ upgrade that changes a default shows up as a deliberate scenario change:
   at 256 px, under the `textured_props` light and under a low sun in the atmosphere;
   `anisotropic_ground` ([#262](https://github.com/moritzbrantner/render-engine/issues/262)) lays
   the board's cobble maps over a 400 m ground seen from 1.7 m, each `Image` sampled with
-  `anisotropy_clamp` 16 as render-engine's `Sampler::anisotropy_clamp` asks;
+  `anisotropy_clamp` 16 as render-engine's `Sampler::anisotropy_clamp` asks; `baked_maps_uv1`
+  ([#337](https://github.com/moritzbrantner/render-engine/issues/337)) gives masonry blocks
+  `Mesh::ATTRIBUTE_UV_1`, the rock's colour and ORM tiling on the first set and a tangent-space
+  normal map and occlusion baked onto the second (`normal_map_channel` and `occlusion_channel`
+  `UvChannel::Uv1`), its tangents from the first UVs as Bevy's;
 - time-of-day sky: an `Atmosphere::earth` with `ScatteringMedium::earth(256, 256)` (placed by
   Bevy's hook 6 360 km below the origin), `AtmosphereSettings::default()` (LUT mode) and an
   `AtmosphereEnvironmentMapLight` (128², intensity 1) on the camera, a `SunDisk` on each

@@ -9,9 +9,11 @@
 use crate::{
     cull::Aabb,
     grass::{GrassSpecies, GrassTile},
-    material::{AlphaMode, FlowSpace, Sampler, StandardMaterial, TextureData, WaterMaterial},
+    material::{
+        AlphaMode, FlowSpace, Sampler, StandardMaterial, TextureData, UvChannel, WaterMaterial,
+    },
     mesh::MeshData,
-    mesh_pool::{MeshPool, Placement, VertexKind},
+    mesh_pool::{MeshPool, Placement, VertexBytes, VertexKind},
     particle_sim::ParticlePool,
     particles::{Emitter, EmitterState, ParticleState},
     renderer::{FrameTimestamps, Renderer},
@@ -203,8 +205,9 @@ impl Default for ShadowCasting {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CoarserLevel {
     /// The coarser level's mesh, drawn with the instance's transform, material and skin: the
-    /// same vertex streams (skinned exactly when the mesh is, neither compact) and a material
-    /// both levels share, as one level's primitives share their materials with the next.
+    /// same vertex streams (skinned exactly when the mesh is, neither compact; the second UV set,
+    /// #337, may differ) and a material both levels share, as one level's primitives share their
+    /// materials with the next.
     Mesh(MeshId),
     /// The coarser level has no such part (a tree's leaf cards, which its coarser shell
     /// replaces): the instance is not drawn there.
@@ -212,14 +215,28 @@ pub enum CoarserLevel {
 }
 
 /// The vertex streams as the shaders read them: positions (location 0) and normals (1) on
-/// their own, so a new pose rewrites just those, then [`SurfaceVertex`] and, for skinned
-/// meshes, [`SkinVertex`].
+/// their own, so a new pose rewrites just those, then [`SurfaceVertex`], for skinned meshes
+/// [`SkinVertex`], and for meshes with a second UV set ([`MeshData::uvs_1`], #337) that set.
+///
+/// The second UV set (location 8) costs a mesh without one nothing: its pipelines read
+/// location 8 from the first set's bytes ([`SURFACE`], [`CONSTANT_SURFACE`]), so `TEXCOORD_1`
+/// falls back to `TEXCOORD_0` as in Bevy, and only a mesh with one takes the 8-byte stream
+/// [`UV1`] (and pipelines of its own vertex kind).
+///
+/// [`SURFACE`]: streams::SURFACE
+/// [`CONSTANT_SURFACE`]: streams::CONSTANT_SURFACE
+/// [`UV1`]: streams::UV1
 pub(crate) mod streams {
     pub const POSITIONS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
     pub const NORMALS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![1 => Float32x3];
-    pub const SURFACE: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+    /// A mesh with a second UV set's surface stream: uv, tangent, colour and wind weights.
+    pub const SURFACE_UV1: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
         2 => Float32x2, 3 => Float32x4, 4 => Float32x4, 7 => Unorm8x4
     ];
+    /// Those and location 8 over the uv's bytes, for meshes without a second UV set.
+    pub const SURFACE: [wgpu::VertexAttribute; 5] = with_uv1_alias(SURFACE_UV1);
+    /// `TEXCOORD_1` (#337), in a stream of its own.
+    pub const UV1: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![8 => Float32x2];
     pub const SKIN: [wgpu::VertexAttribute; 2] =
         wgpu::vertex_attr_array![5 => Uint16x4, 6 => Float32x4];
     /// Compact vertices (`crate::compact`): quantized positions, the normal and colour in one
@@ -228,12 +245,30 @@ pub(crate) mod streams {
         wgpu::vertex_attr_array![0 => Unorm16x4];
     pub const COMPACT_NORMALS: [wgpu::VertexAttribute; 2] =
         wgpu::vertex_attr_array![1 => Snorm8x4, 4 => Unorm8x4];
-    pub const CONSTANT_SURFACE: [wgpu::VertexAttribute; 3] =
-        wgpu::vertex_attr_array![2 => Float32x2, 3 => Float32x4, 7 => Unorm8x4];
+    pub const CONSTANT_SURFACE: [wgpu::VertexAttribute; 4] =
+        with_uv1_alias(wgpu::vertex_attr_array![2 => Float32x2, 3 => Float32x4, 7 => Unorm8x4]);
     /// The constant buffer [`CONSTANT_SURFACE`] reads: all zeros.
     pub const CONSTANT_SURFACE_BYTES: usize = 28;
     // It ends with the wind weights' four bytes.
     const _: () = assert!(CONSTANT_SURFACE[2].offset + 4 == CONSTANT_SURFACE_BYTES as u64);
+
+    /// `attributes` (location 2 the first, at offset 0) and location 8 reading the same bytes:
+    /// vertex attributes may overlap within a stream.
+    const fn with_uv1_alias<const N: usize, const M: usize>(
+        attributes: [wgpu::VertexAttribute; N],
+    ) -> [wgpu::VertexAttribute; M] {
+        assert!(M == N + 1 && attributes[0].shader_location == 2 && attributes[0].offset == 0);
+        let mut out = [wgpu::VertexAttribute {
+            shader_location: 8,
+            ..attributes[0]
+        }; M];
+        let mut i = 0;
+        while i < N {
+            out[i] = attributes[i];
+            i += 1;
+        }
+        out
+    }
 }
 
 /// The attributes a pose leaves alone: uv, tangent, colour and the wind's weights (#312).
@@ -308,6 +343,31 @@ pub(crate) const MATERIAL_TEXTURES: usize = 8;
 /// already reads the scene's depth, colour and reflections, and a stage holds at most 16
 /// sampled textures.
 pub(crate) const WATER_MATERIAL_TEXTURES: usize = 6;
+
+/// `MaterialUniform::uv_channels` (mirrored in `lit.wgsl`'s `uv_of`): bit `i` set when texture
+/// slot `i` (in [`MATERIAL_TEXTURES`]' order) holds a texture read at [`UvChannel::Uv1`] (#337).
+/// The first five bits are the texture flags' own. Unbound slots, the wear mask and the detail
+/// normal (which tile with `TEXCOORD_0`) and a water material's (`lit` false) stay clear, so a
+/// material without a texture on `Uv1` is byte-identical.
+fn uv_channel_bits(m: &StandardMaterial, lit: bool) -> u32 {
+    let bit = |texture: Option<TextureId>, channel: UvChannel, slot: u32| {
+        u32::from(texture.is_some() && channel == UvChannel::Uv1) << slot
+    };
+    bit(m.base_color_texture, m.base_color_channel, 0)
+        | bit(m.emissive_texture, m.emissive_channel, 1)
+        | bit(
+            m.metallic_roughness_texture,
+            m.metallic_roughness_channel,
+            2,
+        )
+        | bit(m.occlusion_texture, m.occlusion_channel, 3)
+        | bit(m.normal_map_texture, m.normal_map_channel, 4)
+        | bit(
+            m.surface_mask_texture.filter(|_| lit),
+            m.surface_mask_channel,
+            7,
+        )
+}
 
 /// `MaterialUniform::sampling_mode.x` (mirrored in `lit.wgsl`'s `SAMPLING_*`): the mapping in
 /// bits 0–1, the planar axis in 2–3, hex tiling in 4, its rotation in 5–6, its weight in 7 and
@@ -407,7 +467,8 @@ struct MaterialUniform {
     /// `PREMULTIPLIED_ALPHA_CUTOFF`).
     alpha_cutoff: f32,
     flags: u32,
-    _pad: u32,
+    /// The texture slots read at `TEXCOORD_1` (#337, [`uv_channel_bits`]).
+    uv_channels: u32,
     /// The [`CardFade`](crate::material::CardFade) (#299; zero without): the facing at which
     /// a card starts to fade, and at which it is gone.
     card_fade: [f32; 2],
@@ -481,11 +542,7 @@ impl GpuMesh {
 
     /// The vertex streams it is drawn from.
     pub(crate) fn vertex_kind(&self) -> VertexKind {
-        match (self.skinned, self.compact.is_some()) {
-            (true, _) => VertexKind::Skinned,
-            (false, true) => VertexKind::Compact,
-            (false, false) => VertexKind::Plain,
-        }
+        VertexKind::of(self.skinned, self.compact.is_some(), self.uv1)
     }
 }
 
@@ -494,6 +551,8 @@ pub(crate) struct GpuMesh {
     pub at: Placement,
     /// Whether it has a skin stream (joints and weights).
     pub skinned: bool,
+    /// Whether it has a second UV set's stream (#337).
+    pub uv1: bool,
     pub vertex_count: u32,
     pub index_count: u32,
     /// The indices it takes in the pool: `index_count` but for a cluster mesh, whose every
@@ -847,6 +906,7 @@ impl World {
         let in_place = old.vertex_count as usize == mesh.positions.len()
             && old.pool_indices as usize == mesh.indices.len()
             && old.skinned == streams.skin.is_some()
+            && old.uv1 == !mesh.uvs_1.is_empty()
             && old.compact.is_none();
         if !in_place {
             let (at, vertices, indices) = (old.at, old.vertex_count, old.pool_indices);
@@ -900,10 +960,11 @@ impl World {
         self.mesh_pool.write_vertices(
             &self.queue,
             slot.at,
-            Some(bytemuck::cast_slice(positions)),
-            Some(bytemuck::cast_slice(normals)),
-            None,
-            None,
+            VertexBytes {
+                positions: Some(bytemuck::cast_slice(positions)),
+                normals: Some(bytemuck::cast_slice(normals)),
+                ..VertexBytes::default()
+            },
         );
         slot.aabb = Aabb::from_points(positions);
         self.work.mesh_rewrites += 1;
@@ -916,23 +977,20 @@ impl World {
         self.work.mesh_builds += 1;
         self.work.upload_bytes += streams.bytes(mesh);
         let (vertices, indices) = (mesh.positions.len() as u32, mesh.indices.len() as u32);
-        let skinned = streams.skin.is_some();
+        let (skinned, uv1) = (streams.skin.is_some(), !mesh.uvs_1.is_empty());
         let at = self.mesh_pool.place(
             &self.device,
             &self.queue,
             vertices,
             indices,
-            if skinned {
-                VertexKind::Skinned
-            } else {
-                VertexKind::Plain
-            },
+            VertexKind::of(skinned, false, uv1),
             false,
         );
         streams.write(&self.mesh_pool, &self.queue, at, mesh);
         GpuMesh {
             at,
             skinned,
+            uv1,
             vertex_count: vertices,
             index_count: indices,
             pool_indices: indices,
@@ -970,15 +1028,17 @@ impl World {
         self.mesh_pool.write_vertices(
             &self.queue,
             at,
-            Some(bytemuck::cast_slice(&encoded.positions)),
-            Some(bytemuck::cast_slice(&encoded.normal_color)),
-            None,
-            None,
+            VertexBytes {
+                positions: Some(bytemuck::cast_slice(&encoded.positions)),
+                normals: Some(bytemuck::cast_slice(&encoded.normal_color)),
+                ..VertexBytes::default()
+            },
         );
         self.mesh_pool.write_indices(&self.queue, at, &mesh.indices);
         Ok(GpuMesh {
             at,
             skinned: false,
+            uv1: false,
             vertex_count: vertices,
             index_count: indices,
             pool_indices: indices,
@@ -1099,13 +1159,14 @@ impl World {
                 None => break,
                 Some(CoarserLevel::Dropped) => return None,
                 Some(CoarserLevel::Mesh(next)) => {
-                    // A level of other streams would read the instance's row wrongly.
-                    let kind = self.mesh(at).vertex_kind();
+                    // A level of other streams would read the instance's row wrongly; the second
+                    // UV set (#337) may come and go.
+                    let kind = self.mesh(at).vertex_kind().without_uv1();
                     if kind == VertexKind::Compact
                         || self
                             .meshes
                             .get(next.0)
-                            .is_none_or(|m| m.vertex_kind() != kind)
+                            .is_none_or(|m| m.vertex_kind().without_uv1() != kind)
                     {
                         break;
                     }
@@ -1566,6 +1627,11 @@ impl World {
             .any(|m| m.compact.is_some())
     }
 
+    /// Whether any mesh has a second UV set (#337).
+    pub(crate) fn has_uv1(&self) -> bool {
+        self.meshes.items.iter().flatten().any(|m| m.uv1)
+    }
+
     /// Whether any mesh is skinned, whether any retained instance mirrors it (a negative
     /// determinant), and whether any retained instance fades (#277), for `Warmup::of`.
     pub(crate) fn skinned_mirrored_and_fading(&self) -> (bool, bool, bool) {
@@ -1773,7 +1839,7 @@ impl World {
             reflectance: m.reflectance,
             alpha_cutoff,
             flags: f,
-            _pad: 0,
+            uv_channels: uv_channel_bits(m, water.is_none()),
             card_fade: card_fade.map_or([0.0; 2], |c| {
                 let start = c.start.clamp(0.0, 1.0);
                 [start, c.end.clamp(0.0, start)]
@@ -1952,10 +2018,13 @@ impl Streams {
         pool.write_vertices(
             queue,
             at,
-            Some(bytemuck::cast_slice(&mesh.positions)),
-            Some(bytemuck::cast_slice(&mesh.normals)),
-            Some(bytemuck::cast_slice(&self.surface)),
-            self.skin.as_deref().map(bytemuck::cast_slice),
+            VertexBytes {
+                positions: Some(bytemuck::cast_slice(&mesh.positions)),
+                normals: Some(bytemuck::cast_slice(&mesh.normals)),
+                surface: Some(bytemuck::cast_slice(&self.surface)),
+                skin: self.skin.as_deref().map(bytemuck::cast_slice),
+                uv1: Some(bytemuck::cast_slice(&mesh.uvs_1)),
+            },
         );
         pool.write_indices(queue, at, &mesh.indices);
     }
@@ -1966,6 +2035,7 @@ impl Streams {
             + size_of_val(mesh.normals.as_slice())
             + size_of_val(self.surface.as_slice())
             + self.skin.as_deref().map_or(0, size_of_val)
+            + size_of_val(mesh.uvs_1.as_slice())
             + size_of_val(mesh.indices.as_slice())) as u64
     }
 
@@ -1974,6 +2044,7 @@ impl Streams {
         assert_eq!(mesh.normals.len(), n, "mesh needs one normal per position");
         for (name, len) in [
             ("uvs", mesh.uvs.len()),
+            ("uvs_1", mesh.uvs_1.len()),
             ("tangents", mesh.tangents.len()),
             ("colors", mesh.colors.len()),
             ("wind", mesh.wind.len()),

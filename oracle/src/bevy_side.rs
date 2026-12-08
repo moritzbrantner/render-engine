@@ -46,7 +46,7 @@ use bevy::{
     camera::visibility::NoFrustumCulling,
     image::{ImageSampler, ImageSamplerDescriptor},
     mesh::{
-        Indices, PrimitiveTopology, VertexAttributeValues,
+        Indices, PrimitiveTopology, UvChannel, VertexAttributeValues,
         skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     },
     render::render_resource::Face,
@@ -256,6 +256,11 @@ fn mesh(m: &MeshData) -> Mesh {
         let uvs: Vec<[f32; 2]> = m.uvs.iter().map(|v| v.to_array()).collect();
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     }
+    // The second UV set (#337).
+    if !m.uvs_1.is_empty() {
+        let uvs: Vec<[f32; 2]> = m.uvs_1.iter().map(|v| v.to_array()).collect();
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uvs);
+    }
     if !m.tangents.is_empty() {
         mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, arrays4(&m.tangents));
     }
@@ -270,6 +275,14 @@ fn mesh(m: &MeshData) -> Mesh {
         mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, arrays4(&m.weights));
     }
     mesh
+}
+
+/// render-engine's UV set as Bevy's (#337).
+fn uv_channel(c: render_engine::material::UvChannel) -> UvChannel {
+    match c {
+        render_engine::material::UvChannel::Uv0 => UvChannel::Uv0,
+        render_engine::material::UvChannel::Uv1 => UvChannel::Uv1,
+    }
 }
 
 fn mat4(m: render_engine::glam::Mat4) -> Mat4 {
@@ -845,6 +858,12 @@ impl SceneSet<'_, '_> {
                         reflectance: mat.reflectance,
                         normal_map_texture: texture(mat.normal_map_texture),
                         occlusion_texture: texture(mat.occlusion_texture),
+                        // Each texture's UV set (#337).
+                        base_color_channel: uv_channel(mat.base_color_channel),
+                        emissive_channel: uv_channel(mat.emissive_channel),
+                        metallic_roughness_channel: uv_channel(mat.metallic_roughness_channel),
+                        normal_map_channel: uv_channel(mat.normal_map_channel),
+                        occlusion_channel: uv_channel(mat.occlusion_channel),
                         alpha_mode: match mat.alpha_mode {
                             EngineAlphaMode::Opaque => AlphaMode::Opaque,
                             EngineAlphaMode::Mask(cutoff) => AlphaMode::Mask(cutoff),

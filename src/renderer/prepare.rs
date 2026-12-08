@@ -1051,7 +1051,7 @@ fn write_instances(
     // Instances of cluster meshes drawn at a cut.
     let mut virtual_keys: Vec<DrawKey> = Vec::new();
     let mut new_group = |groups: &mut Vec<Draw>, key: &DrawKey, at: u32| {
-        let gpu = (gpu_on && !key.phase.sorted() && key.vertex != VertexKind::Skinned).then(|| {
+        let gpu = (gpu_on && !key.phase.sorted() && !key.vertex.skinned()).then(|| {
             let mesh = world.mesh(key.mesh);
             gpu_rows.push(GroupRow::new(mesh.row_aabb(), mesh.index_count, mesh.at));
             gpu_rows.len() as u32 - 1
@@ -1247,7 +1247,7 @@ fn write_instances(
                 let Some(mesh) = proxy else { return own };
                 assert_eq!(
                     world.mesh(mesh).skinned,
-                    key.vertex == VertexKind::Skinned,
+                    key.vertex.skinned(),
                     "a shadow proxy is skinned exactly when its instance is"
                 );
                 assert!(
@@ -1260,7 +1260,8 @@ fn write_instances(
                         groups.push(Draw {
                             face: key.face,
                             phase: key.phase,
-                            vertex: key.vertex,
+                            // The proxy's own streams: it may lack the second UV set.
+                            vertex: world.mesh(mesh).vertex_kind(),
                             mesh,
                             material: key.material,
                             instances: rows.len() as u32..rows.len() as u32,

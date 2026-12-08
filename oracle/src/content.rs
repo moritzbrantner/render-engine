@@ -4,7 +4,9 @@
 
 use render_engine::{
     glam::{Mat4, Quat, Vec2, Vec3, Vec4},
-    material::{AlphaMode, BackFaceNormals, Sampler, StandardMaterial, TextureData, Translucency},
+    material::{
+        AlphaMode, BackFaceNormals, Sampler, StandardMaterial, TextureData, Translucency, UvChannel,
+    },
     mesh::{MeshData, Shape},
     renderer::Renderer,
     scene::{OverlayImage, Scene},
@@ -36,6 +38,12 @@ pub struct Material {
     pub metallic_roughness_texture: Option<usize>,
     pub normal_map_texture: Option<usize>,
     pub occlusion_texture: Option<usize>,
+    /// The UV set each texture reads (#337; Bevy's `*_channel`, glTF's `texCoord`).
+    pub base_color_channel: UvChannel,
+    pub emissive_channel: UvChannel,
+    pub metallic_roughness_channel: UvChannel,
+    pub normal_map_channel: UvChannel,
+    pub occlusion_channel: UvChannel,
     pub alpha_mode: AlphaMode,
     pub double_sided: bool,
     /// Bevy draws `Keep` as `double_sided: false` with `cull_mode: None`; it has no `Mirror`.
@@ -61,6 +69,11 @@ impl Default for Material {
             metallic_roughness_texture: None,
             normal_map_texture: None,
             occlusion_texture: None,
+            base_color_channel: m.base_color_channel,
+            emissive_channel: m.emissive_channel,
+            metallic_roughness_channel: m.metallic_roughness_channel,
+            normal_map_channel: m.normal_map_channel,
+            occlusion_channel: m.occlusion_channel,
             alpha_mode: m.alpha_mode,
             double_sided: m.double_sided,
             back_face_normals: m.back_face_normals,
@@ -85,6 +98,11 @@ impl Material {
             reflectance: self.reflectance,
             normal_map_texture: t(self.normal_map_texture),
             occlusion_texture: t(self.occlusion_texture),
+            base_color_channel: self.base_color_channel,
+            emissive_channel: self.emissive_channel,
+            metallic_roughness_channel: self.metallic_roughness_channel,
+            normal_map_channel: self.normal_map_channel,
+            occlusion_channel: self.occlusion_channel,
             alpha_mode: self.alpha_mode,
             double_sided: self.double_sided,
             back_face_normals: self.back_face_normals,
@@ -277,6 +295,10 @@ impl Assets {
                         .read_tex_coords(0)
                         .map(|t| t.into_f32().map(Vec2::from).collect())
                         .unwrap_or_default(),
+                    uvs_1: r
+                        .read_tex_coords(1)
+                        .map(|t| t.into_f32().map(Vec2::from).collect())
+                        .unwrap_or_default(),
                     tangents: r
                         .read_tangents()
                         .map(|t| t.map(Vec4::from).collect())
@@ -338,6 +360,22 @@ impl Assets {
                         gltf::material::AlphaMode::Blend => AlphaMode::Blend,
                     },
                     double_sided: m.double_sided(),
+                    // Each texture's `texCoord`, as Bevy's loader reads it (#337).
+                    base_color_channel: pbr
+                        .base_color_texture()
+                        .map_or(UvChannel::Uv0, |i| channel(i.tex_coord())),
+                    emissive_channel: m
+                        .emissive_texture()
+                        .map_or(UvChannel::Uv0, |i| channel(i.tex_coord())),
+                    metallic_roughness_channel: pbr
+                        .metallic_roughness_texture()
+                        .map_or(UvChannel::Uv0, |i| channel(i.tex_coord())),
+                    normal_map_channel: m
+                        .normal_texture()
+                        .map_or(UvChannel::Uv0, |i| channel(i.tex_coord())),
+                    occlusion_channel: m
+                        .occlusion_texture()
+                        .map_or(UvChannel::Uv0, |i| channel(i.tex_coord())),
                     ..Material::default()
                 };
                 if material.normal_map_texture.is_some() && data.tangents.is_empty() {
@@ -592,4 +630,13 @@ pub fn engine_scene<'a>(
         });
     }
     std::borrow::Cow::Owned(scene)
+}
+
+/// A glTF `texCoord` as the UV set it names (#337; Bevy's loader: 0 and 1, others unsupported).
+fn channel(tex_coord: u32) -> UvChannel {
+    match tex_coord {
+        0 => UvChannel::Uv0,
+        1 => UvChannel::Uv1,
+        n => panic!("TEXCOORD_{n}: only the first two UV sets are supported"),
+    }
 }

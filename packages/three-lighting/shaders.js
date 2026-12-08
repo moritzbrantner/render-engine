@@ -51,6 +51,28 @@ mat4 litModelMatrix() {
 }
 `;
 
+// TEXCOORD_1 (render-engine#337), three's `uv1`, where a LitMaterial reads a texture there
+// (LIT_UV1; a shadow cut-out's LIT_BASE_COLOR_UV1). A geometry without it reads the material's
+// default value (UV1_ABSENT, below any UV) and falls back to TEXCOORD_0, as Bevy does.
+const uv1Vertex = /* glsl */ `#if defined(LIT_UV1) || defined(LIT_BASE_COLOR_UV1)
+in vec2 uv1;
+vec2 litUv1() {
+    return uv1.x < -1.0e29 ? uv : uv1;
+}
+#endif
+#ifdef LIT_UV1
+out vec2 vUv1;
+#endif
+`;
+
+// Each texture's UV set (render-engine `UvChannel`, #337): LIT_<TEXTURE>_UV1 reads TEXCOORD_1.
+const uv1Fragment = /* glsl */ `#ifdef LIT_UV1
+in vec2 vUv1;
+#endif
+${['BASE_COLOR', 'EMISSIVE', 'METALLIC_ROUGHNESS', 'OCCLUSION', 'NORMAL_MAP', 'SURFACE_MASK']
+  .map((t) => `#ifdef LIT_${t}_UV1\n#define LIT_${t}_UV vUv1\n#else\n#define LIT_${t}_UV vUv\n#endif\n`)
+  .join('')}`;
+
 export const litVertex = /* glsl */ `
 ${skinnedModel}
 // glTF TANGENT and COLOR_0 (three declares uv, TEXCOORD_0). Declared here rather than by three,
@@ -61,7 +83,7 @@ in vec4 color;
 out vec3 vWorld;
 out vec3 vNormal;
 out vec2 vUv;
-out vec4 vTangent;
+${uv1Vertex}out vec4 vTangent;
 out vec4 vColor;
 // 1 when the mesh has tangents (render-engine's per-instance flag).
 flat out float vHasTangents;
@@ -115,6 +137,9 @@ void main() {
         vHasTangents = 1.0;
     }
     vUv = uv;
+#ifdef LIT_UV1
+    vUv1 = litUv1();
+#endif
     vColor = color;
 #ifdef LIT_INSTANCE_FADE
     vFade = instanceFade;
@@ -151,7 +176,7 @@ export const litPrelude = /* glsl */ `
 const litFragmentInputs = /* glsl */ `in vec3 vWorld;
 in vec3 vNormal;
 in vec2 vUv;
-in vec4 vTangent;
+${uv1Fragment}in vec4 vTangent;
 in vec4 vColor;
 flat in float vHasTangents;
 #ifdef LIT_OBJECT_NORMAL_MAP
@@ -177,7 +202,7 @@ layout(location = 0) out highp vec4 fragColor;
 `;
 
 export const litMaterialUniforms = /* glsl */ `// Material (Bevy StandardMaterial, the glTF core subset). Each texture multiplies its factor and
-// samples TEXCOORD_0; LIT_* defines say which textures are bound and how alpha and faces are used.
+// samples TEXCOORD_0 or, with its LIT_*_UV1, TEXCOORD_1 (#337); LIT_* defines say which textures are bound and how alpha and faces are used.
 uniform vec4 baseColor;
 uniform vec3 emissive;
 uniform float metallic;
@@ -956,6 +981,24 @@ MaterialSample sampleMaterial() {
 #ifdef LIT_SAMPLING
     // render-engine sample_material_sampled (#263).
     SampledMaps maps = samplingMaps(vWorld, vNormal, vUv, false);
+    // The maps on TEXCOORD_1 (#337) are baked onto unique UVs: read there as they are, outside
+    // the sampling (render-engine sampling_uv1_maps).
+#ifdef LIT_BASE_COLOR_UV1
+    maps.base = texture(baseColorTexture, vUv1);
+#endif
+#ifdef LIT_EMISSIVE_UV1
+    maps.emissive = texture(emissiveTexture, vUv1).rgb;
+#endif
+#ifdef LIT_METALLIC_ROUGHNESS_UV1
+    maps.metallicRoughness = texture(metallicRoughnessTexture, vUv1).gb;
+#endif
+#ifdef LIT_OCCLUSION_UV1
+    maps.occlusion = texture(occlusionTexture, vUv1).r;
+#endif
+#ifdef LIT_NORMAL_MAP_UV1
+    maps.Nt = texture(normalMapTexture, vUv1).rgb * 2.0 - 1.0;
+    maps.Nw = vec3(0.0);
+#endif
     m.baseColor = vColor * baseColor * maps.base;
 #ifdef LIT_SAMPLING_MACRO
     m.baseColor.rgb *= 1.0 + samplingParams[2].x * samplingFbm(vWorld.xz / samplingParams[1].w, samplingSeed + 999u);
@@ -983,26 +1026,26 @@ MaterialSample sampleMaterial() {
     // Bevy: vertex colour, times the material colour, times the texture.
     m.baseColor = vColor * baseColor;
 #ifdef LIT_BASE_COLOR_TEXTURE
-    m.baseColor *= texture(baseColorTexture, vUv);
+    m.baseColor *= texture(baseColorTexture, LIT_BASE_COLOR_UV);
 #endif
     m.emissive = emissive;
 #ifdef LIT_EMISSIVE_TEXTURE
-    m.emissive *= texture(emissiveTexture, vUv).rgb;
+    m.emissive *= texture(emissiveTexture, LIT_EMISSIVE_UV).rgb;
 #endif
     m.metallic = metallic;
     m.perceptualRoughness = perceptualRoughness;
 #ifdef LIT_METALLIC_ROUGHNESS_TEXTURE
-    vec4 mr = texture(metallicRoughnessTexture, vUv);
+    vec4 mr = texture(metallicRoughnessTexture, LIT_METALLIC_ROUGHNESS_UV);
     m.perceptualRoughness *= mr.g;
     m.metallic *= mr.b;
 #endif
     m.diffuseOcclusion = 1.0;
 #ifdef LIT_OCCLUSION_TEXTURE
-    m.diffuseOcclusion = texture(occlusionTexture, vUv).r;
+    m.diffuseOcclusion = texture(occlusionTexture, LIT_OCCLUSION_UV).r;
 #endif
     m.Nt = vec3(0.0, 0.0, 1.0);
 #ifdef LIT_NORMAL_MAP
-    m.Nt = texture(normalMapTexture, vUv).rgb * 2.0 - 1.0;
+    m.Nt = texture(normalMapTexture, LIT_NORMAL_MAP_UV).rgb * 2.0 - 1.0;
 #endif
 #endif
 #ifdef LIT_WEAR
@@ -1423,8 +1466,9 @@ void main() {
     }
 #elif defined(LIT_DOUBLE_SIDED) && defined(LIT_BACK_FACE_KEEP)
     // Kept back faces (#278): the authored normal and normal map as on the front.
-#elif defined(LIT_DOUBLE_SIDED) && defined(LIT_SAMPLING_WORLD)
-    // A world-mapped material (#263) flips it too and keeps its tangential part.
+#elif defined(LIT_DOUBLE_SIDED) && defined(LIT_SAMPLING_WORLD) && !defined(LIT_NORMAL_MAP_UV1)
+    // A world-mapped material (#263) flips it too and keeps its tangential part; not one whose
+    // normal map is on TEXCOORD_1 (#337), which is the mesh's own.
     if (!gl_FrontFacing) {
         worldNormal = -worldNormal;
     }
@@ -1441,7 +1485,7 @@ void main() {
     color = m.baseColor;
 #else
     vec3 N = normalize(worldNormal);
-#if defined(LIT_NORMAL_MAP) && defined(LIT_SAMPLING_WORLD)
+#if defined(LIT_NORMAL_MAP) && defined(LIT_SAMPLING_WORLD) && !defined(LIT_NORMAL_MAP_UV1)
     N = normalize(m.Nw + m.Nt.z * worldNormal);
 #elif defined(LIT_OBJECT_NORMAL_MAP)
     // An object-space normal map (render-engine object_space_normal, #329): the map's local normal
@@ -1833,8 +1877,9 @@ ${samplingShading}
 #endif
 void alphaDiscard() {
     vec4 color = baseColor;
-#ifdef LIT_SAMPLING
-    // Through the material's sampling (#263), as the main pass reads it.
+#if defined(LIT_SAMPLING) && !defined(LIT_BASE_COLOR_UV1)
+    // Through the material's sampling (#263), as the main pass reads it; at TEXCOORD_1 (#337)
+    // as it is.
     color *= samplingCoverage(vWorld, vNormal, vUv);
 #elif defined(LIT_BASE_COLOR_TEXTURE)
     color *= texture(baseColorTexture, vUv);
@@ -1851,7 +1896,13 @@ void alphaDiscard() {}
 const shadowUv = /* glsl */ `
 #ifdef LIT_ALPHA_DISCARD
 out vec2 vUv;
+#ifdef LIT_BASE_COLOR_UV1
+// The base colour's UV set (#337).
+${uv1Vertex}
+#define LIT_PASS_UV vUv = litUv1();
+#else
 #define LIT_PASS_UV vUv = uv;
+#endif
 #else
 #define LIT_PASS_UV
 #endif
