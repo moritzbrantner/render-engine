@@ -1,0 +1,118 @@
+//! Render pipelines the browser compiles in the background (#322).
+//!
+//! wgpu's WebGPU backend creates every render pipeline with the synchronous
+//! `GPUDevice.createRenderPipeline`: the page's thread does not wait, but the browser's GPU process
+//! compiles it before anything queued after it, so the frame that first draws with a new variant
+//! is late by the whole compile (one fresh-Chromium run froze ~9.5 s, worldgen#154). WebGPU's
+//! `createRenderPipelineAsync` compiles off that queue, but wgpu 30 neither calls it nor wraps a
+//! pipeline made outside it.
+//!
+//! So the engine calls wgpu as before and swaps the device's `createRenderPipeline` for the
+//! length of that one call, through the `GPUDevice` wgpu exposes ([`wgpu::Device::as_webgpu`]):
+//! [`start`] passes wgpu's own descriptor (its shader module, layout and states, converted exactly
+//! as for a synchronous pipeline) to `createRenderPipelineAsync` and discards what wgpu returns;
+//! once the promise settles, [`finish`] runs the same wgpu call again and answers it with the
+//! compiled `GPURenderPipeline`. The pipeline a draw binds is that one, so frames are unchanged
+//! once it is ready. Nothing stays patched between calls.
+//!
+//! The promises' outcomes are JavaScript values, which are neither `Send` nor `Sync`; they wait in
+//! this thread's registry under a [`Ticket`], so the renderer stays `Sync` as natively.
+
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+
+const CREATE: &str = "createRenderPipeline";
+
+/// A pipeline compiling with `createRenderPipelineAsync`, by its place in the registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Ticket(u64);
+
+/// A compile's outcome once its promise settles.
+type Outcome = Rc<RefCell<Option<Result<JsValue, JsValue>>>>;
+
+thread_local! {
+    static PENDING: RefCell<(u64, BTreeMap<u64, Outcome>)> = RefCell::default();
+}
+
+/// Whether the browser has finished compiling `ticket`'s pipeline (or rejected it).
+pub(super) fn settled(ticket: Ticket) -> bool {
+    PENDING.with_borrow(|(_, pending)| pending.get(&ticket.0).is_some_and(|o| o.borrow().is_some()))
+}
+
+/// Drops `ticket`'s compile (its pipelines were dropped before it finished).
+pub(super) fn forget(ticket: Ticket) {
+    PENDING.with_borrow_mut(|(_, pending)| pending.remove(&ticket.0));
+}
+
+/// Runs `create` (one wgpu `create_render_pipeline` call) with the device's `createRenderPipeline`
+/// answered by `replacement`, then puts the browser's own method back.
+fn hooked<R>(gpu: &JsValue, replacement: &JsValue, create: impl FnOnce() -> R) -> R {
+    let key = JsValue::from_str(CREATE);
+    js_sys::Reflect::set(gpu, &key, replacement).expect("GPUDevice takes properties");
+    let created = create();
+    // An own property only: deleting it shows the prototype's method again.
+    js_sys::Reflect::delete_property(gpu.unchecked_ref::<js_sys::Object>(), &key)
+        .expect("own property");
+    created
+}
+
+/// Starts compiling the pipeline `create` describes with `createRenderPipelineAsync`, or `None`
+/// where the device has no such path (wgpu's WebGL 2 backend, a browser without the method), in
+/// which case nothing was created.
+pub(super) fn start(
+    device: &wgpu::Device,
+    create: impl FnOnce() -> wgpu::RenderPipeline,
+) -> Option<Ticket> {
+    let gpu: JsValue = device.as_webgpu()?.clone().into();
+    let create_async: js_sys::Function =
+        js_sys::Reflect::get(&gpu, &JsValue::from_str("createRenderPipelineAsync"))
+            .ok()?
+            .dyn_into()
+            .ok()?;
+    let promise = Rc::new(RefCell::new(None::<js_sys::Promise>));
+    let slot = promise.clone();
+    let this = gpu.clone();
+    let replacement = Closure::<dyn FnMut(JsValue) -> Result<JsValue, JsValue>>::new(
+        move |descriptor: JsValue| {
+            let compiling = create_async.call1(&this, &descriptor)?;
+            *slot.borrow_mut() = Some(compiling.unchecked_into());
+            // wgpu wraps this and the caller drops it unused.
+            Ok(js_sys::Object::new().into())
+        },
+    );
+    drop(hooked(&gpu, replacement.as_ref(), create));
+    let promise = promise.borrow_mut().take()?;
+    let outcome = Outcome::default();
+    let sink = outcome.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let settled = wasm_bindgen_futures::JsFuture::from(promise).await;
+        *sink.borrow_mut() = Some(settled);
+    });
+    Some(PENDING.with_borrow_mut(|(next, pending)| {
+        *next += 1;
+        pending.insert(*next, outcome);
+        Ticket(*next)
+    }))
+}
+
+/// The compiled pipeline of a settled `ticket`, wrapped by wgpu through `create` (the same
+/// descriptor as [`start`]'s). A rejected compile (a validation error) creates it synchronously
+/// instead, so the error surfaces as wgpu reports it.
+pub(super) fn finish(
+    device: &wgpu::Device,
+    ticket: Ticket,
+    create: impl FnOnce() -> wgpu::RenderPipeline,
+) -> wgpu::RenderPipeline {
+    let outcome = PENDING
+        .with_borrow_mut(|(_, pending)| pending.remove(&ticket.0))
+        .and_then(|o| o.borrow_mut().take());
+    match (device.as_webgpu(), outcome) {
+        (Some(gpu), Some(Ok(pipeline))) => {
+            let gpu: JsValue = gpu.clone().into();
+            let replacement =
+                Closure::<dyn FnMut(JsValue) -> JsValue>::new(move |_| pipeline.clone());
+            hooked(&gpu, replacement.as_ref(), create)
+        }
+        _ => create(),
+    }
+}

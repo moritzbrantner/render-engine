@@ -119,3 +119,91 @@ fn pipelines_compile_on_first_use_and_warm_up_ahead() {
     assert_eq!(renderer.compiled_pipelines(), before);
     assert!(renderer.warm_up(&viewport, &Warmup::default()) > 0);
 }
+
+/// #322: a game declares the materials it will add later (`Warmup::materials`), with surface
+/// features that are branches of the lit shader (detail normals, moss, wetness) and alpha and
+/// face variants that are pipelines of their own; after the warm-up the frame that first draws
+/// them compiles nothing, and the frame is the one a lazy renderer draws.
+#[test]
+fn declared_materials_compile_before_their_first_draw() {
+    use render_engine::material::{AlphaMode, DetailNormal, Moss, TextureData, Wetness};
+    let Ok(gpu) = Headless::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let declared = |world: &mut World| {
+        let bumps = world.add_texture(&TextureData {
+            width: 1,
+            height: 1,
+            format: render_engine::wgpu::TextureFormat::Rgba8Unorm,
+            levels: vec![vec![128, 140, 255, 255]],
+            sampler: Default::default(),
+        });
+        [
+            StandardMaterial {
+                detail_normal: Some(DetailNormal::new(bumps, 4.0)),
+                moss: Some(Moss::FOREST),
+                wetness: Some(Wetness::SOAKED),
+                ..StandardMaterial::default()
+            },
+            StandardMaterial {
+                alpha_mode: AlphaMode::Mask(0.5),
+                double_sided: true,
+                moss: Some(Moss::FOREST),
+                ..StandardMaterial::default()
+            },
+            StandardMaterial {
+                base_color: glam::Vec4::new(0.5, 0.6, 0.7, 0.5),
+                alpha_mode: AlphaMode::Blend,
+                ..StandardMaterial::default()
+            },
+        ]
+    };
+    assert_eq!(
+        Warmup::default().materials(&declared(&mut World::new(gpu.renderer()))),
+        Warmup {
+            masked: true,
+            double_sided: true,
+            blended: true,
+            ..Warmup::default()
+        },
+        "surface features add no variant; alpha modes and faces do"
+    );
+    let frame = |warm: bool| {
+        let gpu = Headless::new().expect("a wgpu adapter");
+        let renderer = gpu.renderer();
+        let mut viewport = Viewport::new(renderer, SIZE.0, SIZE.1);
+        let mut world = World::new(renderer);
+        let materials = declared(&mut world);
+        if warm {
+            renderer.warm_up(&viewport, &Warmup::default().materials(&materials));
+        }
+        let before = renderer.compiled_pipelines();
+        let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
+        let instances: Vec<Instance> = materials
+            .iter()
+            .enumerate()
+            .map(|(i, m)| Instance {
+                mesh: cube,
+                material: world.add_material(m),
+                world_from_local: Mat4::from_translation(Vec3::new(i as f32 * 1.5 - 1.5, 0.5, 0.0)),
+                skin: None,
+                shadow: ShadowCasting::ALL,
+                appearance: Default::default(),
+            })
+            .collect();
+        let rgba = gpu
+            .render(&mut viewport, &world, &scene(), &instances)
+            .expect("frame")
+            .rgba;
+        // Natively the background compiles of #322 change nothing.
+        renderer.set_async_pipelines(true);
+        assert_eq!(renderer.pipelines_compiling(), 0);
+        (rgba, renderer.compiled_pipelines() - before)
+    };
+    let (lazy, compiled_lazily) = frame(false);
+    let (warmed, compiled_on_the_frame) = frame(true);
+    assert!(compiled_lazily > 3, "the frame compiled {compiled_lazily}");
+    assert_eq!(compiled_on_the_frame, 0, "the warm-up covered the frame");
+    assert_eq!(lazy, warmed, "the frame is the same after the warm-up");
+}

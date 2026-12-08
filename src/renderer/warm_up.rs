@@ -15,7 +15,11 @@ use super::{
     ssao::prepass_index,
     viewport::Phase,
 };
-use crate::{material::AlphaMode, mesh_pool::VertexKind, world::World};
+use crate::{
+    material::{AlphaMode, StandardMaterial},
+    mesh_pool::VertexKind,
+    world::World,
+};
 use std::sync::OnceLock;
 
 /// The pipeline variants [`Renderer::warm_up`] compiles before their first draw. Rigid,
@@ -92,20 +96,44 @@ impl Warmup {
             ..Self::default()
         };
         for gpu in world.materials() {
-            warmup.water |= gpu.water;
-            warmup.double_sided |= gpu.material.double_sided;
-            warmup.wind |= gpu.material.wind.is_some() && !gpu.water;
-            match gpu.material.alpha_mode {
-                AlphaMode::Opaque => {}
-                AlphaMode::Mask(_) => warmup.masked = true,
-                AlphaMode::Blend => warmup.blended = true,
-                AlphaMode::AlphaToCoverage => {
-                    warmup.masked = true;
-                    warmup.alpha_to_coverage = true;
-                }
+            // A water material's wind moves nothing (its shadows are the water's).
+            let wind = warmup.wind;
+            warmup = warmup.material(&gpu.material);
+            if gpu.water {
+                warmup.water = true;
+                warmup.wind = wind;
             }
         }
         warmup
+    }
+
+    /// Adds the variants `material` draws with, for a material the game will add or switch to
+    /// later (a kit still loading, detail maps arriving mid-flight, #322): its alpha mode,
+    /// double-sidedness and wind. Its surface features (detail normal, moss, wetness, wear,
+    /// non-repetitive sampling, specular anti-aliasing, card fade, …) are branches of the same
+    /// lit shader on its uniforms, not variants of their own, so the variants this adds cover
+    /// every combination of them. Water materials are [`Warmup::water`].
+    #[must_use]
+    pub fn material(mut self, material: &StandardMaterial) -> Self {
+        self.double_sided |= material.double_sided;
+        self.wind |= material.wind.is_some();
+        match material.alpha_mode {
+            AlphaMode::Opaque => {}
+            AlphaMode::Mask(_) => self.masked = true,
+            AlphaMode::Blend => self.blended = true,
+            AlphaMode::AlphaToCoverage => {
+                self.masked = true;
+                self.alpha_to_coverage = true;
+            }
+        }
+        self
+    }
+
+    /// [`Warmup::material`] for each of `materials`: the feature combinations a game declares
+    /// up front, such as every material of its kits.
+    #[must_use]
+    pub fn materials<'a>(self, materials: impl IntoIterator<Item = &'a StandardMaterial>) -> Self {
+        materials.into_iter().fold(self, Self::material)
     }
 }
 
@@ -145,12 +173,28 @@ impl Family {
 }
 
 /// A family of render pipelines over one shader module, each compiled on its first
-/// [`LazyPipelines::get`] (a draw) or [`LazyPipelines::warm`] (a warm-up), never before.
+/// [`LazyPipelines::get`] (a draw) or [`LazyPipelines::warm`] (a warm-up), never before. In the
+/// browser with [`Renderer::set_async_pipelines`], [`LazyPipelines::ready`] and `warm` compile
+/// a variant in the background instead (#322, `async_pipelines`).
 pub(super) struct LazyPipelines {
     device: wgpu::Device,
     shader: wgpu::ShaderModule,
     family: Family,
     slots: Box<[OnceLock<wgpu::RenderPipeline>]>,
+    /// Variants the browser is compiling, by index.
+    #[cfg(target_arch = "wasm32")]
+    pending: std::sync::Mutex<std::collections::BTreeMap<usize, super::async_pipelines::Ticket>>,
+}
+
+/// Compiles still running when the family is dropped (a device lost, a viewport's clustered
+/// path switched off) leave the registry with it.
+#[cfg(target_arch = "wasm32")]
+impl Drop for LazyPipelines {
+    fn drop(&mut self) {
+        for ticket in self.tickets().values() {
+            super::async_pipelines::forget(*ticket);
+        }
+    }
 }
 
 impl LazyPipelines {
@@ -160,16 +204,58 @@ impl LazyPipelines {
             shader: shader.clone(),
             slots: (0..family.len()).map(|_| OnceLock::new()).collect(),
             family,
+            #[cfg(target_arch = "wasm32")]
+            pending: Default::default(),
         }
     }
 
-    /// Variant `index`, compiled now if this is its first use.
+    /// Variant `index`, compiled now if this is its first use (taking a finished background
+    /// compile where there is one).
     pub(super) fn get(&self, index: usize) -> &wgpu::RenderPipeline {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(pipeline) = self.finish(index) {
+            return pipeline;
+        }
         self.slots[index].get_or_init(|| self.create(index))
     }
 
-    /// Compiles variant `index` unless it is; whether this call compiled it.
-    pub(super) fn warm(&self, index: usize) -> bool {
+    /// Variant `index` for a draw. With `asynchronous` in the browser, a variant not compiled yet
+    /// starts compiling in the background and this returns `None` until it is ready: the caller
+    /// skips the draw that frame rather than wait (#322). Otherwise (natively, or a device without
+    /// `createRenderPipelineAsync`) it is [`LazyPipelines::get`].
+    pub(super) fn ready(&self, index: usize, asynchronous: bool) -> Option<&wgpu::RenderPipeline> {
+        if let Some(pipeline) = self.slots[index].get() {
+            return Some(pipeline);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if asynchronous {
+            if let Some(pipeline) = self.finish(index) {
+                return Some(pipeline);
+            }
+            if self.tickets().contains_key(&index) || self.start(index) {
+                return None;
+            }
+        }
+        let _ = asynchronous;
+        Some(self.get(index))
+    }
+
+    /// Compiles variant `index` unless it is (with `asynchronous` in the browser, starts compiling
+    /// it in the background unless it is compiling); whether this call compiled or started it.
+    pub(super) fn warm(&self, index: usize, asynchronous: bool) -> bool {
+        if self.slots[index].get().is_some() {
+            return false;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if asynchronous {
+            if self.finish(index).is_some() || self.tickets().contains_key(&index) {
+                return false;
+            }
+            if self.start(index) {
+                return true;
+            }
+        }
+        let _ = asynchronous;
         let mut compiled = false;
         self.slots[index].get_or_init(|| {
             compiled = true;
@@ -181,6 +267,58 @@ impl LazyPipelines {
     /// How many variants are compiled.
     pub(super) fn compiled(&self) -> usize {
         self.slots.iter().filter(|s| s.get().is_some()).count()
+    }
+
+    /// How many variants are compiling in the background, after taking those that finished.
+    pub(super) fn compiling(&self) -> usize {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let indices: Vec<usize> = self.tickets().keys().copied().collect();
+            indices
+                .into_iter()
+                .filter(|&i| self.finish(i).is_none())
+                .count()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        0
+    }
+
+    /// Starts compiling variant `index` in the background; false where the device cannot.
+    #[cfg(target_arch = "wasm32")]
+    fn start(&self, index: usize) -> bool {
+        match super::async_pipelines::start(&self.device, || self.create(index)) {
+            Some(ticket) => {
+                self.tickets().insert(index, ticket);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The variants compiling in the background.
+    #[cfg(target_arch = "wasm32")]
+    fn tickets(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<usize, super::async_pipelines::Ticket>>
+    {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Variant `index` once its background compile has finished, taken into its slot.
+    #[cfg(target_arch = "wasm32")]
+    fn finish(&self, index: usize) -> Option<&wgpu::RenderPipeline> {
+        let ticket = {
+            let mut tickets = self.tickets();
+            if !super::async_pipelines::settled(*tickets.get(&index)?) {
+                return None;
+            }
+            tickets.remove(&index)?
+        };
+        Some(self.slots[index].get_or_init(|| {
+            super::async_pipelines::finish(&self.device, ticket, || self.create(index))
+        }))
     }
 
     fn create(&self, index: usize) -> wgpu::RenderPipeline {
@@ -413,6 +551,12 @@ impl Renderer {
     /// that first appears mid-play (a skinned figure, water coming into view) does not stall
     /// that frame. Natively the renderer is `Sync`, so it can run on a thread of its own while
     /// the game loads; a frame that needs a pipeline the warm-up is compiling waits for it.
+    ///
+    /// In the browser with [`Renderer::set_async_pipelines`] on, the material draws' variants
+    /// (main pass, water, shadows, prepass, reflections, tone mapping) start compiling in the
+    /// background instead and count as compiled here; [`Renderer::pipelines_compiling`] says how
+    /// many are not ready yet (#322). The sky, particles, grass, underwater part and light shafts
+    /// compile now as before.
     pub fn warm_up(&self, viewport: &Viewport, warmup: &Warmup) -> usize {
         // The underwater part: a family of its own, compiled whole.
         let mut compiled = if warmup.underwater && self.underwater_pipelines.get().is_none() {
@@ -438,7 +582,10 @@ impl Renderer {
         if warmup.particles {
             compiled += self.particles.warm_up();
         }
-        let mut warm = |set: &LazyPipelines, index: usize| compiled += usize::from(set.warm(index));
+        let asynchronous = self.async_pipelines();
+        let mut warm = |set: &LazyPipelines, index: usize| {
+            compiled += usize::from(set.warm(index, asynchronous));
+        };
         let mut kinds = vec![VertexKind::Plain];
         if warmup.skinned {
             kinds.push(VertexKind::Skinned);
@@ -521,6 +668,52 @@ impl Renderer {
     /// sky's. Evidence
     /// for startup and first-use costs.
     pub fn compiled_pipelines(&self) -> usize {
+        self.lazy_sets()
+            .into_iter()
+            .map(LazyPipelines::compiled)
+            .sum::<usize>()
+            + self.underwater_pipelines.get().map_or(0, |u| u.draws.len())
+            + self.shafts_pipelines.get().map_or(0, |_| 2)
+            + self.mist_grid_pipeline.get().map_or(0, |_| 1)
+            + self.particles.compiled()
+            + self.sky.get().map_or(0, |_| SKY_PIPELINES)
+            + self.grass_compiled()
+    }
+
+    /// Compile material pipelines in the background in the browser (#322): with this on, a draw
+    /// whose pipeline variant is not compiled yet starts compiling it with WebGPU's
+    /// `createRenderPipelineAsync` and is skipped until it is ready, instead of the frame waiting
+    /// for the compile (seconds on a cold shader cache). [`Renderer::warm_up`] then starts its
+    /// variants compiling and [`Renderer::pipelines_compiling`] counts those not ready, so a
+    /// loading screen can wait for them. Off by default, so a frame draws everything it is given;
+    /// natively, and on wgpu's WebGL 2 backend, it changes nothing (pipelines compile on first use
+    /// or in `warm_up`, as before). Once a variant is ready its frames are the same as with this
+    /// off.
+    pub fn set_async_pipelines(&self, on: bool) {
+        self.async_pipelines
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether [`Renderer::set_async_pipelines`] is on.
+    pub fn async_pipelines(&self) -> bool {
+        self.async_pipelines
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How many material pipeline variants are compiling in the background and not ready yet
+    /// (#322); always 0 natively or with [`Renderer::set_async_pipelines`] off. Their draws are
+    /// skipped until then. Call it between frames (the browser finishes compiles between tasks):
+    /// a loading screen that waits for 0 after [`Renderer::warm_up`] shows a first frame with
+    /// everything it warmed.
+    pub fn pipelines_compiling(&self) -> usize {
+        self.lazy_sets()
+            .into_iter()
+            .map(LazyPipelines::compiling)
+            .sum()
+    }
+
+    /// Every family of lazily compiled pipelines created so far.
+    fn lazy_sets(&self) -> Vec<&LazyPipelines> {
         let mut sets = vec![
             &self.lit_pipelines,
             &self.water_pipelines,
@@ -536,12 +729,6 @@ impl Renderer {
         if let Some(s) = self.ssao_pipelines.get() {
             sets.push(&s.prepass);
         }
-        sets.into_iter().map(LazyPipelines::compiled).sum::<usize>()
-            + self.underwater_pipelines.get().map_or(0, |u| u.draws.len())
-            + self.shafts_pipelines.get().map_or(0, |_| 2)
-            + self.mist_grid_pipeline.get().map_or(0, |_| 1)
-            + self.particles.compiled()
-            + self.sky.get().map_or(0, |_| SKY_PIPELINES)
-            + self.grass_compiled()
+        sets
     }
 }

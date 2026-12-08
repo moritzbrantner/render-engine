@@ -11,6 +11,8 @@
 //! [`Renderer::prepare`] writes the frame's camera, lights and instances into the viewport, then
 //! [`Renderer::encode`] records the passes into the consumer's encoder, ending in its target.
 
+#[cfg(target_arch = "wasm32")]
+mod async_pipelines;
 mod bindings;
 mod bloom;
 mod clustered;
@@ -155,6 +157,8 @@ pub struct Renderer {
     mist_grid_sampler: wgpu::Sampler,
     /// A 1² texture bound in the lighting group while a viewport has no ambient occlusion.
     no_ambient_occlusion: wgpu::TextureView,
+    /// [`Renderer::set_async_pipelines`] (#322).
+    async_pipelines: std::sync::atomic::AtomicBool,
 }
 
 impl Renderer {

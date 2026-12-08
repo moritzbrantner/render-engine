@@ -938,6 +938,7 @@ impl Renderer {
                 address_mode_v: wgpu::AddressMode::ClampToEdge,
                 ..Default::default()
             }),
+            async_pipelines: Default::default(),
             no_ambient_occlusion: device
                 .create_texture_with_data(
                     queue,
