@@ -317,7 +317,8 @@ impl Reflections {
             read: Vec::new(),
             frames: 0,
             haze_group: None,
-            occlusion: settings.skip_hidden.then(|| Occlusion::new(device)),
+            occlusion: (settings.skip_hidden && Occlusion::supported(device))
+                .then(|| Occlusion::new(device)),
             counted: Vec::new(),
         }
     }
