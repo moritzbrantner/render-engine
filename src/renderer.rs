@@ -88,6 +88,8 @@ pub struct Renderer {
     /// The lighting layout plus the scene depth and colour the water part reads.
     water_lighting_layout: wgpu::BindGroupLayout,
     material_layout: wgpu::BindGroupLayout,
+    /// Water materials' (#314): the first `world::WATER_MATERIAL_TEXTURES` slots only.
+    water_material_layout: wgpu::BindGroupLayout,
     tonemap_layout: wgpu::BindGroupLayout,
     blit_layout: wgpu::BindGroupLayout,
     /// Copies the tone-mapped Rgba16Float frame into the output (Bevy's upscaling blit).
@@ -166,6 +168,10 @@ impl Renderer {
 
     pub(crate) fn material_layout(&self) -> &wgpu::BindGroupLayout {
         &self.material_layout
+    }
+
+    pub(crate) fn water_material_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.water_material_layout
     }
 
     pub(crate) fn particle_texture_layout(&self) -> &wgpu::BindGroupLayout {

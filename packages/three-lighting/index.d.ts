@@ -16,6 +16,7 @@ import type {
 export * from './backend.js';
 export * from './particles.js';
 export * from './wear.js';
+export * from './surface-detail.js';
 export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
@@ -440,6 +441,17 @@ export interface LitMaterialParameters {
    * none by default.
    */
   cardFade?: boolean | Partial<CardFade> | null;
+  /**
+   * A tiling detail normal map over the shading normal, fading out with distance (render-engine
+   * `DetailNormal`, #314); none by default.
+   */
+  detailNormal?: import('./surface-detail.js').DetailNormal | null;
+  /** Moss on up-facing surfaces (render-engine `Moss`, #314); `true` for `MOSS_FOREST`; none by default. */
+  moss?: boolean | Partial<import('./surface-detail.js').Moss> | null;
+  /** Wet darkening and smoothing (render-engine `Wetness`, #314); `true` for `WETNESS_SOAKED`; none by default. */
+  wetness?: boolean | Partial<import('./surface-detail.js').Wetness> | null;
+  /** The mask 'texture.*' moss and wetness masks read (as data, at the mesh's `uv`). */
+  surfaceMaskTexture?: Texture | null;
 }
 
 /** LitMaterial's edge-on card fade (render-engine `CardFade`, #299). */
@@ -507,6 +519,12 @@ export class LitMaterial extends ShaderMaterial {
   readonly translucency: Readonly<Translucency> | null;
   /** The resolved card fade, or null without it (or for an opaque or blended material). */
   readonly cardFade: Readonly<CardFade> | null;
+  /** The resolved detail normal (#314), or null without it. */
+  readonly detailNormal: ReturnType<typeof import('./surface-detail.js').resolveSurfaceDetail>['detailNormal'];
+  /** The resolved moss (#314), or null without it. */
+  readonly moss: ReturnType<typeof import('./surface-detail.js').resolveSurfaceDetail>['moss'];
+  /** The resolved wetness (#314), or null without it; `uniforms.wetness.value.x` is its amount. */
+  readonly wetness: ReturnType<typeof import('./surface-detail.js').resolveSurfaceDetail>['wetness'];
 }
 
 /** A double-sided LitMaterial's back-face normals (render-engine `BackFaceNormals`, #278). */

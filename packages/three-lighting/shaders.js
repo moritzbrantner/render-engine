@@ -9,6 +9,7 @@
 import { gradingShading } from './grading.js';
 import { samplingShading, samplingShadowVertex } from './sampling.js';
 import { wearShading, wearVertexDeclarations, wearVertexMain } from './wear.js';
+import { surfaceDetailShading } from './surface-detail.js';
 import { windVertex } from './wind.js';
 
 export const MAX_CASCADES = 4;
@@ -1341,6 +1342,7 @@ vec3 applyFog(vec3 fragmentColor, vec3 world) {
 export const litShading = litPrelude + litFragmentInputs + litMaterialUniforms + litLighting;
 
 export const litFragment = /* glsl */ `${litShading}
+${surfaceDetailShading}
 #ifdef LIT_SPECULAR_AA
 // render-engine specular_anti_aliasing_roughness (#264, Kaplanyan et al. 2016 as Filament filters
 // normals): the shading normal's variance across the pixel widens the GGX lobe; never lowers the
@@ -1445,6 +1447,16 @@ void main() {
 #endif
         N = normalize(Nt.x * T + Nt.y * B + Nt.z * worldNormal);
     }
+#endif
+#ifdef LIT_SURFACE_DETAIL
+    // Detail normals, moss and wetness (render-engine surface_detail, #314); flipTangentSpace: a flipped
+    // back face, whose tangent-space normals turn (render-engine's flip_tangent_space).
+#if defined(LIT_DOUBLE_SIDED) && !defined(LIT_BACK_FACE_KEEP) && !defined(LIT_BACK_FACE_MIRROR)
+    bool flipTangentSpace = !gl_FrontFacing;
+#else
+    bool flipTangentSpace = false;
+#endif
+    N = surfaceDetail(m, N, worldNormal, flipTangentSpace);
 #endif
 #ifdef LIT_SPECULAR_AA
     m.perceptualRoughness = specularAntiAliasingRoughness(m.perceptualRoughness, N);
