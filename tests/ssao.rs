@@ -85,6 +85,7 @@ fn fixture_on(gpu: Headless) -> Fixture {
         skin: None,
         shadow: ShadowCasting::ALL,
         appearance: Default::default(),
+        previous_world_from_local: None,
     };
     Fixture {
         gpu,

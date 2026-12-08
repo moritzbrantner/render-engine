@@ -1262,8 +1262,26 @@ fn main() -> ExitCode {
             failed = true;
             continue;
         }
-        let scene = content::engine_scene(&s.scene, &s.assets, &textures);
-        let ours = match gpu.render(&mut viewport, &world, &scene, &instances) {
+        let mut scene = content::engine_scene(&s.scene, &s.assets, &textures).into_owned();
+        // Temporal anti-aliasing (#356): Bevy's, without MSAA, over the scenario's camera path;
+        // the path's last frame is the one compared (and timed).
+        let taa = scenarios::taa_settings(s.name);
+        let rendered = if taa.is_some() {
+            viewport.set_msaa(gpu.renderer(), render_engine::renderer::Msaa::Off);
+            viewport.set_temporal_anti_aliasing(gpu.renderer(), taa);
+            let mut last = None;
+            for frame in 0..=scenarios::TAA_CAPTURE_FRAME {
+                if frame == scenarios::TAA_RESET_FRAME {
+                    viewport.reset_temporal_history();
+                }
+                scene.camera = scenarios::taa_path(s, frame);
+                last = Some(gpu.render(&mut viewport, &world, &scene, &instances));
+            }
+            last.expect("a path of frames")
+        } else {
+            gpu.render(&mut viewport, &world, &scene, &instances)
+        };
+        let ours = match rendered {
             Ok(f) => f,
             Err(e) => {
                 println!(

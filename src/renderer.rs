@@ -1,7 +1,10 @@
 //! The wgpu renderer: one shadow pass per sun cascade, spot light and point-light cube face,
 //! optional screen-space ambient occlusion (`Viewport::set_ambient_occlusion`: a single-sampled
-//! depth and normal prepass and three compute passes), one forward PBR pass with 4× MSAA into an HDR target (opaque, then alpha-masked, then blended
-//! instances back to front, then particles), optional HDR bloom (`Viewport::set_bloom`), a
+//! depth and normal prepass and three compute passes), one forward PBR pass with 4× MSAA (or one
+//! sample, `Viewport::set_msaa`) into an HDR target (opaque, then alpha-masked, then blended
+//! instances back to front, then particles), optional temporal anti-aliasing
+//! (`Viewport::set_temporal_anti_aliasing`: jitter, motion vectors and Bevy's resolve), optional
+//! HDR bloom (`Viewport::set_bloom`), a
 //! tone-mapping pass into an Rgba16Float target that then draws the scene's screen-space overlay
 //! quads (Bevy UI), and a blit into the consumer's colour target (Bevy's bloom, tonemapping, UI
 //! and upscaling nodes).
@@ -24,6 +27,7 @@ mod grass;
 mod grid;
 mod lights;
 mod mist_grid;
+mod msaa;
 #[cfg(not(target_arch = "wasm32"))]
 mod pipeline_workers;
 mod pipelines;
@@ -34,6 +38,7 @@ mod retained;
 mod shafts;
 mod ssao;
 mod stagger;
+mod taa;
 mod textures;
 mod viewport;
 mod warm_up;
@@ -47,6 +52,8 @@ pub use encode::FrameTimestamps;
 pub(crate) use encode::Stamps;
 pub use gpu_cut::{GpuCutUnsupported, GpuCutView};
 pub use grass::GrassWork;
+pub use msaa::Msaa;
+pub(crate) use msaa::{MainTargets, source_for};
 pub(crate) use pipelines::WATER_VOLUME_SOURCE;
 #[cfg(test)]
 pub(crate) use projection::perspective_infinite_reverse;
@@ -55,6 +62,7 @@ pub use ssao::{
     AmbientOcclusion, AmbientOcclusionDepth, AmbientOcclusionQuality, AmbientOcclusionUnsupported,
     MAIN_PASS_DEPTH_TOLERANCE,
 };
+pub use taa::{TemporalAntiAliasing, jitter, jitter_projection};
 pub(crate) use viewport::Growable;
 pub use viewport::{
     Culling, GpuCullingUnsupported, MIN_RENDER_SCALE, PrepareWork, Viewport, ViewportMemory,
@@ -64,7 +72,8 @@ pub(crate) use warm_up::{Lazy, Variants};
 
 use crate::{particle_pass::ParticlePipelines, particle_sim::SimPipelines, sky::SkyPipelines};
 
-/// MSAA sample count of the main pass (Bevy's default `Msaa::Sample4`).
+/// MSAA sample count of the main pass by default (Bevy's default `Msaa::Sample4`;
+/// `Viewport::set_msaa`).
 pub const SAMPLE_COUNT: u32 = 4;
 /// Format of the main pass (Bevy's `ViewTarget::TEXTURE_FORMAT_HDR`).
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -90,8 +99,9 @@ pub struct Renderer {
     frame_layout: wgpu::BindGroupLayout,
     shadow_view_layout: wgpu::BindGroupLayout,
     lighting_layout: wgpu::BindGroupLayout,
-    /// The lighting layout plus the scene depth and colour the water part reads.
-    water_lighting_layout: wgpu::BindGroupLayout,
+    /// The lighting layout plus the scene depth and colour the water part reads, over a
+    /// multisampled and a single-sampled main pass (#356; `Renderer::water_lighting_layout`).
+    water_lighting_layouts: [wgpu::BindGroupLayout; 2],
     material_layout: wgpu::BindGroupLayout,
     /// Water materials' (#314): the first `world::WATER_MATERIAL_TEXTURES` slots only.
     water_material_layout: wgpu::BindGroupLayout,
@@ -106,10 +116,9 @@ pub struct Renderer {
     /// or cut out by alpha. Like every [`warm_up::LazyPipelines`], each compiles on first use
     /// or in [`Renderer::warm_up`] (#245).
     shadow_pipelines: warm_up::LazyPipelines,
-    /// The reference path's, indexed by [`pipelines::lit_pipeline_index`].
-    lit_pipelines: warm_up::LazyPipelines,
-    /// The water part's, indexed by face variant (`pipelines::water_pipelines`).
-    water_pipelines: warm_up::LazyPipelines,
+    /// The reference path's lit pipelines, indexed by [`pipelines::lit_pipeline_index`], and the
+    /// water part's, indexed by face variant, per main-pass targets (#356).
+    main: pipelines::MainPipelines,
     /// Indexed by [`pipelines::tonemap_index`]: per operator, then the same scaled (#203).
     tonemap_pipelines: warm_up::LazyPipelines,
     shadow_sampler: wgpu::Sampler,
@@ -146,10 +155,12 @@ pub struct Renderer {
     ssao_format: std::sync::OnceLock<Option<wgpu::TextureFormat>>,
     /// The ambient occlusion's pipelines, compiled by the first viewport that turns it on.
     ssao_pipelines: std::sync::OnceLock<ssao::SsaoPipelines>,
-    /// The underwater part's pipelines, compiled by the first frame that needs them (#230).
-    underwater_pipelines: std::sync::OnceLock<pipelines::UnderwaterPipelines>,
-    /// The light shafts' pipelines, compiled by the first frame that draws them (#279).
-    shafts_pipelines: std::sync::OnceLock<shafts::ShaftsPipelines>,
+    /// The underwater part's pipelines over a multisampled and a single-sampled main pass,
+    /// compiled by the first frame that needs them (#230).
+    underwater_pipelines: [std::sync::OnceLock<pipelines::UnderwaterPipelines>; 2],
+    /// The light shafts' pipelines over a multisampled and a single-sampled main pass, compiled
+    /// by the first frame that draws them (#279).
+    shafts_pipelines: [std::sync::OnceLock<shafts::ShaftsPipelines>; 2],
     /// The grass placement and blade pipelines, compiled by the first frame with grass (#298).
     grass_pipelines: std::sync::OnceLock<grass::GrassPipelines>,
     /// The mist grid's compute pipeline, compiled by the first frame that fills one (#301).
@@ -160,6 +171,12 @@ pub struct Renderer {
     mist_grid_sampler: wgpu::Sampler,
     /// A 1² texture bound in the lighting group while a viewport has no ambient occlusion.
     no_ambient_occlusion: wgpu::TextureView,
+    /// The temporal anti-aliasing resolve over a multisampled and a single-sampled main pass,
+    /// compiled by the first viewport that turns it on (#356).
+    taa_pipelines: [std::sync::OnceLock<taa::TaaPipelines>; 2],
+    /// A matrix of zeros bound as the frame before's instances and joints while a viewport has
+    /// no temporal anti-aliasing (#356).
+    no_previous: wgpu::Buffer,
     /// [`Renderer::set_async_pipelines`] (#322).
     async_pipelines: std::sync::atomic::AtomicBool,
 }

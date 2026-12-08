@@ -80,6 +80,7 @@ fn identity_changes_nothing_and_a_grade_and_dither_do() {
         skin: None,
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     };
     let mut viewport = Viewport::new(gpu.renderer(), 64, 64);
     let frame = |viewport: &mut Viewport| {

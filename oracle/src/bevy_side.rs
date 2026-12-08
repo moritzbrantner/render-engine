@@ -407,6 +407,37 @@ struct Effects {
     ssao: Option<render_engine::renderer::AmbientOcclusion>,
     /// `scenarios::color_grading_settings` (#275): the grading and whether to deband.
     grading: Option<(render_engine::grading::ColorGrading, bool)>,
+    /// `scenarios::taa_settings` (#356): Bevy's temporal anti-aliasing, without MSAA.
+    taa: bool,
+}
+
+/// A temporal anti-aliasing scenario's camera, frame by frame (`scenarios::taa_path`).
+#[derive(Resource)]
+struct TaaPath(Vec<render_engine::scene::Camera>);
+
+/// Temporal anti-aliasing's scenarios (#356): the camera on its path at the frame `drive` counts
+/// (from 1, so the path's frame 0 is the first), the history started over at
+/// `scenarios::TAA_RESET_FRAME` as render-engine's side does; held at the path's end after it.
+fn follow_taa_path(
+    plan: Res<Plan>,
+    path: Option<Res<TaaPath>>,
+    mut cameras: Query<
+        (
+            &mut Transform,
+            &mut bevy::anti_alias::taa::TemporalAntiAliasing,
+        ),
+        With<Camera3d>,
+    >,
+) {
+    let Some(path) = path else { return };
+    let frame = plan.frame.saturating_sub(1);
+    let cam = path.0[(frame as usize).min(path.0.len() - 1)];
+    for (mut transform, mut taa) in &mut cameras {
+        *transform = Transform::from_translation(v3(cam.eye)).looking_at(v3(cam.target), Vec3::Y);
+        if frame == crate::scenarios::TAA_RESET_FRAME {
+            taa.reset = true;
+        }
+    }
 }
 
 pub fn run(scenario: Scenario, timed_frames: u32) -> BevyRun {
@@ -415,6 +446,12 @@ pub fn run(scenario: Scenario, timed_frames: u32) -> BevyRun {
     let bloom = crate::scenarios::bloom_settings(scenario.name);
     let ssao = crate::scenarios::ssao_settings(scenario.name);
     let grading = crate::scenarios::color_grading_settings(scenario.name);
+    let taa = crate::scenarios::taa_settings(scenario.name).is_some();
+    let path = TaaPath(
+        (0..=crate::scenarios::TAA_CAPTURE_FRAME)
+            .map(|frame| crate::scenarios::taa_path(&scenario, frame))
+            .collect(),
+    );
     let Scenario {
         scene,
         objects,
@@ -439,10 +476,14 @@ pub fn run(scenario: Scenario, timed_frames: u32) -> BevyRun {
                 bloom,
                 ssao,
                 grading,
+                taa,
             },
         );
     })
-    .add_systems(Update, drive);
+    .add_systems(Update, (drive, follow_taa_path).chain());
+    if taa {
+        app.insert_resource(path);
+    }
 
     app.run();
     let mut run = shared.0.lock().unwrap();
@@ -538,6 +579,7 @@ impl SceneSet<'_, '_> {
             bloom,
             ssao,
             grading,
+            taa,
         }: Effects,
     ) -> Vec<Handle<Image>> {
         let SceneSet {
@@ -665,6 +707,13 @@ impl SceneSet<'_, '_> {
                     radius: a.radius,
                     constant_object_thickness: a.thickness,
                 },
+            ));
+        }
+        if taa {
+            // Bevy's temporal anti-aliasing requires MSAA off (#356).
+            camera.insert((
+                Msaa::Off,
+                bevy::anti_alias::taa::TemporalAntiAliasing::default(),
             ));
         }
         let camera_id = camera.id();

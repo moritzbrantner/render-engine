@@ -91,6 +91,15 @@ struct Frame {
     // Screen-space ambient occlusion from the main pass's depth (#301, `light_counts.z` 2): the
     // previous frame's `clip_from_world`, whose pixels the AO texture holds.
     ao_clip_from_world: mat4x4<f32>,
+    // Temporal anti-aliasing (#356, `renderer/taa.rs`): `clip_from_world` without its sub-pixel
+    // jitter, and the previous frame's (without its jitter), between which motion vectors are
+    // measured; x the previous frame's presentation time (s), y the dither patterns' offset this
+    // frame (pixels; 0 without), z the material textures' mip bias, w 1 under temporal
+    // anti-aliasing; xyz the previous frame's eye.
+    unjittered_clip_from_world: mat4x4<f32>,
+    previous_clip_from_world: mat4x4<f32>,
+    temporal: vec4<f32>,
+    previous_eye: vec4<f32>,
 }
 
 // A point or spot light, laid out like Bevy's `ClusteredLight`.
@@ -401,10 +410,21 @@ fn wind_displace(
     color: vec4<f32>,
     wind: vec4<f32>,
 ) -> vec3<f32> {
+    return wind_displace_at(world, origin, normal, color, wind, frame.disks.z);
+}
+
+// `wind_displace` at `time` (s): the frame before's for motion vectors (#356).
+fn wind_displace_at(
+    world: vec3<f32>,
+    origin: vec3<f32>,
+    normal: vec3<f32>,
+    color: vec4<f32>,
+    wind: vec4<f32>,
+    time: f32,
+) -> vec3<f32> {
     if ((material.flags & MATERIAL_WIND) == 0u || frame.wind.z <= 0.0) {
         return world;
     }
-    let time = frame.disks.z;
     let m = material.wind;
     let dir = vec3(frame.wind.x, 0.0, frame.wind.y);
     // Each plant's own phase, from its origin; gusts travel downwind (`wind_gust_at`).

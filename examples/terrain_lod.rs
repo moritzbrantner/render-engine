@@ -226,6 +226,7 @@ fn instances(meshes: &[MeshId], material: MaterialId) -> Vec<Instance> {
             skin: None,
             shadow: ShadowCasting::ALL,
             appearance: Default::default(),
+            previous_world_from_local: None,
         })
         .collect()
 }

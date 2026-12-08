@@ -97,6 +97,7 @@ fn render(
         skin: None,
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     };
     gpu.render(&mut viewport, world, scene, &[instance])
         .unwrap()

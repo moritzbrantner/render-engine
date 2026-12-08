@@ -67,6 +67,11 @@ pub struct Instance {
     pub shadow: ShadowCasting,
     /// Its tint and dither fade (#277); the default draws it as its material says.
     pub appearance: Appearance,
+    /// Its model matrix the frame before, which temporal anti-aliasing's motion vectors
+    /// reproject from (#356, `Viewport::set_temporal_anti_aliasing`); `None` where it stood still
+    /// (the camera alone moves it). Only listed instances read it: a viewport remembers where
+    /// the world's retained ones were.
+    pub previous_world_from_local: Option<Mat4>,
 }
 
 /// How one instance looks beyond its material (#277): a colour tint, so one material serves many

@@ -127,6 +127,7 @@ fn build(world: &mut World, particles: bool, blocks: u32) {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         });
     };
     add(plane, Mat4::IDENTITY);

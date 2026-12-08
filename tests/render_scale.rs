@@ -75,6 +75,7 @@ fn fixture() -> Option<Fixture> {
         skin: None,
         shadow: ShadowCasting::ALL,
         appearance: Default::default(),
+        previous_world_from_local: None,
     };
     let instances = vec![
         instance(cube, Vec3::new(0.0, 0.5, 0.0)),

@@ -10,7 +10,7 @@
 //! for a variant: it starts compiling it and leaves out the draws that need it until it is ready.
 
 use super::{
-    HDR_FORMAT, Renderer, SAMPLE_COUNT, Viewport,
+    HDR_FORMAT, Renderer, Viewport,
     pipelines::{
         FACE_VARIANTS, LIT_SLOTS, Masked, lit_pipeline_index, shadow_pipeline_index, tonemap_index,
     },
@@ -152,13 +152,19 @@ impl Warmup {
 /// What a [`LazyPipelines`] family compiles, and over which layouts.
 pub(super) enum Family {
     /// The main pass's draws, indexed by [`lit_pipeline_index`], with `samples` per pixel (the
-    /// main pass's [`SAMPLE_COUNT`]; 1 for the water reflections, #228).
+    /// main pass's, `Viewport::set_msaa`; 1 for the water reflections, #228). With `motion`
+    /// (temporal anti-aliasing, #356) the opaque part's draws also write their motion vector
+    /// into a second target.
     Lit {
         layout: wgpu::PipelineLayout,
         samples: u32,
+        motion: bool,
     },
-    /// The water part's draws, indexed by face variant.
-    Water { layout: wgpu::PipelineLayout },
+    /// The water part's draws, indexed by face variant, with `samples` per pixel.
+    Water {
+        layout: wgpu::PipelineLayout,
+        samples: u32,
+    },
     /// Shadow casters, indexed by [`shadow_pipeline_index`]: masked casters over `masked`,
     /// opaque ones over `opaque` (no material group, #174).
     Shadow {
@@ -182,6 +188,30 @@ impl Family {
             Family::Tonemap { .. } => 6,
         }
     }
+}
+
+/// A lit pipeline's colour targets: the HDR colour (blended for blended draws, not written by
+/// the masked depth prepass) and, for the opaque part's draws with `motion` (#356), their motion
+/// vectors, which the depth prepass leaves unwritten too.
+fn lit_targets(blend: bool, prepass: bool, motion: bool) -> Vec<Option<wgpu::ColorTargetState>> {
+    let write_mask = if prepass {
+        wgpu::ColorWrites::empty()
+    } else {
+        wgpu::ColorWrites::ALL
+    };
+    let mut targets = vec![Some(wgpu::ColorTargetState {
+        format: HDR_FORMAT,
+        blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+        write_mask,
+    })];
+    if motion && !blend {
+        targets.push(Some(wgpu::ColorTargetState {
+            format: super::taa::MOTION_FORMAT,
+            blend: None,
+            write_mask,
+        }));
+    }
+    targets
 }
 
 /// What a [`Lazy`] family compiles: one render pipeline per index.
@@ -455,7 +485,11 @@ impl Variants for FamilyPipelines {
         let device = &self.device;
         let shader = &self.shader;
         match &self.family {
-            Family::Lit { layout, samples } => {
+            Family::Lit {
+                layout,
+                samples,
+                motion,
+            } => {
                 let vertex = VertexKind::from_index(index / (LIT_SLOTS * FACE_VARIANTS));
                 let (face, slot) = (index / LIT_SLOTS % FACE_VARIANTS, index % LIT_SLOTS);
                 // Alpha-to-coverage (#276) needs samples to cover; single-sampled passes cut out
@@ -465,6 +499,8 @@ impl Variants for FamilyPipelines {
                 let (prepass, over_prepass) = (matches!(slot, 4 | 6), matches!(slot, 5 | 7));
                 let (skinned, blend) = (vertex.skinned(), slot == 2);
                 let fragment = match slot {
+                    // Under temporal anti-aliasing opaque draws write their motion (#356).
+                    0 if *motion => "lit_motion_fs",
                     0 | 2 => "lit_fs",
                     4 | 6 if coverage => "coverage_depth_fs",
                     4 | 6 => "masked_depth_fs",
@@ -501,21 +537,13 @@ impl Variants for FamilyPipelines {
                         module: shader,
                         entry_point: Some(fragment),
                         compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: HDR_FORMAT,
-                            blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                            write_mask: if prepass {
-                                wgpu::ColorWrites::empty()
-                            } else {
-                                wgpu::ColorWrites::ALL
-                            },
-                        })],
+                        targets: &lit_targets(blend, prepass, *motion),
                     }),
                     multiview_mask: None,
                     cache: None,
                 })
             }
-            Family::Water { layout } => {
+            Family::Water { layout, samples } => {
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("water"),
                     layout: Some(layout),
@@ -534,7 +562,7 @@ impl Variants for FamilyPipelines {
                     },
                     depth_stencil: Some(depth(false)),
                     multisample: wgpu::MultisampleState {
-                        count: SAMPLE_COUNT,
+                        count: *samples,
                         ..Default::default()
                     },
                     fragment: Some(wgpu::FragmentState {
@@ -709,7 +737,7 @@ impl Renderer {
                 .filter(|(set, i)| set.warm(*i, true))
                 .count();
             if warmup.particles {
-                compiled += self.particles.warm_up(true);
+                compiled += self.particles.warm_up(viewport.targets.samples, true);
             }
         } else {
             // Counted before any compiles, whichever thread compiles them.
@@ -718,7 +746,7 @@ impl Renderer {
                 .filter(|(set, i)| !set.is_compiled(*i))
                 .count();
             if warmup.particles {
-                compiled += self.particles.uncompiled();
+                compiled += self.particles.uncompiled(viewport.targets.samples);
             }
             // Natively everything goes to the pipeline workers first, so it compiles in
             // parallel with what this thread compiles below.
@@ -728,20 +756,36 @@ impl Renderer {
                     set.start(*i);
                 }
                 if warmup.particles {
-                    self.particles.start();
+                    self.particles.start(viewport.targets.samples);
                 }
             }
         }
         // The underwater part: a family of its own, compiled whole.
-        if warmup.underwater && self.underwater_pipelines.get().is_none() {
-            compiled += self.underwater_pipelines().draws.len();
+        let samples = viewport.targets.samples;
+        if warmup.underwater
+            && self.underwater_pipelines[usize::from(samples == 1)]
+                .get()
+                .is_none()
+        {
+            compiled += self.underwater_pipelines(samples).draws.len();
         }
         // The light shafts (#279), where the viewport has them on.
         if viewport.light_shafts != crate::height_fog::LightShafts::Off
             && viewport.height_fog.is_some()
-            && self.shafts_pipelines.get().is_none()
+            && self.shafts_pipelines[usize::from(samples == 1)]
+                .get()
+                .is_none()
         {
-            self.shafts_pipelines();
+            self.shafts_pipelines(samples);
+            compiled += 2;
+        }
+        // Temporal anti-aliasing's resolve and sharpening (#356), where the viewport has it on.
+        if viewport.taa.is_some()
+            && self.taa_pipelines[usize::from(samples == 1)]
+                .get()
+                .is_none()
+        {
+            self.taa_pipelines(samples);
             compiled += 2;
         }
         // The mist grid (#301), where the viewport evaluates its mist volumes in one.
@@ -756,7 +800,7 @@ impl Renderer {
             compiled += 1;
         }
         if warmup.grass {
-            compiled += self.warm_up_grass();
+            compiled += self.warm_up_grass(viewport.main_targets());
         }
         if warmup.sky && self.sky.get().is_none() {
             self.sky();
@@ -768,7 +812,7 @@ impl Renderer {
                 set.warm(*i, false);
             }
             if warmup.particles {
-                self.particles.warm_up(false);
+                self.particles.warm_up(viewport.targets.samples, false);
             }
         }
         compiled
@@ -803,10 +847,8 @@ impl Renderer {
         if warmup.blended {
             phases.push(Phase::Blend);
         }
-        let (lit, water) = match &viewport.clustered {
-            Some(c) => (&*c.pipelines, &*c.water_pipelines),
-            None => (&self.lit_pipelines, &self.water_pipelines),
-        };
+        let set = self.main_set(viewport);
+        let (lit, water) = (&set.lit, &set.water);
         let cutout = warmup.masked || warmup.blended || warmup.wind;
         for &vertex in &kinds {
             for &face in &faces {
@@ -882,8 +924,22 @@ impl Renderer {
             .into_iter()
             .map(LazyPipelines::compiled)
             .sum::<usize>()
-            + self.underwater_pipelines.get().map_or(0, |u| u.draws.len())
-            + self.shafts_pipelines.get().map_or(0, |_| 2)
+            + self
+                .underwater_pipelines
+                .iter()
+                .filter_map(std::sync::OnceLock::get)
+                .map(|u| u.draws.len())
+                .sum::<usize>()
+            + 2 * self
+                .shafts_pipelines
+                .iter()
+                .filter(|s| s.get().is_some())
+                .count()
+            + 2 * self
+                .taa_pipelines
+                .iter()
+                .filter(|t| t.get().is_some())
+                .count()
             + self.mist_grid_pipeline.get().map_or(0, |_| 1)
             + self.particles.compiled()
             + self.sky.get().map_or(0, |_| SKY_PIPELINES)
@@ -929,14 +985,12 @@ impl Renderer {
 
     /// Every family of lazily compiled pipelines created so far.
     fn lazy_sets(&self) -> Vec<&LazyPipelines> {
-        let mut sets = vec![
-            &self.lit_pipelines,
-            &self.water_pipelines,
-            &self.shadow_pipelines,
-            &self.tonemap_pipelines,
-        ];
-        if let Some(c) = self.clustered_pipelines.get() {
-            sets.extend([&*c.pipelines, &*c.water_pipelines]);
+        let mut sets = vec![&self.shadow_pipelines, &self.tonemap_pipelines];
+        let clustered = self.clustered_pipelines.get().map(|c| &*c.main);
+        for main in std::iter::once(&self.main).chain(clustered) {
+            for set in main.sets() {
+                sets.extend([&set.lit, &set.water]);
+            }
         }
         if let Some(r) = self.reflection_pipelines.get() {
             sets.push(&r.lit);

@@ -11,7 +11,7 @@
 //! Not on a browser's WebGPU (#317, [`Occlusion::supported`]): wgpu drops the pass's query
 //! set there, so every plane draws.
 
-use super::{DEPTH_FORMAT, HDR_FORMAT, Renderer, SAMPLE_COUNT};
+use super::{DEPTH_FORMAT, HDR_FORMAT, MainTargets, Renderer};
 use glam::Vec3;
 use std::{
     ops::Range,
@@ -253,17 +253,24 @@ impl Occlusion {
         self.current.map(|i| &self.slots[i].query_set)
     }
 
-    /// Draws this frame's boxes into the main pass's opaque part, a query per plane.
+    /// Draws this frame's boxes into the main pass's opaque part, of `targets`, a query per
+    /// plane.
     pub(super) fn draw(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         renderer: &Renderer,
         frame: &wgpu::BindGroup,
+        targets: MainTargets,
     ) {
         let (Some(_), Some(vertices)) = (self.current, &self.vertices) else {
             return;
         };
-        pass.set_pipeline(&renderer.reflection_pipelines().occlusion);
+        pass.set_pipeline(
+            renderer
+                .reflection_pipelines()
+                .occlusion
+                .get(targets, || occlusion_pipeline(renderer, targets)),
+        );
         pass.set_bind_group(0, frame, &[]);
         pass.set_vertex_buffer(0, vertices.slice(..));
         for (k, range) in self.ranges.iter().enumerate() {
@@ -318,8 +325,11 @@ fn push_box(out: &mut Vec<[f32; 3]>, lo: Vec3, hi: Vec3) {
 
 /// The boxes' pipeline: positions through the camera's `clip_from_world` (the frame uniform's
 /// first field), depth-tested against the opaque scene without writing it, no colour, no
-/// culling; in the main pass's opaque part.
-pub(super) fn occlusion_pipeline(renderer: &Renderer) -> wgpu::RenderPipeline {
+/// culling; in the main pass's opaque part, of `targets`.
+pub(super) fn occlusion_pipeline(
+    renderer: &Renderer,
+    targets: MainTargets,
+) -> wgpu::RenderPipeline {
     let device = &renderer.device;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("water occlusion"),
@@ -364,18 +374,24 @@ fn occlusion_fs() -> @location(0) vec4<f32> {
             bias: Default::default(),
         }),
         multisample: wgpu::MultisampleState {
-            count: SAMPLE_COUNT,
+            count: targets.samples,
             ..Default::default()
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some("occlusion_fs"),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: HDR_FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::empty(),
-            })],
+            // Under temporal anti-aliasing the opaque part also has the motion vectors (#356).
+            targets: &[HDR_FORMAT, super::taa::MOTION_FORMAT][..1 + usize::from(targets.motion)]
+                .iter()
+                .map(|&format| {
+                    Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::empty(),
+                    })
+                })
+                .collect::<Vec<_>>(),
         }),
         multiview_mask: None,
         cache: None,

@@ -1,7 +1,7 @@
 //! Per-size targets and per-frame GPU state, reused and grown from frame to frame.
 
 use super::{
-    DEPTH_FORMAT, HDR_FORMAT, Renderer, SAMPLE_COUNT,
+    DEPTH_FORMAT, HDR_FORMAT, MainTargets, Msaa, Renderer,
     bloom::BloomChain,
     clustered::{ClusterConfig, ClusteredLightingUnsupported, ClusteredLights, LightAssignment},
     gpu::{FrameUniform, InstanceData},
@@ -71,6 +71,8 @@ impl Phase {
 /// the surface) and the lighting group that also binds it and the scene depth.
 pub(super) struct WaterTargets {
     pub(super) scene_color: wgpu::TextureView,
+    /// Its texture, which a single-sampled main pass copies the frame into (#356).
+    pub(super) scene_color_texture: wgpu::Texture,
     /// `None` after the lighting or the targets changed.
     pub(super) lighting_group: Option<wgpu::BindGroup>,
 }
@@ -114,6 +116,10 @@ pub struct Viewport {
     /// grid while the frame fills one.
     pub(super) mist_evaluation: crate::height_fog::MistEvaluation,
     pub(super) mist_grid: Option<super::mist_grid::MistGrid>,
+    /// The main pass's multisampling (`set_msaa`, #356).
+    pub(super) msaa: Msaa,
+    /// Temporal anti-aliasing while it is on (`set_temporal_anti_aliasing`, #356).
+    pub(super) taa: Option<super::taa::TemporalState>,
     pub(super) targets: Targets,
     /// The tone-mapping bind group for the operator it was built for.
     pub(super) tonemap: Option<(Tonemapping, wgpu::BindGroup)>,
@@ -263,6 +269,13 @@ pub struct ViewportMemory {
     /// across as keeps them square (1.1 MiB at 16:9), held while the height fog has mist
     /// volumes ([`Viewport::set_mist_evaluation`]).
     pub mist_grid_bytes: u64,
+    /// Temporal anti-aliasing's (#356), held while it is on
+    /// ([`Viewport::set_temporal_anti_aliasing`]): at the render size the frame it resolves
+    /// (Rgba16Float), the motion vectors (Rg16Float per sample), two colour histories
+    /// (Rgba16Float), two depth histories (R32Float), the opaque scene the reactive mask and the
+    /// water read (Rgba16Float) and with sharpening its input (Rgba16Float); and the frame
+    /// before's instance rows (64 bytes each).
+    pub temporal_anti_aliasing_bytes: u64,
 }
 
 /// The CPU-side work the last [`Renderer::prepare`] did for a viewport, counted where it is
@@ -364,15 +377,39 @@ pub struct PrepareWork {
 }
 
 pub(super) struct Targets {
-    pub(super) msaa_view: wgpu::TextureView,
+    /// The main pass's samples per pixel (`Viewport::set_msaa`, #356).
+    pub(super) samples: u32,
+    /// The multisampled colour the main pass resolves into `hdr_view`; `None` single-sampled,
+    /// where the main pass draws into `hdr_view` itself.
+    pub(super) msaa_view: Option<wgpu::TextureView>,
     pub(super) depth_view: wgpu::TextureView,
     /// The resolved HDR frame, read by the tone-mapping pass.
     pub(super) hdr_view: wgpu::TextureView,
+    /// Its texture: a single-sampled main pass copies it where a multisampled one resolves.
+    pub(super) hdr_texture: wgpu::Texture,
     /// The tone-mapped frame (Rgba16Float, like Bevy's main texture), read by the blit pass.
     pub(super) post_view: wgpu::TextureView,
     /// The scene's targets are smaller than the output (`Viewport::set_render_scale`).
     pub(super) scaled: bool,
     pub(super) blit_group: wgpu::BindGroup,
+    /// Temporal anti-aliasing's (#356): the main pass then resolves into its scene texture,
+    /// and its resolve writes `hdr_view`.
+    pub(super) taa: Option<super::taa::TemporalTargets>,
+}
+
+impl Targets {
+    /// The frame the main pass resolves (or draws) into: the HDR frame, or under temporal
+    /// anti-aliasing the frame its resolve reads.
+    pub(super) fn scene_view(&self) -> &wgpu::TextureView {
+        self.taa.as_ref().map_or(&self.hdr_view, |t| &t.scene_view)
+    }
+
+    /// Its texture.
+    pub(super) fn scene_texture(&self) -> &wgpu::Texture {
+        self.taa
+            .as_ref()
+            .map_or(&self.hdr_texture, |t| &t.scene_texture)
+    }
 }
 
 /// A buffer that is rewritten every frame and replaced by a larger one when it runs out.
@@ -648,7 +685,15 @@ impl Viewport {
             shafts: None,
             mist_evaluation: crate::height_fog::MistEvaluation::Grid,
             mist_grid: None,
-            targets: Targets::new(renderer, (width, height), (width, height)),
+            msaa: Msaa::default(),
+            taa: None,
+            targets: Targets::new(
+                renderer,
+                (width, height),
+                (width, height),
+                Msaa::default().samples(),
+                None,
+            ),
             tonemap: None,
             frame_buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("frame"),
@@ -811,6 +856,94 @@ impl Viewport {
     /// Recreates the size-dependent targets (after a window resize). The render scale stays.
     pub fn resize(&mut self, renderer: &Renderer, width: u32, height: u32) {
         self.retarget(renderer, (width, height), self.render_scale);
+    }
+
+    /// The main pass's multisampling (#356, Bevy's `Msaa`): [`Msaa::Sample4`] by default.
+    /// [`Msaa::Off`] draws one sample per pixel: aliased on its own, the configuration temporal
+    /// anti-aliasing ([`Viewport::set_temporal_anti_aliasing`]) is meant for, as in Bevy.
+    /// Changing it recreates the scene's targets, like a resize; its pipelines compile on first
+    /// use.
+    pub fn set_msaa(&mut self, renderer: &Renderer, msaa: Msaa) {
+        if msaa == self.msaa {
+            return;
+        }
+        self.msaa = msaa;
+        self.retarget_with(renderer, (self.width, self.height), self.render_scale, true);
+        self.lighting_group = None;
+    }
+
+    /// The main pass's multisampling ([`Viewport::set_msaa`]).
+    pub fn msaa(&self) -> Msaa {
+        self.msaa
+    }
+
+    /// What the main pass renders into this frame: its samples, and motion vectors under
+    /// temporal anti-aliasing.
+    pub(crate) fn main_targets(&self) -> MainTargets {
+        MainTargets {
+            samples: self.msaa.samples(),
+            motion: self.taa.is_some(),
+        }
+    }
+
+    /// Whether the main pass draws in parts (opaque, then the rest): with a sky, water or an
+    /// underwater part, and under temporal anti-aliasing, whose motion vectors only the opaque
+    /// part writes.
+    pub(super) fn split_main_pass(&self) -> bool {
+        self.sky.is_some()
+            || self.water.is_some()
+            || self.underwater.is_some()
+            || self.taa.is_some()
+    }
+
+    /// Temporal anti-aliasing (#356, Bevy's `TemporalAntiAliasing`), off by default: the
+    /// projection jitters by a sub-pixel Halton offset each frame, the main pass's opaque part
+    /// writes motion vectors, and a resolve blends each frame into a history reprojected along
+    /// them, clipped to the frame's colour variance, before bloom and tone mapping; the overlay
+    /// stays unjittered. Bevy runs it without MSAA ([`Viewport::set_msaa`]). Listed instances
+    /// move as [`Instance::previous_world_from_local`](crate::world::Instance) says; retained
+    /// ones, skins, the wind and the grass as the viewport saw them the frame before. Turning it
+    /// on or off recreates the scene's targets; the history starts over then, after a resize and
+    /// at [`Viewport::reset_temporal_history`]. Off, frames are unchanged.
+    pub fn set_temporal_anti_aliasing(
+        &mut self,
+        renderer: &Renderer,
+        taa: Option<super::TemporalAntiAliasing>,
+    ) {
+        let before = self.taa.as_ref().map(|t| t.settings);
+        if before == taa {
+            return;
+        }
+        let sharpened = |t: Option<super::TemporalAntiAliasing>| t.map(|t| t.sharpening > 0.0);
+        let retarget = sharpened(before) != sharpened(taa);
+        match (taa, &mut self.taa) {
+            (None, _) => self.taa = None,
+            (Some(settings), Some(t)) => t.settings = settings,
+            (Some(settings), None) => {
+                self.taa = Some(super::taa::TemporalState::new(&renderer.device, settings));
+            }
+        }
+        if retarget {
+            self.retarget_with(renderer, (self.width, self.height), self.render_scale, true);
+        }
+        // The frame group binds the frame before's instances and joints.
+        self.frame_group = None;
+        // Retained instances report their moves only under temporal anti-aliasing.
+        self.retained.track_moves(self.taa.is_some());
+    }
+
+    /// The viewport's temporal anti-aliasing ([`Viewport::set_temporal_anti_aliasing`]).
+    pub fn temporal_anti_aliasing(&self) -> Option<super::TemporalAntiAliasing> {
+        self.taa.as_ref().map(|t| t.settings)
+    }
+
+    /// Starts temporal anti-aliasing's history over at the next frame (Bevy's
+    /// `TemporalAntiAliasing::reset`): after a camera cut, where the frame before has nothing to
+    /// do with the next.
+    pub fn reset_temporal_history(&mut self) {
+        if let Some(t) = &mut self.taa {
+            t.reset();
+        }
     }
 
     /// Renders the scene at `scale` of the output size per axis (#203). Its passes draw into
@@ -990,7 +1123,19 @@ impl Viewport {
         (self.render_width, self.render_height)
     }
 
-    fn retarget(&mut self, renderer: &Renderer, (width, height): (u32, u32), scale: f32) {
+    fn retarget(&mut self, renderer: &Renderer, size: (u32, u32), scale: f32) {
+        self.retarget_with(renderer, size, scale, false);
+    }
+
+    /// [`Viewport::retarget`], recreating the targets even at the same size with `force` (the
+    /// main pass's samples changed).
+    fn retarget_with(
+        &mut self,
+        renderer: &Renderer,
+        (width, height): (u32, u32),
+        scale: f32,
+        force: bool,
+    ) {
         let scale = if scale.is_nan() {
             1.0
         } else {
@@ -998,13 +1143,23 @@ impl Viewport {
         };
         let render = render_size((width, height), scale);
         self.render_scale = scale;
-        if (width, height) != (self.width, self.height)
+        if force
+            || (width, height) != (self.width, self.height)
             || render != (self.render_width, self.render_height)
         {
             self.width = width;
             self.height = height;
             (self.render_width, self.render_height) = render;
-            self.targets = Targets::new(renderer, render, (width, height));
+            self.targets = Targets::new(
+                renderer,
+                render,
+                (width, height),
+                self.msaa.samples(),
+                self.taa.as_ref().map(|t| t.settings),
+            );
+            if let Some(t) = &mut self.taa {
+                t.reset();
+            }
             self.tonemap = None;
             if let Some(sky) = &mut self.sky {
                 sky.depth_changed();
@@ -1035,6 +1190,7 @@ impl Viewport {
                     ssao.settings(),
                     render,
                     &self.targets.depth_view,
+                    self.targets.samples,
                 ));
                 self.lighting_group = None;
             }
@@ -1063,9 +1219,10 @@ impl Viewport {
     /// pass per plane (each followed by its `water reflection haze` with a sky), the main pass (three parts
     /// with a sky, an `underwater` part while the camera looks from inside the water volume, a
     /// `water` part before the transparent one when water is visible, then the
-    /// particle pass when a soft emitter draws), the `light shafts` march and composite while they
-    /// draw (#279), the bloom's downsamples and upsamples (one span
-    /// each) when bloom is on, tone mapping and the blit.
+    /// particle pass when a soft emitter draws; split under temporal anti-aliasing too), the
+    /// `light shafts` march and composite while they draw (#279), the `taa` resolve and its
+    /// `taa sharpening` while temporal anti-aliasing is on (#356), the bloom's downsamples and
+    /// upsamples (one span each) when bloom is on, tone mapping and the blit.
     pub fn pass_labels(&self) -> Vec<&'static str> {
         let sky_passes = self.sky.as_ref().map_or(0, |s| s.compute_passes()) as usize;
         let mut labels = vec!["sky"; sky_passes];
@@ -1095,7 +1252,7 @@ impl Viewport {
             };
             labels.extend(r.planes.iter().flat_map(|_| per_plane.iter().copied()));
         }
-        if self.sky.is_none() && self.water.is_none() && self.underwater.is_none() {
+        if !self.split_main_pass() {
             labels.push("lit");
         } else {
             labels.push("lit opaque");
@@ -1115,6 +1272,12 @@ impl Viewport {
         }
         if self.shafts.is_some() {
             labels.extend(["light shafts", "light shafts composite"]);
+        }
+        if let Some(t) = &self.taa {
+            labels.push("taa");
+            if t.passes() > 1 {
+                labels.push("taa sharpening");
+            }
         }
         if self.bloom.is_some() {
             labels.extend(["bloom downsample", "bloom upsample"]);
@@ -1154,9 +1317,14 @@ impl Viewport {
                     .clustered
                     .as_ref()
                     .map_or(0, ClusteredLights::cpu_memory),
-            water_texture_bytes: self.water.as_ref().map_or(0, |_| {
-                u64::from(self.render_width) * u64::from(self.render_height) * 8
-            }),
+            // Under temporal anti-aliasing the water reads its opaque scene (counted there).
+            water_texture_bytes: self
+                .water
+                .as_ref()
+                .filter(|_| self.targets.taa.is_none())
+                .map_or(0, |_| {
+                    u64::from(self.render_width) * u64::from(self.render_height) * 8
+                }),
             bloom_texture_bytes: self.bloom.as_ref().map_or(0, BloomChain::memory),
             ambient_occlusion_texture_bytes: self
                 .ssao
@@ -1174,6 +1342,12 @@ impl Viewport {
                 .mist_grid
                 .as_ref()
                 .map_or(0, super::mist_grid::MistGrid::memory),
+            temporal_anti_aliasing_bytes: self
+                .targets
+                .taa
+                .as_ref()
+                .map_or(0, super::taa::TemporalTargets::memory)
+                + self.taa.as_ref().map_or(0, |t| t.previous_rows.size()),
         }
     }
 }
@@ -1188,26 +1362,34 @@ fn render_size((width, height): (u32, u32), scale: f32) -> (u32, u32) {
 }
 
 impl Targets {
-    /// The scene's targets at `render` size, the tone-mapped frame at `output` size.
-    pub(super) fn new(renderer: &Renderer, render: (u32, u32), output: (u32, u32)) -> Self {
+    /// The scene's targets at `render` size with `samples` per pixel (and with `taa` its
+    /// targets), the tone-mapped frame at `output` size.
+    pub(super) fn new(
+        renderer: &Renderer,
+        render: (u32, u32),
+        output: (u32, u32),
+        samples: u32,
+        taa: Option<super::TemporalAntiAliasing>,
+    ) -> Self {
         let device = &renderer.device;
-        let texture = |label, (width, height): (u32, u32), format, sample_count, usage| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
+        let texture_of = |label, (width, height): (u32, u32), format, sample_count, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let texture = |label, size, format, sample_count, usage| {
+            texture_of(label, size, format, sample_count, usage).create_view(&Default::default())
         };
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let sampled = attachment | wgpu::TextureUsages::TEXTURE_BINDING;
@@ -1220,31 +1402,33 @@ impl Targets {
                 resource: wgpu::BindingResource::TextureView(&post_view),
             }],
         });
+        // The crate's own tests read the HDR frame back (bloom's energy); a single-sampled main
+        // pass copies it where a multisampled one resolves (the scene colour behind water).
+        let hdr_texture = texture_of(
+            "hdr colour",
+            render,
+            HDR_FORMAT,
+            1,
+            if cfg!(test) || samples == 1 {
+                sampled | wgpu::TextureUsages::COPY_SRC
+            } else {
+                sampled
+            },
+        );
         Self {
-            msaa_view: texture(
-                "msaa hdr colour",
-                render,
-                HDR_FORMAT,
-                SAMPLE_COUNT,
-                attachment,
-            ),
+            samples,
+            msaa_view: (samples > 1)
+                .then(|| texture("msaa hdr colour", render, HDR_FORMAT, samples, attachment)),
             // The sky pass reads the depth of the opaque draws.
-            depth_view: texture("depth", render, DEPTH_FORMAT, SAMPLE_COUNT, sampled),
-            // The crate's own tests read the HDR frame back (bloom's energy).
-            hdr_view: texture(
-                "hdr colour",
-                render,
-                HDR_FORMAT,
-                1,
-                if cfg!(test) {
-                    sampled | wgpu::TextureUsages::COPY_SRC
-                } else {
-                    sampled
-                },
-            ),
+            depth_view: texture("depth", render, DEPTH_FORMAT, samples, sampled),
+            hdr_view: hdr_texture.create_view(&Default::default()),
+            hdr_texture,
             scaled: render != output,
             post_view,
             blit_group,
+            taa: taa.map(|t| {
+                super::taa::TemporalTargets::new(device, render, samples, t.sharpening > 0.0)
+            }),
         }
     }
 }

@@ -116,6 +116,19 @@ export function bloomSupport(backend) {
 }
 
 /**
+ * Whether temporal anti-aliasing (render-engine#356, `Viewport::set_temporal_anti_aliasing`) runs on
+ * `backend`: on WebGPU it is render-engine's own jitter, motion vectors and resolve; this WebGL 2
+ * port does not have it (its follow-up is render-engine#360), so a page there renders the
+ * frame without it, anti-aliased by the canvas's MSAA. `{ supported: true }` or
+ * `{ supported: false, reason }`.
+ */
+export function temporalAntiAliasingSupport(backend) {
+  return backend === 'webgpu'
+    ? { supported: true }
+    : { supported: false, reason: `temporal anti-aliasing is not ported to ${LABEL[backend] ?? backend}; the frame renders without it` };
+}
+
+/**
  * Whether screen-space ambient occlusion (render-engine#232, `Viewport::set_ambient_occlusion`)
  * runs on `backend`: on WebGPU it is render-engine's own prepass and compute passes (where the
  * adapter allows 5 storage textures per stage, `Renderer::supports_ambient_occlusion`); WebGL 2

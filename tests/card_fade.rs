@@ -100,6 +100,7 @@ fn cards_fade_as_they_turn_edge_on() {
                 skin: None,
                 shadow: Default::default(),
                 appearance: Default::default(),
+                previous_world_from_local: None,
             };
             gpu.render(&mut viewport, &world, &scene(false), &[instance])
                 .unwrap()
@@ -152,6 +153,7 @@ fn an_edge_on_card_keeps_its_shadow() {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         }];
         if with_card {
             // Edge-on to the camera (gone from its view), face-on to the sun.
@@ -162,6 +164,7 @@ fn an_edge_on_card_keeps_its_shadow() {
                 skin: None,
                 shadow: Default::default(),
                 appearance: Default::default(),
+                previous_world_from_local: None,
             });
         }
         list

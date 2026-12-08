@@ -256,6 +256,7 @@ fn wind_moves_the_lit_pass_the_shadows_and_the_prepass_and_still_air_changes_not
                 skin: None,
                 shadow: Default::default(),
                 appearance: Default::default(),
+                previous_world_from_local: None,
             },
             Instance {
                 mesh: card,
@@ -267,6 +268,7 @@ fn wind_moves_the_lit_pass_the_shadows_and_the_prepass_and_still_air_changes_not
                 skin: None,
                 shadow: Default::default(),
                 appearance: Default::default(),
+                previous_world_from_local: None,
             },
         ];
         gpu.render(viewport, &world, &scene(2.5), &instances)
@@ -411,6 +413,7 @@ fn the_wind_attribute_moves_like_vertex_colours_and_keeps_the_tint() {
                 skin: None,
                 shadow: Default::default(),
                 appearance: Default::default(),
+                previous_world_from_local: None,
             },
             Instance {
                 mesh,
@@ -419,6 +422,7 @@ fn the_wind_attribute_moves_like_vertex_colours_and_keeps_the_tint() {
                 skin: None,
                 shadow: Default::default(),
                 appearance: Default::default(),
+                previous_world_from_local: None,
             },
         ];
         gpu.render(viewport, &world, scene, &instances)

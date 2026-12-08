@@ -6,8 +6,8 @@
 //! opaque draws.
 
 use super::{
-    DEPTH_FORMAT, Growable, HDR_FORMAT, Renderer, SAMPLE_COUNT, Stamps, TrackedPass, Viewport,
-    pipelines::lit_source,
+    DEPTH_FORMAT, Growable, HDR_FORMAT, MainTargets, Renderer, Stamps, TrackedPass, Viewport,
+    msaa::PerTargets, pipelines::main_source,
 };
 use crate::{
     grass::{GrassView, MAX_GRASS_SPECIES, distance_density, nearest_distance, tile_levels},
@@ -15,7 +15,6 @@ use crate::{
 };
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
-use std::sync::OnceLock;
 
 /// Bytes of a placed blade (`GrassBlade` in `grass_place.wgsl`).
 const BLADE_BYTES: u64 = 32;
@@ -113,7 +112,7 @@ pub(super) struct GrassPipelines {
     far_indices: wgpu::Buffer,
     /// Near and far. Blades are lit per vertex, through the reference light loop (a vertex has
     /// no pixel to look its light cluster up by).
-    draws: OnceLock<[wgpu::RenderPipeline; 2]>,
+    draws: PerTargets<[wgpu::RenderPipeline; 2]>,
 }
 
 /// `lit.wgsl`'s block between `// <name>-begin` and `// <name>-end`.
@@ -166,6 +165,8 @@ impl GrassPipelines {
                 entry(4, read, compute),
                 entry(5, write, compute),
                 entry(6, write, compute),
+                // The blades' previous tilts under temporal anti-aliasing (#356).
+                entry(7, write, compute),
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -194,6 +195,8 @@ impl GrassPipelines {
                 entry(2, uniform, draw),
                 // The blade counts, read past the last batch's end.
                 entry(3, read, wgpu::ShaderStages::VERTEX),
+                // The blades' previous tilts under temporal anti-aliasing (#356).
+                entry(4, read, wgpu::ShaderStages::VERTEX),
             ],
         });
         Self {
@@ -202,15 +205,15 @@ impl GrassPipelines {
             draw_layout,
             near_indices: index_buffer(device, NEAR_VERTICES, NEAR_BATCH),
             far_indices: index_buffer(device, FAR_VERTICES, FAR_BATCH),
-            draws: OnceLock::new(),
+            draws: Default::default(),
         }
     }
 
-    /// The near and far draw pipelines.
-    fn draws(&self, renderer: &Renderer) -> &[wgpu::RenderPipeline; 2] {
-        self.draws.get_or_init(|| {
+    /// The near and far draw pipelines into the main pass's `targets` (#356).
+    fn draws(&self, renderer: &Renderer, targets: MainTargets) -> &[wgpu::RenderPipeline; 2] {
+        self.draws.get(targets, || {
             let device = &renderer.device;
-            let source = lit_source(include_str!("../shaders/lit.wgsl"));
+            let source = main_source(include_str!("../shaders/lit.wgsl"), targets);
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("grass"),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -225,6 +228,19 @@ impl GrassPipelines {
                 bind_group_layouts: &groups,
                 immediate_size: 0,
             });
+            // The blades' colour and, under temporal anti-aliasing, their motion (#356).
+            let mut color_targets = vec![Some(wgpu::ColorTargetState {
+                format: HDR_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })];
+            if targets.motion {
+                color_targets.push(Some(wgpu::ColorTargetState {
+                    format: super::taa::MOTION_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                }));
+            }
             let pipeline = |entry: &str| {
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some(entry),
@@ -248,18 +264,14 @@ impl GrassPipelines {
                         bias: wgpu::DepthBiasState::default(),
                     }),
                     multisample: wgpu::MultisampleState {
-                        count: SAMPLE_COUNT,
+                        count: targets.samples,
                         ..Default::default()
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: &module,
                         entry_point: Some("grass_fs"),
                         compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: HDR_FORMAT,
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
+                        targets: &color_targets,
                     }),
                     multiview_mask: None,
                     cache: None,
@@ -291,6 +303,10 @@ pub(super) struct GrassFrame {
     /// The draws' starting values (index counts, no instances, no blades), copied over them at
     /// the start of every encoded frame: a prepared frame may be encoded more than once.
     draws_reset: wgpu::Buffer,
+    /// Under temporal anti-aliasing (#356): each kept blade's tilt at the frame before's time,
+    /// the near ones from 0, the far ones from `far_tilts`, a 256-byte boundary.
+    previous_tilts: Option<wgpu::Buffer>,
+    far_tilts: u32,
     place_group: Option<wgpu::BindGroup>,
     draw_groups: Option<[wgpu::BindGroup; 2]>,
     /// The world and its grass buffers' serial the groups were built for.
@@ -326,6 +342,8 @@ impl GrassFrame {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }),
+            previous_tilts: None,
+            far_tilts: near_capacity.next_multiple_of(64),
             near_capacity,
             far_capacity,
             draws_reset: wgpu::util::DeviceExt::create_buffer_init(
@@ -364,6 +382,7 @@ impl GrassFrame {
             + self.jobs.buffer.size()
             + self.blades.size()
             + self.draws.size()
+            + self.previous_tilts.as_ref().map_or(0, wgpu::Buffer::size)
     }
 
     pub(super) fn encode_place(
@@ -389,10 +408,16 @@ impl GrassFrame {
         pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
     }
 
-    /// The near and far blades, in the main pass's opaque part (groups 0 and 1 bound).
-    pub(super) fn draw<'r>(&'r self, pass: &mut TrackedPass<'_, 'r, '_>, renderer: &'r Renderer) {
+    /// The near and far blades, in the main pass's opaque part (groups 0 and 1 bound), drawn
+    /// into its `targets`.
+    pub(super) fn draw<'r>(
+        &'r self,
+        pass: &mut TrackedPass<'_, 'r, '_>,
+        renderer: &'r Renderer,
+        targets: MainTargets,
+    ) {
         let p = renderer.grass_pipelines();
-        let pipelines = p.draws(renderer);
+        let pipelines = p.draws(renderer, targets);
         let groups = self.draw_groups.as_ref().expect("prepared");
         for (k, (pipeline, indices)) in pipelines
             .iter()
@@ -439,6 +464,7 @@ fn box_in(planes: &[Vec4; 5], min: Vec3, max: Vec3) -> bool {
 impl Renderer {
     /// The frame's grass (#298): culls the world's tiles, lists the jobs of the visible ones and
     /// writes the placement's uniforms; drops the viewport's grass state when there is none.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_grass(
         &self,
         viewport: &mut Viewport,
@@ -447,6 +473,7 @@ impl Renderer {
         eye: Vec3,
         time: f32,
         fov_y: f32,
+        previous_time: Option<f32>,
     ) {
         let store = world.grass();
         let Some(view) = viewport.grass_view.filter(|_| !store.is_empty()) else {
@@ -463,6 +490,18 @@ impl Renderer {
             viewport.work.allocations += 1;
         }
         let frame = viewport.grass.as_mut().expect("just made");
+        // Temporal anti-aliasing (#356): the blades' tilts the frame before, while it is on.
+        if previous_time.is_some() != frame.previous_tilts.is_some() {
+            frame.previous_tilts = previous_time.map(|_| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("grass previous tilts"),
+                    size: u64::from(frame.far_tilts + frame.far_capacity) * 4,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                })
+            });
+            frame.place_group = None;
+        }
         let planes = frustum_planes(clip_from_world);
         let tallest = store.tallest();
         frame.jobs_cpu.clear();
@@ -532,6 +571,7 @@ impl Renderer {
         queue.write_buffer(&frame.jobs.buffer, 0, bytemuck::cast_slice(&frame.jobs_cpu));
         let (wind, mut wind_gust) = crate::wind::frame_fields(viewport.wind);
         wind_gust.z = 2.0 * (0.5 * fov_y).tan() / viewport.render_height.max(1) as f32;
+        wind_gust.w = previous_time.unwrap_or(0.0);
         queue.write_buffer(
             &frame.frame_buffer,
             0,
@@ -545,7 +585,11 @@ impl Renderer {
                     frame.jobs_cpu.len() as u32,
                     frame.near_capacity,
                     frame.far_capacity,
-                    0,
+                    if frame.previous_tilts.is_some() {
+                        frame.far_tilts
+                    } else {
+                        0
+                    },
                 ],
             }),
         );
@@ -598,9 +642,21 @@ impl Renderer {
                         binding: 6,
                         resource: whole(&frame.draws),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: whole(frame.previous_tilts.as_ref().unwrap_or(&self.no_previous)),
+                    },
                 ],
             }));
-            let list = |offset: u64, blades: u32| {
+            let tilts = |offset: u32, blades: u32| match &frame.previous_tilts {
+                Some(buffer) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer,
+                    offset: u64::from(offset) * 4,
+                    size: wgpu::BufferSize::new(u64::from(blades) * 4),
+                }),
+                None => whole(&self.no_previous),
+            };
+            let list = |offset: u64, blades: u32, tilts: wgpu::BindingResource<'_>| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("grass draw"),
                     layout: &p.draw_layout,
@@ -625,14 +681,19 @@ impl Renderer {
                             binding: 3,
                             resource: whole(&frame.draws),
                         },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: tilts,
+                        },
                     ],
                 })
             };
             frame.draw_groups = Some([
-                list(0, frame.near_capacity),
+                list(0, frame.near_capacity, tilts(0, frame.near_capacity)),
                 list(
                     u64::from(frame.near_capacity) * BLADE_BYTES,
                     frame.far_capacity,
+                    tilts(frame.far_tilts, frame.far_capacity),
                 ),
             ]);
             frame.bound = bound;
@@ -688,20 +749,20 @@ impl Renderer {
 }
 
 impl Renderer {
-    /// Compiles the grass's placement and blade pipelines if they are not yet (`Warmup::grass`);
-    /// how many it compiled.
-    pub(super) fn warm_up_grass(&self) -> usize {
+    /// Compiles the grass's placement and blade pipelines into the main pass's `targets` if
+    /// they are not yet (`Warmup::grass`); how many it compiled.
+    pub(super) fn warm_up_grass(&self, targets: MainTargets) -> usize {
         let fresh = self.grass_pipelines.get().is_none();
         let p = self.grass_pipelines();
-        let drawn = p.draws.get().is_some();
-        p.draws(self);
-        usize::from(fresh) + if drawn { 0 } else { 2 }
+        let drawn = p.draws.built().count();
+        p.draws(self, targets);
+        usize::from(fresh) + 2 * (p.draws.built().count() - drawn)
     }
 
     /// How many grass pipelines are compiled.
     pub(super) fn grass_compiled(&self) -> usize {
         self.grass_pipelines
             .get()
-            .map_or(0, |p| 1 + if p.draws.get().is_some() { 2 } else { 0 })
+            .map_or(0, |p| 1 + 2 * p.draws.built().count())
     }
 }

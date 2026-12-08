@@ -71,6 +71,7 @@ fn instance(mesh: MeshId, material: MaterialId, m: Mat4, appearance: Appearance)
         skin: None,
         shadow: Default::default(),
         appearance,
+        previous_world_from_local: None,
     }
 }
 

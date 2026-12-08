@@ -47,7 +47,17 @@ impl Renderer {
         let aspect = viewport.width as f32 / viewport.height as f32;
         let cam = &scene.camera;
         let view_from_world = look_at(cam.eye, cam.target);
-        let clip_from_view = perspective_infinite_reverse(cam.fov_y, aspect, cam.near);
+        let unjittered_clip_from_view = perspective_infinite_reverse(cam.fov_y, aspect, cam.near);
+        // Temporal anti-aliasing (#356) moves the projection by a sub-pixel offset each frame;
+        // everything the camera draws sees it jittered, motion vectors measure without it.
+        let clip_from_view = match &viewport.taa {
+            Some(t) => super::taa::jitter_projection(
+                unjittered_clip_from_view,
+                t.jitter(),
+                (viewport.render_width, viewport.render_height),
+            ),
+            None => unjittered_clip_from_view,
+        };
 
         let shadows = scene.sun.and_then(|s| s.shadows.map(|cfg| (s, cfg)));
         let world_from_view = view_from_world.inverse();
@@ -103,6 +113,14 @@ impl Renderer {
             moon_first,
             viewport.water_effects,
         );
+        if let Some(t) = &mut viewport.taa {
+            t.begin_frame(
+                &mut frame,
+                unjittered_clip_from_view * view_from_world,
+                cam.eye,
+                scene.time,
+            );
+        }
         (frame.wind, frame.wind_gust) = crate::wind::frame_fields(viewport.wind);
         let fog = crate::height_fog::frame_fields(viewport.height_fog.as_ref());
         frame.height_fog_color = fog.color;
@@ -339,6 +357,7 @@ impl Renderer {
                     * Mat4::from_mat3(looking_to(cam.target - cam.eye, Vec3::Y)),
                 clip_from_view,
                 &viewport.targets.depth_view,
+                viewport.targets.samples,
             );
             // The sky's aerial perspective over the water reflections (#272).
             if let Some(r) = &mut viewport.reflections
@@ -393,6 +412,14 @@ impl Renderer {
                             binding: 5,
                             resource: wgpu::BindingResource::Sampler(&self.mist_grid_sampler),
                         },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: viewport
+                                .taa
+                                .as_ref()
+                                .map_or(&self.no_previous, |t| &t.previous_rows.buffer)
+                                .as_entire_binding(),
+                        },
                     ],
                 }),
             );
@@ -419,6 +446,10 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 5,
                     resource: wgpu::BindingResource::Sampler(&self.mist_grid_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: self.no_previous.as_entire_binding(),
                 },
             ];
             for k in 0..r.planes.len() {
@@ -481,6 +512,7 @@ impl Renderer {
             world_from_view,
             cam.near,
             &viewport.targets.depth_view,
+            viewport.targets.samples,
             viewport.water_volume.as_ref(),
         );
         self.prepare_grass(
@@ -490,8 +522,23 @@ impl Renderer {
             cam.eye,
             scene.time,
             cam.fov_y,
+            viewport
+                .taa
+                .as_ref()
+                .map(super::taa::TemporalState::previous_time),
         );
         prepare_overlay(viewport, device, queue, &scene.overlay);
+        // Temporal anti-aliasing (#356): the resolve's uniform and groups; the main pass
+        // snapshots its opaque scene for the reactive mask where something blends over it.
+        if let Some(t) = &mut viewport.taa {
+            let blends = viewport.draws[viewport.main_draws.clone()]
+                .iter()
+                .any(|d| d.phase >= Phase::Water)
+                || viewport.particles.drawing()
+                || viewport.underwater.is_some();
+            t.prepare_resolve(self, &viewport.targets, t.settings.reactive && blends);
+            t.end_frame();
+        }
         let c = scene.clear_color;
         viewport.clear_color = wgpu::Color {
             r: c.x.into(),
@@ -512,7 +559,7 @@ impl Renderer {
         {
             let group = self.lighting_group_with(
                 viewport,
-                &self.water_lighting_layout,
+                self.water_lighting_layout(viewport.targets.samples),
                 "underwater lighting",
                 &[
                     wgpu::BindGroupEntry {
@@ -546,28 +593,39 @@ impl Renderer {
             viewport.water = None;
             return;
         }
+        if viewport.water.is_none()
+            && let Some(t) = &viewport.targets.taa
+        {
+            // Under temporal anti-aliasing the opaque scene behind the water is its snapshot
+            // (#356).
+            viewport.water = Some(WaterTargets {
+                scene_color: t.opaque_view.clone(),
+                scene_color_texture: t.opaque_texture.clone(),
+                lighting_group: None,
+            });
+        }
         if viewport.water.is_none() {
-            let scene_color = self
-                .device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("scene colour behind water"),
-                    size: wgpu::Extent3d {
-                        width: viewport.render_width,
-                        height: viewport.render_height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: HDR_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default());
+            let scene_color_texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("scene colour behind water"),
+                size: wgpu::Extent3d {
+                    width: viewport.render_width,
+                    height: viewport.render_height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HDR_FORMAT,
+                // Resolved into under MSAA, copied into without (#356).
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
             viewport.work.allocations += 1;
             viewport.water = Some(WaterTargets {
-                scene_color,
+                scene_color: scene_color_texture.create_view(&Default::default()),
+                scene_color_texture,
                 lighting_group: None,
             });
         }
@@ -575,7 +633,7 @@ impl Renderer {
         if lighting_dirty || water.lighting_group.is_none() {
             let group = self.lighting_group_with(
                 viewport,
-                &self.water_lighting_layout,
+                self.water_lighting_layout(viewport.targets.samples),
                 "water lighting",
                 &[
                     wgpu::BindGroupEntry {
@@ -828,6 +886,11 @@ fn frame_uniform(
         world_from_clip: clip_from_world.inverse(),
         shafts: Vec4::ZERO,
         ao_clip_from_world: Mat4::ZERO,
+        // Without temporal anti-aliasing, as if the camera and every instance stood still.
+        unjittered_clip_from_world: clip_from_world,
+        previous_clip_from_world: clip_from_world,
+        temporal: Vec4::new(scene.time, 0.0, 0.0, 0.0),
+        previous_eye: scene.camera.eye.extend(1.0),
     }
 }
 
@@ -1347,6 +1410,38 @@ fn write_instances(
 
     if joints.is_empty() {
         joints.push(Mat4::IDENTITY);
+    }
+    // Temporal anti-aliasing (#356): where the instances and skins were the frame before, the
+    // skins' palettes then after this frame's in the joint buffer.
+    if let Some(t) = &mut viewport.taa {
+        let moved = viewport.retained.take_moves();
+        let listed: Vec<Option<Mat4>> = instances
+            .iter()
+            .map(|i| {
+                i.previous_world_from_local
+                    .map(|m| world.mesh(i.mesh).compact.map_or(m, |q| m * q))
+            })
+            .collect();
+        let previous_joints = joints.len() as u32;
+        if t.write_previous(
+            device,
+            queue,
+            viewport.instance_rows,
+            &moved,
+            first_listed,
+            &listed,
+            &skin_offsets,
+            &mut joints,
+            |skin| world.skin(skin).to_vec(),
+        ) {
+            viewport.frame_group = None;
+        }
+        // The frame uniform, written before the joints were known, learns where they start.
+        queue.write_buffer(
+            &viewport.frame_buffer,
+            (std::mem::offset_of!(FrameUniform, previous_eye) + 12) as u64,
+            &previous_joints.to_le_bytes(),
+        );
     }
     if write_growable(
         &mut viewport.joint_buffer,

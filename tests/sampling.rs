@@ -343,6 +343,7 @@ impl Bench {
                 skin: None,
                 shadow: Default::default(),
                 appearance: Default::default(),
+                previous_world_from_local: None,
             })
             .collect();
         self.gpu

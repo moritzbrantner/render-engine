@@ -88,6 +88,7 @@ fn centre_by(
                 skin: None,
                 shadow: Default::default(),
                 appearance: Default::default(),
+                previous_world_from_local: None,
             }],
         )
         .unwrap();
@@ -232,6 +233,7 @@ fn the_mist_grid_draws_the_frame_as_each_fragment_would() {
         skin: None,
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     };
     let mut instances = vec![instance(plane, Mat4::IDENTITY)];
     for (i, z) in [-4.0f32, -9.0, -15.0, -24.0, -40.0, -70.0]

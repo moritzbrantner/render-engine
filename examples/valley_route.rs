@@ -382,6 +382,7 @@ impl TimedPath for ValleyPath<'_> {
                 skin: None,
                 shadow: ShadowCasting::ALL,
                 appearance: Default::default(),
+                previous_world_from_local: None,
             })
             .collect()
     }

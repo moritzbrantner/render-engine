@@ -21,8 +21,9 @@ and GPU frame time. See [technical decisions](docs/technical-decisions.md).
   linear colour), so each scenario has an exact Bevy counterpart.
 - **wgpu renderer:** cascaded sun shadows (Bevy's cascade fitting and defaults: up to 4
   cascades with blended overlap, Gaussian 13-tap or hardware 2×2 PCF filtering) and a forward
-  PBR pass (Filament/Bevy BRDF, 4× MSAA) into an `Rgba16Float` HDR target, then a tone-mapping
-  pass with Bevy's operators and LUTs (Tony McMapface by default, AgX, ACES fitted). Image-based
+  PBR pass (Filament/Bevy BRDF, 4× MSAA, or one sample under Bevy's temporal anti-aliasing:
+  jitter, motion vectors and its history resolve, #356) into an `Rgba16Float` HDR target, then a
+  tone-mapping pass with Bevy's operators and LUTs (Tony McMapface by default, AgX, ACES fitted). Image-based
   ambient light from prefiltered cube maps and Bevy's distance fog (linear, exponential,
   exponential squared, atmospheric, with shadowed sun inscattering). Point and spot lights
   (Bevy's range window, sphere-light specular and cone falloff) in a plain forward loop, with

@@ -85,6 +85,7 @@ fn main() {
         skin: None,
         shadow: ShadowCasting::ALL,
         appearance: Default::default(),
+        previous_world_from_local: None,
     }];
     let views = views::views(levels);
     let (cpu, on_gpu) = (CutSelection::Cpu, CutSelection::Gpu);

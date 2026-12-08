@@ -182,10 +182,16 @@ one before it (25 to 61 m) the full detail casts the next level's cards and bark
 
 ```sh
 bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow surface-detail
-cargo run --release --example vegetation -- [--time] [--stability] [--quality medium|low] [--pose meadow] [--mode after]
+cargo run --release --example vegetation -- [--time] [--stability] [--quality medium|low] [--pose meadow] [--mode after] [--aa taa|taa-msaa]
 cargo run --release --example vegetation -- --record meadow   # 4 s of wind at 30 fps
 cargo run --release --example vegetation -- --maps            # worldgen's coverage, soil and canopy
 ```
+
+`--aa taa` renders with temporal anti-aliasing and MSAA off (`taa-msaa` over MSAA; #356,
+[temporal anti-aliasing](temporal-anti-aliasing.md)), each still after 128 frames at its pose, into
+`<pose>.<mode>.taa.png` and `report.taa.json`. Since #356 `--stability` averages eight
+consecutive quarter-pixel turns of a slow pan rather than one, so the history's part shows; under
+MSAA the numbers are the single turn's within 0.03.
 
 ### Before and after
 

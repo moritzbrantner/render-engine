@@ -595,6 +595,7 @@ pub fn upload(
             skin: o.skin.map(|i| skins[i]),
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         })
         .collect();
     (world, instances, textures)

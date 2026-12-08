@@ -204,6 +204,7 @@ fn main() {
         skin: None,
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     };
     let mut frames: [Vec<Vec<u8>>; 3] = Default::default();
     for f in 0..FRAMES {

@@ -48,6 +48,7 @@ pub async fn run(frames: u32, levels: u32) -> Result<String, JsValue> {
         skin: None,
         shadow: ShadowCasting::ALL,
         appearance: Default::default(),
+        previous_world_from_local: None,
     }];
     let gpu_cut_refused = Viewport::new(renderer, 16, 16)
         .set_cut_selection(renderer, CutSelection::Gpu)

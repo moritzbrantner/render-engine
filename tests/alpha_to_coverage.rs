@@ -117,6 +117,7 @@ fn coverage_softens_the_cut_out_edge() {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         };
         gpu.render(viewport, &world, &scene(), &[instance])
             .unwrap()

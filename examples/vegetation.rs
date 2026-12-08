@@ -18,6 +18,7 @@
 //! cargo run --release --example vegetation -- --time             # + GPU and CPU timing per pose
 //! cargo run --release --example vegetation -- --record meadow    # wind frames (after)
 //! cargo run --release --example vegetation -- --stability        # sub-pixel shimmer per pose
+//! cargo run --release --example vegetation -- --aa taa             # temporal anti-aliasing (#356)
 //! cargo run --release --example vegetation -- --quality medium   # a profile's grass view
 //! cargo run --release --example vegetation -- --no-crown --no-proxies   # after, without #342
 //! ```
@@ -36,7 +37,7 @@ use render_engine::{
         AlphaMode, Axis, FoliageVolume, HexTiling, MacroVariation, Mapping, Sampler, Sampling,
         StandardMaterial, Stochastic, TextureData,
     },
-    renderer::Viewport,
+    renderer::{Msaa, TemporalAntiAliasing, Viewport},
     scene::*,
     wind::Wind,
     world::{Appearance, Instance, MaterialId, MeshId, ShadowCasting, TextureId, World},
@@ -395,6 +396,7 @@ impl Bench {
                 skin: None,
                 shadow: Default::default(),
                 appearance: Default::default(),
+                previous_world_from_local: None,
             });
         }
         let root = Path::new("target/kits");
@@ -594,6 +596,7 @@ impl Bench {
                         },
                         fade,
                     },
+                    previous_world_from_local: None,
                 });
             }
         };
@@ -787,6 +790,65 @@ fn configure(viewport: &mut Viewport, mode: Mode, view: GrassView, wind: bool) {
     viewport.set_wind((wind && mode == Mode::After).then_some(Wind::default()));
 }
 
+/// The anti-aliasing a run renders with (`--aa`, #356): the main pass's 4× MSAA (`msaa`, the
+/// default), temporal anti-aliasing without it (`taa`, Bevy's configuration) or over it
+/// (`taa-msaa`).
+#[derive(Clone, Copy, PartialEq)]
+enum Aa {
+    Msaa,
+    Taa,
+    TaaMsaa,
+}
+
+impl Aa {
+    fn parse(s: Option<&str>) -> Self {
+        match s {
+            None | Some("msaa") => Aa::Msaa,
+            Some("taa") => Aa::Taa,
+            Some("taa-msaa") => Aa::TaaMsaa,
+            Some(other) => panic!("--aa {other}: msaa, taa or taa-msaa"),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Aa::Msaa => "msaa",
+            Aa::Taa => "taa",
+            Aa::TaaMsaa => "taa-msaa",
+        }
+    }
+
+    /// What the run's files add to their names: nothing for MSAA, as before.
+    fn suffix(self) -> String {
+        match self {
+            Aa::Msaa => String::new(),
+            _ => format!(".{}", self.name()),
+        }
+    }
+
+    fn apply(self, viewport: &mut Viewport, renderer: &render_engine::renderer::Renderer) {
+        viewport.set_msaa(
+            renderer,
+            if self == Aa::Taa {
+                Msaa::Off
+            } else {
+                Msaa::Sample4
+            },
+        );
+        viewport.set_temporal_anti_aliasing(
+            renderer,
+            (self != Aa::Msaa).then_some(TemporalAntiAliasing::DEFAULT),
+        );
+    }
+
+    /// Frames drawn at a still pose before the one that counts: temporal anti-aliasing's history
+    /// settling (its blend falls to 1.5 % within a few frames, so the first frame's share is
+    /// below 15 % after 128).
+    fn settle(self) -> usize {
+        if self == Aa::Msaa { 0 } else { 128 }
+    }
+}
+
 /// The CPU time of `prepare` and `encode` (ms per frame) and the submit's.
 fn cpu_ms(
     gpu: &Headless,
@@ -896,32 +958,51 @@ fn overdraw(
     Some((per_pixel(words[0] + words[1]), per_pixel(words[2])))
 }
 
-/// Mean 8-bit channel difference between a frame and the same frame with the camera turned by a
-/// quarter pixel: how much the vegetation shimmers under the smallest motion.
+/// How much the vegetation shimmers under the smallest motion: the mean 8-bit channel difference
+/// between consecutive frames of a slow pan, the camera turning by a quarter pixel a frame, over
+/// `PAN` frames (`aa`'s history settled at the pose first). Without temporal anti-aliasing each
+/// pair is the frame and the same frame turned by a quarter pixel, as this metric was before
+/// (#298).
 fn shimmer(
     gpu: &Headless,
     viewport: &mut Viewport,
     b: &Bench,
     pose: &Pose,
     instances: &[Instance],
+    aa: Aa,
 ) -> f64 {
+    const PAN: usize = 8;
     let s = scene(pose, 0.0);
-    let a = gpu.render(viewport, &b.world, &s, instances).unwrap().rgba;
     let forward = (pose.target - pose.eye).normalize();
     let right = forward.cross(Vec3::Y).normalize();
     let pixel = 2.0 * (s.camera.fov_y * 0.5).tan() / HEIGHT as f32;
     let distance = (pose.target - pose.eye).length();
-    let mut moved = s.clone();
-    moved.camera.target += right * (0.25 * pixel * distance);
-    let c = gpu
-        .render(viewport, &b.world, &moved, instances)
-        .unwrap()
-        .rgba;
-    a.iter()
-        .zip(&c)
-        .map(|(x, y)| f64::from(x.abs_diff(*y)))
+    viewport.reset_temporal_history();
+    for _ in 0..aa.settle() {
+        gpu.render(viewport, &b.world, &s, instances).unwrap();
+    }
+    let mut frames = Vec::with_capacity(PAN + 1);
+    for k in 0..=PAN {
+        let mut moved = s.clone();
+        moved.camera.target += right * (0.25 * k as f32 * pixel * distance);
+        frames.push(
+            gpu.render(viewport, &b.world, &moved, instances)
+                .unwrap()
+                .rgba,
+        );
+    }
+    frames
+        .windows(2)
+        .map(|pair| {
+            pair[0]
+                .iter()
+                .zip(&pair[1])
+                .map(|(x, y)| f64::from(x.abs_diff(*y)))
+                .sum::<f64>()
+                / pair[0].len() as f64
+        })
         .sum::<f64>()
-        / a.len() as f64
+        / PAN as f64
 }
 
 fn main() {
@@ -959,6 +1040,9 @@ fn main() {
         bench.patches.len()
     );
     let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    let aa = Aa::parse(value("--aa").as_deref());
+    aa.apply(&mut viewport, gpu.renderer());
+    let suffix = aa.suffix();
     let mut report = Vec::new();
 
     if flag("--maps") {
@@ -1011,7 +1095,12 @@ fn main() {
             .expect("a pose");
         configure(&mut viewport, Mode::After, view, true);
         let instances = bench.instances(Mode::After, pose.eye);
-        let dir = out.join(format!("record-{name}"));
+        let dir = out.join(format!("record-{name}{suffix}"));
+        // Temporal anti-aliasing's history settled at the first frame (#356).
+        for _ in 0..aa.settle() {
+            gpu.render(&mut viewport, &bench.world, &scene(&pose, 0.0), &instances)
+                .unwrap();
+        }
         for k in 0..120 {
             let frame = gpu
                 .render(
@@ -1035,12 +1124,18 @@ fn main() {
             configure(&mut viewport, mode, view, true);
             let instances = bench.instances(mode, pose.eye);
             let s = scene(&pose, 1.5);
+            // A new pose is a camera cut; temporal anti-aliasing settles at it (#356).
+            viewport.reset_temporal_history();
+            for _ in 0..aa.settle() {
+                gpu.render(&mut viewport, &bench.world, &s, &instances)
+                    .unwrap();
+            }
             let frame = gpu
                 .render(&mut viewport, &bench.world, &s, &instances)
                 .unwrap();
             save(
                 &frame,
-                &out.join(format!("{}.{}.png", pose.name, mode.name())),
+                &out.join(format!("{}.{}{suffix}.png", pose.name, mode.name())),
             );
             let counts = pollster::block_on(gpu.renderer().read_grass_counts(&viewport));
             let work = viewport.grass_work();
@@ -1048,6 +1143,7 @@ fn main() {
                 "pose": pose.name,
                 "about": pose.about,
                 "mode": mode.name(),
+                "aa": aa.name(),
                 "instances": instances.len(),
                 "grass": {
                     "tiles": work.tiles,
@@ -1094,6 +1190,8 @@ fn main() {
                         "grass_place": per_pass("grass"),
                         "lit_opaque": per_pass("lit opaque"),
                         "shadows": per_pass("shadow"),
+                        // Temporal anti-aliasing's resolve (#356; 0 without).
+                        "taa": per_pass("taa"),
                     });
                 }
                 // The grass's whole cost: the same frame without it (the blades draw inside
@@ -1126,14 +1224,15 @@ fn main() {
             }
             if flag("--stability") {
                 configure(&mut viewport, mode, view, false);
-                entry["shimmer"] = json!(shimmer(&gpu, &mut viewport, &bench, &pose, &instances));
+                entry["shimmer"] =
+                    json!(shimmer(&gpu, &mut viewport, &bench, &pose, &instances, aa));
             }
             println!("{entry}");
             report.push(entry);
         }
     }
     std::fs::write(
-        out.join("report.json"),
+        out.join(format!("report{suffix}.json")),
         serde_json::to_string_pretty(&Json::Array(report)).unwrap(),
     )
     .unwrap();

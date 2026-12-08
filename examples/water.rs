@@ -578,6 +578,7 @@ fn main() {
                 skin: None,
                 shadow: Default::default(),
                 appearance: Default::default(),
+                previous_world_from_local: None,
             })
             .collect()
     };
@@ -640,6 +641,7 @@ fn main() {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         });
     }
     let particle_emitter = |blend, lighting| render_engine::particles::Emitter {
@@ -773,6 +775,7 @@ fn main() {
         skin: None,
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     };
     let tree = |ground: Vec3, size: f32| {
         [

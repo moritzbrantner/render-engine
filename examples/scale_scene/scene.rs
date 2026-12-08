@@ -74,6 +74,7 @@ pub fn build_with(world: &mut World, scenery: u32) -> Built {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         });
     }
     let to_sun = Vec3::new(-0.3, 1.0, 0.4).normalize();
@@ -138,6 +139,7 @@ impl Built {
                     skin: None,
                     shadow: Default::default(),
                     appearance: Default::default(),
+                    previous_world_from_local: None,
                 }
             })
             .collect()

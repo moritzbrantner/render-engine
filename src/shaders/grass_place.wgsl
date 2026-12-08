@@ -14,9 +14,11 @@ struct GrassFrame {
     view: vec4<f32>,
     // The wind (#273): x, z of its direction, strength, gust strength.
     wind: vec4<f32>,
-    // x: gust spacing (m), y: gust speed (m/s), z: a pixel's width per metre of distance.
+    // x: gust spacing (m), y: gust speed (m/s), z: a pixel's width per metre of distance, w: the
+    // frame before's `Scene::time` (s) under temporal anti-aliasing (#356).
     wind_gust: vec4<f32>,
-    // x: jobs, y: near capacity, z: far capacity (blades).
+    // x: jobs, y: near capacity, z: far capacity (blades), w: under temporal anti-aliasing (#356)
+    // where the far blades' previous tilts start in `previous_tilts` (0 without).
     counts: vec4<u32>,
 }
 
@@ -78,6 +80,19 @@ struct GrassBlade {
 // instance_count, first_index, base_vertex, first_instance` each, an instance per batch of
 // blades; then the near and far blade counts (10, 11).
 @group(0) @binding(6) var<storage, read_write> draws: array<atomic<u32>, 12>;
+// Under temporal anti-aliasing (#356): each kept blade's tilt at the frame before's time (f16
+// x, z), the near ones from 0, the far ones from `gf.counts.w`, for its motion vectors.
+@group(0) @binding(7) var<storage, read_write> previous_tilts: array<u32>;
+
+// The wind's bend of a blade standing at `p` at `time` (#273: the gust field there and the
+// blade's own sway and flick, `bh` and `phase` its own), and the gust.
+fn blade_bend(p: vec2<f32>, time: f32, bh: vec3<f32>, phase: f32, stiffness: f32) -> vec2<f32> {
+    let gust = wind_gust_at(p, time, gf.wind.xy, gf.wind_gust.x, gf.wind_gust.y);
+    let strength = gf.wind.z * (1.0 + gf.wind.w * gust);
+    let sway = 0.75 + 0.25 * sin(time * 1.3 * (0.8 + 0.4 * bh.z) + phase);
+    let flick = 0.08 * sin(time * (3.1 + 1.7 * bh.x) + 2.3 * phase);
+    return vec2(strength * (0.55 * sway + flick) / max(stiffness, 0.05), gust);
+}
 
 const NEAR_BATCH: u32 = 4096u;
 const FAR_BATCH: u32 = 8192u;
@@ -389,16 +404,17 @@ fn place(
 
     // The wind (#273): the gust field at the root and each blade's own sway and flick.
     var tilt = facing * lean;
+    var previous_tilt = tilt;
     var gust = 0.0;
     if (gf.wind.z > 0.0) {
-        let time = gf.eye.w;
-        gust = wind_gust_at(p, time, gf.wind.xy, gf.wind_gust.x, gf.wind_gust.y);
-        let strength = gf.wind.z * (1.0 + gf.wind.w * gust);
         let phase = (bh.z + u.x) * 6.283185307179586;
-        let sway = 0.75 + 0.25 * sin(time * 1.3 * (0.8 + 0.4 * bh.z) + phase);
-        let flick = 0.08 * sin(time * (3.1 + 1.7 * bh.x) + 2.3 * phase);
-        let bend = strength * (0.55 * sway + flick) / max(sp.surface.z, 0.05);
-        tilt += gf.wind.xy * min(bend, 1.2);
+        let bend = blade_bend(p, gf.eye.w, bh, phase, sp.surface.z);
+        gust = bend.y;
+        tilt += gf.wind.xy * min(bend.x, 1.2);
+        if (gf.counts.w != 0u) {
+            let before = blade_bend(p, gf.wind_gust.w, bh, phase, sp.surface.z);
+            previous_tilt += gf.wind.xy * min(before.x, 1.2);
+        }
     }
 
     let n = tile_normal(tile, at);
@@ -434,4 +450,7 @@ fn place(
         atomicMax(&draws[select(6u, 1u, near)], index / batch + 1u);
     }
     blades[select(gf.counts.y + index, index, near)] = blade;
+    if (gf.counts.w != 0u) {
+        previous_tilts[select(gf.counts.w + index, index, near)] = pack2x16float(previous_tilt);
+    }
 }

@@ -81,6 +81,7 @@ fn frame(gpu: &Headless, scene: &Scene, planes: &[Mat4], shafts: LightShafts) ->
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         })
         .collect();
     gpu.render(&mut viewport, &world, scene, &instances)

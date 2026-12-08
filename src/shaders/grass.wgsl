@@ -73,6 +73,91 @@ fn grass_sun_at(p: vec3<f32>, L: vec3<f32>) -> vec3<f32> {
     return color;
 }
 
+// A blade's shape at one of its vertices (#298), its plane turned a little to `eye`; temporal
+// anti-aliasing (#356) shapes it again for the frame before, at that frame's eye and tilt.
+struct GrassShape {
+    world: vec3<f32>,
+    spine: vec3<f32>,
+    // The spine's unit tangent and the blade's unit side, across its plane.
+    tangent: vec3<f32>,
+    side: vec3<f32>,
+    // Along the blade (0 root, 1 tip) and across it (−1, 1, 0 at the tip).
+    t: f32,
+    across: f32,
+}
+
+fn grass_shape(
+    root: vec3<f32>,
+    h: f32,
+    w: f32,
+    facing: vec2<f32>,
+    tilt: vec2<f32>,
+    curvature: f32,
+    morph: f32,
+    eye: vec3<f32>,
+    vertex: u32,
+    segments: u32,
+) -> GrassShape {
+    let to_eye = eye - root;
+    // Blades seen edge-on turn their plane a little to the camera (Ghost of Tsushima), so the
+    // sward stays full from every side; the lean keeps its direction.
+    var view = to_eye.xz;
+    if (dot(view, view) < 1e-8) {
+        view = facing;
+    }
+    view = normalize(view);
+    let facing_view = dot(facing, view);
+    let edge_on = 1.0 - abs(facing_view);
+    let turned = normalize(facing + view * (select(-1.0, 1.0, facing_view >= 0.0) * 0.6 * edge_on));
+    let side = vec3(-turned.y, 0.0, turned.x);
+
+    // The spine: a quadratic Bezier rising from the root at the base lean and curving over to
+    // the tip's, scaled to the blade's length.
+    let lean = length(tilt);
+    var dir = facing;
+    if (lean > 1e-4) {
+        dir = tilt / lean;
+    }
+    let a_base = min(lean, 1.35) * (1.0 - 0.7 * curvature);
+    let a_tip = min(min(lean, 1.35) * (1.0 + 0.6 * curvature) + 0.25 * curvature, 1.6);
+    let base_dir = vec3(dir.x * sin(a_base), cos(a_base), dir.y * sin(a_base));
+    let tip_dir = vec3(dir.x * sin(a_tip), cos(a_tip), dir.y * sin(a_tip));
+    var p1 = base_dir * (0.5 * h);
+    var p2 = p1 + tip_dir * (0.5 * h);
+    // Jahrmann and Wimmer's length estimate of a quadratic Bezier.
+    let estimate = (2.0 * length(p2) + length(p1) + length(p2 - p1)) / 3.0;
+    let scale = h / max(estimate, 1e-6);
+    p1 = root + p1 * scale;
+    p2 = root + p2 * scale;
+
+    var t = 1.0;
+    var across = 0.0;
+    if (vertex < 2u * segments) {
+        t = f32(vertex / 2u) / f32(segments);
+        across = select(-1.0, 1.0, (vertex & 1u) == 1u);
+    }
+    var spine = grass_bezier(root, p1, p2, t);
+    var width = grass_width(t);
+    if (segments > 3u && morph > 0.0) {
+        // Near the switch, the 7-segment blade folds onto the 3-segment one.
+        let j = min(floor(t * 3.0), 2.0);
+        let s = t * 3.0 - j;
+        let a = grass_bezier(root, p1, p2, j / 3.0);
+        let c = grass_bezier(root, p1, p2, (j + 1.0) / 3.0);
+        spine = mix(spine, mix(a, c, s), morph);
+        width = mix(width, mix(grass_width(j / 3.0), grass_width((j + 1.0) / 3.0), s), morph);
+    }
+    let world = spine + side * (across * 0.5 * w * width);
+    var shape: GrassShape;
+    shape.world = world;
+    shape.spine = spine;
+    shape.tangent = normalize(2.0 * (1.0 - t) * (p1 - root) + 2.0 * t * (p2 - p1));
+    shape.side = side;
+    shape.t = t;
+    shape.across = across;
+    return shape;
+}
+
 fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
     let b = grass_blades[blade_index];
     let size = unpack2x16float(b.size);
@@ -108,57 +193,13 @@ fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
     }
     let to_eye = frame.eye.xyz - root;
     let distance = length(to_eye);
-    // Blades seen edge-on turn their plane a little to the camera (Ghost of Tsushima), so the
-    // sward stays full from every side; the lean keeps its direction.
-    var view = to_eye.xz;
-    if (dot(view, view) < 1e-8) {
-        view = facing;
-    }
-    view = normalize(view);
-    let facing_view = dot(facing, view);
-    let edge_on = 1.0 - abs(facing_view);
-    let turned = normalize(facing + view * (select(-1.0, 1.0, facing_view >= 0.0) * 0.6 * edge_on));
-    let side = vec3(-turned.y, 0.0, turned.x);
-
-    // The spine: a quadratic Bezier rising from the root at the base lean and curving over to
-    // the tip's, scaled to the blade's length.
-    let lean = length(tilt);
-    var dir = facing;
-    if (lean > 1e-4) {
-        dir = tilt / lean;
-    }
-    let curvature = sp.shape.z;
-    let a_base = min(lean, 1.35) * (1.0 - 0.7 * curvature);
-    let a_tip = min(min(lean, 1.35) * (1.0 + 0.6 * curvature) + 0.25 * curvature, 1.6);
-    let base_dir = vec3(dir.x * sin(a_base), cos(a_base), dir.y * sin(a_base));
-    let tip_dir = vec3(dir.x * sin(a_tip), cos(a_tip), dir.y * sin(a_tip));
-    var p1 = base_dir * (0.5 * h);
-    var p2 = p1 + tip_dir * (0.5 * h);
-    // Jahrmann and Wimmer's length estimate of a quadratic Bezier.
-    let estimate = (2.0 * length(p2) + length(p1) + length(p2 - p1)) / 3.0;
-    let scale = h / max(estimate, 1e-6);
-    p1 = root + p1 * scale;
-    p2 = root + p2 * scale;
-
-    var t = 1.0;
-    var across = 0.0;
-    if (vertex < 2u * segments) {
-        t = f32(vertex / 2u) / f32(segments);
-        across = select(-1.0, 1.0, (vertex & 1u) == 1u);
-    }
-    var spine = grass_bezier(root, p1, p2, t);
-    var width = grass_width(t);
-    if (segments > 3u && morph > 0.0) {
-        // Near the switch, the 7-segment blade folds onto the 3-segment one.
-        let j = min(floor(t * 3.0), 2.0);
-        let s = t * 3.0 - j;
-        let a = grass_bezier(root, p1, p2, j / 3.0);
-        let c = grass_bezier(root, p1, p2, (j + 1.0) / 3.0);
-        spine = mix(spine, mix(a, c, s), morph);
-        width = mix(width, mix(grass_width(j / 3.0), grass_width((j + 1.0) / 3.0), s), morph);
-    }
-    let world = spine + side * (across * 0.5 * w * width);
-    let tangent = normalize(2.0 * (1.0 - t) * (p1 - root) + 2.0 * t * (p2 - p1));
+    let shape = grass_shape(root, h, w, facing, tilt, sp.shape.z, morph, frame.eye.xyz, vertex, segments);
+    let t = shape.t;
+    let spine = shape.spine;
+    let side = shape.side;
+    let across = shape.across;
+    let world = shape.world;
+    let tangent = shape.tangent;
     // Rounded across the blade (Ghost of Tsushima): the normal turns towards each edge.
     let flat_normal = normalize(cross(tangent, side));
     let normal = normalize(flat_normal + side * (0.45 * across));

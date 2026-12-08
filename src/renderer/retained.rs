@@ -70,6 +70,9 @@ pub(super) struct RetainedDraw {
 pub(super) struct RetainedInstances {
     /// The world (its id) and its tick this copy was derived at; `None` before the first sync.
     synced: Option<(u64, u64)>,
+    /// Under temporal anti-aliasing (#356): the slots whose model matrix changed since the
+    /// moves were last taken, each with the matrix it had (as its row held it).
+    moves: Option<Vec<(u32, glam::Mat4)>>,
     /// Per slot: the instance's key (`view_z` unset), `None` for an empty slot.
     keys: Vec<Option<DrawKey>>,
     /// Per slot: the instance's row as written to the GPU (zeroed for an empty slot, so the
@@ -134,6 +137,18 @@ impl RetainedInstances {
     }
 
     /// Derives what the world changed since the last sync.
+    /// Records the slots whose model matrix changes from now on (`true`), or stops (#356).
+    pub(super) fn track_moves(&mut self, on: bool) {
+        if on != self.moves.is_some() {
+            self.moves = on.then(Vec::new);
+        }
+    }
+
+    /// The slots that moved since the last call, each with its model matrix before.
+    pub(super) fn take_moves(&mut self) -> Vec<(u32, glam::Mat4)> {
+        self.moves.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
     pub(super) fn sync(&mut self, world: &World) {
         let since = match self.synced {
             Some((id, tick)) if id == world.id() => {
@@ -143,8 +158,11 @@ impl RetainedInstances {
                 tick
             }
             _ => {
+                // A new world: nothing moved from where it was.
+                let moves = self.moves.take().map(|_| Vec::new());
                 *self = Self {
                     all_dirty: true,
+                    moves,
                     ..Self::default()
                 };
                 0
@@ -188,6 +206,14 @@ impl RetainedInstances {
                     } else {
                         NO_CELL
                     };
+                    // An instance that was there before and moved (#356).
+                    let before = self.data[slot as usize].world_from_local;
+                    if let Some(moves) = &mut self.moves
+                        && old.is_some()
+                        && before != data.world_from_local
+                    {
+                        moves.push((slot, before));
+                    }
                     let stays =
                         old.is_some_and(|a| a.same_draw(&key)) && cell == self.cells[slot as usize];
                     if !stays {

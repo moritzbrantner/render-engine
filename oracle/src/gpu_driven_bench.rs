@@ -517,6 +517,7 @@ fn validate_sequence(gpu: &Headless, out: &Path, failed: &mut bool) -> Vec<Value
         skin: None,
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     });
     let (mut cpu_view, mut gpu_view) = match pair(gpu, scenario.width, scenario.height) {
         Ok(p) => p,
