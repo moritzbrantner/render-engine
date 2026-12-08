@@ -7,6 +7,9 @@
 //! consumer has submitted it, and carry that frame's number, so a frame encoded but never
 //! submitted reads as no count rather than as hidden water. A plane with no count yet (new, or
 //! older than [`MAX_AGE`] frames) draws.
+//!
+//! Not on a browser's WebGPU (#317, [`Occlusion::supported`]): wgpu drops the pass's query
+//! set there, so every plane draws.
 
 use super::{DEPTH_FORMAT, HDR_FORMAT, Renderer, SAMPLE_COUNT};
 use glam::Vec3;
@@ -71,6 +74,14 @@ pub(super) struct Occlusion {
 const RESULT_BYTES: u64 = (QUERIES as u64 + 1) * 8;
 
 impl Occlusion {
+    /// Whether `device` can count: not on a browser's WebGPU (#317), where wgpu (30, and its
+    /// trunk in December 2026) never passes a render pass's `occlusion_query_set` on to the
+    /// browser, so every occlusion query would fail validation and void the frame's commands.
+    /// There every plane draws, as with `skip_hidden` off.
+    pub(super) fn supported(device: &wgpu::Device) -> bool {
+        device.adapter_info().backend != wgpu::Backend::BrowserWebGpu
+    }
+
     pub(super) fn new(device: &wgpu::Device) -> Self {
         let slots = (0..SLOTS)
             .map(|_| Slot {

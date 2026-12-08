@@ -3,7 +3,7 @@
 //
 //   node oracle/webgpu-smoke/run.mjs <out dir> <mode> <scenario> [key=value ...]
 //
-// Modes: render, present, time, particles, meshes (#116), probe, select. Writes <out>/<scenario>.<tag>.rgba (or
+// Modes: render, present, time, particles, meshes (#116), water (#317), probe, select. Writes <out>/<scenario>.<tag>.rgba (or
 // .png) and .json, where tag is webgpu (render, particles), select.<backend> (select: select.webgpu,
 // select.webgl2 or select.null when neither started) or the mode; SMOKE_TAG overrides it. A
 // particle run writes <scenario>.<capture>.<tag>.rgba per capture and the plate, and reads the

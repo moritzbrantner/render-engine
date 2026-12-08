@@ -4,8 +4,9 @@
 # scenarios (glTF and skinned content fetched by the page included) against Bevy, three of them
 # again with `Culling::GpuIndirect` and the clustered diagnostic (whose readbacks must match native),
 # the D9 particle scenarios by their tiers and counts against Bevy, and soft particles against
-# native render-engine. CI runs it in Playwright's Firefox on lavapipe, the oracle's own adapter;
-# scripts/browser-hardware.sh in Chromium and Firefox on the GPU.
+# native render-engine, and water reflections with `skip_hidden` on and off (#317). CI runs it in
+# Playwright's Firefox on lavapipe, the oracle's own adapter; scripts/browser-hardware.sh in
+# Chromium and Firefox on the GPU.
 #
 #   bash scripts/browser-gate.sh [out dir]      default target/oracle
 #
@@ -75,5 +76,13 @@ $compare particles "$out" "${particles[@]}" || failed=1
 echo "== Soft particles vs native render-engine"
 for s in "${soft[@]}"; do SMOKE_TAG=webgpu-soft run particles "$s" soft=0.5; done
 $compare soft "$out" 0.5 "${soft[@]}" || failed=1
+
+# The page fails a run on any WebGPU validation error, a black frame or no reflection plane; a
+# browser counts no hidden water, so both settings must give the same image.
+echo "== Water reflections with skip_hidden (#317)"
+SMOKE_TAG=water-skip run water lake skip=1
+SMOKE_TAG=water-all run water lake skip=0
+cmp -s "$out/lake.water-skip.rgba" "$out/lake.water-all.rgba" ||
+  { echo "water: skip_hidden on and off differ"; failed=1; }
 
 exit "$failed"

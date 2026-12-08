@@ -1115,7 +1115,8 @@ pub struct WaterReflections {
     /// counts the samples of a box round each plane's water (0.25 m larger) that pass its
     /// depth test, read back a few frames later without waiting, so a lake behind a ruin draws
     /// no pass. A plane whose water reappears draws again once its count arrives (2–3 frames,
-    /// while the water shows the environment's reflection). `false` draws every plane.
+    /// while the water shows the environment's reflection). `false` draws every plane. No effect
+    /// in browsers (#317): wgpu's WebGPU backend cannot attach the queries, so every plane draws.
     pub skip_hidden: bool,
 }
 

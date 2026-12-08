@@ -19,6 +19,7 @@ mod scenarios;
 
 mod particle_run;
 mod scenario_list;
+mod water_run;
 
 use js_sys::{Function, Promise};
 use render_engine::{
@@ -754,6 +755,60 @@ impl Smoke {
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
         Ok(())
+    }
+
+    /// Water reflections with `skip_hidden` (#317, `water_run`): `frames` frames of the lake
+    /// behind a wall, then `frames` of the open lake, each prepared, encoded, submitted and read
+    /// back. Fails on any WebGPU validation error, on a (nearly) black last frame or when the open
+    /// lake drew no plane. A browser cannot count hidden water (`water_occlusion::supported`), so
+    /// the hidden lake keeps its plane there; the frames match those with `skip_hidden` off.
+    /// Returns the last frame, with `{skipHidden, passes, errors}` as its diagnostics.
+    pub async fn water(&self, skip_hidden: bool, frames: u32) -> Result<Rendered, JsValue> {
+        let frames = frames.max(1);
+        use std::sync::{Arc, Mutex};
+        let errors = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = errors.clone();
+        self.device.on_uncaptured_error(Arc::new(move |e| {
+            sink.lock().expect("errors").push(e.to_string());
+        }));
+        let lake = water_run::lake(&self.renderer);
+        let mut viewport = water_run::viewport(&self.renderer, skip_hidden);
+        let mut passes = Vec::new();
+        let mut rgba = Vec::new();
+        let sequence = std::iter::repeat_n(&lake.hidden, frames as usize)
+            .chain(std::iter::repeat_n(&lake.open, frames as usize));
+        for instances in sequence {
+            self.renderer
+                .prepare(&mut viewport, &lake.world, &lake.scene, instances);
+            passes.push(water_run::reflection_passes(&viewport));
+            rgba = self.capture_frame(&viewport, &lake.world).await?;
+        }
+        let errors = std::mem::take(&mut *errors.lock().expect("errors"));
+        let lit = rgba.chunks(4).filter(|p| p[..3] != [0, 0, 0]).count();
+        let diagnostics = format!(
+            r#"{{"skipHidden":{skip_hidden},"passes":{passes:?},"litPixels":{lit},"errors":{errors:?}}}"#
+        );
+        let n = frames as usize;
+        let failure = if !errors.is_empty() {
+            Some("WebGPU validation errors")
+        } else if lit < (water_run::WIDTH * water_run::HEIGHT / 4) as usize {
+            Some("the last frame is (nearly) black")
+        } else if passes[2 * n - 1] != 1 {
+            Some("the open lake drew no reflection plane")
+        } else {
+            None
+        };
+        if let Some(f) = failure {
+            return Err(err(format!("water: {f}: {diagnostics}")));
+        }
+        Ok(Rendered {
+            rgba,
+            width: water_run::WIDTH,
+            height: water_run::HEIGHT,
+            upload_ms: 0.0,
+            prepare_ms: 0.0,
+            diagnostics,
+        })
     }
 }
 

@@ -150,7 +150,13 @@ environment-only reflection is the cheap fallback). `src/renderer/reflection.rs`
   draws no pass, and the next plane may take its place within `max_planes`; a plane without a
   count draws. When hidden water comes back into view its plane draws again once its count
   arrives, 2–3 frames later; until then that water shows the environment's reflection.
-  `skip_hidden: false` draws every plane.
+  `skip_hidden: false` draws every plane. Not in browsers (#317): wgpu's WebGPU backend (30, and
+  its trunk in December 2026) never passes a render pass's `occlusion_query_set` to the browser,
+  so the queries failed validation and voided every frame's commands (black frames). On
+  `Backend::BrowserWebGpu` the renderer counts nothing and every plane draws, as with
+  `skip_hidden: false`; the browser gate's `water` step (`oracle/webgpu-smoke`, `water_run.rs`)
+  renders the lake with it on and off and wants no validation error, a lit frame and identical
+  images.
 - **Coarser levels (#294).** The mirrored views draw each instance `lod_bias` levels of detail
   coarser than the camera (1 by default). The engine picks no level: the consumer draws the
   level it chooses for the camera and declares each level's next coarser one, part by part,
