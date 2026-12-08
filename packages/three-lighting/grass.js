@@ -19,9 +19,9 @@
 //   normals, colour, and the lighting of `litRadiance` once per vertex with one sun-shadow lookup
 //   shared by the transmitted lobe, then the fog. Fragments only interpolate.
 //
-// A `GrassField` is a three.js Group of one instanced mesh per square in view: 15 vertices a blade
-// within `lodDistance`, 7 beyond. `Lighting` lights it like a LitMaterial (it receives the sun's
-// shadow and casts none, as render-engine's).
+// A `GrassField` is a three.js Group of instanced meshes, a square's blades over one or a few pages
+// that never grow: 15 vertices a blade within `lodDistance`, 7 beyond. `Lighting` lights it like a
+// LitMaterial (it receives the sun's shadow and casts none, as render-engine's).
 
 import {
   BufferAttribute,
@@ -349,6 +349,8 @@ const WORKER_BAND = 8192;
 const WORKER_DEPTH = 2;
 // The most squares a job places a band of.
 const WORKER_SQUARES = 16;
+// The fewest blades a square's page has room for.
+const MIN_PAGE = 1024;
 // How much a square ahead (in the camera's heading) counts as nearer: its distance × (1 − this).
 const AHEAD = 0.3;
 
@@ -376,12 +378,10 @@ class Square {
     this.job = 0;
     this.bands = 0;
     this.epoch = 0;
+    // Its blades, in share order, over pages that never grow: `{ first, count, capacity, root,
+    // data, wind, mesh }`, each an instanced mesh of its own (see `#reserve`).
     this.count = 0;
-    this.capacity = 0;
-    this.root = null;
-    this.data = null;
-    this.wind = null;
-    this.mesh = null;
+    this.pages = [];
     this.memo = [];
     this.seen = 0;
     // Whether a species of the field grows on it and its candidates per unit of share at full
@@ -602,7 +602,7 @@ export class GrassField extends Group {
             keep = true;
           }
         }
-        if (!keep && square.mesh) square.mesh.visible = false;
+        if (!keep) for (const page of square.pages) page.mesh.visible = false;
         if (!keep && square.count > 0 && frame - square.seen > this.keepFrames) this.#release(square);
       }
     }
@@ -656,7 +656,7 @@ export class GrassField extends Group {
     // What each square draws: the prefix its nearest point keeps, near or far blades.
     let [nearTotal, farTotal] = [0, 0];
     for (const s of inView) {
-      s.drawn = s.count === 0 ? 0 : upperBound(s.root, s.count, s.threshold);
+      s.drawn = drawnCount(s, s.threshold);
       if (s.cached < s.threshold) work.pending++;
       // Far squares let go of what they placed for a nearer camera.
       if (s.cached > 4 * s.threshold && s.job === 0 && s.bands === 0 && this.#job?.square !== s) this.#truncate(s, 2 * s.threshold);
@@ -672,15 +672,16 @@ export class GrassField extends Group {
     for (const s of inView) {
       const near = s.nearest < view.lodDistance;
       const count = Math.floor(s.drawn * (near ? nearScale : farScale));
-      if (count === 0) {
-        if (s.mesh) s.mesh.visible = false;
-        continue;
+      // Its pages in order, each drawing its part of the prefix.
+      for (const { first, count: held, mesh } of s.pages) {
+        const n = Math.min(Math.max(count - first, 0), held);
+        mesh.visible = n > 0;
+        if (n === 0) continue;
+        mesh.geometry.instanceCount = n;
+        mesh.material = near ? this.nearMaterial : this.farMaterial;
+        mesh.geometry.setDrawRange(near ? 0 : NEAR_INDICES, near ? NEAR_INDICES : FAR_INDICES);
       }
-      const mesh = s.mesh;
-      mesh.visible = true;
-      mesh.geometry.instanceCount = count;
-      mesh.material = near ? this.nearMaterial : this.farMaterial;
-      mesh.geometry.setDrawRange(near ? 0 : NEAR_INDICES, near ? NEAR_INDICES : FAR_INDICES);
+      if (count === 0) continue;
       work.drawn++;
       work.blades[near ? 'near' : 'far'] += count;
     }
@@ -840,11 +841,11 @@ export class GrassField extends Group {
       work.placed += band.count;
       work.tested += band.tested;
       if (band.count === 0) continue;
-      const first = this.#reserve(square, band.count, to);
-      square.root.set(band.root, first * 4);
-      square.data.set(band.data, first * 4);
-      square.wind.set(band.wind, first);
-      this.#uploaded(square, first, band.count);
+      const page = this.#reserve(square, band.count, to);
+      page.root.set(band.root, page.count * 4);
+      page.data.set(band.data, page.count * 4);
+      page.wind.set(band.wind, page.count);
+      this.#uploaded(square, page, band.count);
     }
     received.splice(0, i);
   }
@@ -871,32 +872,57 @@ export class GrassField extends Group {
     const out = this.#candidates;
     square.cached = square.placing = job.target;
     if (out.count === 0) return 0;
-    const first = this.#reserve(square, out.count, job.target);
-    packCandidates(out, square.root, square.data, square.wind, first);
-    this.#uploaded(square, first, out.count);
+    const page = this.#reserve(square, out.count, job.target);
+    packCandidates(out, page.root, page.data, page.wind, page.count);
+    this.#uploaded(square, page, out.count);
     return out.count;
   }
 
   /**
-   * Makes room for `count` more blades in `square`, which then has every share up to `to`;
-   * returns where they go. Growing, room for what it will have at twice its threshold at the rate
-   * of blades per share so far (at most 8× what it needs now): a new mesh uploads all its blades
-   * again, so a square filling in band by band grows once or twice rather than at every band.
+   * A page of `square` with room for `count` more blades, which give it every share up to `to`.
+   * Pages never grow (a grown array is a new buffer, uploaded whole): when the last is full, a new
+   * one takes the band and room for what the square should still get at twice its threshold, at
+   * its blades per share so far (between `MIN_PAGE` and 4× what it will have), so a square filling
+   * in band by band has a page or a few, and uploads its blades about once.
    */
   #reserve(square, count, to) {
-    const first = square.count;
-    const need = first + count;
-    if (need > square.capacity) {
-      const expected = (need / Math.max(to, 1e-6)) * Math.min(1, 2 * square.threshold) * 1.1;
-      this.#allocate(square, Math.ceil(Math.max(256, 1.5 * need, Math.min(expected, 8 * need))));
-    }
-    return first;
+    const last = square.pages.at(-1);
+    if (last && last.capacity - last.count >= count) return last;
+    const total = square.count + count;
+    const expected = (total / Math.max(to, 1e-6)) * Math.min(1, 2 * square.threshold) * 1.1;
+    const capacity = Math.ceil(Math.max(MIN_PAGE, count, Math.min(expected, 4 * total) - square.count));
+    const geometry = new InstancedBufferGeometry();
+    const page = {
+      first: square.count,
+      count: 0,
+      capacity,
+      root: new Float32Array(capacity * 4),
+      data: new Uint32Array(capacity * 4),
+      wind: new Uint32Array(capacity),
+      mesh: new Mesh(geometry, this.nearMaterial),
+    };
+    // Its own attributes over the shared blade: disposing it frees only its buffers.
+    geometry.setIndex(new BufferAttribute(BLADE_INDICES, 1));
+    geometry.setAttribute('position', new BufferAttribute(BLADE_POSITIONS, 3));
+    geometry.setAttribute('grassRoot', new InstancedBufferAttribute(page.root, 4));
+    geometry.setAttribute('grassData', new InstancedBufferAttribute(page.data, 4));
+    geometry.setAttribute('grassWind', new InstancedBufferAttribute(page.wind, 1));
+    geometry.instanceCount = 0;
+    page.mesh.frustumCulled = false;
+    page.mesh.matrixAutoUpdate = false;
+    page.mesh.visible = false;
+    page.mesh.userData.notShadowCaster = true;
+    this.add(page.mesh);
+    square.pages.push(page);
+    return page;
   }
 
-  /** `square` has `count` new blades from `first`: draw and upload them. */
-  #uploaded(square, first, count) {
-    square.count = first + count;
-    const { grassRoot, grassData, grassWind } = square.mesh.geometry.attributes;
+  /** `page` of `square` has `count` new blades at its end: count them and upload them. */
+  #uploaded(square, page, count) {
+    const first = page.count;
+    page.count += count;
+    square.count += count;
+    const { grassRoot, grassData, grassWind } = page.mesh.geometry.attributes;
     for (const [a, size] of [
       [grassRoot, 4],
       [grassData, 4],
@@ -907,56 +933,27 @@ export class GrassField extends Group {
     }
   }
 
-  /** Keeps only `square`'s candidates with shares up to `threshold`, freeing the rest. */
+  /** Keeps only `square`'s candidates with shares up to `threshold`, freeing the pages beyond. */
   #truncate(square, threshold) {
-    square.count = upperBound(square.root, square.count, threshold);
+    const count = drawnCount(square, threshold);
+    while (square.pages.length > 0 && square.pages.at(-1).first >= count) this.#drop(square.pages.pop());
+    const last = square.pages.at(-1);
+    if (last) last.count = Math.min(last.count, count - last.first);
+    square.count = count;
     square.cached = square.placing = threshold;
-    if (square.capacity > 4 * square.count + 256) this.#allocate(square, Math.max(256, Math.ceil(square.count * 1.5)));
   }
 
-  /** Gives `square` room for `capacity` blades (keeping its own), in a new mesh. */
-  #allocate(square, capacity) {
-    const root = new Float32Array(capacity * 4);
-    const data = new Uint32Array(capacity * 4);
-    const wind = new Uint32Array(capacity);
-    if (square.count > 0) {
-      root.set(square.root.subarray(0, square.count * 4));
-      data.set(square.data.subarray(0, square.count * 4));
-      wind.set(square.wind.subarray(0, square.count));
-    }
-    [square.root, square.data, square.wind, square.capacity] = [root, data, wind, capacity];
-    const geometry = new InstancedBufferGeometry();
-    // Its own attributes over the shared arrays: disposing it frees only its buffers.
-    geometry.setIndex(new BufferAttribute(BLADE_INDICES, 1));
-    geometry.setAttribute('position', new BufferAttribute(BLADE_POSITIONS, 3));
-    geometry.setAttribute('grassRoot', new InstancedBufferAttribute(root, 4));
-    geometry.setAttribute('grassData', new InstancedBufferAttribute(data, 4));
-    geometry.setAttribute('grassWind', new InstancedBufferAttribute(wind, 1));
-    geometry.instanceCount = 0;
-    if (square.mesh) {
-      square.mesh.geometry.dispose();
-      square.mesh.geometry = geometry;
-    } else {
-      const mesh = new Mesh(geometry, this.nearMaterial);
-      mesh.frustumCulled = false;
-      mesh.matrixAutoUpdate = false;
-      mesh.visible = false;
-      mesh.userData.notShadowCaster = true;
-      square.mesh = mesh;
-      this.add(mesh);
-    }
+  #drop(page) {
+    page.mesh.geometry.dispose();
+    this.remove(page.mesh);
   }
 
-  /** Frees `square`'s blades and mesh; it places them again when it comes into view. */
+  /** Frees `square`'s blades and meshes; it places them again when it comes into view. */
   #release(square) {
     if (this.#job?.square === square) this.#job = null;
-    if (square.mesh) {
-      square.mesh.geometry.dispose();
-      this.remove(square.mesh);
-    }
-    square.mesh = null;
-    square.root = square.data = square.wind = null;
-    square.count = square.capacity = 0;
+    for (const page of square.pages) this.#drop(page);
+    square.pages = [];
+    square.count = 0;
     square.cached = square.placing = -1;
     // A job in flight or a band received belongs to what it had.
     square.epoch++;
@@ -978,6 +975,14 @@ export class GrassField extends Group {
     this.nearMaterial.dispose();
     this.farMaterial.dispose();
   }
+}
+
+/** How many of `square`'s blades (over its pages, in share order) have share ≤ `threshold`. */
+function drawnCount(square, threshold) {
+  for (const page of square.pages) {
+    if (page.count > 0 && !(page.root[(page.count - 1) * 4 + 3] <= threshold)) return page.first + upperBound(page.root, page.count, threshold);
+  }
+  return square.count;
 }
 
 /** How many of a square's `count` blades (share in `root`'s w, sorted) have share ≤ `threshold`. */
