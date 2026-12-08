@@ -52,7 +52,7 @@ export function waterReflectionSupport(backend: Backend): { supported: true } | 
 
 /**
  * Whether the procedural grass field (render-engine's `Viewport::set_grass`) draws on `backend`:
- * on both, placed by render-engine's compute pass on WebGPU and by `GrassField` on the main
- * thread on WebGL 2.
+ * on both, placed by render-engine's compute pass on WebGPU and by `GrassField` on the CPU (in
+ * module workers, #333, else on the main thread) on WebGL 2.
  */
 export function grassSupport(backend: Backend): { supported: true; placement: 'gpu' | 'cpu' };

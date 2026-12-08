@@ -2,27 +2,62 @@
 // `cargo run --example grass_field` exported (target/grass_field/scene.json + .bin), built as a
 // web consumer would with packages/three-lighting's GrassField and rendered by its Lighting.
 // Per pose and GrassView: the frame (for run.mjs to compare with the native one), its GPU time
-// with and without the grass (EXT_disjoint_timer_query_webgl2) and the main thread's update; then
-// per view a cold walk across the field at 5 m/s, timing `GrassField.update` under its default
-// budget. Leaves `{ shots, walks, renderer }` or `{ error }` in `window.grassResult`.
+// with and without the grass (EXT_disjoint_timer_query_webgl2) and the main thread's update. Then
+// the placement (#333), per placement mode (`?modes=`: `workers`, the field's default pool, and
+// `main`, the main thread within `budgetMs` 4) and view, at 60 frames a second of wall time,
+// rendering every frame and yielding between frames as a browser's frame loop does: the time to
+// fill each pose's view from cold, and a cold walk (5 m/s) and flight (15 m/s, 4 m up) from the
+// first pose, with the squares still waiting and the main thread's milliseconds per frame.
+// `?pkg=` loads another copy of three-lighting (an earlier commit's, for a before/after);
+// `?shots=0` skips the frames. Leaves `{ shots, placement, renderer }` or `{ error }` in
+// `window.grassResult`.
 
 import { BufferAttribute, BufferGeometry, Mesh, PerspectiveCamera, RGBAFormat, SRGBColorSpace, Scene, UnsignedByteType, WebGLRenderTarget, WebGLRenderer } from 'three';
-import { DEFAULT_SKY, DEFAULT_SUN_SHADOWS, DEFAULT_WIND, GrassField, GrassView, Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/index.js';
+
+const params = new URLSearchParams(location.search);
+const pkg = params.get('pkg') ?? '/packages/three-lighting';
+const { DEFAULT_SKY, DEFAULT_SUN_SHADOWS, DEFAULT_WIND, GrassField, GrassView, Lighting, LitMaterial, loadToneMappingLuts } = await import(`${pkg}/index.js`);
 
 const VIEWS = [
   ['high', GrassView.HIGH],
   ['medium', GrassView.MEDIUM],
   ['low', GrassView.LOW],
-];
+].filter(([name]) => !params.has('views') || params.get('views').split(',').includes(name));
+const MODES = (params.get('modes') ?? 'workers,main').split(',');
+const SHOTS = params.get('shots') !== '0';
 const FRAMES = 30;
 const ROUNDS = 7;
 const WARM_UP = 10;
+// The placement runs: 60 frames a second, a fill gives up after FILL_LIMIT frames.
+const FRAME_MS = 1000 / 60;
+const FILL_LIMIT = 1200;
+const MOVES = [
+  ['walk', 5, 0],
+  ['flight', 15, 4],
+];
+const MOVE_FRAMES = 600;
 
 const median = (v) => {
   const s = [...v].sort((a, b) => a - b);
   return s.length ? s[Math.floor(s.length / 2)] : null;
 };
+const quantile = (v, q) => {
+  const s = [...v].sort((a, b) => a - b);
+  return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : null;
+};
 const round = (v, d = 3) => (v === null ? null : Math.round(v * 10 ** d) / 10 ** d);
+const stats = (v) => ({ median: round(median(v)), p95: round(quantile(v, 0.95)), max: round(Math.max(...v)), mean: round(v.reduce((a, b) => a + b, 0) / v.length) });
+
+/** Waits until `time` (performance.now()), always yielding to the event loop (worker messages). */
+function until(time) {
+  const wait = time - performance.now();
+  if (wait > 1) return new Promise((r) => setTimeout(r, wait));
+  return new Promise((r) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = r;
+    channel.port2.postMessage(null);
+  });
+}
 
 async function run() {
   const doc = await (await fetch('/target/grass_field/scene.json')).json();
@@ -49,12 +84,16 @@ async function run() {
   const ground = new Mesh(geometry, new LitMaterial({ perceptualRoughness: 0.9 }));
   ground.receiveShadow = true;
   scene.add(ground);
-  const field = new GrassField({ species: doc.species, budgetMs: Infinity });
-  for (const t of doc.tiles) {
+  const tiles = doc.tiles.map((t) => {
     const n = t.samples * t.samples;
-    field.addTile({ ...t, heights: new Float32Array(bin, t.heights, n), coverage: new Uint8Array(bin, t.coverage, n * 4) });
-  }
-  scene.add(field);
+    return { ...t, heights: new Float32Array(bin, t.heights, n), coverage: new Uint8Array(bin, t.coverage, n * 4) };
+  });
+  /** A field placing in `mode`, with the scene's tiles. */
+  const makeField = (mode, options = {}) => {
+    const field = new GrassField({ species: doc.species, ...(mode === 'main' ? { workers: 0 } : {}), ...options });
+    for (const t of tiles) field.addTile(t);
+    return field;
+  };
 
   const lighting = new Lighting(await loadToneMappingLuts());
   lighting.ev100 = doc.ev100;
@@ -120,86 +159,146 @@ async function run() {
   };
 
   const shots = [];
-  for (const p of doc.poses) {
-    pose(p);
-    for (const [name, view] of VIEWS) {
-      field.view = view;
-      field.visible = true;
-      field.update(camera, height);
-      const placeMs = field.work.placeMs;
-      const work = field.work;
-      lighting.render(renderer, scene, camera, target);
-      const image = shot();
-      // Steady frames: the field updates (nothing left to place) and draws; with and without the
-      // grass in alternating rounds, so a busy machine slows both alike.
-      const rounds = { with: [], without: [], grass: [], render: [] };
-      for (let r = 0; r < ROUNDS; r++) {
-        const a = await timed(FRAMES, () => {
-          field.update(camera, height);
-          lighting.render(renderer, scene, camera, target);
-        });
-        field.visible = false;
-        const b = await timed(FRAMES, () => lighting.render(renderer, scene, camera, target));
+  if (SHOTS) {
+    const field = makeField(MODES[0], { budgetMs: Infinity });
+    scene.add(field);
+    for (const p of doc.poses) {
+      pose(p);
+      for (const [name, view] of VIEWS) {
+        field.view = view;
         field.visible = true;
-        rounds.with.push(a.gpu);
-        rounds.without.push(b.gpu);
-        rounds.grass.push(a.gpu === null || b.gpu === null ? null : a.gpu - b.gpu);
-        rounds.render.push(a.cpu);
+        // Everything in view placed (on the workers, then appended; or at once on the main thread).
+        field.update(camera, height);
+        for (let k = 0; k < 100 && field.work.pending > 0; k++) {
+          await field.settled?.();
+          field.update(camera, height);
+        }
+        const work = field.work;
+        lighting.render(renderer, scene, camera, target);
+        const image = shot();
+        // Steady frames: the field updates (nothing left to place) and draws; with and without the
+        // grass in alternating rounds, so a busy machine slows both alike.
+        const rounds = { with: [], without: [], grass: [], render: [] };
+        for (let r = 0; r < ROUNDS; r++) {
+          const a = await timed(FRAMES, () => {
+            field.update(camera, height);
+            lighting.render(renderer, scene, camera, target);
+          });
+          field.visible = false;
+          const b = await timed(FRAMES, () => lighting.render(renderer, scene, camera, target));
+          field.visible = true;
+          rounds.with.push(a.gpu);
+          rounds.without.push(b.gpu);
+          rounds.grass.push(a.gpu === null || b.gpu === null ? null : a.gpu - b.gpu);
+          rounds.render.push(a.cpu);
+        }
+        const withGrass = { gpu: median(rounds.with.filter((v) => v !== null)), cpu: median(rounds.render) };
+        const without = { gpu: median(rounds.without.filter((v) => v !== null)) };
+        const grass = median(rounds.grass.filter((v) => v !== null));
+        const update = await timed(FRAMES, () => field.update(camera, height));
+        shots.push({
+          pose: p.name,
+          view: name,
+          png: image,
+          blades: work.blades,
+          squares: work.drawn,
+          cached: work.cached,
+          gpuMs: { frame: round(withGrass.gpu), withoutGrass: round(without.gpu), grass: round(grass) },
+          cpuMs: { update: round(update.cpu), frame: round(withGrass.cpu) },
+        });
       }
-      const withGrass = { gpu: median(rounds.with.filter((v) => v !== null)), cpu: median(rounds.render) };
-      const without = { gpu: median(rounds.without.filter((v) => v !== null)) };
-      const grass = median(rounds.grass.filter((v) => v !== null));
-      const update = await timed(FRAMES, () => field.update(camera, height));
-      shots.push({
-        pose: p.name,
-        view: name,
-        png: image,
-        blades: work.blades,
-        squares: work.drawn,
-        cached: work.cached,
-        placeMs: round(placeMs, 1),
-        gpuMs: { frame: round(withGrass.gpu), withoutGrass: round(without.gpu), grass: round(grass) },
-        cpuMs: { update: round(update.cpu), frame: round(withGrass.cpu) },
-      });
     }
+    scene.remove(field);
+    field.dispose();
   }
 
-  // A cold walk across the field at 5 m/s, 60 frames a second of field time, under the default
-  // budget: how long until every square in view is placed, and what `update` costs per frame.
-  const walks = [];
-  const start = doc.poses[0];
-  for (const [name, view] of VIEWS) {
-    field.view = view;
-    field.budgetMs = 4;
+  // One paced frame: the field's update and the frame's render, timed on the main thread.
+  const frame = (field) => {
+    const t0 = performance.now();
+    field.update(camera, height);
+    const t1 = performance.now();
+    lighting.render(renderer, scene, camera, target);
+    const t2 = performance.now();
+    return { update: t1 - t0, render: t2 - t1, place: field.work.placeMs, pending: field.work.pending, squares: field.work.squares };
+  };
+  // Cold: every square freed, nothing in flight (the camera looks away while the workers finish).
+  const cold = async (field) => {
+    camera.position.set(0, 2000, 0);
+    camera.lookAt(0, 3000, 1);
+    field.update(camera, height);
+    await field.settled?.();
     field.setSpecies(doc.species);
-    pose(start);
-    const dir = start.target.map((v, i) => v - start.eye[i]);
-    const len = Math.hypot(dir[0], dir[2]);
-    const ms = [];
-    let filled = null;
-    let placed = 0;
-    for (let f = 0; f < 600; f++) {
-      const s = f / 60;
-      camera.position.set(start.eye[0] + (5 * s * dir[0]) / len, start.eye[1], start.eye[2] + (5 * s * dir[2]) / len);
-      camera.lookAt(camera.position.x + dir[0], start.target[1], camera.position.z + dir[2]);
-      camera.updateMatrixWorld();
+  };
+
+  const placement = [];
+  for (const mode of MODES) {
+    const field = makeField(mode);
+    scene.add(field);
+    // The grass programs compiled (near and far blades drawn), outside the timings.
+    pose(doc.poses[0]);
+    for (let k = 0; k < 30; k++) {
+      await field.settled?.();
       field.update(camera, height);
-      ms.push(field.work.ms);
-      placed += field.work.placed;
-      if (filled === null && field.work.pending === 0) filled = f + 1;
-      if (f % 10 === 0) lighting.render(renderer, scene, camera, target);
+      lighting.render(renderer, scene, camera, target);
     }
-    const sorted = [...ms].sort((a, b) => a - b);
-    walks.push({
-      view: name,
-      framesToFill: filled,
-      updateMs: { median: round(median(ms)), p95: round(sorted[Math.floor(0.95 * sorted.length)]), max: round(sorted.at(-1)), mean: round(ms.reduce((a, b) => a + b) / ms.length) },
-      placedPerSecond: Math.round(placed / 10),
-      cachedBlades: field.work.cached,
-    });
-    field.budgetMs = Infinity;
+    for (const [name, view] of VIEWS) {
+      field.view = view;
+      const fills = [];
+      for (const p of doc.poses) {
+        await cold(field);
+        pose(p);
+        const records = [];
+        const t0 = performance.now();
+        let filled = null;
+        for (let f = 0; f < FILL_LIMIT && filled === null; f++) {
+          await until(t0 + f * FRAME_MS);
+          const r = frame(field);
+          records.push(r);
+          if (r.pending === 0) filled = { frames: f + 1, ms: round(performance.now() - t0, 0) };
+        }
+        fills.push({ pose: p.name, filled, squares: records.at(-1).squares, updateMs: stats(records.map((r) => r.update)), placeMs: stats(records.map((r) => r.place)), frameMs: stats(records.map((r) => r.update + r.render)) });
+      }
+      const moves = [];
+      const start = doc.poses[0];
+      const dir = start.target.map((v, i) => v - start.eye[i]);
+      const len = Math.hypot(dir[0], dir[2]);
+      for (const [move, speed, up] of MOVES) {
+        await cold(field);
+        pose(start);
+        const records = [];
+        let caughtUp = null;
+        const t0 = performance.now();
+        for (let f = 0; f < MOVE_FRAMES; f++) {
+          await until(t0 + f * FRAME_MS);
+          const s = f / 60;
+          camera.position.set(start.eye[0] + (speed * s * dir[0]) / len, start.eye[1] + up, start.eye[2] + (speed * s * dir[2]) / len);
+          camera.lookAt(camera.position.x + dir[0], start.target[1], camera.position.z + dir[2]);
+          camera.updateMatrixWorld();
+          const r = frame(field);
+          records.push(r);
+          if (caughtUp === null && r.pending === 0) caughtUp = f + 1;
+        }
+        const late = records.slice(60);
+        moves.push({
+          move,
+          speed,
+          wallS: round((performance.now() - t0) / 1000, 2),
+          caughtUp,
+          // After the first second: squares in view and of them still waiting, per frame.
+          squares: median(late.map((r) => r.squares)),
+          pending: { median: median(late.map((r) => r.pending)), p95: quantile(late.map((r) => r.pending), 0.95), share: round(late.reduce((a, r) => a + r.pending, 0) / late.reduce((a, r) => a + r.squares, 0)) },
+          updateMs: stats(records.map((r) => r.update)),
+          placeMs: stats(records.map((r) => r.place)),
+          frameMs: stats(records.map((r) => r.update + r.render)),
+          cachedBlades: field.work.cached,
+        });
+      }
+      placement.push({ mode, workers: field.work.workers ?? 0, view: name, fills, moves });
+    }
+    scene.remove(field);
+    field.dispose();
   }
-  return { shots, walks, renderer: rendererName, timer: Boolean(timer), userAgent: navigator.userAgent };
+  return { shots, placement, renderer: rendererName, timer: Boolean(timer), userAgent: navigator.userAgent, cores: navigator.hardwareConcurrency };
 }
 
 run().then(
