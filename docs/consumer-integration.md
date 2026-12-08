@@ -1660,7 +1660,7 @@ world.set_grass_species(&[GrassSpecies::MEADOW, GrassSpecies::SHORT, GrassSpecie
 let tile = world.add_grass_tile(&GrassTile {
     origin: Vec2::new(x0, z0), // world x, z of the first sample (m)
     size: 32.0,                 // m, half-open: [origin, origin + size)
-    samples: 33,                // per side, the same for every tile of a world
+    samples: 33,                // per side; tiles may differ (each chunk LOD its own, #308)
     heights,                    // 33² world y (m), rows along +z
     coverage,                   // 33² × [u8; 4], one channel per species
     split: TileSplit::MainDiagonal, // the terrain mesh's own

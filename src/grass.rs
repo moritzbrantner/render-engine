@@ -174,8 +174,9 @@ impl GrassSpecies {
 
 /// A square of ground the grass grows on: heights and the coverage of each species on a lattice
 /// of `samples × samples` points spanning `size` metres from `origin` along +x and +z, rows along
-/// +z. Tiles of one world have the same `samples`; they may overlap or leave gaps (a blade
-/// belongs to the tile its root falls in, half-open: `[origin, origin + size)`).
+/// +z. Tiles of one world may have different `samples` (a chunk's level of detail, #308); they may
+/// overlap or leave gaps (a blade belongs to the tile its root falls in, half-open:
+/// `[origin, origin + size)`).
 ///
 /// Heights are interpolated over each lattice cell's two triangles, split as `split` says: give
 /// the split of the terrain mesh drawn under the grass, and every root lies on its surface.
@@ -776,6 +777,25 @@ mod tests {
     }
 
     #[test]
+    fn tile_words_are_reused_first_fit_and_merged() {
+        let mut store = GrassStore::new();
+        let a = store.allocate(10);
+        let b = store.allocate(20);
+        let c = store.allocate(5);
+        assert_eq!((a, b, c, store.data.len()), (0, 10, 30, 35));
+        // A freed run takes smaller tiles first fit; its rest stays free.
+        store.release((b, 20));
+        assert_eq!(store.allocate(15), 10);
+        assert_eq!(store.free_ranges, [(25, 5)]);
+        // Neighbouring runs merge, and a run at the end shortens the data.
+        store.release((a, 10));
+        store.release((10, 15));
+        assert_eq!(store.free_ranges, [(0, 30)]);
+        store.release((c, 5));
+        assert!(store.free_ranges.is_empty() && store.data.is_empty());
+    }
+
+    #[test]
     fn roots_lie_on_the_triangulated_ground() {
         let mut main = tile(Vec2::ZERO, 8.0, 1.0);
         // A cross term, so the cells twist and the two splits differ inside them.
@@ -909,7 +929,9 @@ pub(crate) struct GrassStore {
     pub species_buffer: Option<wgpu::Buffer>,
     tiles: Vec<Option<TileMeta>>,
     free: Vec<u32>,
-    samples: Option<u32>,
+    /// Each slot's words in `data` (first, count), and the free runs between them, by start.
+    ranges: Vec<(usize, usize)>,
+    free_ranges: Vec<(usize, usize)>,
     headers: Vec<TileUniform>,
     data: Vec<u32>,
     pub header_buffer: Option<wgpu::Buffer>,
@@ -925,7 +947,8 @@ impl GrassStore {
             species_buffer: None,
             tiles: Vec::new(),
             free: Vec::new(),
-            samples: None,
+            ranges: Vec::new(),
+            free_ranges: Vec::new(),
             headers: Vec::new(),
             data: Vec::new(),
             header_buffer: None,
@@ -976,20 +999,15 @@ impl GrassStore {
         tile: &GrassTile,
     ) -> u32 {
         tile.validate();
-        let n = *self.samples.get_or_insert(tile.samples);
-        assert_eq!(
-            tile.samples, n,
-            "every grass tile of a world has the same samples per side"
-        );
+        let n = tile.samples;
         let slot = self.free.pop().unwrap_or_else(|| {
             self.tiles.push(None);
+            self.ranges.push((0, 0));
             (self.tiles.len() - 1) as u32
         });
         let words = 2 * (n * n) as usize;
-        let first = slot as usize * words;
-        if self.data.len() < first + words {
-            self.data.resize(first + words, 0);
-        }
+        let first = self.allocate(words);
+        self.ranges[slot as usize] = (first, words);
         for (k, h) in tile.heights.iter().enumerate() {
             self.data[first + k] = h.to_bits();
         }
@@ -1024,6 +1042,57 @@ impl GrassStore {
             && t.take().is_some()
         {
             self.free.push(slot);
+            let range = std::mem::take(&mut self.ranges[slot as usize]);
+            self.release(range);
+        }
+    }
+
+    /// The first of `words` free words in `data`: the first free run long enough (first fit),
+    /// else past the end. Tiles of a world may have any samples per side (#308).
+    fn allocate(&mut self, words: usize) -> usize {
+        if let Some(i) = self.free_ranges.iter().position(|&(_, len)| len >= words) {
+            let (first, len) = self.free_ranges[i];
+            if len == words {
+                self.free_ranges.remove(i);
+            } else {
+                self.free_ranges[i] = (first + words, len - words);
+            }
+            return first;
+        }
+        let first = self.data.len();
+        self.data.resize(first + words, 0);
+        first
+    }
+
+    /// Returns a tile's words to the free runs, merged with its neighbours; a run at the end
+    /// shortens `data` instead.
+    fn release(&mut self, (first, words): (usize, usize)) {
+        if words == 0 {
+            return;
+        }
+        let i = self
+            .free_ranges
+            .partition_point(|&(start, _)| start < first);
+        self.free_ranges.insert(i, (first, words));
+        if i + 1 < self.free_ranges.len() {
+            let (start, len) = self.free_ranges[i + 1];
+            if first + words == start {
+                self.free_ranges[i].1 += len;
+                self.free_ranges.remove(i + 1);
+            }
+        }
+        if i > 0 {
+            let (start, len) = self.free_ranges[i - 1];
+            if start + len == first {
+                self.free_ranges[i - 1].1 += self.free_ranges[i].1;
+                self.free_ranges.remove(i);
+            }
+        }
+        if let Some(&(start, len)) = self.free_ranges.last()
+            && start + len == self.data.len()
+        {
+            self.data.truncate(start);
+            self.free_ranges.pop();
         }
     }
 
