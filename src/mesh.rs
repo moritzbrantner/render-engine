@@ -112,7 +112,13 @@ impl MeshData {
             return Err(TangentError::NoUvs);
         }
         self.tangents = vec![Vec4::ZERO; self.positions.len()];
-        bevy_mikktspace::generate_tangents(self).map_err(|_| TangentError::Failed)
+        bevy_mikktspace::generate_tangents(self).map_err(|_| TangentError::Failed)?;
+        // Bevy `generate_tangents_for_mesh`: MikkTSpace encodes the bitangent sign for a
+        // left-handed frame, so it is flipped to glTF's (and Blender's) right-handed one (#355).
+        for tangent in &mut self.tangents {
+            tangent.w = -tangent.w;
+        }
+        Ok(())
     }
 
     /// Bevy `SphereMeshBuilder::uv`, vertex for vertex and index for index.
@@ -269,7 +275,9 @@ mod tests {
         g.generate_tangents().unwrap();
         for t in &g.tangents {
             assert!((t.truncate() - Vec3::X).length() < 1e-5, "tangent {t}");
-            assert_eq!(t.w.abs(), 1.0);
+            // glTF's (and Bevy's) sign (#355): with N = +Y and v growing along +Z, the bitangent
+            // w · (N × T) = −Z points towards decreasing v, the image's up (the map's +Y).
+            assert_eq!(t.w, 1.0, "tangent {t}");
         }
     }
 }

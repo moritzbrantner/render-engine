@@ -2025,7 +2025,8 @@ What it reads, so a consumer no longer does:
   `KHR_materials_unlit`, each texture's `texCoord` (#337), its glTF sampler, and
   `extras.normalMapSpace: "object"` (#329). The file's tangents are used where it has them (the
   kit's normal maps were baked against them). A tangent-space normal map without tangents gets
-  MikkTSpace ones (see #355 for their bitangent sign). Skins and morph targets are not read.
+  MikkTSpace ones, with glTF's bitangent sign as Bevy's (#355). Skins and morph targets are not
+  read.
 - **Textures** (`texture::decode`): KTX2 (Basis Universal, ETC1S or UASTC) with the kit's own mip
   chain, transcoded to RGBA8 or BC7; PNG box-filtered into a mip chain.
 - **Levels** (`lod::LodChain` from `Kit::lod_chain`): `lodChain` (`kit-lod-chain-v1`: tiers,
@@ -2078,8 +2079,9 @@ one.
 - **What changes in their frames:** kits that ship `TANGENT` (the crag, the Greyhaven terrain
   layers, the Outpost, and since #354 the tree and pine kits' bark and leaf normal maps) shade
   with the file's tangents. The examples here had regenerated them, with the opposite bitangent
-  sign (#355), so those normal maps' relief turns the right way up. With tangents regenerated
-  as before, the migrated examples' stills are identical but for single pixels one level apart.
+  sign (fixed in #355: `generate_tangents` now gives glTF's sign, as Bevy's), so those normal
+  maps' relief turns the right way up. With tangents regenerated as before, the migrated
+  examples' stills are identical but for single pixels one level apart.
 
 ## Not covered yet
 

@@ -37,6 +37,11 @@ shares it. It is read where the material's other maps are:
 - for a world-mapped `Sampling` (#263), along each planar or triplanar projection × `uv_scale`
   (one read per projection, without hex tiling: the detail is small enough not to show a repeat).
 
+In all three frames the map's +X runs towards increasing u and its +Y towards decreasing v (the
+image's up), glTF's and Bevy's frame (#355): the cotangent frame takes the sign of the screen's
+handedness about the normal, so it holds on either face and with WebGPU's y-down and WebGL's
+y-up screen derivatives alike.
+
 `uv_scale` counts repeats per repeat of the material's own maps. The detail fades out with the
 distance from the camera, smoothly from `fade_start` to `fade_end` (defaults 8 and 24 m). Beyond
 the fade it is not sampled (the reads use explicit gradients so the branch is allowed), so far

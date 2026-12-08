@@ -303,7 +303,8 @@ SampledMaps samplingMaps(vec3 world, vec3 vertexNormal, vec2 uv0, bool baseOnly)
         vec3 B = samplingAxisV(projection);
         T -= n * dot(n, T);
         B -= n * dot(n, B);
-        maps.Nw += weight * (one.Nt.x * T * inversesqrt(max(dot(T, T), 1e-12)) + one.Nt.y * B * inversesqrt(max(dot(B, B), 1e-12)));
+        // glTF's frame (render-engine #355): the map's +Y towards decreasing v.
+        maps.Nw += weight * (one.Nt.x * T * inversesqrt(max(dot(T, T), 1e-12)) - one.Nt.y * B * inversesqrt(max(dot(B, B), 1e-12)));
         maps.Nt.z += weight * one.Nt.z;
     }
     return maps;

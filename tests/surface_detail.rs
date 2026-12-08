@@ -1,7 +1,8 @@
 //! Detail normals and moss and wetness masks (#314): out of reach (a detail normal beyond its
 //! fade, wetness above its height) the frame is exactly the one without; up close the detail
 //! adds relief along mesh tangents, along a frame from the UVs without them, and world-mapped;
-//! moss settles on up-facing surfaces where its mask allows, not on walls; wetness darkens.
+//! moss settles on up-facing surfaces where its mask allows, not on walls; wetness darkens. A
+//! map's +Y tilts the surface towards decreasing v in all three frames, as glTF's (#355).
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
@@ -62,6 +63,20 @@ fn ridges(period: u32) -> TextureData {
         height: n,
         format: wgpu::TextureFormat::Rgba8Unorm,
         levels: vec![texels],
+        sampler: Sampler::default(),
+    }
+}
+
+/// A constant tangent-space normal tilted along the map's x and y by `slope`.
+fn tilted(slope: Vec2) -> TextureData {
+    let n = 4;
+    let v = slope.extend(1.0).normalize() * 0.5 + 0.5;
+    let texel = [v.x, v.y, v.z, 1.0].map(|c| (c * 255.0).round() as u8);
+    TextureData {
+        width: n,
+        height: n,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        levels: vec![texel.repeat((n * n) as usize)],
         sampler: Sampler::default(),
     }
 }
@@ -247,6 +262,76 @@ fn detail_normals_add_relief_up_close() {
             render(&gpu, &world, mesh, none, 3.0),
             render(&gpu, &world, mesh, plain, 3.0),
             "{name}"
+        );
+    }
+}
+
+/// glTF's tangent frame (#355): a map's +X tilts the surface towards increasing u and its +Y,
+/// the image's up, towards decreasing v, along MikkTSpace tangents, along the UVs' cotangent
+/// frame and world-mapped alike.
+#[test]
+fn the_maps_axes_tilt_as_gltfs_frame_in_every_frame() {
+    // The ground's u and the world planar projection's grow along +X, their v along +Z: the
+    // sun low from +X lights a +X tilt, from −Z a +Y one.
+    for (axis, sun) in [
+        (Vec2::X, Vec3::new(-1.0, -0.5, 0.0)),
+        (Vec2::Y, Vec3::new(0.0, -0.5, 1.0)),
+    ] {
+        tilts_towards_the_sun(axis, sun.normalize());
+    }
+}
+
+fn tilts_towards_the_sun(axis: Vec2, sun: Vec3) {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let mut low_sun = scene(3.0);
+    low_sun.sun.as_mut().unwrap().direction = sun;
+    let [up, down] = [0.5, -0.5].map(|s| world.add_texture(&tilted(axis * s)));
+    let world_mapped = StandardMaterial {
+        sampling: Some(Sampling {
+            mapping: Mapping::WorldPlanar {
+                up: Axis::Y,
+                metres_per_tile: 4.0,
+            },
+            ..Sampling::default()
+        }),
+        ..grey()
+    };
+    let mut means = Vec::new();
+    for (name, tangents, base) in [
+        ("tangents", true, grey()),
+        ("cotangent frame", false, grey()),
+        ("world-mapped", false, world_mapped),
+    ] {
+        let mesh = world.add_mesh(&ground(tangents));
+        let mut mean = |detail: Option<TextureId>| {
+            let material = world.add_material(&StandardMaterial {
+                detail_normal: detail.map(|texture| DetailNormal::new(texture, 4.0)),
+                ..base
+            });
+            stats(&render_at(
+                &gpu,
+                &world,
+                mesh,
+                material,
+                Mat4::IDENTITY,
+                &low_sun,
+            ))
+            .0
+        };
+        let (flat, towards, away) = (mean(None), mean(Some(up)), mean(Some(down)));
+        assert!(
+            towards > flat + 8.0 && away < flat - 8.0,
+            "{name}, {axis}: towards {towards}, away {away}, flat {flat}"
+        );
+        means.push((name, towards, away));
+    }
+    let (_, reference_towards, reference_away) = means[0];
+    for (name, towards, away) in &means[1..] {
+        assert!(
+            (towards - reference_towards).abs() < 1.5 && (away - reference_away).abs() < 1.5,
+            "{name}, {axis}: {towards}, {away} against the tangents' {reference_towards}, \
+             {reference_away}"
         );
     }
 }
