@@ -10,6 +10,7 @@
     "maxShadowedSpotLights": 2,
     "cosmeticParticles": 0.25,
     "waterEffects": [],
+    "lightShafts": "off",
     "textureAnisotropy": 4
   },
   "medium": {
@@ -23,6 +24,7 @@
     "maxShadowedSpotLights": 4,
     "cosmeticParticles": 0.5,
     "waterEffects": ["localFlow", "waves", "foam"],
+    "lightShafts": "half",
     "textureAnisotropy": 8
   },
   "high": {
@@ -36,6 +38,7 @@
     "maxShadowedSpotLights": null,
     "cosmeticParticles": 1.0,
     "waterEffects": ["localFlow", "waves", "foam", "caustics"],
+    "lightShafts": "full",
     "textureAnisotropy": 16
   }
 }

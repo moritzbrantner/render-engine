@@ -25,6 +25,7 @@ mod prepare;
 mod projection;
 mod reflection;
 mod retained;
+mod shafts;
 mod ssao;
 mod stagger;
 mod textures;
@@ -133,6 +134,8 @@ pub struct Renderer {
     ssao_pipelines: std::sync::OnceLock<ssao::SsaoPipelines>,
     /// The underwater part's pipelines, compiled by the first frame that needs them (#230).
     underwater_pipelines: std::sync::OnceLock<pipelines::UnderwaterPipelines>,
+    /// The light shafts' pipelines, compiled by the first frame that draws them (#279).
+    shafts_pipelines: std::sync::OnceLock<shafts::ShaftsPipelines>,
     /// A 1² texture bound in the lighting group while a viewport has no ambient occlusion.
     no_ambient_occlusion: wgpu::TextureView,
 }

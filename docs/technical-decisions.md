@@ -133,7 +133,9 @@ upgrade that changes a default shows up as a deliberate scenario change:
   direction as normal. Volumetric fog was out of scope until the owner lifted that on
   2026-12-07 ([ADR 0003](adr/0003-height-and-volumetric-fog.md), #279): height fog and mist
   volumes extend the distance fog without a Bevy counterpart, gated by a CPU reference and
-  three-lighting ([fog](fog.md));
+  three-lighting, and light shafts march their sun glow through the sun's cascades per quality
+  profile, gated by tests against the analytic glow rather than by Bevy's `VolumetricFog`,
+  whose medium differs ([fog](fog.md));
 - point and spot lights: `PointLight`/`SpotLight` entities with the scene's lumens, range,
   radius, cone angles and Bevy's shadow biases (point 0.08 m / 0.6 texels, spot 0.02 m /
   1.8 texels, near plane 0.1 m), `DirectionalLightShadowMap` 2048 (spot maps share its array,

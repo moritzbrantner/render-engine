@@ -61,3 +61,61 @@ volumes about 0.15 (the soft box most: two slab tests) and the glow's single sha
 the glow skips the tap where its lobe is under 0.2 % of its peak.
 
 ![The foliage meadow on high without and with height fog and mist](fog/height-fog-high.jpg)
+
+## Light shafts (#279)
+
+`Viewport::set_light_shafts(LightShafts::Half | LightShafts::Full)` ray-marches the height fog's
+sun glow through the sun's shadow cascades over the first `HeightFog::shaft_distance` metres
+(60 by default) of each view ray, so leaves, trunks and walls cut the light into shafts. They
+draw while the viewport has a height fog with a sun glow and the scene a sun; the quality
+profiles set them (`QualitySettings::light_shafts`, `ResolvedQuality::apply_light_shafts`): off on
+low, where the glow stays analytic, half resolution on medium, full resolution on high.
+
+Two fullscreen passes after the main pass (and the soft particles), before bloom
+(`light_shafts.wgsl`, `renderer/shafts.rs`):
+
+- **`light shafts`** marches each ray (each 2×2 block's nearest surface at half resolution) in
+  steps of `shaft_distance / 32` (`/ 24` at half resolution), so a ray ending on a near surface
+  takes fewer, but at least 8, from a per-pixel offset (interleaved gradient noise, fixed in
+  screen space so a still view stays still), sampling the fog's density (`height_fog::density`)
+  and one hardware 2×2 tap of the cascade that holds the step. Its in-scattered light is the
+  analytic glow's, `glow × lobe × Σ e^-depth (1 − e^-step depth) × visibility`, with the sun's
+  visibility at each step in place of the fragment's shadow: unshadowed, the sum telescopes to the
+  same `1 − e^-depth`. Rays whose lobe is under 0.2 % of its peak are not marched, and a ray stops
+  once its optical depth passes 6. It writes the light and the distance it reached into an
+  Rgba16Float target.
+- **`light shafts composite`** adds it to the resolved HDR frame through a tent (4×4 at half
+  resolution, 3×3 at full) weighted by how close each texel's distance is to the pixel's: the
+  depth-aware upsample at half resolution and the blur that hides the step noise at both. No
+  history is kept: without TAA the fixed offsets and the blur keep the shafts stable, and a moving
+  camera sees no trail.
+
+The lit pass leaves the glow over that stretch to the march (`apply_height_fog`'s `marched`), so
+the shafts replace it rather than add to it, and the rest of the ray keeps the analytic glow;
+water reflections keep the whole analytic glow. Pixels where nothing was drawn take the march
+too: shafts show against the sky through the canopy, although the height fog does not fog the
+sky. The main pass then stores its depth for the march. three-lighting draws none and reports
+`{ kind: 'noLightShafts' }` when a profile asks for them (WebGL 2 has the analytic glow only).
+
+**Evidence.** Bevy's `VolumetricFog` marches its own fog volumes (boxes with an ambient term and
+a constant light attenuation per volume), not this fog, so it is not an oracle for these shafts.
+`tests/light_shafts.rs` checks that unshadowed shafts, at full and half resolution, add up to the
+analytic glow they replace (a wall 80 m away, half of each ray marched: within 2 of 255 per
+channel); that a roof out of view, whose shadow covers the air below it, darkens the shafts there,
+which the analytic glow cannot do; and that a still view draws the same frame twice.
+
+**Cost**, `cargo run --release --example foliage -- --shafts [--grove]` (the meadow above in the
+same fog, and with `--grove` 160 more trees between the camera and a low sun the camera looks
+towards; 1920×1080, RTX 3060 Ti, median GPU ms over 300 frames, the whole frame in fog without →
+with shafts, and the two shaft passes alone; low keeps the analytic glow):
+
+| Profile | Meadow | Shafts | Grove | Shafts |
+| --- | --- | ---: | --- | ---: |
+| low | 1.01 → 1.01 | off | 1.28 → 1.28 | off |
+| medium (half) | 1.29 → 1.78 | 0.45 | 1.65 → 2.13 | 0.45 |
+| high (full) | 1.45 → 2.77 | 1.27 | 1.89 → 3.17 | 1.24 |
+
+The lit pass also grows by about 0.03–0.05 ms, the second optical-depth segment the analytic glow
+then needs. On high that is within the owner's ~1.5 ms for shafts of a 16.7 ms frame.
+
+![The grove on high in height fog without and with light shafts](fog/shafts-high.jpg)

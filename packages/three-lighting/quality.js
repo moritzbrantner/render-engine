@@ -19,6 +19,7 @@ export const QUALITY_PROFILES = Object.freeze({
     maxShadowedSpotLights: 2,
     cosmeticParticles: 0.25,
     waterEffects: Object.freeze([]),
+    lightShafts: 'off',
     textureAnisotropy: 4,
   }),
   medium: Object.freeze({
@@ -32,6 +33,7 @@ export const QUALITY_PROFILES = Object.freeze({
     maxShadowedSpotLights: 4,
     cosmeticParticles: 0.5,
     waterEffects: Object.freeze(['localFlow', 'waves', 'foam']),
+    lightShafts: 'half',
     textureAnisotropy: 8,
   }),
   high: Object.freeze({
@@ -45,6 +47,7 @@ export const QUALITY_PROFILES = Object.freeze({
     maxShadowedSpotLights: null,
     cosmeticParticles: 1,
     waterEffects: Object.freeze(['localFlow', 'waves', 'foam', 'caustics']),
+    lightShafts: 'full',
     textureAnisotropy: 16,
   }),
 });
@@ -80,6 +83,8 @@ export function webgl2Capabilities(gl) {
     maxShadowedPointLights: WEBGL2_SHADOWED_LIGHTS,
     maxShadowedSpotLights: WEBGL2_SHADOWED_LIGHTS,
     maxAnisotropy: maxAnisotropy(gl),
+    // The port draws no light shafts (render-engine#279): the height fog's glow stays analytic.
+    lightShafts: false,
   };
 }
 
@@ -96,7 +101,8 @@ function maxAnisotropy(gl) {
  * to give, in render-engine's order: `{ profile, settings, degradations, capabilities }`. Each
  * degradation is `{ kind: 'shadowMapSize', map: 'directional' | 'point', asked, got }`,
  * `{ kind: 'shadowedLights', light: 'point' | 'spot', asked, got }`, `{ kind: 'perFragmentLights' }`,
- * `{ kind: 'msaa', asked, got }`, `{ kind: 'noSky' }` or `{ kind: 'anisotropy', asked, got }`. A
+ * `{ kind: 'msaa', asked, got }`, `{ kind: 'noSky' }`, `{ kind: 'noLightShafts' }` (WebGL 2 draws no
+ * light shafts) or `{ kind: 'anisotropy', asked, got }`. A
  * budget of `null` (no limit) meets the device's limit when applied, without a degradation.
  */
 export function resolveQuality(profile, capabilities) {
@@ -129,6 +135,10 @@ export function resolveQuality(profile, capabilities) {
     degradations.push({ kind: 'msaa', asked: MSAA_SAMPLES, got: capabilities.msaaSamples });
   }
   if (!capabilities.sky) degradations.push({ kind: 'noSky' });
+  if (settings.lightShafts !== 'off' && !capabilities.lightShafts) {
+    degradations.push({ kind: 'noLightShafts' });
+    settings.lightShafts = 'off';
+  }
   if (settings.textureAnisotropy > capabilities.maxAnisotropy) {
     degradations.push({ kind: 'anisotropy', asked: settings.textureAnisotropy, got: capabilities.maxAnisotropy });
     settings.textureAnisotropy = capabilities.maxAnisotropy;

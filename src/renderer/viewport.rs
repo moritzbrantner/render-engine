@@ -104,6 +104,9 @@ pub struct Viewport {
     pub(super) wind: Option<crate::wind::Wind>,
     /// The height fog and mist volumes (#279, `set_height_fog`).
     pub(super) height_fog: Option<crate::height_fog::HeightFog>,
+    /// The light shafts (#279, `set_light_shafts`), and their target while they draw.
+    pub(super) light_shafts: crate::height_fog::LightShafts,
+    pub(super) shafts: Option<super::shafts::ShaftsPart>,
     pub(super) targets: Targets,
     /// The tone-mapping bind group for the operator it was built for.
     pub(super) tonemap: Option<(Tonemapping, wgpu::BindGroup)>,
@@ -624,6 +627,8 @@ impl Viewport {
             grading_stale: true,
             wind: None,
             height_fog: None,
+            light_shafts: crate::height_fog::LightShafts::Off,
+            shafts: None,
             targets: Targets::new(renderer, (width, height), (width, height)),
             tonemap: None,
             frame_buffer: device.create_buffer(&wgpu::BufferDescriptor {
@@ -863,6 +868,22 @@ impl Viewport {
         self.height_fog.as_ref()
     }
 
+    /// Volumetric light shafts through the height fog's sun glow (#279,
+    /// [`LightShafts`](crate::height_fog::LightShafts)): `Off` (the default) leaves the glow
+    /// analytic, `Half` and `Full` march it through the sun's shadow cascades at half or full
+    /// render resolution in two passes after the main pass. They draw while the viewport has a
+    /// [`HeightFog`](crate::height_fog::HeightFog) with a sun glow and the scene a sun;
+    /// [`QualitySettings::light_shafts`](crate::quality::QualitySettings::light_shafts) holds a
+    /// profile's. Takes effect at the next [`Renderer::prepare`].
+    pub fn set_light_shafts(&mut self, shafts: crate::height_fog::LightShafts) {
+        self.light_shafts = shafts;
+    }
+
+    /// The light shafts [`Viewport::set_light_shafts`] set.
+    pub fn light_shafts(&self) -> crate::height_fog::LightShafts {
+        self.light_shafts
+    }
+
     /// The body of water the camera is in or next to (#230), from the consumer's own geography;
     /// `None` (the default) for none, and the frame is drawn exactly as without this. Takes
     /// effect at the next [`Renderer::prepare`]; set it every frame the camera may move between
@@ -945,6 +966,8 @@ impl Viewport {
             // The water pass reads the old depth and colour targets.
             self.water = None;
             self.underwater = None;
+            // The light shafts read the old depth target.
+            self.shafts = None;
             // The reflections follow the render size; the water's lighting group binds them.
             if let Some(r) = self.reflections.take() {
                 self.reflections = Some(super::reflection::Reflections::new(
@@ -991,7 +1014,8 @@ impl Viewport {
     /// pass per plane (each followed by its `water reflection haze` with a sky), the main pass (three parts
     /// with a sky, an `underwater` part while the camera looks from inside the water volume, a
     /// `water` part before the transparent one when water is visible, then the
-    /// particle pass when a soft emitter draws), the bloom's downsamples and upsamples (one span
+    /// particle pass when a soft emitter draws), the `light shafts` march and composite while they
+    /// draw (#279), the bloom's downsamples and upsamples (one span
     /// each) when bloom is on, tone mapping and the blit.
     pub fn pass_labels(&self) -> Vec<&'static str> {
         let sky_passes = self.sky.as_ref().map_or(0, |s| s.compute_passes()) as usize;
@@ -1032,6 +1056,9 @@ impl Viewport {
         }
         if self.particles.soft() {
             labels.push("particles");
+        }
+        if self.shafts.is_some() {
+            labels.extend(["light shafts", "light shafts composite"]);
         }
         if self.bloom.is_some() {
             labels.extend(["bloom downsample", "bloom upsample"]);

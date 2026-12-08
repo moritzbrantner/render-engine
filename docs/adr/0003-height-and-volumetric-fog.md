@@ -11,9 +11,13 @@ render-engine gains fog beyond Bevy's `DistanceFog`, in two steps, each with a p
    lit fragment before the distance fog and the sky's aerial perspective, with a sun glow. Cheap
    enough for every profile, low included. Bevy has no counterpart, so it is gated by a CPU
    reference (`height_fog::optical_depth`) that the GPU and three-lighting are checked against.
-2. **Volumetric sun shafts** through the canopy, ray-marched in the sun's shadow cascades so
-   leaves and trunks cut the light; quality per profile (off on low). Gated against Bevy's
-   `VolumetricFog` where its model allows.
+2. **Volumetric sun shafts** ([fog](../fog.md#light-shafts-279)) through the canopy: the height
+   fog's sun glow ray-marched in the sun's shadow cascades over the first metres of each view ray,
+   so leaves and trunks cut the light, replacing the analytic glow there; off on low, half
+   resolution on medium, full on high, stable without TAA (fixed per-pixel offsets and a
+   depth-aware blur). Bevy's `VolumetricFog` marches a different medium (its own boxes, with an
+   ambient term and a constant light attenuation), so the shafts are gated by tests against the
+   analytic glow they replace rather than by the oracle.
 
 ## Why
 

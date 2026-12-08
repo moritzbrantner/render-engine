@@ -32,6 +32,7 @@ const full = {
   maxShadowedPointLights: 42,
   maxShadowedSpotLights: 252,
   maxAnisotropy: 16,
+  lightShafts: true,
 };
 
 function gl({
@@ -92,6 +93,7 @@ describe('WebGL 2', () => {
       maxShadowedPointLights: 4,
       maxShadowedSpotLights: 4,
       maxAnisotropy: 16,
+      lightShafts: false,
     });
     expect([MAX_POINT_SHADOWS, MAX_SPOT_SHADOWS]).toEqual([WEBGL2_SHADOWED_LIGHTS, WEBGL2_SHADOWED_LIGHTS]);
     expect(webgl2Capabilities(gl({ samples: [2], extensions: [] }))).toMatchObject({ msaaSamples: 2, sky: false, maxAnisotropy: 1 });
@@ -108,6 +110,7 @@ describe('WebGL 2', () => {
       { kind: 'perFragmentLights' },
       { kind: 'msaa', asked: 4, got: 1 },
       { kind: 'noSky' },
+      { kind: 'noLightShafts' },
       { kind: 'anisotropy', asked: 16, got: 1 },
     ]);
     // Resolving copies: the profile table stays as it was.

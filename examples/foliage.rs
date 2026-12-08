@@ -2,13 +2,14 @@
 //! crossed double-sided blade cards each, authored normals up) around 60 trees (a trunk and a
 //! canopy of 160 leaf cards with branch and leaf weights in their vertex colours), lit by a low
 //! sun with the profile's cascades, at 1920×1080. Per quality profile it renders the frame to
-//! `target/foliage/<profile>[-wind|-height-fog].png` and times it (median GPU ms over 300 frames, all passes
-//! and the shadow and main passes alone) without and with the feature under test. Evidence, not
-//! a gate.
+//! `target/foliage/<profile>[-wind|-height-fog|-shafts].png` and times it (median GPU ms over 300
+//! frames, all passes and the shadow, main and light-shaft passes alone) without and with the
+//! feature under test. Evidence, not a gate.
 //!
-//! `cargo run --release --example foliage [-- --quality low|medium|high] [--wind | --height-fog]`:
-//! `--height-fog` (#279) compares the scene with the same scene in ground fog and mist; `--wind`
-//! (#273) compares the still scene with the same scene in a breeze (one JSON line per profile).
+//! `cargo run --release --example foliage [-- --quality low|medium|high] [--wind | --height-fog |
+//! --shafts]` (one JSON line per profile): `--height-fog` (#279) compares the scene with the same
+//! scene in ground fog and mist, `--shafts` (#279) that fog without and with the profile's light
+//! shafts, `--wind` (#273) the still scene with the same scene in a breeze.
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
@@ -84,11 +85,20 @@ fn canopy() -> MeshData {
     m
 }
 
-fn scene(profile: QualityProfile, capabilities: &render_engine::quality::Capabilities) -> Scene {
+fn scene(
+    profile: QualityProfile,
+    capabilities: &render_engine::quality::Capabilities,
+    grove: bool,
+) -> Scene {
     let mut scene = Scene {
         camera: Camera {
             eye: Vec3::new(0.0, 1.7, 0.0),
-            target: Vec3::new(0.0, 1.2, -10.0),
+            // In the grove, towards the sun through the canopies.
+            target: if grove {
+                Vec3::new(-4.5, 4.2, -8.9)
+            } else {
+                Vec3::new(0.0, 1.2, -10.0)
+            },
             fov_y: 55f32.to_radians(),
             near: 0.1,
             ev100: 12.0,
@@ -121,7 +131,9 @@ fn scene(profile: QualityProfile, capabilities: &render_engine::quality::Capabil
 }
 
 /// The meadow's retained instances; `wind` gives the grass and the canopies their response.
-fn build(world: &mut World, wind: bool) {
+/// The meadow's retained instances; `wind` gives the grass and the canopies their response,
+/// `grove` adds 160 trees on a jittered 5 m grid between the camera and the sun.
+fn build(world: &mut World, wind: bool, grove: bool) {
     let ground = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(240.0))));
     let soil = world.add_material(&StandardMaterial {
         base_color: Vec4::new(0.16, 0.13, 0.08, 1.0),
@@ -186,8 +198,19 @@ fn build(world: &mut World, wind: bool) {
         );
         add(tuft, grass, t);
     }
-    for i in 0..60u32 {
-        let p = Vec3::new(hash(i, 10) * 100.0 - 50.0, 0.0, -8.0 - hash(i, 11) * 100.0);
+    let groves = if grove { 160 } else { 0 };
+    for i in 0..60 + groves {
+        let p = if i < 60 {
+            Vec3::new(hash(i, 10) * 100.0 - 50.0, 0.0, -8.0 - hash(i, 11) * 100.0)
+        } else {
+            let k = i - 60;
+            let (x, z) = ((k % 16) as f32, (k / 16) as f32);
+            Vec3::new(
+                -45.0 + x * 5.0 + hash(i, 13) * 3.0,
+                0.0,
+                -6.0 - z * 5.0 - hash(i, 14) * 3.0,
+            )
+        };
         let r = Quat::from_rotation_y(hash(i, 12) * std::f32::consts::TAU);
         add(
             trunk,
@@ -238,19 +261,28 @@ fn main() {
         None => QualityProfile::ALL.to_vec(),
     };
     let wind = args.iter().any(|a| a == "--wind");
-    let fog = args.iter().any(|a| a == "--height-fog");
+    let shafts = args.iter().any(|a| a == "--shafts");
+    let grove = args.iter().any(|a| a == "--grove");
+    let fog = shafts || args.iter().any(|a| a == "--height-fog");
     let feature = wind || fog;
-    let suffix = if fog { "-height-fog" } else { "-wind" };
+    let suffix = if shafts {
+        "-shafts"
+    } else if fog {
+        "-height-fog"
+    } else {
+        "-wind"
+    };
+    let grove_name = if grove { "-grove" } else { "" };
     let gpu = Headless::new().expect("a wgpu adapter");
     let renderer = gpu.renderer();
     let out = std::path::Path::new("target/foliage");
     std::fs::create_dir_all(out).expect("target/foliage");
     for profile in profiles {
-        let scene = scene(profile, &renderer.capabilities());
+        let scene = scene(profile, &renderer.capabilities(), grove);
         let mut result = serde_json::json!({ "profile": profile.name() });
         for on in [false, true].into_iter().filter(|on| !on || feature) {
             let mut world = World::new(renderer);
-            build(&mut world, on && wind);
+            build(&mut world, on && wind, grove);
             let mut viewport = Viewport::new(renderer, WIDTH, HEIGHT);
             if on && wind {
                 viewport.set_wind(Some(Wind {
@@ -259,10 +291,19 @@ fn main() {
                     ..Wind::default()
                 }));
             }
-            if on && fog {
+            if fog && (on || shafts) {
                 viewport.set_height_fog(Some(mist()));
             }
-            let name = format!("{}{}", profile.name(), if on { suffix } else { "" });
+            if on && shafts {
+                profile
+                    .resolve(&renderer.capabilities())
+                    .apply_light_shafts(&mut viewport);
+            }
+            let name = match (on, shafts) {
+                (true, _) => format!("{}{grove_name}{suffix}", profile.name()),
+                (false, true) => format!("{}{grove_name}-height-fog", profile.name()),
+                (false, false) => format!("{}{grove_name}", profile.name()),
+            };
             let frame = gpu
                 .render(&mut viewport, &world, &scene, &[])
                 .expect("frame");
@@ -300,6 +341,7 @@ fn main() {
                 "gpu_ms": median(times.total.clone()),
                 "shadow_ms": pass("shadow"),
                 "lit_ms": pass("lit"),
+                "shafts_ms": pass("light shafts") + pass("light shafts composite"),
             });
         }
         println!("{result}");

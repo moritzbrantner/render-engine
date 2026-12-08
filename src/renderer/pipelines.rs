@@ -882,6 +882,7 @@ impl Renderer {
             ssao_format: std::sync::OnceLock::new(),
             ssao_pipelines: std::sync::OnceLock::new(),
             underwater_pipelines: std::sync::OnceLock::new(),
+            shafts_pipelines: std::sync::OnceLock::new(),
             no_ambient_occlusion: device
                 .create_texture_with_data(
                     queue,
