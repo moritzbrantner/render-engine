@@ -20,7 +20,7 @@ their narration:
 | Repository | Part |
 | --- | --- |
 | worldgen (`ScatterWorkbench`, worldgen#137) | Terrain and ecology: slope, moisture, water distance, **sun** exposure and **soil** fields; trees, shrubs and rocks with spacing competition; grass coverage thinned under tree crowns (**canopy competition**) and split between grass species by their responses (`grass_species`). Deterministic, tile-invariant. |
-| asset-tooling | Trees, pines, bushes and rocks (Greyhaven kits). Individual variants and a wind-hierarchy attribute: asset-tooling#987. |
+| asset-tooling | Trees, pines, bushes and rocks (Greyhaven kits): three seeded individuals of each tree and pine (`<key>`, `<key>-2`, `<key>-3`) and per-vertex wind weights (`_WIND`: branch, leaf flutter, phase), asset-tooling#987. |
 | render-engine | The grass blades (generated every frame), foliage shading, wind, LOD, culling and drawing; this benchmark. |
 
 ## Grass field
@@ -108,7 +108,7 @@ erode, scatter with the settings in `examples/vegetation/valley.rs`: a denser fo
 broadleaves on deeper soil and conifers on thinner, shrubs in the sun, crowns taking 70 % of the
 grass's light, and the grass split into a sun-loving meadow, a shade-tolerant woodland floor and
 tall dry grass on sunny thin-soiled slopes) and dresses it with asset-tooling's Greyhaven tree,
-pine and nature kits (`scripts/fetch-kits.sh`; tint, yaw and scale per individual from the
+pine and nature kits (`scripts/fetch-kits.sh`; tint, yaw and scale per plant from the
 placement). Ground: worldgen's eroded heights, coloured by soil, litter under crowns and each
 grass species' `ground_color`, broken up by a procedural grey detail texture (world-mapped hex
 tiling with macro variation). Seven poses, under Bevy's atmosphere at 1920×1080:
@@ -127,9 +127,12 @@ Two modes: **before** is what consumers draw today: asset-tooling's meadow-kit c
 (2 × 1 m, on a jittered 1.6 m lattice kept by the same coverage, kit LOD at 40 m, cut off at
 60 m) and the kit trees with their kit materials (masked, still, hard LOD switches). **After** is
 the grass field on worldgen's per-species coverage and the same trees with alpha-to-coverage,
-translucency (#274), wind (#273; by the kits' `_WIND` weights where a kit has them, #312, else by
-height: their `COLOR_0` is a tint), back-face normals kept (#278), a tint per individual and
-dithered LOD cross-fades (#277).
+translucency (#274), wind (#273; the tree and pine kits' `_WIND` weights, #312: trunks stiff,
+branches swaying by their depth, leaves fluttering, each branch on its own phase; the nature
+kit's bushes by height, their `COLOR_0` being a tint), back-face normals kept (#278), one of the
+kit's three individuals per tree chosen by the placement's hash (asset-tooling#987; the before
+mode keeps the first, as the games draw today), a tint per plant and dithered LOD cross-fades
+(#277).
 
 ```sh
 bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow
@@ -151,6 +154,9 @@ cargo run --release --example vegetation -- --maps            # worldgen's cover
 | far | ![far before](vegetation/far.before.jpg) | ![far after](vegetation/far.after.jpg) |
 
 Wind over the meadow (after; 4 s, a crop at 640 px): ![wind](vegetation/wind-meadow.webp)
+
+Wind in the woodland, the trees by their `_WIND` weights (after; 4 s, a crop at 640 px):
+![wind in the woodland](vegetation/wind-woodland.webp)
 
 ### Cost
 
@@ -176,6 +182,13 @@ The rest of each after frame's growth is the trees' new materials: the after fra
 grass costs 4.67, 4.60, 7.57, 7.58, 2.86, 4.82 and 3.53 ms (translucency's back lobe and
 alpha-to-coverage on every leaf card). The edge-on card fade (#299), measured after this table,
 adds 0.04–0.05 ms on the woodland and forest-edge poses.
+
+The table predates the kits' individuals and `_WIND` (asset-tooling#987, re-pinned by #320).
+On the re-pinned kits, an after frame drawing each placement's own individual against the same
+frame drawing every placement's first individual, fastest of three alternated runs (another
+session was using the GPU): meadow 5.71 → 5.81 ms, close 6.30 → 6.28, forest_edge 9.64 → 9.69,
+woodland 8.02 → 8.10, slope 3.34 → 3.29, elevated 5.25 → 5.27, far 3.69 → 3.74. The instances
+are the same (561–804); the individuals cost at most 0.1 ms, a few more meshes to draw.
 
 Per view, grass GPU ms / whole frame: medium 0.44 / 5.13 (meadow), 0.77 / 5.37 (close),
 1.06 / 8.64 (forest edge), 0.17 / 7.76, 0.19 / 3.06, 0.11 / 4.93, 0.03 / 3.57; low 0.21 / 4.90,
@@ -275,15 +288,20 @@ walk's 601 000 blades (10 MB on low); the tiles themselves stay on the CPU.
 | Edge-on blades | — | turned to the camera | turned up to 30° to the camera |
 | Wind | scrolling noise bends and tints | scrolled 2-D Perlin + sine bob | advected 2-D gusts + per-blade sway and flick, gust brightening |
 | Far distance | lower-detail models | terrain texture | terrain coloured by `ground_color` |
-| Trees | clump normals, shadow proxies, edge-on fade, interior shade | — | kit card crowns; translucency, alpha-to-coverage, edge-on fade, wind, cross-fades |
+| Trees | clump normals, shadow proxies, edge-on fade, interior shade | — | kit card crowns, three individuals a species; translucency, alpha-to-coverage, edge-on fade, branch and leaf wind (`_WIND`), cross-fades |
 
 Remaining deficiencies, with their follow-ups:
 
-- **Trees are where the gap is largest.** Kit crowns are card clusters of one mesh per species;
-  individuals differ only by tint, scale and yaw, and the wind bends whole plants (the kits'
-  `COLOR_0` is a tint, so no branch hierarchy): asset-tooling#987. Edge-on cards fade out
-  (#299, `CardFade::FOLIAGE`, [foliage](foliage.md#edge-on-card-fade-299)), but the pine kit's
-  crowns keep their dark inner shells, which read as blobs at mid distance.
+- **Trees are where the gap is largest.** Kit crowns are card clusters. A species' three
+  individuals differ in height, lean and branching and sway branch by branch (asset-tooling#987),
+  but the crowns themselves are the problem: broadleaf crowns are leaf cards over a dark opaque
+  core around a dozen branch-tip clumps (cotton balls on a pole: no sky through them, no branch
+  inside, leaves half a metre wide), and spruces and firs are opaque cones per whorl with a fringe
+  of sprigs (stacked lampshades). Grown branches carrying twig clusters without cores are
+  asset-tooling#1015, whorled conifer branches without shells asset-tooling#1016, impostors
+  past the last LOD asset-tooling#1013 and #319. The nature kit's bushes have no `_WIND` yet and
+  bend whole. Edge-on cards fade out (#299, `CardFade::FOLIAGE`,
+  [foliage](foliage.md#edge-on-card-fade-299)).
 - **Shimmer is higher** than the card grass's at every pose (table): far more blade detail is on
   screen than the cards' sparse tufts, and the after trees' alpha-to-coverage and dither
   cross-fades move under sub-pixel motion too. A blade is never narrower than 1.2 px, so
