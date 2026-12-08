@@ -130,13 +130,77 @@ fn the_gpu_keeps_the_blades_the_reference_keeps() {
     ];
     for (view, eye, t) in cases {
         let id = world.add_grass_tile(&t);
+        check(&gpu, &mut viewport, &world, view, eye, &[&t]);
+        world.remove_grass_tile(id);
+    }
+    // Tiles of different samples in one world (#308), one in the words a removed one freed:
+    // a 33-sample tile, one far out of view, the first removed, then two 17-sample tiles.
+    let coarse = |origin| GrassTile {
+        samples: 17,
+        ..resample(&tile(origin, TileSplit::AntiDiagonal, 0.5), 17)
+    };
+    let gone = world.add_grass_tile(&tile(origin, TileSplit::MainDiagonal, 0.0));
+    world.add_grass_tile(&tile(Vec2::splat(600.0), TileSplit::MainDiagonal, 0.0));
+    world.remove_grass_tile(gone);
+    let (left, right) = (
+        coarse(Vec2::new(-32.0, -16.0)),
+        coarse(Vec2::new(0.0, -16.0)),
+    );
+    world.add_grass_tile(&left);
+    world.add_grass_tile(&right);
+    let wide = Vec3::new(0.0, 80.0, 0.01);
+    let both = GrassView {
+        max_blades: 2_000_000,
+        ..full
+    };
+    check(&gpu, &mut viewport, &world, both, wide, &[&left, &right]);
+}
+
+/// `tile` sampled at `samples` per side over the same square.
+fn resample(t: &GrassTile, samples: u32) -> GrassTile {
+    let spacing = t.size / (samples - 1) as f32;
+    let at = |c: u32, r: u32| t.origin + Vec2::new(c as f32, r as f32) * spacing;
+    let points: Vec<Vec2> = (0..samples)
+        .flat_map(|r| (0..samples).map(move |c| (c, r)))
+        .map(|(c, r)| at(c, r))
+        .collect();
+    GrassTile {
+        samples,
+        heights: points.iter().map(|&p| t.height_at(p)).collect(),
+        coverage: points
+            .iter()
+            .map(|&p| {
+                (t.coverage_at(p) * 255.0)
+                    .round()
+                    .to_array()
+                    .map(|v| v as u8)
+            })
+            .collect(),
+        ..t.clone()
+    }
+}
+
+/// Renders `world` (holding `tiles` in view) from `eye` and checks the GPU kept the blades the
+/// reference keeps.
+fn check(
+    gpu: &Headless,
+    viewport: &mut Viewport,
+    world: &World,
+    view: GrassView,
+    eye: Vec3,
+    tiles: &[&GrassTile],
+) {
+    {
         viewport.set_grass(Some(view));
-        gpu.render(&mut viewport, &world, &scene(eye, Vec3::ZERO, 0.0), &[])
+        gpu.render(viewport, world, &scene(eye, Vec3::ZERO, 0.0), &[])
             .unwrap();
-        let reference = place(&t, &SPECIES, &view, eye);
-        let blades = pollster::block_on(gpu.renderer().read_grass_blades(&viewport)).unwrap();
+        let reference: Vec<Blade> = tiles
+            .iter()
+            .flat_map(|t| place(t, &SPECIES, &view, eye))
+            .collect();
+        let blades = pollster::block_on(gpu.renderer().read_grass_blades(viewport)).unwrap();
         let work = viewport.grass_work();
-        assert_eq!(work.tiles, 1);
+        assert_eq!(work.tiles as usize, tiles.len());
         // Every reference blade has a GPU blade at its root, drawn at its height (stored as
         // f16); f32 rounding may move a blade across its threshold, so allow a few per mille.
         let key = |p: Vec3| p.to_array().map(|v| (v * 1000.0).round() as i64);
@@ -172,9 +236,11 @@ fn the_gpu_keeps_the_blades_the_reference_keeps() {
                 && wrong_height * 1000 <= n * 3
                 && n.abs_diff(m) * 1000 <= n * 3,
             "{:?} {view:?}: reference {n}, gpu {m}, missing {missing}, wrong height {wrong_height}",
-            t.split
+            tiles
+                .iter()
+                .map(|t| (t.samples, t.split))
+                .collect::<Vec<_>>()
         );
-        world.remove_grass_tile(id);
     }
 }
 
