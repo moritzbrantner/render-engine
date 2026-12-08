@@ -11,7 +11,7 @@
 //!   cross-fades.
 //!
 //! ```text
-//! bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow
+//! bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow surface-detail
 //! cargo run --release --example vegetation                       # stills, both modes
 //! cargo run --release --example vegetation -- --time             # + GPU and CPU timing per pose
 //! cargo run --release --example vegetation -- --record meadow    # wind frames (after)
@@ -33,13 +33,13 @@ use render_engine::{
     grass::GrassView,
     headless::Headless,
     material::{
-        AlphaMode, Axis, BackFaceNormals, CardFade, HexTiling, MacroVariation, Mapping, Sampler,
-        Sampling, StandardMaterial, Stochastic, TextureData, Translucency,
+        AlphaMode, Axis, BackFaceNormals, CardFade, DetailNormal, HexTiling, MacroVariation,
+        Mapping, Moss, Sampler, Sampling, StandardMaterial, Stochastic, TextureData, Translucency,
     },
     renderer::Viewport,
     scene::*,
     wind::{FoliageWind, Wind, WindWeights},
-    world::{Appearance, Instance, MaterialId, MeshId, World},
+    world::{Appearance, Instance, MaterialId, MeshId, TextureId, World},
 };
 use serde_json::{Value as Json, json};
 use std::{path::Path, time::Instant};
@@ -158,7 +158,12 @@ struct Placed {
 /// transmission and a forward scatter, both faces lit alike, fading as they turn edge-on (#299),
 /// and the whole plant in the wind: by its height, or by the kit's `_WIND` weights where it has
 /// them (#312), which leave `COLOR_0` the kits' tint.
-fn after_material(m: &StandardMaterial, height: f32, weights: WindWeights) -> StandardMaterial {
+fn after_material(
+    m: &StandardMaterial,
+    height: f32,
+    weights: WindWeights,
+    bark: Option<TextureId>,
+) -> StandardMaterial {
     let wind = FoliageWind {
         sway: 0.018 * height,
         height,
@@ -186,17 +191,63 @@ fn after_material(m: &StandardMaterial, height: f32, weights: WindWeights) -> St
         },
         _ => StandardMaterial {
             wind: Some(wind),
+            // Bark (#325): the shared tiling bark normals make faceted low-side tubes read as round,
+            // furrowed bark up close, and moss gathers on the tops of limbs and on the root flare.
+            // Trees are seen from farther than the ground the set's 8–24 m fade is for.
+            detail_normal: bark.map(|texture| DetailNormal {
+                strength: 2.5,
+                fade_start: 15.0,
+                fade_end: 40.0,
+                ..DetailNormal::new(texture, BARK_DETAIL_REPEATS)
+            }),
+            moss: bark.map(|_| Moss {
+                amount: 0.7,
+                facing: 0.55,
+                softness: 0.2,
+                ..Moss::FOREST
+            }),
             ..*m
         },
     }
 }
 
-fn model(world: &mut World, levels: Vec<Prop>, switch: &[f32], wind: bool) -> Model {
+/// Detail repeats per bark cell of the tree kits' 2 × 2 bark atlas (1024 px cells of 480 px inside
+/// 16 px gutters): a whole number, so the detail wraps around a branch without a seam, as the
+/// bark does. A cell spans a branch's circumference, so on an oak's trunk (2.9 m round) a repeat
+/// is 0.41 m, near the set's 0.5 m.
+const BARK_DETAIL_REPEATS: f32 = 7.0 / (480.0 / 1024.0);
+
+/// asset-tooling's shared tiling bark normals (its `surface-detail` set, asset-tooling#1007):
+/// broadleaf and conifer.
+fn bark_detail(world: &mut World, dir: &Path) -> [TextureId; 2] {
+    ["bark-broadleaf", "bark-conifer"].map(|map| {
+        let scene = dir
+            .join("scenes")
+            .join(format!("surface-detail.{map}"))
+            .join("default.gltf");
+        let gltf: Json = serde_json::from_slice(&kit::read(&scene)).expect("detail map glTF");
+        let uri = gltf["images"][0]["uri"].as_str().expect("detail map image");
+        let bytes = kit::read(&kit::resolve(&scene, uri));
+        world.add_texture(&kit::decode_texture(&bytes, false, Sampler::default()))
+    })
+}
+
+/// A kit model's levels, with after-mode materials when `wind`; `bark` the detail map of its bark,
+/// on every level but the last (a hull and the trunk, far beyond the detail's fade).
+fn model(
+    world: &mut World,
+    levels: Vec<Prop>,
+    switch: &[f32],
+    wind: bool,
+    bark: Option<TextureId>,
+) -> Model {
     let height = levels[0].max.y.max(0.5);
+    let count = levels.len();
     Model {
         levels: levels
             .into_iter()
-            .map(|prop| Level {
+            .enumerate()
+            .map(|(level, prop)| Level {
                 parts: prop
                     .parts
                     .iter()
@@ -207,8 +258,9 @@ fn model(world: &mut World, levels: Vec<Prop>, switch: &[f32], wind: bool) -> Mo
                         } else {
                             WindWeights::Height
                         };
+                        let bark = bark.filter(|_| level + 1 < count.max(2));
                         let after = if wind {
-                            world.add_material(&after_material(m, height, weights))
+                            world.add_material(&after_material(m, height, weights, bark))
                         } else {
                             before
                         };
@@ -315,6 +367,7 @@ impl Bench {
             });
         }
         let root = Path::new("target/kits");
+        let [broadleaf_bark, conifer_bark] = bark_detail(&mut world, &root.join("surface-detail"));
         let mut textures = Textures::default();
         let mut kits: std::collections::HashMap<&str, Kit> = Default::default();
         let mut models = Vec::new();
@@ -324,6 +377,8 @@ impl Bench {
         // metres of their view.
         let cameras: Vec<(Vec2, Vec2)> = poses(&valley)
             .iter()
+            // The canopy pose stands under its tree on purpose.
+            .filter(|p| p.name != "canopy")
             .filter(|p| p.eye.y - valley.height_at(Vec2::new(p.eye.x, p.eye.z)) < 3.0)
             .map(|p| {
                 let forward = Vec2::new(p.target.x - p.eye.x, p.target.z - p.eye.z).normalize();
@@ -362,11 +417,17 @@ impl Bench {
                     } else {
                         &[60.0, 220.0]
                     };
+                    let bark = match kit_name {
+                        "greyhaven-trees" => Some(broadleaf_bark),
+                        "greyhaven-pines" => Some(conifer_bark),
+                        _ => None,
+                    };
                     models.push(model(
                         &mut world,
                         levels,
                         switch,
                         kit_name != "greyhaven-nature" || key.contains("bush"),
+                        bark,
                     ));
                     models.len() - 1
                 })
@@ -428,7 +489,7 @@ impl Bench {
                 };
                 let m = *patch_models.entry(entry).or_insert_with(|| {
                     let levels = load_levels(&mut world, &mut textures, &meadow, entry);
-                    models.push(model(&mut world, levels, &[40.0, 60.0], false));
+                    models.push(model(&mut world, levels, &[40.0, 60.0], false, None));
                     models.len() - 1
                 });
                 let origin = Vec3::new(p.x, valley.height_at(p), p.y);
@@ -582,6 +643,13 @@ fn poses(v: &Valley) -> Vec<Pose> {
             eye: at(236.0, 232.0, 32.0),
             target: at(60.0, 70.0, 0.0),
             hour: 10.5,
+        },
+        Pose {
+            name: "canopy",
+            about: "under the meadow's oak, looking up its trunk into the crown",
+            eye: at(101.6, 117.2, 1.6),
+            target: at(98.2, 114.1, 7.5),
+            hour: 9.5,
         },
     ]
 }
