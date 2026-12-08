@@ -318,6 +318,7 @@ impl Renderer {
             resolve,
             read_only_depth: false,
             keep_depth,
+            occlusion: None,
         };
         // Soft emitters read the scene depth, so all particles then move into a pass of their
         // own after the main pass's last part, which no longer resolves.
@@ -402,20 +403,29 @@ impl Renderer {
             // The colour behind the water: resolved after the opaque draws, the sky or the
             // underwater part, whichever is last.
             let snapshot = water.map_or(Resolve::Keep, |w| Resolve::Snapshot(&w.scene_color));
+            // The water reflections' planes counted against the opaque scene (#301).
+            let counts = viewport
+                .reflections
+                .as_ref()
+                .and_then(|r| r.occlusion.as_ref())
+                .filter(|o| o.query_set().is_some());
             let pass = begin_main_pass(
                 encoder,
                 targets,
                 clear_color,
-                part(
-                    "lit opaque",
-                    true,
-                    true,
-                    if viewport.sky.is_some() || underwater.is_some() {
-                        Resolve::Keep
-                    } else {
-                        snapshot
-                    },
-                ),
+                MainPass {
+                    occlusion: counts.and_then(|o| o.query_set()),
+                    ..part(
+                        "lit opaque",
+                        true,
+                        true,
+                        if viewport.sky.is_some() || underwater.is_some() {
+                            Resolve::Keep
+                        } else {
+                            snapshot
+                        },
+                    )
+                },
                 stamps.render(),
             );
             let mut pass = TrackedPass::new(pass, &mut work);
@@ -437,7 +447,14 @@ impl Renderer {
             if stats.is_some() {
                 pass.raw().end_pipeline_statistics_query();
             }
+            // Last in the opaque part: each plane's boxes against the finished opaque depth.
+            if let Some(o) = counts {
+                o.draw(pass.raw(), self, scene.frame_group);
+            }
             drop(pass);
+            if let Some(o) = counts {
+                o.resolve(encoder);
+            }
             if let Some(sky) = &viewport.sky {
                 let pass = begin_main_pass(
                     encoder,
@@ -473,6 +490,7 @@ impl Renderer {
                         resolve: snapshot,
                         read_only_depth: true,
                         keep_depth: false,
+                        occlusion: None,
                     },
                     stamps.render(),
                 );
@@ -497,6 +515,7 @@ impl Renderer {
                         resolve: Resolve::Keep,
                         read_only_depth: true,
                         keep_depth: false,
+                        occlusion: None,
                     },
                     stamps.render(),
                 );
@@ -557,6 +576,7 @@ impl Renderer {
                     resolve: Resolve::Hdr,
                     read_only_depth: true,
                     keep_depth: false,
+                    occlusion: None,
                 },
                 stamps.render(),
             );
@@ -694,6 +714,8 @@ struct MainPass<'a> {
     /// Store the depth even when resolving into the HDR frame (the light shafts read it, and
     /// the next frame's ambient occlusion from the main pass's depth, #301).
     keep_depth: bool,
+    /// The occlusion queries the water reflections' planes are counted into (#301).
+    occlusion: Option<&'a wgpu::QuerySet>,
 }
 
 fn begin_main_pass<'a>(
@@ -744,7 +766,7 @@ fn begin_main_pass<'a>(
             stencil_ops: None,
         }),
         timestamp_writes,
-        occlusion_query_set: None,
+        occlusion_query_set: p.occlusion,
         multiview_mask: None,
     })
 }

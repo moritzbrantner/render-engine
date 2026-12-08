@@ -1213,6 +1213,85 @@ fn main() {
         }
         viewport.set_water_reflections(gpu.renderer(), None);
 
+        // Hidden water (#301): the lake from its shore behind a ruin's wall that hides all of
+        // its water (the trees above it stay in view), with `skip_hidden` off (every plane
+        // draws, as before) and on, after a few frames for the counts to arrive: GPU p50 / p95
+        // of 200 frames, the reflection passes' p50 and whether the frames match.
+        println!("\n| view | skip_hidden | GPU ms p50 / p95 | reflection passes p50 | planes |");
+        println!("| --- | --- | --- | --- | --- |");
+        // From behind the lake's shore (its water reaches 17 m from the centre), looking as
+        // `lake_shore_day` does.
+        let s = scene(&Shot {
+            name: "lake_hidden",
+            scene: "lake",
+            eye: Vec3::new(1.0, 1.3, 22.0),
+            target: Vec3::new(0.0, -0.4, 11.5),
+            dusk: false,
+            time: 0.0,
+        });
+        let mut list = reflect_instances("lake", 0.0);
+        // 40 m long, from 2 m under the water to 1.6 m above it (over the eye), 2.5 m in front,
+        // past the water's edge.
+        list.push(instance(
+            block,
+            rim,
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(40.0, 3.6, 0.5),
+                Quat::IDENTITY,
+                Vec3::new(0.0, -0.2, 19.5),
+            ),
+        ));
+        let mut frames = Vec::new();
+        for skip_hidden in [false, true] {
+            let mut v = Viewport::new(gpu.renderer(), w, h);
+            v.set_water_reflections(
+                gpu.renderer(),
+                Some(WaterReflections {
+                    skip_hidden,
+                    ..WaterReflections::default()
+                }),
+            );
+            let mut frame = None;
+            for _ in 0..6 {
+                frame = Some(gpu.render(&mut v, &world, &s, &list).unwrap());
+            }
+            let frame = frame.expect("rendered");
+            save_sized(
+                &out.join(format!("lake_hidden.skip-{skip_hidden}.png")),
+                &frame.rgba,
+                w,
+                h,
+            );
+            frames.push(frame.rgba);
+            let Ok(times) = gpu.gpu_frame_times(&mut v, &mut world, &s, &list, 200, None) else {
+                return;
+            };
+            let mut total = times.total.clone();
+            total.sort_by(f64::total_cmp);
+            let labels = v.pass_labels();
+            let mut passes: Vec<f64> = times
+                .passes
+                .iter()
+                .map(|p| {
+                    labels
+                        .iter()
+                        .zip(p)
+                        .filter(|(l, _)| **l == "water reflection")
+                        .map(|(_, t)| t)
+                        .sum()
+                })
+                .collect();
+            passes.sort_by(f64::total_cmp);
+            println!(
+                "| lake_hidden | {skip_hidden} | {:.3} / {:.3} | {:.3} | {} |",
+                total[total.len() / 2],
+                total[total.len() * 95 / 100],
+                passes[passes.len() / 2],
+                labels.iter().filter(|l| **l == "water reflection").count()
+            );
+        }
+        println!("lake_hidden frames identical: {}", frames[0] == frames[1]);
+
         // Each water effect (#229) on its own against none of them (the low tier's water) and all
         // of them, the same views: GPU p50 / p95 of 200 frames.
         let tiers = [
@@ -1464,4 +1543,10 @@ fn export(
     std::fs::write(out.join("scenes.json"), doc.to_string()).unwrap();
     std::fs::write(out.join("scenes.bin"), bin).unwrap();
     println!("{}", out.join("scenes.json").display());
+}
+
+/// Writes an RGBA8 frame of `width` × `height` to `path`.
+fn save_sized(path: &Path, rgba: &[u8], width: u32, height: u32) {
+    image::save_buffer(path, rgba, width, height, image::ExtendedColorType::Rgba8).unwrap();
+    println!("{}", path.display());
 }

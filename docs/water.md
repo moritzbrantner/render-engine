@@ -138,6 +138,19 @@ environment-only reflection is the cheap fallback). `src/renderer/reflection.rs`
   the mirrored frustum cut to it, so its cost follows its size (byte-identical on the water;
   with `update_interval` > 1 the whole frame, since the water then reads an older layer). Both
   thresholds at 0 draw every plane.
+- **Hidden water (#301).** Coverage clips a surface to the frustum, not to what hides it: a
+  lake behind a ruin still drew its pass (mmorpg's Wolfrun glade spent 2.7 ms on one,
+  mmorpg#1719). With `skip_hidden` (on by default) the main pass's opaque part ends with a box
+  per plane over its water's bounds (5 cm above and below; a flat surface's box is the surface
+  itself, running under the banks with it), depth-tested against the opaque scene with colour
+  writes off, each in an occlusion query (`renderer/water_occlusion.rs`, up to 16 planes a
+  frame). The counts are read back without waiting: mapped two `prepare`s after their frame
+  (by then the consumer has submitted it) and tagged with its number, so a frame encoded but
+  never submitted reads as no count. A plane whose newest count (at most 8 frames old) is zero
+  draws no pass, and the next plane may take its place within `max_planes`; a plane without a
+  count draws. When hidden water comes back into view its plane draws again once its count
+  arrives, 2–3 frames later; until then that water shows the environment's reflection.
+  `skip_hidden: false` draws every plane.
 - **Coarser levels (#294).** The mirrored views draw each instance `lod_bias` levels of detail
   coarser than the camera (1 by default). The engine picks no level: the consumer draws the
   level it chooses for the camera and declares each level's next coarser one, part by part,
@@ -374,6 +387,23 @@ all of them.
 | stream_close_day | 1.189 / 1.305 | +0.021 | +0.015 | +0.014 | +0.033 | +0.056 | +0.089 (1.278 / 1.394) |
 | stream_above_day | 1.341 / 1.473 | +0.028 | +0.021 | +0.019 | +0.052 | +0.077 | +0.128 (1.469 / 1.601) |
 | lake_shore_day | 1.265 / 1.383 | 0.000 (no vertex inputs) | +0.018 | +0.017 | +0.049 | +0.037 | +0.094 (1.358 / 1.477) |
+
+### Hidden water evidence (#301)
+
+`water -- --time` adds `lake_hidden`: the lake seen from behind its shore through a wall that
+hides all of its water (the trees above it stay in view), at 1920×1080 on an RTX 3060 Ti, after
+six frames for the counts to arrive, GPU ms p50 / p95 over 200 frames:
+
+| `skip_hidden` | Frame | Reflection passes | Planes |
+| --- | ---: | ---: | ---: |
+| false (as before) | 1.425 / 1.544 | 0.048 | 1 |
+| true | 1.364 / 1.483 | – | 0 |
+
+The frames are byte-identical; the boxes cost nothing measurable. The synthetic lake's pass is
+cheap, so the saving here is small; a plane skipped this way saves its whole pass and haze, the
+2.7 ms of mmorpg's glade. `tests/reflections.rs` (`hidden_water_draws_no_plane`) checks that a
+hidden lake's plane goes within six frames without changing the frame, that visible water and
+`skip_hidden: false` keep theirs, and that it draws again within four frames of the wall going.
 
 ### Local reflection evidence (#228)
 
