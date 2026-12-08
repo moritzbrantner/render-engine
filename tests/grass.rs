@@ -16,8 +16,8 @@ use render_engine::{
 };
 
 /// A 32 m tile of gently rolling ground: a clearing of `MEADOW` in the middle filled with
-/// `SHORT`.
-fn tile(origin: Vec2) -> GrassTile {
+/// `SHORT`. `twist` adds a cross term, so the lattice cells twist and their split matters.
+fn tile(origin: Vec2, split: TileSplit, twist: f32) -> GrassTile {
     let (size, samples) = (32.0, 33);
     let spacing = size / (samples - 1) as f32;
     let mut heights = Vec::new();
@@ -25,7 +25,11 @@ fn tile(origin: Vec2) -> GrassTile {
     for r in 0..samples {
         for c in 0..samples {
             let p = origin + Vec2::new(c as f32, r as f32) * spacing;
-            heights.push(0.4 * (p.x * 0.13).sin() + 0.3 * (p.y * 0.09).cos());
+            heights.push(
+                0.4 * (p.x * 0.13).sin()
+                    + 0.3 * (p.y * 0.09).cos()
+                    + twist * (p.x * 0.5).sin() * (p.y * 0.5).sin(),
+            );
             let d = (p - origin - Vec2::splat(16.0)).length();
             let open = ((d - 5.0) / 5.0).clamp(0.0, 1.0);
             coverage.push([(open * 255.0) as u8, ((1.0 - open) * 200.0) as u8, 0, 0]);
@@ -37,6 +41,7 @@ fn tile(origin: Vec2) -> GrassTile {
         samples,
         heights,
         coverage,
+        split,
     }
 }
 
@@ -81,24 +86,50 @@ fn the_gpu_keeps_the_blades_the_reference_keeps() {
     let gpu = Headless::new().expect("a wgpu adapter");
     let mut world = World::new(gpu.renderer());
     world.set_grass_species(&SPECIES);
-    let t = tile(Vec2::new(-16.0, -16.0));
-    world.add_grass_tile(&t);
+    let origin = Vec2::new(-16.0, -16.0);
     let mut viewport = Viewport::new(gpu.renderer(), 64, 64);
     // Full density everywhere (level 0 only) from above, then the default view's thinning
-    // (every level) from farther off and lower; the whole tile is in view both times.
+    // (every level) from farther off and lower; the whole tile is in view each time. Then
+    // full density again on twisted ground split along the other diagonal (#308).
+    let full = GrassView {
+        near: 200.0,
+        distance: 400.0,
+        max_blades: 1_000_000,
+        ..GrassView::HIGH
+    };
+    let above = Vec3::new(0.0, 60.0, 0.01);
+    let twisted = tile(origin, TileSplit::AntiDiagonal, 0.5);
+    // The split matters there: the other diagonal moves most roots by more than a millimetre.
+    let other = place(
+        &GrassTile {
+            split: TileSplit::MainDiagonal,
+            ..twisted.clone()
+        },
+        &SPECIES,
+        &full,
+        above,
+    );
+    let moved = place(&twisted, &SPECIES, &full, above)
+        .iter()
+        .zip(&other)
+        .filter(|(a, b)| (a.root.y - b.root.y).abs() > 2e-3)
+        .count();
+    assert!(
+        moved * 2 > other.len(),
+        "{moved} of {} roots move",
+        other.len()
+    );
     let cases = [
+        (full, above, tile(origin, TileSplit::MainDiagonal, 0.0)),
         (
-            GrassView {
-                near: 200.0,
-                distance: 400.0,
-                max_blades: 1_000_000,
-                ..GrassView::HIGH
-            },
-            Vec3::new(0.0, 60.0, 0.01),
+            GrassView::HIGH,
+            Vec3::new(-58.0, 26.0, 0.0),
+            tile(origin, TileSplit::MainDiagonal, 0.0),
         ),
-        (GrassView::HIGH, Vec3::new(-58.0, 26.0, 0.0)),
+        (full, above, twisted),
     ];
-    for (view, eye) in cases {
+    for (view, eye, t) in cases {
+        let id = world.add_grass_tile(&t);
         viewport.set_grass(Some(view));
         gpu.render(&mut viewport, &world, &scene(eye, Vec3::ZERO, 0.0), &[])
             .unwrap();
@@ -140,8 +171,10 @@ fn the_gpu_keeps_the_blades_the_reference_keeps() {
             missing * 1000 <= n * 3
                 && wrong_height * 1000 <= n * 3
                 && n.abs_diff(m) * 1000 <= n * 3,
-            "{view:?}: reference {n}, gpu {m}, missing {missing}, wrong height {wrong_height}"
+            "{:?} {view:?}: reference {n}, gpu {m}, missing {missing}, wrong height {wrong_height}",
+            t.split
         );
+        world.remove_grass_tile(id);
     }
 }
 
@@ -167,7 +200,7 @@ fn grass_draws_and_moves_with_the_wind_under_both_light_assignments() {
         .unwrap()
         .rgba;
     world.set_grass_species(&SPECIES);
-    world.add_grass_tile(&tile(Vec2::new(-16.0, -16.0)));
+    world.add_grass_tile(&tile(Vec2::new(-16.0, -16.0), TileSplit::MainDiagonal, 0.0));
     for assignment in [
         LightAssignment::PerFragment,
         LightAssignment::Clustered(ClusterConfig::default()),

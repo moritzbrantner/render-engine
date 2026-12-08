@@ -177,9 +177,9 @@ impl GrassSpecies {
 /// +z. Tiles of one world have the same `samples`; they may overlap or leave gaps (a blade
 /// belongs to the tile its root falls in, half-open: `[origin, origin + size)`).
 ///
-/// Heights are interpolated over each lattice cell's two triangles split along the diagonal from
-/// its (x, z) corner to its (x + 1, z + 1) corner: a terrain mesh triangulated the same way has
-/// every root on its surface. Coverage (0 none, 255 full density) is interpolated bilinearly.
+/// Heights are interpolated over each lattice cell's two triangles, split as `split` says: give
+/// the split of the terrain mesh drawn under the grass, and every root lies on its surface.
+/// Coverage (0 none, 255 full density) is interpolated bilinearly.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GrassTile {
     /// World x and z of the lattice's first sample (m).
@@ -192,6 +192,20 @@ pub struct GrassTile {
     pub heights: Vec<f32>,
     /// Coverage of species 0 to 3 at every sample.
     pub coverage: Vec<[u8; 4]>,
+    /// Which diagonal splits each lattice cell into the triangles its heights lie on.
+    pub split: TileSplit,
+}
+
+/// The diagonal a [`GrassTile`]'s lattice cells are split along (#308): the one the terrain mesh
+/// under the grass is triangulated along, so blades root on the drawn ground.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TileSplit {
+    /// From a cell's (x, z) corner to its (x + 1, z + 1) corner.
+    #[default]
+    MainDiagonal,
+    /// From its (x + 1, z) corner to its (x, z + 1) corner (triangles `[a, c, b]`, `[b, c, d]` of
+    /// a row-major lattice).
+    AntiDiagonal,
 }
 
 impl GrassTile {
@@ -226,10 +240,13 @@ impl GrassTile {
         let n = self.samples as usize;
         let h = |dc: usize, dr: usize| self.heights[(r + dr) * n + c + dc];
         let (h00, h10, h01, h11) = (h(0, 0), h(1, 0), h(0, 1), h(1, 1));
-        if f.x >= f.y {
-            h00 + (h10 - h00) * f.x + (h11 - h10) * f.y
-        } else {
-            h00 + (h11 - h01) * f.x + (h01 - h00) * f.y
+        match self.split {
+            TileSplit::MainDiagonal if f.x >= f.y => h00 + (h10 - h00) * f.x + (h11 - h10) * f.y,
+            TileSplit::MainDiagonal => h00 + (h11 - h01) * f.x + (h01 - h00) * f.y,
+            TileSplit::AntiDiagonal if f.x + f.y <= 1.0 => {
+                h00 + (h10 - h00) * f.x + (h01 - h00) * f.y
+            }
+            TileSplit::AntiDiagonal => h11 + (h01 - h11) * (1.0 - f.x) + (h10 - h11) * (1.0 - f.y),
         }
     }
 
@@ -665,6 +682,7 @@ mod tests {
             samples,
             heights,
             coverage,
+            split: TileSplit::MainDiagonal,
         }
     }
 
@@ -759,11 +777,55 @@ mod tests {
 
     #[test]
     fn roots_lie_on_the_triangulated_ground() {
-        let t = tile(Vec2::ZERO, 8.0, 1.0);
+        let mut main = tile(Vec2::ZERO, 8.0, 1.0);
+        // A cross term, so the cells twist and the two splits differ inside them.
+        for (k, h) in main.heights.iter_mut().enumerate() {
+            *h += 0.02 * (k % 9) as f32 * (k / 9) as f32;
+        }
         // On a lattice point, and on the diagonal between two.
-        assert!((t.height_at(Vec2::new(3.0, 5.0)) - t.heights[5 * 9 + 3]).abs() < 1e-6);
-        let mid = 0.5 * (t.heights[2 * 9 + 2] + t.heights[3 * 9 + 3]);
-        assert!((t.height_at(Vec2::new(2.5, 2.5)) - mid).abs() < 1e-5);
+        assert!((main.height_at(Vec2::new(3.0, 5.0)) - main.heights[5 * 9 + 3]).abs() < 1e-6);
+        let mid = 0.5 * (main.heights[2 * 9 + 2] + main.heights[3 * 9 + 3]);
+        assert!((main.height_at(Vec2::new(2.5, 2.5)) - mid).abs() < 1e-5);
+        // Either split (#308): every point lies on the plane through its triangle's corners.
+        let anti = GrassTile {
+            split: TileSplit::AntiDiagonal,
+            ..main.clone()
+        };
+        let h = |c: usize, r: usize| Vec3::new(c as f32, main.heights[r * 9 + c], r as f32);
+        let on_plane = |[a, b, c]: [Vec3; 3], p: Vec2| {
+            let n = (b - a).cross(c - a);
+            a.y - (n.x * (p.x - a.x) + n.z * (p.y - a.z)) / n.y
+        };
+        for k in 0..400 {
+            let p = Vec2::new((k % 20) as f32 * 0.37 + 0.05, (k / 20) as f32 * 0.37 + 0.05);
+            let (c, r) = (p.x.floor() as usize, p.y.floor() as usize);
+            let f = p - p.floor();
+            let [a, b, cc, d] = [h(c, r), h(c + 1, r), h(c, r + 1), h(c + 1, r + 1)];
+            let main_triangle = if f.x >= f.y { [a, b, d] } else { [a, d, cc] };
+            let anti_triangle = if f.x + f.y <= 1.0 {
+                [a, b, cc]
+            } else {
+                [d, cc, b]
+            };
+            assert!(
+                (main.height_at(p) - on_plane(main_triangle, p)).abs() < 1e-5,
+                "{p}"
+            );
+            assert!(
+                (anti.height_at(p) - on_plane(anti_triangle, p)).abs() < 1e-5,
+                "{p}"
+            );
+        }
+        // The two splits meet on the lattice and part in the cells' middles.
+        assert_eq!(
+            anti.height_at(Vec2::new(3.0, 5.0)),
+            main.height_at(Vec2::new(3.0, 5.0))
+        );
+        let twisted = (0..64).any(|k| {
+            let p = Vec2::new((k % 8) as f32 + 0.5, (k / 8) as f32 + 0.5);
+            (anti.height_at(p) - main.height_at(p)).abs() > 1e-4
+        });
+        assert!(twisted);
     }
 }
 
@@ -940,7 +1002,12 @@ impl GrassStore {
         }
         self.headers[slot as usize] = TileUniform {
             area: Vec4::new(tile.origin.x, tile.origin.y, tile.size, tile.spacing()),
-            data: [n, first as u32, (first + (n * n) as usize) as u32, 0],
+            data: [
+                n,
+                first as u32,
+                (first + (n * n) as usize) as u32,
+                u32::from(tile.split == TileSplit::AntiDiagonal),
+            ],
         };
         self.tiles[slot as usize] = Some(TileMeta {
             origin: tile.origin,
