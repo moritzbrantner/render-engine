@@ -4,14 +4,19 @@
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { LitMaterial, windDisplace } from './index.js';
+import { LitMaterial, windDisplace, windGust } from './index.js';
 
 test('windDisplace matches render-engine’s reference', () => {
   const wind = { direction: [0.6, 0.8], strength: 0.9, gustStrength: 0.6, gustSpacing: 25, gustSpeed: 6 };
   const tree = { sway: 0.5, height: 2, branch: 0.1, flutter: 0.04, weights: 'vertexColor' };
   const close = (a, b) => a.forEach((v, i) => expect(Math.abs(v - b[i])).toBeLessThan(1e-4));
-  close(windDisplace(wind, tree, 3.25, [3.3, 2.2, -1.4], [3, 1, -2], [0, 0, 1], [0.5, 0.8, 0.25, 1]), [3.37358, 2.189633, -1.35117]);
-  close(windDisplace(wind, { ...tree, weights: 'height' }, 11.5, [-4.1, 0.7, 6.2], [-4, 0, 6], [1, 0, 0], [1, 1, 1, 1]), [-4.046969, 0.740573, 6.253384]);
+  close(windDisplace(wind, tree, 3.25, [3.3, 2.2, -1.4], [3, 1, -2], [0, 0, 1], [0.5, 0.8, 0.25, 1]), [3.37383, 2.189593, -1.351014]);
+  close(windDisplace(wind, { ...tree, weights: 'height' }, 11.5, [-4.1, 0.7, 6.2], [-4, 0, 6], [1, 0, 0], [1, 1, 1, 1]), [-4.061428, 0.729732, 6.238954]);
+  // The gust field (#298), as render-engine's `wind::gust` computes it.
+  close(
+    [[3, -2], 3.25, [-4, 6], 11.5, [12.5, 40.25], 7, [-80, 3], 100].reduce((out, v, i, a) => (i % 2 ? out : [...out, windGust(wind, v, a[i + 1])]), []),
+    [1, 0.171641, 0.910411, 0],
+  );
   // Still air and the origin stay put.
   expect(windDisplace({ ...wind, strength: 0 }, tree, 1, [1, 2, 3], [0, 0, 0], [1, 0, 0], [1, 1, 1, 1])).toEqual([1, 2, 3]);
   expect(windDisplace(wind, { ...tree, weights: 'height' }, 1, [0, 0, 0], [0, 0, 0], [1, 0, 0], [1, 1, 1, 1])).toEqual([0, 0, 0]);

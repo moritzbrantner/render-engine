@@ -18,6 +18,7 @@ mod encode;
 mod gpu;
 mod gpu_culling;
 mod gpu_cut;
+mod grass;
 mod grid;
 mod lights;
 mod pipelines;
@@ -39,6 +40,7 @@ pub use clustered::{ClusterConfig, ClusteredLightingUnsupported, LightAssignment
 pub use encode::FrameTimestamps;
 pub(crate) use encode::Stamps;
 pub use gpu_cut::{GpuCutUnsupported, GpuCutView};
+pub use grass::GrassWork;
 pub(crate) use pipelines::WATER_VOLUME_SOURCE;
 #[cfg(test)]
 pub(crate) use projection::perspective_infinite_reverse;
@@ -139,6 +141,8 @@ pub struct Renderer {
     underwater_pipelines: std::sync::OnceLock<pipelines::UnderwaterPipelines>,
     /// The light shafts' pipelines, compiled by the first frame that draws them (#279).
     shafts_pipelines: std::sync::OnceLock<shafts::ShaftsPipelines>,
+    /// The grass placement and blade pipelines, compiled by the first frame with grass (#298).
+    grass_pipelines: std::sync::OnceLock<grass::GrassPipelines>,
     /// A 1² texture bound in the lighting group while a viewport has no ambient occlusion.
     no_ambient_occlusion: wgpu::TextureView,
 }

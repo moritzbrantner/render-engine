@@ -18,16 +18,16 @@ pub struct Wind {
     pub direction: Vec2,
     /// 0 calm, 1 a fresh breeze: scales every material's response.
     pub strength: f32,
-    /// How much stronger a gust front blows, as a factor of `strength` (0 none).
+    /// How much stronger a full gust blows, as a factor of `strength` (0 none).
     pub gust_strength: f32,
-    /// The distance between gust fronts (m).
+    /// About how far across a gust is (m): the scale of the gust field ([`gust`]).
     pub gust_spacing: f32,
-    /// How fast gust fronts travel along `direction` (m/s).
+    /// How fast gusts travel along `direction` (m/s).
     pub gust_speed: f32,
 }
 
 impl Default for Wind {
-    /// A light breeze along +x: strength 0.5, gusts 0.6 stronger every 25 m at 6 m/s.
+    /// A light breeze along +x: strength 0.5, gusts about 25 m across, 0.6 stronger, at 6 m/s.
     fn default() -> Self {
         Self {
             direction: Vec2::X,
@@ -135,11 +135,16 @@ pub fn displace(
     }
     let m = material_fields(plant);
     let dir = Vec3::new(frame.x, 0.0, frame.y);
-    // Each plant's own phase, from its origin; gust fronts travel along the wind.
+    // Each plant's own phase, from its origin; gusts travel downwind ([`gust`]).
     let phase = (origin.x * 0.1031 + origin.z * 0.1137).rem_euclid(1.0) * TAU;
-    let along = origin.x * frame.x + origin.z * frame.y;
-    let g = 0.5 + 0.5 * ((along - time * gust.y) * (TAU / gust.x)).sin();
-    let strength = frame.z * (1.0 + frame.w * g * g);
+    let g = gust_at(
+        Vec2::new(origin.x, origin.z),
+        time,
+        Vec2::new(frame.x, frame.y),
+        gust.x,
+        gust.y,
+    );
+    let strength = frame.z * (1.0 + frame.w * g);
 
     let h = ((world.y - origin.y).max(0.0) / m.y).min(1.0);
     let (branch_w, flutter_w, offset) = match plant.weights {
@@ -163,4 +168,86 @@ pub fn displace(
     p += (dir * 0.5 + Vec3::Y) * (m.z * strength * branch_w * (time * 3.1 + b).sin());
     p += normal * (m.w * strength * flutter_w * (time * 9.7 + 2.3 * b).sin());
     p
+}
+
+/// Value noise in [0, 1] over a hashed lattice with a quintic fade: `lit.wgsl`'s `wind_noise`,
+/// shared by the gusts and the grass placement (`grass.rs`).
+pub(crate) fn noise(p: Vec2, salt: u32) -> f32 {
+    use crate::material::sampling::hash3;
+    use glam::IVec2;
+    let i = IVec2::new(p.x.floor() as i32, p.y.floor() as i32);
+    let f = p - p.floor();
+    let w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let a = hash3(i, salt).x;
+    let b = hash3(i + IVec2::new(1, 0), salt).x;
+    let c = hash3(i + IVec2::new(0, 1), salt).x;
+    let d = hash3(i + IVec2::new(1, 1), salt).x;
+    let bottom = a + (b - a) * w.x;
+    let top = c + (d - c) * w.x;
+    bottom + (top - bottom) * w.y
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// `lit.wgsl`'s `wind_gust_at`: the gust at `p` (world x, z) at `time`, 0 calm to 1, for a unit
+/// direction `dir`, gusts about `spacing` metres across travelling at `speed`.
+fn gust_at(p: Vec2, time: f32, dir: Vec2, spacing: f32, speed: f32) -> f32 {
+    let side = Vec2::new(-dir.y, dir.x);
+    let travel = speed * time;
+    let q = (p - dir * travel) / spacing;
+    let r = (p - dir * (1.3 * travel) - side * (0.35 * travel)) / (0.45 * spacing);
+    let n = 0.62 * noise(q, 0x68bc_21eb) + 0.38 * noise(r + Vec2::new(31.7, 17.3), 0x02e5_be93);
+    smoothstep(0.42, 0.72, n)
+}
+
+/// How gusty the wind is at `p` (world x, z) at `time` (s): 0 calm to 1 a full gust, which blows
+/// `1 + gust_strength` times `strength`. Two octaves of value noise drifting downwind, so gusts
+/// are patches about [`Wind::gust_spacing`] across that travel at [`Wind::gust_speed`] and change
+/// shape as they go: the reference of `lit.wgsl`'s `wind_gust_at` and three-lighting's
+/// `windGust`. Zero without wind.
+pub fn gust(wind: &Wind, p: Vec2, time: f32) -> f32 {
+    let (frame, gust) = frame_fields(Some(*wind));
+    if frame.z <= 0.0 {
+        return 0.0;
+    }
+    gust_at(p, time, Vec2::new(frame.x, frame.y), gust.x, gust.y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gusts_are_local_patches_that_travel_downwind() {
+        let wind = Wind::default();
+        // Over a 200 m line across the wind, some ground is calm and some gusts.
+        let samples: Vec<f32> = (0..400)
+            .map(|i| gust(&wind, Vec2::new(0.0, i as f32 * 0.5), 3.0))
+            .collect();
+        let calm = samples.iter().filter(|&&g| g < 0.05).count();
+        let gusting = samples.iter().filter(|&&g| g > 0.5).count();
+        assert!(calm > 40 && gusting > 20, "calm {calm}, gusting {gusting}");
+        // The field moves downwind at about the gust speed: the pattern at x one second later
+        // matches the pattern `speed` metres upwind now better than where it was.
+        let at = |x: f32, t: f32| {
+            (0..200)
+                .map(|i| gust(&wind, Vec2::new(x, i as f32), t))
+                .collect::<Vec<_>>()
+        };
+        let diff = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>();
+        let later = at(wind.gust_speed, 1.0);
+        assert!(diff(&later, &at(0.0, 0.0)) < diff(&later, &at(wind.gust_speed, 0.0)));
+    }
+
+    #[test]
+    fn calm_has_no_gusts() {
+        let calm = Wind {
+            strength: 0.0,
+            ..Wind::default()
+        };
+        assert_eq!(gust(&calm, Vec2::new(3.0, 4.0), 1.0), 0.0);
+    }
 }

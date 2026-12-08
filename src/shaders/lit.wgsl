@@ -333,11 +333,10 @@ fn wind_displace(world: vec3<f32>, origin: vec3<f32>, normal: vec3<f32>, color: 
     let time = frame.disks.z;
     let m = material.wind;
     let dir = vec3(frame.wind.x, 0.0, frame.wind.y);
-    // Each plant's own phase, from its origin; gust fronts travel along the wind.
+    // Each plant's own phase, from its origin; gusts travel downwind (`wind_gust_at`).
     let phase = fract(origin.x * 0.1031 + origin.z * 0.1137) * TAU;
-    let along = origin.x * frame.wind.x + origin.z * frame.wind.y;
-    let g = 0.5 + 0.5 * sin((along - time * frame.wind_gust.y) * (TAU / frame.wind_gust.x));
-    let strength = frame.wind.z * (1.0 + frame.wind.w * g * g);
+    let g = wind_gust_at(origin.xz, time, frame.wind.xy, frame.wind_gust.x, frame.wind_gust.y);
+    let strength = frame.wind.z * (1.0 + frame.wind.w * g);
 
     let h = min(max(world.y - origin.y, 0.0) / m.y, 1.0);
     var branch_w = h;
@@ -1107,6 +1106,10 @@ struct MaterialSample {
     // Foliage translucency (#274, `material::Translucency`): diffuse transmission, thickness
     // (m), forward scatter and its exponent; zero (none) where a caller leaves it so.
     translucency: vec4<f32>,
+    // A sun shadow the caller already has (x), when y is 1: grass blades (#298) sample it per
+    // vertex, and their transmitted lobe takes it too. Zero-initialised, `lit_radiance`
+    // filters the shadow maps itself.
+    sun_shadow: vec2<f32>,
 }
 
 // How far, relative to its depth, a reprojected fragment may lie from the depth the occlusion was
@@ -1217,6 +1220,34 @@ fn sampling_hash3(cell: vec2<i32>, salt: u32) -> vec3<f32> {
     return vec3<f32>(h >> vec3<u32>(8u)) * (1.0 / 16777216.0);
 }
 // sampling-hash-end
+
+// wind-gust-begin
+// The wind's gusts (#298, `wind::gust`; three-lighting's `windGust`): 0 calm to 1 a full gust
+// at `p` (world x, z) at `time` (s). Two octaves of value noise drift downwind, the finer one
+// faster and turned across the wind, so gusts are local patches that travel with the wind and
+// change shape as they go. Shared with the grass placement (`grass_place.wgsl`).
+fn wind_noise(p: vec2<f32>, salt: u32) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    let w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let a = sampling_hash3(i, salt).x;
+    let b = sampling_hash3(i + vec2<i32>(1, 0), salt).x;
+    let c = sampling_hash3(i + vec2<i32>(0, 1), salt).x;
+    let d = sampling_hash3(i + vec2<i32>(1, 1), salt).x;
+    let bottom = a + (b - a) * w.x;
+    let top = c + (d - c) * w.x;
+    return bottom + (top - bottom) * w.y;
+}
+
+fn wind_gust_at(p: vec2<f32>, time: f32, dir: vec2<f32>, spacing: f32, speed: f32) -> f32 {
+    let side = vec2(-dir.y, dir.x);
+    let travel = speed * time;
+    let q = (p - dir * travel) / spacing;
+    let r = (p - dir * (1.3 * travel) - side * (0.35 * travel)) / (0.45 * spacing);
+    let n = 0.62 * wind_noise(q, 0x68bc21ebu) + 0.38 * wind_noise(r + vec2(31.7, 17.3), 0x02e5be93u);
+    return smoothstep(0.42, 0.72, n);
+}
+// wind-gust-end
 
 // Value noise in [-1, 1] and four octaves of it (the macro variation).
 fn sampling_value_noise(p: vec2<f32>, salt: u32) -> f32 {
@@ -2063,16 +2094,25 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
         }
     }
     if (frame.flags.z > 0.5) {
+        let given = m.sun_shadow.y > 0.5;
         var shadow = 1.0;
         if (frame.flags.y > 0.5) {
-            shadow = sun_shadow(in.world, world_normal);
+            if (given) {
+                shadow = m.sun_shadow.x;
+            } else {
+                shadow = sun_shadow(in.world, world_normal);
+            }
         }
         direct += directional_light(
             frame.direction_to_light.xyz, frame.sun_color.rgb, frame.disks.x, surface) * shadow;
         if (transmission.enabled) {
             var transmitted_shadow = 1.0;
             if (frame.flags.y > 0.5) {
-                transmitted_shadow = sun_shadow(transmission.P, -world_normal);
+                if (given) {
+                    transmitted_shadow = m.sun_shadow.x;
+                } else {
+                    transmitted_shadow = sun_shadow(transmission.P, -world_normal);
+                }
             }
             // The forward scatter (not Bevy's; 0 keeps its lobe): leaves glow towards a sun
             // behind them, `1 + scatter · max(−V·L, 0)^exponent` on the transmitted light.

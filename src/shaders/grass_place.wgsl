@@ -1,0 +1,374 @@
+// Grass placement (#298, `grass.rs`, `renderer/grass.rs`): one thread per candidate blade of a
+// job (a tile, a species and a lattice level), the GPU twin of `grass::place`. A kept blade
+// inside the frustum is shaped for this frame (grown in, widened as its neighbours thin out,
+// bent by the wind) and appended to the near or far list, whose instance counts are the grass
+// draws' indirect arguments. The module is this file after `lit.wgsl`'s `sampling-hash` and
+// `wind-gust` blocks.
+
+struct GrassFrame {
+    // Frustum planes, inside where dot(xyz, p) + w >= 0: left, right, bottom, top, near.
+    planes: array<vec4<f32>, 5>,
+    // xyz: the eye, w: `Scene::time` (s).
+    eye: vec4<f32>,
+    // `GrassView`: near, distance, density, lod distance.
+    view: vec4<f32>,
+    // The wind (#273): x, z of its direction, strength, gust strength.
+    wind: vec4<f32>,
+    // x: gust spacing (m), y: gust speed (m/s), z: a pixel's width per metre of distance.
+    wind_gust: vec4<f32>,
+    // x: jobs, y: near capacity, z: far capacity (blades).
+    counts: vec4<u32>,
+}
+
+struct GrassSpecies {
+    // x: cell (m), y: lean (rad), z: curvature, w: width (m).
+    shape: vec4<f32>,
+    // x, y: shortest and tallest blade (m), z: clump size (m), w: clumping.
+    heights: vec4<f32>,
+    root_color: vec4<f32>,
+    tip_color: vec4<f32>,
+    dry_color: vec4<f32>,
+    // x: translucency, y: root occlusion, z: stiffness, w: edge noise.
+    surface: vec4<f32>,
+    // x: dryness, y: variation, z: perceptual roughness.
+    tone: vec4<f32>,
+}
+
+struct GrassTile {
+    // x, z of the first sample, size, spacing (m).
+    area: vec4<f32>,
+    // x: samples per side, y: first height word, z: first coverage word.
+    data: vec4<u32>,
+}
+
+struct GrassJob {
+    tile: u32,
+    species: u32,
+    level: u32,
+    first_group: u32,
+    start: vec2<i32>,
+    count: vec2<u32>,
+    // The square of the tile it covers, `[xy, zw)` on x and z (m): a tile's squares partition
+    // it.
+    rect: vec4<f32>,
+}
+
+struct GrassBlade {
+    root: vec3<f32>,
+    // f16 height, f16 width (m).
+    size: u32,
+    // snorm16 x, z of the facing.
+    facing: u32,
+    // snorm16 x, z of the ground normal.
+    ground: u32,
+    // f16 x, z of the tilt: the lean and the wind's bend (rad) along their directions.
+    tilt: u32,
+    // species (2 bits), tone (7), blade value (7), dryness (6), lod morph (5), gust (5).
+    traits: u32,
+}
+
+@group(0) @binding(0) var<uniform> gf: GrassFrame;
+@group(0) @binding(1) var<uniform> species: array<GrassSpecies, 4>;
+@group(0) @binding(2) var<storage, read> tiles: array<GrassTile>;
+@group(0) @binding(3) var<storage, read> tile_data: array<u32>;
+@group(0) @binding(4) var<storage, read> jobs: array<GrassJob>;
+@group(0) @binding(5) var<storage, read_write> blades: array<GrassBlade>;
+// The two indexed indirect draws, near (words 0–4) then far (5–9), `index_count,
+// instance_count, first_index, base_vertex, first_instance` each, an instance per batch of
+// blades; then the near and far blade counts (10, 11).
+@group(0) @binding(6) var<storage, read_write> draws: array<atomic<u32>, 12>;
+
+const NEAR_BATCH: u32 = 4096u;
+const FAR_BATCH: u32 = 8192u;
+
+const GRASS_TOP: u32 = 4u;
+const SALT_SPECIES: u32 = 0x9e3779b9u;
+const SALT_CANDIDATE: u32 = 0x1b873593u;
+const SALT_BLADE: u32 = 0x2c1b3c6du;
+const SALT_CLUMP: u32 = 0x297a2d39u;
+const SALT_CLUMP_TRAITS: u32 = 0x6eed0e9du;
+const SALT_EDGE: u32 = 0x5bd1e995u;
+const SALT_DRY: u32 = 0x68e31da4u;
+const SALT_PATCH: u32 = 0x165667b1u;
+const SALT_FIELD: u32 = 0x27d4eb2fu;
+
+fn species_salt(s: u32, stream: u32) -> u32 {
+    return ((s + 1u) * SALT_SPECIES) ^ stream;
+}
+
+// The lattice cell `p` (world x, z) falls in on `tile`, clamped to it, and where in it.
+struct Located {
+    base: u32,
+    n: u32,
+    f: vec2<f32>,
+}
+
+fn locate(tile: GrassTile, p: vec2<f32>) -> Located {
+    let n = tile.data.x;
+    let last = f32(n - 2u);
+    let local = (p - tile.area.xy) / tile.area.w;
+    let c = clamp(floor(local), vec2(0.0), vec2(last));
+    var out: Located;
+    out.f = clamp(local - c, vec2(0.0), vec2(1.0));
+    out.n = n;
+    out.base = u32(c.y) * n + u32(c.x);
+    return out;
+}
+
+fn tile_height(tile: GrassTile, l: Located) -> f32 {
+    let o = tile.data.y + l.base;
+    let h00 = bitcast<f32>(tile_data[o]);
+    let h10 = bitcast<f32>(tile_data[o + 1u]);
+    let h01 = bitcast<f32>(tile_data[o + l.n]);
+    let h11 = bitcast<f32>(tile_data[o + l.n + 1u]);
+    if (l.f.x >= l.f.y) {
+        return h00 + (h10 - h00) * l.f.x + (h11 - h10) * l.f.y;
+    }
+    return h00 + (h11 - h01) * l.f.x + (h01 - h00) * l.f.y;
+}
+
+fn tile_normal(tile: GrassTile, l: Located) -> vec3<f32> {
+    let o = tile.data.y + l.base;
+    let h00 = bitcast<f32>(tile_data[o]);
+    let h10 = bitcast<f32>(tile_data[o + 1u]);
+    let h01 = bitcast<f32>(tile_data[o + l.n]);
+    let h11 = bitcast<f32>(tile_data[o + l.n + 1u]);
+    let s = tile.area.w;
+    let dx = ((h10 - h00) * (1.0 - l.f.y) + (h11 - h01) * l.f.y) / s;
+    let dz = ((h01 - h00) * (1.0 - l.f.x) + (h11 - h10) * l.f.x) / s;
+    return normalize(vec3(-dx, 1.0, -dz));
+}
+
+fn coverage_word(tile: GrassTile, k: u32, channel: u32) -> f32 {
+    return f32((tile_data[tile.data.z + k] >> (8u * channel)) & 255u) / 255.0;
+}
+
+fn tile_coverage(tile: GrassTile, l: Located, channel: u32) -> f32 {
+    let a = coverage_word(tile, l.base, channel);
+    let b = coverage_word(tile, l.base + 1u, channel);
+    let c = coverage_word(tile, l.base + l.n, channel);
+    let d = coverage_word(tile, l.base + l.n + 1u, channel);
+    let bottom = a + (b - a) * l.f.x;
+    let top = c + (d - c) * l.f.x;
+    return bottom + (top - bottom) * l.f.y;
+}
+
+// `grass::rank`.
+fn grass_rank(level: u32, u: f32) -> f32 {
+    let top = 1.0 / f32(1u << (2u * min(level, GRASS_TOP)));
+    if (level >= GRASS_TOP) {
+        return top * u;
+    }
+    return top * 0.25 * (1.0 + 3.0 * u);
+}
+
+// `grass::distance_density`'s parts: the falloff beyond the near distance and the far fade.
+fn grass_falloff(d: f32) -> f32 {
+    let near = max(gf.view.x, 0.01);
+    if (d > near) {
+        return (near / d) * (near / d);
+    }
+    return 1.0;
+}
+
+fn grass_fade(d: f32) -> f32 {
+    return 1.0 - smoothstep(0.75 * gf.view.y, gf.view.y, d);
+}
+
+fn in_frustum(centre: vec3<f32>, radius: f32) -> bool {
+    for (var i = 0u; i < 5u; i++) {
+        if (dot(gf.planes[i].xyz, centre) + gf.planes[i].w < -radius) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The job of workgroup `group`: the last whose first group is not after it.
+fn find_job(group: u32) -> u32 {
+    var lo = 0u;
+    var hi = gf.counts.x;
+    while (hi - lo > 1u) {
+        let mid = (lo + hi) / 2u;
+        if (jobs[mid].first_group <= group) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+@compute @workgroup_size(64)
+fn place(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_index) lid: u32,
+) {
+    let group = wid.x + wid.y * 65535u;
+    if (gf.counts.x == 0u) {
+        return;
+    }
+    let job = jobs[find_job(group)];
+    let k = (group - job.first_group) * 64u + lid;
+    if (k >= job.count.x * job.count.y) {
+        return;
+    }
+    // `LevelBlocks::cell`.
+    let b = job.start + vec2<i32>(vec2(k % job.count.x, k / job.count.x));
+    if (job.level < GRASS_TOP && (b.x & 1) == 0 && (b.y & 1) == 0) {
+        return;
+    }
+    let cell = b << vec2<u32>(job.level);
+    let si = job.species;
+    let sp = species[si];
+    let tile = tiles[job.tile];
+
+    // `grass::candidate`.
+    let c = sp.shape.x;
+    let block = f32(1u << job.level);
+    let u = sampling_hash3(cell, species_salt(si, SALT_CANDIDATE));
+    let p = vec2((f32(cell.x) + u.x * block) * c, (f32(cell.y) + u.y * block) * c);
+    let r = job.rect;
+    if (p.x < r.x || p.y < r.y || p.x >= r.z || p.y >= r.w) {
+        return;
+    }
+    let at = locate(tile, p);
+    var cov = tile_coverage(tile, at, si);
+    if (cov <= 0.0) {
+        return;
+    }
+    // Cheap rejections first: the threshold's upper bound (the edge noise can raise the
+    // coverage at most to `upper`, and the tuft only lowers it) and the frustum with the
+    // tallest blade the species can grow; neither drops a blade the exact test keeps.
+    let edge_noise = sp.surface.w;
+    let root = vec3(p.x, tile_height(tile, at), p.y);
+    let d = length(root - gf.eye.xyz);
+    let falloff = grass_falloff(d);
+    let fade = grass_fade(d);
+    let density = clamp(gf.view.z, 0.0, 1.0);
+    let g = grass_rank(job.level, u.z);
+    let upper = clamp((cov - 0.5) * (1.0 + 2.0 * edge_noise) + 0.5 + 0.5 * edge_noise, 0.0, 1.0);
+    if (g > upper * falloff * fade * density) {
+        return;
+    }
+    let tallest = sp.heights.y * (1.0 + 0.5 * sp.tone.y);
+    if (!in_frustum(root + vec3(0.0, 0.5 * tallest, 0.0), 0.6 * tallest + 0.05)) {
+        return;
+    }
+    let edge = wind_noise(p / 1.3, species_salt(si, SALT_EDGE));
+    cov = clamp((cov - 0.5) * (1.0 + 2.0 * edge_noise) + 0.5 + edge_noise * (edge - 0.5), 0.0, 1.0);
+    let clump_size = sp.heights.z;
+    let clumping = sp.heights.w;
+    let q = p / clump_size;
+    let qc = vec2<i32>(floor(q));
+    var best_d = 3.0e38;
+    var clump = vec2<i32>(0);
+    var centre = vec2(0.0);
+    for (var dz = -1; dz <= 1; dz++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let kc = qc + vec2(dx, dz);
+            let h = sampling_hash3(kc, species_salt(si, SALT_CLUMP));
+            let cc = vec2(f32(kc.x) + h.x, f32(kc.y) + h.y);
+            let dd = dot(q - cc, q - cc);
+            if (dd < best_d) {
+                best_d = dd;
+                clump = kc;
+                centre = cc;
+            }
+        }
+    }
+    let edge_share = min(best_d, 1.0);
+    let tuft = 1.0 - 0.5 * clumping * edge_share;
+    let threshold = cov * tuft * falloff * fade * density;
+    if (g > threshold) {
+        return;
+    }
+    let bh = sampling_hash3(cell, species_salt(si, SALT_BLADE));
+    let tr = sampling_hash3(clump, species_salt(si, SALT_CLUMP_TRAITS));
+    let height_share = bh.x + (tr.x - bh.x) * clumping;
+    let profile = 1.0 - 0.45 * clumping * edge_share;
+    let patchy = wind_noise(p / 5.5, species_salt(si, SALT_PATCH));
+    var height = (sp.heights.x + (sp.heights.y - sp.heights.x) * height_share)
+        * profile * (0.55 + 0.45 * cov) * (1.0 + sp.tone.y * (patchy - 0.5));
+    if (!in_frustum(root + vec3(0.0, 0.5 * height, 0.0), 0.6 * height + 0.05)) {
+        return;
+    }
+
+    // This frame's shape: grown in as the rank nears the threshold, shrunk into the ground over
+    // the far fade, widened as the neighbours thin out.
+    let grow = smoothstep(0.0, 1.0, (threshold - g) / max(0.25 * threshold, 1e-12));
+    height = height * grow * mix(0.35, 1.0, fade);
+    if (height < 0.004) {
+        return;
+    }
+    // Never narrower than about a pixel at the blade's distance (`wind_gust.z`: metres per
+    // pixel per metre of distance): thinner blades alias and shimmer as the camera moves.
+    let width = max(
+        sp.shape.w * min(inverseSqrt(max(falloff * density, 0.04)), 5.0),
+        1.2 * gf.wind_gust.z * d,
+    );
+    let angle = bh.y * 6.283185307179586;
+    let own = vec2(cos(angle), sin(angle));
+    var out_dir = own;
+    if (dot(q - centre, q - centre) > 1e-12) {
+        out_dir = normalize(q - centre);
+    }
+    var facing = mix(own, out_dir, 0.7 * clumping);
+    if (dot(facing, facing) < 1e-12) {
+        facing = own;
+    }
+    facing = normalize(facing);
+    let lean = sp.shape.y * (0.4 + 0.8 * bh.z) * (1.0 + 0.6 * clumping * edge_share);
+    var dryness = wind_noise(p / 9.0, species_salt(si, SALT_DRY));
+    dryness = smoothstep(0.85 - 0.6 * sp.tone.x, 1.15 - 0.6 * sp.tone.x, dryness);
+    let field = wind_noise(p / 23.0, species_salt(si, SALT_FIELD));
+    let tone = clamp(0.5 + 0.6 * (tr.y - 0.5) + 0.9 * (patchy - 0.5) + 0.7 * (field - 0.5), 0.0, 1.0);
+
+    // The wind (#273): the gust field at the root and each blade's own sway and flick.
+    var tilt = facing * lean;
+    var gust = 0.0;
+    if (gf.wind.z > 0.0) {
+        let time = gf.eye.w;
+        gust = wind_gust_at(p, time, gf.wind.xy, gf.wind_gust.x, gf.wind_gust.y);
+        let strength = gf.wind.z * (1.0 + gf.wind.w * gust);
+        let phase = (bh.z + u.x) * 6.283185307179586;
+        let sway = 0.75 + 0.25 * sin(time * 1.3 * (0.8 + 0.4 * bh.z) + phase);
+        let flick = 0.08 * sin(time * (3.1 + 1.7 * bh.x) + 2.3 * phase);
+        let bend = strength * (0.55 * sway + flick) / max(sp.surface.z, 0.05);
+        tilt += gf.wind.xy * min(bend, 1.2);
+    }
+
+    let n = tile_normal(tile, at);
+    let lod = gf.view.w;
+    let near = d < lod;
+    let morph = smoothstep(0.75 * lod, lod, d);
+    var traits = si & 3u;
+    traits |= (u32(tone * 127.0) & 127u) << 2u;
+    traits |= (u32(clamp(0.5 * bh.x + 0.5 * u.z, 0.0, 1.0) * 127.0) & 127u) << 9u;
+    traits |= (u32(dryness * 63.0) & 63u) << 16u;
+    traits |= (u32(morph * 31.0) & 31u) << 22u;
+    traits |= (u32(gust * 31.0) & 31u) << 27u;
+    var blade: GrassBlade;
+    blade.root = root;
+    blade.size = pack2x16float(vec2(height, width));
+    blade.facing = pack2x16snorm(facing);
+    blade.ground = pack2x16snorm(n.xz);
+    blade.tilt = pack2x16float(tilt);
+    blade.traits = traits;
+
+    // Append: an index past the capacity hands its increment back, so the count ends at the
+    // capacity.
+    let counter = select(11u, 10u, near);
+    let capacity = select(gf.counts.z, gf.counts.y, near);
+    let index = atomicAdd(&draws[counter], 1u);
+    if (index >= capacity) {
+        atomicSub(&draws[counter], 1u);
+        return;
+    }
+    // The first blade of a batch opens its instance.
+    let batch = select(FAR_BATCH, NEAR_BATCH, near);
+    if (index % batch == 0u) {
+        atomicMax(&draws[select(6u, 1u, near)], index / batch + 1u);
+    }
+    blades[select(gf.counts.y + index, index, near)] = blade;
+}

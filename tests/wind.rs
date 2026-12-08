@@ -101,7 +101,7 @@ fn the_reference_matches_three_lightings() {
             Vec3::new(3.0, 1.0, -2.0),
             Vec3::Z,
             Vec4::new(0.5, 0.8, 0.25, 1.0),
-            Vec3::new(3.373_58, 2.189_633, -1.351_17),
+            Vec3::new(3.373_83, 2.189_593, -1.351_014),
         ),
         (
             FoliageWind {
@@ -113,12 +113,22 @@ fn the_reference_matches_three_lightings() {
             Vec3::new(-4.0, 0.0, 6.0),
             Vec3::X,
             Vec4::ONE,
-            Vec3::new(-4.046_969, 0.740_573, 6.253_384),
+            Vec3::new(-4.061_428, 0.729_732, 6.238_954),
         ),
     ];
     for (plant, t, p, origin, n, c, expected) in cases {
         let q = displace(&wind, &plant, t, p, origin, n, c);
         assert!((q - expected).length() < 1e-4, "{q} != {expected}");
+    }
+    // The gust field (#298) on its own, as `windGust` computes it.
+    for (p, t, expected) in [
+        (Vec2::new(3.0, -2.0), 3.25, 1.0),
+        (Vec2::new(-4.0, 6.0), 11.5, 0.171_641),
+        (Vec2::new(12.5, 40.25), 7.0, 0.910_411),
+        (Vec2::new(-80.0, 3.0), 100.0, 0.0),
+    ] {
+        let g = gust(&wind, p, t);
+        assert!((g - expected).abs() < 1e-4, "{p} at {t}: {g} != {expected}");
     }
 }
 

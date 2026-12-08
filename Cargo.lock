@@ -374,6 +374,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "hash-kernels"
+version = "0.1.0"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#41a91aec07d1cbadea8dad59f4ec1f5cdfd3494f"
+
+[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -626,6 +631,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "noise-kernels"
+version = "0.1.0"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#41a91aec07d1cbadea8dad59f4ec1f5cdfd3494f"
+dependencies = [
+ "hash-kernels",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -782,6 +795,14 @@ dependencies = [
  "fdeflate",
  "flate2",
  "miniz_oxide 0.8.9",
+]
+
+[[package]]
+name = "point-process-kernels"
+version = "0.1.0"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#41a91aec07d1cbadea8dad59f4ec1f5cdfd3494f"
+dependencies = [
+ "hash-kernels",
 ]
 
 [[package]]
@@ -1499,9 +1520,13 @@ dependencies = [
 [[package]]
 name = "worldgen-core"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/worldgen?branch=main#c67ca9741a880a8c21625f8874ddb97dd79ef572"
+source = "git+https://github.com/moritzbrantner/worldgen?branch=main#ab0753e7fe40a465636b40d3c05d74ecac9c5fdd"
 dependencies = [
+ "hash-kernels",
+ "noise-kernels",
+ "point-process-kernels",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

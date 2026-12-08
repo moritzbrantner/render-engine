@@ -46,3 +46,5 @@ export function windDisplace(
   normal: readonly [number, number, number],
   color: readonly [number, number, number, number],
 ): [number, number, number];
+/** How gusty the wind is at `[x, z]` at `time` (s), 0 calm to 1 (render-engine `wind::gust`, #298). */
+export function windGust(wind: Wind, position: readonly [number, number], time: number): number;

@@ -184,6 +184,11 @@ impl Renderer {
         if let Some(gpu) = &viewport.gpu_cut {
             gpu.encode(encoder, &stamps);
         }
+        // The grass placement (#298): this frame's blades into the near and far lists.
+        let grass = viewport.grass.as_ref().filter(|g| g.active());
+        if let Some(g) = grass {
+            g.encode_place(encoder, self, &stamps);
+        }
 
         for shadow in &viewport.shadow_passes {
             let maps = if shadow.point {
@@ -343,14 +348,38 @@ impl Renderer {
             if let Some(q) = stats {
                 pass.raw().begin_pipeline_statistics_query(q, 0);
             }
-            scene.draw(
-                &mut pass,
-                lit_pipelines,
-                viewport.main_draws.clone(),
-                Phase::Opaque..Phase::End,
-                false,
-                lit_index,
-            );
+            match grass {
+                None => {
+                    scene.draw(
+                        &mut pass,
+                        lit_pipelines,
+                        viewport.main_draws.clone(),
+                        Phase::Opaque..Phase::End,
+                        false,
+                        lit_index,
+                    );
+                }
+                // The grass blades (#298) between the opaque and masked draws and the blended.
+                Some(g) => {
+                    scene.draw(
+                        &mut pass,
+                        lit_pipelines,
+                        viewport.main_draws.clone(),
+                        Phase::Opaque..Phase::Water,
+                        false,
+                        lit_index,
+                    );
+                    draw_grass(&mut pass, g, self, scene.frame_group);
+                    scene.draw(
+                        &mut pass,
+                        lit_pipelines,
+                        viewport.main_draws.clone(),
+                        Phase::Water..Phase::End,
+                        false,
+                        lit_index,
+                    );
+                }
+            }
             if !soft {
                 viewport.particles.draw(
                     &mut pass,
@@ -396,6 +425,9 @@ impl Renderer {
                 false,
                 lit_index,
             );
+            if let Some(g) = grass {
+                draw_grass(&mut pass, g, self, scene.frame_group);
+            }
             if stats.is_some() {
                 pass.raw().end_pipeline_statistics_query();
             }
@@ -604,6 +636,19 @@ impl Renderer {
         drop(pass);
         work
     }
+}
+
+/// The grass blades (#298) in the main pass's opaque part, after its opaque and masked draws:
+/// the lighting (and clusters) stay bound, the frame group is bound again in case no draw came
+/// before, and the grass binds its own group 2 (the next draw's material rebinds it).
+fn draw_grass<'r>(
+    pass: &mut TrackedPass<'_, 'r, '_>,
+    grass: &'r super::grass::GrassFrame,
+    renderer: &'r Renderer,
+    frame_group: &'r wgpu::BindGroup,
+) {
+    pass.bind_group(0, Some(frame_group), &[]);
+    grass.draw(pass, renderer);
 }
 
 /// Binds the main pass's lighting group, and with clustered light assignment its clusters.

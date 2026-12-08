@@ -450,6 +450,14 @@ impl Renderer {
             &viewport.targets.depth_view,
             viewport.water_volume.as_ref(),
         );
+        self.prepare_grass(
+            viewport,
+            world,
+            clip_from_view * view_from_world,
+            cam.eye,
+            scene.time,
+            cam.fov_y,
+        );
         prepare_overlay(viewport, device, queue, &scene.overlay);
         let c = scene.clear_color;
         viewport.clear_color = wgpu::Color {

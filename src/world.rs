@@ -8,6 +8,7 @@
 
 use crate::{
     cull::Aabb,
+    grass::{GrassSpecies, GrassTile},
     material::{AlphaMode, FlowSpace, Sampler, StandardMaterial, TextureData, WaterMaterial},
     mesh::MeshData,
     mesh_pool::{MeshPool, Placement, VertexKind},
@@ -39,6 +40,10 @@ pub struct EmitterId(u32);
 /// A joint palette in a [`World`]; valid until [`World::remove_skin`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SkinId(u32);
+
+/// A grass tile in a [`World`] (#298); its blades grow until [`World::remove_grass_tile`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GrassTileId(u32);
 
 /// A retained instance in a [`World`]; drawn every frame until [`World::remove_instance`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -570,6 +575,8 @@ pub struct World {
     /// Tells worlds apart, so a viewport's retained copy follows the world it is given.
     id: u64,
     work: WorldWork,
+    /// The grass species and tiles (#298).
+    grass: crate::grass::GrassStore,
 }
 
 /// GPU work a [`World`] has done for the consumer's edits since it was created, counted where
@@ -671,6 +678,7 @@ impl World {
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             },
             work: WorldWork::default(),
+            grass: crate::grass::GrassStore::new(),
         }
     }
 
@@ -1315,6 +1323,34 @@ impl World {
         if let Some(base) = self.emitters.remove(id.0).and_then(|e| e.base) {
             self.particles.free(base);
         }
+    }
+
+    /// The grass species (#298, at most [`MAX_GRASS_SPECIES`](crate::grass::MAX_GRASS_SPECIES)):
+    /// species `k` grows where a [`GrassTile`]'s coverage channel `k` is above zero. Replaces the
+    /// previous set; every viewport draws them from its next frame.
+    pub fn set_grass_species(&mut self, species: &[GrassSpecies]) {
+        self.grass.set_species(&self.device, &self.queue, species);
+    }
+
+    /// Adds a square of ground the grass grows on (#298); the engine generates its blades each
+    /// frame (`grass`). Every tile of a world has the same [`GrassTile::samples`].
+    pub fn add_grass_tile(&mut self, tile: &GrassTile) -> GrassTileId {
+        GrassTileId(self.grass.add_tile(&self.device, &self.queue, tile))
+    }
+
+    /// Removes a grass tile: its blades are gone from the next frame.
+    pub fn remove_grass_tile(&mut self, id: GrassTileId) {
+        self.grass.remove_tile(id.0);
+    }
+
+    pub(crate) fn grass(&self) -> &crate::grass::GrassStore {
+        &self.grass
+    }
+
+    /// GPU bytes the grass species and tiles hold (#298): 8 bytes per tile sample, a header per
+    /// tile slot and the species.
+    pub fn grass_memory(&self) -> u64 {
+        self.grass.memory()
     }
 
     /// Triggers a burst (an impact, a muzzle flash): the next [`World::step_particles`] spawns

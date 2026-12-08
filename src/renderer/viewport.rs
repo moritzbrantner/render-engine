@@ -102,6 +102,9 @@ pub struct Viewport {
     pub(super) grading_stale: bool,
     /// The wind (#273, `set_wind`).
     pub(super) wind: Option<crate::wind::Wind>,
+    /// How the world's grass is drawn (#298, `set_grass`), and its per-frame state while it is.
+    pub(super) grass_view: Option<crate::grass::GrassView>,
+    pub(super) grass: Option<super::grass::GrassFrame>,
     /// The height fog and mist volumes (#279, `set_height_fog`).
     pub(super) height_fog: Option<crate::height_fog::HeightFog>,
     /// The light shafts (#279, `set_light_shafts`), and their target while they draw.
@@ -248,6 +251,10 @@ pub struct ViewportMemory {
     /// The water reflections' layers (Rgba16Float, one per plane) and depth at their size, held
     /// while they are on ([`Viewport::set_water_reflections`]).
     pub water_reflection_texture_bytes: u64,
+    /// The grass's per-frame buffers (#298), held while the world has grass: the placed blades
+    /// (32 bytes each, [`GrassView::max_blades`](crate::grass::GrassView::max_blades) near and
+    /// far), the jobs, the indirect draws and the uniforms.
+    pub grass_bytes: u64,
 }
 
 /// The CPU-side work the last [`Renderer::prepare`] did for a viewport, counted where it is
@@ -626,6 +633,8 @@ impl Viewport {
             }),
             grading_stale: true,
             wind: None,
+            grass_view: Some(crate::grass::GrassView::HIGH),
+            grass: None,
             height_fog: None,
             light_shafts: crate::height_fog::LightShafts::Off,
             shafts: None,
@@ -709,8 +718,9 @@ impl Viewport {
     }
 
     /// Has the main pass count fragment shader invocations into `query_set` (a
-    /// [`wgpu::QueryType::PipelineStatistics`] set of two): one count per lit pass part. Needs
-    /// `PIPELINE_STATISTICS_QUERY`. `None` stops. For profiling.
+    /// [`wgpu::QueryType::PipelineStatistics`] set of two): one count per lit pass part (the grass
+    /// blades, #298, count with the opaque one). Needs `PIPELINE_STATISTICS_QUERY`. `None` stops.
+    /// For profiling.
     pub fn set_fragment_statistics(&mut self, query_set: Option<wgpu::QuerySet>) {
         self.fragment_statistics = query_set;
     }
@@ -848,6 +858,32 @@ impl Viewport {
     /// effect at the next [`Renderer::prepare`].
     pub fn set_wind(&mut self, wind: Option<crate::wind::Wind>) {
         self.wind = wind;
+    }
+
+    /// How this viewport draws the world's grass (#298): [`GrassView::HIGH`] by default; `None`
+    /// draws none. A world without grass tiles draws none either way, and its frames are those
+    /// of a build without grass.
+    ///
+    /// [`GrassView::HIGH`]: crate::grass::GrassView::HIGH
+    pub fn set_grass(&mut self, view: Option<crate::grass::GrassView>) {
+        self.grass_view = view;
+    }
+
+    pub fn grass(&self) -> Option<crate::grass::GrassView> {
+        self.grass_view
+    }
+
+    /// What the last frame's grass placement did on the CPU: tiles in view, jobs and candidate
+    /// blades (#298).
+    pub fn grass_work(&self) -> super::GrassWork {
+        self.grass.as_ref().map(|g| g.work).unwrap_or_default()
+    }
+
+    /// Whether the last prepared frame draws grass: a compute pass and a main-pass part.
+    pub(super) fn grass_active(&self) -> bool {
+        self.grass
+            .as_ref()
+            .is_some_and(super::grass::GrassFrame::active)
     }
 
     /// The wind [`Viewport::set_wind`] set.
@@ -1027,6 +1063,10 @@ impl Viewport {
         if self.gpu_cut.is_some() {
             labels.push("gpu cut");
         }
+        let grass = self.grass_active();
+        if grass {
+            labels.push("grass");
+        }
         labels.extend(self.shadow_passes.iter().map(|_| "shadow"));
         if let Some(ssao) = &self.ssao {
             labels.extend(ssao.pass_labels());
@@ -1111,6 +1151,10 @@ impl Viewport {
                 .reflections
                 .as_ref()
                 .map_or(0, super::reflection::Reflections::memory),
+            grass_bytes: self
+                .grass
+                .as_ref()
+                .map_or(0, super::grass::GrassFrame::memory),
         }
     }
 }

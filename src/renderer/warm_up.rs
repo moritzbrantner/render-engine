@@ -52,6 +52,9 @@ pub struct Warmup {
     /// Alpha-to-coverage materials (`AlphaMode::AlphaToCoverage`, #276); their shadows and
     /// prepass are `masked`'s.
     pub alpha_to_coverage: bool,
+    /// Procedural grass (`World::add_grass_tile`, #298): its placement and its near and far
+    /// blade draws.
+    pub grass: bool,
 }
 
 impl Warmup {
@@ -70,6 +73,7 @@ impl Warmup {
         sky: true,
         wind: true,
         alpha_to_coverage: true,
+        grass: true,
     };
 
     /// The variants `world`'s meshes, materials, emitters and retained instances can draw with:
@@ -84,6 +88,7 @@ impl Warmup {
             compact: world.has_compact(),
             mirrored,
             particles: world.has_emitters(),
+            grass: !world.grass().is_empty(),
             ..Self::default()
         };
         for gpu in world.materials() {
@@ -423,6 +428,9 @@ impl Renderer {
             self.shafts_pipelines();
             compiled += 2;
         }
+        if warmup.grass {
+            compiled += self.warm_up_grass();
+        }
         if warmup.sky && self.sky.get().is_none() {
             self.sky();
             compiled += SKY_PIPELINES;
@@ -533,5 +541,6 @@ impl Renderer {
             + self.shafts_pipelines.get().map_or(0, |_| 2)
             + self.particles.compiled()
             + self.sky.get().map_or(0, |_| SKY_PIPELINES)
+            + self.grass_compiled()
     }
 }
