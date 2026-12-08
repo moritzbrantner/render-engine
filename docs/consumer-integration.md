@@ -1799,6 +1799,23 @@ difference to the full detail 11.4 for the plane alone and 0.78 with its map (8.
 1.4 × 1 × 0.7 scale); three-lighting 8.2 and 0.64. The bakes themselves are asset-tooling#1024
 (kit LOD chains) and worldgen#158 (terrain).
 
+## Masked depth prepass (#327)
+
+Cut-outs write their depth only after their fragment shader ran, so drawn by material and mesh
+they were shaded in full wherever they ended up hidden: behind cards drawn after them, behind the
+next crown, behind terrain. The main pass's opaque part therefore starts with its alpha-masked and
+alpha-to-coverage draws (and fading instances, #277) into the depth alone, cut out from the base
+colour's alpha (coverage from its sharpened alpha), no colour written. The opaque draws follow as
+before, then the masked draws cut out again and shade where the depth kept is their own (`Equal`,
+no depth writes): each visible sample of a cut-out is shaded once, whichever cards were drawn
+first, and opaque fragments behind cut-outs are not shaded either. Their vertices run twice; the
+lit vertex position is `@invariant`, so both draws compute the same depth, and the second cut-out
+keeps coplanar surfaces apart (complementary fades). The image is the one before but for samples
+where two cards cross. The single-sampled water reflections still cut out and shade at once.
+Nothing to set up; `Viewport::set_fragment_statistics` takes a set of three, the prepass counting
+into the third. The vegetation benchmark's after frames ([cost](vegetation.md#cost)) drop by
+1.0–4.0 ms, their lit fragments per pixel by 56–86 %.
+
 ## Not covered yet
 
 - Stars, clouds and moon phases: the sky is Bevy's clear atmosphere; the moon is a full disc.

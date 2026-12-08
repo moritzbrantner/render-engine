@@ -170,7 +170,8 @@ of 200 frames, every pass; grass: the same after frame with the grass view off, 
 (the blades draw inside the opaque part), of which placement is the compute pass. CPU:
 `prepare` + `encode` + submit, median of 100 frames (other sessions were building on the machine:
 indicative). Fragments: fragment-shader invocations of the main pass per pixel (helper lanes not
-counted). Shimmer: mean 8-bit difference between the frame and the same frame with the camera
+counted; since #327 the lit ones, the masked depth prepass reporting its own as
+`prepass_fragments_per_pixel`). Shimmer: mean 8-bit difference between the frame and the same frame with the camera
 turned by a quarter pixel, wind off.
 
 | Pose | GPU ms before → after | grass (placement) | CPU ms before → after | fragments/px | shimmer | blades near / far | triangles |
@@ -205,6 +206,33 @@ the meadow pose, 5.41 → 6.13 elevated); shadows grow by 0.03 ms.
 The bark's detail normals and moss (#325), on against off, fastest of three alternated runs:
 canopy 3.37 → 3.41 ms, meadow 6.42 → 6.45, forest_edge 9.75 → 9.84, woodland 8.07 → 8.15,
 elevated 5.73 → 5.75: one more texture sample on bark fragments within 40 m.
+
+The masked depth prepass (#327, [consumer integration](consumer-integration.md#masked-depth-prepass-327)):
+the main pass draws the cut-outs into the depth first, then the opaque draws, then shades the
+cut-outs where the depth kept is theirs. The same after frames before and after it, fastest of
+three to seven alternated runs (other sessions' browsers were using the GPU); the lit opaque part
+includes the prepass, fragments are the lit ones:
+
+| Pose | GPU ms before → after | lit opaque part ms | lit fragments/px | prepass fragments/px |
+| --- | --- | --- | --- | --- |
+| meadow | 6.49 → 3.91 | 4.55 → 1.94 | 6.82 → 2.05 | 5.80 |
+| close | 6.63 → 4.52 | 4.73 → 2.60 | 6.86 → 2.99 | 4.88 |
+| forest_edge | 9.91 → 5.88 | 7.36 → 3.27 | 11.95 → 3.59 | 12.51 |
+| woodland | 8.27 → 5.03 | 4.93 → 1.67 | 8.99 → 1.29 | 11.55 |
+| slope | 3.29 → 2.32 | 1.88 → 0.90 | 2.89 → 0.97 | 2.38 |
+| elevated | 5.81 → 3.42 | 4.36 → 1.74 | 6.13 → 1.30 | 5.16 |
+| far | 3.79 → 2.51 | 2.65 → 1.37 | 3.46 → 1.14 | 2.39 |
+| canopy | 3.46 → 2.47 | 1.78 → 0.77 | 3.28 → 0.80 | 3.65 |
+
+Each visible sample of a crown is now shaded once, and the terrain and grass behind the crowns
+not at all; the prepass's fragments (an alpha tap each) and the masked draws' second vertex pass
+cost far less than the lit shading they save. The meadow frame is cheaper than it was with the
+cored crowns before asset-tooling#1015 (5.69 ms above). Shadows are unchanged; CPU time stayed within this
+machine's run-to-run spread, which does not resolve recording the masked draws twice. Measured
+first and not kept: the masked groups drawn front to back by their nearest instance, instances
+sorted too (meadow 6.45 → 5.92 ms, elevated 5.71 → 5.45, close 6.57 → 6.32; 0.03–0.06 ms more on
+top of the prepass), and the prepass after the opaque draws (0.15 ms slower on the meadow pose,
+0.35 ms elevated: opaque fragments behind crowns were shaded).
 
 Per view, grass GPU ms / whole frame: medium 0.44 / 5.13 (meadow), 0.77 / 5.37 (close),
 1.06 / 8.64 (forest edge), 0.17 / 7.76, 0.19 / 3.06, 0.11 / 4.93, 0.03 / 3.57; low 0.21 / 4.90,

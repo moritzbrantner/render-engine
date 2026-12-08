@@ -756,15 +756,15 @@ fn cpu_ms(
     )
 }
 
-/// Fragment shader invocations per pixel of the main pass (all its parts), where the device
-/// counts them.
+/// Fragment shader invocations per pixel of the main pass, where the device counts them: its lit
+/// parts (opaque and transparent), and the alpha-masked draws' depth prepass (#327).
 fn overdraw(
     gpu: &Headless,
     viewport: &mut Viewport,
     b: &Bench,
     scene: &Scene,
     instances: &[Instance],
-) -> Option<f64> {
+) -> Option<(f64, f64)> {
     if !gpu
         .device
         .features()
@@ -777,17 +777,17 @@ fn overdraw(
         ty: wgpu::QueryType::PipelineStatistics(
             wgpu::PipelineStatisticsTypes::FRAGMENT_SHADER_INVOCATIONS,
         ),
-        count: 2,
+        count: 3,
     });
     let resolve = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("statistics resolve"),
-        size: 16,
+        size: 24,
         usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
     let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("statistics readback"),
-        size: 16,
+        size: 24,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -809,19 +809,19 @@ fn overdraw(
     let view = target.create_view(&Default::default());
     let r = gpu.renderer();
     r.prepare(viewport, &b.world, scene, instances);
-    let parts = 2;
+    let parts = 3;
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     r.encode(&mut encoder, viewport, &b.world, &view, None);
     encoder.resolve_query_set(&query_set, 0..parts, &resolve, 0);
-    encoder.copy_buffer_to_buffer(&resolve, 0, &readback, 0, 16);
+    encoder.copy_buffer_to_buffer(&resolve, 0, &readback, 0, 24);
     gpu.queue.submit([encoder.finish()]);
     viewport.set_fragment_statistics(None);
     let slice = readback.slice(..);
     slice.map_async(wgpu::MapMode::Read, |_| {});
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
     let words: Vec<u64> = bytemuck::cast_slice(&slice.get_mapped_range().expect("mapped")).to_vec();
-    let total: u64 = words[..parts as usize].iter().sum();
-    Some(total as f64 / f64::from(WIDTH * HEIGHT))
+    let per_pixel = |w: u64| w as f64 / f64::from(WIDTH * HEIGHT);
+    Some((per_pixel(words[0] + words[1]), per_pixel(words[2])))
 }
 
 /// Mean 8-bit channel difference between a frame and the same frame with the camera turned by a
@@ -1041,12 +1041,15 @@ fn main() {
                             json!(entry["gpu_ms"]["frame"].as_f64().unwrap_or(0.0) - without);
                     }
                     entry["fragments_per_pixel_without_grass"] =
-                        json!(overdraw(&gpu, &mut viewport, &bench, &s, &instances));
+                        json!(overdraw(&gpu, &mut viewport, &bench, &s, &instances).map(|f| f.0));
                     viewport.set_grass(Some(view));
                 }
                 entry["cpu_ms"] = json!(cpu_ms(&gpu, &mut viewport, &bench, &s, &instances, 100));
-                entry["fragments_per_pixel"] =
-                    json!(overdraw(&gpu, &mut viewport, &bench, &s, &instances));
+                if let Some((lit, prepass)) = overdraw(&gpu, &mut viewport, &bench, &s, &instances)
+                {
+                    entry["fragments_per_pixel"] = json!(lit);
+                    entry["prepass_fragments_per_pixel"] = json!(prepass);
+                }
             }
             if flag("--stability") {
                 configure(&mut viewport, mode, view, false);

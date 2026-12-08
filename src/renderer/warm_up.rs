@@ -10,7 +10,7 @@
 use super::{
     HDR_FORMAT, Renderer, SAMPLE_COUNT, Viewport,
     pipelines::{
-        FACE_VARIANTS, LIT_SLOTS, lit_pipeline_index, shadow_pipeline_index, tonemap_index,
+        FACE_VARIANTS, LIT_SLOTS, Masked, lit_pipeline_index, shadow_pipeline_index, tonemap_index,
     },
     ssao::prepass_index,
     viewport::Phase,
@@ -333,15 +333,20 @@ impl LazyPipelines {
                 let (face, slot) = (index / LIT_SLOTS % FACE_VARIANTS, index % LIT_SLOTS);
                 // Alpha-to-coverage (#276) needs samples to cover; single-sampled passes cut out
                 // at the cutoff instead, as Bevy does without MSAA.
-                let coverage = slot == 3 && *samples > 1;
-                let (skinned, blend, masked) = (
-                    vertex == VertexKind::Skinned,
-                    slot == 2,
-                    slot == 1 || (slot == 3 && !coverage),
-                );
+                let coverage = matches!(slot, 3 | 6 | 7) && *samples > 1;
+                // The masked depth prepass and the shading over it (#327, `Masked`).
+                let (prepass, over_prepass) = (matches!(slot, 4 | 6), matches!(slot, 5 | 7));
+                let (skinned, blend) = (vertex == VertexKind::Skinned, slot == 2);
+                let fragment = match slot {
+                    0 | 2 => "lit_fs",
+                    4 | 6 if coverage => "coverage_depth_fs",
+                    4 | 6 => "masked_depth_fs",
+                    _ if coverage => "lit_coverage_fs",
+                    _ => "lit_masked_fs",
+                };
                 let streams = streams_of(vertex);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("lit"),
+                    label: Some(if prepass { "lit masked depth" } else { "lit" }),
                     layout: Some(layout),
                     vertex: wgpu::VertexState {
                         module: shader,
@@ -350,8 +355,16 @@ impl LazyPipelines {
                         buffers: &streams,
                     },
                     primitive: primitive(face),
-                    // Blended fragments test depth but do not write it (Bevy).
-                    depth_stencil: Some(depth(!blend)),
+                    // Blended fragments test depth but do not write it (Bevy); masked ones
+                    // shaded over their depth prepass are where the depth kept is their own.
+                    depth_stencil: Some(if over_prepass {
+                        wgpu::DepthStencilState {
+                            depth_compare: Some(wgpu::CompareFunction::Equal),
+                            ..depth(false)
+                        }
+                    } else {
+                        depth(!blend)
+                    }),
                     multisample: wgpu::MultisampleState {
                         count: *samples,
                         alpha_to_coverage_enabled: coverage,
@@ -359,16 +372,16 @@ impl LazyPipelines {
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: shader,
-                        entry_point: Some(match (coverage, masked) {
-                            (true, _) => "lit_coverage_fs",
-                            (false, true) => "lit_masked_fs",
-                            (false, false) => "lit_fs",
-                        }),
+                        entry_point: Some(fragment),
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
                             format: HDR_FORMAT,
                             blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
+                            write_mask: if prepass {
+                                wgpu::ColorWrites::empty()
+                            } else {
+                                wgpu::ColorWrites::ALL
+                            },
                         })],
                     }),
                     multiview_mask: None,
@@ -610,11 +623,19 @@ impl Renderer {
         let cutout = warmup.masked || warmup.blended || warmup.wind;
         for &vertex in &kinds {
             for &face in &faces {
+                // Masked draws into the depth, then shaded over it (#327).
                 for &phase in &phases {
-                    warm(lit, lit_pipeline_index(vertex, face, phase, false));
+                    for part in [Masked::Depth, Masked::Shade] {
+                        warm(lit, lit_pipeline_index(vertex, face, phase, false, part));
+                    }
                 }
                 if warmup.alpha_to_coverage {
-                    warm(lit, lit_pipeline_index(vertex, face, Phase::Mask, true));
+                    for part in [Masked::Depth, Masked::Shade] {
+                        warm(
+                            lit,
+                            lit_pipeline_index(vertex, face, Phase::Mask, true, part),
+                        );
+                    }
                 }
                 for local in [false, warmup.local_shadows] {
                     for masked in [false, cutout] {
@@ -642,7 +663,7 @@ impl Renderer {
                     for &phase in phases.iter().filter(|p| **p != Phase::Blend) {
                         warm(
                             &self.reflection_pipelines().lit,
-                            lit_pipeline_index(vertex, face ^ 1, phase, false),
+                            lit_pipeline_index(vertex, face ^ 1, phase, false, Masked::Whole),
                         );
                     }
                 }

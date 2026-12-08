@@ -5,7 +5,7 @@ use super::{
     bindings::{EncodeWork, TrackedPass},
     gpu_culling,
     gpu_culling::GpuCulling,
-    pipelines::{lit_pipeline_index, shadow_pipeline_index, tonemap_index},
+    pipelines::{Masked, lit_pipeline_index, shadow_pipeline_index, tonemap_index},
     ssao::prepass_index,
     viewport::{Draw, Phase, SHADOW_VIEW_STRIDE, Targets, Viewport},
     warm_up::LazyPipelines,
@@ -89,15 +89,32 @@ impl<'a> SceneDraws<'a> {
         shadow: bool,
         index: impl Fn(&Draw) -> usize,
     ) {
+        self.draw_kept(
+            pass,
+            pipelines,
+            draws,
+            |d| phases.contains(&d.phase),
+            shadow,
+            index,
+        );
+    }
+
+    /// [`Self::draw`] of the draws `keep` keeps.
+    fn draw_kept(
+        &self,
+        pass: &mut TrackedPass<'_, 'a, '_>,
+        pipelines: &'a LazyPipelines,
+        draws: Range<usize>,
+        keep: impl Fn(&Draw) -> bool,
+        shadow: bool,
+        index: impl Fn(&Draw) -> usize,
+    ) {
         let world = self.world;
         pass.bind_group(0, Some(self.frame_group), &[]);
         let (mut pipeline_bound, mut material_bound) = (None, None);
         // The mesh slab whose buffers are bound, and whether all its streams are.
         let mut slab_bound = None;
-        for d in self.viewport.draws[draws]
-            .iter()
-            .filter(|d| phases.contains(&d.phase))
-        {
+        for d in self.viewport.draws[draws].iter().filter(|d| keep(d)) {
             let pipeline = index(d);
             if pipeline_bound != Some(pipeline) {
                 // Still compiling in the background (#322): drawn from the frame it is ready.
@@ -147,6 +164,54 @@ impl<'a> SceneDraws<'a> {
                 }
             }
         }
+    }
+
+    /// Records the main pass's opaque and alpha-masked draws with `pipelines[index(d, part)]`
+    /// (#327): the masked ones cut out into the depth alone, then the opaque ones as they are,
+    /// then the masked ones cut out again and shaded where the depth kept is theirs. Each sample
+    /// of a cut-out is shaded once whichever cards were drawn first, and opaque fragments behind
+    /// cut-outs are not shaded at all. With `statistics`, the depth prepass counts into its query
+    /// 2; query 0 is left open for the rest of the part.
+    fn draw_opaque(
+        &self,
+        pass: &mut TrackedPass<'_, 'a, '_>,
+        pipelines: &'a LazyPipelines,
+        index: impl Fn(&Draw, Masked) -> usize,
+        statistics: Option<&wgpu::QuerySet>,
+    ) {
+        // A masked draw records both parts or, while either pipeline is still compiling in the
+        // browser (#322), neither: its depth alone would hide what is behind it.
+        let both_ready = |d: &Draw| {
+            d.phase != Phase::Mask
+                || !self.asynchronous
+                || [Masked::Depth, Masked::Shade]
+                    .into_iter()
+                    .all(|part| pipelines.ready(index(d, part), true).is_some())
+        };
+        if let Some(q) = statistics {
+            pass.raw().begin_pipeline_statistics_query(q, 2);
+        }
+        let draws = self.viewport.main_draws.clone();
+        self.draw_kept(
+            pass,
+            pipelines,
+            draws.clone(),
+            |d| d.phase == Phase::Mask && both_ready(d),
+            false,
+            |d| index(d, Masked::Depth),
+        );
+        if let Some(q) = statistics {
+            pass.raw().end_pipeline_statistics_query();
+            pass.raw().begin_pipeline_statistics_query(q, 0);
+        }
+        self.draw_kept(
+            pass,
+            pipelines,
+            draws,
+            |d| d.phase < Phase::Water && both_ready(d),
+            false,
+            |d| index(d, Masked::Shade),
+        );
     }
 }
 
@@ -290,7 +355,9 @@ impl Renderer {
                     Phase::Opaque..Phase::Water,
                     false,
                     // Single-sampled: alpha-to-coverage materials cut out like masked ones.
-                    |d: &Draw| lit_pipeline_index(d.vertex, d.face ^ 1, d.phase, false),
+                    |d: &Draw| {
+                        lit_pipeline_index(d.vertex, d.face ^ 1, d.phase, false, Masked::Whole)
+                    },
                 );
                 drop(pass);
                 // With a sky, its aerial perspective over the mirrored scene (#272), as the sky
@@ -333,11 +400,13 @@ impl Renderer {
         let soft = viewport.particles.soft();
         let last = if soft { Resolve::Keep } else { Resolve::Hdr };
         let clear_color = viewport.clear_color;
-        let lit_index = |d: &Draw| {
+        let lit_index = |d: &Draw, masked: Masked| {
             let coverage = d.phase == Phase::Mask
                 && world.material(d.material).material.alpha_mode == AlphaMode::AlphaToCoverage;
-            lit_pipeline_index(d.vertex, d.face, d.phase, coverage)
+            lit_pipeline_index(d.vertex, d.face, d.phase, coverage, masked)
         };
+        // Blended draws are never masked.
+        let blended_index = |d: &Draw| lit_index(d, Masked::Whole);
         let (lit_pipelines, water_pipelines, cluster_group) = match &viewport.clustered {
             Some(c) => (
                 &*c.pipelines,
@@ -360,41 +429,19 @@ impl Renderer {
             );
             let mut pass = TrackedPass::new(pass, &mut work);
             bind_lighting(&mut pass, lighting_group, cluster_group);
-            if let Some(q) = stats {
-                pass.raw().begin_pipeline_statistics_query(q, 0);
+            scene.draw_opaque(&mut pass, lit_pipelines, lit_index, stats);
+            // The grass blades (#298) between the opaque and masked draws and the blended.
+            if let Some(g) = grass {
+                draw_grass(&mut pass, g, self, scene.frame_group);
             }
-            match grass {
-                None => {
-                    scene.draw(
-                        &mut pass,
-                        lit_pipelines,
-                        viewport.main_draws.clone(),
-                        Phase::Opaque..Phase::End,
-                        false,
-                        lit_index,
-                    );
-                }
-                // The grass blades (#298) between the opaque and masked draws and the blended.
-                Some(g) => {
-                    scene.draw(
-                        &mut pass,
-                        lit_pipelines,
-                        viewport.main_draws.clone(),
-                        Phase::Opaque..Phase::Water,
-                        false,
-                        lit_index,
-                    );
-                    draw_grass(&mut pass, g, self, scene.frame_group);
-                    scene.draw(
-                        &mut pass,
-                        lit_pipelines,
-                        viewport.main_draws.clone(),
-                        Phase::Water..Phase::End,
-                        false,
-                        lit_index,
-                    );
-                }
-            }
+            scene.draw(
+                &mut pass,
+                lit_pipelines,
+                viewport.main_draws.clone(),
+                Phase::Water..Phase::End,
+                false,
+                blended_index,
+            );
             if !soft {
                 viewport.particles.draw(
                     &mut pass,
@@ -438,17 +485,7 @@ impl Renderer {
             );
             let mut pass = TrackedPass::new(pass, &mut work);
             bind_lighting(&mut pass, lighting_group, cluster_group);
-            if let Some(q) = stats {
-                pass.raw().begin_pipeline_statistics_query(q, 0);
-            }
-            scene.draw(
-                &mut pass,
-                lit_pipelines,
-                viewport.main_draws.clone(),
-                Phase::Opaque..Phase::Water,
-                false,
-                lit_index,
-            );
+            scene.draw_opaque(&mut pass, lit_pipelines, lit_index, stats);
             if let Some(g) = grass {
                 draw_grass(&mut pass, g, self, scene.frame_group);
             }
@@ -556,7 +593,7 @@ impl Renderer {
                 viewport.main_draws.clone(),
                 Phase::Blend..Phase::End,
                 false,
-                lit_index,
+                blended_index,
             );
             if !soft {
                 viewport.particles.draw(
