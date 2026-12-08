@@ -111,7 +111,7 @@ tall dry grass on sunny thin-soiled slopes) and dresses it with asset-tooling's 
 pine and nature kits (`scripts/fetch-kits.sh`; tint, yaw and scale per plant from the
 placement). Ground: worldgen's eroded heights, coloured by soil, litter under crowns and each
 grass species' `ground_color`, broken up by a procedural grey detail texture (world-mapped hex
-tiling with macro variation). Seven poses, under Bevy's atmosphere at 1920×1080:
+tiling with macro variation). Eight poses, under Bevy's atmosphere at 1920×1080:
 
 | Pose | Shows |
 | --- | --- |
@@ -122,6 +122,7 @@ tiling with macro variation). Seven poses, under Bevy's atmosphere at 1920×1080
 | slope | up the sunny eastern hillside and its dry grass |
 | elevated | from 25 m over the valley: patches, clearings and edges |
 | far | the whole valley from the eastern ridge: distant grass into terrain |
+| canopy | under the meadow's oak, looking up its trunk into the crown (#325) |
 
 Two modes: **before** is what consumers draw today: asset-tooling's meadow-kit card patches
 (2 × 1 m, on a jittered 1.6 m lattice kept by the same coverage, kit LOD at 40 m, cut off at
@@ -132,10 +133,13 @@ branches swaying by their depth, leaves fluttering, each branch on its own phase
 kit's bushes by height, their `COLOR_0` being a tint), back-face normals kept (#278), one of the
 kit's three individuals per tree chosen by the placement's hash (asset-tooling#987; the before
 mode keeps the first, as the games draw today), a tint per plant and dithered LOD cross-fades
-(#277).
+(#277). Their bark takes asset-tooling's shared tiling bark normals (its `surface-detail` set:
+broadleaf and conifer, 7 repeats a bark cell, so about 0.4 m on a big trunk, strength 2.5, faded
+out from 15 to 40 m; `StandardMaterial::detail_normal`, #314) and moss on the tops of limbs
+(`Moss`, #325).
 
 ```sh
-bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow
+bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow surface-detail
 cargo run --release --example vegetation -- [--time] [--stability] [--quality medium|low] [--pose meadow] [--mode after]
 cargo run --release --example vegetation -- --record meadow   # 4 s of wind at 30 fps
 cargo run --release --example vegetation -- --maps            # worldgen's coverage, soil and canopy
@@ -152,6 +156,7 @@ cargo run --release --example vegetation -- --maps            # worldgen's cover
 | slope | ![slope before](vegetation/slope.before.jpg) | ![slope after](vegetation/slope.after.jpg) |
 | elevated | ![elevated before](vegetation/elevated.before.jpg) | ![elevated after](vegetation/elevated.after.jpg) |
 | far | ![far before](vegetation/far.before.jpg) | ![far after](vegetation/far.after.jpg) |
+| canopy | ![canopy before](vegetation/canopy.before.jpg) | ![canopy after](vegetation/canopy.after.jpg) |
 
 Wind over the meadow (after; 4 s, a crop at 640 px): ![wind](vegetation/wind-meadow.webp)
 
@@ -196,6 +201,10 @@ close 6.22 → 6.53, forest_edge 9.64 → 9.77, woodland 8.06 → 8.08, slope 3.
 5.25 → 5.72, far 3.72 → 3.78. It is overdraw in the lit pass: the twig clusters overlap where
 the opaque core used to hide what was behind it (main-pass fragments per pixel 5.76 → 6.82 on
 the meadow pose, 5.41 → 6.13 elevated); shadows grow by 0.03 ms.
+
+The bark's detail normals and moss (#325), on against off, fastest of three alternated runs:
+canopy 3.37 → 3.41 ms, meadow 6.42 → 6.45, forest_edge 9.75 → 9.84, woodland 8.07 → 8.15,
+elevated 5.73 → 5.75: one more texture sample on bark fragments within 40 m.
 
 Per view, grass GPU ms / whole frame: medium 0.44 / 5.13 (meadow), 0.77 / 5.37 (close),
 1.06 / 8.64 (forest edge), 0.17 / 7.76, 0.19 / 3.06, 0.11 / 4.93, 0.03 / 3.57; low 0.21 / 4.90,
@@ -303,13 +312,17 @@ Remaining deficiencies, with their follow-ups:
   and branching and sway branch by branch (asset-tooling#987). The broadleaf trees are grown
   (asset-tooling#1015, re-pinned by #323): branches by space colonization carrying twig clusters
   of true-size leaves, sky through every crown and no opaque core (the meadow, close and
-  elevated poses show them; the woodland and slope poses have none). Their limbs are still
-  faceted tubes with flat bark and crude forks, and backlit crowns read a little olive. The
-  conifers are the eyesore now: spruces and firs are opaque cones per whorl with a fringe of
-  sprigs (stacked lampshades) and Scots pines a few opaque puffs on a pole (the woodland's
-  "balls"), asset-tooling#1016. Bark normals are asset-tooling#1013's fourth slice, impostors past
-  the last LOD its third and #319. The nature kit's bushes have no `_WIND` yet and bend whole.
-  Edge-on cards fade out (#299, `CardFade::FOLIAGE`, [foliage](foliage.md#edge-on-card-fade-299)).
+  elevated poses show them; the woodland and slope poses have none). Their forks are crude, and
+  from below (canopy) the crowns read sparse, with clusters floating where the thinnest shoots
+  are not drawn. The bark's detail normals (#325) show in sunlight but little in the shade under
+  a crown. The crowns' olive-yellow is the kit's sunlit palette (oak `#7d8f33`, R/G 0.87),
+  not the translucency (off, the hue moves by 0.003): asset-tooling#1020 refreshes it and
+  simplifies the crowns. The conifers are the eyesore now: spruces and firs are opaque cones
+  per whorl with a fringe of sprigs (stacked lampshades) and Scots pines a few opaque puffs on a
+  pole (the woodland's "balls"), asset-tooling#1016. Baked bark normals are asset-tooling#1013's
+  fourth slice, impostors past the last LOD its third and #319. The nature kit's bushes have no
+  `_WIND` yet and bend whole. Edge-on cards fade out (#299, `CardFade::FOLIAGE`,
+  [foliage](foliage.md#edge-on-card-fade-299)).
 - **Shimmer is higher** than the card grass's at every pose (table): far more blade detail is on
   screen than the cards' sparse tufts, and the after trees' alpha-to-coverage and dither
   cross-fades move under sub-pixel motion too. A blade is never narrower than 1.2 px, so

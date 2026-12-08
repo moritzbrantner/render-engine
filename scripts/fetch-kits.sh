@@ -2,7 +2,8 @@
 # Downloads the asset-tooling bundles `examples/kit_showcase.rs` renders into target/kits/:
 # Greyhaven terrain and nature, the crag kit, and the combat and zoo particle flipbooks; and the
 # procedural PBR materials `examples/material_bench.rs` measures (asset-tooling #866); and the
-# Outpost kit, whose roofs and wear masks `examples/outpost_wear.rs` draws (#215). They are
+# Outpost kit, whose roofs and wear masks `examples/outpost_wear.rs` draws (#215); and the shared
+# tiling detail normals (`surface-detail`) the vegetation benchmark puts on its bark (#325). They are
 # asset-tooling's rolling releases (its Decision 7.1.5), so each tar is pinned here by SHA-256
 # and the script fails when a release has been replaced; update a pin deliberately.
 #
@@ -26,6 +27,7 @@ pins=(
   "greyhaven-trees greyhaven-trees.kit.tar a3c637400cc530cc47444d24331e5da37044c81e9d38127694761ba3f80d66fd"
   "greyhaven-pines greyhaven-pines.kit.tar a8899860e753a5582326dbd1f2e7b8c618968fb0c38179cd3342f3667116deab"
   "greyhaven-meadow greyhaven-meadow.kit.tar 49e095850b62dcca55e2a63a04cb01b5814a025a7a122e6a7962ef27a5a1b4c5"
+  "surface-detail surface-detail.tar bec5a320856fdfe494917c444eaaf91753900b35e850b8bb14d89198be39242c"
 )
 
 for pin in "${pins[@]}"; do
