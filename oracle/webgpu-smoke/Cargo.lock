@@ -932,10 +932,13 @@ dependencies = [
  "bevy_mikktspace",
  "bytemuck",
  "glam",
+ "js-sys",
  "ktx2",
  "pollster",
  "rand",
  "ruzstd",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wgpu",
 ]
 
