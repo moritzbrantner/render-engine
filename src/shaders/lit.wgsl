@@ -172,6 +172,9 @@ struct Material {
     reflectance: f32,
     alpha_cutoff: f32,
     flags: u32,
+    // The texture slots read at TEXCOORD_1 (#337, `uv_of`): bit i for slot i, the first five the
+    // texture flags' own, `MATERIAL_UV1_SURFACE_MASK` the surface mask's.
+    uv_channels: u32,
     // `MATERIAL_CARD_FADE` (#299): the facing at which a cut-out card starts to fade, and at which
     // it is gone.
     card_fade: vec2<f32>,
@@ -230,6 +233,18 @@ const MATERIAL_ALPHA_TO_COVERAGE: u32 = 262144u;
 const MATERIAL_CARD_FADE: u32 = 524288u;
 // An object-space normal map (#329, `material::NormalMapSpace::Object`; with the normal map bit).
 const MATERIAL_OBJECT_NORMAL_MAP: u32 = 33554432u;
+// The texture flags (base colour, emissive, metallic-roughness, occlusion, normal map), which are
+// also their slots' bits in `material.uv_channels` (#337).
+const MATERIAL_TEXTURE_FLAGS: u32 = 31u;
+// The surface mask's bit in `material.uv_channels` (slot 7).
+const MATERIAL_UV1_SURFACE_MASK: u32 = 128u;
+
+// The UV a texture reads (#337, `world.rs` `uv_channel_bits`): `uv1` (TEXCOORD_1) when its `slot`
+// bit (its texture flag, or `MATERIAL_UV1_SURFACE_MASK`) is set in `material.uv_channels`. A mesh
+// without a second UV set reads TEXCOORD_0 as `uv1` (`world::streams`), as Bevy falls back.
+fn uv_of(slot: u32, uv: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
+    return select(uv, uv1, (material.uv_channels & slot) != 0u);
+}
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
@@ -288,6 +303,8 @@ struct VertexIn {
     @location(4) color: vec4<f32>,
     // `_WIND` (#312): the wind's weights for `MATERIAL_WIND_ATTRIBUTE`; zero without.
     @location(7) wind: vec4<f32>,
+    // TEXCOORD_1 (#337): TEXCOORD_0 on a mesh without a second UV set.
+    @location(8) uv1: vec2<f32>,
 }
 
 // A skinned mesh's vertex: `VertexIn` plus `JOINTS_0` and `WEIGHTS_0`.
@@ -301,10 +318,13 @@ struct SkinnedVertexIn {
     @location(5) joint_indices: vec4<u32>,
     @location(6) joint_weights: vec4<f32>,
     @location(7) wind: vec4<f32>,
+    @location(8) uv1: vec2<f32>,
 }
 
 fn unskinned(in: SkinnedVertexIn) -> VertexIn {
-    return VertexIn(in.instance, in.position, in.normal, in.uv, in.tangent, in.color, in.wind);
+    return VertexIn(
+        in.instance, in.position, in.normal, in.uv, in.tangent, in.color, in.wind, in.uv1,
+    );
 }
 
 // Bevy `skin_model`. The palette is in the mesh's local space, so the instance's model matrix
@@ -341,10 +361,12 @@ fn textured_base_color(uv: vec2<f32>) -> vec4<f32> {
     return color;
 }
 
-// The base colour the cut-outs of the shadow pass and the prepass test: as `textured_base_color`,
-// or through the material's sampling (#263), the same taps as the main pass.
+// The base colour the cut-outs of the shadow pass and the prepass test at `uv`, the base colour's
+// UV (`uv_of`): as `textured_base_color`, or through the material's sampling (#263), the same taps
+// as the main pass. A base colour on TEXCOORD_1 (#337) is read as it is, outside the sampling.
 fn coverage_base_color(uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
-    if ((material.flags & MATERIAL_SAMPLING) != 0u) {
+    if ((material.flags & MATERIAL_SAMPLING) != 0u
+        && (material.uv_channels & MATERIAL_BASE_COLOR_TEXTURE) == 0u) {
         return material.base_color * sampling_maps(world, normal, uv, true).base;
     }
     return textured_base_color(uv);
@@ -423,6 +445,7 @@ fn wind_displace(
 // (`shadow_masked_fs`, Bevy `prepass_alpha_discard`).
 struct ShadowOut {
     @builtin(position) clip: vec4<f32>,
+    // The base colour's UV (`uv_of`, #337).
     @location(0) uv: vec2<f32>,
     @location(1) unclipped_depth: f32,
     // For a world-mapped material's cut-out (#263): the world position and normal.
@@ -470,7 +493,8 @@ fn shadow_vertex(
 fn shadow_unskinned(in: VertexIn) -> ShadowOut {
     let index = visible[in.instance];
     let model = instances[index].world_from_local;
-    return shadow_vertex(index, model, model, in.position, in.uv, in.normal, in.color, in.wind);
+    let uv = uv_of(MATERIAL_BASE_COLOR_TEXTURE, in.uv, in.uv1);
+    return shadow_vertex(index, model, model, in.position, uv, in.normal, in.color, in.wind);
 }
 
 fn shadow_skinned(in: SkinnedVertexIn) -> ShadowOut {
@@ -481,7 +505,7 @@ fn shadow_skinned(in: SkinnedVertexIn) -> ShadowOut {
         model,
         instances[index].world_from_local,
         in.position,
-        in.uv,
+        uv_of(MATERIAL_BASE_COLOR_TEXTURE, in.uv, in.uv1),
         in.normal,
         in.color,
         in.wind,
@@ -596,6 +620,8 @@ struct VertexOut {
     @location(3) uv: vec2<f32>,
     @location(4) tangent: vec4<f32>,
     @location(5) color: vec4<f32>,
+    // TEXCOORD_1 (#337).
+    @location(6) uv1: vec2<f32>,
 }
 
 // Bevy `mesh_normal_local_to_world` and `mesh_tangent_local_to_world`: normalised per vertex
@@ -630,6 +656,7 @@ fn lit_vertex(
     }
     out.instance = index;
     out.uv = in.uv;
+    out.uv1 = in.uv1;
     // The instance's tint (#277) multiplies the vertex colour, as three's `instanceColor`.
     out.color = vec4(in.color.rgb * instance_tint(index), in.color.a);
     if ((material.flags & MATERIAL_WIND_VERTEX_COLOR) != 0u) {
@@ -1213,29 +1240,35 @@ fn sample_material(in: VertexOut) -> MaterialSample {
         return sample_material_sampled(in);
     }
     var m: MaterialSample;
-    // Bevy: vertex colour, times the material colour, times the texture.
+    // Bevy: vertex colour, times the material colour, times the texture, each texture at its UV
+    // set (#337).
     m.base_color = in.color * material.base_color;
     if ((material.flags & MATERIAL_BASE_COLOR_TEXTURE) != 0u) {
-        m.base_color *= textureSample(base_color_texture, base_color_sampler, in.uv);
+        let uv = uv_of(MATERIAL_BASE_COLOR_TEXTURE, in.uv, in.uv1);
+        m.base_color *= textureSample(base_color_texture, base_color_sampler, uv);
     }
     m.emissive = material.emissive.rgb;
     if ((material.flags & MATERIAL_EMISSIVE_TEXTURE) != 0u) {
-        m.emissive *= textureSample(emissive_texture, emissive_sampler, in.uv).rgb;
+        let uv = uv_of(MATERIAL_EMISSIVE_TEXTURE, in.uv, in.uv1);
+        m.emissive *= textureSample(emissive_texture, emissive_sampler, uv).rgb;
     }
     m.metallic = material.metallic;
     m.perceptual_roughness = material.perceptual_roughness;
     if ((material.flags & MATERIAL_METALLIC_ROUGHNESS_TEXTURE) != 0u) {
-        let mr = textureSample(metallic_roughness_texture, metallic_roughness_sampler, in.uv);
+        let uv = uv_of(MATERIAL_METALLIC_ROUGHNESS_TEXTURE, in.uv, in.uv1);
+        let mr = textureSample(metallic_roughness_texture, metallic_roughness_sampler, uv);
         m.perceptual_roughness *= mr.g;
         m.metallic *= mr.b;
     }
     m.reflectance = material.reflectance;
     m.diffuse_occlusion = 1.0;
     if ((material.flags & MATERIAL_OCCLUSION_TEXTURE) != 0u) {
-        m.diffuse_occlusion = textureSample(occlusion_texture, occlusion_sampler, in.uv).r;
+        let uv = uv_of(MATERIAL_OCCLUSION_TEXTURE, in.uv, in.uv1);
+        m.diffuse_occlusion = textureSample(occlusion_texture, occlusion_sampler, uv).r;
     }
     if ((material.flags & MATERIAL_NORMAL_MAP) != 0u) {
-        m.Nt = textureSample(normal_map_texture, normal_map_sampler, in.uv).rgb * 2.0 - 1.0;
+        let uv = uv_of(MATERIAL_NORMAL_MAP, in.uv, in.uv1);
+        m.Nt = textureSample(normal_map_texture, normal_map_sampler, uv).rgb * 2.0 - 1.0;
     }
     if ((material.flags & MATERIAL_WEAR) != 0u) {
         apply_wear(&m, in);
@@ -1398,7 +1431,8 @@ fn sampling_fetch(
     share: f32,
     base_only: bool,
 ) -> f32 {
-    let flags = material.flags;
+    // The maps on TEXCOORD_0 only: those on TEXCOORD_1 (#337) are `sampling_uv1_maps`'.
+    let flags = material.flags & ~(material.uv_channels & MATERIAL_TEXTURE_FLAGS);
     let bits = material.sampling_mode.x;
     var base = vec4(1.0);
     var w = share;
@@ -1567,10 +1601,41 @@ fn sampling_maps(world: vec3<f32>, vertex_normal: vec3<f32>, uv0: vec2<f32>, bas
     return maps;
 }
 
+// The maps on TEXCOORD_1 (#337): baked onto a mesh's unique UVs, they are read there as they are,
+// outside the material's sampling. A normal map there is the mesh's own (tangent or object space),
+// not a projection's (`world_mapped_normal`). Called in uniform control flow.
+fn sampling_uv1_maps(maps: ptr<function, SampledMaps>, uv1: vec2<f32>) {
+    let on_uv1 = material.flags & material.uv_channels;
+    if ((on_uv1 & MATERIAL_BASE_COLOR_TEXTURE) != 0u) {
+        (*maps).base = textureSample(base_color_texture, base_color_sampler, uv1);
+    }
+    if ((on_uv1 & MATERIAL_EMISSIVE_TEXTURE) != 0u) {
+        (*maps).emissive = textureSample(emissive_texture, emissive_sampler, uv1).rgb;
+    }
+    if ((on_uv1 & MATERIAL_METALLIC_ROUGHNESS_TEXTURE) != 0u) {
+        (*maps).metallic_roughness =
+            textureSample(metallic_roughness_texture, metallic_roughness_sampler, uv1).gb;
+    }
+    if ((on_uv1 & MATERIAL_OCCLUSION_TEXTURE) != 0u) {
+        (*maps).occlusion = textureSample(occlusion_texture, occlusion_sampler, uv1).r;
+    }
+    if ((on_uv1 & MATERIAL_NORMAL_MAP) != 0u) {
+        (*maps).Nt = textureSample(normal_map_texture, normal_map_sampler, uv1).rgb * 2.0 - 1.0;
+        (*maps).Nw = vec3(0.0);
+    }
+}
+
+// Whether a sampled material's normal is world-mapped (#263): a world mapping's normal map, unless
+// it is on TEXCOORD_1 (#337).
+fn world_mapped_normal(m: MaterialSample) -> bool {
+    return m.world_mapped && (material.uv_channels & MATERIAL_NORMAL_MAP) == 0u;
+}
+
 // `sample_material` through the material's sampling.
 fn sample_material_sampled(in: VertexOut) -> MaterialSample {
     var m: MaterialSample;
-    let maps = sampling_maps(in.world, in.normal, in.uv, false);
+    var maps = sampling_maps(in.world, in.normal, in.uv, false);
+    sampling_uv1_maps(&maps, in.uv1);
     m.world_mapped = (material.sampling_mode.x & 3u) != 0u;
     m.base_color = in.color * material.base_color * maps.base;
     if ((material.sampling_mode.x & SAMPLING_MACRO) != 0u) {
@@ -1843,7 +1908,15 @@ fn surface_detail(
     let masks = material.surface_masks;
     var texel = vec4(1.0);
     if ((masks.x - 1u) < 4u || (masks.y - 1u) < 4u) {
-        texel = textureSampleGrad(surface_mask_texture, surface_mask_sampler, in.uv, duvx, duvy);
+        // On TEXCOORD_1 (#337) with that set's gradients.
+        let mask_uv = uv_of(MATERIAL_UV1_SURFACE_MASK, in.uv, in.uv1);
+        texel = textureSampleGrad(
+            surface_mask_texture,
+            surface_mask_sampler,
+            mask_uv,
+            dpdx(mask_uv),
+            dpdy(mask_uv),
+        );
     }
     var N = N_in;
     var relief = 1.0;
@@ -1990,12 +2063,15 @@ fn coverage_depth_fs(in: VertexOut) -> @location(0) vec4<f32> {
 // The alpha `sample_material` gives the fragment, the same products in the same order, so that
 // the prepass and the shading over it cut out the same samples.
 fn cutout_alpha(in: VertexOut) -> f32 {
-    if ((material.flags & MATERIAL_SAMPLING) != 0u) {
+    // A base colour on TEXCOORD_1 (#337) is read as it is, outside the sampling.
+    if ((material.flags & MATERIAL_SAMPLING) != 0u
+        && (material.uv_channels & MATERIAL_BASE_COLOR_TEXTURE) == 0u) {
         return (in.color * material.base_color * sampling_maps(in.world, in.normal, in.uv, true).base).a;
     }
     var color = in.color * material.base_color;
     if ((material.flags & MATERIAL_BASE_COLOR_TEXTURE) != 0u) {
-        color *= textureSample(base_color_texture, base_color_sampler, in.uv);
+        let uv = uv_of(MATERIAL_BASE_COLOR_TEXTURE, in.uv, in.uv1);
+        color *= textureSample(base_color_texture, base_color_sampler, uv);
     }
     return color.a;
 }
@@ -2012,7 +2088,8 @@ fn prepass_normal(in: VertexOut, is_front: bool) -> vec4<f32> {
     }
     var Nt = vec3(0.0);
     if ((material.flags & MATERIAL_NORMAL_MAP) != 0u) {
-        Nt = textureSample(normal_map_texture, normal_map_sampler, in.uv).rgb * 2.0 - 1.0;
+        let uv = uv_of(MATERIAL_NORMAL_MAP, in.uv, in.uv1);
+        Nt = textureSample(normal_map_texture, normal_map_sampler, uv).rgb * 2.0 - 1.0;
     }
     if ((material.flags & MATERIAL_UNLIT) != 0u) {
         return vec4(in.normal * 0.5 + vec3(0.5), 1.0);
@@ -2039,9 +2116,10 @@ fn sampled_normal(in: VertexOut, is_front: bool) -> vec3<f32> {
     let m = sample_material_sampled(in);
     let has_tangents = instances[in.instance].flags.x != 0u;
     let normal_map = (material.flags & MATERIAL_NORMAL_MAP) != 0u;
-    let facing = facing_normal(in, is_front, (!has_tangents && !normal_map) || m.world_mapped);
+    let world_normal_map = world_mapped_normal(m);
+    let facing = facing_normal(in, is_front, (!has_tangents && !normal_map) || world_normal_map);
     let world_normal = facing.normal;
-    if (m.world_mapped && normal_map) {
+    if (world_normal_map && normal_map) {
         return normalize(m.Nw + m.Nt.z * world_normal);
     }
     if (normal_map && (material.flags & MATERIAL_OBJECT_NORMAL_MAP) != 0u) {
@@ -2068,7 +2146,8 @@ fn prepass_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location
 @fragment
 fn prepass_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let fade = card_fade(in.world);
-    let alpha = in.color.a * coverage_base_color(in.uv, in.world, in.normal).a * fade;
+    let uv = uv_of(MATERIAL_BASE_COLOR_TEXTURE, in.uv, in.uv1);
+    let alpha = in.color.a * coverage_base_color(uv, in.world, in.normal).a * fade;
     let normal = prepass_normal(in, is_front);
     if (alpha < prepass_alpha_cutoff() || faded_out(in.instance, in.clip.xy)) {
         discard;
@@ -2147,7 +2226,7 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
     // world-mapped one (#263) flips it as well and keeps its tangential part. Kept or mirrored
     // back faces (#278) in `facing_normal`.
     let unmapped = !has_tangents && (material.flags & MATERIAL_NORMAL_MAP) == 0u;
-    let facing = facing_normal(in, is_front, unmapped || m.world_mapped);
+    let facing = facing_normal(in, is_front, unmapped || world_mapped_normal(m));
     let world_normal = facing.normal;
 
     var color: vec4<f32>;
@@ -2155,7 +2234,7 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
         color = m.base_color;
     } else {
         var N = normalize(world_normal);
-        if (m.world_mapped && (material.flags & MATERIAL_NORMAL_MAP) != 0u) {
+        if (world_mapped_normal(m) && (material.flags & MATERIAL_NORMAL_MAP) != 0u) {
             N = normalize(m.Nw + m.Nt.z * world_normal);
         } else if (object_mapped) {
             N = object_space_normal(in, facing, m.Nt);

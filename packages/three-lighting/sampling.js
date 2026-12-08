@@ -189,7 +189,8 @@ vec3 samplingGain3(vec3 x, float contrast) {
 float samplingFetch(inout SampledMaps acc, vec2 uv, vec2 dx, vec2 dy, vec2 rot, float share, bool baseOnly) {
     vec4 base = vec4(1.0);
     float w = share;
-#ifdef LIT_BASE_COLOR_TEXTURE
+// The textures on TEXCOORD_1 (#337) are read outside the sampling (sampleMaterial).
+#if defined(LIT_BASE_COLOR_TEXTURE) && !defined(LIT_BASE_COLOR_UV1)
     base = textureGrad(baseColorTexture, uv, dx, dy);
 #ifdef LIT_SAMPLING_HEX
 #ifdef LIT_SAMPLING_HEIGHT_ALPHA
@@ -203,16 +204,16 @@ float samplingFetch(inout SampledMaps acc, vec2 uv, vec2 dx, vec2 dy, vec2 rot, 
 #endif
     acc.base += w * base;
     if (baseOnly) return w;
-#ifdef LIT_EMISSIVE_TEXTURE
+#if defined(LIT_EMISSIVE_TEXTURE) && !defined(LIT_EMISSIVE_UV1)
     acc.emissive += w * textureGrad(emissiveTexture, uv, dx, dy).rgb;
 #endif
-#ifdef LIT_METALLIC_ROUGHNESS_TEXTURE
+#if defined(LIT_METALLIC_ROUGHNESS_TEXTURE) && !defined(LIT_METALLIC_ROUGHNESS_UV1)
     acc.metallicRoughness += w * textureGrad(metallicRoughnessTexture, uv, dx, dy).gb;
 #endif
-#ifdef LIT_OCCLUSION_TEXTURE
+#if defined(LIT_OCCLUSION_TEXTURE) && !defined(LIT_OCCLUSION_UV1)
     acc.occlusion += w * textureGrad(occlusionTexture, uv, dx, dy).r;
 #endif
-#ifdef LIT_NORMAL_MAP
+#if defined(LIT_NORMAL_MAP) && !defined(LIT_NORMAL_MAP_UV1)
     vec3 t = textureGrad(normalMapTexture, uv, dx, dy).rgb * 2.0 - 1.0;
     acc.Nt += w * vec3(rot.x * t.x + rot.y * t.y, -rot.y * t.x + rot.x * t.y, t.z);
 #endif

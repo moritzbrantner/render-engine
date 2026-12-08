@@ -1,8 +1,9 @@
 //! Shared vertex and index buffers for a world's meshes (#197; Bevy's `MeshAllocator` slabs).
 //! Meshes share slabs, a set of buffers per vertex stream plus one for indices, each mesh a
 //! range of vertices and of indices in one. Consecutive draws of different meshes in a slab then
-//! bind its buffers once, not per draw. Unskinned, skinned (a stream more) and compact meshes
-//! (narrower streams, #165) share slabs of their own kind (#221). A slab grows by doubling, new buffers with the old contents copied
+//! bind its buffers once, not per draw. Unskinned, skinned (a stream more), compact meshes
+//! (narrower streams, #165) and meshes with a second UV set (a stream more, #337) share slabs of
+//! their own kind (#221). A slab grows by doubling, new buffers with the old contents copied
 //! over on the GPU, up to a limit; a kind whose slabs are all full opens another. Only a mesh too
 //! large for a slab gets one of its own.
 
@@ -19,7 +20,7 @@ pub(crate) struct Placement {
     pub first_index: u32,
 }
 
-/// The vertex streams a slab holds (#221, #165).
+/// The vertex streams a slab holds (#221, #165, #337).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VertexKind {
     /// Positions, normals and the surface stream.
@@ -29,15 +30,57 @@ pub(crate) enum VertexKind {
     /// Quantized positions, the normal and colour in one stream, and a constant surface stream
     /// (`crate::compact`).
     Compact,
+    /// [`VertexKind::Plain`]'s streams and the second UV set (#337).
+    PlainUv1,
+    /// [`VertexKind::Skinned`]'s streams and the second UV set.
+    SkinnedUv1,
 }
 
 impl VertexKind {
+    /// Every kind, in the order of their `as usize`.
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Plain,
+        Self::Skinned,
+        Self::Compact,
+        Self::PlainUv1,
+        Self::SkinnedUv1,
+    ];
+    /// How many kinds there are: pipeline variants are indexed by kind.
+    pub(crate) const COUNT: usize = Self::ALL.len();
+
     /// The kind at `index` (its `as usize`), for pipeline variants indexed by kind.
     pub(crate) fn from_index(index: usize) -> Self {
-        match index {
-            0 => Self::Plain,
-            1 => Self::Skinned,
-            _ => Self::Compact,
+        Self::ALL[index]
+    }
+
+    /// The kind of a mesh's streams: compact ones have neither a skin nor a second UV set.
+    pub(crate) fn of(skinned: bool, compact: bool, uv1: bool) -> Self {
+        match (skinned, compact, uv1) {
+            (_, true, _) => Self::Compact,
+            (false, false, false) => Self::Plain,
+            (true, false, false) => Self::Skinned,
+            (false, false, true) => Self::PlainUv1,
+            (true, false, true) => Self::SkinnedUv1,
+        }
+    }
+
+    /// Whether it has the joints and weights.
+    pub(crate) fn skinned(self) -> bool {
+        matches!(self, Self::Skinned | Self::SkinnedUv1)
+    }
+
+    /// Whether it has the second UV set's stream.
+    pub(crate) fn uv1(self) -> bool {
+        matches!(self, Self::PlainUv1 | Self::SkinnedUv1)
+    }
+
+    /// The kind without the second UV set: an opaque caster's shadow streams (positions, and
+    /// joints and weights) are the same for both, so they share pipelines.
+    pub(crate) fn without_uv1(self) -> Self {
+        match self {
+            Self::PlainUv1 => Self::Plain,
+            Self::SkinnedUv1 => Self::Skinned,
+            other => other,
         }
     }
 
@@ -57,6 +100,8 @@ pub(crate) struct Slab {
     pub surface: wgpu::Buffer,
     /// Skinned meshes' slabs only.
     pub skin: Option<wgpu::Buffer>,
+    /// The second UV set's stream (#337): only slabs of meshes that have one.
+    pub uv1: Option<wgpu::Buffer>,
     pub kind: VertexKind,
     /// 16-bit indices (a compact mesh of at most 65 536 vertices, #165) or 32-bit.
     pub index_format: wgpu::IndexFormat,
@@ -72,6 +117,7 @@ pub(crate) struct Slab {
 const POSITION: u64 = size_of::<Vec3>() as u64;
 const SURFACE: u64 = size_of::<SurfaceVertex>() as u64;
 const SKIN: u64 = size_of::<SkinVertex>() as u64;
+const UV1: u64 = size_of::<glam::Vec2>() as u64;
 const INDEX: u64 = size_of::<u32>() as u64;
 const INDEX16: u64 = size_of::<u16>() as u64;
 const COMPACT_POSITION: u64 = 8;
@@ -119,7 +165,10 @@ impl Slab {
             } else {
                 buffer("mesh surface", v * surface, vertex)
             },
-            skin: (kind == VertexKind::Skinned).then(|| buffer("mesh skin", v * SKIN, vertex)),
+            skin: kind
+                .skinned()
+                .then(|| buffer("mesh skin", v * SKIN, vertex)),
+            uv1: kind.uv1().then(|| buffer("mesh uv1", v * UV1, vertex)),
             kind,
             index_format: if index16 {
                 wgpu::IndexFormat::Uint16
@@ -195,8 +244,9 @@ pub(crate) struct MeshPool {
     slabs: Vec<Option<Slab>>,
     /// Slots of removed slabs, to reuse.
     vacant: Vec<u32>,
-    /// The shared slabs of each [`VertexKind`], in the order they were opened.
-    shared: [Vec<u32>; 4],
+    /// The shared slabs of each [`VertexKind`], in the order they were opened, and last the
+    /// compact ones with 16-bit indices.
+    shared: [Vec<u32>; VertexKind::COUNT + 1],
     /// A shared slab's largest vertex and index counts.
     max_vertices: u32,
     max_indices: u32,
@@ -262,7 +312,11 @@ impl MeshPool {
             };
         }
         // Shared slabs per vertex kind, and the compact meshes with 16-bit indices apart.
-        let shared = if index16 { 3 } else { kind as usize };
+        let shared = if index16 {
+            VertexKind::COUNT
+        } else {
+            kind as usize
+        };
         for &at in &self.shared[shared] {
             if let Some(placement) = self.slabs[at as usize]
                 .as_mut()
@@ -342,6 +396,7 @@ impl MeshPool {
             (Some(&old.normals), Some(&new.normals)),
             (Some(&old.surface), Some(&new.surface)),
             (old.skin.as_ref(), new.skin.as_ref()),
+            (old.uv1.as_ref(), new.uv1.as_ref()),
             (Some(&old.indices), Some(&new.indices)),
         ] {
             if let (Some(from), Some(to)) = (from, to) {
@@ -386,16 +441,15 @@ impl MeshPool {
         [shared[0], shared[1], live - shared.iter().sum::<usize>()]
     }
 
-    /// Writes vertex data from vertex `at.base_vertex + first` on (`None` leaves a stream).
-    pub fn write_vertices(
-        &self,
-        queue: &wgpu::Queue,
-        at: Placement,
-        positions: Option<&[u8]>,
-        normals: Option<&[u8]>,
-        surface: Option<&[u8]>,
-        skin: Option<&[u8]>,
-    ) {
+    /// Writes vertex data from vertex `at.base_vertex` on.
+    pub fn write_vertices(&self, queue: &wgpu::Queue, at: Placement, bytes: VertexBytes<'_>) {
+        let VertexBytes {
+            positions,
+            normals,
+            surface,
+            skin,
+            uv1,
+        } = bytes;
         let slab = self.slab(at.slab);
         let base = u64::from(at.base_vertex);
         let [position, normal, surface_stride] = slab.kind.strides();
@@ -404,6 +458,7 @@ impl MeshPool {
             (Some(&slab.normals), normal, normals),
             (Some(&slab.surface), surface_stride, surface),
             (slab.skin.as_ref(), SKIN, skin),
+            (slab.uv1.as_ref(), UV1, uv1),
         ] {
             if let (Some(buffer), Some(bytes)) = (buffer, bytes)
                 && !bytes.is_empty()
@@ -440,6 +495,18 @@ impl MeshPool {
             );
         }
     }
+}
+
+/// A mesh's bytes per vertex stream for [`MeshPool::write_vertices`]; `None` leaves a stream as it
+/// is.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VertexBytes<'a> {
+    pub positions: Option<&'a [u8]>,
+    pub normals: Option<&'a [u8]>,
+    pub surface: Option<&'a [u8]>,
+    pub skin: Option<&'a [u8]>,
+    /// The second UV set's (#337).
+    pub uv1: Option<&'a [u8]>,
 }
 
 /// The capacity after growing from `capacity` for `need` more: doubled (at least enough),

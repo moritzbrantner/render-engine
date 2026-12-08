@@ -35,6 +35,8 @@ pub struct Warmup {
     pub skinned: bool,
     /// Meshes in compact vertices (`World::add_compact_mesh`, #165).
     pub compact: bool,
+    /// Meshes with a second UV set (`MeshData::uvs_1`, #337), skinned ones too with `skinned`.
+    pub uv1: bool,
     /// Instances with a mirroring transform (a negative determinant).
     pub mirrored: bool,
     /// Double-sided materials.
@@ -71,6 +73,7 @@ impl Warmup {
     pub const ALL: Self = Self {
         skinned: true,
         compact: true,
+        uv1: true,
         mirrored: true,
         double_sided: true,
         masked: true,
@@ -86,7 +89,7 @@ impl Warmup {
     };
 
     /// The variants `world`'s meshes, materials, emitters, grass and retained instances can
-    /// draw with: skinned and compact meshes, mirrored and fading retained instances,
+    /// draw with: skinned, compact and second-UV meshes, mirrored and fading retained instances,
     /// double-sided, masked, blended, alpha-to-coverage, wind and water materials, particles and
     /// grass ([`Warmup::material`] for each material). Listed instances, the sky, the camera
     /// underwater and local shadows are the scene's: set `mirrored` (a listed instance that
@@ -97,6 +100,7 @@ impl Warmup {
         let mut warmup = Self {
             skinned,
             compact: world.has_compact(),
+            uv1: world.has_uv1(),
             mirrored,
             masked: fading,
             particles: world.has_emitters(),
@@ -171,10 +175,10 @@ pub(super) enum Family {
 impl Family {
     fn len(&self) -> usize {
         match self {
-            Family::Lit { .. } => 3 * FACE_VARIANTS * LIT_SLOTS,
+            Family::Lit { .. } => VertexKind::COUNT * FACE_VARIANTS * LIT_SLOTS,
             Family::Water { .. } => FACE_VARIANTS,
-            Family::Shadow { .. } => 6 * FACE_VARIANTS * 2,
-            Family::Prepass { .. } => 3 * FACE_VARIANTS * 2,
+            Family::Shadow { .. } => VertexKind::COUNT * 2 * FACE_VARIANTS * 2,
+            Family::Prepass { .. } => VertexKind::COUNT * FACE_VARIANTS * 2,
             Family::Tonemap { .. } => 6,
         }
     }
@@ -459,7 +463,7 @@ impl Variants for FamilyPipelines {
                 let coverage = matches!(slot, 3 | 6 | 7) && *samples > 1;
                 // The masked depth prepass and the shading over it (#327, `Masked`).
                 let (prepass, over_prepass) = (matches!(slot, 4 | 6), matches!(slot, 5 | 7));
-                let (skinned, blend) = (vertex == VertexKind::Skinned, slot == 2);
+                let (skinned, blend) = (vertex.skinned(), slot == 2);
                 let fragment = match slot {
                     0 | 2 => "lit_fs",
                     4 | 6 if coverage => "coverage_depth_fs",
@@ -556,7 +560,7 @@ impl Variants for FamilyPipelines {
                 let face = index / 2 % FACE_VARIANTS;
                 let local = index / (2 * FACE_VARIANTS) % 2 == 1;
                 let vertex = VertexKind::from_index(index / (4 * FACE_VARIANTS));
-                let skinned = vertex == VertexKind::Skinned;
+                let skinned = vertex.skinned();
                 let emulated = !local && !unclipped_depth;
                 let fragment = match (emulated, masked) {
                     (false, false) => None,
@@ -607,7 +611,7 @@ impl Variants for FamilyPipelines {
                 let masked = index % 2 == 1;
                 let face = index / 2 % FACE_VARIANTS;
                 let vertex = VertexKind::from_index(index / (2 * FACE_VARIANTS));
-                let skinned = vertex == VertexKind::Skinned;
+                let skinned = vertex.skinned();
                 let streams = streams_of(vertex);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("ssao prepass"),
@@ -779,13 +783,16 @@ impl Renderer {
     ) -> Vec<(&'r LazyPipelines, usize)> {
         let mut variants = Vec::new();
         let mut warm = |set: &'r LazyPipelines, index: usize| variants.push((set, index));
-        let mut kinds = vec![VertexKind::Plain];
-        if warmup.skinned {
-            kinds.push(VertexKind::Skinned);
-        }
-        if warmup.compact {
-            kinds.push(VertexKind::Compact);
-        }
+        let kinds: Vec<VertexKind> = VertexKind::ALL
+            .into_iter()
+            .filter(|k| match k {
+                VertexKind::Plain => true,
+                VertexKind::Skinned => warmup.skinned,
+                VertexKind::Compact => warmup.compact,
+                VertexKind::PlainUv1 => warmup.uv1,
+                VertexKind::SkinnedUv1 => warmup.uv1 && warmup.skinned,
+            })
+            .collect();
         let faces: Vec<usize> = (0..FACE_VARIANTS)
             .filter(|f| (warmup.mirrored || f & 1 == 0) && (warmup.double_sided || f & 2 == 0))
             .collect();

@@ -116,21 +116,28 @@ pub enum AlphaMode {
 }
 
 /// A metallic-roughness PBR material (Bevy `StandardMaterial`, the subset glTF core uses). Every
-/// texture factor multiplies its texture; textures sample `TEXCOORD_0`. The defaults are Bevy's.
+/// texture factor multiplies its texture; textures sample `TEXCOORD_0` unless their [`UvChannel`]
+/// says `TEXCOORD_1` (#337). The defaults are Bevy's.
 #[derive(Clone, Copy, Debug)]
 pub struct StandardMaterial {
     /// Linear RGBA (glTF `baseColorFactor`).
     pub base_color: Vec4,
     /// sRGB colour texture; alpha feeds the [`AlphaMode`].
     pub base_color_texture: Option<TextureId>,
+    /// The UV set `base_color_texture` is read at (#337, Bevy `base_color_channel`).
+    pub base_color_channel: UvChannel,
     /// Linear RGB radiance in cd/m², exposed with the frame (glTF `emissiveFactor` ×
     /// `KHR_materials_emissive_strength`).
     pub emissive: Vec3,
     pub emissive_texture: Option<TextureId>,
+    /// The UV set `emissive_texture` is read at (#337).
+    pub emissive_channel: UvChannel,
     pub metallic: f32,
     pub perceptual_roughness: f32,
     /// Green channel scales roughness, blue scales metallic (glTF).
     pub metallic_roughness_texture: Option<TextureId>,
+    /// The UV set `metallic_roughness_texture` is read at (#337).
+    pub metallic_roughness_channel: UvChannel,
     /// Dielectric specular reflectance, 0.5 = 4% F0.
     pub reflectance: f32,
     /// Normal map, in `normal_map_space`: tangent space (OpenGL convention, +Y up) along the
@@ -138,8 +145,15 @@ pub struct StandardMaterial {
     pub normal_map_texture: Option<TextureId>,
     /// How `normal_map_texture` encodes its normals (#329).
     pub normal_map_space: NormalMapSpace,
+    /// The UV set `normal_map_texture` is read at (#337). An object-space map on
+    /// [`UvChannel::Uv1`] is the baked case: it needs no tangents. A tangent-space map there
+    /// turns along the mesh's tangents, which follow `TEXCOORD_0` (as Bevy's do): right only
+    /// where the second set runs the same way as the first.
+    pub normal_map_channel: UvChannel,
     /// Red channel darkens ambient and environment diffuse light.
     pub occlusion_texture: Option<TextureId>,
+    /// The UV set `occlusion_texture` is read at (#337).
+    pub occlusion_channel: UvChannel,
     pub alpha_mode: AlphaMode,
     /// Shadow-only discard threshold for [`AlphaMode::Blend`]. Defaults to Bevy's 0.05.
     /// Set to 1.0 for translucent water that receives light/shadows without casting an
@@ -186,8 +200,29 @@ pub struct StandardMaterial {
     /// Wet surfaces: darker albedo, smoother (#314; `None`, the default, shades as without).
     pub wetness: Option<Wetness>,
     /// The mask [`Moss`] and [`Wetness`] read with [`SurfaceMask::Texture`] (#314), as data
-    /// (`Rgba8Unorm`), sampled at `TEXCOORD_0`; one texture whose channels the two share.
+    /// (`Rgba8Unorm`), sampled at `surface_mask_channel`; one texture whose channels the two
+    /// share.
     pub surface_mask_texture: Option<TextureId>,
+    /// The UV set `surface_mask_texture` is read at (#337): a mask baked from the source mesh
+    /// (cavities, crevices) on [`UvChannel::Uv1`].
+    pub surface_mask_channel: UvChannel,
+}
+
+/// The UV set a texture is read at (#337; Bevy `UvChannel`, glTF `textureInfo.texCoord`): so a
+/// map baked onto a mesh's unique second UVs (normal, occlusion) sits beside colour textures
+/// that tile on its first.
+///
+/// A mesh without [`MeshData::uvs_1`](crate::mesh::MeshData::uvs_1) reads `TEXCOORD_0` for
+/// both, as Bevy does. A material's [`Sampling`] maps only its textures on [`UvChannel::Uv0`]:
+/// those on `Uv1` are baked to one place and read there as they are, under world mapping and
+/// hex tiling alike. The wear mask and the detail normal tile with `TEXCOORD_0`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum UvChannel {
+    /// `TEXCOORD_0` ([`MeshData::uvs`](crate::mesh::MeshData::uvs)).
+    #[default]
+    Uv0,
+    /// `TEXCOORD_1` ([`MeshData::uvs_1`](crate::mesh::MeshData::uvs_1)).
+    Uv1,
 }
 
 /// A tiling detail normal map (#314): a tangent-space normal map (OpenGL convention, +Y up,
@@ -431,9 +466,10 @@ pub enum NormalMapSpace {
     /// Object space: the map's RGB is the mesh's own normal (×2 − 1), turned into the world by
     /// the instance's normal transform, so it needs no tangents and no tangent basis agreed with
     /// the bake: for levels of detail baked from a finer mesh onto unique UVs, and for terrain.
-    /// Rigid meshes only (on skinned ones it turns with the instance, not the bones); not with
-    /// [`Sampling`], whose hex tiling turns tangent-space normals. Double-sided back faces flip
-    /// or mirror it as [`BackFaceNormals`] says.
+    /// Rigid meshes only (on skinned ones it turns with the instance, not the bones). With a
+    /// [`Sampling`], only on [`UvChannel::Uv1`] (#337), which the sampling leaves alone: on
+    /// `Uv0` its hex tiling and projections would turn it like a tangent-space map. Double-sided
+    /// back faces flip or mirror it as [`BackFaceNormals`] says.
     Object,
 }
 
@@ -535,8 +571,9 @@ impl SpecularAntiAliasing {
 /// longer repeats on a lattice ([`Stochastic`]), and a slow world-space tint on top
 /// ([`MacroVariation`]). Every map of the material (base colour, emissive, metallic-roughness,
 /// occlusion, normal) follows the same taps and weights, and so do alpha-masked shadows and the
-/// ambient occlusion prepass. The consumer passes the parameters; asset-tooling's kit metadata
-/// will supply per-material defaults (asset-tooling#951).
+/// ambient occlusion prepass, except the maps on [`UvChannel::Uv1`] (#337): baked onto a mesh's
+/// unique UVs, they are read at `TEXCOORD_1` as they are. The consumer passes the parameters;
+/// asset-tooling's kit metadata will supply per-material defaults (asset-tooling#951).
 ///
 /// The choice is per material and explicit: stochastic tiling suits stochastic materials (grass,
 /// dirt, gravel, rock, sand) and cuts the stones, boards and yarn of structured ones (cobbles,
@@ -905,15 +942,20 @@ impl Default for StandardMaterial {
         Self {
             base_color: Vec4::ONE,
             base_color_texture: None,
+            base_color_channel: UvChannel::Uv0,
             emissive: Vec3::ZERO,
             emissive_texture: None,
+            emissive_channel: UvChannel::Uv0,
             metallic: 0.0,
             perceptual_roughness: 0.5,
             metallic_roughness_texture: None,
+            metallic_roughness_channel: UvChannel::Uv0,
             reflectance: 0.5,
             normal_map_texture: None,
             normal_map_space: NormalMapSpace::Tangent,
+            normal_map_channel: UvChannel::Uv0,
             occlusion_texture: None,
+            occlusion_channel: UvChannel::Uv0,
             alpha_mode: AlphaMode::Opaque,
             blend_shadow_alpha_cutoff: 0.05,
             double_sided: false,
@@ -929,6 +971,7 @@ impl Default for StandardMaterial {
             moss: None,
             wetness: None,
             surface_mask_texture: None,
+            surface_mask_channel: UvChannel::Uv0,
         }
     }
 }

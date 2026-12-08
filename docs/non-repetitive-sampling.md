@@ -25,7 +25,10 @@ has no counterpart.
   world x and z scale the base colour by up to 1 ± strength. No texture binding.
 
 Every map follows the same reads and weights, and so do alpha-masked shadows and the ambient
-occlusion prepass. No new bindings: hex and macro stay within the 16 textures per stage.
+occlusion prepass, except the maps on the second UV set (`UvChannel::Uv1`, #337): baked onto a
+mesh's unique UVs, they are read there as they are, so a baked object-space normal map or
+occlusion sits beside a world-mapped or hex-tiled colour. No new bindings: hex and macro stay
+within the 16 textures per stage.
 
 Defaults (`HexTiling::default`, `MacroVariation::NOISE`): lattice 1 repeat, free rotation,
 luminance weight, exponent 7, contrast 0.6, `skip_below` 1e-3, macro 9 m at ±18 %.

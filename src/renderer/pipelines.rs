@@ -27,13 +27,16 @@ pub(super) fn face_variant(mirrored: bool, double_sided: bool) -> usize {
     usize::from(mirrored) | usize::from(double_sided) << 1
 }
 
-/// Index into `Renderer::shadow_pipelines`, in the order `Renderer::new` creates them.
+/// Index into `Renderer::shadow_pipelines`, in the order `Renderer::new` creates them. An opaque
+/// caster reads its positions (and skin) alone, so a mesh with a second UV set (#337) casts with
+/// the pipelines of one without.
 pub(super) fn shadow_pipeline_index(
     vertex: VertexKind,
     local: bool,
     face: usize,
     masked: bool,
 ) -> usize {
+    let vertex = if masked { vertex } else { vertex.without_uv1() };
     ((vertex as usize * 2 + usize::from(local)) * FACE_VARIANTS + face) * 2 + usize::from(masked)
 }
 
@@ -102,7 +105,8 @@ fn stream(
     })
 }
 
-/// Positions, normals and the surface attributes (see `world::streams`).
+/// Positions, normals and the surface attributes (see `world::streams`), location 8 (the second
+/// UV set) over the first's bytes.
 pub(super) fn unskinned_streams() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
     [
         stream(12, &streams::POSITIONS[..]),
@@ -112,6 +116,21 @@ pub(super) fn unskinned_streams() -> [Option<wgpu::VertexBufferLayout<'static>>;
             &streams::SURFACE[..],
         ),
     ]
+}
+
+/// A mesh with a second UV set's streams (#337): [`unskinned_streams`] without the alias, the
+/// skin's slot (3) for `skin`, and the second UV set in slot 4.
+fn uv1_streams(
+    skin: Option<wgpu::VertexBufferLayout<'static>>,
+) -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
+    let mut list = unskinned_streams().to_vec();
+    list[2] = stream(
+        std::mem::size_of::<crate::world::SurfaceVertex>(),
+        &streams::SURFACE_UV1[..],
+    );
+    list.push(skin);
+    list.push(stream(8, &streams::UV1[..]));
+    list
 }
 
 /// Compact vertices' streams (`crate::compact`): quantized positions, the normal and colour, and
@@ -130,25 +149,32 @@ pub(super) fn streams_of(vertex: VertexKind) -> Vec<Option<wgpu::VertexBufferLay
         VertexKind::Plain => unskinned_streams().to_vec(),
         VertexKind::Skinned => skinned_streams(),
         VertexKind::Compact => compact_streams().to_vec(),
+        VertexKind::PlainUv1 => uv1_streams(None),
+        VertexKind::SkinnedUv1 => uv1_streams(skin_stream()),
     }
 }
 
 /// The unskinned streams plus the joints and weights.
 pub(super) fn skinned_streams() -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
     let mut streams_list = unskinned_streams().to_vec();
-    streams_list.push(stream(
-        std::mem::size_of::<crate::world::SkinVertex>(),
-        &streams::SKIN[..],
-    ));
+    streams_list.push(skin_stream());
     streams_list
 }
 
+/// The joints and weights, in slot 3.
+fn skin_stream() -> Option<wgpu::VertexBufferLayout<'static>> {
+    stream(
+        std::mem::size_of::<crate::world::SkinVertex>(),
+        &streams::SKIN[..],
+    )
+}
+
 /// An opaque caster's shadow streams: its positions (and joints and weights), the normal and
-/// surface streams' slots left empty (#174).
+/// surface streams' slots left empty (#174); the second UV set's too (#337).
 pub(super) fn opaque_shadow_streams(
     vertex: VertexKind,
 ) -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
-    let all = streams_of(vertex);
+    let all = streams_of(vertex.without_uv1());
     let mut streams_list = vec![all[0].clone(), None, None];
     streams_list.extend(all[3..].iter().cloned());
     streams_list

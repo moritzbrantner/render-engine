@@ -209,7 +209,8 @@ vec3 surfaceDetail(inout MaterialSample m, vec3 N, vec3 worldNormal, bool flip) 
     vec2 duvy = dFdy(vUv);
     vec4 texel = vec4(1.0);
 #ifdef LIT_SURFACE_MASK
-    texel = textureGrad(surfaceMaskTexture, vUv, duvx, duvy);
+    // At its UV set (#337), with that set's gradients.
+    texel = textureGrad(surfaceMaskTexture, LIT_SURFACE_MASK_UV, dFdx(LIT_SURFACE_MASK_UV), dFdy(LIT_SURFACE_MASK_UV));
 #endif
     float relief = 1.0;
 #ifdef LIT_MOSS

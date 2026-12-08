@@ -114,6 +114,7 @@ fn scene_document(
         let normals = push_f32(bin, &normals);
         let mut optional = |data: Vec<f32>| (!data.is_empty()).then(|| push_f32(bin, &data));
         let uvs = optional(m.uvs.iter().flat_map(|v| v.to_array()).collect());
+        let uvs1 = optional(m.uvs_1.iter().flat_map(|v| v.to_array()).collect());
         let tangents = optional(m.tangents.iter().flat_map(|v| v.to_array()).collect());
         let colors = optional(m.colors.iter().flat_map(|v| v.to_array()).collect());
         let weights = optional(m.weights.iter().flat_map(|v| v.to_array()).collect());
@@ -133,6 +134,7 @@ fn scene_document(
             "positions": positions,
             "normals": normals,
             "uvs": uvs,
+            "uvs1": uvs1,
             "tangents": tangents,
             "colors": colors,
             "joints": joints,
@@ -241,6 +243,12 @@ fn scene_document(
                 "metallicRoughnessTexture": m.metallic_roughness_texture,
                 "normalMapTexture": m.normal_map_texture,
                 "occlusionTexture": m.occlusion_texture,
+                // Each texture's UV set (#337).
+                "baseColorChannel": channel(m.base_color_channel),
+                "emissiveChannel": channel(m.emissive_channel),
+                "metallicRoughnessChannel": channel(m.metallic_roughness_channel),
+                "normalMapChannel": channel(m.normal_map_channel),
+                "occlusionChannel": channel(m.occlusion_channel),
                 "alphaMode": match m.alpha_mode {
                     AlphaMode::Opaque => "opaque",
                     AlphaMode::Mask(_) => "mask",
@@ -663,4 +671,12 @@ pub fn export_particles(
         "emitters": emitters,
     });
     write(s.name, &doc, &bin, dir)
+}
+
+/// A UV set as three-lighting's `LitMaterial` names it (#337).
+fn channel(c: render_engine::material::UvChannel) -> &'static str {
+    match c {
+        render_engine::material::UvChannel::Uv0 => "uv0",
+        render_engine::material::UvChannel::Uv1 => "uv1",
+    }
 }
