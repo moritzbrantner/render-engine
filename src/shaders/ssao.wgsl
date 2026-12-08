@@ -14,6 +14,9 @@
 // The quality level (Bevy `ScreenSpaceAmbientOcclusionQualityLevel::sample_counts`).
 override slice_count: f32;
 override samples_per_slice_side: f32;
+// 1 to rebuild the normals from the depth instead of reading `normals` (#301,
+// `AmbientOcclusionDepth::MainPass`, which has no normal prepass).
+override reconstruct_normals: f32 = 0.0;
 
 fn load_noise(pixel_coordinates: vec2<i32>) -> vec2<f32> {
     let index = textureLoad(hilbert_index_lut, pixel_coordinates % 64, 0).r;
@@ -67,6 +70,39 @@ fn reconstruct_view_space_position(depth: f32, uv: vec2<f32>) -> vec3<f32> {
     return view_xyz;
 }
 
+// The view-space position at the centre of level 0's texel `pixel` (#301); empty pixels (depth
+// 0) take the same floor as the pixel's own depth, so they stay finite.
+fn texel_view_space_position(pixel: vec2<i32>) -> vec3<f32> {
+    let depth = max(textureLoad(preprocessed_depth, pixel, 0i).r, 0.00001);
+    return reconstruct_view_space_position(depth, (vec2<f32>(pixel) + 0.5) / view.viewport.zw);
+}
+
+// The view-space normal at `pixel` rebuilt from the depth (#301): on each axis the difference to
+// the neighbour whose depth is closer, so a pixel on a silhouette takes its own surface's slope
+// (Turánszki 2021, "Improved normal reconstruction from depth"), facing the camera.
+fn reconstruct_normal_view_space(pixel: vec2<i32>) -> vec3<f32> {
+    let last = vec2<i32>(view.viewport.zw) - 1i;
+    let center = texel_view_space_position(pixel);
+    let left = texel_view_space_position(max(pixel - vec2(1i, 0i), vec2(0i)));
+    let right = texel_view_space_position(min(pixel + vec2(1i, 0i), last));
+    let up = texel_view_space_position(max(pixel - vec2(0i, 1i), vec2(0i)));
+    let down = texel_view_space_position(min(pixel + vec2(0i, 1i), last));
+    // At the frame's edge the only neighbour inside it.
+    let take_right = pixel.x == 0i
+        || (pixel.x < last.x && abs(right.z - center.z) < abs(left.z - center.z));
+    let take_down = pixel.y == 0i
+        || (pixel.y < last.y && abs(down.z - center.z) < abs(up.z - center.z));
+    let dx = select(center - left, right - center, take_right);
+    let dy = select(center - up, down - center, take_down);
+    let c = cross(dy, dx);
+    let length_c = length(c);
+    var n = select(-normalize(center), c / length_c, length_c > 0.0);
+    if (dot(n, center) > 0.0) {
+        n = -n;
+    }
+    return n;
+}
+
 fn load_and_reconstruct_view_space_position(uv: vec2<f32>, sample_mip_level: f32) -> vec3<f32> {
     let depth = textureSampleLevel(preprocessed_depth, linear_clamp_sampler, uv, sample_mip_level).r;
     return reconstruct_view_space_position(depth, uv);
@@ -115,9 +151,14 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
     pixel_depth += 0.00001; // depth precision
 
     let pixel_position = reconstruct_view_space_position(pixel_depth, uv);
-    let normals_size = vec2<f32>(textureDimensions(normals));
-    let uv_normals = (vec2<f32>(pixel_coordinates) + 0.5 + view.viewport.xy) / normals_size;
-    let pixel_normal = load_normal_view_space(uv_normals);
+    var pixel_normal: vec3<f32>;
+    if (reconstruct_normals > 0.5) {
+        pixel_normal = reconstruct_normal_view_space(pixel_coordinates);
+    } else {
+        let normals_size = vec2<f32>(textureDimensions(normals));
+        let uv_normals = (vec2<f32>(pixel_coordinates) + 0.5 + view.viewport.xy) / normals_size;
+        pixel_normal = load_normal_view_space(uv_normals);
+    }
     let view_vec = normalize(-pixel_position);
 
     let noise = load_noise(pixel_coordinates);

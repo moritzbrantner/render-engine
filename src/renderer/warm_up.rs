@@ -469,7 +469,11 @@ impl Renderer {
                         );
                     }
                 }
-                if viewport.ssao.is_some() {
+                if viewport
+                    .ssao
+                    .as_ref()
+                    .is_some_and(|s| !s.reads_main_depth())
+                {
                     for masked in [false, warmup.masked] {
                         warm(
                             &self.ssao_pipelines().prepass,

@@ -230,22 +230,23 @@ impl Renderer {
         }
 
         // Screen-space ambient occlusion (#232): the camera's opaque and alpha-masked draws into
-        // a single-sampled depth and normal prepass, then the compute passes that turn it into
-        // the AO texture the main pass reads.
-        if let Some(ssao) = &viewport.ssao {
-            let p = self.ssao_pipelines();
-            let pass = ssao.begin_prepass(encoder, &stamps);
-            let mut pass = TrackedPass::new(pass, &mut work);
-            pass.bind_group(1, Some(&p.empty_group), &[]);
-            scene.draw(
-                &mut pass,
-                &p.prepass,
-                viewport.main_draws.clone(),
-                Phase::Opaque..Phase::Water,
-                false,
-                |d: &Draw| prepass_index(d.vertex, d.face, d.phase == Phase::Mask),
-            );
-            drop(pass);
+        // a single-sampled depth and normal prepass, or the main pass's depth the previous frame
+        // stored (#301), then the compute passes that turn it into the AO texture the main pass
+        // reads.
+        if let Some(ssao) = viewport.ssao.as_ref().filter(|s| s.runs()) {
+            if let Some(pass) = ssao.begin_prepass(encoder, &stamps) {
+                let p = self.ssao_pipelines();
+                let mut pass = TrackedPass::new(pass, &mut work);
+                pass.bind_group(1, Some(&p.empty_group), &[]);
+                scene.draw(
+                    &mut pass,
+                    &p.prepass,
+                    viewport.main_draws.clone(),
+                    Phase::Opaque..Phase::Water,
+                    false,
+                    |d: &Draw| prepass_index(d.vertex, d.face, d.phase == Phase::Mask),
+                );
+            }
             ssao.encode_compute(encoder, self, &stamps);
         }
 
@@ -292,15 +293,20 @@ impl Renderer {
         // a part before the blended draws that reads the opaque scene's depth and, resolved once
         // the opaque draws and the sky are done, its colour.
         let targets = &viewport.targets;
-        // The light shafts (#279) read the scene depth after the main pass.
-        let shafts = viewport.shafts.is_some();
+        // The light shafts (#279) read the scene depth after the main pass, the ambient
+        // occlusion from the main pass's depth (#301) at the start of the next frame.
+        let keep_depth = viewport.shafts.is_some()
+            || viewport
+                .ssao
+                .as_ref()
+                .is_some_and(super::ssao::SsaoTargets::reads_main_depth);
         let part = |label, clear, depth, resolve| MainPass {
             label,
             clear,
             depth,
             resolve,
             read_only_depth: false,
-            keep_depth: shafts,
+            keep_depth,
         };
         // Soft emitters read the scene depth, so all particles then move into a pass of their
         // own after the main pass's last part, which no longer resolves.
@@ -634,7 +640,8 @@ struct MainPass<'a> {
     /// Attach the depth target read-only, so the pass can also read it as a texture (the
     /// particle pass of soft emitters, the water part).
     read_only_depth: bool,
-    /// Store the depth even when resolving into the HDR frame (the light shafts read it).
+    /// Store the depth even when resolving into the HDR frame (the light shafts read it, and
+    /// the next frame's ambient occlusion from the main pass's depth, #301).
     keep_depth: bool,
 }
 

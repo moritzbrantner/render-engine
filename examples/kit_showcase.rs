@@ -1530,18 +1530,29 @@ fn scaling(gpu: &Headless, a: &Assets, out: &Path) -> Json {
 }
 
 /// `--ssao <scene> [--motion] [--time]`: the scene with and without screen-space ambient
-/// occlusion (#232, Bevy's default settings) into `<scene>.ssao-{off,high}.png`, its particles
-/// frozen after the warmup. `--motion` renders a 90-frame orbit of 16° around the camera's target
-/// instead (`<scene>.motion/{off,high}.NNN.png`), `--time` the frame's GPU time with and without
-/// it, its passes and its textures.
+/// occlusion (#232, Bevy's default settings), from its prepass (`high`) and from the main pass's
+/// depth (`high-main`, #301), into `<scene>.ssao-{off,high,high-main}.png` and the difference of
+/// the two (`<scene>.ssao-main-diff.png`, ×8), its particles frozen after the warmup. `--motion`
+/// renders a 90-frame orbit of 16° around the camera's target instead
+/// (`<scene>.motion/{off,high,high-main}.NNN.png`), `--time` the frame's GPU time with and
+/// without it, its passes and its textures.
 fn ssao(gpu: &Headless, a: &Assets, out: &Path, args: &[String]) {
-    use render_engine::renderer::AmbientOcclusion;
+    use render_engine::renderer::{AmbientOcclusion, AmbientOcclusionDepth};
     let name = args.first().expect("a scene name").as_str();
     let motion = args.iter().any(|a| a == "--motion");
     let time = args.iter().any(|a| a == "--time");
     let mut b = build(name, a, gpu).expect("a scene name");
     step(gpu, &mut b.world, b.warmup);
-    let variants = [("off", None), ("high", Some(AmbientOcclusion::DEFAULT))];
+    let main_pass = AmbientOcclusion {
+        depth: AmbientOcclusionDepth::MainPass,
+        ..AmbientOcclusion::DEFAULT
+    };
+    let variants = [
+        ("off", None),
+        ("high", Some(AmbientOcclusion::DEFAULT)),
+        ("high-main", Some(main_pass)),
+    ];
+    let mut stills = Vec::new();
     if time {
         println!(
             "\n{name}, {WIDTH}×{HEIGHT}, GPU ms p50 / p95, CPU ms (prepare, encode, submit) p50 / p95\n\n| ssao | frame | prepass | depth chain | occlusion | denoise | textures MiB | CPU | draws |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
@@ -1553,6 +1564,10 @@ fn ssao(gpu: &Headless, a: &Assets, out: &Path, args: &[String]) {
             .set_ambient_occlusion(gpu.renderer(), settings)
             .expect("ambient occlusion supported");
         if time {
+            // One frame first: from the main pass's depth the first prepared frame has none,
+            // and the timing below prepares once.
+            gpu.render(&mut viewport, &b.world, &b.scene, &b.instances)
+                .expect("render");
             let times = gpu
                 .gpu_frame_times(
                     &mut viewport,
@@ -1629,13 +1644,52 @@ fn ssao(gpu: &Headless, a: &Assets, out: &Path, args: &[String]) {
             }
             println!("{name}: {variant} motion → {}", dir.display());
         } else {
-            let frame = gpu
-                .render(&mut viewport, &b.world, &b.scene, &b.instances)
-                .expect("render");
+            // From the main pass's depth the first frame has none yet; every variant renders
+            // twice, so the particles stand alike.
+            let renders = 2;
+            let mut frame = None;
+            for _ in 0..renders {
+                frame = Some(
+                    gpu.render(&mut viewport, &b.world, &b.scene, &b.instances)
+                        .expect("render"),
+                );
+            }
+            let frame = frame.expect("rendered");
             let path = out.join(format!("{name}.ssao-{variant}.png"));
             save(&frame, &path);
             println!("{}", path.display());
+            stills.push(frame);
         }
+    }
+    if let [_, prepass, main] = stills.as_slice() {
+        // The two sources' difference, ×8, and its statistics.
+        let (mut sum, mut moved) = (0u64, 0usize);
+        let mut rgba = Vec::with_capacity(prepass.rgba.len());
+        for (p, m) in prepass.rgba.chunks(4).zip(main.rgba.chunks(4)) {
+            let mut largest = 0;
+            for c in 0..3 {
+                let delta = p[c].abs_diff(m[c]);
+                sum += u64::from(delta);
+                largest = largest.max(delta);
+                rgba.push(delta.saturating_mul(8));
+            }
+            rgba.push(255);
+            moved += usize::from(largest > 8);
+        }
+        let pixels = prepass.rgba.len() / 4;
+        let diff = render_engine::headless::Frame {
+            width: prepass.width,
+            height: prepass.height,
+            rgba,
+        };
+        let path = out.join(format!("{name}.ssao-main-diff.png"));
+        save(&diff, &path);
+        println!(
+            "{}: prepass against the main pass's depth, {:.3} levels on average, {:.2} % of pixels move by more than 8",
+            path.display(),
+            sum as f64 / (pixels * 3) as f64,
+            moved as f64 * 100.0 / pixels as f64
+        );
     }
 }
 

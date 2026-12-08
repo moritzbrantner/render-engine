@@ -10,8 +10,8 @@ use render_engine::{
     material::StandardMaterial,
     mesh::{MeshData, Shape},
     renderer::{
-        AmbientOcclusion, AmbientOcclusionQuality, AmbientOcclusionUnsupported, Viewport, look_at,
-        renderer_limits,
+        AmbientOcclusion, AmbientOcclusionDepth, AmbientOcclusionQuality,
+        AmbientOcclusionUnsupported, Viewport, look_at, renderer_limits,
     },
     scene::*,
     world::{Instance, ShadowCasting, World},
@@ -336,5 +336,140 @@ fn limits_ask_for_the_storage_textures_where_the_adapter_has_them() {
             ..limits
         },
         wgpu::Limits::default()
+    );
+}
+
+/// The mean absolute difference per channel between two frames, and the share of pixels
+/// differing by more than 8 levels in a channel.
+fn difference(a: &Frame, b: &Frame) -> (f64, f64) {
+    let (mut sum, mut moved) = (0u64, 0u64);
+    for (pa, pb) in a.rgba.chunks(4).zip(b.rgba.chunks(4)) {
+        let d = (0..3).map(|c| pa[c].abs_diff(pb[c])).max().unwrap();
+        sum += (0..3)
+            .map(|c| u64::from(pa[c].abs_diff(pb[c])))
+            .sum::<u64>();
+        moved += u64::from(d > 8);
+    }
+    let pixels = (a.rgba.len() / 4) as f64;
+    (sum as f64 / (pixels * 3.0), moved as f64 / pixels)
+}
+
+/// From the main pass's depth (#301): the first frame has no occlusion yet and no prepass is
+/// drawn; from the second on, a still view darkens the contact as the prepass does.
+#[test]
+fn from_the_main_pass_depth_it_darkens_the_contact_from_the_second_frame() {
+    let _serial = serial();
+    let Some(f) = fixture() else { return };
+    let r = f.gpu.renderer();
+    let scene = scene(1.0, false);
+    let plain = render(&f, &mut Viewport::new(r, SIZE.0, SIZE.1), &scene);
+    let mut prepass = Viewport::new(r, SIZE.0, SIZE.1);
+    prepass
+        .set_ambient_occlusion(r, Some(AmbientOcclusion::default()))
+        .unwrap();
+    let from_prepass = render(&f, &mut prepass, &scene);
+
+    let settings = AmbientOcclusion {
+        depth: AmbientOcclusionDepth::MainPass,
+        ..AmbientOcclusion::default()
+    };
+    let mut viewport = Viewport::new(r, SIZE.0, SIZE.1);
+    viewport.set_ambient_occlusion(r, Some(settings)).unwrap();
+    assert_eq!(
+        render(&f, &mut viewport, &scene).rgba,
+        plain.rgba,
+        "the first frame has no depth to work from"
+    );
+    assert!(
+        viewport
+            .pass_labels()
+            .iter()
+            .all(|l| !l.starts_with("ssao")),
+        "{:?}",
+        viewport.pass_labels()
+    );
+    let occluded = render(&f, &mut viewport, &scene);
+    let labels = viewport.pass_labels();
+    assert!(!labels.contains(&"ssao prepass"), "{labels:?}");
+    for label in ["ssao depth", "ssao", "ssao denoise"] {
+        assert!(labels.contains(&label), "{label} in {labels:?}");
+    }
+    dump(&occluded, "main_pass_on");
+    dump(&from_prepass, "prepass_on");
+
+    let x = SIZE.0 / 2;
+    let contact = contact_row(&plain);
+    let (before, after) = (luma(&plain, x, contact), luma(&occluded, x, contact));
+    assert!(
+        after * 20 < before * 19,
+        "the floor at the cube's foot darkens by more than 5 % (sRGB): {before} -> {after}"
+    );
+    for (x, y) in [(8, SIZE.1 - 8), (SIZE.0 - 8, SIZE.1 - 8)] {
+        let (open_before, open_after) = (luma(&plain, x, y), luma(&occluded, x, y));
+        assert!(
+            open_after <= open_before && open_after * 20 > open_before * 19,
+            "open floor at ({x}, {y}): {open_before} -> {open_after}"
+        );
+    }
+    // The same occlusion as the prepass's, but along the cube's silhouette (sample 0 of the MSAA
+    // depth against the prepass's pixel centres) and the frame's edges.
+    let (mean, moved) = difference(&occluded, &from_prepass);
+    assert!(
+        mean < 0.5 && moved < 0.01,
+        "against the prepass: {mean:.3} levels on average, {:.2} % of pixels move by more than 8",
+        moved * 100.0
+    );
+    // No prepass targets, and the AO texture keeps the depth (8 bytes): depth chain 2 or 4
+    // (five levels), noisy 2 or 4, AO 8, depth differences 4 bytes a pixel.
+    let pixels = u64::from(SIZE.0 * SIZE.1);
+    let bytes = viewport.memory().ambient_occlusion_texture_bytes;
+    assert!(
+        bytes >= pixels * 16 && bytes <= pixels * 22,
+        "{bytes} bytes for {pixels} pixels"
+    );
+}
+
+/// From the main pass's depth (#301), a moving camera reprojects the previous frame's occlusion:
+/// after a sidestep the contact still darkens, and the floor the cube uncovers takes none.
+#[test]
+fn from_the_main_pass_depth_it_follows_a_moving_camera() {
+    let _serial = serial();
+    let Some(f) = fixture() else { return };
+    let r = f.gpu.renderer();
+    let still = scene(1.0, false);
+    let mut moved = still.clone();
+    moved.camera.eye += Vec3::new(0.15, 0.0, 0.0);
+    moved.camera.target += Vec3::new(0.15, 0.0, 0.0);
+    let mut prepass = Viewport::new(r, SIZE.0, SIZE.1);
+    prepass
+        .set_ambient_occlusion(r, Some(AmbientOcclusion::default()))
+        .unwrap();
+    let from_prepass = render(&f, &mut prepass, &moved);
+
+    let mut viewport = Viewport::new(r, SIZE.0, SIZE.1);
+    viewport
+        .set_ambient_occlusion(
+            r,
+            Some(AmbientOcclusion {
+                depth: AmbientOcclusionDepth::MainPass,
+                ..AmbientOcclusion::default()
+            }),
+        )
+        .unwrap();
+    render(&f, &mut viewport, &still);
+    let reprojected = render(&f, &mut viewport, &moved);
+    dump(&reprojected, "main_pass_moved");
+    let plain = render(&f, &mut Viewport::new(r, SIZE.0, SIZE.1), &moved);
+    let (x, contact) = (SIZE.0 / 2, contact_row(&plain));
+    let (before, after) = (luma(&plain, x, contact), luma(&reprojected, x, contact));
+    assert!(
+        after * 20 < before * 19,
+        "the contact still darkens by more than 5 %: {before} -> {after}"
+    );
+    let (mean, share) = difference(&reprojected, &from_prepass);
+    assert!(
+        mean < 1.0 && share < 0.02,
+        "against the prepass at the new view: {mean:.3} levels on average, {:.2} % of pixels move by more than 8",
+        share * 100.0
     );
 }

@@ -148,11 +148,15 @@ impl Renderer {
                 lighting_group: None,
             });
         }
-        // Screen-space ambient occlusion (#232): the lit pass reads its texture.
-        if let Some(ssao) = &viewport.ssao {
-            frame.light_counts.z = 1;
+        // Screen-space ambient occlusion (#232): the lit pass reads its texture, from the main
+        // pass's depth of the previous frame reprojected (#301).
+        if let Some(ssao) = &mut viewport.ssao {
             ssao.prepare(queue, clip_from_view, view_from_world);
-            viewport.work.upload_bytes += ssao.upload_bytes();
+            if let Some(ao_clip_from_world) = ssao.ao_clip_from_world {
+                frame.light_counts.z = if ssao.reads_main_depth() { 2 } else { 1 };
+                frame.ao_clip_from_world = ao_clip_from_world;
+                viewport.work.upload_bytes += ssao.upload_bytes();
+            }
         }
         // Water reflections (#228): this frame's planes, each mirrored view's frame uniform, and
         // what the water reads. Not with the GPU culling or cut experiments, whose compute
@@ -781,6 +785,7 @@ fn frame_uniform(
         mist: [Vec4::ZERO; 3 * crate::height_fog::MAX_MIST_VOLUMES],
         world_from_clip: clip_from_world.inverse(),
         shafts: Vec4::ZERO,
+        ao_clip_from_world: Mat4::ZERO,
     }
 }
 
