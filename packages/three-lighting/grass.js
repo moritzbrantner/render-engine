@@ -94,18 +94,41 @@ ${windGustShader}
 in vec4 grassRoot;
 in uvec4 grassData;
 in uint grassWind;
-// Per species, four vec4s: curvature, width, stiffness, variation; root colour + translucency;
-// tip colour + root occlusion; dry colour + perceptual roughness.
-uniform vec4 grassSpecies[16];
+// Per species, five vec4s: curvature, width, stiffness, variation; root colour + translucency;
+// tip colour + root occlusion; dry colour + perceptual roughness; tallest blade, dryness, broad
+// blades (#341).
+uniform vec4 grassSpecies[20];
 // GrassView: near, distance, density, lod distance.
 uniform vec4 grassView;
 // The camera's frustum, inside where dot(xyz, p) + w >= 0.
 uniform vec4 grassPlanes[6];
 // A pixel's width per metre of distance.
 uniform float grassPixel;
+// The share this list keeps over its cap (GrassField.update), 1 under it.
+uniform float grassThin;
 out vec3 vRadiance;
 
 const float GRASS_TAU = 6.283185307179586;
+// grass.wgsl's volume tricks (#341).
+const float GRASS_CANOPY_OCCLUSION = 2.4;
+const float GRASS_CANOPY_SUN = 1.3;
+const float GRASS_DRY_BLADES = 0.15;
+const float GRASS_DOME = 1.4;
+const float GRASS_SHEEN = 1.0;
+const float GRASS_SHEEN_SHARPNESS = 10.0;
+
+// The sun's light arriving at p: its colour through the sky's transmittance and the share of its
+// disc above the horizon (grass.wgsl's grass_sun_at).
+vec3 grassSunAt(vec3 p, vec3 L) {
+    vec3 color = sunColor;
+    if (atmosphere.z > 0.5) {
+        vec3 P = atmosphereClampToSurface((worldToAtmosphere * vec4(p, 1.0)).xyz);
+        float r = length(P);
+        float mu = dot(L, normalize(P));
+        color *= atmosphereTransmittanceAt(r, mu) * visibleSunRatio(r, mu, disks.x);
+    }
+    return color;
+}
 
 vec3 grassBezier(vec3 p0, vec3 p1, vec3 p2, float t) {
     float s = 1.0 - t;
@@ -134,10 +157,11 @@ void main() {
     vec2 coverHeight = unpackUnorm2x16(grassData.x);
     uint traits = grassData.w;
     int si = int(traits & 3u);
-    vec4 sp0 = grassSpecies[si * 4];
-    vec4 sp1 = grassSpecies[si * 4 + 1];
-    vec4 sp2 = grassSpecies[si * 4 + 2];
-    vec4 sp3 = grassSpecies[si * 4 + 3];
+    vec4 sp0 = grassSpecies[si * 5];
+    vec4 sp1 = grassSpecies[si * 5 + 1];
+    vec4 sp2 = grassSpecies[si * 5 + 2];
+    vec4 sp3 = grassSpecies[si * 5 + 3];
+    vec4 sp4 = grassSpecies[si * 5 + 4];
 
     // grass_place.wgsl: kept at its own distance (its rank at most the threshold, coverage ×
     // tuft × the distance's share of blades: its share at most the distance's), grown in as its
@@ -147,7 +171,7 @@ void main() {
     float near = max(grassView.x, 0.01);
     float falloff = d > near ? (near / d) * (near / d) : 1.0;
     float fade = 1.0 - smoothstep(0.75 * grassView.y, grassView.y, d);
-    float density = clamp(grassView.z, 0.0, 1.0);
+    float density = clamp(grassView.z, 0.0, 1.0) * grassThin;
     float kept = falloff * fade * density;
     if (share > kept) {
         return;
@@ -162,8 +186,9 @@ void main() {
     if (height < 0.004) {
         return;
     }
-    // Never narrower than about a pixel at the blade's distance.
-    float bladeWidth = max(sp0.y * min(inversesqrt(max(falloff * density, 0.04)), 5.0), 1.2 * grassPixel * d);
+    // A quarter wider up close (#341); never narrower than about a pixel at the blade's distance.
+    float widen = 1.0 + 0.25 * (1.0 - smoothstep(0.25 * grassView.x, grassView.x, d));
+    float bladeWidth = max(sp0.y * widen * min(inversesqrt(max(falloff * density, 0.04)), 5.0), 1.2 * grassPixel * d);
     vec2 facing = unpackSnorm2x16(grassData.y);
     float leanAngle0 = float(traits >> 22u) / 1023.0 * PI;
     vec2 tilt = facing * leanAngle0;
@@ -192,9 +217,21 @@ void main() {
     float bladeValue = float((traits >> 9u) & 127u) / 127.0;
     float dryness = float((traits >> 16u) & 63u) / 63.0;
 
-    // grass.wgsl's blade.
+    // grass.wgsl's blade. The canopy it stands in (#341, canopyWord): the share of blades the
+    // ground keeps there, its clump's top and how far out in the clump.
+    uint canopy = grassData.x & 0xffffu;
+    float cover = float(canopy & 63u) / 63.0;
+    float canopyTop = float((canopy >> 6u) & 63u) / 63.0 * 1.6 * sp4.x;
+    float clumpEdge = float((canopy >> 12u) & 15u) / 15.0;
+    // A few blades grow broad, a few dry: by the blade's own value, uniform.
+    bool broad = bladeValue < sp4.z;
+    bool dryBlade = bladeValue > 1.0 - GRASS_DRY_BLADES * sp4.y;
     float h = size.x;
     float w = size.y;
+    if (broad) {
+        w *= 2.2;
+        h *= 0.8;
+    }
     facing = normalize(facing);
     vec2 gxz = unpackSnorm2x16(grassData.z);
     vec3 ground = vec3(gxz.x, sqrt(max(1.0 - dot(gxz, gxz), 0.0)), gxz.y);
@@ -257,43 +294,85 @@ void main() {
     vec3 flatNormal = normalize(cross(tangent, side));
     vec3 normal = normalize(flatNormal + side * (0.45 * across));
 
-    // Colour: root to tip; the tone from yellow-green to deep green and the blade's own
-    // brightness (fading with distance); dry patches; darker at the root; a gust brightens.
+    // The canopy (#341): how deep inside it this vertex is and how dense it is there; ambient
+    // occlusion and the sun's light through the canopy above.
+    float top = max(canopyTop * mix(0.35, 1.0, fade), 0.005);
+    // Far off a blade takes its mean depth (its tip's, a third of the way down): no sub-pixel
+    // contrast to shimmer.
+    float farBlade = smoothstep(grassView.x, 3.0 * grassView.x, distance);
+    float tipDepth = clamp(1.0 - h / top, 0.0, 1.0);
+    float depth = mix(clamp(1.0 - (spine.y - root.y) / top, 0.0, 1.0), mix(tipDepth, 1.0, 0.35), farBlade);
+    float canopyDensity = sp2.w * cover;
+    float occlusion = exp(-GRASS_CANOPY_OCCLUSION * canopyDensity * depth);
+    vec3 toSun = directionToLight;
+    float sunThrough = exp(-GRASS_CANOPY_SUN * canopyDensity * depth / max(toSun.y, 0.15));
+
+    // Colour: root to tip, sunlit tips yellow-green; the tone from yellow-green to deep green and
+    // the blade's own brightness (fading with distance); dry patches and a few dry blades; broad
+    // blades a little darker; a gust brightens.
     float variation = sp0.w;
     float nearShare = 1.0 - smoothstep(grassView.x, 3.0 * grassView.x, distance);
     vec3 green = mix(sp1.rgb, sp2.rgb, pow(t, 0.8));
+    float sunlitTip = smoothstep(0.55, 1.0, t) * (1.0 - depth);
+    green = mix(green, sp2.rgb * vec3(1.45, 1.25, 0.7), 0.45 * sunlitTip);
     vec3 hue = mix(vec3(1.2, 1.06, 0.6), vec3(0.85, 1.0, 1.15), tone);
     green *= mix(vec3(1.0), hue, variation);
-    float brightness = 1.0 + variation * (0.9 * (tone - 0.5) + 0.35 * nearShare * (bladeValue - 0.5));
+    float brightness = 1.0 + variation * (1.2 * (tone - 0.5) + 0.35 * nearShare * (bladeValue - 0.5));
     vec3 dry = mix(sp3.rgb * 0.6, sp3.rgb, t);
-    vec3 color = mix(green, dry, dryness) * brightness;
-    color *= mix(1.0 - sp2.w, 1.0, smoothstep(0.0, 0.75, t));
-    color *= 1.0 + 0.15 * gust * windFrame.z;
+    // Single dry and broad blades fade into their neighbours' colour with distance.
+    float bladeScale = 1.0 - smoothstep(grassView.x, 3.0 * grassView.x, distance);
+    float dryShare = dryBlade ? max(dryness, 0.85 * bladeScale) : dryness;
+    vec3 color = mix(green, dry, dryShare) * brightness;
+    if (broad) {
+        color *= mix(vec3(1.0), vec3(0.8, 0.86, 0.9), bladeScale);
+    }
+    float gusting = gust * windFrame.z;
+    color *= 1.0 + 0.35 * gusting;
 
-    // The face towards the camera; up close a third of the ground's normal, all of it towards the
-    // view's distance, so far grass shades as the terrain beyond it.
+    // The face towards the camera; up close a third of the canopy's normal, all of it towards the
+    // view's distance, so far grass shades as the terrain beyond it. Near, the canopy is each
+    // clump's dome (#341), its normal turning outwards towards the clump's edge.
     vec3 V = normalize(cameraPosition - world);
     vec3 bladeNormal = dot(flatNormal, V) < 0.0 ? -normal : normal;
+    float dome = (1.0 - smoothstep(0.5 * grassView.x, 2.5 * grassView.x, distance)) * GRASS_DOME * sqrt(clumpEdge);
+    vec3 canopyNormal = normalize(ground + vec3(facing.x, 0.0, facing.y) * dome);
     float upShare = mix(0.35, 1.0, smoothstep(grassView.x, 0.6 * grassView.y, distance));
-    vec3 N = normalize(mix(bladeNormal, ground, upShare));
+    vec3 N = normalize(mix(bladeNormal, canopyNormal, upShare));
     MaterialSample m;
     m.baseColor = vec4(color, 1.0);
     m.emissive = vec3(0.0);
     m.metallic = 0.0;
     m.perceptualRoughness = sp3.w;
-    m.diffuseOcclusion = 1.0;
+    m.diffuseOcclusion = occlusion;
     m.Nt = vec3(0.0, 0.0, 1.0);
     m.Nw = vec3(0.0);
     translucency = vec4(sp1.w, 0.004, 1.5, 6.0);
-    litSunShadow = 1.0;
+    litSunShadow = sunThrough;
     if (hasSun > 0.5 && sunShadows > 0.5) {
-        litSunShadow = sunShadow(world, ground);
+        litSunShadow *= sunShadow(world, ground);
     }
     vec4 clip = projectionMatrix * viewMatrix * vec4(world, 1.0);
     grassClip = clip;
     vWorld = world;
     vNormal = N;
     vec3 radiance = litRadiance(N, N, m);
+    if (hasSun > 0.5) {
+        // The sun's sheen along the blades (#341): a Kajiya–Kay highlight on the blade's
+        // tangent, on the upper blade, broader with distance; gusts sweep it over the field.
+        // Far off it turns to an upright blade's, smooth over the field (not the ground's normal,
+        // whose lattice cells and creases would show).
+        float farSheen = smoothstep(0.25 * grassView.x, 1.5 * grassView.x, distance);
+        vec3 sheenTangent = normalize(mix(tangent, vec3(0.0, 1.0, 0.0), farSheen));
+        vec3 H = normalize(toSun + V);
+        float along = dot(sheenTangent, H);
+        float sharp = mix(GRASS_SHEEN_SHARPNESS, 4.0, farSheen);
+        float lobe = pow(clamp(1.0 - along * along, 0.0, 1.0), 0.5 * sharp);
+        float litFace = mix(clamp(0.5 + 0.5 * dot(bladeNormal, toSun), 0.0, 1.0), 1.0, farSheen);
+        float upper = mix(smoothstep(0.35, 1.0, t), 0.5, farSheen);
+        float sheen = GRASS_SHEEN * (1.0 - sp3.w) * lobe * litFace * upper * (1.0 + 1.5 * gusting) * litSunShadow;
+        vec3 tint = mix(vec3(1.0), sp2.rgb / max(max(sp2.g, sp2.r), 1e-3), 0.7);
+        radiance += exposure * grassSunAt(world, toSun) * tint * (sheen / PI);
+    }
     if (fogOn()) {
         radiance = applyFog(radiance, world);
     }
@@ -429,17 +508,18 @@ export class GrassField extends Group {
      * blades kept in all squares, `workers` placing (0: on the main thread) and their `jobs` in
      * flight, and its main-thread milliseconds (`ms`, of which `placeMs` placing or appending).
      */
-    this.work = { squares: 0, drawn: 0, blades: { near: 0, far: 0 }, placed: 0, tested: 0, pending: 0, cached: 0, workers: 0, jobs: 0, ms: 0, placeMs: 0 };
+    this.work = { squares: 0, drawn: 0, blades: { near: 0, far: 0 }, placed: 0, tested: 0, pending: 0, cached: 0, workers: 0, jobs: 0, ms: 0, placeMs: 0, thin: { near: 1, far: 1 } };
     this.uniforms = {
-      grassSpecies: { value: Array.from({ length: 16 }, () => new Vector4()) },
+      grassSpecies: { value: Array.from({ length: 20 }, () => new Vector4()) },
       grassView: { value: new Vector4() },
       grassPlanes: { value: Array.from({ length: 6 }, () => new Vector4()) },
       grassPixel: { value: 0 },
       // Every blade's reflectance (render-engine's 0.35).
       reflectance: { value: 0.35 },
     };
-    this.nearMaterial = grassMaterial(7, this.uniforms);
-    this.farMaterial = grassMaterial(3, this.uniforms);
+    // Each list thins on its own over its cap (`update`): its own `grassThin`.
+    this.nearMaterial = grassMaterial(7, { ...this.uniforms, grassThin: { value: 1 } });
+    this.farMaterial = grassMaterial(3, { ...this.uniforms, grassThin: { value: 1 } });
     this.#workerCount = Math.max(0, Math.floor(workers));
     this.#species = [];
     this.#rawSpecies = [];
@@ -486,10 +566,11 @@ export class GrassField extends Group {
     u.forEach((v) => v.set(0, 0, 0, 0));
     this.#species.forEach((p, i) => {
       const s = p.raw;
-      u[i * 4].set(clamp(s.curvature, 0, 1), s.width, Math.max(s.stiffness, 0.05), clamp(s.variation, 0, 1));
-      u[i * 4 + 1].set(...s.rootColor, clamp(s.translucency, 0, 1));
-      u[i * 4 + 2].set(...s.tipColor, clamp(s.rootOcclusion, 0, 1));
-      u[i * 4 + 3].set(...s.dryColor, clamp(s.perceptualRoughness, 0.089, 1));
+      u[i * 5].set(clamp(s.curvature, 0, 1), s.width, Math.max(s.stiffness, 0.05), clamp(s.variation, 0, 1));
+      u[i * 5 + 1].set(...s.rootColor, clamp(s.translucency, 0, 1));
+      u[i * 5 + 2].set(...s.tipColor, clamp(s.rootOcclusion, 0, 1));
+      u[i * 5 + 3].set(...s.dryColor, clamp(s.perceptualRoughness, 0.089, 1));
+      u[i * 5 + 4].set(p.h1, clamp(s.dryness, 0, 1), clamp(s.broadBlades ?? 0, 0, 1), 0);
     });
     this.#broadcast({ type: 'species', species: this.#rawSpecies });
     for (const tile of this.#tiles.values()) {
@@ -562,7 +643,7 @@ export class GrassField extends Group {
     this.uniforms.grassView.value.set(view.near, view.distance, view.density, view.lodDistance);
     this.uniforms.grassPixel.value = 2 / (camera.projectionMatrix.elements[5] * Math.max(height, 1));
     const tallest = this.#species.reduce((m, s) => Math.max(m, s.raw.height[1]), 0);
-    const work = { squares: 0, drawn: 0, blades: { near: 0, far: 0 }, placed: 0, tested: 0, pending: 0, cached: 0, workers: 0, jobs: 0, ms: 0, placeMs: 0 };
+    const work = { squares: 0, drawn: 0, blades: { near: 0, far: 0 }, placed: 0, tested: 0, pending: 0, cached: 0, workers: 0, jobs: 0, ms: 0, placeMs: 0, thin: { near: 1, far: 1 } };
     const [ex, ey, ez] = eye;
     // The heading on the ground: where the camera went since the last update, else where it looks.
     const forward = camera.getWorldDirection(this.#forward);
@@ -663,15 +744,22 @@ export class GrassField extends Group {
       if (s.nearest < view.lodDistance) nearTotal += s.drawn;
       else farTotal += s.drawn;
     }
-    // Over the budget, every square thins alike: its blades are in the order they thin out in.
-    // A square draws every blade its nearest point keeps, and the vertex shader drops those its
-    // own distance or the frustum does not (about half), so the budget is twice `maxBlades`.
+    // Over the budget, the list thins evenly (#341), as a lower `GrassView.density` would: every
+    // square draws the prefix of its blades (in the order they thin out in) its nearest point
+    // keeps at the lower density, and the shader keeps its blades at it and widens them to cover
+    // the same ground, so a capped field stays as full as it was, only coarser. A square draws
+    // every blade its nearest point keeps, and the vertex shader drops those its own distance or
+    // the frustum does not (about half), so the budget is twice `maxBlades`.
     const cap = INSTANCES_PER_BLADE * view.maxBlades;
     const nearScale = Math.min(1, cap / Math.max(nearTotal, 1));
     const farScale = Math.min(1, cap / Math.max(farTotal, 1));
+    this.nearMaterial.uniforms.grassThin.value = nearScale;
+    this.farMaterial.uniforms.grassThin.value = farScale;
+    work.thin = { near: nearScale, far: farScale };
     for (const s of inView) {
       const near = s.nearest < view.lodDistance;
-      const count = Math.floor(s.drawn * (near ? nearScale : farScale));
+      const scale = near ? nearScale : farScale;
+      const count = scale < 1 ? drawnCount(s, s.threshold * scale) : s.drawn;
       // Its pages in order, each drawing its part of the prefix.
       for (const { first, count: held, mesh } of s.pages) {
         const n = Math.min(Math.max(count - first, 0), held);

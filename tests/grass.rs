@@ -424,7 +424,7 @@ fn the_reference_fixture_matches_the_placement() {
             "dryColor": rgb(s.dry_color), "dryness": r(s.dryness), "variation": r(s.variation),
             "perceptualRoughness": r(s.perceptual_roughness), "translucency": r(s.translucency),
             "rootOcclusion": r(s.root_occlusion), "stiffness": r(s.stiffness),
-            "edgeNoise": r(s.edge_noise),
+            "edgeNoise": r(s.edge_noise), "broadBlades": r(s.broad_blades),
         })).collect::<Vec<_>>(),
         "view": {
             "distance": view.distance, "near": view.near, "density": r(view.density),
@@ -434,7 +434,8 @@ fn the_reference_fixture_matches_the_placement() {
         "blades": blades.iter().map(|b| json!([
             b.species, b.cell.x, b.cell.y, r(b.root.x), r(b.root.y), r(b.root.z), r(b.rank),
             r(b.threshold), r(b.height), r(b.drawn_height), r(b.facing.x), r(b.facing.y),
-            r(b.lean), r(b.tone), r(b.blade_value), r(b.dryness),
+            r(b.lean), r(b.tone), r(b.blade_value), r(b.dryness), r(b.cover), r(b.canopy_top),
+            r(b.clump_edge),
         ])).collect::<Vec<_>>(),
     });
     let path =

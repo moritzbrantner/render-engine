@@ -87,15 +87,21 @@ pub struct GrassSpecies {
     pub variation: f32,
     /// Bevy's perceptual roughness of the blades.
     pub perceptual_roughness: f32,
-    /// The share of light passing through a blade (Bevy's diffuse transmission, #274).
+    /// The share of light passing through a blade (Bevy's diffuse transmission, #274): it glows
+    /// against the sun.
     pub translucency: f32,
-    /// How much darker the root is than the tip, 0 to 1: occlusion and self-shadowing within the
-    /// sward, which the shadow maps cannot resolve.
+    /// How dark the depths of a dense canopy get, 0 to 1 (#341): the ambient light and the sun's
+    /// through the sward above a blade vertex fall with its depth below its clump's top times the
+    /// share of blades the ground keeps there, standing in for the occlusion and self-shadowing
+    /// the shadow maps cannot resolve. Sparse grass and the tops of clumps stay lit.
     pub root_occlusion: f32,
     /// How stiff the blades are in the wind: 1 the default response, 2 bends half as far.
     pub stiffness: f32,
     /// How much noise breaks up the edges of the coverage (clearings and soil), 0 to 1.
     pub edge_noise: f32,
+    /// The share of broad blades (#341), 0 to 1: a few blades per clump grow twice as wide and a
+    /// little shorter and darker, like the broader leaves among a meadow's grasses.
+    pub broad_blades: f32,
 }
 
 impl GrassSpecies {
@@ -108,8 +114,8 @@ impl GrassSpecies {
         lean: 0.3,
         clump_size: 0.45,
         clumping: 0.6,
-        root_color: Vec3::new(0.022, 0.05, 0.012),
-        tip_color: Vec3::new(0.11, 0.24, 0.035),
+        root_color: Vec3::new(0.03, 0.065, 0.016),
+        tip_color: Vec3::new(0.16, 0.32, 0.05),
         dry_color: Vec3::new(0.34, 0.28, 0.11),
         dryness: 0.3,
         variation: 0.65,
@@ -118,6 +124,7 @@ impl GrassSpecies {
         root_occlusion: 0.55,
         stiffness: 1.0,
         edge_noise: 0.6,
+        broad_blades: 0.06,
     };
 
     /// Short grass of grazed ground and woodland floors, 8–20 cm.
@@ -129,8 +136,8 @@ impl GrassSpecies {
         lean: 0.35,
         clump_size: 0.3,
         clumping: 0.4,
-        root_color: Vec3::new(0.02, 0.045, 0.01),
-        tip_color: Vec3::new(0.1, 0.21, 0.035),
+        root_color: Vec3::new(0.026, 0.058, 0.014),
+        tip_color: Vec3::new(0.14, 0.28, 0.048),
         dry_color: Vec3::new(0.26, 0.22, 0.09),
         dryness: 0.15,
         variation: 0.4,
@@ -139,6 +146,7 @@ impl GrassSpecies {
         root_occlusion: 0.55,
         stiffness: 1.6,
         edge_noise: 0.7,
+        broad_blades: 0.0,
     };
 
     /// Tall dry grass of sunny slopes, 50–110 cm.
@@ -150,8 +158,8 @@ impl GrassSpecies {
         lean: 0.35,
         clump_size: 0.6,
         clumping: 0.75,
-        root_color: Vec3::new(0.04, 0.05, 0.015),
-        tip_color: Vec3::new(0.28, 0.26, 0.09),
+        root_color: Vec3::new(0.05, 0.06, 0.018),
+        tip_color: Vec3::new(0.36, 0.33, 0.11),
         dry_color: Vec3::new(0.38, 0.30, 0.13),
         dryness: 0.55,
         variation: 0.55,
@@ -160,6 +168,7 @@ impl GrassSpecies {
         root_occlusion: 0.6,
         stiffness: 0.8,
         edge_noise: 0.5,
+        broad_blades: 0.03,
     };
 
     /// The colour the ground under dense grass of this species should have, so that the grass
@@ -506,10 +515,18 @@ pub struct Blade {
     /// Its lean from vertical (radians).
     pub lean: f32,
     /// Its tone (0 to 1): the brightness and hue its clump, its patch and the field give it;
-    /// its own brightness (0 to 1); the dryness there (0 to 1).
+    /// its own value (0 to 1, uniform: its brightness, and whether it grows broad or dry); the
+    /// dryness there (0 to 1).
     pub tone: f32,
     pub blade_value: f32,
     pub dryness: f32,
+    /// The canopy it stands in (#341): the share of blades the ground keeps there (the clumps'
+    /// share of the coverage times the tuft, before the distance thins it), the height of its
+    /// clump's top (m, before it fades out with distance), and how far out in its clump it stands
+    /// (its squared distance from the centre in clump cells, at most 1).
+    pub cover: f32,
+    pub canopy_top: f32,
+    pub clump_edge: f32,
 }
 
 /// The species' salt for `stream`.
@@ -582,10 +599,15 @@ fn candidate(
     let profile = 1.0 - 0.45 * s.clumping * edge_share;
     // Patches of taller and shorter grass a few metres across.
     let patch = value_noise(p / 5.5, species_salt(species, salt::PATCH));
-    let height = (s.height[0] + (s.height[1] - s.height[0]) * height_share)
-        * profile
+    // Clumps differ in height (#341): a clump of high trait is taller as a whole.
+    let scale = (1.0 + 0.8 * s.clumping * (t.x - 0.5))
         * (0.55 + 0.45 * cov)
         * (1.0 + s.variation * (patch - 0.5));
+    let height = (s.height[0] + (s.height[1] - s.height[0]) * height_share) * profile * scale;
+    // The top of its clump's canopy: the blades at the clump's centre, so blades further out
+    // and shorter ones stand inside it.
+    let canopy_top =
+        (s.height[0] + (s.height[1] - s.height[0]) * (0.75 + (t.x - 0.75) * s.clumping)) * scale;
     // This frame's height: grown in as the rank nears the threshold, shrunk over the far fade;
     // blades still under 4 mm are not drawn.
     let fade = 1.0 - smoothstep(0.75 * view.distance, view.distance, eye_distance);
@@ -605,7 +627,7 @@ fn candidate(
     // Brightness and hue at three scales: the clump, the patch and the field (23 m).
     let field = value_noise(p / 23.0, species_salt(species, salt::FIELD));
     let tone =
-        (0.5 + 0.6 * (t.y - 0.5) + 0.9 * (patch - 0.5) + 0.7 * (field - 0.5)).clamp(0.0, 1.0);
+        (0.5 + 0.8 * (t.y - 0.5) + 1.2 * (patch - 0.5) + 1.0 * (field - 0.5)).clamp(0.0, 1.0);
     Some(Blade {
         species,
         cell,
@@ -617,8 +639,11 @@ fn candidate(
         facing,
         lean,
         tone,
-        blade_value: b.x * 0.5 + u.z * 0.5,
+        blade_value: b.x,
         dryness,
+        cover: cover * tuft,
+        canopy_top,
+        clump_edge: edge_share,
     })
 }
 
@@ -1048,7 +1073,7 @@ impl SpeciesUniform {
                 s.dryness.clamp(0.0, 1.0),
                 s.variation.clamp(0.0, 1.0),
                 s.perceptual_roughness.clamp(0.089, 1.0),
-                0.0,
+                s.broad_blades.clamp(0.0, 1.0),
             ),
         }
     }

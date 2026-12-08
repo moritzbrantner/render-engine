@@ -50,12 +50,41 @@ fn grass_width(t: f32) -> f32 {
     return (1.0 - pow(t, 1.8)) * (1.0 - 0.25 * t);
 }
 
+// The volume tricks (#341): the canopy's ambient occlusion and the sun's attenuation through it per
+// unit of `root_occlusion × cover × depth`, a share of a species' `dryness` growing as single dry
+// blades, the clump dome's slope at its edge, and the sun's sheen and its lobe's sharpness.
+const GRASS_CANOPY_OCCLUSION: f32 = 2.4;
+const GRASS_CANOPY_SUN: f32 = 1.3;
+const GRASS_DRY_BLADES: f32 = 0.15;
+const GRASS_DOME: f32 = 1.4;
+const GRASS_SHEEN: f32 = 1.0;
+const GRASS_SHEEN_SHARPNESS: f32 = 10.0;
+
+// The sun's light arriving at `p` (`directional_light` without a surface): its colour through
+// the sky's transmittance and the share of its disc above the horizon.
+fn grass_sun_at(p: vec3<f32>, L: vec3<f32>) -> vec3<f32> {
+    var color = frame.sun_color.rgb;
+    if (frame.atmosphere.z > 0.5) {
+        let P = atmosphere_clamp_to_surface((frame.world_to_atmosphere * vec4(p, 1.0)).xyz);
+        let r = length(P);
+        let mu = dot(L, normalize(P));
+        color *= sample_atmosphere_transmittance(r, mu) * calculate_visible_sun_ratio(r, mu, frame.disks.x);
+    }
+    return color;
+}
+
 fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
     let b = grass_blades[blade_index];
     let size = unpack2x16float(b.size);
-    let h = size.x;
-    let w = size.y;
-    let facing = normalize(unpack2x16snorm(b.facing));
+    var h = size.x;
+    var w = size.y;
+    // The facing's angle and the canopy the blade stands in (#341, `canopy_word`): the share of
+    // blades the ground keeps there, its clump's top and how far out in the clump it stands.
+    let turn = f32(b.facing & 0xffffu) / 65536.0 * 6.283185307179586;
+    let facing = vec2(cos(turn), sin(turn));
+    let canopy = b.facing >> 16u;
+    let cover = f32(canopy & 63u) / 63.0;
+    let clump_edge = f32((canopy >> 12u) & 15u) / 15.0;
     let gxz = unpack2x16snorm(b.ground);
     let ground = vec3(gxz.x, sqrt(max(1.0 - dot(gxz, gxz), 0.0)), gxz.y);
     let tilt = unpack2x16float(b.tilt);
@@ -68,7 +97,15 @@ fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
     let gust = f32((traits >> 27u) & 31u) / 31.0;
     let sp = grass_species[species];
     let root = b.root;
+    // A few blades grow broad, a few dry (#341): by the blade's own value, uniform.
+    let broad = blade_value < sp.tone.w;
+    let dry_blade = blade_value > 1.0 - GRASS_DRY_BLADES * sp.tone.x;
+    let canopy_top = f32((canopy >> 6u) & 63u) / 63.0 * 1.6 * sp.heights.y;
 
+    if (broad) {
+        w *= 2.2;
+        h *= 0.8;
+    }
     let to_eye = frame.eye.xyz - root;
     let distance = length(to_eye);
     // Blades seen edge-on turn their plane a little to the camera (Ghost of Tsushima), so the
@@ -126,20 +163,49 @@ fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
     let flat_normal = normalize(cross(tangent, side));
     let normal = normalize(flat_normal + side * (0.45 * across));
 
-    // Colour: root to tip; the tone (clump, patch and field) from yellow-green to deep green and
-    // the blade's own brightness (fading with distance, so far grass does not sparkle); dry
-    // patches; darker at the root. A gust bending the blades brightens them a little
-    // (kodiakwhale's wind colour).
+    // The canopy (#341): how deep inside it this vertex is, from its clump's top down (the top
+    // shrinks into the ground over the far fade as the blades do), and how dense it is there.
+    let fade = 1.0 - smoothstep(0.75 * grass_view.y, grass_view.y, distance);
+    let top = max(canopy_top * mix(0.35, 1.0, fade), 0.005);
+    // Far off, where a blade is thinner than a pixel, a blade takes its mean depth (its tip's,
+    // a third of the way down) rather than darkening root to tip: the clumps' shade stays, the
+    // sub-pixel contrast that would shimmer goes.
+    let far_blade = smoothstep(grass_view.x, 3.0 * grass_view.x, distance);
+    let tip_depth = saturate(1.0 - h / top);
+    let depth = mix(saturate(1.0 - (spine.y - root.y) / top), mix(tip_depth, 1.0, 0.35), far_blade);
+    let density = sp.surface.y * cover;
+    // Ambient occlusion and the sun's light through the canopy above (Beer–Lambert on the depth,
+    // the sun's path slanted by its elevation): dark depths, lit tops.
+    let occlusion = exp(-GRASS_CANOPY_OCCLUSION * density * depth);
+    let to_sun = frame.direction_to_light.xyz;
+    let sun_through = exp(-GRASS_CANOPY_SUN * density * depth / max(to_sun.y, 0.15));
+
+    // Colour: root to tip, tips in the sun turning yellow-green; the tone (clump, patch and
+    // field) from yellow-green to deep green and the blade's own brightness (fading with
+    // distance, so far grass does not sparkle); dry patches and a few dry blades; broad blades a
+    // little darker. A gust bending the blades brightens them (kodiakwhale's wind colour).
     let variation = sp.tone.y;
     let near_share = 1.0 - smoothstep(grass_view.x, 3.0 * grass_view.x, distance);
     var green = mix(sp.root_color.rgb, sp.tip_color.rgb, pow(t, 0.8));
+    let sunlit_tip = smoothstep(0.55, 1.0, t) * (1.0 - depth);
+    green = mix(green, sp.tip_color.rgb * vec3(1.45, 1.25, 0.7), 0.45 * sunlit_tip);
     let hue = mix(vec3(1.2, 1.06, 0.6), vec3(0.85, 1.0, 1.15), tone);
     green *= mix(vec3(1.0), hue, variation);
-    let brightness = 1.0 + variation * (0.9 * (tone - 0.5) + 0.35 * near_share * (blade_value - 0.5));
+    let brightness = 1.0 + variation * (1.2 * (tone - 0.5) + 0.35 * near_share * (blade_value - 0.5));
     let dry = mix(sp.dry_color.rgb * 0.6, sp.dry_color.rgb, t);
-    var color = mix(green, dry, dryness) * brightness;
-    color *= mix(1.0 - sp.surface.y, 1.0, smoothstep(0.0, 0.75, t));
-    color *= 1.0 + 0.15 * gust * frame.wind.z;
+    // Single dry and broad blades fade into their neighbours' colour with distance, where they
+    // would sparkle.
+    let blade_scale = 1.0 - smoothstep(grass_view.x, 3.0 * grass_view.x, distance);
+    var dry_share = dryness;
+    if (dry_blade) {
+        dry_share = max(dry_share, 0.85 * blade_scale);
+    }
+    var color = mix(green, dry, dry_share) * brightness;
+    if (broad) {
+        color *= mix(vec3(1.0), vec3(0.8, 0.86, 0.9), blade_scale);
+    }
+    let gusting = gust * frame.wind.z;
+    color *= 1.0 + 0.35 * gusting;
 
     // The face towards the camera: the back of a blade shades with its normal turned round.
     let V = normalize(frame.eye.xyz - world);
@@ -147,22 +213,31 @@ fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
     if (dot(flat_normal, V) < 0.0) {
         blade_normal = -normal;
     }
-    // Up close the blades keep a third of the ground's normal (kodiakwhale's upward normals: a
+    // Up close the blades keep a third of the canopy's normal (kodiakwhale's upward normals: a
     // sward shades like the ground under it); with distance all of it, so far grass shades as
-    // the terrain beyond it does.
+    // the terrain beyond it does. Near, the canopy is each clump's dome (#341): its normal turns
+    // outwards towards the clump's edge, so a clump shades as one soft mound.
+    let dome = (1.0 - smoothstep(0.5 * grass_view.x, 2.5 * grass_view.x, distance))
+        * GRASS_DOME * sqrt(clump_edge);
+    let canopy_normal = normalize(ground + vec3(facing.x, 0.0, facing.y) * dome);
     let up_share = mix(0.35, 1.0, smoothstep(grass_view.x, 0.6 * grass_view.y, distance));
-    let N = normalize(mix(blade_normal, ground, up_share));
+    let N = normalize(mix(blade_normal, canopy_normal, up_share));
     var m: MaterialSample;
     m.base_color = vec4(color, 1.0);
     m.metallic = 0.0;
     m.perceptual_roughness = sp.tone.z;
     m.reflectance = 0.35;
-    m.diffuse_occlusion = 1.0;
+    m.diffuse_occlusion = occlusion;
     // Thin blades: Bevy's diffuse transmission through 4 mm, and a forward scatter towards the
-    // sun (#274), sharing the front's sun shadow.
+    // sun (#274), sharing the front's sun shadow and the canopy's shade.
     m.translucency = vec4(sp.surface.x, 0.004, 1.5, 6.0);
-    if (frame.flags.z > 0.5 && frame.flags.y > 0.5) {
-        m.sun_shadow = vec2(sun_shadow(world, ground), 1.0);
+    var sun_light = 0.0;
+    if (frame.flags.z > 0.5) {
+        sun_light = sun_through;
+        if (frame.flags.y > 0.5) {
+            sun_light *= sun_shadow(world, ground);
+        }
+        m.sun_shadow = vec2(sun_light, 1.0);
     }
     var out: GrassOut;
     out.clip = frame.clip_from_world * vec4(world, 1.0);
@@ -173,6 +248,27 @@ fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
     v.uv = vec2(0.0, t);
     v.color = vec4(1.0);
     var radiance = lit_radiance(v, N, N, m);
+    if (frame.flags.z > 0.5) {
+        // The sun's sheen along the blades (#341): a highlight on the blade's tangent
+        // (Kajiya–Kay), on the upper blade, broader with distance so far grass does not sparkle;
+        // gusts bending the blades sweep it over the field.
+        // Beyond a few metres the blades are thinner than a pixel and their own tangents would
+        // sparkle: the sheen turns to an upright blade's, smooth over the field and swept by the
+        // gusts. Not the ground's normal: the tile's lattice cells and the terrain's creases would
+        // show in it.
+        let far_sheen = smoothstep(0.25 * grass_view.x, 1.5 * grass_view.x, distance);
+        let sheen_tangent = normalize(mix(tangent, vec3(0.0, 1.0, 0.0), far_sheen));
+        let H = normalize(to_sun + V);
+        let along = dot(sheen_tangent, H);
+        let sharp = mix(GRASS_SHEEN_SHARPNESS, 4.0, far_sheen);
+        let lobe = pow(saturate(1.0 - along * along), 0.5 * sharp);
+        let lit_face = mix(saturate(0.5 + 0.5 * dot(blade_normal, to_sun)), 1.0, far_sheen);
+        let upper = mix(smoothstep(0.35, 1.0, t), 0.5, far_sheen);
+        let sheen = GRASS_SHEEN * (1.0 - sp.tone.z) * lobe * lit_face * upper
+            * (1.0 + 1.5 * gusting) * sun_light;
+        let tint = mix(vec3(1.0), sp.tip_color.rgb / max(max(sp.tip_color.g, sp.tip_color.r), 1e-3), 0.7);
+        radiance += frame.flags.x * grass_sun_at(world, to_sun) * tint * (sheen / PI);
+    }
     if (fog_on()) {
         radiance = apply_fog(radiance, world);
     }

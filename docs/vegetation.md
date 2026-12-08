@@ -52,31 +52,54 @@ On WebGL 2, three-lighting's `GrassField` draws the same blades ([below](#webgl-
   (`clumping` under ½) keep some single blades between the clumps. The share depends only on
   the ground, so the distance's thinning keeps its prefix rule and stays continuous.
 - **Variation.** Voronoi clumps per species (`clump_size`, `clumping`) share height, tone and an
-  outward lean and are taller and denser at their centre (tufts); patches of taller and shorter
-  grass (5.5 m) and a tone from the clump, the patch and the field (23 m) set brightness and hue
-  between yellow-green and deep green; dry patches (9 m); coverage edges broken by noise
-  (`edge_noise`), so clearings and soil have irregular borders.
+  outward lean and are taller and denser at their centre (tufts); a clump is taller or shorter as
+  a whole (up to ±40 % of the height range for a fully clumping species, #341); patches of
+  taller and shorter grass (5.5 m) and a tone from the clump, the patch and the field (23 m) set
+  brightness and hue between yellow-green and deep green; dry patches (9 m) and a few dry blades
+  among the green (15 % of `dryness`); a few broad blades per clump (`broad_blades`, twice as
+  wide, a little shorter and darker); coverage edges broken by noise (`edge_noise`), so clearings
+  and soil have irregular borders.
 - **Blades** (`grass.wgsl`). A quadratic Bezier from the root, rising at the base lean and
   arching to the tip's (`curvature`), length-preserving (Jahrmann and Wimmer's estimate);
   tapered; 7 segments (15 vertices) within `lod_distance` and 3 (7) beyond, the near blade
   folding onto the far one over the last quarter so the switch does not show; blades seen
-  edge-on turn their plane up to 30° towards the camera; normals rounded across the blade.
+  edge-on turn their plane up to 30° towards the camera; normals rounded across the blade; a
+  quarter wider within `near / 4` of the camera, back to their width at `near` (#341).
 - **Shading.** Each blade vertex runs the lit pass's own `lit_radiance` (sun and moon with the
   sky's transmittance, local lights, environment or the sky's light, ambient) with Bevy's
   diffuse transmission and a forward scatter towards the sun (#274), the sun shadow sampled
   once per vertex and shared by the transmitted lobe, then the distance and height fog; the
   fragments interpolate. Blades are thin and dense: per fragment, most of a blade's shading
-  would run in its edge quads' helper lanes. The shading normal keeps a third of the ground's
+  would run in its edge quads' helper lanes. The shading normal keeps a third of the canopy's
   up close (kodiakwhale's upward normals) and all of it towards `distance`, so far grass shades
-  as the terrain beyond it does; roots darken (`root_occlusion`), standing in for the
-  self-shadowing shadow maps cannot resolve.
+  as the terrain beyond it does.
+- **Volume** (#341, Ghost of Tsushima's and kodiakwhale's tricks). The placement stores each
+  blade's canopy: the share of blades the ground keeps there (the clumps' share of the coverage
+  times the tuft), the height of its clump's top (its centre's blades) and how far out in the
+  clump it stands. Per vertex, its depth below that top times the share and `root_occlusion`
+  darkens the ambient light (`exp(−2.4 · …)`) and the sun's light through the sward above
+  (`exp(−1.3 · … / sin elevation)`): the tops of clumps catch the light, their depths, the
+  shorter blades at their edges and the gaps between them fall into shade, and sparse grass
+  stays lit, so the field reads as a volume from the ground and from above; this replaces the
+  fixed root darkening. Near the camera the canopy's normal is each clump's dome, turning
+  outwards towards its edge, so a clump shades as one soft mound (faded into the ground's normal
+  from `near / 2` to `2.5 · near`). Tips standing at the canopy's top turn yellow-green; a
+  Kajiya–Kay sheen on the blade's tangent (exponent 10; from `near / 4` to `1.5 · near` it turns
+  to an upright blade's with exponent 4, so far grass neither sparkles nor shows the ground's
+  lattice cells) gives a sunlit field its silky top, and a gust bending the blades sweeps it
+  and brightens them (35 % at full gust); Bevy's diffuse transmission and the forward scatter
+  keep the backlit glow, through the same canopy shade. Far off (from `near` to `3 · near`) a
+  blade takes its mean depth and single dry and broad blades their neighbours' colour, so the
+  field does not shimmer. The trees' shadows fall on the blades per vertex. The palettes are
+  brighter than before (tips about 1.4× and fresher). The canopy's sun shade rides on the sun
+  shadow the blade samples, so a viewport without sun shadows keeps only the ambient part.
 - **Hand-off.** Terrain under dense grass coloured with `GrassSpecies::ground_color()` (the
   blades' mean seen from above) takes over beyond `distance` without a line.
 - **Wind** (#273, shared with `FoliageWind` materials). The gusts are a 2-D field: two octaves of
   value noise drifting downwind at `gust_speed`, the finer one faster and across the wind, so
   gusts are local patches that travel and change shape (`wind::gust`, three-lighting's
   `windGust`). Each blade bends with the gust at its root, sways and flicks at its own phase,
-  divided by its species' `stiffness`; a gust brightens the blades it bends a little
+  divided by its species' `stiffness`; a gust brightens the blades it bends
   (kodiakwhale's wind colour).
 - **Draws.** `prepare` culls each tile's 8 m squares against the frustum and the view's distance
   and lists one job per square, species and lattice level, nearest square first; a compute
@@ -212,6 +235,47 @@ The blades kept stay within 3 % (the slope's few near blades 10 %: kept clumps f
 centres, where the tuft is densest), and the grass within 0.05 ms: the placement pass takes
 0.02–0.05 ms more, its cheap rejection no longer able to drop low coverage by the coverage alone
 (a kept clump keeps every blade), so more candidates reach the clump search.
+
+### Volume shading (#341)
+
+The blades used to shade one by one as flat dark green. With the canopy's depth occlusion and
+sun shade, the clump domes, sunlit tips, the sheen and the brighter palette the field reads as
+a volume, near the ground and from mmorpg's game camera (12 m up), where a sunlit field gets its
+silky top and the gaps between clumps their shade. #340 against #341:
+
+![close and meadow poses](vegetation/volume-ground.jpg)
+![game camera and slope](vegetation/volume-above.jpg)
+
+worldgen's forest floor as in the owner's screenshot (worldgen `9c062b3`, main against this
+branch's #340 and #341 patched in; the pale ground is worldgen#163), WebGPU and WebGL 2:
+
+![worldgen's forest floor](vegetation/volume-worldgen.jpg)
+
+Cost (RTX 3060 Ti, 2026-12-08, `--time`, after mode, fastest of three alternated runs against
+#340 while other sessions shared the GPU; grass: the frame less the same binary's frame without
+grass; shimmer: `--stability`, mean 8-bit difference after a quarter-pixel turn, wind off):
+
+| View | Pose | frame ms #340 → #341 | grass ms #340 → #341 | shimmer #340 → #341 |
+| --- | --- | --- | --- | --- |
+| high | meadow | 3.50 → 3.60 | 0.90 → 0.95 | 2.51 → 2.56 |
+| high | close | 4.13 → 4.30 | 1.48 → 1.61 | 2.55 → 2.57 |
+| high | slope | 2.34 → 2.38 | 0.48 → 0.50 | 2.17 → 1.66 |
+| high | game | 3.50 → 3.59 | 1.05 → 1.07 | 3.34 → 2.40 |
+| medium | meadow / close / slope / game | 3.07 / 3.43 / 2.10 / 2.92 → 3.13 / 3.51 / 2.13 / 2.95 | 0.44 / 0.76 / 0.23 / 0.46 → 0.44 / 0.78 / 0.23 / 0.44 | |
+| low | meadow / close / slope / game | 2.83 / 3.01 / 1.95 / 2.61 → 2.88 / 3.06 / 1.99 / 2.66 | 0.20 / 0.34 / 0.08 / 0.15 → 0.20 / 0.32 / 0.09 / 0.14 | |
+
+At `HIGH` the grass costs 2–9 % more (the canopy, the sheen's sky transmittance and the wider
+near blades, all per vertex), within the 10 % budget; at `MEDIUM` and `LOW` it is within the
+noise; the placement pass takes 0.01 ms more (the canopy word). The frames without grass came out
+0.03–0.07 ms slower on the #341 binary too, the order of the alternation, so the frame column
+overstates it. Shimmer falls where the grass is far (the game camera −28 %, the slope −24 %):
+beyond a few metres a blade takes its mean canopy depth, the sheen follows an upright blade
+rather than each sub-pixel blade (nor the ground's normal, whose lattice cells and creases it
+showed as bands in a first take), and single dry and broad blades fade into their neighbours.
+Near the camera it holds (meadow +2 %, close +1 %: the brighter tips on blades a pixel or more
+wide). The blade counts stay within 1 % of #340's, but for the slope pose's few near blades (3 579
+→ 4 489), probably taller clumps passing the 4 mm a blade needs to be drawn.
+
 
 ### Cost
 
@@ -349,8 +413,12 @@ WebGL 2 has no compute shaders, so three-lighting's `GrassField` splits the plac
   A blade the vertex shader does not keep collapses before any lighting. Each square is one
   instanced draw (36 bytes a blade) of 15-vertex blades within `lodDistance` and 7-vertex ones
   beyond, which fold onto the same shape there. About half of a square's drawn blades are ones
-  the shader drops, so the port lets twice `maxBlades` be drawn, and beyond that thins every
-  square alike rather than dropping some.
+  the shader drops, so the port lets twice `maxBlades` be drawn. Beyond that a list thins evenly
+  (#341), as a lower `density` would: every square draws the prefix its nearest point keeps at
+  that density and the shader keeps and widens its blades by it (`GrassWork.thin`), so a capped
+  field covers the ground as before, only with fewer, wider blades; it used to cut each square's
+  count without widening, and capped grass gave way to bare ground (mmorpg's Eastdown sat at the
+  near cap).
 
 `cargo run --release --example grass_field -- --time` renders a synthetic meadow (8 × 8 tiles of
 32 m; meadow, short and tall dry grass and a clearing; Bevy's atmosphere and `Wind::default()`,
@@ -464,9 +532,10 @@ bring them back to the before runs' range.
 | --- | --- | --- | --- |
 | Blades | modelled tufts | GPU Bezier blades | GPU Bezier blades, tapered and arched |
 | Density and LOD | chunks, low-detail swap | 15/7-vertex morph, distance thinning | 15/7-vertex morph, continuous thinning with width compensation, no band |
-| Clumping | — | noise clumps (height, colour, facing) | Voronoi clumps (height, tone, outward lean, tufts) |
-| Colour | palette over noise | per-type parameters, clump colour | root-to-tip, tone at three scales, dry patches |
-| Normals | turned up | rounded | rounded, turned towards the ground's with distance |
+| Clumping | — | noise clumps (height, colour, facing) | Voronoi clumps (height, tone, outward lean, tufts); low coverage grows whole clumps with bare ground between (#340) |
+| Colour | palette over noise | per-type parameters, clump colour, lighter tips | root-to-tip, sunlit tips yellow-green, tone at three scales, dry patches and single dry blades, broad blades |
+| Normals | turned up | rounded, blended to the terrain's with distance | rounded, blended to each clump's dome near and the ground's with distance |
+| Volume | darker clump interiors | darker depths, lighter tips, translucency, sheen | canopy depth occlusion and sun shade by cover, sunlit tips, Kajiya–Kay sheen, translucency and forward scatter |
 | Edge-on blades | — | turned to the camera | turned up to 30° to the camera |
 | Wind | scrolling noise bends and tints | scrolled 2-D Perlin + sine bob | advected 2-D gusts + per-blade sway and flick, gust brightening |
 | Far distance | lower-detail models | terrain texture | terrain coloured by `ground_color` |
@@ -495,8 +564,14 @@ Remaining deficiencies, with their follow-ups:
   cross-fades move under sub-pixel motion too. A blade is never narrower than 1.2 px, so
   distant blades do not alias below a pixel; temporal anti-aliasing (Ghost of Tsushima has it)
   is the usual cure and the engine has none.
-- **Grass casts no shadows** (root darkening stands in), is not in the SSAO prepass or the water
-  reflections, and grows no flowers (kodiakwhale's and Ghost of Tsushima's meadows do).
+- **Grass casts no shadows** (the canopy's occlusion and sun shade stand in, #341, and the
+  consumer darkens the ground under dense grass, worldgen#163), is not in the SSAO prepass or the
+  water reflections, and grows no flowers (kodiakwhale's and Ghost of Tsushima's meadows do).
+  Casting the near blades into the nearest cascade was weighed for #341 and left out: it would
+  draw the near list a second time (40–130 thousand blades of 15 vertices at `HIGH`, a third to
+  a half of the grass's 0.9–1.5 ms, over the 10 % budget), and the blades, lit once per vertex,
+  would sample it only at 8 points along their length, so blade-thin shadows would crawl across
+  them as the wind moves the casters; the canopy shade carries the darkening it would give.
 - **On WebGL 2 the main thread places the blades** ([below](#webgl-2-three-lighting-304)): a
   field fills in over a few seconds when it first appears or the camera turns to ground it freed,
   and a camera running towards dense grass at `GrassView::HIGH` outpaces the placement (squares

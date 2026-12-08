@@ -27,12 +27,14 @@ export interface GrassSpeciesParams {
   perceptualRoughness: number;
   /** The share of light passing through a blade (Bevy's diffuse transmission). */
   translucency: number;
-  /** How much darker the root is than the tip, 0 to 1. */
+  /** How dark the depths of a dense canopy get, 0 to 1 (#341): by depth below the clump's top and the cover. */
   rootOcclusion: number;
   /** How stiff the blades are in the wind: 1 the default response, 2 bends half as far. */
   stiffness: number;
   /** How much noise breaks up the edges of the coverage, 0 to 1. */
   edgeNoise: number;
+  /** The share of broad blades (#341), 0 to 1: a few per clump, twice as wide. */
+  broadBlades?: number;
 }
 
 /** render-engine's `GrassSpecies::{MEADOW, SHORT, TALL_DRY}`. */
@@ -52,7 +54,7 @@ export interface GrassViewParams {
   density: number;
   /** Up to this distance (m) blades have 7 segments (15 vertices), beyond it 3 (7 vertices). */
   lodDistance: number;
-  /** The most blades drawn per frame, near and far each. */
+  /** The most blades drawn per frame, near and far each; over it a list thins evenly (`GrassWork.thin`). */
   maxBlades: number;
 }
 
@@ -137,6 +139,11 @@ export interface GrassWork {
   /** Main-thread milliseconds of the update, and of its placing (or appending the workers' blades). */
   ms: number;
   placeMs: number;
+  /**
+   * The share of its blades each list keeps over its cap (twice `GrassView.maxBlades` drawn): 1
+   * under it; below, the list thins evenly and widens its blades, as a lower `density` would.
+   */
+  thin: { near: number; far: number };
 }
 
 /**

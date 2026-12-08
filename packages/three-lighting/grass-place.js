@@ -38,8 +38,8 @@ export const GrassSpecies = Object.freeze({
     lean: 0.3,
     clumpSize: 0.45,
     clumping: 0.6,
-    rootColor: Object.freeze([0.022, 0.05, 0.012]),
-    tipColor: Object.freeze([0.11, 0.24, 0.035]),
+    rootColor: Object.freeze([0.03, 0.065, 0.016]),
+    tipColor: Object.freeze([0.16, 0.32, 0.05]),
     dryColor: Object.freeze([0.34, 0.28, 0.11]),
     dryness: 0.3,
     variation: 0.65,
@@ -48,6 +48,7 @@ export const GrassSpecies = Object.freeze({
     rootOcclusion: 0.55,
     stiffness: 1,
     edgeNoise: 0.6,
+    broadBlades: 0.06,
   }),
   /** Short grass of grazed ground and woodland floors, 8–20 cm. */
   SHORT: Object.freeze({
@@ -58,8 +59,8 @@ export const GrassSpecies = Object.freeze({
     lean: 0.35,
     clumpSize: 0.3,
     clumping: 0.4,
-    rootColor: Object.freeze([0.02, 0.045, 0.01]),
-    tipColor: Object.freeze([0.1, 0.21, 0.035]),
+    rootColor: Object.freeze([0.026, 0.058, 0.014]),
+    tipColor: Object.freeze([0.14, 0.28, 0.048]),
     dryColor: Object.freeze([0.26, 0.22, 0.09]),
     dryness: 0.15,
     variation: 0.4,
@@ -68,6 +69,7 @@ export const GrassSpecies = Object.freeze({
     rootOcclusion: 0.55,
     stiffness: 1.6,
     edgeNoise: 0.7,
+    broadBlades: 0,
   }),
   /** Tall dry grass of sunny slopes, 50–110 cm. */
   TALL_DRY: Object.freeze({
@@ -78,8 +80,8 @@ export const GrassSpecies = Object.freeze({
     lean: 0.35,
     clumpSize: 0.6,
     clumping: 0.75,
-    rootColor: Object.freeze([0.04, 0.05, 0.015]),
-    tipColor: Object.freeze([0.28, 0.26, 0.09]),
+    rootColor: Object.freeze([0.05, 0.06, 0.018]),
+    tipColor: Object.freeze([0.36, 0.33, 0.11]),
     dryColor: Object.freeze([0.38, 0.3, 0.13]),
     dryness: 0.55,
     variation: 0.55,
@@ -88,6 +90,7 @@ export const GrassSpecies = Object.freeze({
     rootOcclusion: 0.6,
     stiffness: 0.8,
     edgeNoise: 0.5,
+    broadBlades: 0.03,
   }),
 });
 
@@ -475,7 +478,11 @@ const F_BZ = 16;
 const F_SPECIES = 17;
 const F_CELL_X = 18;
 const F_CELL_Z = 19;
-const FIELDS = 20;
+// The canopy (#341): its clump's top (over 1.6 times the species' tallest blade) and how far out
+// in the clump (squared, at most 1).
+const F_TOP = 20;
+const F_EDGE = 21;
+const FIELDS = 22;
 
 /** A growable list of placed candidates. */
 export class Candidates {
@@ -603,7 +610,10 @@ export function placeSquare(t, square, sp, memo, tLo, tHi, out, at, deadline = I
         const heightShare = bx_ + (tx - bx_) * clumping;
         const profile = 1 - 0.45 * clumping * edgeShare;
         const patch = noise.patch.at(px, pz);
-        const height = (sp.h0 + (sp.h1 - sp.h0) * heightShare) * profile * (0.55 + 0.45 * cov) * (1 + sp.variation * (patch - 0.5));
+        // Clumps differ in height (#341); the canopy's top is its clump's centre.
+        const scale = (1 + 0.8 * clumping * (tx - 0.5)) * (0.55 + 0.45 * cov) * (1 + sp.variation * (patch - 0.5));
+        const height = (sp.h0 + (sp.h1 - sp.h0) * heightShare) * profile * scale;
+        const top = (sp.h0 + (sp.h1 - sp.h0) * (0.75 + (tx - 0.75) * clumping)) * scale;
         // Facing: the blade's own direction, turned out of its clump.
         const angle = by_ * TAU;
         const ox = Math.cos(angle);
@@ -631,7 +641,7 @@ export function placeSquare(t, square, sp, memo, tLo, tHi, out, at, deadline = I
         const lean = sp.lean * (0.4 + 0.8 * bz_) * (1 + 0.6 * clumping * edgeShare);
         const dry = smoothstep(0.85 - 0.6 * sp.dryness, 1.15 - 0.6 * sp.dryness, noise.dry.at(px, pz));
         const field = noise.field.at(px, pz);
-        const tone = clamp(0.5 + 0.6 * (ty - 0.5) + 0.9 * (patch - 0.5) + 0.7 * (field - 0.5), 0, 1);
+        const tone = clamp(0.5 + 0.8 * (ty - 0.5) + 1.2 * (patch - 0.5) + 1.0 * (field - 0.5), 0, 1);
         // The ground: its height and smooth normal (`GrassTile::normal_at`).
         const y = locatedHeight(t);
         const k = LR * n + LC;
@@ -654,7 +664,7 @@ export function placeSquare(t, square, sp, memo, tLo, tHi, out, at, deadline = I
         d[o + F_FACING_Z] = fz;
         d[o + F_LEAN] = lean;
         d[o + F_TONE] = tone;
-        d[o + F_BLADE] = clamp(bx_ * 0.5 + uz * 0.5, 0, 1);
+        d[o + F_BLADE] = bx_;
         d[o + F_DRY] = dry;
         d[o + F_GROUND_X] = -gdx / gl;
         d[o + F_GROUND_Z] = -gdz / gl;
@@ -664,6 +674,8 @@ export function placeSquare(t, square, sp, memo, tLo, tHi, out, at, deadline = I
         d[o + F_SPECIES] = sp.index;
         d[o + F_CELL_X] = cellX;
         d[o + F_CELL_Z] = cellZ;
+        d[o + F_TOP] = top / (1.6 * sp.h1);
+        d[o + F_EDGE] = edgeShare;
       }
     }
   }
@@ -711,8 +723,8 @@ export function boxIn(p, x0, y0, z0, x1, y1, z1) {
  * Every blade of `tile` that `view` keeps with the eye at `eye` (`[x, y, z]`), ignoring the
  * frustum: render-engine's `grass::place` (its CPU reference), with `{ species, cell: [x, z],
  * root: [x, y, z], rank, threshold, height, drawnHeight, facing: [x, z], lean, tone, bladeValue,
- * dryness }` per blade. For tests and for consumers that need the blades (to keep them out of a
- * footprint, say).
+ * dryness, cover, canopyTop, clumpEdge }` per blade. For tests and for consumers that need the
+ * blades (to keep them out of a footprint, say).
  */
 export function placeGrass(tile, species, view, eye) {
   const t = resolveTile(tile);
@@ -751,6 +763,9 @@ export function placeGrass(tile, species, view, eye) {
         tone: d[o + F_TONE],
         bladeValue: d[o + F_BLADE],
         dryness: d[o + F_DRY],
+        cover: d[o + F_COVER],
+        canopyTop: d[o + F_TOP] * 1.6 * sp.h1,
+        clumpEdge: d[o + F_EDGE],
       });
     }
   });
@@ -760,7 +775,7 @@ export function placeGrass(tile, species, view, eye) {
 // ---------------------------------------------------------------------------------- packing
 
 // The blade's stored shape, 36 bytes: root and share (rank over cover × tuft; f32 ×4); then
-// u32 words: cover × tuft (unorm16) and full height (unorm16 of HEIGHT_RANGE m), facing
+// u32 words: the canopy (#341, `canopyWord`) and full height (unorm16 of HEIGHT_RANGE m), facing
 // (snorm16 ×2), ground normal x, z (snorm16 ×2), traits (species 2 bits, tone 7, blade value 7,
 // dryness 6, lean 10 of π); the wind's u.x (10 bits), b.x (11) and b.z (11). `grassVertex` reads it.
 export const HEIGHT_RANGE = 16;
@@ -792,13 +807,21 @@ export function packCandidates(out, root, data, wind, first) {
   for (let i = 0; i < out.count; i++) packBlade(d, (keys[i] % INDEX_RANGE) * FIELDS, root, data, wind, first + i);
 }
 
+/**
+ * The canopy a blade stands in (#341, render-engine `grass_place.wgsl`'s `canopy_word`): its cover
+ * (6 bits), its clump's top over 1.6 times the species' tallest blade (6) and how far out in the
+ * clump (4), rounded.
+ */
+const canopyWord = (cover, top, edge) =>
+  Math.floor(clamp(cover, 0, 1) * 63 + 0.5) | (Math.floor(clamp(top, 0, 1) * 63 + 0.5) << 6) | (Math.floor(clamp(edge, 0, 1) * 15 + 0.5) << 12);
+
 /** Packs the candidate at `o` of `d` as blade `i` (see `packCandidates`). */
 function packBlade(d, o, r, w, wind, i) {
   r[i * 4] = d[o + F_X];
   r[i * 4 + 1] = d[o + F_Y];
   r[i * 4 + 2] = d[o + F_Z];
   r[i * 4 + 3] = d[o + F_RANK] / d[o + F_COVER];
-  w[i * 4] = (unorm16(d[o + F_COVER]) | (unorm16(d[o + F_HEIGHT] / HEIGHT_RANGE) << 16)) >>> 0;
+  w[i * 4] = (canopyWord(d[o + F_COVER], d[o + F_TOP], d[o + F_EDGE]) | (unorm16(d[o + F_HEIGHT] / HEIGHT_RANGE) << 16)) >>> 0;
   w[i * 4 + 1] = (snorm16(d[o + F_FACING_X]) | (snorm16(d[o + F_FACING_Z]) << 16)) >>> 0;
   w[i * 4 + 2] = (snorm16(d[o + F_GROUND_X]) | (snorm16(d[o + F_GROUND_Z]) << 16)) >>> 0;
   // render-engine's traits (truncated like its `u32(x · 127)`), and the lean.

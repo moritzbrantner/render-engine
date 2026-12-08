@@ -241,6 +241,7 @@ fn export(dir: &Path, tiles: &[GrassTile], ground: &MeshData) {
                 "dryColor": s.dry_color.to_array(), "dryness": s.dryness, "variation": s.variation,
                 "perceptualRoughness": s.perceptual_roughness, "translucency": s.translucency,
                 "rootOcclusion": s.root_occlusion, "stiffness": s.stiffness, "edgeNoise": s.edge_noise,
+                "broadBlades": s.broad_blades,
             })
         })
         .collect();

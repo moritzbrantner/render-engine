@@ -30,8 +30,8 @@ test('placeGrass keeps the blades render-engine’s reference keeps', () => {
     worst.root = Math.max(worst.root, ...b.root.map((v, i) => Math.abs(v - r[3 + i])));
     worst.height = Math.max(worst.height, Math.abs(b.height - r[8]));
     worst.drawn = Math.max(worst.drawn, Math.abs(b.drawnHeight - r[9]));
-    const shape = [b.rank, b.threshold, ...b.facing, b.lean, b.tone, b.bladeValue, b.dryness];
-    worst.shape = Math.max(worst.shape, ...shape.map((v, i) => Math.abs(v - r[[6, 7, 10, 11, 12, 13, 14, 15][i]])));
+    const shape = [b.rank, b.threshold, ...b.facing, b.lean, b.tone, b.bladeValue, b.dryness, b.cover, b.canopyTop, b.clumpEdge];
+    worst.shape = Math.max(worst.shape, ...shape.map((v, i) => Math.abs(v - r[[6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18][i]])));
   }
   console.log(JSON.stringify({ reference: reference.length, ours: blades.length, missing, worst }));
   // f32 against f64 may move a blade across its threshold: a few per mille at most.
@@ -53,7 +53,7 @@ test('presets and helpers follow render-engine', () => {
   expect(grassDistanceDensity(GrassView.HIGH, 120)).toBe(0);
   // render-engine's MEADOW.ground_color().
   const ground = grassGroundColor(GrassSpecies.MEADOW);
-  const green = [0.022, 0.05, 0.012].map((v, i) => (v + ([0.11, 0.24, 0.035][i] - v) * 0.72) * (1 - 0.25 * 0.55));
+  const green = [0.03, 0.065, 0.016].map((v, i) => (v + ([0.16, 0.32, 0.05][i] - v) * 0.72) * (1 - 0.25 * 0.55));
   ground.forEach((v, i) => expect(v).toBeCloseTo(green[i] + ([0.34, 0.28, 0.11][i] * 0.9 - green[i]) * 0.15, 12));
   expect(grassSupport('webgl2')).toEqual({ supported: true, placement: 'cpu' });
   expect(grassSupport('webgpu')).toEqual({ supported: true, placement: 'gpu' });
@@ -153,6 +153,37 @@ for (const workers of [0, 2]) {
     field.dispose();
   });
 }
+
+test('a field over its cap thins evenly, as a lower density would (#341)', async () => {
+  // A cap of a quarter of what the view keeps: the list keeps that share everywhere (low
+  // coverage as much as full), so it draws the reference's blades at that lower density.
+  const open = { ...fixture.view, maxBlades: 1e9 };
+  const free = new GrassField({ species: fixture.species, view: open, budgetMs: Infinity, workers: 0 });
+  free.addTile(fixture.tile);
+  const cam = camera(fixture.eye, [0, 0, 0]);
+  await settle(free, cam);
+  const all = free.work.blades.near + free.work.blades.far;
+  free.dispose();
+  const view = { ...fixture.view, lodDistance: 1e3, maxBlades: Math.floor(all / 8) };
+  const field = new GrassField({ species: fixture.species, view, budgetMs: Infinity, workers: 0 });
+  field.addTile(fixture.tile);
+  await settle(field, cam);
+  const thin = field.work.thin.near;
+  expect(thin).toBeGreaterThan(0.1);
+  expect(thin).toBeLessThan(0.5);
+  const thinned = { ...view, density: view.density * thin };
+  const ours = drawn(field, fixture.eye, thinned);
+  const reference = placeGrass(fixture.tile, fixture.species, thinned, fixture.eye);
+  let missing = 0;
+  for (const b of reference) {
+    if (!ours.has(`${b.species},${Math.fround(b.root[0])},${Math.fround(b.root[2])}`)) missing++;
+  }
+  console.log(JSON.stringify({ thin, reference: reference.length, ours: ours.size, missing }));
+  expect(reference.length).toBeGreaterThan(50);
+  expect(missing * 1000).toBeLessThanOrEqual(reference.length * 5);
+  expect(Math.abs(ours.size - (reference.length - missing)) * 1000).toBeLessThanOrEqual(reference.length * 5);
+  field.dispose();
+});
 
 test('the workers draw what the main thread draws', async () => {
   const view = { ...fixture.view, maxBlades: 1e9 };
