@@ -303,7 +303,7 @@ impl ClusteredPipelines {
             bind_group_layouts: &[
                 Some(&renderer.frame_layout),
                 Some(&renderer.water_lighting_layout),
-                Some(&renderer.material_layout),
+                Some(&renderer.water_material_layout),
                 Some(&layout),
             ],
             immediate_size: 0,

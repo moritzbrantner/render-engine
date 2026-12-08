@@ -584,9 +584,10 @@ impl Renderer {
                 label: Some("water lighting"),
                 entries: &water_lighting_entries(&lighting_entries),
             });
-        // A material: its uniform, then six texture/sampler pairs (base colour, emissive,
-        // metallic-roughness, occlusion, normal map, wear mask). The vertex stage reads the
-        // uniform for the wind (#273).
+        // A material: its uniform, then eight texture/sampler pairs (base colour, emissive,
+        // metallic-roughness, occlusion, normal map, wear mask, detail normal and surface mask,
+        // #314). The vertex stage reads the uniform for the wind (#273). Water materials hold
+        // the first six only (`water_material_layout`).
         let mut material_entries = vec![wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -597,7 +598,7 @@ impl Renderer {
             },
             count: None,
         }];
-        for i in 0..6 {
+        for i in 0..crate::world::MATERIAL_TEXTURES as u32 {
             material_entries.push(wgpu::BindGroupLayoutEntry {
                 binding: 1 + 2 * i,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -619,6 +620,11 @@ impl Renderer {
             label: Some("material"),
             entries: &material_entries,
         });
+        let water_material_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("water material"),
+                entries: &material_entries[..1 + 2 * crate::world::WATER_MATERIAL_TEXTURES],
+            });
         // A shadow pass picks its view's matrix through a dynamic offset.
         let shadow_view_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -681,7 +687,7 @@ impl Renderer {
                 bind_group_layouts: &[
                     Some(&frame_layout),
                     Some(&water_lighting_layout),
-                    Some(&material_layout),
+                    Some(&water_material_layout),
                 ],
                 immediate_size: 0,
             });
@@ -884,6 +890,7 @@ impl Renderer {
             lighting_layout,
             water_lighting_layout,
             material_layout,
+            water_material_layout,
             tonemap_layout,
             blit_layout,
             blit_pipeline,

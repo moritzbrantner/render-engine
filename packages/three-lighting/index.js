@@ -61,6 +61,7 @@ import { ShadowCulling } from './culling.js';
 import { FrameBlock, frameBlockBytes } from './frame-block.js';
 import { PassLists } from './pass-lists.js';
 import { WEAR_KINDS } from './wear.js';
+import { resolveSurfaceDetail } from './surface-detail.js';
 import { DEFAULT_COLOR_GRADING, gradingFlags, resolveColorGrading, whiteBalance } from './grading.js';
 import { resolveWind, windFrameFields, windMaterialFields } from './wind.js';
 import { heightFogFrameFields } from './height-fog.js';
@@ -98,6 +99,7 @@ export { NO_SKY_REUSE } from './sky.js';
 export * from './backend.js';
 export * from './particles.js';
 export * from './wear.js';
+export * from './surface-detail.js';
 export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
@@ -698,6 +700,10 @@ export class LitMaterial extends ShaderMaterial {
     wind = null,
     translucency = null,
     cardFade = null,
+    detailNormal = null,
+    moss = null,
+    wetness = null,
+    surfaceMaskTexture = null,
   } = {}) {
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     if (!BACK_FACE_NORMALS.includes(backFaceNormals)) throw new Error(`unknown backFaceNormals ${backFaceNormals}`);
@@ -741,6 +747,9 @@ export class LitMaterial extends ShaderMaterial {
     const cutOut = alphaMode === 'mask' || alphaMode === 'alphaToCoverage';
     const cardFaded = cardFade && cutOut ? Object.freeze(clampCardFade({ ...FOLIAGE_CARD_FADE, ...(cardFade === true ? {} : cardFade) })) : null;
     if (cardFaded) defines.LIT_CARD_FADE = '';
+    // Detail normals, moss and wetness (#314); lit materials only.
+    const surface = resolveSurfaceDetail(unlit ? {} : { detailNormal, moss, wetness, surfaceMaskTexture });
+    Object.assign(defines, surface.defines);
     const sampled = resolveSampling(sampling);
     if (sampled) Object.assign(defines, samplingDefines(sampled));
     const samplingUniforms = sampled
@@ -784,6 +793,7 @@ export class LitMaterial extends ShaderMaterial {
             }
           : {}),
         ...(cardFaded ? { cardFade: { value: new Vector2(cardFaded.start, cardFaded.end) } } : {}),
+        ...surface.uniforms,
         ...frameUniforms(),
       },
       defines,
@@ -811,6 +821,9 @@ export class LitMaterial extends ShaderMaterial {
     this.wind = plant;
     this.translucency = translucent;
     this.cardFade = cardFaded;
+    this.detailNormal = surface.detailNormal;
+    this.moss = surface.moss;
+    this.wetness = surface.wetness;
   }
 
   /**

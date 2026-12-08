@@ -262,7 +262,7 @@ struct Object {
 }
 
 enum Material {
-    Lit(StandardMaterial),
+    Lit(Box<StandardMaterial>),
     Water(WaterMaterial),
 }
 
@@ -463,15 +463,15 @@ fn main() {
     let mut world = World::new(gpu.renderer());
     let texture = world.add_texture(&gravel_texture);
     let materials = vec![
-        Material::Lit(StandardMaterial {
+        Material::Lit(Box::new(StandardMaterial {
             base_color_texture: Some(texture),
             perceptual_roughness: 0.85,
             ..StandardMaterial::default()
-        }),
-        Material::Lit(StandardMaterial {
+        })),
+        Material::Lit(Box::new(StandardMaterial {
             perceptual_roughness: 0.7,
             ..StandardMaterial::color(Vec3::new(0.32, 0.31, 0.29))
-        }),
+        })),
         // A clear woodland stream: a little tannin (blue absorbed too), a slight current-driven
         // chop, following the ribbon's UVs downstream.
         Material::Water(WaterMaterial {

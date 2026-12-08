@@ -200,6 +200,17 @@ struct Material {
     // Foliage translucency (#274): diffuse transmission (0 without), thickness (m), forward
     // scatter, its exponent.
     translucency: vec4<f32>,
+    // Surface detail (#314, `surface_detail`): `MATERIAL_DETAIL_NORMAL`'s repeats per base
+    // repeat, strength, fade start and end (m); `MATERIAL_MOSS`'s albedo and roughness, then
+    // facing, softness, amount, flatten; `MATERIAL_WETNESS`'s amount, darkening, roughness, and
+    // `MATERIAL_WET_HEIGHT`'s level and fade (m); the moss's and wetness's mask sources
+    // (`surface_mask`).
+    detail: vec4<f32>,
+    moss_color: vec4<f32>,
+    moss: vec4<f32>,
+    wetness: vec4<f32>,
+    wet_height: vec4<f32>,
+    surface_masks: vec4<u32>,
 }
 
 const MATERIAL_BASE_COLOR_TEXTURE: u32 = 1u;
@@ -260,6 +271,11 @@ const MATERIAL_CARD_FADE: u32 = 524288u;
 @group(2) @binding(10) var normal_map_sampler: sampler;
 @group(2) @binding(11) var wear_mask: texture_2d<f32>;
 @group(2) @binding(12) var wear_mask_sampler: sampler;
+// Lit materials only (#314; a water material's group stops before them).
+@group(2) @binding(13) var detail_normal_texture: texture_2d<f32>;
+@group(2) @binding(14) var detail_normal_sampler: sampler;
+@group(2) @binding(15) var surface_mask_texture: texture_2d<f32>;
+@group(2) @binding(16) var surface_mask_sampler: sampler;
 
 struct VertexIn {
     @builtin(instance_index) instance: u32,
@@ -1488,6 +1504,23 @@ fn sampling_projection(
     return acc;
 }
 
+// A world mapping's weight per projection at the unit vertex normal `n`: a planar mapping's axis,
+// or triplanar's three by the normal (those under `skip_below` dropped).
+fn sampling_weights(n: vec3<f32>) -> vec3<f32> {
+    let bits = material.sampling_mode.x;
+    var projections: vec3<f32>;
+    if ((bits & 3u) == SAMPLING_PLANAR) {
+        let axis = (bits >> 2u) & 3u;
+        projections = vec3(f32(axis == 0u), f32(axis == 1u), f32(axis == 2u));
+    } else {
+        projections = pow(abs(n), vec3(material.sampling[1].y));
+        projections /= max(projections.x + projections.y + projections.z, 1e-20);
+        projections = select(vec3(0.0), projections, projections >= vec3(material.sampling[1].z));
+        projections /= max(projections.x + projections.y + projections.z, 1e-20);
+    }
+    return projections;
+}
+
 // Every map through the material's sampling (only the base colour with `base_only`, for the
 // cut-outs). Called in uniform control flow: it takes screen derivatives.
 fn sampling_maps(world: vec3<f32>, vertex_normal: vec3<f32>, uv0: vec2<f32>, base_only: bool) -> SampledMaps {
@@ -1502,18 +1535,7 @@ fn sampling_maps(world: vec3<f32>, vertex_normal: vec3<f32>, uv0: vec2<f32>, bas
         return sampling_projection(uv0, duvx, duvy, 0u, base_only);
     }
     let n = vertex_normal * inverseSqrt(max(dot(vertex_normal, vertex_normal), 1e-20));
-    // A planar mapping's axis, or triplanar's three by the normal (those under `skip_below`
-    // dropped).
-    var projections: vec3<f32>;
-    if (mapping == SAMPLING_PLANAR) {
-        let axis = (bits >> 2u) & 3u;
-        projections = vec3(f32(axis == 0u), f32(axis == 1u), f32(axis == 2u));
-    } else {
-        projections = pow(abs(n), vec3(material.sampling[1].y));
-        projections /= max(projections.x + projections.y + projections.z, 1e-20);
-        projections = select(vec3(0.0), projections, projections >= vec3(material.sampling[1].z));
-        projections /= max(projections.x + projections.y + projections.z, 1e-20);
-    }
+    let projections = sampling_weights(n);
     var maps: SampledMaps;
     for (var p = 0u; p < 3u; p++) {
         let weight = projections[p];
@@ -1704,6 +1726,155 @@ fn apply_wear(m: ptr<function, MaterialSample>, in: VertexOut) {
         (*m).perceptual_roughness = clamp((*m).perceptual_roughness + 0.1 * moss, 0.0, 1.0);
     }
     (*m).base_color = vec4(base, (*m).base_color.a);
+}
+
+// ---------------------------------------------------------------- surface detail (#314)
+
+// `material::DetailNormal`, `Moss` and `Wetness`: a tiling detail normal map's slopes added to
+// the shading normal (a UDN blend) and fading out with distance, moss where the shading normal
+// faces up, and wet darkening and smoothing. `world.rs` fills `Material::detail` to
+// `surface_masks`; three-lighting's `surfaceDetail` computes the same.
+const MATERIAL_DETAIL_NORMAL: u32 = 2097152u;
+const MATERIAL_MOSS: u32 = 4194304u;
+const MATERIAL_WETNESS: u32 = 8388608u;
+const MATERIAL_WET_HEIGHT: u32 = 16777216u;
+// Any of the three.
+const MATERIAL_SURFACE_DETAIL: u32 = 14680064u;
+
+// A moss or wetness mask (`material::SurfaceMask`): 1 without one, else a channel of the surface
+// mask's texel (sources 1–4) or of the vertex colour (5–8).
+fn surface_mask(source: u32, texel: vec4<f32>, color: vec4<f32>) -> f32 {
+    if (source == 0u) {
+        return 1.0;
+    }
+    if (source <= 4u) {
+        return texel[source - 1u];
+    }
+    return color[(source - 5u) & 3u];
+}
+
+// `v` along the surface at the unit normal `N`, normalised (zero where it has no such part).
+fn surface_tangent(v: vec3<f32>, N: vec3<f32>) -> vec3<f32> {
+    let t = v - N * dot(N, v);
+    return t * inverseSqrt(max(dot(t, t), 1e-12));
+}
+
+// The detail normal map's slopes in the world along the surface at `N`, at full strength: at
+// TEXCOORD_0 along the mesh's tangents (on a mesh without, Schüler's cotangent frame from the
+// UVs' screen derivatives) or, world-mapped, along each projection's u and v like the material's
+// own maps. `flip`: a back face whose tangent-space normals flip. Explicit gradients (`dw*`,
+// `duv*`, taken by the caller in uniform control flow), so the distance fade may skip the reads.
+fn detail_slope(
+    in: VertexOut,
+    N: vec3<f32>,
+    world_normal: vec3<f32>,
+    flip: bool,
+    world_mapped: bool,
+    dwx: vec3<f32>,
+    dwy: vec3<f32>,
+    duvx: vec2<f32>,
+    duvy: vec2<f32>,
+) -> vec3<f32> {
+    let scale = material.detail.x;
+    if (world_mapped) {
+        let per = scale / material.sampling[0].x;
+        let projections = sampling_weights(in.normal * inverseSqrt(max(dot(in.normal, in.normal), 1e-20)));
+        var slope = vec3(0.0);
+        for (var p = 0u; p < 3u; p++) {
+            let weight = projections[p];
+            if (weight <= 0.0) {
+                continue;
+            }
+            let t = textureSampleGrad(
+                detail_normal_texture,
+                detail_normal_sampler,
+                sampling_project(in.world, p) * per,
+                sampling_project(dwx, p) * per,
+                sampling_project(dwy, p) * per,
+            ).xy * 2.0 - 1.0;
+            let axes = sampling_axes(p);
+            slope += weight * (t.x * surface_tangent(axes[0], N) + t.y * surface_tangent(axes[1], N));
+        }
+        return slope;
+    }
+    var t = textureSampleGrad(
+        detail_normal_texture,
+        detail_normal_sampler,
+        in.uv * scale,
+        duvx * scale,
+        duvy * scale,
+    ).xy * 2.0 - 1.0;
+    if (flip) {
+        t = -t;
+    }
+    var T: vec3<f32>;
+    var B: vec3<f32>;
+    if (instances[in.instance].flags.x != 0u) {
+        T = in.tangent.xyz;
+        B = in.tangent.w * cross(world_normal, T);
+    } else {
+        // Around the authored normal: a flipped back face negates `t` instead.
+        let dp2perp = cross(dwy, in.normal);
+        let dp1perp = cross(in.normal, dwx);
+        T = dp2perp * duvx.x + dp1perp * duvy.x;
+        B = dp2perp * duvx.y + dp1perp * duvy.y;
+    }
+    return t.x * surface_tangent(T, N) + t.y * surface_tangent(B, N);
+}
+
+// Surface detail on a lit fragment's material `m` and shading normal `N_in` (unit), before
+// specular anti-aliasing: moss where `N_in` faces up, smoothing the relief under it; the detail
+// normal faded by the distance from the camera; then wetness. Returns the shading normal. Called
+// in uniform control flow: it takes screen derivatives.
+fn surface_detail(
+    in: VertexOut,
+    m: ptr<function, MaterialSample>,
+    N_in: vec3<f32>,
+    world_normal: vec3<f32>,
+    flip: bool,
+) -> vec3<f32> {
+    let dwx = dpdx(in.world);
+    let dwy = dpdy(in.world);
+    let duvx = dpdx(in.uv);
+    let duvy = dpdy(in.uv);
+    let masks = material.surface_masks;
+    var texel = vec4(1.0);
+    if ((masks.x - 1u) < 4u || (masks.y - 1u) < 4u) {
+        texel = textureSampleGrad(surface_mask_texture, surface_mask_sampler, in.uv, duvx, duvy);
+    }
+    var N = N_in;
+    var relief = 1.0;
+    if ((material.flags & MATERIAL_MOSS) != 0u) {
+        let moss = material.moss;
+        let w = smoothstep(moss.x - moss.y, moss.x + moss.y, N.y) * moss.z
+            * surface_mask(masks.x, texel, in.color);
+        (*m).base_color = vec4(mix((*m).base_color.rgb, material.moss_color.rgb, w), (*m).base_color.a);
+        (*m).perceptual_roughness = mix((*m).perceptual_roughness, material.moss_color.w, w);
+        (*m).metallic *= 1.0 - w;
+        // Moss fills the relief: the normal towards the vertex normal on its side, the detail away.
+        relief = 1.0 - w * moss.w;
+        let vertex = normalize(world_normal);
+        N = normalize(mix(select(-vertex, vertex, dot(N, vertex) >= 0.0), N, relief));
+    }
+    if ((material.flags & MATERIAL_DETAIL_NORMAL) != 0u) {
+        let fade = 1.0 - smoothstep(material.detail.z, material.detail.w, distance(frame.eye.xyz, in.world));
+        let strength = material.detail.y * fade * relief;
+        if (strength > 0.0) {
+            let slope = detail_slope(in, N, world_normal, flip, (*m).world_mapped, dwx, dwy, duvx, duvy);
+            N = normalize(N + strength * slope);
+        }
+    }
+    if ((material.flags & MATERIAL_WETNESS) != 0u) {
+        var wet = material.wetness.x * surface_mask(masks.y, texel, in.color);
+        if ((material.flags & MATERIAL_WET_HEIGHT) != 0u) {
+            let level = material.wet_height.x;
+            wet *= 1.0 - smoothstep(level, level + material.wet_height.y, in.world.y);
+        }
+        (*m).base_color = vec4((*m).base_color.rgb * (1.0 - material.wetness.y * wet), (*m).base_color.a);
+        let r = (*m).perceptual_roughness;
+        (*m).perceptual_roughness = mix(r, min(r, material.wetness.z), wet);
+    }
+    return N;
 }
 
 // Opaque and blended materials.
@@ -1922,6 +2093,10 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
             N = normalize(Nt.x * T + Nt.y * B + Nt.z * world_normal);
         }
         var shaded = m;
+        // Detail normals, moss and wetness (#314).
+        if ((material.flags & MATERIAL_SURFACE_DETAIL) != 0u) {
+            N = surface_detail(in, &shaded, N, world_normal, facing.flip_tangent_space);
+        }
         if ((material.flags & MATERIAL_SPECULAR_AA) != 0u) {
             shaded.perceptual_roughness = specular_anti_aliasing_roughness(m.perceptual_roughness, N);
         }

@@ -174,6 +174,178 @@ pub struct StandardMaterial {
     /// (#299; `None`, the default, draws them whole): leaf and grass cards then never show as
     /// hard slivers and lines.
     pub card_fade: Option<CardFade>,
+    /// A second, tiling normal map over the shading normal for fine relief up close (#314;
+    /// `None`, the default, shades as without): bark grain, stone pitting and ground grit from
+    /// the shader rather than from geometry or albedo speckle.
+    pub detail_normal: Option<DetailNormal>,
+    /// Moss on up-facing surfaces (#314; `None`, the default, shades as without).
+    pub moss: Option<Moss>,
+    /// Wet surfaces: darker albedo, smoother (#314; `None`, the default, shades as without).
+    pub wetness: Option<Wetness>,
+    /// The mask [`Moss`] and [`Wetness`] read with [`SurfaceMask::Texture`] (#314), as data
+    /// (`Rgba8Unorm`), sampled at `TEXCOORD_0`; one texture whose channels the two share.
+    pub surface_mask_texture: Option<TextureId>,
+}
+
+/// A tiling detail normal map (#314): a tangent-space normal map (OpenGL convention, +Y up,
+/// `Rgba8Unorm`, repeating) blended over the material's shading normal (its normal map's or the
+/// vertex normal) by adding its slopes (a UDN blend), fading out with distance so far surfaces
+/// pay no visible cost and do not shimmer. It is read where the material's other maps are:
+/// `TEXCOORD_0` × `uv_scale` along the mesh's tangents (or, on a mesh without, a frame from the
+/// UVs' screen derivatives), or a world-mapped [`Sampling`]'s planar or triplanar projections ×
+/// `uv_scale`, without hex tiling. The SSAO prepass keeps the normal without it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DetailNormal {
+    pub texture: TextureId,
+    /// Repeats of the detail map per repeat of the material's own maps (per UV unit, or per
+    /// world-mapped tile).
+    pub uv_scale: f32,
+    /// Scales the detail's slopes: 0 none, 1 as authored.
+    pub strength: f32,
+    /// Distance from the camera (m) at which the detail starts to fade.
+    pub fade_start: f32,
+    /// Distance (m) beyond which it is gone and not sampled.
+    pub fade_end: f32,
+}
+
+impl DetailNormal {
+    /// A detail map repeating `uv_scale` times per base repeat at full strength, fading out
+    /// between 8 and 24 m.
+    pub fn new(texture: TextureId, uv_scale: f32) -> Self {
+        Self {
+            texture,
+            uv_scale,
+            strength: 1.0,
+            fade_start: 8.0,
+            fade_end: 24.0,
+        }
+    }
+}
+
+/// Where a moss or wetness mask comes from (#314): its value scales the effect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SurfaceMask {
+    /// No mask: 1 everywhere.
+    #[default]
+    None,
+    /// A channel of the material's [`StandardMaterial::surface_mask_texture`] (1 without one).
+    Texture(Channel),
+    /// A channel of the vertex colour (which also tints the base colour, alpha aside).
+    VertexColor(Channel),
+}
+
+/// A colour channel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Channel {
+    #[default]
+    R,
+    G,
+    B,
+    A,
+}
+
+impl SurfaceMask {
+    /// The shader's source (`lit.wgsl`'s `surface_mask`): 0 none, 1–4 the texture's R–A, 5–8 the
+    /// vertex colour's.
+    pub(crate) fn index(self, texture: bool) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Texture(_) if !texture => 0,
+            Self::Texture(c) => 1 + c as u32,
+            Self::VertexColor(c) => 5 + c as u32,
+        }
+    }
+}
+
+/// Moss (#314) where the shading normal faces up (world +Y, after the material's normal map):
+/// none while its up component is below `facing − softness`, all of `amount` above
+/// `facing + softness`, times the mask. Moss replaces the base colour and roughness, is not
+/// metallic, and smooths the relief under it by `flatten` (the normal map towards the vertex
+/// normal, the detail normal away).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moss {
+    /// Linear RGB albedo.
+    pub color: Vec3,
+    pub perceptual_roughness: f32,
+    /// How much of the up-facing surface it covers, in [0, 1].
+    pub amount: f32,
+    /// The up component (cosine of the slope) around which moss starts, in [0, 1].
+    pub facing: f32,
+    /// Half the width of the transition, in up component.
+    pub softness: f32,
+    /// How much it smooths the relief under it, in [0, 1].
+    pub flatten: f32,
+    pub mask: SurfaceMask,
+}
+
+impl Moss {
+    /// Damp forest moss: a muted olive green on tops and gentle slopes.
+    pub const FOREST: Self = Self {
+        color: Vec3::new(0.08, 0.12, 0.03),
+        perceptual_roughness: 0.9,
+        amount: 1.0,
+        facing: 0.65,
+        softness: 0.15,
+        flatten: 0.6,
+        mask: SurfaceMask::None,
+    };
+    /// Dry lichen: a pale grey-green, patchier (pair with a mask).
+    pub const LICHEN: Self = Self {
+        color: Vec3::new(0.25, 0.27, 0.18),
+        perceptual_roughness: 0.85,
+        amount: 1.0,
+        facing: 0.5,
+        softness: 0.2,
+        flatten: 0.3,
+        mask: SurfaceMask::None,
+    };
+}
+
+impl Default for Moss {
+    fn default() -> Self {
+        Self::FOREST
+    }
+}
+
+/// A wet surface (#314; Lagarde 2013, "Water drop 2b"): its albedo darkened by `darkening`
+/// and its roughness lowered towards `perceptual_roughness` (never raised), by
+/// `amount` × the mask × the height term: full below `height.level`, none `height.fade`
+/// metres above (a shore line). A rain can raise `amount` on the materials it wets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wetness {
+    /// In [0, 1].
+    pub amount: f32,
+    /// How much darker the albedo gets when fully wet, in [0, 1].
+    pub darkening: f32,
+    /// The roughness of the fully wet surface.
+    pub perceptual_roughness: f32,
+    pub mask: SurfaceMask,
+    /// Wet below a world height only (`None`: everywhere).
+    pub height: Option<WetHeight>,
+}
+
+/// Wetness by height (#314): full at and below `level` (world y, m), none `fade` metres above.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WetHeight {
+    pub level: f32,
+    pub fade: f32,
+}
+
+impl Wetness {
+    /// Rain-soaked stone, bark or ground.
+    pub const SOAKED: Self = Self {
+        amount: 1.0,
+        darkening: 0.45,
+        perceptual_roughness: 0.15,
+        mask: SurfaceMask::None,
+        height: None,
+    };
+}
+
+impl Default for Wetness {
+    fn default() -> Self {
+        Self::SOAKED
+    }
 }
 
 /// The edge-on card fade (#299, kodiakwhale's view-angle fade for foliage cards): a cut-out
@@ -734,6 +906,10 @@ impl Default for StandardMaterial {
             wind: None,
             translucency: None,
             card_fade: None,
+            detail_normal: None,
+            moss: None,
+            wetness: None,
+            surface_mask_texture: None,
         }
     }
 }

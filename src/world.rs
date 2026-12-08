@@ -288,7 +288,24 @@ pub(crate) mod flags {
     pub const CARD_FADE: u32 = 1 << 19;
     /// The wind's branch and leaf weights come from their own attribute, `_WIND` (#312).
     pub const WIND_ATTRIBUTE: u32 = 1 << 20;
+    /// A [`DetailNormal`](crate::material::DetailNormal) (#314): `MaterialUniform::detail`.
+    pub const DETAIL_NORMAL: u32 = 1 << 21;
+    /// [`Moss`](crate::material::Moss) (#314): `MaterialUniform::moss_color`, `moss`.
+    pub const MOSS: u32 = 1 << 22;
+    /// [`Wetness`](crate::material::Wetness) (#314): `MaterialUniform::wetness`.
+    pub const WETNESS: u32 = 1 << 23;
+    /// Its [`WetHeight`](crate::material::WetHeight): `MaterialUniform::wet_height`.
+    pub const WET_HEIGHT: u32 = 1 << 24;
 }
+
+/// Texture slots a lit material's bind group holds (base colour, emissive, metallic-roughness,
+/// occlusion, normal map, wear mask, detail normal and surface mask, #314), each with its
+/// sampler.
+pub(crate) const MATERIAL_TEXTURES: usize = 8;
+/// The first slots, which a water material's group holds: the water part's lighting group
+/// already reads the scene's depth, colour and reflections, and a stage holds at most 16
+/// sampled textures.
+pub(crate) const WATER_MATERIAL_TEXTURES: usize = 6;
 
 /// `MaterialUniform::sampling_mode.x` (mirrored in `lit.wgsl`'s `SAMPLING_*`): the mapping in
 /// bits 0–1, the planar axis in 2–3, hex tiling in 4, its rotation in 5–6, its weight in 7 and
@@ -418,6 +435,19 @@ struct MaterialUniform {
     /// The [`Translucency`](crate::material::Translucency) (#274; zero without): diffuse
     /// transmission, thickness, forward scatter, its exponent.
     translucency: Vec4,
+    /// The [`DetailNormal`](crate::material::DetailNormal) (#314; zero without): repeats per
+    /// base repeat, strength, fade start and end (m).
+    detail: Vec4,
+    /// The [`Moss`](crate::material::Moss) (#314; zero without): rgb albedo, w roughness;
+    /// facing, softness, amount, flatten.
+    moss_color: Vec4,
+    moss: Vec4,
+    /// The [`Wetness`](crate::material::Wetness) (#314; zero without): amount, darkening,
+    /// roughness; its height's level (m) and fade (m).
+    wetness: Vec4,
+    wet_height: Vec4,
+    /// The moss's and the wetness's [`SurfaceMask`](crate::material::SurfaceMask) sources.
+    surface_masks: [u32; 4],
 }
 
 /// The reflectance that gives water's F0: (1.333 − 1)² / (1.333 + 1)² ≈ 0.02 = 0.16 · r².
@@ -510,7 +540,7 @@ pub(crate) struct GpuMaterial {
     /// textures stay the same.
     uniform: wgpu::Buffer,
     /// [`GpuTexture::serial`] of each texture slot the bind group holds.
-    textures: [u64; 6],
+    textures: [u64; MATERIAL_TEXTURES],
     /// The [`World`] tick of its last build or rewrite, like [`GpuMesh::changed`].
     pub changed: u64,
 }
@@ -558,6 +588,8 @@ pub struct World {
     device: wgpu::Device,
     queue: wgpu::Queue,
     material_layout: wgpu::BindGroupLayout,
+    /// Water materials' (#314): without the slots past [`WATER_MATERIAL_TEXTURES`].
+    water_material_layout: wgpu::BindGroupLayout,
     particle_layout: wgpu::BindGroupLayout,
     /// Bound for every texture slot a material leaves empty (the shader skips it).
     white: GpuTexture,
@@ -663,6 +695,7 @@ impl World {
         );
         Self {
             material_layout: renderer.material_layout().clone(),
+            water_material_layout: renderer.water_material_layout().clone(),
             cut_tables: crate::cut_tables::CutTables::new(renderer.device()),
             particle_layout,
             device,
@@ -1163,7 +1196,7 @@ impl World {
                 continue;
             }
             let (_, textures) = self.material_uniform(&gpu.material, None);
-            let group = self.material_group(&gpu.uniform, &textures);
+            let group = self.material_group(&gpu.uniform, &textures, gpu.water);
             self.work.material_builds += 1;
             let gpu = self.materials.items[i].as_mut().unwrap();
             gpu.group = group;
@@ -1548,13 +1581,21 @@ impl World {
     fn material_group(
         &self,
         uniform: &wgpu::Buffer,
-        textures: &[&GpuTexture; 6],
+        textures: &[&GpuTexture; MATERIAL_TEXTURES],
+        water: bool,
     ) -> wgpu::BindGroup {
         let mut entries = vec![wgpu::BindGroupEntry {
             binding: 0,
             resource: uniform.as_entire_binding(),
         }];
-        for (i, t) in textures.iter().enumerate() {
+        // A water material's layout holds the first slots only: the water part already reads
+        // the scene's depth, colour and reflections (#314).
+        let slots = if water {
+            WATER_MATERIAL_TEXTURES
+        } else {
+            MATERIAL_TEXTURES
+        };
+        for (i, t) in textures[..slots].iter().enumerate() {
             entries.push(wgpu::BindGroupEntry {
                 binding: 1 + 2 * i as u32,
                 resource: wgpu::BindingResource::TextureView(&t.view),
@@ -1566,7 +1607,11 @@ impl World {
         }
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("material"),
-            layout: &self.material_layout,
+            layout: if water {
+                &self.water_material_layout
+            } else {
+                &self.material_layout
+            },
             entries: &entries,
         })
     }
@@ -1584,7 +1629,7 @@ impl World {
             bytemuck::bytes_of(&uniform),
             wgpu::BufferUsages::UNIFORM,
         );
-        let group = self.material_group(&uniform, &textures);
+        let group = self.material_group(&uniform, &textures, water.is_some());
         GpuMaterial {
             material: *m,
             water: water.is_some(),
@@ -1600,7 +1645,7 @@ impl World {
         &self,
         m: &StandardMaterial,
         water: Option<&WaterMaterial>,
-    ) -> (MaterialUniform, [&GpuTexture; 6]) {
+    ) -> (MaterialUniform, [&GpuTexture; MATERIAL_TEXTURES]) {
         let mut f = 0;
         let mut slot = |texture: Option<TextureId>, flag: u32| match texture {
             Some(id) => {
@@ -1621,6 +1666,14 @@ impl World {
             slot(m.occlusion_texture, flags::OCCLUSION_TEXTURE),
             slot(m.normal_map_texture, flags::NORMAL_MAP),
             slot(m.wear.map(|w| w.mask), flags::WEAR),
+            // Lit materials only (#314): a water material's group holds the slots before these.
+            slot(
+                m.detail_normal
+                    .filter(|d| water.is_none() && d.strength > 0.0)
+                    .map(|d| d.texture),
+                flags::DETAIL_NORMAL,
+            ),
+            slot(m.surface_mask_texture.filter(|_| water.is_none()), 0),
         ];
         if m.double_sided {
             f |= flags::DOUBLE_SIDED;
@@ -1671,6 +1724,35 @@ impl World {
                 0.5
             }
         };
+        // Surface detail (#314): the detail normal's flag came with its slot.
+        let detail = m
+            .detail_normal
+            .filter(|_| f & flags::DETAIL_NORMAL != 0)
+            .map_or(Vec4::ZERO, |d| {
+                let start = d.fade_start.max(0.0);
+                Vec4::new(
+                    d.uv_scale.max(1e-4),
+                    d.strength.max(0.0),
+                    start,
+                    d.fade_end.max(start + 1e-3),
+                )
+            });
+        let mask_texture = m.surface_mask_texture.is_some();
+        let moss = m
+            .moss
+            .filter(|s| water.is_none() && s.amount > 0.0 && !s.amount.is_nan());
+        if moss.is_some() {
+            f |= flags::MOSS;
+        }
+        let wetness = m
+            .wetness
+            .filter(|w| water.is_none() && w.amount > 0.0 && !w.amount.is_nan());
+        if let Some(w) = wetness {
+            f |= flags::WETNESS;
+            if w.height.is_some() {
+                f |= flags::WET_HEIGHT;
+            }
+        }
         // The edge-on card fade (#299): cut-out cards only.
         let card_fade = m
             .card_fade
@@ -1753,6 +1835,37 @@ impl World {
                         t.forward_scatter_exponent.max(1.0),
                     )
                 }),
+            detail,
+            moss_color: moss.map_or(Vec4::ZERO, |s| {
+                s.color
+                    .max(Vec3::ZERO)
+                    .extend(s.perceptual_roughness.clamp(0.0, 1.0))
+            }),
+            moss: moss.map_or(Vec4::ZERO, |s| {
+                Vec4::new(
+                    s.facing.clamp(-1.0, 1.0),
+                    s.softness.max(1e-3),
+                    s.amount.min(1.0),
+                    s.flatten.clamp(0.0, 1.0),
+                )
+            }),
+            wetness: wetness.map_or(Vec4::ZERO, |w| {
+                Vec4::new(
+                    w.amount.min(1.0),
+                    w.darkening.clamp(0.0, 1.0),
+                    w.perceptual_roughness.clamp(0.0, 1.0),
+                    0.0,
+                )
+            }),
+            wet_height: wetness.and_then(|w| w.height).map_or(Vec4::ZERO, |h| {
+                Vec4::new(h.level, h.fade.max(1e-3), 0.0, 0.0)
+            }),
+            surface_masks: [
+                moss.map_or(0, |s| s.mask.index(mask_texture)),
+                wetness.map_or(0, |w| w.mask.index(mask_texture)),
+                0,
+                0,
+            ],
         };
         (uniform, textures)
     }
