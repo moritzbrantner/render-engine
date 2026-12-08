@@ -178,7 +178,8 @@ vec3 detailSlope(vec3 N, vec3 worldNormal, bool flip, vec3 dwx, vec3 dwy, vec2 d
         float weight = projections[p];
         if (weight <= 0.0) continue;
         vec2 t = textureGrad(detailNormalTexture, samplingProject(vWorld, p) * per, samplingProject(dwx, p) * per, samplingProject(dwy, p) * per).xy * 2.0 - 1.0;
-        slope += weight * (t.x * surfaceTangent(samplingAxisU(p), N) + t.y * surfaceTangent(samplingAxisV(p), N));
+        // The map's +Y towards decreasing v (render-engine #355).
+        slope += weight * (t.x * surfaceTangent(samplingAxisU(p), N) - t.y * surfaceTangent(samplingAxisV(p), N));
     }
     return slope;
 #else
@@ -193,8 +194,12 @@ vec3 detailSlope(vec3 N, vec3 worldNormal, bool flip, vec3 dwx, vec3 dwy, vec2 d
         // Schüler's cotangent frame around the authored normal.
         vec3 dp2perp = cross(dwy, vNormal);
         vec3 dp1perp = cross(vNormal, dwx);
-        T = dp2perp * duvx.x + dp1perp * duvy.x;
-        B = dp2perp * duvx.y + dp1perp * duvy.y;
+        // The UV gradients times the screen's handedness about the normal (positive on a front
+        // face with WebGL's y up): by its sign, T towards increasing u on either face and B
+        // towards decreasing v, glTF's bitangent (render-engine #355).
+        float handedness = dot(vNormal, cross(dwx, dwy)) < 0.0 ? -1.0 : 1.0;
+        T = handedness * (dp2perp * duvx.x + dp1perp * duvy.x);
+        B = -handedness * (dp2perp * duvx.y + dp1perp * duvy.y);
     }
     return t.x * surfaceTangent(T, N) + t.y * surfaceTangent(B, N);
 #endif

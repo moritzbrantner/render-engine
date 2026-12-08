@@ -1610,8 +1610,9 @@ fn sampling_maps(world: vec3<f32>, vertex_normal: vec3<f32>, uv0: vec2<f32>, bas
         let axes = sampling_axes(p);
         let T = axes[0] - n * dot(n, axes[0]);
         let B = axes[1] - n * dot(n, axes[1]);
+        // glTF's frame (#355): the map's +Y is the image's up, towards decreasing v.
         maps.Nw += weight * (one.Nt.x * T * inverseSqrt(max(dot(T, T), 1e-12))
-            + one.Nt.y * B * inverseSqrt(max(dot(B, B), 1e-12)));
+            - one.Nt.y * B * inverseSqrt(max(dot(B, B), 1e-12)));
         maps.Nt.z += weight * one.Nt.z;
     }
     return maps;
@@ -1877,7 +1878,8 @@ fn detail_slope(
                 sampling_project(dwy, p) * per,
             ).xy * 2.0 - 1.0;
             let axes = sampling_axes(p);
-            slope += weight * (t.x * surface_tangent(axes[0], N) + t.y * surface_tangent(axes[1], N));
+            // The map's +Y towards decreasing v, as glTF's frame (#355).
+            slope += weight * (t.x * surface_tangent(axes[0], N) - t.y * surface_tangent(axes[1], N));
         }
         return slope;
     }
@@ -1897,11 +1899,16 @@ fn detail_slope(
         T = in.tangent.xyz;
         B = in.tangent.w * cross(world_normal, T);
     } else {
-        // Around the authored normal: a flipped back face negates `t` instead.
+        // Around the authored normal: a flipped back face negates `t` instead. Schüler's frame
+        // is the UV gradients times the screen's handedness about the normal (negative on a
+        // front face with WebGPU's y down, positive on a back face); by its sign, T is towards
+        // increasing u on either face and B towards decreasing v, the image's up, as glTF's
+        // bitangent (#355).
         let dp2perp = cross(dwy, in.normal);
         let dp1perp = cross(in.normal, dwx);
-        T = dp2perp * duvx.x + dp1perp * duvy.x;
-        B = dp2perp * duvx.y + dp1perp * duvy.y;
+        let handedness = select(1.0, -1.0, dot(in.normal, cross(dwx, dwy)) < 0.0);
+        T = handedness * (dp2perp * duvx.x + dp1perp * duvy.x);
+        B = -handedness * (dp2perp * duvx.y + dp1perp * duvy.y);
     }
     return t.x * surface_tangent(T, N) + t.y * surface_tangent(B, N);
 }

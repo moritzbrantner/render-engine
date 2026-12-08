@@ -2,7 +2,8 @@
 // #314), as its tests/surface_detail.rs checks: in headless Chromium (SwiftShader) a detail normal
 // beyond its fade and wetness above its height draw exactly as without; up close the detail adds
 // relief (along tangents, along the UVs' cotangent frame, world-mapped); moss settles where its
-// mask allows on up-facing ground, not on a wall; wetness darkens.
+// mask allows on up-facing ground, not on a wall; wetness darkens; a map's +X tilts towards
+// increasing u and its +Y towards decreasing v in all three frames (glTF's, #355).
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
@@ -88,8 +89,15 @@ const page = String.raw`<!doctype html>
     const front = new THREE.PerspectiveCamera(30, 1, 0.05, 100);
     front.position.set(0, 0, 3);
     front.lookAt(0, 0, 0);
-    const frame = (geometry, material, camera = down, wall = false) => {
-      lighting.sun = { direction: wall ? [-0.3, -0.2, -1] : [-1, -0.5, 0.2], color: [1, 1, 1], illuminance: 20000, shadows: null };
+    // The engine test's ground: u along +x and v along +z, with glTF's tangent sign for them.
+    const gltfGround = (tangents) => {
+      const g = ground(tangents);
+      const [p, uv] = [g.attributes.position, g.attributes.uv];
+      for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / 4 + 0.5, p.getZ(i) / 4 + 0.5);
+      return g;
+    };
+    const frame = (geometry, material, camera = down, wall = false, sun = null) => {
+      lighting.sun = { direction: sun ?? (wall ? [-0.3, -0.2, -1] : [-1, -0.5, 0.2]), color: [1, 1, 1], illuminance: 20000, shadows: null };
       const scene = new THREE.Scene();
       const mesh = new THREE.Mesh(geometry, material);
       if (wall) mesh.rotation.x = Math.PI / 2;
@@ -133,8 +141,22 @@ const page = String.raw`<!doctype html>
         detail: stats(frame(g, grey({ ...extra, detailNormal: { texture: ridges, uvScale: 4 } }))).sd,
       };
     }
+    // glTF's frame (render-engine #355): a map's +X tilts towards increasing u, its +Y towards
+    // decreasing v; the sun low from +x lights the first, from −z the second.
+    const tilted = (sx, sy) => {
+      const l = Math.hypot(sx, sy, 1);
+      return dataTexture(4, () => [...[sx, sy, 1].map((c) => Math.round((c / l / 2 + 0.5) * 255)), 255]);
+    };
+    result.tilt = {};
+    for (const [axis, sun, up, down_] of [['x', [-1, -0.5, 0], tilted(0.5, 0), tilted(-0.5, 0)], ['y', [0, -0.5, 1], tilted(0, 0.5), tilted(0, -0.5)]]) {
+      for (const [name, tangents, extra] of [['tangents', true, {}], ['cotangent', false, {}], ['world', false, worldMapped]]) {
+        const g = gltfGround(tangents);
+        const mean = (texture) => stats(frame(g, grey(texture ? { ...extra, detailNormal: { texture, uvScale: 4 } } : extra), down, false, sun)).mean;
+        result.tilt[axis + ' ' + name] = { flat: mean(null), towards: mean(up), away: mean(down_) };
+      }
+    }
     const g = ground(true);
-    const mossy = grey({ moss: { mask: 'texture.r' }, surfaceMaskTexture: halfMask });
+    const mossy =grey({ moss: { mask: 'texture.r' }, surfaceMaskTexture: halfMask });
     const [withMoss, without] = [frame(g, mossy), frame(g, grey())];
     result.moss = [[0, W / 2 - 4], [W / 2 + 4, W]].map(([a, b]) => ({ with: meanColor(withMoss, a, b), without: meanColor(without, a, b) }));
     result.wall = { with: meanColor(frame(g, mossy, front, true), 0, W), without: meanColor(frame(g, grey(), front, true), 0, W) };
@@ -191,6 +213,16 @@ test.skipIf(!browser)('detail normals, moss and wetness on WebGL 2', async () =>
   }
   for (const name of ['tangents', 'cotangent', 'world']) {
     expect(r.relief[name].detail).toBeGreaterThan(r.relief[name].flat + 4);
+  }
+  for (const axis of ['x', 'y']) {
+    const reference = r.tilt[`${axis} tangents`];
+    for (const name of ['tangents', 'cotangent', 'world']) {
+      const t = r.tilt[`${axis} ${name}`];
+      expect(t.towards).toBeGreaterThan(t.flat + 8);
+      expect(t.away).toBeLessThan(t.flat - 8);
+      expect(Math.abs(t.towards - reference.towards)).toBeLessThan(1.5);
+      expect(Math.abs(t.away - reference.away)).toBeLessThan(1.5);
+    }
   }
   // One half green, the other as without (which half depends on the camera's roll).
   const greenness = (c) => c[1] - c[0];

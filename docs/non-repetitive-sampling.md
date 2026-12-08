@@ -14,7 +14,8 @@ has no counterpart.
   metres_per_tile }` (world x and z for `Y`, like a ground plane's UVs in metres) or `Triplanar {
   metres_per_tile, sharpness, skip_below }`. World mappings need neither UVs nor tangents: a normal
   map is applied in the frame of the projection's u and v on the surface (their surface gradients'
-  directions), and a world-keyed lattice is continuous across instances and terrain chunks.
+  directions; the map's +Y towards decreasing v, glTF's frame, #355), and a world-keyed lattice is
+  continuous across instances and terrain chunks.
 - **Stochastic** (`Stochastic::Hex(HexTiling)`): hex tiling (Mikkelsen 2022). Each read blends the
   copies of its triangle lattice cell's three vertices, offset and rotated by integer-only `pcg3d`
   of the vertex and the seed, weighted by the sharpened barycentric position and by each copy's
