@@ -111,6 +111,54 @@ const page = String.raw`<!doctype html>
       prepared, first, reprepared, afterChange, controlFirst, lostPrepared,
     };
   };
+
+  // #322: materials a game declares before any object draws with them (detail, moss, wetness,
+  // cut-out and blended, one instanced), then drawn on real meshes that arrive later.
+  function dressing() {
+    const data = new THREE.DataTexture(new Uint8Array(16).fill(200), 2, 2);
+    data.needsUpdate = true;
+    return [
+      new LitMaterial({
+        detailNormal: { texture: data, uvScale: 4 },
+        moss: { mask: 'texture.r' },
+        wetness: { mask: 'texture.g', height: { level: 0.25, fade: 0.3 } },
+        surfaceMaskTexture: data,
+      }),
+      new LitMaterial({ baseColorTexture: data, alphaMode: 'mask', doubleSided: true, moss: true }),
+      new LitMaterial({ alpha: 0.5, alphaMode: 'blend', wetness: true }),
+      { material: new LitMaterial({ detailNormal: { texture: data } }), instanced: true },
+    ];
+  }
+
+  function dress(scene, declared) {
+    declared.forEach((entry, i) => {
+      const material = entry.isMaterial ? entry : entry.material;
+      const box = new THREE.BoxGeometry(1, 1, 1);
+      const mesh = entry.isMaterial ? new THREE.Mesh(box, material) : new THREE.InstancedMesh(box, material, 4);
+      if (mesh.isInstancedMesh) for (let k = 0; k < 4; k++) mesh.setMatrixAt(k, new THREE.Matrix4().makeTranslation(k, 0, 0));
+      mesh.position.set(-3 + 2 * i, 0.5, 2);
+      scene.add(mesh);
+    });
+  }
+
+  window.runMaterials = async () => {
+    const { renderer, during } = counted();
+    const { scene, camera } = world();
+    const l = lighting();
+    await l.prepare(renderer, scene, camera);
+    const declared = dressing();
+    const prepared = await l.prepareMaterials(renderer, declared, camera);
+    dress(scene, declared);
+    const first = during(() => l.render(renderer, scene, camera));
+    // The control: the same dressing arriving undeclared compiles on its first frame.
+    const control = counted();
+    const other = world();
+    const controlLighting = lighting();
+    await controlLighting.prepare(control.renderer, other.scene, other.camera);
+    dress(other.scene, dressing());
+    const controlFirst = control.during(() => controlLighting.render(control.renderer, other.scene, other.camera));
+    return { error: renderer.getContext().getError(), prepared, first, controlFirst };
+  };
   window.ready = true;
 </script>`;
 
@@ -136,10 +184,11 @@ try {
   console.warn(`prepare.test.js skipped: no Playwright Chromium (${error.message.split('\n')[0]})`);
 }
 
+// Closing two tabs' GPU contexts can outlast the default 5 s hook on a loaded machine.
 afterAll(async () => {
   await browser?.close();
   server.stop(true);
-});
+}, 30_000);
 
 test.skipIf(!browser)('after Lighting.prepare the first frame creates and links no program', async () => {
   const tab = await browser.newPage();
@@ -159,4 +208,21 @@ test.skipIf(!browser)('after Lighting.prepare the first frame creates and links 
   // three's compileAsync compiles variants the frame does not draw: the frame links its own.
   expect(r.controlFirst.programs).toBeGreaterThan(0);
   expect(r.lostPrepared).toBe(0);
+}, 180_000);
+
+test.skipIf(!browser)('after Lighting.prepareMaterials declared materials arriving later compile nothing (#322)', async () => {
+  const tab = await browser.newPage();
+  const errors = [];
+  tab.on('pageerror', (e) => errors.push(e.message));
+  tab.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  await tab.waitForFunction(() => window.ready || null, null, { timeout: 60_000 });
+  const r = await tab.evaluate(() => window.runMaterials());
+  console.log(JSON.stringify(r));
+  expect(errors).toEqual([]);
+  expect(r.error).toBe(0);
+  expect(r.prepared).toBeGreaterThan(0);
+  expect(r.first).toEqual({ programs: 0, links: 0 });
+  expect(r.controlFirst.programs).toBeGreaterThan(0);
+  await tab.close();
 }, 180_000);

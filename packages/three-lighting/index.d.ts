@@ -718,5 +718,20 @@ export class Lighting {
     width?: number,
     height?: number,
   ): Promise<number>;
+  /**
+   * `prepare` for materials no object draws with yet (#322): the feature combinations a game
+   * declares ahead (detail normals, moss, wetness, alpha modes, …, such as every material of a kit
+   * still loading), compiled on stand-in meshes for every pass `render` would draw them in, so the
+   * frame that first draws them compiles and links nothing. `{ material, instanced: true }`
+   * compiles a material's `InstancedMesh` programs. Resolves to how many programs it created.
+   */
+  prepareMaterials(
+    renderer: WebGLRenderer,
+    materials: ReadonlyArray<Material | { material: Material; instanced?: boolean }>,
+    camera: PerspectiveCamera,
+    target?: WebGLRenderTarget | null,
+    width?: number,
+    height?: number,
+  ): Promise<number>;
   dispose(): void;
 }
