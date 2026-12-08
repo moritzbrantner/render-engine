@@ -206,6 +206,11 @@ pub struct StandardMaterial {
     /// The UV set `surface_mask_texture` is read at (#337): a mask baked from the source mesh
     /// (cavities, crevices) on [`UvChannel::Uv1`].
     pub surface_mask_channel: UvChannel,
+    /// The crown a tree's or bush's leaves fill (#342; `None`, the default, shades as without):
+    /// they shade as one soft mass with a lit and a shaded side, a dark interior, a sheen in the
+    /// sun and a rim that glows against a low sun, rather than as many separate sheets. Ignored
+    /// on water materials.
+    pub foliage_volume: Option<FoliageVolume>,
 }
 
 /// The UV set a texture is read at (#337; Bevy `UvChannel`, glTF `textureInfo.texCoord`): so a
@@ -223,6 +228,150 @@ pub enum UvChannel {
     Uv0,
     /// `TEXCOORD_1` ([`MeshData::uvs_1`](crate::mesh::MeshData::uvs_1)).
     Uv1,
+}
+
+/// A crown's volume (#342): the ellipsoid a tree's or bush's leaves fill, in the mesh's own frame
+/// (so it moves, turns and scales with each instance), and how it shades the leaves in it.
+///
+/// - **Crown normals.** The shading normal leans towards the ellipsoid's normal at the fragment,
+///   by a share that grows with the distance from the camera (from `near_share` at the camera to
+///   `far_share` at `far` metres): far crowns light as one mass, near leaves keep more of their
+///   own lean. A normal map's slopes stay on top as detail; back faces take the same crown normal
+///   (it is the crown's, whichever face is seen).
+/// - **Interior shade.** The indirect light (sky, environment and ambient, in front and through
+///   the leaves) falls off with the depth into the ellipsoid, to `1 − interior_shade` at its
+///   centre, on top of any occlusion the kit bakes.
+/// - **Sunlight through the crown.** The sun's path to the fragment through the ellipsoid, in
+///   radii, sets an optical depth `density × path`: the leaves' transmitted light
+///   ([`Translucency`]) falls off by it, so against a low sun the crown's rim glows and its core
+///   stays dark, and the sunlit front by its `self_shadow` share, which softens the sun deep in
+///   the crown and on its far side on top of the shadow maps.
+/// - **Leaf sheen.** A broad specular lobe of the sun (`sheen`, a linear RGB reflectance, with its
+///   own `sheen_roughness`) on the crown's normal, tinted by the leaf's hue (its base colour over its
+///   largest channel): a crown's sunlit side takes the soft highlight of many waxy leaves facing
+///   roughly the same way, green-gold rather than grey.
+///
+/// Fit one per kit piece from its leaves' bounds ([`FoliageVolume::from_bounds`]). Only the sun
+/// is shaded through the crown and only it gives a sheen; point, spot and moon light reach the
+/// leaves as without. The SSAO prepass writes the crown-blended normal. Not Bevy's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FoliageVolume {
+    /// The ellipsoid's centre in the mesh's frame (m).
+    pub centre: Vec3,
+    /// Its half-axes along the mesh's x, y and z (m, above zero).
+    pub radii: Vec3,
+    /// The share of the crown's normal in the shading normal at the camera, 0 to 1.
+    pub near_share: f32,
+    /// Its share from `far` metres on, 0 to 1.
+    pub far_share: f32,
+    /// The distance (m) at which the share reaches `far_share` (smoothly from the camera).
+    pub far: f32,
+    /// The share of the indirect light lost at the ellipsoid's centre, 0 to 1; none at its shell.
+    pub interior_shade: f32,
+    /// The sunlight's optical depth per radius of crown it crosses (0 lets it through).
+    pub density: f32,
+    /// The share of that optical depth the sunlit front takes, 0 to 1 (the transmitted light
+    /// takes all of it).
+    pub self_shadow: f32,
+    /// The leaf sheen's reflectance, linear RGB, times the leaf's hue (zero: none).
+    pub sheen: Vec3,
+    /// The leaf sheen's perceptual roughness.
+    pub sheen_roughness: f32,
+}
+
+impl FoliageVolume {
+    /// A broadleaf or conifer crown with its ellipsoid centred at `centre` with half-axes `radii`
+    /// (mesh frame, m), as the vegetation benchmark tunes it (#342): crown normals from 0.15 at
+    /// the camera (near leaves keep their own lean) to 0.9 from 40 m, interior shade to half, an
+    /// optical depth of 1.6 per radius (a crown's core seen against the sun lets about 5 % of its
+    /// transmitted light through, its rim most of it), 0.15 of it on the sunlit front (the shadow
+    /// maps carry the rest), and a faint pale green sheen.
+    pub const fn crown(centre: Vec3, radii: Vec3) -> Self {
+        Self {
+            centre,
+            radii,
+            near_share: 0.15,
+            far_share: 0.9,
+            far: 40.0,
+            interior_shade: 0.5,
+            density: 1.6,
+            self_shadow: 0.15,
+            sheen: Vec3::new(0.0175, 0.02, 0.0125),
+            sheen_roughness: 0.55,
+        }
+    }
+
+    /// [`FoliageVolume::crown`] for the ellipsoid inscribed in the box `min`..`max` (mesh frame):
+    /// a kit piece's leaves' bounds.
+    pub fn from_bounds(min: Vec3, max: Vec3) -> Self {
+        Self::crown(
+            (min + max) * 0.5,
+            ((max - min) * 0.5).max(Vec3::splat(1e-3)),
+        )
+    }
+
+    /// A point `local` in the mesh's frame in the ellipsoid's unit sphere.
+    fn unit(&self, local: Vec3) -> Vec3 {
+        (local - self.centre) / self.radii.max(Vec3::splat(1e-3))
+    }
+
+    /// The crown's outward normal at `local` in the mesh's frame (not normalised: the ellipsoid's
+    /// gradient; to the world through the instance's normal matrix): the reference of `lit.wgsl`'s
+    /// `foliage_volume_normal`.
+    pub fn gradient(&self, local: Vec3) -> Vec3 {
+        self.unit(local) / self.radii.max(Vec3::splat(1e-3))
+    }
+
+    /// How deep `local` lies in the ellipsoid, 0 at its shell (and outside) to 1 at its centre.
+    pub fn depth(&self, local: Vec3) -> f32 {
+        (1.0 - self.unit(local).length()).clamp(0.0, 1.0)
+    }
+
+    /// The crown's normal share at `local` (mesh frame) seen from `distance` metres: from
+    /// `near_share` at the camera to `far_share` at `far`, fading out beyond the shell (from 1.2
+    /// to 1.8 radii), so a trunk below the crown keeps its own normals.
+    pub fn share(&self, distance: f32, local: Vec3) -> f32 {
+        let s = smoothstep(0.0, self.far, distance);
+        let share = self.near_share + (self.far_share - self.near_share) * s;
+        share * (1.0 - smoothstep(1.2, 1.8, self.unit(local).length()))
+    }
+
+    /// The share of the indirect light the crown's interior takes at `local` (mesh frame).
+    pub fn interior(&self, local: Vec3) -> f32 {
+        self.interior_shade * self.depth(local)
+    }
+
+    /// How far (in radii of the ellipsoid along the way) light from `towards_light` (a direction
+    /// in the mesh's frame) crosses the crown before it reaches `local`: from the ellipsoid's
+    /// shell on the light's side to `local` inside it, or across it for a point outside whose way
+    /// to the light passes through. The reference of `lit.wgsl`'s `foliage_volume_path`.
+    pub fn light_path(&self, local: Vec3, towards_light: Vec3) -> f32 {
+        let q = self.unit(local);
+        let d = towards_light / self.radii.max(Vec3::splat(1e-3));
+        let length = d.length();
+        if length <= 0.0 {
+            return 0.0;
+        }
+        let d = d / length;
+        let b = q.dot(d);
+        let c = q.dot(q) - 1.0;
+        let disc = b * b - c;
+        if disc <= 0.0 {
+            return 0.0;
+        }
+        let root = disc.sqrt();
+        let (t0, t1) = (-b - root, -b + root);
+        (t1 - t0.max(0.0)).max(0.0)
+    }
+}
+
+/// WGSL's `smoothstep` (0 below `e0`, 1 from `e1`).
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    if e1 <= e0 {
+        return if x < e0 { 0.0 } else { 1.0 };
+    }
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// A tiling detail normal map (#314): a tangent-space normal map (OpenGL convention, +Y up,
@@ -972,6 +1121,7 @@ impl Default for StandardMaterial {
             wetness: None,
             surface_mask_texture: None,
             surface_mask_channel: UvChannel::Uv0,
+            foliage_volume: None,
         }
     }
 }

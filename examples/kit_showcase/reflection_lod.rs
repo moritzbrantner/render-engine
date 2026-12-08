@@ -43,6 +43,7 @@ fn tree(p: &mut Placer, nature: &Kit, key: &str) -> Vec<Prop> {
                     nature.root.join(format!("scenes/{key}/{level}.gltf")),
                 )]),
                 lods: HashMap::new(),
+                crowns: HashMap::new(),
             };
             load_prop(p.world, &mut p.textures, &kit, key)
         })
@@ -107,6 +108,7 @@ fn build(a: &Assets, gpu: &Headless) -> (World, Scene, Vec<Instance>, [u32; 4]) 
             parts: vec![(plane, bed)],
             materials: vec![],
             max: Vec3::ZERO,
+            bounds: vec![],
             wind_weights: false,
         },
         Mat4::from_translation(lake_centre - Vec3::Y * 1.5),
@@ -117,6 +119,7 @@ fn build(a: &Assets, gpu: &Headless) -> (World, Scene, Vec<Instance>, [u32; 4]) 
             parts: vec![(plane, water)],
             materials: vec![],
             max: Vec3::ZERO,
+            bounds: vec![],
             wind_weights: false,
         },
         Mat4::from_translation(lake_centre),

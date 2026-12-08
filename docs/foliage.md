@@ -146,3 +146,64 @@ The vegetation benchmark's trees use it (`examples/vegetation.rs`, `docs/vegetat
 0.1–0.9 % of each pose's pixels (the thin needle and leaf streaks along the crowns) for 0.04–0.05 ms
 of GPU time on the woodland and forest-edge poses (7.90 → 7.94 and 9.49 → 9.54 ms, RTX 3060 Ti,
 1080p).
+
+## Crown volume (#342)
+
+A crown of leaf cards lights as many separate sheets: every card by its own normal, the inner ones
+as bright as the outer ones under the sky, each glowing alike against a low sun. Asset kits bake
+some of the crown into the cards (normals bent out of the crown, `COLOR_0` occlusion); the engine
+adds the rest at runtime. `StandardMaterial::foliage_volume = Some(FoliageVolume { centre, radii,
+.. })` gives a material the ellipsoid its leaves fill, in the mesh's own frame (it moves, turns and
+scales with each instance), and four terms from it:
+
+- **Crown normals.** The shading normal leans towards the ellipsoid's normal at the fragment, by a
+  share from `near_share` at the camera to `far_share` at `far` metres (smoothly): near leaves keep
+  their own lean, far crowns light as one mass with a lit and a shaded side. A normal map's slopes
+  off the vertex normal stay on top as detail (asset-tooling#1023's leaf normals), and the detail
+  normals of #314 go on after. Back faces take the same crown normal, whichever face is seen.
+  Beyond the shell the share fades out (from 1.2 to 1.8 radii), so a trunk under a crown keeps
+  its own normals.
+- **Interior shade.** The indirect light (the sky's environment light, the ambient light, in front
+  and through the leaves) falls off with the depth into the ellipsoid, to `1 − interior_shade` at
+  its centre, on top of any occlusion the kit bakes.
+- **The sun through the crown.** The sun's way through the ellipsoid to the fragment, in radii,
+  sets an optical depth `density × path`. The leaves' transmitted light (`Translucency`, #274)
+  falls off by it: against a low sun the rim, a short way from the sunward shell, glows, and the
+  core does not. The sunlit front takes `self_shadow` of it, softening the sun deep in the crown and
+  on its far side on top of the shadow maps.
+- **Leaf sheen.** A broad GGX lobe of the sun on the crown's normal (`sheen`, a linear RGB
+  reflectance, at `sheen_roughness`, tinted by the leaf's hue: its base colour over its largest
+  channel): a crown's sunlit side takes the soft highlight of many waxy leaves facing about the
+  same way, green-gold where an untinted lobe turned the tops grey.
+
+Only the sun goes through the crown and gives a sheen; point, spot and moon light reach the leaves
+as without. The SSAO prepass writes the crown-leaned normal. `FoliageVolume::crown(centre, radii)`
+carries the vegetation benchmark's tuning and `FoliageVolume::from_bounds(min, max)` fits the
+ellipsoid inscribed in a box: a kit piece's leaves' bounds,
+where its kit declares no `crown` (asset-tooling#1023 declares one per tree and pine piece:
+`center` and `radii` in the piece's frame, the benchmark reads them).
+`FoliageVolume::{gradient, depth, share, light_path}` are the CPU reference. Like the wind, it is
+meant for plain meshes: a compact mesh's rows carry a quantized frame. Water and unlit materials
+ignore it; without it frames are byte-identical.
+
+Shadow proxies for crowns use what the engine has (`ShadowCasting`, #185). The benchmark's leaf
+cards cast into the three nearest sun cascades only (`sun_cascades: 3`), and the trunk casts the
+kit's coarsest level, its crown hull (`lod2`), into the last (`proxies`, 61 to 150 m with the
+default four): crowns that far shade the ground and themselves as one solid mass, cheaply and
+without the sparkle of cut-out cards in coarse texels. Into the cascade before it (25 to 61 m)
+the full detail casts the next level's cards and bark (`lod1`), about a third of the triangles,
+so the dappled shadows the game camera looks down on stay; hulls there turned them into heavy
+blobs.
+
+Cost, the vegetation benchmark's ten poses at 1920×1080 on an RTX 3060 Ti, fastest of three
+alternated rounds under the timing lease ([vegetation](vegetation.md#cost)): the crown's shading
+adds 0.03–0.09 ms to the lit pass, and the proxies take 0.07–0.56 ms (16–33 %) off the shadow
+passes. So the frames end up to 0.42 ms cheaper than without either (0.02 ms dearer on the far
+pose). Every quality profile shades it the same.
+
+No Bevy counterpart: `tests/foliage_volume.rs` checks the reference geometry and, on the GPU, that
+crown normals give a crown a lit and a shaded side, that its core is darker under indirect light
+while its shell is not, that against the sun its rim keeps more of its glow than its core, that the
+sheen brightens the sunlit side and that the crown turns, moves and scales with the instance;
+three-lighting (`LitMaterial({ foliageVolume: { centre, radii, ... } })`, `crownFromBounds`,
+`CROWN_DEFAULTS`) is checked the same way in headless Chromium (`foliage-volume.test.js`).

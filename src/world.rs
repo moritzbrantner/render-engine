@@ -333,6 +333,9 @@ pub(crate) mod flags {
     pub const WET_HEIGHT: u32 = 1 << 24;
     /// An object-space normal map (#329, `NormalMapSpace::Object`), with `NORMAL_MAP`.
     pub const OBJECT_NORMAL_MAP: u32 = 1 << 25;
+    /// A [`FoliageVolume`](crate::material::FoliageVolume) (#342): `MaterialUniform::volume_centre`
+    /// to `volume_sheen`.
+    pub const FOLIAGE_VOLUME: u32 = 1 << 26;
 }
 
 /// Texture slots a lit material's bind group holds (base colour, emissive, metallic-roughness,
@@ -511,6 +514,14 @@ struct MaterialUniform {
     wet_height: Vec4,
     /// The moss's and the wetness's [`SurfaceMask`](crate::material::SurfaceMask) sources.
     surface_masks: [u32; 4],
+    /// The [`FoliageVolume`](crate::material::FoliageVolume) (#342; zero without): its centre (mesh
+    /// frame, m) and near share; its half-axes (m) and far share; the distance (m) of the far
+    /// share, the interior shade, the density and the self-shadow share; the sheen (linear RGB)
+    /// and its perceptual roughness.
+    volume_centre: Vec4,
+    volume_radii: Vec4,
+    volume: Vec4,
+    volume_sheen: Vec4,
 }
 
 /// The reflectance that gives water's F0: (1.333 − 1)² / (1.333 + 1)² ≈ 0.02 = 0.16 · r².
@@ -1831,6 +1842,11 @@ impl World {
         {
             f |= flags::OBJECT_NORMAL_MAP;
         }
+        // The crown's volume (#342): lit materials only.
+        let volume = m.foliage_volume.filter(|_| water.is_none() && !m.unlit);
+        if volume.is_some() {
+            f |= flags::FOLIAGE_VOLUME;
+        }
         let uniform = MaterialUniform {
             base_color: m.base_color,
             emissive: m.emissive.extend(1.0),
@@ -1937,6 +1953,27 @@ impl World {
                 0,
                 0,
             ],
+            volume_centre: volume.map_or(Vec4::ZERO, |v| {
+                v.centre.extend(v.near_share.clamp(0.0, 1.0))
+            }),
+            volume_radii: volume.map_or(Vec4::ZERO, |v| {
+                v.radii
+                    .max(Vec3::splat(1e-3))
+                    .extend(v.far_share.clamp(0.0, 1.0))
+            }),
+            volume: volume.map_or(Vec4::ZERO, |v| {
+                Vec4::new(
+                    v.far.max(1e-3),
+                    v.interior_shade.clamp(0.0, 1.0),
+                    v.density.max(0.0),
+                    v.self_shadow.clamp(0.0, 1.0),
+                )
+            }),
+            volume_sheen: volume.map_or(Vec4::ZERO, |v| {
+                v.sheen
+                    .max(Vec3::ZERO)
+                    .extend(v.sheen_roughness.clamp(0.0, 1.0))
+            }),
         };
         (uniform, textures)
     }

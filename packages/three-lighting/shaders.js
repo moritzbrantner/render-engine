@@ -10,6 +10,7 @@ import { gradingShading } from './grading.js';
 import { samplingShading, samplingShadowVertex } from './sampling.js';
 import { wearShading, wearVertexDeclarations, wearVertexMain } from './wear.js';
 import { surfaceDetailShading } from './surface-detail.js';
+import { foliageVolumeShading, foliageVolumeUniforms, foliageVolumeVertexDeclarations, foliageVolumeVertexMain } from './foliage-volume.js';
 import { windVertex } from './wind.js';
 
 export const MAX_CASCADES = 4;
@@ -98,6 +99,7 @@ flat out float vFade;
 #endif
 ${wearVertexDeclarations}
 ${windVertex}
+${foliageVolumeVertexDeclarations}
 
 // Bevy inverse_transpose_3x3m.
 mat3 inverseTranspose3x3(mat3 m) {
@@ -125,6 +127,7 @@ void main() {
     world.xyz = windDisplace(world.xyz, litObjectMatrix()[3].xyz, n, color);
 #endif
     vWorld = world.xyz;
+${foliageVolumeVertexMain}
     vNormal = n;
     vTangent = tangent;
 #ifdef LIT_OBJECT_NORMAL_MAP
@@ -232,7 +235,7 @@ uniform sampler2D occlusionTexture;
 #ifdef LIT_NORMAL_MAP
 uniform sampler2D normalMapTexture;
 #endif
-
+${foliageVolumeUniforms}
 `;
 
 export const litLighting = /* glsl */ `// Point lights then spot lights, shadow casters first (Bevy's clustered order), LIGHT_STRIDE
@@ -1147,7 +1150,17 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
             shadow = sunShadow(vWorld, worldNormal);
 #endif
         }
-        direct += directionalLight(directionToLight, sunColor, disks.x, N, V, NdotV, roughness, diffuseColor, F0, fab) * shadow;
+        vec3 sun = directionalLight(directionToLight, sunColor, disks.x, N, V, NdotV, roughness, diffuseColor, F0, fab);
+#ifdef LIT_FOLIAGE_VOLUME
+        // In a crown (#342): the sun softened by its way through the crown, and the leaves' sheen
+        // on the crown's normal (a GGX lobe without Fresnel or multiscatter), tinted by the
+        // leaf's hue (its base colour over its largest channel).
+        vec3 hue = base / max(max(base.r, base.g), max(base.b, 1e-4));
+        sun = (sun + directionalLight(directionToLight, sunColor, disks.x, litVolumeNormal, V,
+            max(dot(litVolumeNormal, V), 0.0001), perceptualRoughnessToRoughness(foliageVolume[3].w),
+            vec3(0.0), vec3(1.0), vec2(1.0, 0.0)) * (foliageVolume[3].rgb * hue)) * exp(-litVolume.y);
+#endif
+        direct += sun * shadow;
 #ifdef LIT_TRANSLUCENCY
         float tShadow = 1.0;
         if (sunShadows > 0.5) {
@@ -1162,6 +1175,10 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
         if (translucency.z > 0.0) {
             scatter += translucency.z * pow(clamp(dot(-V, directionToLight), 0.0, 1.0), max(translucency.w, 1.0));
         }
+#ifdef LIT_FOLIAGE_VOLUME
+        // Through the crown (#342): the rim seen against the sun glows, the core does not.
+        scatter *= exp(-litVolume.z);
+#endif
         transmitted += directionalLight(directionToLight, sunColor, disks.x, -N, -V, 1.0, 1.0, tColor, vec3(0.0), vec2(0.1)) * (tShadow * scatter);
 #endif
     }
@@ -1171,13 +1188,24 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
         transmitted += directionalLight(moonDirectionToLight.xyz, moonColor, disks.y, -N, -V, 1.0, 1.0, tColor, vec3(0.0), vec2(0.1));
 #endif
     }
+#ifdef LIT_FOLIAGE_VOLUME
+    // A crown's interior (#342) takes a share of the indirect light, through the leaves too.
+    float interior = 1.0 - litVolume.x;
+#endif
 #ifdef LIT_TRANSLUCENCY
     // Bevy ambient_light for the lobe (no specular, no occlusion), then the environment's
     // diffuse light through the back (F0 1, F_ab 0.1).
-    transmitted += envBrdfApprox(tColor, F_AB(1.0, 1.0)) * ambientColor;
+    vec3 tAmbient = envBrdfApprox(tColor, F_AB(1.0, 1.0)) * ambientColor;
+#ifdef LIT_FOLIAGE_VOLUME
+    tAmbient *= interior;
+#endif
+    transmitted += tAmbient;
     if (environment.z > 0.5) {
         vec3 tEnvDiffuse, tEnvSpecular;
         environmentMapLight(-N, V, pr, roughness, vec3(1.0), 0.0, vec3(1.0), vec3(0.0), vec2(0.1), tEnvDiffuse, tEnvSpecular);
+#ifdef LIT_FOLIAGE_VOLUME
+        tEnvDiffuse *= interior;
+#endif
         transmitted += tEnvDiffuse * tColor;
     }
 #endif
@@ -1195,6 +1223,9 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
         indirect += envSpecular;
     }
     indirect += (diffuseAmbient + specularAmbient * specularOcclusion) * ambientColor * m.diffuseOcclusion;
+#ifdef LIT_FOLIAGE_VOLUME
+    indirect *= interior;
+#endif
 
 #ifdef LIT_TRANSLUCENCY
     direct = transmitted + direct;
@@ -1396,6 +1427,7 @@ export const litShading = litPrelude + litFragmentInputs + litMaterialUniforms +
 
 export const litFragment = /* glsl */ `${litShading}
 ${surfaceDetailShading}
+${foliageVolumeShading}
 #ifdef LIT_SPECULAR_AA
 // render-engine specular_anti_aliasing_roughness (#264, Kaplanyan et al. 2016 as Filament filters
 // normals): the shading normal's variance across the pixel widens the GGX lobe; never lowers the
@@ -1517,6 +1549,11 @@ void main() {
 #endif
         N = normalize(Nt.x * T + Nt.y * B + Nt.z * worldNormal);
     }
+#endif
+#ifdef LIT_FOLIAGE_VOLUME
+    // The crown's volume (render-engine foliage_volume, #342): its normal under the map's detail,
+    // and its light for litRadiance.
+    N = foliageVolumeShade(N, worldNormal);
 #endif
 #ifdef LIT_SURFACE_DETAIL
     // Detail normals, moss and wetness (render-engine surface_detail, #314); flipTangentSpace: a flipped

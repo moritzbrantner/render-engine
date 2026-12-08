@@ -17,6 +17,7 @@ export * from './backend.js';
 export * from './particles.js';
 export * from './wear.js';
 export * from './surface-detail.js';
+export * from './foliage-volume.js';
 export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
@@ -473,6 +474,14 @@ export interface LitMaterialParameters {
   surfaceMaskTexture?: Texture | null;
   /** The UV set `surfaceMaskTexture` reads (#337): 'uv1' for a mask baked from the source mesh. */
   surfaceMaskChannel?: UvChannel;
+  /**
+   * The crown its leaves fill (render-engine `FoliageVolume`, #342): `{ centre, radii }` in the
+   * object's frame and any of `CROWN_DEFAULTS`' fields (`crownFromBounds(min, max)` fits one).
+   * Crown normals by distance, interior shade, the sun's way through the crown and a leaf sheen;
+   * none by default.
+   */
+  foliageVolume?: (Partial<import('./foliage-volume.js').FoliageVolume> &
+    Pick<import('./foliage-volume.js').FoliageVolume, 'centre' | 'radii'>) | null;
 }
 
 /** LitMaterial's edge-on card fade (render-engine `CardFade`, #299). */
@@ -549,6 +558,8 @@ export class LitMaterial extends ShaderMaterial {
   readonly moss: ReturnType<typeof import('./surface-detail.js').resolveSurfaceDetail>['moss'];
   /** The resolved wetness (#314), or null without it; `uniforms.wetness.value.x` is its amount. */
   readonly wetness: ReturnType<typeof import('./surface-detail.js').resolveSurfaceDetail>['wetness'];
+  /** The resolved crown volume (#342), or null without it. */
+  readonly foliageVolume: Readonly<import('./foliage-volume.js').FoliageVolume> | null;
 }
 
 /** A double-sided LitMaterial's back-face normals (render-engine `BackFaceNormals`, #278). */
