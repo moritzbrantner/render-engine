@@ -75,6 +75,7 @@ fn pipelines_compile_on_first_use_and_warm_up_ahead() {
         skin: None,
         shadow: ShadowCasting::ALL,
         appearance: Default::default(),
+        previous_world_from_local: None,
     };
     let instances = vec![
         instance(
@@ -193,6 +194,7 @@ fn declared_materials_compile_before_their_first_draw() {
                 skin: None,
                 shadow: ShadowCasting::ALL,
                 appearance: Default::default(),
+                previous_world_from_local: None,
             })
             .collect();
         let rgba = gpu
@@ -279,6 +281,7 @@ fn mixed_world(renderer: &Renderer, particles: bool) -> (World, Vec<Instance>) {
         skin: None,
         shadow: ShadowCasting::ALL,
         appearance: Appearance::default(),
+        previous_world_from_local: None,
     };
     let mut instances = vec![
         instance(ground, materials[0], Mat4::IDENTITY),

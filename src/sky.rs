@@ -372,6 +372,97 @@ fn compute(
     })
 }
 
+/// The fullscreen pass that blends the sky (with `draw_sky`) and its aerial perspective into a
+/// colour target whose depth it reads: the main view's, `multisampled` like its main pass (#356),
+/// or a water reflection layer's (single-sampled, the aerial perspective alone; #272).
+fn render_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    layout: &wgpu::BindGroupLayout,
+    multisampled: bool,
+    draw_sky: bool,
+) -> wgpu::RenderPipeline {
+    // Bevy blends with the second source (per-channel transmittance) where the device has
+    // dual-source blending, else with the mean transmittance in alpha.
+    let dual = device
+        .features()
+        .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
+    let source = format!(
+        "{}{COMMON}\n@group(0) @binding(13) var depth_texture: {};\nconst DRAW_SKY: bool = {};\n{}\n{}",
+        if dual {
+            "enable dual_source_blending;\n"
+        } else {
+            ""
+        },
+        if multisampled {
+            "texture_depth_multisampled_2d"
+        } else {
+            "texture_depth_2d"
+        },
+        draw_sky,
+        include_str!("shaders/sky/render_sky.wgsl"),
+        if dual {
+            include_str!("shaders/sky/render_sky_dual.wgsl")
+        } else {
+            include_str!("shaders/sky/render_sky_alpha.wgsl")
+        },
+    );
+    let module = module(device, label, source);
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(
+            &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(layout)],
+                immediate_size: 0,
+            }),
+        ),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("fullscreen_vertex_shader"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState {
+            count: if multisampled {
+                crate::renderer::SAMPLE_COUNT
+            } else {
+                1
+            },
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: crate::renderer::HDR_FORMAT,
+                blend: Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: if dual {
+                            wgpu::BlendFactor::Src1
+                        } else {
+                            wgpu::BlendFactor::SrcAlpha
+                        },
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::Zero,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                }),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// The sky's pipelines, layouts, samplers and medium LUTs on the consumer's device.
 pub(crate) struct SkyPipelines {
     transmittance_layout: wgpu::BindGroupLayout,
@@ -391,6 +482,8 @@ pub(crate) struct SkyPipelines {
     radiance: wgpu::ComputePipeline,
     irradiance: wgpu::ComputePipeline,
     render: wgpu::RenderPipeline,
+    /// The same over a single-sampled main pass (#356), built by the first that draws a sky.
+    render_single: std::sync::OnceLock<wgpu::RenderPipeline>,
     /// The aerial perspective over a water reflection's layer (#272).
     reflection_haze: wgpu::RenderPipeline,
     /// Bevy `AtmosphereSampler`: bilinear, nearest mip, clamped. The main pass samples the
@@ -604,91 +697,14 @@ impl SkyPipelines {
             "generate_irradiance_map",
         );
 
-        // Bevy blends with the second source (per-channel transmittance) where the device
-        // has dual-source blending, else with the mean transmittance in alpha.
-        let dual = device
-            .features()
-            .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
-        // The main view's (multisampled, with the sky) and a water reflection layer's
-        // (single-sampled, the aerial perspective alone; #272).
-        let render_pipeline = |label: &str, layout: &wgpu::BindGroupLayout, reflection: bool| {
-            let source = format!(
-                "{}{COMMON}\n@group(0) @binding(13) var depth_texture: {};\nconst DRAW_SKY: bool = {};\n{}\n{}",
-                if dual {
-                    "enable dual_source_blending;\n"
-                } else {
-                    ""
-                },
-                if reflection {
-                    "texture_depth_2d"
-                } else {
-                    "texture_depth_multisampled_2d"
-                },
-                !reflection,
-                include_str!("shaders/sky/render_sky.wgsl"),
-                if dual {
-                    include_str!("shaders/sky/render_sky_dual.wgsl")
-                } else {
-                    include_str!("shaders/sky/render_sky_alpha.wgsl")
-                },
-            );
-            let module = module(device, label, source);
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(
-                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some(label),
-                        bind_group_layouts: &[Some(layout)],
-                        immediate_size: 0,
-                    }),
-                ),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("fullscreen_vertex_shader"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState {
-                    count: if reflection {
-                        1
-                    } else {
-                        crate::renderer::SAMPLE_COUNT
-                    },
-                    ..Default::default()
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: crate::renderer::HDR_FORMAT,
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::One,
-                                dst_factor: if dual {
-                                    wgpu::BlendFactor::Src1
-                                } else {
-                                    wgpu::BlendFactor::SrcAlpha
-                                },
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                            alpha: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::Zero,
-                                dst_factor: wgpu::BlendFactor::One,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                        }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let render = render_pipeline("render sky", &render_layout, false);
-        let reflection_haze = render_pipeline("water reflection haze", &reflection_layout, true);
+        let render = render_pipeline(device, "render sky", &render_layout, true, true);
+        let reflection_haze = render_pipeline(
+            device,
+            "water reflection haze",
+            &reflection_layout,
+            false,
+            false,
+        );
 
         let lut_sampler = Self::lut_sampler(device);
         let medium_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -758,6 +774,7 @@ impl SkyPipelines {
             radiance,
             irradiance,
             render,
+            render_single: Default::default(),
             reflection_haze,
             lut_sampler,
             medium_sampler,
@@ -1162,6 +1179,7 @@ impl SkyTargets {
         world_from_view: Mat4,
         clip_from_view: Mat4,
         depth_view: &wgpu::TextureView,
+        samples: u32,
     ) {
         let world_to_atmosphere = world_to_atmosphere();
         let atmosphere = GpuAtmosphere {
@@ -1261,8 +1279,17 @@ impl SkyTargets {
         queue.write_buffer(&self.uniforms, 0, &bytes);
 
         if self.render_group.is_none() {
-            self.render_group =
-                Some(self.sky_group(device, p, "render sky", &p.render_layout, depth_view));
+            // Over a single-sampled main pass (#356), the reflections' layout: a
+            // single-sampled depth.
+            let layout = if samples > 1 {
+                &p.render_layout
+            } else {
+                p.render_single.get_or_init(|| {
+                    render_pipeline(device, "render sky", &p.reflection_layout, false, true)
+                });
+                &p.reflection_layout
+            };
+            self.render_group = Some(self.sky_group(device, p, "render sky", layout, depth_view));
         }
     }
 
@@ -1398,10 +1425,19 @@ impl SkyTargets {
         pass.draw(0..3, 0..1);
     }
 
-    /// Blends the sky and aerial perspective into the HDR frame; `pass` targets the MSAA colour
-    /// with the depth written by the opaque draws.
-    pub(crate) fn draw<'r>(&'r self, pass: &mut TrackedPass<'_, 'r, '_>, p: &'r SkyPipelines) {
-        pass.pipeline(&p.render);
+    /// Blends the sky and aerial perspective into the HDR frame; `pass` targets the main pass's
+    /// colour, of `samples` per pixel, with the depth written by the opaque draws.
+    pub(crate) fn draw<'r>(
+        &'r self,
+        pass: &mut TrackedPass<'_, 'r, '_>,
+        p: &'r SkyPipelines,
+        samples: u32,
+    ) {
+        pass.pipeline(if samples > 1 {
+            &p.render
+        } else {
+            p.render_single.get().expect("prepared single-sampled")
+        });
         pass.bind_group(0, self.render_group.as_ref(), &[]);
         pass.draw(0..3, 0..1);
     }

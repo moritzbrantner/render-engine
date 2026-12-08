@@ -92,6 +92,7 @@ fn terrain(f: &Fixture, at: Vec3) -> Instance {
         skin: None,
         shadow: ShadowCasting::ALL,
         appearance: Default::default(),
+        previous_world_from_local: None,
     }
 }
 
@@ -269,6 +270,7 @@ fn cluster_meshes_mix_with_ordinary_meshes_and_listed_with_retained() {
         skin: None,
         shadow: ShadowCasting::ALL,
         appearance: Default::default(),
+        previous_world_from_local: None,
     };
     let listed = [terrain(&f, Vec3::ZERO), box_on_top];
     let mode = VirtualGeometry::Cut { pixels: 1.0 };
@@ -397,6 +399,7 @@ fn the_compute_pass_selects_and_culls_the_cut_of_the_walks() {
         skin: None,
         shadow,
         appearance: Default::default(),
+        previous_world_from_local: None,
     };
     let first_cascade = ShadowCasting {
         sun_cascades: 1,
@@ -502,6 +505,7 @@ fn a_blended_instance_blends_over_a_cut() {
             skin: None,
             shadow: ShadowCasting::NONE,
             appearance: Default::default(),
+            previous_world_from_local: None,
         },
     ];
     let (off, _) = render(&f, VirtualGeometry::Off, &view, &instances);
@@ -535,6 +539,7 @@ fn a_device_without_counted_multi_draws_selects_on_the_cpu() {
         skin: None,
         shadow: ShadowCasting::ALL,
         appearance: Default::default(),
+        previous_world_from_local: None,
     }];
     let view = scene(Vec3::new(0.0, 45.0, 0.01), Vec3::ZERO);
     let mut frames = Vec::new();

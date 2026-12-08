@@ -988,6 +988,37 @@ it off the frame is bit-identical to a viewport that never had it. It returns
 
 Settings, evidence and the comparison with Bevy are in [ambient occlusion](ssao.md).
 
+## Temporal anti-aliasing (#356)
+
+```rust
+viewport.set_msaa(&renderer, Msaa::Off);
+viewport.set_temporal_anti_aliasing(&renderer, Some(TemporalAntiAliasing::DEFAULT));
+```
+
+Bevy's `TemporalAntiAliasing`: the camera jitters by a sub-pixel offset each frame and the frame
+blends into a history reprojected along motion vectors, so thin, cut-out and dithered detail stops
+shimmering. `None`, the default, turns it off; off, the frame is unchanged. Bevy runs it without
+MSAA, and so should a game: it shimmers least and costs about what 4× MSAA did.
+
+- **Moving instances.** Retained instances need nothing: the viewport remembers where it last drew
+  them. A listed instance that moves sets `Instance::previous_world_from_local` to the matrix it
+  was listed with the frame before; `None` means it stood still (only the camera moves it), and a
+  moving instance without it smears. Skins, the wind and the grass need nothing either.
+- **Camera cuts.** `viewport.reset_temporal_history()` when the view jumps (a teleport, a cutscene
+  cut): the history starts over that frame. A resize, a render scale or turning TAA on do it too.
+- **Settling.** At rest a frame converges over about a second (Bevy's blend falls to 1.5 %); in
+  motion it blends 10 % of each frame. Blended draws, water and particles write no motion vectors:
+  the reactive mask (`TemporalAntiAliasing::reactive`) keeps them from smearing.
+- **Options.** `TemporalAntiAliasing::BEVY` is Bevy's resolve alone (the oracle's configuration);
+  `DEFAULT` adds the disocclusion test and the reactive mask; `sharpening` (0–1) runs RCAS after
+  the resolve; `mip_bias` (−1) sharpens material textures, as Bevy's `MipBias`.
+- **Cost.** `pass_labels()` lists `taa` (and `taa sharpening`), `memory().temporal_anti_aliasing_bytes`
+  its targets (about 87 MiB at 1920×1080).
+- **Backends.** Natively and on WebGPU. On WebGL 2 three-lighting reports it unsupported
+  (`temporalAntiAliasingSupport`, #360).
+
+Evidence and the comparison with Bevy and MSAA are in [temporal anti-aliasing](temporal-anti-aliasing.md).
+
 ## Hardware calibration (#211)
 
 `render_engine::calibration` measures the CPU and GPU paths of culling (`Culling`) and of virtual

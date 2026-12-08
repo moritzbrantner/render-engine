@@ -125,6 +125,7 @@ fn render(
         skin: (!mesh.joints.is_empty()).then(|| skin.expect("a skin")),
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     };
     let mut instances = vec![instance(world, mesh, material, Mat4::IDENTITY)];
     if let Some((card, card_material)) = caster {

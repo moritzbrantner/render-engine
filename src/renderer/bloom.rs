@@ -677,6 +677,7 @@ mod tests {
             skin: None,
             shadow: ShadowCasting::NONE,
             appearance: Default::default(),
+            previous_world_from_local: None,
         }];
         let scene = Scene {
             camera: Camera {

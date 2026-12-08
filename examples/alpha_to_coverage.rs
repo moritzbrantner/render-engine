@@ -125,6 +125,7 @@ fn build(world: &mut World, alpha_mode: AlphaMode) {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         });
     };
     add(ground, soil, Mat4::IDENTITY);

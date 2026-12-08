@@ -144,6 +144,7 @@ impl Fixture {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         }];
         for z in -6..6 {
             for x in -6..6 {
@@ -162,6 +163,7 @@ impl Fixture {
                     skin: None,
                     shadow: Default::default(),
                     appearance: Default::default(),
+                    previous_world_from_local: None,
                 });
             }
         }
@@ -172,6 +174,7 @@ impl Fixture {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         });
         list
     }

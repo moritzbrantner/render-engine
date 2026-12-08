@@ -1,0 +1,1092 @@
+//! Temporal anti-aliasing (#356), following Bevy 0.20's `TemporalAntiAliasing`
+//! (`bevy_anti_alias::taa`): each frame the camera's projection moves by a sub-pixel Halton
+//! offset, the main pass's opaque part writes every draw's motion vector beside its colour
+//! (`motion.wgsl`), and a fullscreen pass (`taa.wgsl`) blends the frame into a history
+//! reprojected along them, clipped to the frame's 3×3 colour variance in YCoCg. The HDR frame it
+//! writes is what bloom and tone mapping read; the overlay is drawn after it, unjittered.
+
+use super::{Growable, HDR_FORMAT, Renderer, Stamps, TrackedPass};
+use crate::world::SkinId;
+use glam::{Mat4, Vec2, Vec3, Vec4};
+use std::collections::HashMap;
+
+/// The motion vectors' format (Bevy's `MOTION_VECTOR_PREPASS_FORMAT`).
+pub(crate) const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+/// The history's depth, for the disocclusion test.
+const DEPTH_HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+
+/// Temporal anti-aliasing (#356, Bevy's `TemporalAntiAliasing` with its required `MipBias`),
+/// per viewport ([`Viewport::set_temporal_anti_aliasing`](super::Viewport::set_temporal_anti_aliasing)).
+/// It replaces nothing on its own: Bevy runs it without MSAA
+/// ([`Viewport::set_msaa`](super::Viewport::set_msaa)), which is what it is measured best with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TemporalAntiAliasing {
+    /// Robust contrast-adaptive sharpening of the resolved frame (Bevy's
+    /// `ContrastAdaptiveSharpening` strength, AMD's RCAS), 0 for none; at most 1.
+    pub sharpening: f32,
+    /// Added to the level of detail material textures are sampled at (Bevy's `MipBias`, −1 under
+    /// TAA): the jitter's average sharpens what a lower level would blur.
+    pub mip_bias: f32,
+    /// Reject the history where the reprojected surface was hidden the frame before (no Bevy
+    /// counterpart): stops ghosts in what moving foliage and objects uncover.
+    pub disocclusion: bool,
+    /// Lean on the current frame where blended draws, water and particles changed the opaque
+    /// scene (AMD FSR 2's reactive mask; no Bevy counterpart): they write no motion vectors.
+    pub reactive: bool,
+}
+
+impl TemporalAntiAliasing {
+    /// Bevy's: its resolve and mip bias alone (the oracle's parity configuration).
+    pub const BEVY: Self = Self {
+        sharpening: 0.0,
+        mip_bias: -1.0,
+        disocclusion: false,
+        reactive: false,
+    };
+
+    /// Bevy's plus the disocclusion test and the reactive mask.
+    pub const DEFAULT: Self = Self {
+        disocclusion: true,
+        reactive: true,
+        ..Self::BEVY
+    };
+}
+
+impl Default for TemporalAntiAliasing {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Bevy's jitter: the Halton (2, 3) sequence minus a half, in pixels, by frame.
+const HALTON: [Vec2; 8] = [
+    Vec2::new(0.0, 0.0),
+    Vec2::new(0.0, -0.16666666),
+    Vec2::new(-0.25, 0.16666669),
+    Vec2::new(0.25, -0.3888889),
+    Vec2::new(-0.375, -0.055555552),
+    Vec2::new(0.125, 0.2777778),
+    Vec2::new(-0.125, -0.2777778),
+    Vec2::new(0.375, 0.055555582),
+];
+
+/// The sub-pixel offset of frame `frame` (pixels; Bevy's `TemporalJitter::offset`).
+pub fn jitter(frame: u32) -> Vec2 {
+    HALTON[frame as usize % HALTON.len()]
+}
+
+/// `clip_from_view` moved by `offset` pixels of a `size` view (Bevy's
+/// `TemporalJitter::jitter_projection`).
+pub fn jitter_projection(mut clip_from_view: Mat4, offset: Vec2, size: (u32, u32)) -> Mat4 {
+    let mut jitter = offset * Vec2::new(2.0, -2.0) / Vec2::new(size.0 as f32, size.1 as f32);
+    // Orthographic.
+    if clip_from_view.w_axis.w == 1.0 {
+        jitter *= Vec2::new(clip_from_view.x_axis.x, clip_from_view.y_axis.y) * 0.5;
+    }
+    clip_from_view.z_axis.x += jitter.x;
+    clip_from_view.z_axis.y += jitter.y;
+    clip_from_view
+}
+
+/// The dither patterns' offset on frame `frame` (pixels): fades and stochastic cut-outs move by
+/// the plastic sequence's steps over a 64-pixel tile, so the history averages them.
+fn dither_offset(frame: u32) -> f32 {
+    (frame % 64) as f32 * 5.588238
+}
+
+/// The render-size targets temporal anti-aliasing adds to a viewport's (`Targets::taa`).
+pub(super) struct TemporalTargets {
+    /// What the main pass resolves into (or draws into, single-sampled): the frame the resolve
+    /// reads. Its output is the viewport's HDR frame.
+    pub(super) scene_texture: wgpu::Texture,
+    pub(super) scene_view: wgpu::TextureView,
+    /// The opaque part's motion vectors, multisampled like the main pass.
+    pub(super) motion_view: wgpu::TextureView,
+    /// The colour history (alpha its confidence) and its depth, read and written by turns.
+    history: [wgpu::TextureView; 2],
+    depth: [wgpu::TextureView; 2],
+    /// The opaque scene before blended draws, water and particles (the reactive mask's, and the
+    /// water's scene colour under TAA).
+    pub(super) opaque_texture: wgpu::Texture,
+    pub(super) opaque_view: wgpu::TextureView,
+    /// The resolve's output, sharpened into the HDR frame (with `sharpening`).
+    sharpen_input: Option<wgpu::TextureView>,
+    bytes: u64,
+}
+
+impl TemporalTargets {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        (width, height): (u32, u32),
+        samples: u32,
+        sharpen: bool,
+    ) -> Self {
+        let mut bytes = 0;
+        let mut texture = |label, format: wgpu::TextureFormat, samples: u32, usage| {
+            bytes += u64::from(width)
+                * u64::from(height)
+                * u64::from(samples)
+                * u64::from(format.block_copy_size(None).unwrap_or(4));
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let target = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let copied = target | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+        let view = |t: &wgpu::Texture| t.create_view(&Default::default());
+        let scene_texture = texture("taa scene", HDR_FORMAT, 1, copied);
+        // The crate's tests read the motion vectors back.
+        let motion_usage = if cfg!(test) {
+            target | wgpu::TextureUsages::COPY_SRC
+        } else {
+            target
+        };
+        let motion = texture("taa motion vectors", MOTION_FORMAT, samples, motion_usage);
+        let history = [0, 1].map(|_| view(&texture("taa history", HDR_FORMAT, 1, target)));
+        let depth = [0, 1].map(|_| {
+            view(&texture(
+                "taa depth history",
+                DEPTH_HISTORY_FORMAT,
+                1,
+                target,
+            ))
+        });
+        let opaque_texture = texture("taa opaque scene", HDR_FORMAT, 1, copied);
+        let sharpen_input =
+            sharpen.then(|| view(&texture("taa sharpen input", HDR_FORMAT, 1, target)));
+        Self {
+            scene_view: view(&scene_texture),
+            scene_texture,
+            motion_view: view(&motion),
+            history,
+            depth,
+            opaque_view: view(&opaque_texture),
+            opaque_texture,
+            sharpen_input,
+            bytes,
+        }
+    }
+
+    pub(super) fn memory(&self) -> u64 {
+        self.bytes
+    }
+}
+
+/// The resolve's uniform (`Taa` in `taa.wgsl`).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct TaaUniform {
+    world_from_clip: Mat4,
+    previous_clip_from_world: Mat4,
+    flags: Vec4,
+}
+
+/// A viewport's temporal anti-aliasing between frames.
+pub(super) struct TemporalState {
+    pub(super) settings: TemporalAntiAliasing,
+    /// Frames prepared since it was turned on, from 1 (Bevy's `FrameCount` at its first
+    /// rendered frame): the jitter's phase and the history's parity.
+    frame: u32,
+    /// This frame's: which history it reads (the other it writes) and whether it starts it over.
+    parity: usize,
+    reset: bool,
+    /// A reset asked for (`Viewport::reset_temporal_history`) or due (new targets).
+    reset_next: bool,
+    /// The frame before's unjittered `clip_from_world`, eye and time.
+    previous: Option<(Mat4, Vec3, f32)>,
+    /// This frame's unjittered `clip_from_world` and the frame before's.
+    clips: (Mat4, Mat4),
+    /// The frame before's time (s).
+    previous_time: f32,
+    /// Per instance row, its model matrix the frame before where it moved (zero elsewhere;
+    /// `motion.wgsl`).
+    pub(super) previous_rows: Growable,
+    /// Retained rows written with a matrix last frame (zeroed again unless they move on).
+    moved: Vec<u32>,
+    /// Each skin's palette as the frame before drew it.
+    palettes: HashMap<SkinId, Vec<Mat4>>,
+    uniform: wgpu::Buffer,
+    sharpen_uniform: wgpu::Buffer,
+    /// The resolve's groups by parity and the sharpening's, built with the targets.
+    groups: Option<([wgpu::BindGroup; 2], Option<wgpu::BindGroup>)>,
+    /// Whether this frame's main pass snapshots its opaque scene for the reactive mask.
+    pub(super) snapshot: bool,
+}
+
+impl TemporalState {
+    pub(super) fn new(device: &wgpu::Device, settings: TemporalAntiAliasing) -> Self {
+        let uniform = |label, size| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        Self {
+            settings,
+            // Bevy's `FrameCount` is 1 by the first frame it renders: the sequence starts there.
+            frame: 1,
+            parity: 0,
+            reset: true,
+            reset_next: true,
+            previous: None,
+            clips: (Mat4::IDENTITY, Mat4::IDENTITY),
+            previous_time: 0.0,
+            previous_rows: Growable::new(device, "previous instances", wgpu::BufferUsages::STORAGE),
+            moved: Vec::new(),
+            palettes: HashMap::new(),
+            uniform: uniform("taa", std::mem::size_of::<TaaUniform>() as u64),
+            sharpen_uniform: uniform("taa sharpening", 16),
+            groups: None,
+            snapshot: false,
+        }
+    }
+
+    /// Starts the history over at the next frame (a camera cut), or after new targets.
+    pub(super) fn reset(&mut self) {
+        self.reset_next = true;
+        self.groups = None;
+    }
+
+    /// The frame before's time (s; this frame's on the first).
+    pub(super) fn previous_time(&self) -> f32 {
+        self.previous_time
+    }
+
+    /// This frame's sub-pixel jitter (pixels).
+    pub(super) fn jitter(&self) -> Vec2 {
+        jitter(self.frame)
+    }
+
+    /// Fills the frame uniform's temporal fields for this frame, seen through
+    /// `unjittered_clip_from_world` from `eye` at `time`.
+    pub(super) fn begin_frame(
+        &mut self,
+        frame: &mut super::gpu::FrameUniform,
+        unjittered_clip_from_world: Mat4,
+        eye: Vec3,
+        time: f32,
+    ) {
+        self.reset = self.reset_next || self.previous.is_none();
+        self.reset_next = false;
+        self.parity = (self.frame % 2) as usize;
+        let (previous_clip, previous_eye, previous_time) =
+            self.previous
+                .unwrap_or((unjittered_clip_from_world, eye, time));
+        frame.unjittered_clip_from_world = unjittered_clip_from_world;
+        frame.previous_clip_from_world = previous_clip;
+        frame.temporal = Vec4::new(
+            previous_time,
+            dither_offset(self.frame),
+            self.settings.mip_bias,
+            1.0,
+        );
+        frame.previous_eye = previous_eye.extend(1.0);
+        self.clips = (unjittered_clip_from_world, previous_clip);
+        self.previous_time = previous_time;
+        self.previous = Some((unjittered_clip_from_world, eye, time));
+    }
+
+    /// Writes the frame before's model matrices of this frame's instance rows: the retained
+    /// rows that `moved` (slot, its matrix the frame before) and the listed ones from
+    /// `first_listed` on (`listed`, each its matrix the frame before or `None` where it stood
+    /// still); and appends to `joints`, this frame's joint buffer, the frame before's palettes
+    /// of its skins at their `offsets` from its end (`motion.wgsl` reads them from the frame
+    /// uniform's `previous_eye.w` on), `palette` giving a skin's matrices now. Returns whether
+    /// the rows' buffer was replaced (the frame group binds it).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn write_previous(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rows: u32,
+        moved: &[(u32, Mat4)],
+        first_listed: u32,
+        listed: &[Option<Mat4>],
+        offsets: &HashMap<SkinId, u32>,
+        joints: &mut Vec<Mat4>,
+        palette: impl Fn(SkinId) -> Vec<Mat4>,
+    ) -> bool {
+        const ROW: u64 = 64;
+        let replaced = self
+            .previous_rows
+            .reserve(device, u64::from(rows.max(1)) * ROW);
+        let buffer = &self.previous_rows.buffer;
+        let zero = [0u8; ROW as usize];
+        if !replaced {
+            // Rows written last frame stood still since, unless they moved again.
+            for &slot in &self.moved {
+                if slot < first_listed && !moved.iter().any(|(s, _)| *s == slot) {
+                    queue.write_buffer(buffer, u64::from(slot) * ROW, &zero);
+                }
+            }
+        }
+        self.moved.clear();
+        for &(slot, before) in moved {
+            queue.write_buffer(buffer, u64::from(slot) * ROW, bytemuck::bytes_of(&before));
+            self.moved.push(slot);
+        }
+        if !listed.is_empty() {
+            let data: Vec<Mat4> = listed.iter().map(|m| m.unwrap_or(Mat4::ZERO)).collect();
+            queue.write_buffer(
+                buffer,
+                u64::from(first_listed) * ROW,
+                bytemuck::cast_slice(&data),
+            );
+        }
+
+        let base = joints.len();
+        joints.extend_from_within(..);
+        let mut palettes = HashMap::with_capacity(offsets.len());
+        for (&skin, &offset) in offsets {
+            let now = palette(skin);
+            let before = self.palettes.get(&skin).unwrap_or(&now);
+            let at = base + offset as usize;
+            if before.len() == now.len() {
+                joints[at..at + now.len()].copy_from_slice(before);
+            } else {
+                joints[at..at + now.len()].copy_from_slice(&now);
+            }
+            palettes.insert(skin, now);
+        }
+        self.palettes = palettes;
+        replaced
+    }
+
+    /// Writes the resolve's uniform and (re)builds its groups over `targets`, `depth_view` being
+    /// the main pass's depth. With `snapshot` the main pass snapshots its opaque scene for the
+    /// reactive mask.
+    pub(super) fn prepare_resolve(
+        &mut self,
+        renderer: &Renderer,
+        targets: &super::viewport::Targets,
+        snapshot: bool,
+    ) {
+        let t = targets.taa.as_ref().expect("temporal targets with TAA");
+        self.snapshot = snapshot;
+        let (unjittered, previous_clip) = self.clips;
+        let flags = Vec4::new(
+            f32::from(u8::from(self.reset)),
+            f32::from(u8::from(self.settings.disocclusion)),
+            f32::from(u8::from(self.settings.reactive && snapshot)),
+            1.0,
+        );
+        renderer.queue.write_buffer(
+            &self.uniform,
+            0,
+            bytemuck::bytes_of(&TaaUniform {
+                world_from_clip: unjittered.inverse(),
+                previous_clip_from_world: previous_clip,
+                flags,
+            }),
+        );
+        renderer.queue.write_buffer(
+            &self.sharpen_uniform,
+            0,
+            bytemuck::bytes_of(&Vec4::new(
+                self.settings.sharpening.clamp(0.0, 1.0),
+                0.0,
+                0.0,
+                0.0,
+            )),
+        );
+        if self.groups.is_some() {
+            return;
+        }
+        let device = &renderer.device;
+        let p = renderer.taa_pipelines(targets.samples);
+        let groups = [0, 1].map(|parity| {
+            let read = 1 - parity;
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("taa"),
+                layout: &p.layout,
+                entries: &[
+                    texture_entry(0, &t.scene_view),
+                    texture_entry(1, &t.history[read]),
+                    texture_entry(2, &t.motion_view),
+                    texture_entry(3, &targets.depth_view),
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(&p.nearest),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(&p.linear),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: self.uniform.as_entire_binding(),
+                    },
+                    texture_entry(7, &t.depth[read]),
+                    texture_entry(8, &t.opaque_view),
+                ],
+            })
+        });
+        let sharpen = t.sharpen_input.as_ref().map(|input| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("taa sharpening"),
+                layout: &p.sharpen_layout,
+                entries: &[
+                    texture_entry(0, input),
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.sharpen_uniform.as_entire_binding(),
+                    },
+                ],
+            })
+        });
+        self.groups = Some((groups, sharpen));
+    }
+
+    /// After `prepare`: the next frame's jitter and history.
+    pub(super) fn end_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
+    }
+
+    /// Records the resolve: the main pass's frame blended into the history into `hdr_view`
+    /// (through the sharpening with it on).
+    pub(super) fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &Renderer,
+        targets: &super::viewport::Targets,
+        stamps: &Stamps<'_>,
+        work: &mut super::EncodeWork,
+    ) {
+        let t = targets.taa.as_ref().expect("temporal targets with TAA");
+        let (groups, sharpen) = self.groups.as_ref().expect("prepared");
+        let p = renderer.taa_pipelines(targets.samples);
+        let write = self.parity;
+        let output = t.sharpen_input.as_ref().unwrap_or(&targets.hdr_view);
+        let attachment = |view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        };
+        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("taa"),
+            color_attachments: &[
+                attachment(output),
+                attachment(&t.history[write]),
+                attachment(&t.depth[write]),
+            ],
+            depth_stencil_attachment: None,
+            timestamp_writes: stamps.render(),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        let mut pass = TrackedPass::new(pass, work);
+        pass.pipeline(&p.resolve);
+        pass.bind_group(0, Some(&groups[write]), &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        if let Some(group) = sharpen {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("taa sharpening"),
+                color_attachments: &[attachment(&targets.hdr_view)],
+                depth_stencil_attachment: None,
+                timestamp_writes: stamps.render(),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            let mut pass = TrackedPass::new(pass, work);
+            pass.pipeline(&p.sharpen);
+            pass.bind_group(0, Some(group), &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
+    /// Passes it records each frame (for timestamp queries).
+    pub(super) fn passes(&self) -> u32 {
+        1 + u32::from(self.settings.sharpening > 0.0)
+    }
+}
+
+fn texture_entry(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(view),
+    }
+}
+
+/// The resolve's and the sharpening's pipelines over a main pass of some samples per pixel.
+pub(super) struct TaaPipelines {
+    layout: wgpu::BindGroupLayout,
+    resolve: wgpu::RenderPipeline,
+    sharpen_layout: wgpu::BindGroupLayout,
+    sharpen: wgpu::RenderPipeline,
+    nearest: wgpu::Sampler,
+    linear: wgpu::Sampler,
+}
+
+impl TaaPipelines {
+    fn new(device: &wgpu::Device, samples: u32) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("taa"),
+            source: wgpu::ShaderSource::Wgsl(
+                super::msaa::source_for(include_str!("../shaders/taa.wgsl"), samples).into(),
+            ),
+        });
+        let fragment = wgpu::ShaderStages::FRAGMENT;
+        let texture = |binding, sample_type, multisampled| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled,
+            },
+            count: None,
+        };
+        let filterable = wgpu::TextureSampleType::Float { filterable: true };
+        let unfilterable = wgpu::TextureSampleType::Float { filterable: false };
+        let multisampled = samples > 1;
+        let uniform = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: fragment,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let sampler = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: fragment,
+            ty: wgpu::BindingType::Sampler(ty),
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("taa"),
+            entries: &[
+                texture(0, filterable, false),
+                texture(1, filterable, false),
+                texture(2, unfilterable, multisampled),
+                texture(3, wgpu::TextureSampleType::Depth, multisampled),
+                sampler(4, wgpu::SamplerBindingType::NonFiltering),
+                sampler(5, wgpu::SamplerBindingType::Filtering),
+                uniform(6),
+                texture(7, unfilterable, false),
+                texture(8, unfilterable, false),
+            ],
+        });
+        let sharpen_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("taa sharpening"),
+            entries: &[texture(0, unfilterable, false), uniform(1)],
+        });
+        let pipeline = |label, layout: &wgpu::BindGroupLayout, entry_point, targets: &[_]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(
+                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some(label),
+                        bind_group_layouts: &[Some(layout)],
+                        immediate_size: 0,
+                    }),
+                ),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("fullscreen_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let target = |format| {
+            Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })
+        };
+        let resolve = pipeline(
+            "taa",
+            &layout,
+            "taa_fs",
+            &[
+                target(HDR_FORMAT),
+                target(HDR_FORMAT),
+                target(DEPTH_HISTORY_FORMAT),
+            ],
+        );
+        let sharpen = pipeline(
+            "taa sharpening",
+            &sharpen_layout,
+            "sharpen_fs",
+            &[target(HDR_FORMAT)],
+        );
+        let sampler = |label, filter| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some(label),
+                mag_filter: filter,
+                min_filter: filter,
+                ..Default::default()
+            })
+        };
+        Self {
+            layout,
+            resolve,
+            sharpen_layout,
+            sharpen,
+            nearest: sampler("taa nearest", wgpu::FilterMode::Nearest),
+            linear: sampler("taa linear", wgpu::FilterMode::Linear),
+        }
+    }
+}
+
+impl Renderer {
+    /// The resolve's pipelines over a main pass of `samples` per pixel, compiled by the first
+    /// viewport that turns temporal anti-aliasing on.
+    pub(super) fn taa_pipelines(&self, samples: u32) -> &TaaPipelines {
+        self.taa_pipelines[usize::from(samples == 1)]
+            .get_or_init(|| TaaPipelines::new(&self.device, samples))
+    }
+}
+
+/// `source` with `from` replaced by `to`, which must occur exactly once.
+fn replace_once(source: &str, from: &str, to: &str) -> String {
+    assert_eq!(
+        source.matches(from).count(),
+        1,
+        "the main pass's module has `{from}` once"
+    );
+    source.replacen(from, to, 1)
+}
+
+/// The main pass's module with motion vectors (#356): `source` (`pipelines::lit_source`) with the
+/// entry points `motion.wgsl` wraps turned into functions, `VertexOut` and `GrassOut` given the
+/// frame before's world position, and `motion.wgsl` appended.
+pub(crate) fn motion_source(source: &str) -> String {
+    let mut s = source.to_owned();
+    for (from, to) in [
+        (
+            "    // TEXCOORD_1 (#337).\n    @location(6) uv1: vec2<f32>,\n}",
+            "    // TEXCOORD_1 (#337).\n    @location(6) uv1: vec2<f32>,\n    // The frame before's (#356).\n    @location(7) previous_world: vec3<f32>,\n}",
+        ),
+        (
+            "@vertex\nfn lit_vs(in: VertexIn) -> VertexOut {",
+            "fn lit_vs_current(in: VertexIn) -> VertexOut {",
+        ),
+        (
+            "@vertex\nfn lit_skinned_vs(in: SkinnedVertexIn) -> VertexOut {",
+            "fn lit_skinned_vs_current(in: SkinnedVertexIn) -> VertexOut {",
+        ),
+        (
+            "@fragment\nfn lit_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {",
+            "fn lit_fragment(in: VertexOut, is_front: bool) -> vec4<f32> {",
+        ),
+        (
+            "@fragment\nfn lit_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {",
+            "fn lit_masked_fragment(in: VertexOut, is_front: bool) -> vec4<f32> {",
+        ),
+        (
+            "@fragment\nfn lit_coverage_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {",
+            "fn lit_coverage_fragment(in: VertexOut, is_front: bool) -> vec4<f32> {",
+        ),
+        (
+            "    @location(0) radiance: vec3<f32>,\n}",
+            "    @location(0) radiance: vec3<f32>,\n    // This frame's and the frame before's world position (#356).\n    @location(1) world: vec3<f32>,\n    @location(2) previous_world: vec3<f32>,\n}",
+        ),
+        (
+            "    var out: GrassOut;\n    out.clip = frame.clip_from_world * vec4(world, 1.0);",
+            "    var out: GrassOut;\n    out.clip = frame.clip_from_world * vec4(world, 1.0);\n    out.world = world;\n    out.previous_world = grass_shape(root, h, w, facing, unpack2x16float(grass_previous_tilts[blade_index]), sp.shape.z, morph, frame.previous_eye.xyz, vertex, segments).world;",
+        ),
+        (
+            "@fragment\nfn grass_fs(in: GrassOut) -> @location(0) vec4<f32> {",
+            "fn grass_color(in: GrassOut) -> vec4<f32> {",
+        ),
+        // The dither patterns move every frame, so the history averages them (fades, #277).
+        (
+            "let noise = fract(52.9829189 * fract(dot(floor(position), vec2(0.06711056, 0.00583715))));",
+            "let noise = taa_noise(position);",
+        ),
+        // Without multisampling, alpha-to-coverage cards cut out stochastically (#276).
+        (
+            "if (m.base_color.a * fade < material.alpha_cutoff || faded_out(in.instance, in.clip.xy)) {",
+            "if (!taa_keeps(m.base_color.a, fade, in.clip.xy) || faded_out(in.instance, in.clip.xy)) {",
+        ),
+        (
+            "if (cutout_alpha(in) * fade < material.alpha_cutoff || faded_out(in.instance, in.clip.xy)) {",
+            "if (!taa_keeps(cutout_alpha(in), fade, in.clip.xy) || faded_out(in.instance, in.clip.xy)) {",
+        ),
+    ] {
+        s = replace_once(&s, from, to);
+    }
+    // Material textures sample with Bevy's mip bias.
+    let mut s = s.replace("textureSample(", "taa_sample(");
+    s.push('\n');
+    s.push_str(include_str!("../shaders/motion.wgsl"));
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The motion module parses and validates, single-sampled and not, with either light loop.
+    #[test]
+    fn motion_source_validates() {
+        let lit = super::super::pipelines::lit_source(include_str!("../shaders/lit.wgsl"));
+        for source in [
+            motion_source(&lit),
+            super::super::msaa::single_sample_source(&motion_source(&lit)),
+        ] {
+            let module = naga::front::wgsl::parse_str(&source).expect("parses");
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .expect("validates");
+        }
+    }
+}
+
+#[cfg(test)]
+mod gpu_tests {
+    use super::super::{Msaa, TemporalAntiAliasing, Viewport};
+    use crate::{
+        headless::Headless,
+        material::StandardMaterial,
+        mesh::{MeshData, Shape},
+        scene::*,
+        wind::{FoliageWind, Wind, WindAttributes, WindWeights},
+        world::{Appearance, Instance, MaterialId, MeshId, ShadowCasting, World},
+    };
+    use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+
+    const SIZE: (u32, u32) = (64, 48);
+
+    fn scene(eye: Vec3, time: f32) -> Scene {
+        Scene {
+            camera: Camera {
+                eye,
+                target: eye - Vec3::Z * 5.0,
+                fov_y: 50f32.to_radians(),
+                near: 0.1,
+                ev100: 0.0,
+                shadow_filter: ShadowFilter::Gaussian,
+                tonemapping: Tonemapping::default(),
+            },
+            clear_color: Vec3::ZERO,
+            sun: None,
+            moon: None,
+            sky: None,
+            ambient: Ambient {
+                color: Vec3::ONE,
+                brightness: 1.0,
+            },
+            point_lights: Vec::new(),
+            spot_lights: Vec::new(),
+            shadow_maps: ShadowMapSizes::default(),
+            environment: None,
+            fog: None,
+            overlay: Vec::new(),
+            time,
+        }
+    }
+
+    fn instance(mesh: MeshId, material: MaterialId, world_from_local: Mat4) -> Instance {
+        Instance {
+            mesh,
+            material,
+            world_from_local,
+            skin: None,
+            shadow: ShadowCasting::ALL,
+            appearance: Appearance::default(),
+            previous_world_from_local: None,
+        }
+    }
+
+    /// A quad facing the camera (+z), `size` metres square, its bottom edge at `y`.
+    fn facing(at: Vec3) -> Mat4 {
+        Mat4::from_rotation_translation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2), at)
+    }
+
+    /// The motion vector at the centre pixel of the last frame `viewport` drew.
+    fn centre_motion(gpu: &Headless, viewport: &Viewport) -> Vec2 {
+        let t = viewport.targets.taa.as_ref().expect("TAA on");
+        let texture = t.motion_view.texture();
+        let (width, height) = (texture.width(), texture.height());
+        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(row * height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        gpu.queue.submit([encoder.finish()]);
+        let bytes = gpu.read(&buffer).unwrap();
+        let at = ((height / 2) * row + (width / 2) * 4) as usize;
+        let half = |i: usize| f16_to_f32(u16::from_le_bytes([bytes[at + i], bytes[at + i + 1]]));
+        Vec2::new(half(0), half(2))
+    }
+
+    fn f16_to_f32(h: u16) -> f32 {
+        let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+        let exp = i32::from((h >> 10) & 0x1f);
+        let mantissa = f32::from(h & 0x3ff);
+        sign * match exp {
+            0 => mantissa * 2f32.powi(-24),
+            31 => f32::INFINITY,
+            _ => (1.0 + mantissa / 1024.0) * 2f32.powi(exp - 15),
+        }
+    }
+
+    /// Bevy's motion vector of a point moving from `before` to `now` (world) seen from `eye`
+    /// then and `eye_now` now (looking down −z), in UV units.
+    fn expected(before: Vec3, now: Vec3, eye_before: Vec3, eye_now: Vec3) -> Vec2 {
+        let ndc = |p: Vec3, eye: Vec3| {
+            let clip = super::super::projection::perspective_infinite_reverse(
+                50f32.to_radians(),
+                SIZE.0 as f32 / SIZE.1 as f32,
+                0.1,
+            ) * super::super::look_at(eye, eye - Vec3::Z * 5.0)
+                * p.extend(1.0);
+            Vec2::new(clip.x, clip.y) / clip.w
+        };
+        (ndc(now, eye_now) - ndc(before, eye_before)) * Vec2::new(0.5, -0.5)
+    }
+
+    fn close(got: Vec2, want: Vec2, tolerance: f32) -> bool {
+        (got - want).length() <= tolerance * want.length().max(1e-3)
+    }
+
+    /// Every kind of motion writes Bevy's motion vector: a listed instance from its
+    /// `previous_world_from_local`, a retained one from where the viewport last drew it, a
+    /// skinned one from its skin's previous palette, the camera's own motion, and the wind from
+    /// the frame before's time.
+    #[test]
+    fn motion_vectors_follow_every_kind_of_motion() {
+        let Ok(gpu) = Headless::new() else {
+            eprintln!("skipped: no wgpu adapter");
+            return;
+        };
+        let renderer = gpu.renderer();
+        let mut world = World::new(renderer);
+        let quad = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(2.0))));
+        let mut skinned = MeshData::shape(Shape::Plane(Vec2::splat(2.0)));
+        skinned.joints = vec![[1, 0, 0, 0]; skinned.positions.len()];
+        skinned.weights = vec![Vec4::X; skinned.positions.len()];
+        let skinned = world.add_mesh(&skinned);
+        let material = world.add_material(&StandardMaterial::default());
+        let viewport = || {
+            let mut v = Viewport::new(renderer, SIZE.0, SIZE.1);
+            v.set_msaa(renderer, Msaa::Off);
+            v.set_temporal_anti_aliasing(renderer, Some(TemporalAntiAliasing::DEFAULT));
+            v
+        };
+        let eye = Vec3::new(0.0, 0.0, 5.0);
+        let (a, b) = (Vec3::new(-0.05, 0.0, 0.0), Vec3::new(0.1, 0.03, 0.0));
+        let want = expected(a, b, eye, eye);
+
+        // Listed.
+        let mut v = viewport();
+        gpu.render(
+            &mut v,
+            &world,
+            &scene(eye, 0.0),
+            &[instance(quad, material, facing(a))],
+        )
+        .unwrap();
+        let moving = Instance {
+            previous_world_from_local: Some(facing(a)),
+            ..instance(quad, material, facing(b))
+        };
+        gpu.render(&mut v, &world, &scene(eye, 0.0), &[moving])
+            .unwrap();
+        let got = centre_motion(&gpu, &v);
+        assert!(close(got, want, 0.05), "listed: {got} against {want}");
+        // Listed without a previous matrix: only the camera moves it.
+        gpu.render(
+            &mut v,
+            &world,
+            &scene(eye, 0.0),
+            &[instance(quad, material, facing(b))],
+        )
+        .unwrap();
+        assert!(
+            centre_motion(&gpu, &v).length() < 1e-4,
+            "a still listed instance"
+        );
+
+        // Retained.
+        let mut v = viewport();
+        let id = world.add_instance(instance(quad, material, facing(a)));
+        gpu.render(&mut v, &world, &scene(eye, 0.0), &[]).unwrap();
+        world.set_instance(id, instance(quad, material, facing(b)));
+        gpu.render(&mut v, &world, &scene(eye, 0.0), &[]).unwrap();
+        let got = centre_motion(&gpu, &v);
+        assert!(close(got, want, 0.05), "retained: {got} against {want}");
+        // It stands still the frame after.
+        gpu.render(&mut v, &world, &scene(eye, 0.0), &[]).unwrap();
+        assert!(
+            centre_motion(&gpu, &v).length() < 1e-4,
+            "a retained instance at rest"
+        );
+        world.remove_instance(id);
+
+        // Skinned: the skin moves the quad from `a` to `b`.
+        let mut v = viewport();
+        let skin = world.add_skin(&[Mat4::IDENTITY, Mat4::from_translation(a)]);
+        let posed = Instance {
+            skin: Some(skin),
+            ..instance(skinned, material, facing(Vec3::ZERO))
+        };
+        gpu.render(&mut v, &world, &scene(eye, 0.0), &[posed])
+            .unwrap();
+        world.set_skin(
+            skin,
+            &[
+                Mat4::IDENTITY,
+                Mat4::from_translation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2) * b),
+            ],
+        );
+        gpu.render(&mut v, &world, &scene(eye, 0.0), &[posed])
+            .unwrap();
+        let got = centre_motion(&gpu, &v);
+        let skinned_want = expected(
+            Quat::from_rotation_x(std::f32::consts::FRAC_PI_2) * a,
+            b,
+            eye,
+            eye,
+        );
+        assert!(
+            close(got, skinned_want, 0.05),
+            "skinned: {got} against {skinned_want}"
+        );
+
+        // The camera: a still quad seen from an eye that moved.
+        let mut v = viewport();
+        let eye_now = eye + Vec3::new(0.08, -0.04, 0.0);
+        gpu.render(
+            &mut v,
+            &world,
+            &scene(eye, 0.0),
+            &[instance(quad, material, facing(Vec3::ZERO))],
+        )
+        .unwrap();
+        gpu.render(
+            &mut v,
+            &world,
+            &scene(eye_now, 0.0),
+            &[instance(quad, material, facing(Vec3::ZERO))],
+        )
+        .unwrap();
+        let got = centre_motion(&gpu, &v);
+        let camera_want = expected(eye_now.with_z(0.0), eye_now.with_z(0.0), eye, eye_now);
+        assert!(
+            close(got, camera_want, 0.05),
+            "camera: {got} against {camera_want}"
+        );
+
+        // The wind: a small card three metres up its plant (above the bend's height, where the
+        // bend swings it nearly whole), between two times.
+        let plant = FoliageWind {
+            sway: 0.6,
+            height: 1.0,
+            branch: 0.0,
+            flutter: 0.0,
+            weights: WindWeights::Height,
+        };
+        let windy = world.add_material(&StandardMaterial {
+            wind: Some(plant),
+            ..StandardMaterial::default()
+        });
+        let mut card = MeshData::shape(Shape::Plane(Vec2::splat(1.0)));
+        // Turned to face +z by `facing`, local −z is up.
+        card.positions.iter_mut().for_each(|p| p.z -= 3.0);
+        let card = world.add_mesh(&card);
+        let wind = Wind::default();
+        let mut v = viewport();
+        v.set_wind(Some(wind));
+        let (t0, t1) = (0.0, 0.4);
+        let centre = |time: f32| {
+            crate::wind::displace(
+                &wind,
+                &plant,
+                time,
+                Vec3::new(0.0, 3.0, 0.0),
+                Vec3::ZERO,
+                Vec3::Z,
+                WindAttributes::default(),
+            )
+        };
+        // Looking at where the wind bent it to.
+        let up = Vec3::new(centre(t1).x, 3.0, 5.0);
+        let stand = facing(Vec3::ZERO);
+        gpu.render(
+            &mut v,
+            &world,
+            &scene(up, t0),
+            &[instance(card, windy, stand)],
+        )
+        .unwrap();
+        gpu.render(
+            &mut v,
+            &world,
+            &scene(up, t1),
+            &[instance(card, windy, stand)],
+        )
+        .unwrap();
+        let got = centre_motion(&gpu, &v);
+        let wind_want = expected(centre(t0), centre(t1), up, up);
+        assert!(wind_want.length() > 1e-3, "the wind moves the card");
+        assert!(
+            close(got, wind_want, 0.15),
+            "wind: {got} against {wind_want}"
+        );
+        // At the same time again, it stands still.
+        gpu.render(
+            &mut v,
+            &world,
+            &scene(up, t1),
+            &[instance(card, windy, stand)],
+        )
+        .unwrap();
+        assert!(centre_motion(&gpu, &v).length() < 1e-4, "the wind at rest");
+    }
+}

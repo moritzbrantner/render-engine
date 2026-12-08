@@ -333,6 +333,7 @@ fn startup(started: Instant, warm_up: bool) {
         skin: None,
         shadow: ShadowCasting::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     }];
     let world_ms = elapsed_ms(t);
     // With `--warm-up`, what the world can draw plus the water, compiled before the first frame,

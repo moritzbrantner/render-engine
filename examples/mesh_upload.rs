@@ -144,6 +144,7 @@ fn main() {
             skin: Some(skin),
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         })
         .collect();
     let mut viewport = Viewport::new(renderer, 64, 64);
@@ -168,6 +169,7 @@ fn main() {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         })
         .collect();
     time("prepare alone (unskinned)", &mut |_| {

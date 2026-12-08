@@ -103,9 +103,11 @@ impl EmitterUniform {
 const EMITTER_STRIDE: u64 = 256;
 
 /// A particle pipeline's variant: whether it reads the scene depth (soft: the particle pass,
-/// whose depth attachment is read-only) and whether it is lit or fogged (shaded).
+/// whose depth attachment is read-only), whether it is lit or fogged (shaded), and whether the
+/// main pass is single-sampled (#356).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Variant {
+    single: bool,
     soft: bool,
     shaded: bool,
     blend: usize,
@@ -113,7 +115,10 @@ struct Variant {
 
 impl Variant {
     fn index(self) -> usize {
-        usize::from(self.soft) * 4 + usize::from(self.shaded) * 2 + self.blend
+        usize::from(self.single) * 8
+            + usize::from(self.soft) * 4
+            + usize::from(self.shaded) * 2
+            + self.blend
     }
 }
 
@@ -122,8 +127,8 @@ impl Variant {
 pub(crate) struct ParticlePipelines {
     /// The view and emitter uniforms (group 0 unshaded, 2 shaded).
     layout: wgpu::BindGroupLayout,
-    /// `layout` plus the scene depth, for soft emitters.
-    soft_layout: wgpu::BindGroupLayout,
+    /// `layout` plus the scene depth, for soft emitters: multisampled, single-sampled (#356).
+    soft_layouts: [wgpu::BindGroupLayout; 2],
     /// Each world texture's particle bind group is built with this layout (`World`); group 1
     /// unshaded, 3 shaded.
     pub texture_layout: wgpu::BindGroupLayout,
@@ -137,14 +142,20 @@ struct ParticleVariants {
     frame_layout: wgpu::BindGroupLayout,
     lighting_layout: wgpu::BindGroupLayout,
     layout: wgpu::BindGroupLayout,
-    soft_layout: wgpu::BindGroupLayout,
+    soft_layouts: [wgpu::BindGroupLayout; 2],
     texture_layout: wgpu::BindGroupLayout,
-    /// The unshaded and shaded modules.
-    shaders: [OnceLock<wgpu::ShaderModule>; 2],
+    /// The unshaded and shaded modules, each over a multisampled and a single-sampled depth.
+    shaders: [OnceLock<wgpu::ShaderModule>; 4],
 }
 
-/// Soft or not × shaded or not × two blends.
-const VARIANTS: usize = 8;
+/// Single-sampled or not × soft or not × shaded or not × two blends.
+const VARIANTS: usize = 16;
+
+/// The variants of one main pass's samples per pixel.
+fn variants_of(samples: u32) -> std::ops::Range<usize> {
+    let first = usize::from(samples == 1) * VARIANTS / 2;
+    first..first + VARIANTS / 2
+}
 
 fn blend_index(b: ParticleBlend) -> usize {
     match b {
@@ -203,22 +214,24 @@ impl ParticlePipelines {
             label: Some("particle view"),
             entries: &view_entries,
         });
-        let soft_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("soft particle view"),
-            entries: &[
-                view_entries[0],
-                view_entries[1],
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: true,
+        let soft_layouts = [true, false].map(|multisampled| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("soft particle view"),
+                entries: &[
+                    view_entries[0],
+                    view_entries[1],
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-            ],
+                ],
+            })
         });
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("particle texture"),
@@ -247,34 +260,37 @@ impl ParticlePipelines {
                 frame_layout: frame_layout.clone(),
                 lighting_layout: lighting_layout.clone(),
                 layout: layout.clone(),
-                soft_layout: soft_layout.clone(),
+                soft_layouts: soft_layouts.clone(),
                 texture_layout: texture_layout.clone(),
                 shaders: Default::default(),
             }),
             layout,
-            soft_layout,
+            soft_layouts,
             texture_layout,
         }
     }
 
-    /// Queues every variant that is not compiled on the pipeline workers (#335), for
-    /// `Renderer::warm_up` to wait for.
+    /// Queues every variant for a main pass of `samples` per pixel that is not compiled on the
+    /// pipeline workers (#335), for `Renderer::warm_up` to wait for.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn start(&self) {
-        for i in 0..VARIANTS {
+    pub(crate) fn start(&self, samples: u32) {
+        for i in variants_of(samples) {
             self.variants.start(i);
         }
     }
 
-    /// How many variants are not compiled.
-    pub(crate) fn uncompiled(&self) -> usize {
-        VARIANTS - self.variants.compiled()
+    /// How many variants for a main pass of `samples` per pixel are not compiled.
+    pub(crate) fn uncompiled(&self, samples: u32) -> usize {
+        variants_of(samples)
+            .filter(|&i| !self.variants.is_compiled(i))
+            .count()
     }
 
-    /// Compiles every variant that is not yet, or with `asynchronous` starts compiling it in the
-    /// background (#322, #335); how many it compiled or started (`Renderer::warm_up`).
-    pub(crate) fn warm_up(&self, asynchronous: bool) -> usize {
-        (0..VARIANTS)
+    /// Compiles every variant for a main pass of `samples` per pixel that is not yet, or with
+    /// `asynchronous` starts compiling it in the background (#322, #335); how many it compiled or
+    /// started (`Renderer::warm_up`).
+    pub(crate) fn warm_up(&self, samples: u32, asynchronous: bool) -> usize {
+        variants_of(samples)
             .filter(|&i| self.variants.warm(i, asynchronous))
             .count()
     }
@@ -302,20 +318,29 @@ impl Variants for ParticleVariants {
 
     fn create(&self, index: usize) -> wgpu::RenderPipeline {
         let device = &self.device;
-        let (soft, shaded, blend) = (index / 4 == 1, index / 2 % 2 == 1, index % 2);
-        let module = self.shaders[usize::from(shaded)].get_or_init(|| {
-            let (label, source) = if shaded {
-                ("shaded particles", shaded_source())
-            } else {
-                ("particles", unshaded_source())
-            };
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            })
-        });
+        let (single, soft, shaded, blend) = (
+            index / 8 == 1,
+            index / 4 % 2 == 1,
+            index / 2 % 2 == 1,
+            index % 2,
+        );
+        let samples = if single { 1 } else { SAMPLE_COUNT };
+        let module =
+            self.shaders[usize::from(shaded) * 2 + usize::from(single)].get_or_init(|| {
+                let (label, source) = if shaded {
+                    ("shaded particles", shaded_source())
+                } else {
+                    ("particles", unshaded_source())
+                };
+                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: wgpu::ShaderSource::Wgsl(
+                        crate::renderer::source_for(&source, samples).into(),
+                    ),
+                })
+            });
         let view = if soft {
-            &self.soft_layout
+            &self.soft_layouts[usize::from(single)]
         } else {
             &self.layout
         };
@@ -408,7 +433,7 @@ impl Variants for ParticleVariants {
                 bias: wgpu::DepthBiasState::default(),
             }),
             multisample: wgpu::MultisampleState {
-                count: SAMPLE_COUNT,
+                count: samples,
                 ..Default::default()
             },
             fragment: Some(wgpu::FragmentState {
@@ -466,6 +491,11 @@ impl ParticleFrame {
 
     /// Whether this frame draws a soft emitter, and so draws its particles in their own pass
     /// (`Renderer::encode`).
+    /// Whether any emitter draws this frame.
+    pub(crate) fn drawing(&self) -> bool {
+        !self.draws.is_empty()
+    }
+
     pub fn soft(&self) -> bool {
         self.draws.iter().any(|d| d.variant.soft)
     }
@@ -477,8 +507,8 @@ impl ParticleFrame {
 
     /// Orders this frame's emitters of `world` as seen through `clip_from_world` from a camera
     /// whose world-space axes are the columns of `world_from_view`, with its near plane at
-    /// `near`; soft emitters read `depth_view`, and every emitter is attenuated by the `water`
-    /// volume (#230).
+    /// `near`; soft emitters read `depth_view`, of `samples` per pixel (#356), and every emitter
+    /// is attenuated by the `water` volume (#230).
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
@@ -490,6 +520,7 @@ impl ParticleFrame {
         world_from_view: Mat4,
         near: f32,
         depth_view: &wgpu::TextureView,
+        samples: u32,
         water: Option<&crate::material::WaterVolume>,
     ) {
         self.draws.clear();
@@ -502,6 +533,7 @@ impl ParticleFrame {
                 let depth = (e.transform.w_axis.truncate() - eye).dot(forward);
                 let draw = EmitterDraw {
                     variant: Variant {
+                        single: samples == 1,
                         soft: e.desc.depth_fade > 0.0,
                         shaded: e.desc.lighting.is_some() || e.desc.fog,
                         blend: blend_index(e.desc.blend),
@@ -572,7 +604,7 @@ impl ParticleFrame {
         if self.soft() && self.soft_group.is_none() {
             self.soft_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("soft particle view"),
-                layout: &pipelines.soft_layout,
+                layout: &pipelines.soft_layouts[usize::from(samples == 1)],
                 entries: &entries(true),
             }));
         }

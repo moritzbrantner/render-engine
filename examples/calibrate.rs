@@ -110,6 +110,7 @@ fn cut_bench(gpu: &Headless, levels: u32) -> Bench {
         skin: None,
         shadow: ShadowCasting::ALL,
         appearance: Default::default(),
+        previous_world_from_local: None,
     }];
     let mut built = scene::build_with(&mut World::new(gpu.renderer()), 0).scene;
     built.camera.eye = Vec3::new(half * 0.1, 70.0, half * 0.95);

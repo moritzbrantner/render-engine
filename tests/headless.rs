@@ -58,6 +58,7 @@ fn at(mesh: MeshId, material: MaterialId, translation: Vec3) -> Instance {
         skin: None,
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     }
 }
 

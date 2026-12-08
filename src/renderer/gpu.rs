@@ -83,6 +83,16 @@ pub(super) struct FrameUniform {
     /// Screen-space ambient occlusion from the main pass's depth (#301): the previous frame's
     /// `clip_from_world`, whose pixels the AO texture holds.
     pub(super) ao_clip_from_world: Mat4,
+    /// Temporal anti-aliasing (#356): `clip_from_world` without its sub-pixel jitter, and the
+    /// previous frame's (without its jitter), between which the motion vectors are measured.
+    pub(super) unjittered_clip_from_world: Mat4,
+    pub(super) previous_clip_from_world: Mat4,
+    /// x the previous frame's presentation time (s), y the dither patterns' offset this frame
+    /// (pixels; 0 without temporal anti-aliasing), z the material textures' mip bias, w 1 under
+    /// temporal anti-aliasing.
+    pub(super) temporal: Vec4,
+    /// xyz the previous frame's eye.
+    pub(super) previous_eye: Vec4,
 }
 
 /// One point or spot light, laid out like Bevy's `GpuClusteredLight`.

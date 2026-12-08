@@ -305,6 +305,7 @@ fn the_shader_drops_the_units_the_reference_drops() {
                 skin: None,
                 shadow: ShadowCasting::NONE,
                 appearance: Default::default(),
+                previous_world_from_local: None,
             };
             gpu.render(&mut viewport, &world, &scene(origin), &[instance])
                 .unwrap()
@@ -356,6 +357,7 @@ fn no_wear_draws_the_material_as_without() {
             skin: None,
             shadow: ShadowCasting::NONE,
             appearance: Default::default(),
+            previous_world_from_local: None,
         };
         gpu.render(&mut viewport, &world, &scene, &[instance])
             .unwrap()

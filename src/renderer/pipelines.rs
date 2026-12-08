@@ -1,7 +1,8 @@
 //! Creates the renderer's fixed GPU state: bind group layouts, pipelines and samplers.
 
 use super::{
-    DEPTH_FORMAT, HDR_FORMAT, Renderer, SAMPLE_COUNT,
+    DEPTH_FORMAT, HDR_FORMAT, MainTargets, Renderer,
+    msaa::PerTargets,
     textures::{load_lut, upload_cube},
     viewport::{OverlayVertex, Phase},
     warm_up::{Family, LazyPipelines},
@@ -190,15 +191,17 @@ pub(super) fn depth(write: bool) -> wgpu::DepthStencilState {
         bias: wgpu::DepthBiasState::default(),
     }
 }
-/// The main-pass pipelines over `layout` and `shader`, indexed by [`lit_pipeline_index`]: the
+/// The main pass's pipelines over `layout` and `shader`, indexed by [`lit_pipeline_index`]: the
 /// reference path's (three bind groups) or `LightAssignment::Clustered`'s (a fourth for its
-/// cluster tables), with `samples` per pixel (the main pass's [`SAMPLE_COUNT`]; 1 for the water
-/// reflections, #228). Each compiles on first use (#245).
+/// cluster tables), with `samples` per pixel (the main pass's, `Viewport::set_msaa`; 1 for the
+/// water reflections, #228) and, with `motion`, motion vectors from the opaque part's draws
+/// (#356). Each compiles on first use (#245).
 pub(super) fn lit_pipelines(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     samples: u32,
+    motion: bool,
 ) -> LazyPipelines {
     LazyPipelines::new(
         device,
@@ -206,8 +209,103 @@ pub(super) fn lit_pipelines(
         Family::Lit {
             layout: layout.clone(),
             samples,
+            motion,
         },
     )
+}
+
+/// The main pass's lit and water pipelines over one light assignment's module (the reference
+/// loop's or the clustered one's), per [`MainTargets`] (#356): a set's module and pipeline
+/// families are created by the first viewport that renders into its targets, and its variants
+/// compile on first use as ever.
+pub(super) struct MainPipelines {
+    /// The light assignment's lit source (`lit.wgsl` or its clustered variant).
+    lit: String,
+    label: &'static str,
+    lit_layout: wgpu::PipelineLayout,
+    /// The water part's layouts over the multisampled and the single-sampled scene depth.
+    water_layouts: [wgpu::PipelineLayout; 2],
+    sets: PerTargets<MainSet>,
+}
+
+/// One [`MainTargets`]' lit and water pipelines.
+pub(super) struct MainSet {
+    pub(super) lit: LazyPipelines,
+    pub(super) water: LazyPipelines,
+}
+
+impl MainPipelines {
+    /// `default_shader` is the module of [`MainTargets::DEFAULT`]'s set, [`lit_source`] of `lit`,
+    /// whose set is created now.
+    pub(super) fn new(
+        device: &wgpu::Device,
+        lit: String,
+        label: &'static str,
+        lit_layout: wgpu::PipelineLayout,
+        water_layouts: [wgpu::PipelineLayout; 2],
+        default_shader: &wgpu::ShaderModule,
+    ) -> Self {
+        let pipelines = Self {
+            lit,
+            label,
+            lit_layout,
+            water_layouts,
+            sets: Default::default(),
+        };
+        pipelines.sets.get(MainTargets::DEFAULT, || {
+            pipelines.new_set(device, default_shader, MainTargets::DEFAULT)
+        });
+        pipelines
+    }
+
+    fn new_set(
+        &self,
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        targets: MainTargets,
+    ) -> MainSet {
+        MainSet {
+            lit: lit_pipelines(
+                device,
+                &self.lit_layout,
+                shader,
+                targets.samples,
+                targets.motion,
+            ),
+            water: water_pipelines(
+                device,
+                &self.water_layouts[usize::from(!targets.multisampled())],
+                shader,
+                targets.samples,
+            ),
+        }
+    }
+
+    /// The set for `targets`, created now if this is its first use.
+    pub(super) fn set(&self, device: &wgpu::Device, targets: MainTargets) -> &MainSet {
+        self.sets.get(targets, || {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(self.label),
+                source: wgpu::ShaderSource::Wgsl(main_source(&self.lit, targets).into()),
+            });
+            self.new_set(device, &shader, targets)
+        })
+    }
+
+    /// The sets created so far.
+    pub(super) fn sets(&self) -> impl Iterator<Item = &MainSet> {
+        self.sets.built()
+    }
+}
+
+/// The main pass's module for `targets`: [`lit_source`] of `lit` with motion vectors (#356) and
+/// the scene depth read single-sampled where they say.
+pub(super) fn main_source(lit: &str, targets: MainTargets) -> String {
+    let mut source = lit_source(lit);
+    if targets.motion {
+        source = super::taa::motion_source(&source);
+    }
+    super::msaa::source_for(&source, targets.samples)
 }
 
 /// The ambient occlusion prepass's pipelines (#232), indexed by `ssao::prepass_index`: the lit
@@ -259,19 +357,21 @@ pub(super) fn lit_source(lit: &str) -> String {
 pub(crate) const WATER_VOLUME_SOURCE: &str = include_str!("../shaders/water_volume.wgsl");
 
 /// The water part's pipelines over `layout` (the lit layout with the water lighting group as
-/// group 1) and `shader` ([`lit_source`]), indexed by face variant: depth tested but not
-/// written, writing the surface's whole colour (it reads what is behind it itself). Each
-/// compiles on first use (#245).
+/// group 1) and `shader` ([`lit_source`]), indexed by face variant, with `samples` per pixel:
+/// depth tested but not written, writing the surface's whole colour (it reads what is behind
+/// it itself). Each compiles on first use (#245).
 pub(super) fn water_pipelines(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
+    samples: u32,
 ) -> LazyPipelines {
     LazyPipelines::new(
         device,
         shader,
         Family::Water {
             layout: layout.clone(),
+            samples,
         },
     )
 }
@@ -287,8 +387,8 @@ pub(super) struct UnderwaterPipelines {
 impl UnderwaterPipelines {
     /// Over the frame and water lighting groups (the water part's layout without a material),
     /// on the reference path's module: the draws loop over no local lights, so clustered
-    /// viewports use them too.
-    fn new(renderer: &Renderer) -> Self {
+    /// viewports use them too. With `samples` per pixel (#356): single-sampled, one draw.
+    fn new(renderer: &Renderer, samples: u32) -> Self {
         let device = &renderer.device;
         let dual = device
             .features()
@@ -300,6 +400,7 @@ impl UnderwaterPipelines {
                 include_str!("../shaders/underwater_dual.wgsl")
             );
         }
+        let source = super::msaa::source_for(&source, samples);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("underwater"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -308,7 +409,7 @@ impl UnderwaterPipelines {
             label: Some("underwater"),
             bind_group_layouts: &[
                 Some(&renderer.frame_layout),
-                Some(&renderer.water_lighting_layout),
+                Some(renderer.water_lighting_layout(samples)),
             ],
             immediate_size: 0,
         });
@@ -329,7 +430,7 @@ impl UnderwaterPipelines {
                     ..depth(false)
                 }),
                 multisample: wgpu::MultisampleState {
-                    count: SAMPLE_COUNT,
+                    count: samples,
                     ..Default::default()
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -372,18 +473,35 @@ impl UnderwaterPipelines {
 }
 
 impl Renderer {
-    /// The underwater part's pipelines, compiled by the first frame that looks from inside a
-    /// water volume.
-    pub(super) fn underwater_pipelines(&self) -> &UnderwaterPipelines {
-        self.underwater_pipelines
-            .get_or_init(|| UnderwaterPipelines::new(self))
+    /// The underwater part's pipelines for a main pass of `samples` per pixel, compiled by the
+    /// first frame that looks from inside a water volume.
+    pub(super) fn underwater_pipelines(&self, samples: u32) -> &UnderwaterPipelines {
+        self.underwater_pipelines[usize::from(samples == 1)]
+            .get_or_init(|| UnderwaterPipelines::new(self, samples))
+    }
+
+    /// The lit and water pipelines `viewport` draws its main pass with: its light assignment's,
+    /// for its targets (#356).
+    pub(super) fn main_set<'a>(&'a self, viewport: &'a super::Viewport) -> &'a MainSet {
+        viewport
+            .clustered
+            .as_ref()
+            .map_or(&self.main, |c| &*c.main)
+            .set(&self.device, viewport.main_targets())
+    }
+
+    /// The water part's lighting layout over a main pass of `samples` per pixel.
+    pub(super) fn water_lighting_layout(&self, samples: u32) -> &wgpu::BindGroupLayout {
+        &self.water_lighting_layouts[usize::from(samples == 1)]
     }
 }
 
 /// Group 1 of the water part: the lighting group's `entries` plus the scene depth (binding 11,
-/// multisampled), the resolved scene colour (12) and the water reflections (14, 15; #228).
+/// `multisampled` like the main pass), the resolved scene colour (12) and the water reflections
+/// (14, 15; #228).
 pub(super) fn water_lighting_entries(
     entries: &[wgpu::BindGroupLayoutEntry],
+    multisampled: bool,
 ) -> Vec<wgpu::BindGroupLayoutEntry> {
     let mut out = entries.to_vec();
     out.extend([
@@ -393,7 +511,7 @@ pub(super) fn water_lighting_entries(
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Depth,
                 view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: true,
+                multisampled,
             },
             count: None,
         },
@@ -519,6 +637,18 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // The frame before's instance rows, which motion vectors reproject (#356,
+                // `motion.wgsl`).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let cube = |binding| wgpu::BindGroupLayoutEntry {
@@ -625,12 +755,14 @@ impl Renderer {
             label: Some("lighting"),
             entries: &lighting_entries,
         });
-        // The water part's group 1: the same plus the scene depth and colour behind the surface.
-        let water_lighting_layout =
+        // The water part's group 1: the same plus the scene depth and colour behind the surface,
+        // over a multisampled and a single-sampled main pass (#356).
+        let water_lighting_layouts = [true, false].map(|multisampled| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("water lighting"),
-                entries: &water_lighting_entries(&lighting_entries),
-            });
+                entries: &water_lighting_entries(&lighting_entries, multisampled),
+            })
+        });
         // A material: its uniform, then eight texture/sampler pairs (base colour, emissive,
         // metallic-roughness, occlusion, normal map, wear mask, detail normal and surface mask,
         // #314). The vertex stage reads the uniform for the wind (#273). Water materials hold
@@ -727,18 +859,25 @@ impl Renderer {
             ],
             immediate_size: 0,
         });
-        let lit_pipelines = lit_pipelines(device, &lit_pipeline_layout, &shader, SAMPLE_COUNT);
-        let water_pipeline_layout =
+        let water_pipeline_layouts = water_lighting_layouts.each_ref().map(|lighting| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("water"),
                 bind_group_layouts: &[
                     Some(&frame_layout),
-                    Some(&water_lighting_layout),
+                    Some(lighting),
                     Some(&water_material_layout),
                 ],
                 immediate_size: 0,
-            });
-        let water_pipelines = water_pipelines(device, &water_pipeline_layout, &shader);
+            })
+        });
+        let main = MainPipelines::new(
+            device,
+            include_str!("../shaders/lit.wgsl").to_owned(),
+            "lit",
+            lit_pipeline_layout,
+            water_pipeline_layouts,
+            &shader,
+        );
 
         let tonemap_shader =
             device.create_shader_module(wgpu::include_wgsl!("../shaders/tonemap.wgsl"));
@@ -935,7 +1074,7 @@ impl Renderer {
             frame_layout,
             shadow_view_layout,
             lighting_layout,
-            water_lighting_layout,
+            water_lighting_layouts,
             material_layout,
             water_material_layout,
             tonemap_layout,
@@ -943,8 +1082,7 @@ impl Renderer {
             blit_pipeline,
             overlay_pipeline,
             shadow_pipelines,
-            lit_pipelines,
-            water_pipelines,
+            main,
             tonemap_pipelines,
             shadow_sampler,
             shadow_linear_sampler,
@@ -961,8 +1099,8 @@ impl Renderer {
             bloom_pipelines: std::sync::OnceLock::new(),
             ssao_format: std::sync::OnceLock::new(),
             ssao_pipelines: std::sync::OnceLock::new(),
-            underwater_pipelines: std::sync::OnceLock::new(),
-            shafts_pipelines: std::sync::OnceLock::new(),
+            underwater_pipelines: Default::default(),
+            shafts_pipelines: Default::default(),
             grass_pipelines: std::sync::OnceLock::new(),
             mist_grid_pipeline: std::sync::OnceLock::new(),
             no_mist_grid: device
@@ -986,6 +1124,13 @@ impl Renderer {
                 ..Default::default()
             }),
             async_pipelines: Default::default(),
+            taa_pipelines: Default::default(),
+            no_previous: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("no previous frame"),
+                size: 64,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
             no_ambient_occlusion: device
                 .create_texture_with_data(
                     queue,

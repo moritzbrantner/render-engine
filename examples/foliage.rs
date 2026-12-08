@@ -147,6 +147,7 @@ fn build(world: &mut World, wind: bool, grove: bool) {
         skin: None,
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     });
     let foliage = |base_color: Vec3, wind: Option<FoliageWind>| StandardMaterial {
         base_color: base_color.extend(1.0),
@@ -181,6 +182,7 @@ fn build(world: &mut World, wind: bool, grove: bool) {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         });
     };
     // Grass in a 120 m square in front of the camera, jittered on a 0.7 m grid.

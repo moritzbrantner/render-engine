@@ -249,6 +249,7 @@ fn build(world: &mut World, kit: &Kit, variant: Variant) -> Vec<StandardMaterial
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         });
     };
     // Ground: the rock at its 3 m repeat, detail every 0.25 m.
@@ -463,6 +464,7 @@ fn dressing(world: &mut World, kit: &Kit) -> Vec<StandardMaterial> {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         });
     }
     vec![card, pane]

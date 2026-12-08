@@ -103,6 +103,7 @@ impl Fixture {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         }
     }
 

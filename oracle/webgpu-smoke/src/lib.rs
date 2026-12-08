@@ -354,6 +354,11 @@ impl Smoke {
         viewport
             .set_ambient_occlusion(&self.renderer, crate::scenarios::ssao_settings(s.name))
             .map_err(|e| err(e.to_string()))?;
+        // Temporal anti-aliasing (#356): Bevy's, without MSAA (`render` draws its path).
+        if let Some(taa) = crate::scenarios::taa_settings(s.name) {
+            viewport.set_msaa(&self.renderer, render_engine::renderer::Msaa::Off);
+            viewport.set_temporal_anti_aliasing(&self.renderer, Some(taa));
+        }
         let mut scene = content::engine_scene(&s.scene, &s.assets, &textures).into_owned();
         self.quality
             .get()
@@ -423,6 +428,21 @@ impl Smoke {
         l.viewport
             .set_light_assignment(&self.renderer, assignment)
             .map_err(err)?;
+        // Temporal anti-aliasing's scenarios (#356): the path's frames before its last, as the
+        // oracle draws them.
+        if crate::scenarios::taa_settings(name).is_some() {
+            let s = scenario_list::find(name).ok_or_else(|| err(format!("no scenario {name}")))?;
+            for frame in 0..crate::scenarios::TAA_CAPTURE_FRAME {
+                if frame == crate::scenarios::TAA_RESET_FRAME {
+                    l.viewport.reset_temporal_history();
+                }
+                l.scene.camera = crate::scenarios::taa_path(&s, frame);
+                self.renderer
+                    .prepare(&mut l.viewport, &l.world, &l.scene, &l.instances);
+                self.capture(&mut l).await?;
+            }
+            l.scene.camera = crate::scenarios::taa_path(&s, crate::scenarios::TAA_CAPTURE_FRAME);
+        }
         let t0 = now();
         self.renderer
             .prepare(&mut l.viewport, &l.world, &l.scene, &l.instances);
@@ -531,6 +551,7 @@ impl Smoke {
                 skin: None,
                 shadow: Default::default(),
                 appearance: Default::default(),
+                previous_world_from_local: None,
             });
         }
         let upload_ms = now() - start;

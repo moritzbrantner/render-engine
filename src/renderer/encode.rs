@@ -411,6 +411,8 @@ impl Renderer {
         // The light shafts (#279) read the scene depth after the main pass, the ambient
         // occlusion from the main pass's depth (#301) at the start of the next frame.
         let keep_depth = viewport.shafts.is_some()
+            // The temporal anti-aliasing resolve reads it after the main pass (#356).
+            || viewport.taa.is_some()
             || viewport
                 .ssao
                 .as_ref()
@@ -423,6 +425,7 @@ impl Renderer {
             read_only_depth: false,
             keep_depth,
             occlusion: None,
+            motion: false,
         };
         // Soft emitters read the scene depth, so all particles then move into a pass of their
         // own after the main pass's last part, which no longer resolves.
@@ -436,19 +439,17 @@ impl Renderer {
         };
         // Blended draws are never masked.
         let blended_index = |d: &Draw| lit_index(d, Masked::Whole);
-        let (lit_pipelines, water_pipelines, cluster_group) = match &viewport.clustered {
-            Some(c) => (
-                &*c.pipelines,
-                &*c.water_pipelines,
-                Some(c.group.as_ref().expect("prepared")),
-            ),
-            None => (&self.lit_pipelines, &self.water_pipelines, None),
-        };
+        let set = self.main_set(viewport);
+        let (lit_pipelines, water_pipelines) = (&set.lit, &set.water);
+        let cluster_group = viewport
+            .clustered
+            .as_ref()
+            .map(|c| c.group.as_ref().expect("prepared"));
         let lighting_group = viewport.lighting_group.as_ref();
         let stats = viewport.fragment_statistics.as_ref();
         let water = viewport.water.as_ref();
         let underwater = viewport.underwater.as_ref();
-        if viewport.sky.is_none() && water.is_none() && underwater.is_none() {
+        if !viewport.split_main_pass() {
             let pass = begin_main_pass(
                 encoder,
                 targets,
@@ -461,7 +462,13 @@ impl Renderer {
             scene.draw_opaque(&mut pass, lit_pipelines, lit_index, stats);
             // The grass blades (#298) between the opaque and masked draws and the blended.
             if let Some(g) = grass {
-                draw_grass(&mut pass, g, self, scene.frame_group);
+                draw_grass(
+                    &mut pass,
+                    g,
+                    self,
+                    scene.frame_group,
+                    viewport.main_targets(),
+                );
             }
             scene.draw(
                 &mut pass,
@@ -487,29 +494,38 @@ impl Renderer {
         } else {
             // The colour behind the water: resolved after the opaque draws, the sky or the
             // underwater part, whichever is last.
-            let snapshot = water.map_or(Resolve::Keep, |w| Resolve::Snapshot(&w.scene_color));
+            // Under temporal anti-aliasing the opaque scene also feeds its reactive mask (#356),
+            // and the water reads it from there.
+            let taa_snapshot = viewport
+                .taa
+                .as_ref()
+                .filter(|t| t.snapshot)
+                .and(targets.taa.as_ref());
+            let snapshot = match (taa_snapshot, water) {
+                (Some(t), _) => Resolve::Snapshot(&t.opaque_view, &t.opaque_texture),
+                (None, Some(w)) => Resolve::Snapshot(&w.scene_color, &w.scene_color_texture),
+                (None, None) => Resolve::Keep,
+            };
             // The water reflections' planes counted against the opaque scene (#301).
             let counts = viewport
                 .reflections
                 .as_ref()
                 .and_then(|r| r.occlusion.as_ref())
                 .filter(|o| o.query_set().is_some());
+            let opaque_resolve = if viewport.sky.is_some() || underwater.is_some() {
+                Resolve::Keep
+            } else {
+                snapshot
+            };
             let pass = begin_main_pass(
                 encoder,
                 targets,
                 clear_color,
                 MainPass {
                     occlusion: counts.and_then(|o| o.query_set()),
-                    ..part(
-                        "lit opaque",
-                        true,
-                        true,
-                        if viewport.sky.is_some() || underwater.is_some() {
-                            Resolve::Keep
-                        } else {
-                            snapshot
-                        },
-                    )
+                    // Under temporal anti-aliasing its draws write their motion vectors (#356).
+                    motion: viewport.taa.is_some(),
+                    ..part("lit opaque", true, true, opaque_resolve)
                 },
                 stamps.render(),
             );
@@ -517,43 +533,51 @@ impl Renderer {
             bind_lighting(&mut pass, lighting_group, cluster_group);
             scene.draw_opaque(&mut pass, lit_pipelines, lit_index, stats);
             if let Some(g) = grass {
-                draw_grass(&mut pass, g, self, scene.frame_group);
+                draw_grass(
+                    &mut pass,
+                    g,
+                    self,
+                    scene.frame_group,
+                    viewport.main_targets(),
+                );
             }
             if stats.is_some() {
                 pass.raw().end_pipeline_statistics_query();
             }
             // Last in the opaque part: each plane's boxes against the finished opaque depth.
             if let Some(o) = counts {
-                o.draw(pass.raw(), self, scene.frame_group);
+                o.draw(pass.raw(), self, scene.frame_group, viewport.main_targets());
             }
             drop(pass);
+            copy_snapshot(encoder, targets, opaque_resolve);
             if let Some(o) = counts {
                 o.resolve(encoder);
             }
             if let Some(sky) = &viewport.sky {
+                let sky_resolve = if underwater.is_some() {
+                    Resolve::Keep
+                } else {
+                    snapshot
+                };
                 let pass = begin_main_pass(
                     encoder,
                     targets,
                     clear_color,
-                    part(
-                        "render sky",
-                        false,
-                        false,
-                        if underwater.is_some() {
-                            Resolve::Keep
-                        } else {
-                            snapshot
-                        },
-                    ),
+                    part("render sky", false, false, sky_resolve),
                     stamps.render(),
                 );
-                sky.draw(&mut TrackedPass::new(pass, &mut work), self.sky());
+                sky.draw(
+                    &mut TrackedPass::new(pass, &mut work),
+                    self.sky(),
+                    targets.samples,
+                );
+                copy_snapshot(encoder, targets, sky_resolve);
             }
             if let Some(u) = underwater {
                 // The camera looks from inside the water volume (#230): the opaque scene and the
                 // sky seen through the water per sample, plus its in-scattered light; the depth
                 // attached read-only, as for the water part.
-                let p = self.underwater_pipelines();
+                let p = self.underwater_pipelines(targets.samples);
                 let pass = begin_main_pass(
                     encoder,
                     targets,
@@ -566,6 +590,7 @@ impl Renderer {
                         read_only_depth: true,
                         keep_depth: false,
                         occlusion: None,
+                        motion: false,
                     },
                     stamps.render(),
                 );
@@ -576,6 +601,8 @@ impl Renderer {
                     pass.pipeline(pipeline);
                     pass.draw(0..3, 0..1);
                 }
+                drop(pass);
+                copy_snapshot(encoder, targets, snapshot);
             }
             if let Some(w) = water {
                 // Depth attached read-only, so the water also reads it as a texture.
@@ -591,6 +618,7 @@ impl Renderer {
                         read_only_depth: true,
                         keep_depth: false,
                         occlusion: None,
+                        motion: false,
                     },
                     stamps.render(),
                 );
@@ -653,6 +681,7 @@ impl Renderer {
                     read_only_depth: true,
                     keep_depth: false,
                     occlusion: None,
+                    motion: false,
                 },
                 stamps.render(),
             );
@@ -665,16 +694,21 @@ impl Renderer {
                 scene.asynchronous,
             );
         }
-        // Light shafts (#279) into the resolved frame, before bloom.
+        // Light shafts (#279) into the resolved frame, before temporal anti-aliasing and bloom.
         if let Some(s) = &viewport.shafts {
             s.encode(
                 encoder,
                 self,
                 scene.frame_group,
-                &targets.hdr_view,
+                targets.scene_view(),
                 &stamps,
                 &mut work,
             );
+        }
+        // Temporal anti-aliasing (#356): the resolved frame blended into its history, into the
+        // HDR frame bloom and tone mapping read.
+        if let Some(t) = &viewport.taa {
+            t.encode(encoder, self, targets, &stamps, &mut work);
         }
         // HDR bloom (#233) into the resolved frame, before tone mapping and the overlay.
         if let Some(bloom) = &viewport.bloom {
@@ -749,9 +783,10 @@ fn draw_grass<'r>(
     grass: &'r super::grass::GrassFrame,
     renderer: &'r Renderer,
     frame_group: &'r wgpu::BindGroup,
+    targets: super::MainTargets,
 ) {
     pass.bind_group(0, Some(frame_group), &[]);
-    grass.draw(pass, renderer);
+    grass.draw(pass, renderer, targets);
 }
 
 /// Binds the main pass's lighting group, and with clustered light assignment its clusters.
@@ -773,8 +808,23 @@ enum Resolve<'a> {
     Keep,
     /// Into the HDR frame, discarding the MSAA targets (the main pass's last part).
     Hdr,
-    /// Into this view, storing the MSAA targets too: the scene colour behind the water.
-    Snapshot(&'a wgpu::TextureView),
+    /// Into this view of this texture, storing the MSAA targets too: the scene colour behind the
+    /// water. A single-sampled main pass, which draws into the HDR frame itself, copies it there
+    /// once the part ends (`copy_snapshot`).
+    Snapshot(&'a wgpu::TextureView, &'a wgpu::Texture),
+}
+
+/// After a main-pass part that ended in `resolve`: a single-sampled main pass copies the HDR frame
+/// into a snapshot, which a multisampled one resolved into already.
+fn copy_snapshot(encoder: &mut wgpu::CommandEncoder, targets: &Targets, resolve: Resolve<'_>) {
+    if let (None, Resolve::Snapshot(_, texture)) = (&targets.msaa_view, resolve) {
+        let scene = targets.scene_texture();
+        encoder.copy_texture_to_texture(
+            scene.as_image_copy(),
+            texture.as_image_copy(),
+            scene.size(),
+        );
+    }
 }
 
 /// How one part of the main pass treats the MSAA colour and depth targets.
@@ -793,6 +843,9 @@ struct MainPass<'a> {
     keep_depth: bool,
     /// The occlusion queries the water reflections' planes are counted into (#301).
     occlusion: Option<&'a wgpu::QuerySet>,
+    /// Attach temporal anti-aliasing's motion vectors (the opaque part, #356): cleared with the
+    /// colour, stored.
+    motion: bool,
 }
 
 fn begin_main_pass<'a>(
@@ -807,25 +860,59 @@ fn begin_main_pass<'a>(
     } else {
         wgpu::StoreOp::Store
     };
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(p.label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &targets.msaa_view,
-            depth_slice: None,
-            resolve_target: match p.resolve {
+    // Single-sampled (#356), the parts draw into the HDR frame (temporal anti-aliasing's scene
+    // texture under it) and resolve nothing.
+    let (view, resolve_target, color_store) = match &targets.msaa_view {
+        Some(msaa) => (
+            msaa,
+            match p.resolve {
                 Resolve::Keep => None,
-                Resolve::Hdr => Some(&targets.hdr_view),
-                Resolve::Snapshot(view) => Some(view),
+                Resolve::Hdr => Some(targets.scene_view()),
+                Resolve::Snapshot(view, _) => Some(view),
             },
+            store,
+        ),
+        None => (targets.scene_view(), None, wgpu::StoreOp::Store),
+    };
+    let motion =
+        targets
+            .taa
+            .as_ref()
+            .filter(|_| p.motion)
+            .map(|t| wgpu::RenderPassColorAttachment {
+                view: &t.motion_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: if p.clear {
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: wgpu::StoreOp::Store,
+                },
+            });
+    let has_motion = motion.is_some();
+    let attachments = [
+        Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target,
             ops: wgpu::Operations {
                 load: if p.clear {
                     wgpu::LoadOp::Clear(clear_color)
                 } else {
                     wgpu::LoadOp::Load
                 },
-                store,
+                store: color_store,
             },
-        })],
+        }),
+        motion,
+    ];
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(p.label),
+        // A colour attachment, and the motion vectors only where they are attached.
+        color_attachments: &attachments[..1 + usize::from(has_motion)],
         depth_stencil_attachment: p.depth.then_some(wgpu::RenderPassDepthStencilAttachment {
             view: &targets.depth_view,
             depth_ops: (!p.read_only_depth).then_some(wgpu::Operations {
@@ -931,6 +1018,7 @@ mod tests {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         }];
         // (mesh, material): within a phase, draws go by material, then mesh. Each shadow pass
         // ends its opaque casters with a skinned mesh's and starts its masked ones with another
@@ -945,6 +1033,7 @@ mod tests {
                 skin: (mesh != meshes[1]).then_some(skin),
                 shadow: Default::default(),
                 appearance: Default::default(),
+                previous_world_from_local: None,
             });
         }
         world.add_emitter(&Emitter {

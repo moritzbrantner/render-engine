@@ -107,6 +107,7 @@ fn fixture() -> Fixture {
         skin: None,
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     }];
     for z in -4..4 {
         for x in -5..5 {
@@ -121,6 +122,7 @@ fn fixture() -> Fixture {
                 skin: None,
                 shadow: Default::default(),
                 appearance: Default::default(),
+                previous_world_from_local: None,
             });
         }
     }
@@ -131,6 +133,7 @@ fn fixture() -> Fixture {
         skin: None,
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     });
     Fixture {
         gpu,

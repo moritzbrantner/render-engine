@@ -458,6 +458,7 @@ fn main() {
             skin: None,
             shadow: ShadowCasting::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         }];
         for (m, maps) in maps.iter().enumerate() {
             let [base, normal, orm] = [0, 1, 2].map(|i| Some(world.add_texture(&maps[i].data)));
@@ -479,6 +480,7 @@ fn main() {
                     skin: None,
                     shadow: ShadowCasting::default(),
                     appearance: Default::default(),
+                    previous_world_from_local: None,
                 });
             }
         }

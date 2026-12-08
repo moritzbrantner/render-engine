@@ -27,7 +27,12 @@ use std::{collections::HashMap, path::Path};
 pub const GAPS: &[(&str, u32)] = &[];
 
 /// Follow-up issue per capability the port does not cover yet.
-const UNPORTED_ISSUE: &[(&str, u32)] = &[];
+const UNPORTED_ISSUE: &[(&str, u32)] = &[(TAA_UNSUPPORTED, 360)];
+
+/// Temporal anti-aliasing (`Viewport::set_temporal_anti_aliasing`, #356): three-lighting reports
+/// it unsupported on WebGL 2 (`temporalAntiAliasingSupport`); its port is #360.
+const TAA_UNSUPPORTED: &str =
+    "temporal anti-aliasing: unsupported on WebGL 2 (three-lighting `temporalAntiAliasingSupport`)";
 
 pub fn gap_issue(name: &str) -> Option<u32> {
     GAPS.iter().find(|(n, _)| *n == name).map(|(_, i)| *i)
@@ -49,6 +54,9 @@ pub fn gap_issue(name: &str) -> Option<u32> {
 /// and three-lighting reports it unsupported on WebGL 2 (`ambientOcclusionSupport`: no compute
 /// or storage textures there).
 pub fn unsupported(s: &Scenario) -> Option<&'static str> {
+    if crate::scenarios::taa_settings(s.name).is_some() {
+        return Some(TAA_UNSUPPORTED);
+    }
     if crate::scenarios::bloom_settings(s.name).is_some() {
         return Some("HDR bloom: unsupported on WebGL 2 (three-lighting `bloomSupport`)");
     }

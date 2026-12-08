@@ -48,6 +48,7 @@ fn build(world: &mut World, case: &str) {
             skin: None,
             shadow: Default::default(),
             appearance,
+            previous_world_from_local: None,
         });
     };
     add(ground, Mat4::IDENTITY, Appearance::DEFAULT);

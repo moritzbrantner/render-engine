@@ -75,6 +75,7 @@ pub fn build(world: &mut World) -> Scene {
         skin: None,
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     });
     let boxes: Vec<_> = (1..=3)
         .map(|h| {
@@ -93,6 +94,7 @@ pub fn build(world: &mut World) -> Scene {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         });
     }
     for i in 0..EMITTERS {

@@ -257,6 +257,7 @@ fn grass_draws_and_moves_with_the_wind_under_both_light_assignments() {
         skin: None,
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     }];
     let mut viewport = Viewport::new(gpu.renderer(), 96, 64);
     let eye = Vec3::new(-14.0, 2.0, 0.0);
@@ -329,6 +330,7 @@ fn a_world_without_grass_renders_as_before() {
         skin: None,
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     }];
     let s = scene(Vec3::new(-8.0, 3.0, 0.0), Vec3::ZERO, 0.0);
     let mut viewport = Viewport::new(gpu.renderer(), 64, 64);

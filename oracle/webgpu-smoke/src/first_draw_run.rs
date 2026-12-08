@@ -113,6 +113,7 @@ fn placed(mesh: MeshId, material: MaterialId, world_from_local: Mat4) -> Instanc
         skin: None,
         shadow: Default::default(),
         appearance: Default::default(),
+        previous_world_from_local: None,
     }
 }
 

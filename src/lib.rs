@@ -37,7 +37,7 @@
 //!     world_from_local: Mat4::IDENTITY,
 //!     skin: None,
 //!     shadow: Default::default(),
-//!     appearance: Default::default(),
+//!     appearance: Default::default(), previous_world_from_local: None,
 //! }];
 //! let mut viewport = Viewport::new(gpu.renderer(), 1280, 720);
 //! let frame = gpu.render(&mut viewport, &world, &scene, &instances)?;

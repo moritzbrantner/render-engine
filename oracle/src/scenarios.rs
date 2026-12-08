@@ -137,6 +137,7 @@ pub fn all() -> Vec<Scenario> {
     all.extend(foliage_cards());
     all.push(alpha_to_coverage_grass());
     all.push(foliage_translucency());
+    all.push(taa_tufts());
     all
 }
 
@@ -2431,6 +2432,48 @@ pub fn sun_cascades() -> Scenario {
             moon: None,
             sky: None,
         },
+    }
+}
+
+/// The frame both sides start temporal anti-aliasing's history over at (`taa_path`): Bevy's first
+/// frames may draw before everything is prepared, so the path's history starts after them.
+pub const TAA_RESET_FRAME: u32 = 4;
+
+/// The last frame of a temporal anti-aliasing scenario's path, the one both sides capture: the
+/// Bevy side's screenshot frame (`bevy_side::WARMUP_FRAMES`, counted from 1) less one.
+pub const TAA_CAPTURE_FRAME: u32 = 29;
+
+/// The viewport's temporal anti-aliasing per scenario (`Viewport::set_temporal_anti_aliasing`
+/// with `Msaa::Off`; Bevy's `TemporalAntiAliasing` on a camera with `Msaa::Off`): Bevy's resolve
+/// alone, with its mip bias.
+pub fn taa_settings(name: &str) -> Option<render_engine::renderer::TemporalAntiAliasing> {
+    (name == "taa_tufts").then_some(render_engine::renderer::TemporalAntiAliasing::BEVY)
+}
+
+/// A temporal anti-aliasing scenario's camera at frame `frame` of its path (from 0): held where
+/// it starts until the reset, a slow dolly to the left, about 1.5 pixels a frame across the
+/// tufts, then held for the last eight frames while the history settles.
+pub fn taa_path(s: &Scenario, frame: u32) -> Camera {
+    let moving = frame.clamp(TAA_RESET_FRAME, TAA_CAPTURE_FRAME - 8) - TAA_RESET_FRAME;
+    let offset = Vec3::new(-0.004, 0.0005, 0.0) * moving as f32;
+    Camera {
+        eye: s.scene.camera.eye + offset,
+        target: s.scene.camera.target + offset * 0.5,
+        ..s.scene.camera
+    }
+}
+
+/// `taa_tufts` (#356): temporal anti-aliasing over a fixed camera path, against Bevy's
+/// `TemporalAntiAliasing` (with `Msaa::Off` on both sides): `foliage_cards_keep`'s tufts of thin
+/// blade cards, which alias under one sample per pixel, the camera dollying past them and then
+/// holding still (`taa_path`). The captured frame is the path's last: its history reprojected
+/// along the camera's motion vectors and clipped, then settling for eight frames.
+pub fn taa_tufts() -> Scenario {
+    let [keep, _] = foliage_cards();
+    Scenario {
+        name: "taa_tufts",
+        capability: "temporal anti-aliasing over a camera path (#356)",
+        ..keep
     }
 }
 

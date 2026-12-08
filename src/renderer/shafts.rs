@@ -22,12 +22,16 @@ pub(super) struct ShaftsPipelines {
 }
 
 impl ShaftsPipelines {
-    fn new(renderer: &Renderer) -> Self {
+    /// Over a main pass of `samples` per pixel (#356), whose depth they read.
+    fn new(renderer: &Renderer, samples: u32) -> Self {
         let device = &renderer.device;
-        let source = format!(
-            "{}\n{}",
-            lit_source(include_str!("../shaders/lit.wgsl")),
-            include_str!("../shaders/light_shafts.wgsl")
+        let source = super::msaa::source_for(
+            &format!(
+                "{}\n{}",
+                lit_source(include_str!("../shaders/lit.wgsl")),
+                include_str!("../shaders/light_shafts.wgsl")
+            ),
+            samples,
         );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("light shafts"),
@@ -37,7 +41,7 @@ impl ShaftsPipelines {
             label: Some("light shafts"),
             bind_group_layouts: &[
                 Some(&renderer.frame_layout),
-                Some(&renderer.water_lighting_layout),
+                Some(renderer.water_lighting_layout(samples)),
             ],
             immediate_size: 0,
         });
@@ -89,10 +93,11 @@ impl ShaftsPipelines {
 }
 
 impl Renderer {
-    /// The light shafts' pipelines, compiled by the first frame that draws them.
-    pub(super) fn shafts_pipelines(&self) -> &ShaftsPipelines {
-        self.shafts_pipelines
-            .get_or_init(|| ShaftsPipelines::new(self))
+    /// The light shafts' pipelines over a main pass of `samples` per pixel, compiled by the
+    /// first frame that draws them.
+    pub(super) fn shafts_pipelines(&self, samples: u32) -> &ShaftsPipelines {
+        self.shafts_pipelines[usize::from(samples == 1)]
+            .get_or_init(|| ShaftsPipelines::new(self, samples))
     }
 
     /// Light shafts (#279): while they draw, the viewport's march target at the mode's size and
@@ -133,6 +138,7 @@ impl Renderer {
             viewport.shafts = Some(ShaftsPart {
                 mode,
                 size,
+                samples: viewport.targets.samples,
                 view: texture.create_view(&Default::default()),
                 march_group: None,
                 composite_group: None,
@@ -145,7 +151,7 @@ impl Renderer {
         let group = |label, scene: &wgpu::TextureView| {
             self.lighting_group_with(
                 viewport,
-                &self.water_lighting_layout,
+                self.water_lighting_layout(viewport.targets.samples),
                 label,
                 &[
                     wgpu::BindGroupEntry {
@@ -180,6 +186,8 @@ impl Renderer {
 pub(super) struct ShaftsPart {
     mode: LightShafts,
     size: (u32, u32),
+    /// The main pass's samples per pixel, whose depth the shafts read (#356).
+    samples: u32,
     /// The march's target, `size` texels.
     view: wgpu::TextureView,
     march_group: Option<wgpu::BindGroup>,
@@ -197,7 +205,7 @@ impl ShaftsPart {
         stamps: &Stamps<'a>,
         work: &mut super::EncodeWork,
     ) {
-        let pipelines = renderer.shafts_pipelines();
+        let pipelines = renderer.shafts_pipelines(self.samples);
         for (label, view, load, pipeline, group) in [
             (
                 "light shafts",

@@ -1,7 +1,7 @@
 // Browser backend selection (backend.js): WebGPU, then WebGL 2, then a clear error. Runs without
 // a GPU or a browser: stand-in navigators and canvases.
 import { describe, expect, test } from 'bun:test';
-import { NoGraphicsBackendError, ambientOcclusionSupport, bloomSupport, probeWebGl2, probeWebGpu, selectBackend, underwaterSupport, waterReflectionSupport } from './backend.js';
+import { NoGraphicsBackendError, ambientOcclusionSupport, bloomSupport, probeWebGl2, probeWebGpu, selectBackend, temporalAntiAliasingSupport, underwaterSupport, waterReflectionSupport } from './backend.js';
 
 const webgpu = (requestAdapter = async () => ({})) => ({ gpu: { requestAdapter } });
 const noWebgpu = {};
@@ -124,6 +124,15 @@ describe('probes', () => {
 
   test('WebGL 2 probe survives a throwing getContext', () => {
     expect(probeWebGl2(canvas({ throws: 'blocked' }))).toEqual({ ok: false, reason: "getContext('webgl2') failed: blocked" });
+  });
+});
+
+describe('temporalAntiAliasingSupport', () => {
+  test('temporal anti-aliasing runs on WebGPU and is reported unsupported on WebGL 2', () => {
+    expect(temporalAntiAliasingSupport('webgpu')).toEqual({ supported: true });
+    const webgl2 = temporalAntiAliasingSupport('webgl2');
+    expect(webgl2.supported).toBe(false);
+    expect(webgl2.reason).toContain('WebGL 2');
   });
 });
 

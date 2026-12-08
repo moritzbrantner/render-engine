@@ -132,6 +132,7 @@ pub fn build(world: &mut World) -> Built {
         skin: None,
         shadow: ShadowCasting::ALL,
         appearance: Appearance::default(),
+        previous_world_from_local: None,
     };
     let at = |x: f32, y: f32, z: f32| Mat4::from_translation(Vec3::new(x, y, z));
     let mut base = vec![instance(ground, ground_material, Mat4::IDENTITY)];

@@ -262,6 +262,7 @@ fn main() {
                 skin: None,
                 shadow: Default::default(),
                 appearance: Default::default(),
+                previous_world_from_local: None,
             };
             for camera in ["eye", "aerial", "close"] {
                 let frame = gpu

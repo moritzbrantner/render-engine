@@ -231,6 +231,12 @@ upgrade that changes a default shows up as a deliberate scenario change:
   by `fwidth`, prepasses and shadows cut out at 0.05). render-engine discards fragments whose
   sharpened alpha covers no sample before shading them, which leaves the image as Bevy's and
   saves the shading of the cards' empty texels;
+- temporal anti-aliasing (#356): `taa_tufts` gives Bevy's camera `TemporalAntiAliasing` (with its
+  required `MipBias(-1)`) and `Msaa::Off`, render-engine `TemporalAntiAliasing::BEVY` and
+  `Msaa::Off`; both follow `scenarios::taa_path` frame by frame (Bevy in an `Update` system after
+  `drive`), reset the history at frame 4 and capture frame 29. Bevy's prepass writes no motion
+  vectors for the sky (0); render-engine reprojects it by the camera's rotation, which changes
+  nothing over a clear colour;
 - foliage translucency (#274): `foliage_translucency` gives Bevy the material's
   `diffuse_transmission` and `thickness` and its entities a `TransmittedShadowReceiver`, as
   render-engine always shadows the transmitted light. render-engine's forward scatter is off

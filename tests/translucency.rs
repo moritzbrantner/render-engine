@@ -99,6 +99,7 @@ fn backlit_leaves_glow_and_none_changes_nothing() {
             skin: None,
             shadow: Default::default(),
             appearance: Default::default(),
+            previous_world_from_local: None,
         };
         gpu.render(viewport, &world, &scene(), &[instance])
             .unwrap()

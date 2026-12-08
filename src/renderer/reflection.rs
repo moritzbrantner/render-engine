@@ -41,8 +41,9 @@ pub const MAX_PLANES: u32 = 4;
 /// reference light loop (their views have no clusters of their own).
 pub(super) struct ReflectionPipelines {
     pub(super) lit: LazyPipelines,
-    /// The boxes the main pass counts each plane's water by (#301).
-    pub(super) occlusion: wgpu::RenderPipeline,
+    /// The boxes the main pass counts each plane's water by (#301), per main-pass targets
+    /// (#356).
+    pub(super) occlusion: super::msaa::PerTargets<wgpu::RenderPipeline>,
 }
 
 impl ReflectionPipelines {
@@ -66,8 +67,8 @@ impl ReflectionPipelines {
             immediate_size: 0,
         });
         Self {
-            lit: lit_pipelines(device, &layout, &shader, 1),
-            occlusion: super::water_occlusion::occlusion_pipeline(renderer),
+            lit: lit_pipelines(device, &layout, &shader, 1, false),
+            occlusion: Default::default(),
         }
     }
 }
