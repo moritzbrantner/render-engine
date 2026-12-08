@@ -128,6 +128,14 @@ async function main() {
     result.height = f.height;
     result.diagnostics = JSON.parse(f.diagnostics);
     result.rgba = base64(f.rgba);
+  } else if (mode === 'first-draw') {
+    // First draws (#322): async=1 compiles pipelines in the background, warm=1 declares the
+    // dressing's materials first. Reports every frame's milliseconds and the longest.
+    const f = await smoke.first_draw(q.get('async') === '1', q.get('warm') === '1');
+    result.width = f.width;
+    result.height = f.height;
+    result.diagnostics = JSON.parse(f.diagnostics);
+    result.rgba = base64(f.rgba);
   } else if (mode === 'time') {
     result.timing = JSON.parse(await smoke.time(scene, Number(q.get('frames') ?? 300)));
   } else if (mode === 'present') {

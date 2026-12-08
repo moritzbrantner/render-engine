@@ -3,7 +3,7 @@
 //
 //   node oracle/webgpu-smoke/run.mjs <out dir> <mode> <scenario> [key=value ...]
 //
-// Modes: render, present, time, particles, meshes (#116), water (#317), probe, select. Writes <out>/<scenario>.<tag>.rgba (or
+// Modes: render, present, time, particles, meshes (#116), water (#317), first-draw (#322), probe, select. Writes <out>/<scenario>.<tag>.rgba (or
 // .png) and .json, where tag is webgpu (render, particles), select.<backend> (select: select.webgpu,
 // select.webgl2 or select.null when neither started) or the mode; SMOKE_TAG overrides it. A
 // particle run writes <scenario>.<capture>.<tag>.rgba per capture and the plate, and reads the
@@ -11,14 +11,16 @@
 // the repository's assets/ (#129). Set SMOKE_FALLBACK=1 for Chromium's software
 // adapter (SwiftShader), SMOKE_DEV=1 for --enable-webgpu-developer-features (unquantised
 // timestamps; measurement only), SMOKE_BROWSER=firefox for Playwright's Firefox, SMOKE_DPR=n for a
-// device pixel ratio of n.
+// device pixel ratio of n, SMOKE_COLD=1 for an empty driver shader cache (NVIDIA's and Mesa's, in a
+// temporary directory) besides the fresh profile every run has: a first visit's compiles.
 //
 // Mode `showcase` opens the browser showcase (web/showcase/, #128) instead, with <scenario> as the
 // shooter frame and its `task=` (capture, time, startup, lose [how=crash], resize, status); the page names
 // the tag (showcase-<view>, ...).
 
 import { createServer } from 'node:http';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, firefox } from 'playwright';
@@ -76,10 +78,15 @@ if (process.env.SMOKE_DEV === '1') args.push('--enable-webgpu-developer-features
 args.push(process.env.SMOKE_ANGLE === 'gl' ? '--use-angle=gl' : '--use-angle=vulkan');
 // SMOKE_BROWSER=firefox: Playwright's Firefox, the same switches as prefs (WebGPU is behind
 // `dom.webgpu.enabled` there; the Chromium-only switches do not apply).
+const shaderCache = process.env.SMOKE_COLD === '1' ? mkdtempSync(join(tmpdir(), 'smoke-shaders-')) : null;
+const env = shaderCache
+  ? { ...process.env, __GL_SHADER_DISK_CACHE_PATH: shaderCache, MESA_SHADER_CACHE_DIR: shaderCache }
+  : undefined;
 const browser =
   process.env.SMOKE_BROWSER === 'firefox'
     ? await firefox.launch({
         headless: true,
+        env,
         firefoxUserPrefs: {
           'dom.webgpu.enabled': process.env.SMOKE_WEBGPU !== '0',
           // Firefox's driver blocklist disables WebGPU on Mesa older than 25.0.4 (its bug 1979007),
@@ -90,7 +97,7 @@ const browser =
           ...(process.env.SMOKE_WEBGL === '0' ? { 'webgl.disabled': true } : {}),
         },
       })
-    : await chromium.launch({ headless: true, args });
+    : await chromium.launch({ headless: true, args, env });
 const page = await browser.newPage({ deviceScaleFactor: Number(process.env.SMOKE_DPR ?? 1) });
 const logs = [];
 page.on('console', (m) => logs.push(`${m.type()}: ${m.text()}`));
@@ -120,6 +127,7 @@ result.navigationMs = Date.now() - t0;
 result.browser = browser.version();
 result.logs = logs;
 await browser.close();
+if (shaderCache) rmSync(shaderCache, { recursive: true, force: true });
 server.close();
 if (result.error) {
   console.error(`webgpu smoke failed: ${result.error}\n${logs.join('\n')}`);

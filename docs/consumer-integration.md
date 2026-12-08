@@ -156,6 +156,60 @@ Before, `Renderer::new` and `Viewport::new` compiled all 111 of these pipelines.
 frame needs 5, plus 1 for the water; `--warm-up` compiles 7 (`Warmup::of` plus `water`) before the first frame. The
 frames are byte-identical either way (`shooter_frame`'s PNGs before and after).
 
+### Materials declared ahead and background compiles in the browser (#322)
+
+A material's surface features (detail normals, moss, wetness, wear, non-repetitive sampling,
+specular anti-aliasing, card fade) are branches of the lit shader on its uniforms, not pipeline
+variants; its alpha mode, double-sidedness and wind are. A game that adds materials later (a kit
+still loading, detail maps arriving mid-flight) declares them so the warm-up compiles their
+variants before they first draw:
+
+```rust
+renderer.warm_up(&viewport, &Warmup::of(&world).materials(&kit_materials));
+```
+
+In the browser wgpu creates pipelines with WebGPU's synchronous `createRenderPipeline`: the page's
+thread does not wait, but the GPU process compiles each before anything queued after it, so the
+frame that first draws a variant is late by the whole compile. `Renderer::set_async_pipelines(true)`
+compiles the material draws' variants (main pass, water, shadows, prepass, reflections, tone
+mapping) with `createRenderPipelineAsync` instead, through the `GPUDevice` wgpu exposes (the
+engine swaps its `createRenderPipeline` for the length of its own wgpu call, `renderer/async_pipelines.rs`):
+a draw whose pipeline is not ready is skipped until it is, and `warm_up` starts its variants
+compiling. `Renderer::pipelines_compiling()` counts those not ready, so a loading screen can yield
+to the browser until it is 0. Once ready, the pipeline is the same one, and so are the frames.
+Natively and on wgpu's WebGL 2 backend the switch changes nothing. The sky, particles, grass,
+underwater part, light shafts and the first frame's fixed passes still compile on the frame that
+first needs them, or in `warm_up`.
+
+On the WebGL 2 lane, three-lighting's `Lighting.prepareMaterials(renderer, materials, camera)` is
+`Lighting.prepare` for materials no object draws with yet: it compiles each declared `LitMaterial`
+(`{ material, instanced: true }` for an `InstancedMesh`) on a stand-in for every pass and links
+them in parallel where the browser has `KHR_parallel_shader_compile`; the first frame that draws
+them on real meshes compiles and links nothing (`packages/three-lighting/prepare.test.js`).
+
+Evidence, RTX 3060 Ti (NVIDIA 595, Vulkan), a machine at load 18–30, each run with an empty driver
+shader cache. A plain ruin draws, then a dressed one replaces it (detail normals, moss, wetness, a
+triplanar boulder, a cut-out double-sided card, a blended pane; in the browser also a water
+surface). Native, `cargo run --release --example surface_detail -- --first-draw [--warm-up]`, CPU
+milliseconds of `prepare`, `encode` and submit:
+
+| | first frame | the dressing's first frame | warm-up |
+| --- | ---: | ---: | ---: |
+| lazy | 1 364–3 812 | 3 288–5 787 | – |
+| `Warmup::of(&plain).materials(&dressing)` | 1.8–23.9 | 0.4–0.8 | 5 240–10 365 (12 pipelines) |
+
+Browser, Chromium 159 in a fresh profile (`SMOKE_COLD=1 node oracle/webgpu-smoke/run.mjs <out>
+first-draw ruin async=0|1 [warm=1]`, the browser gate's first-draw step), each frame to its
+readback:
+
+| | longest frame | the dressing ready after | warm-up |
+| --- | ---: | ---: | ---: |
+| compiled on the frame (`async=0`) | 7 058–8 224 (the dressing's first; the first frame 2 812–3 467) | its first frame | – |
+| in the background (`async=1`) | 498–502 (the first frame's fixed passes; then ≤ 22) | 5.1 s of 4–8 ms frames | – |
+| declared warm-up, in the background (`async=1 warm=1`) | 25–27 | its first frame | 5 065–5 484 |
+
+All three end on the same frame, byte for byte.
+
 The engine creates no `wgpu::PipelineCache`. NVIDIA's and Mesa's Vulkan drivers keep their own
 disk caches, which is what a cold start misses; a wgpu pipeline cache would only repeat them,
 and the consumer would have to store and validate the blob itself. The cold start is the cost

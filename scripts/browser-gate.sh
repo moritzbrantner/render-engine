@@ -85,4 +85,22 @@ SMOKE_TAG=water-all run water lake skip=0
 cmp -s "$out/lake.water-skip.rgba" "$out/lake.water-all.rgba" ||
   { echo "water: skip_hidden on and off differ"; failed=1; }
 
+# First draws (#322): a dressed ruin (detail normals, moss, wetness, triplanar, cut-out, blended,
+# water) replacing a plain one, in a fresh profile with an empty driver shader cache, its pipelines
+# compiled on the frame, in the background, and in the background after the declared warm-up. The
+# page fails a run on a validation error, a black frame or a compile that never finishes; once
+# compiled, the frames must be the same. The longest frames are printed, not judged.
+echo "== First draws: pipelines compiled on the frame, in the background, warmed (#322)"
+for run in blocking:async=0 async:async=1 warmed:async=1:warm=1; do
+  IFS=: read -r tag a b <<<"$run"
+  SMOKE_COLD=1 SMOKE_TAG="first-$tag" run first-draw ruin "$a" ${b:+"$b"}
+  node -e 'const d = require(process.argv[1]).diagnostics;
+    console.log(`${process.argv[2]}: longest frame ${d.longestMs} ms (frame ${d.longestFrame}), warm-up ${d.warmUpMs} ms, ${d.frames.length} frames`)' \
+    "$out/ruin.first-$tag.json" "$tag" 2>/dev/null || true
+done
+for tag in async warmed; do
+  cmp -s "$out/ruin.first-blocking.rgba" "$out/ruin.first-$tag.rgba" ||
+    { echo "first draws: the $tag frame differs from the blocking one"; failed=1; }
+done
+
 exit "$failed"

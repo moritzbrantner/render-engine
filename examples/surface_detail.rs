@@ -8,22 +8,23 @@
 //!
 //! ```text
 //! cargo run --release --example surface_detail [-- <out dir>]   # default target/surface_detail
+//! cargo run --release --example surface_detail -- --first-draw [--warm-up]   # first-draw CPU (#322)
 //! ```
 //!
 //! Writes `<out>/<variant>.png` and `<out>/report.json`: per variant the median GPU time over 300
 //! frames, of the frame and of the main pass (`docs/surface-detail.md` has a run).
 
-use glam::{Mat4, Quat, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
     headless::Headless,
     material::*,
     mesh::{MeshData, Shape},
-    renderer::Viewport,
+    renderer::{Viewport, Warmup},
     scene::*,
     wgpu,
     world::{Instance, TextureId, World},
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 
 const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
@@ -234,9 +235,12 @@ fn material(
     }
 }
 
-fn build(world: &mut World, kit: &Kit, variant: Variant) {
+/// Builds the ruin; returns its materials.
+fn build(world: &mut World, kit: &Kit, variant: Variant) -> Vec<StandardMaterial> {
+    let mut materials = Vec::new();
     let mut add = |mesh: &MeshData, material: StandardMaterial, m: Mat4| {
         let mesh = world.add_mesh(mesh);
+        materials.push(material);
         let material = world.add_material(&material);
         world.add_instance(Instance {
             mesh,
@@ -307,6 +311,7 @@ fn build(world: &mut World, kit: &Kit, variant: Variant) {
             Vec3::new(-2.4, 0.35, -1.6),
         ),
     );
+    materials
 }
 
 fn scene() -> Scene {
@@ -344,6 +349,11 @@ fn scene() -> Scene {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--first-draw") {
+        first_draw(args.iter().any(|a| a == "--warm-up"));
+        return;
+    }
     let out = PathBuf::from(
         std::env::args()
             .nth(1)
@@ -376,7 +386,7 @@ fn main() {
             detail: world.add_texture(&detail_normals()),
             mask: world.add_texture(&surface_mask()),
         };
-        build(&mut world, &kit, variant);
+        let _ = build(&mut world, &kit, variant);
         let mut viewport = Viewport::new(renderer, WIDTH, HEIGHT);
         let frame = gpu
             .render(&mut viewport, &world, &scene, &[])
@@ -418,4 +428,139 @@ fn main() {
     }
     let json = serde_json::to_string_pretty(&serde_json::Value::Object(report)).unwrap();
     std::fs::write(out.join("report.json"), json).expect("report");
+}
+
+/// Frames `--first-draw` renders before and after the dressing arrives.
+const FIRST_DRAW_FRAMES: usize = 10;
+
+/// The dressing's own draws (#322): a cut-out double-sided card and a blended pane, the alpha
+/// and face variants a plain ground and ruin do not draw with.
+fn dressing(world: &mut World, kit: &Kit) -> Vec<StandardMaterial> {
+    let card = StandardMaterial {
+        base_color_texture: Some(kit.mask),
+        alpha_mode: AlphaMode::Mask(0.3),
+        double_sided: true,
+        ..material(kit, kit.bark, Variant::Wet, 6.0, false)
+    };
+    let pane = StandardMaterial {
+        base_color: Vec4::new(0.6, 0.7, 0.8, 0.4),
+        alpha_mode: AlphaMode::Blend,
+        ..StandardMaterial::default()
+    };
+    let plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(1.2))));
+    for (material, at) in [
+        (card, Vec3::new(1.0, 0.8, -1.5)),
+        (pane, Vec3::new(-0.6, 0.9, -1.0)),
+    ] {
+        let material = world.add_material(&material);
+        world.add_instance(Instance {
+            mesh: plane,
+            material,
+            world_from_local: Mat4::from_rotation_translation(
+                Quat::from_rotation_x(90f32.to_radians()),
+                at,
+            ),
+            skin: None,
+            shadow: Default::default(),
+            appearance: Default::default(),
+        });
+    }
+    vec![card, pane]
+}
+
+/// `--first-draw [--warm-up]` (#322): the stall worldgen#154 measured, natively. A plain ruin
+/// (`off`) draws for [`FIRST_DRAW_FRAMES`] frames, then the dressed one (`wet`: detail normals,
+/// moss, wetness, triplanar sampling, plus a cut-out double-sided card and a blended pane)
+/// replaces it, as when detail maps arrive mid-flight. Prints each frame's CPU milliseconds
+/// (`prepare`, `encode` and submit, where pipelines compile) and its GPU wait. With `--warm-up`
+/// the game declares the dressing's materials before the first frame
+/// (`Warmup::of(&world).materials(..)`), as it would at kit load. Run with an empty driver shader
+/// cache for a cold start (NVIDIA: `__GL_SHADER_DISK_CACHE_PATH=<empty dir>`).
+fn first_draw(warm_up: bool) {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let renderer = gpu.renderer();
+    let scene = scene();
+    let kit_of = |world: &mut World| {
+        let mut maps = |name: &str| {
+            [
+                world.add_texture(&texture(&format!("{name}.baseColor.png"), true)),
+                world.add_texture(&texture(&format!("{name}.normal.png"), false)),
+                world.add_texture(&texture(&format!("{name}.orm.png"), false)),
+            ]
+        };
+        let (stone, bark) = (maps("stone.rock"), maps("wood.bark.oak"));
+        Kit {
+            stone,
+            bark,
+            detail: world.add_texture(&detail_normals()),
+            mask: world.add_texture(&surface_mask()),
+        }
+    };
+    let mut plain = World::new(renderer);
+    let kit = kit_of(&mut plain);
+    build(&mut plain, &kit, Variant::Off);
+    let mut dressed = World::new(renderer);
+    let kit = kit_of(&mut dressed);
+    let mut declared = build(&mut dressed, &kit, Variant::Wet);
+    declared.extend(dressing(&mut dressed, &kit));
+    let mut viewport = Viewport::new(renderer, WIDTH, HEIGHT);
+    let t = Instant::now();
+    let warmed =
+        warm_up.then(|| renderer.warm_up(&viewport, &Warmup::of(&plain).materials(&declared)));
+    let warm_up_ms = t.elapsed().as_secs_f64() * 1e3;
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("first draw target"),
+        size: wgpu::Extent3d {
+            width: WIDTH,
+            height: HEIGHT,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: render_engine::headless::COLOR_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let mut cpu = Vec::new();
+    let mut wait = Vec::new();
+    for i in 0..2 * FIRST_DRAW_FRAMES {
+        let world = if i < FIRST_DRAW_FRAMES {
+            &plain
+        } else {
+            &dressed
+        };
+        let t = Instant::now();
+        renderer.prepare(&mut viewport, world, &scene, &[]);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        renderer.encode(&mut encoder, &viewport, world, &view, None);
+        gpu.queue.submit([encoder.finish()]);
+        cpu.push(t.elapsed().as_secs_f64() * 1e3);
+        let t = Instant::now();
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("GPU done");
+        wait.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    let max = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
+    let n = FIRST_DRAW_FRAMES;
+    println!(
+        "{} ({:?}), {}: first frame CPU {:.1} ms (GPU wait {:.1}); plain frames 2–{n} max {:.1} ms; \
+         the dressing's first frame CPU {:.1} ms (GPU wait {:.1}), its next frames max {:.1} ms; \
+         pipelines compiled {}",
+        gpu.adapter.name,
+        gpu.adapter.backend,
+        match warmed {
+            Some(count) => format!("warm-up {count} pipelines in {warm_up_ms:.0} ms"),
+            None => "no warm-up".to_owned(),
+        },
+        cpu[0],
+        wait[0],
+        max(&cpu[1..n]),
+        cpu[n],
+        wait[n],
+        max(&cpu[n + 1..]),
+        renderer.compiled_pipelines(),
+    );
 }

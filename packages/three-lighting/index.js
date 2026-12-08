@@ -11,6 +11,8 @@
 
 import {
   BackSide,
+  BufferAttribute,
+  BufferGeometry,
   ClampToEdgeWrapping,
   Color,
   CubeDepthTexture,
@@ -25,12 +27,14 @@ import {
   GreaterEqualCompare,
   GreaterEqualDepth,
   HalfFloatType,
+  InstancedMesh,
   LinearFilter,
   LinearMipmapLinearFilter,
   LinearMipmapNearestFilter,
   Matrix3,
   LinearSRGBColorSpace,
   Matrix4,
+  Mesh,
   MirroredRepeatWrapping,
   NearestFilter,
   NearestMipmapLinearFilter,
@@ -43,6 +47,7 @@ import {
   RepeatWrapping,
   RGBFormat,
   SRGBColorSpace,
+  Scene,
   ShaderMaterial,
   UnsignedByteType,
   UnsignedInt5999Type,
@@ -1858,6 +1863,35 @@ export class Lighting {
     const programs = renderer.info.programs.filter((p) => !before.has(p));
     await linkPrograms(renderer, programs);
     return programs.length;
+  }
+
+  /**
+   * `prepare` for materials no object draws with yet (#322): the feature combinations a game
+   * declares ahead, such as every material of a kit still loading or the detail, moss and wetness
+   * maps that arrive mid-flight, so the frame that first draws them compiles and links nothing.
+   * Each entry is a `LitMaterial` (drawn on a stand-in triangle, as a plain mesh) or
+   * `{ material, instanced: true }` (as an `InstancedMesh`), compiled for every pass `render`
+   * would draw it in (shadow views included) under this lighting's lights, sky and fog, with
+   * `camera`, `target` and size as for `render`. Resolves to how many programs it created.
+   */
+  async prepareMaterials(renderer, materials, camera, target = null, width = target?.width, height = target?.height) {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
+    geometry.setAttribute('normal', new BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), 3));
+    geometry.setAttribute('uv', new BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1]), 2));
+    const scene = new Scene();
+    for (const entry of materials) {
+      const { material, instanced = false } = entry.isMaterial ? { material: entry } : entry;
+      const mesh = instanced ? new InstancedMesh(geometry, material, 1) : new Mesh(geometry, material);
+      mesh.frustumCulled = false;
+      mesh.castShadow = true;
+      scene.add(mesh);
+    }
+    try {
+      return await this.prepare(renderer, scene, camera, target, width, height);
+    } finally {
+      geometry.dispose();
+    }
   }
 
   /** `render`, or with `compile` its programs (`prepare`). */

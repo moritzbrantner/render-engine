@@ -17,6 +17,7 @@ mod particles;
 #[path = "../../src/scenarios.rs"]
 mod scenarios;
 
+mod first_draw_run;
 mod particle_run;
 mod scenario_list;
 mod water_run;
@@ -810,6 +811,120 @@ impl Smoke {
             diagnostics,
         })
     }
+
+    /// First draws (#322, `first_draw_run`): `PLAIN` frames of the plain ruin, then the dressed
+    /// one until no pipeline is compiling (at least `DRESSED` frames) and two more, each frame
+    /// timed to its readback. `asynchronous` turns `Renderer::set_async_pipelines` on; `warm`
+    /// declares the dressing's materials before the first frame (`Warmup::materials`) and, with
+    /// `asynchronous`, waits for them between tasks, as a loading screen would. Returns the last
+    /// frame and `{frames, longestMs, longestFrame, compiling, warmUpMs, errors}`; fails on a
+    /// WebGPU validation error or a black last frame.
+    pub async fn first_draw(&self, asynchronous: bool, warm: bool) -> Result<Rendered, JsValue> {
+        const PLAIN: usize = 5;
+        const DRESSED: usize = 5;
+        /// Milliseconds after which a compile that has not finished fails the run.
+        const MOST_MS: f64 = 180_000.0;
+        use render_engine::renderer::Warmup;
+        use std::sync::{Arc, Mutex};
+        let errors = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = errors.clone();
+        self.device.on_uncaptured_error(Arc::new(move |e| {
+            sink.lock().expect("errors").push(e.to_string());
+        }));
+        self.renderer.set_async_pipelines(asynchronous);
+        let plain = first_draw_run::ruin(&self.renderer, false);
+        let dressed = first_draw_run::ruin(&self.renderer, true);
+        let scene = first_draw_run::scene();
+        let mut viewport = Viewport::new(
+            &self.renderer,
+            first_draw_run::WIDTH,
+            first_draw_run::HEIGHT,
+        );
+        let start = now();
+        if warm {
+            let warmup = Warmup {
+                water: true,
+                ..Warmup::of(&plain.world).materials(&dressed.materials)
+            };
+            self.renderer.warm_up(&viewport, &warmup);
+            while self.renderer.pipelines_compiling() > 0 {
+                sleep(5).await?;
+            }
+        }
+        let warm_up_ms = now() - start;
+        let (mut frames, mut compiling) = (Vec::new(), Vec::new());
+        let mut rgba = Vec::new();
+        let mut settled = 0;
+        while settled < 2 && now() - start < warm_up_ms + MOST_MS {
+            let ruin = if frames.len() < PLAIN {
+                &plain
+            } else {
+                &dressed
+            };
+            let t = now();
+            self.renderer
+                .prepare(&mut viewport, &ruin.world, &scene, &ruin.instances);
+            rgba = self.capture_frame(&viewport, &ruin.world).await?;
+            frames.push(now() - t);
+            compiling.push(self.renderer.pipelines_compiling());
+            if frames.len() >= PLAIN + DRESSED && compiling.last() == Some(&0) {
+                settled += 1;
+            }
+        }
+        let errors = std::mem::take(&mut *errors.lock().expect("errors"));
+        let (longest_frame, longest) = frames
+            .iter()
+            .copied()
+            .enumerate()
+            .fold((0, 0.0), |a, (i, ms)| if ms > a.1 { (i, ms) } else { a });
+        let lit = rgba.chunks(4).filter(|p| p[..3] != [0, 0, 0]).count();
+        // The first frame of the dressing with every pipeline ready, and the time to it; the first
+        // 40 frames.
+        let ready = (PLAIN..compiling.len()).find(|&i| compiling[i] == 0);
+        let shown = frames.len().min(40);
+        let diagnostics = format!(
+            r#"{{"async":{asynchronous},"warm":{warm},"warmUpMs":{warm_up_ms:.1},"longestMs":{longest:.1},"longestFrame":{longest_frame},"plainFrames":{PLAIN},"readyFrame":{},"readyMs":{:.1},"frameCount":{},"frames":{:?},"compiling":{:?},"compiled":{},"errors":{errors:?}}}"#,
+            ready.map_or("null".into(), |r| r.to_string()),
+            ready.map_or(0.0, |r| frames[PLAIN..r].iter().sum::<f64>()),
+            frames.len(),
+            frames[..shown]
+                .iter()
+                .map(|ms| (ms * 10.0).round() / 10.0)
+                .collect::<Vec<_>>(),
+            &compiling[..shown],
+            self.renderer.compiled_pipelines(),
+        );
+        let failure = if !errors.is_empty() {
+            Some("WebGPU validation errors")
+        } else if lit < (first_draw_run::WIDTH * first_draw_run::HEIGHT / 2) as usize {
+            Some("the last frame is (nearly) black")
+        } else if settled < 2 {
+            Some("pipelines still compiling after the last frame")
+        } else {
+            None
+        };
+        if let Some(f) = failure {
+            return Err(err(format!("first draw: {f}: {diagnostics}")));
+        }
+        Ok(Rendered {
+            rgba,
+            width: first_draw_run::WIDTH,
+            height: first_draw_run::HEIGHT,
+            upload_ms: 0.0,
+            prepare_ms: 0.0,
+            diagnostics,
+        })
+    }
+}
+
+/// Yields to the browser for `ms` milliseconds (its tasks settle background compiles).
+async fn sleep(ms: i32) -> Result<(), JsValue> {
+    let done = Promise::new(&mut |resolve: Function, _| {
+        let _ = web_sys::window()
+            .expect("window")
+            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+    });
+    JsFuture::from(done).await.map(drop)
 }
 
 #[wasm_bindgen]

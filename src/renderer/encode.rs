@@ -62,6 +62,9 @@ struct SceneDraws<'a> {
     world: &'a World,
     frame_group: &'a wgpu::BindGroup,
     indirect: Option<&'a wgpu::Buffer>,
+    /// Skip draws whose pipeline is still compiling in the browser (`Renderer::set_async_pipelines`,
+    /// #322).
+    asynchronous: bool,
 }
 
 impl<'a> SceneDraws<'a> {
@@ -97,7 +100,11 @@ impl<'a> SceneDraws<'a> {
         {
             let pipeline = index(d);
             if pipeline_bound != Some(pipeline) {
-                pass.pipeline(pipelines.get(pipeline));
+                // Still compiling in the background (#322): drawn from the frame it is ready.
+                let Some(ready) = pipelines.ready(pipeline, self.asynchronous) else {
+                    continue;
+                };
+                pass.pipeline(ready);
                 pipeline_bound = Some(pipeline);
             }
             let surface = !shadow || self.shadow_reads_material(d);
@@ -170,6 +177,7 @@ impl Renderer {
                 .gpu_culling
                 .as_ref()
                 .map(GpuCulling::indirect_buffer),
+            asynchronous: self.async_pipelines(),
         };
         let stamps = Stamps {
             query_set: timestamps.as_ref().map(|t| t.query_set),
