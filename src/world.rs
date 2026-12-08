@@ -232,6 +232,8 @@ pub(crate) mod streams {
         wgpu::vertex_attr_array![2 => Float32x2, 3 => Float32x4, 7 => Unorm8x4];
     /// The constant buffer [`CONSTANT_SURFACE`] reads: all zeros.
     pub const CONSTANT_SURFACE_BYTES: usize = 28;
+    // It ends with the wind weights' four bytes.
+    const _: () = assert!(CONSTANT_SURFACE[2].offset + 4 == CONSTANT_SURFACE_BYTES as u64);
 }
 
 /// The attributes a pose leaves alone: uv, tangent, colour and the wind's weights (#312).
