@@ -511,6 +511,10 @@ same blades, stills equal to `main`'s but for 1–3 pixels that also differ betw
 | forest_edge | 5.44 → 5.51 | 1.95 → 2.02 | 0.460 → 0.471 |
 | game | 3.47 → 3.48 | 1.05 → 1.07 | 0.367 → 0.378 |
 
+Five more alternated rounds on the forest edge: 5.43 → 5.48 ms (spreads 0.06), grass 1.97 →
+2.01, placement 0.459 → 0.469; beyond the placement's 0.01 ms the frames differ within their
+spread.
+
 Over the cap (`--max-blades 60000`): `main` dropping in append order, #365 (the frame before's
 share), and the two designs not taken, placing again every frame (`exact`) and counting before
 placing (`count`), which keep the same blades:
