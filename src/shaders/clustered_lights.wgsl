@@ -53,7 +53,7 @@ fn clustered_local_lights(
         if ((light.flags & LIGHT_SHADOWS) != 0u) {
             shadow = fetch_point_shadow(light, in.world, world_normal, in.clip.xy);
         }
-        sum.direct += point_light(light, surface) * shadow;
+        sum.direct += point_light(light, surface) * (shadow * local_micro_shadowing(light, surface));
         if (transmission.enabled) {
             var transmitted_shadow = 1.0;
             if ((light.flags & LIGHT_SHADOWS) != 0u) {
@@ -68,7 +68,7 @@ fn clustered_local_lights(
         if ((light.flags & LIGHT_SHADOWS) != 0u) {
             shadow = fetch_spot_shadow(light, in.world, world_normal, in.clip.xy);
         }
-        sum.direct += spot_light(light, surface) * shadow;
+        sum.direct += spot_light(light, surface) * (shadow * local_micro_shadowing(light, surface));
         if (transmission.enabled) {
             var transmitted_shadow = 1.0;
             if ((light.flags & LIGHT_SHADOWS) != 0u) {

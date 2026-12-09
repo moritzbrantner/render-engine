@@ -980,11 +980,16 @@ fn point_light(light: Light, s: Surface) -> vec3<f32> {
     let diffuse = s.diffuse_color * fd;
 
     let color_times_NdotL = diffuse * NdotL + specular_light * NdotL_spec;
-    var color = color_times_NdotL * light.color_inverse_square_range.rgb * range_attenuation;
-    if (s.micro_aperture > 0.0) {
-        color *= micro_shadowing(NdotL, s.micro_aperture);
+    return color_times_NdotL * light.color_inverse_square_range.rgb * range_attenuation;
+}
+
+// Micro-shadowing of a point or spot light (#373, `micro_shadowing`) towards its centre; 1 without
+// it. Applied with the light's shadow, outside `point_light`, which stays Bevy's as it was.
+fn local_micro_shadowing(light: Light, s: Surface) -> f32 {
+    if (s.micro_aperture <= 0.0) {
+        return 1.0;
     }
-    return color;
+    return micro_shadowing(dot(s.N, normalize(light.position_radius.xyz - s.P)), s.micro_aperture);
 }
 
 // The spot axis, rebuilt from x, z and the sign of y like Bevy.
@@ -2789,7 +2794,7 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
         if ((light.flags & LIGHT_SHADOWS) != 0u) {
             shadow = fetch_point_shadow(light, in.world, world_normal, in.clip.xy);
         }
-        direct += point_light(light, surface) * shadow;
+        direct += point_light(light, surface) * (shadow * local_micro_shadowing(light, surface));
         if (transmission.enabled) {
             var transmitted_shadow = 1.0;
             if ((light.flags & LIGHT_SHADOWS) != 0u) {
@@ -2804,7 +2809,7 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
         if ((light.flags & LIGHT_SHADOWS) != 0u) {
             shadow = fetch_spot_shadow(light, in.world, world_normal, in.clip.xy);
         }
-        direct += spot_light(light, surface) * shadow;
+        direct += spot_light(light, surface) * (shadow * local_micro_shadowing(light, surface));
         if (transmission.enabled) {
             var transmitted_shadow = 1.0;
             if ((light.flags & LIGHT_SHADOWS) != 0u) {
