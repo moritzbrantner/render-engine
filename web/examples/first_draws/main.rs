@@ -1,7 +1,8 @@
 //! First draws of new pipeline variants in the browser (#335): the native `first_draws`
 //! example's scene (`examples/first_draws/scene.rs`), a kit of every kind of variant coming into
 //! view at frame 60, drawn into a canvas on every animation frame under one way of compiling
-//! (`first-draw`, `warm-up`, `async`, `async-warm-up`, as natively). Each frame's length
+//! (`first-draw`, `warm-up`, `async`, `async-warm-up`, as natively), with 4× MSAA or temporal
+//! anti-aliasing (`aa`: `msaa` or `taa`, #371). Each frame's length
 //! is the time between animation frames; each submission's latency the time until
 //! `onSubmittedWorkDone`. `web/first-draws/` is its page, `scripts/web-first-draws.sh` runs it in
 //! a fresh browser profile per run.
@@ -10,7 +11,7 @@
 #[path = "../../../examples/first_draws/scene.rs"]
 mod scene;
 
-use render_engine::{renderer::Viewport, wind::Wind, world::World};
+use render_engine::{renderer::Viewport, world::World};
 use render_engine_web::{Canvas, Gpu, Options, now};
 use std::sync::{Arc, Mutex};
 use wasm_bindgen::prelude::*;
@@ -37,6 +38,7 @@ fn longest(v: &[f64]) -> f64 {
 pub async fn run(
     canvas: web_sys::HtmlCanvasElement,
     mode: String,
+    aa: String,
     frames: u32,
 ) -> Result<String, JsValue> {
     std::panic::set_hook(Box::new(|info| {
@@ -61,7 +63,7 @@ pub async fn run(
     let built = scene::build(&mut world);
     let (width, height) = surface.size();
     let mut viewport = Viewport::new(renderer, width, height);
-    viewport.set_wind(Some(Wind::default()));
+    scene::configure(&mut viewport, renderer, &aa);
     renderer.set_async_pipelines(asynchronous);
     let t = now();
     let warmed = warm.then(|| renderer.warm_up(&viewport, &scene::warmup(&world)));
@@ -87,6 +89,7 @@ pub async fn run(
         }
         if frame == scene::REVEAL {
             world.add_emitter(&built.emitter);
+            world.add_grass_tile(&built.grass);
         }
         let Some(target) = surface.frame(&gpu) else {
             continue;
@@ -158,7 +161,7 @@ pub async fn run(
         .join(",");
     let adapter = format!("{} {} {}", info.name, info.driver, info.driver_info);
     Ok(format!(
-        "{{\"backend\":\"webgpu\",\"mode\":{mode:?},\"adapter\":{:?},\"frames\":{frames},\"startupMs\":{startup_ms:.1},\"warmUpMs\":{warm_up_ms:.1},\"warmed\":{},\"firstFrameMs\":{},\"longestBeforeRevealMs\":{},\"longestFromRevealMs\":{},\"medianFrameMs\":{},\"longestCpuMs\":{},\"longestLatencyMs\":{},\"framesLeavingOut\":{},\"firstCompleteFrame\":{},\"kitDrawnAfterMs\":{},\"compiled\":{},\"slow\":{},\"errors\":{errors},\"firstError\":{:?},\"lost\":{}}}",
+        "{{\"backend\":\"webgpu\",\"mode\":{mode:?},\"aa\":{aa:?},\"adapter\":{:?},\"frames\":{frames},\"startupMs\":{startup_ms:.1},\"warmUpMs\":{warm_up_ms:.1},\"warmed\":{},\"firstFrameMs\":{},\"longestBeforeRevealMs\":{},\"longestFromRevealMs\":{},\"medianFrameMs\":{},\"longestCpuMs\":{},\"longestLatencyMs\":{},\"framesLeavingOut\":{},\"firstCompleteFrame\":{},\"kitDrawnAfterMs\":{},\"compiled\":{},\"slow\":{},\"errors\":{errors},\"firstError\":{:?},\"lost\":{}}}",
         adapter.trim(),
         warmed.unwrap_or(0),
         json(ms(intervals.first().copied())),

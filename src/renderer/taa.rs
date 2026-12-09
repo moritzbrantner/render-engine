@@ -5,7 +5,10 @@
 //! reprojected along them, clipped to the frame's 3×3 colour variance in YCoCg. The HDR frame it
 //! writes is what bloom and tone mapping read; the overlay is drawn after it, unjittered.
 
-use super::{Growable, HDR_FORMAT, Renderer, Stamps, TrackedPass};
+use super::{
+    Growable, HDR_FORMAT, Renderer, Stamps, TrackedPass,
+    warm_up::{Family, LazyPipelines},
+};
 use crate::world::SkinId;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use std::collections::HashMap;
@@ -222,6 +225,10 @@ pub(super) struct TemporalState {
     groups: Option<([wgpu::BindGroup; 2], Option<wgpu::BindGroup>)>,
     /// Whether this frame's main pass snapshots its opaque scene for the reactive mask.
     pub(super) snapshot: bool,
+    /// Whether this frame resolves: its resolve's (and sharpening's) pipelines are compiled.
+    /// With `Renderer::set_async_pipelines` they compile in the background (#371), and until
+    /// they are ready the frame is the main pass's, unresolved.
+    resolving: bool,
 }
 
 impl TemporalState {
@@ -251,6 +258,7 @@ impl TemporalState {
             sharpen_uniform: uniform("taa sharpening", 16),
             groups: None,
             snapshot: false,
+            resolving: false,
         }
     }
 
@@ -367,7 +375,9 @@ impl TemporalState {
 
     /// Writes the resolve's uniform and (re)builds its groups over `targets`, `depth_view` being
     /// the main pass's depth. With `snapshot` the main pass snapshots its opaque scene for the
-    /// reactive mask.
+    /// reactive mask. Without the resolve's pipelines compiled, in the background with
+    /// `Renderer::set_async_pipelines` (#371), the frame is left unresolved and the history starts
+    /// over at the first frame that resolves.
     pub(super) fn prepare_resolve(
         &mut self,
         renderer: &Renderer,
@@ -376,6 +386,16 @@ impl TemporalState {
     ) {
         let t = targets.taa.as_ref().expect("temporal targets with TAA");
         self.snapshot = snapshot;
+        let p = renderer.taa_pipelines(targets.samples);
+        let asynchronous = renderer.async_pipelines();
+        // Both asked for in the same frame, so both start compiling.
+        let resolve = p.pipelines.ready(RESOLVE, asynchronous).is_some();
+        let sharpen =
+            t.sharpen_input.is_none() || p.pipelines.ready(SHARPEN, asynchronous).is_some();
+        self.resolving = resolve && sharpen;
+        if !self.resolving {
+            self.reset_next = true;
+        }
         let (unjittered, previous_clip) = self.clips;
         let flags = Vec4::new(
             f32::from(u8::from(self.reset)),
@@ -406,7 +426,6 @@ impl TemporalState {
             return;
         }
         let device = &renderer.device;
-        let p = renderer.taa_pipelines(targets.samples);
         let groups = [0, 1].map(|parity| {
             let read = 1 - parity;
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -466,8 +485,39 @@ impl TemporalState {
         work: &mut super::EncodeWork,
     ) {
         let t = targets.taa.as_ref().expect("temporal targets with TAA");
+        if !self.resolving {
+            // Its pipelines still compiling in the background (#371): the main pass's frame as
+            // it is, and empty passes for the timestamps a timer expects of the resolve's.
+            encoder.copy_texture_to_texture(
+                t.scene_texture.as_image_copy(),
+                targets.hdr_texture.as_image_copy(),
+                t.scene_texture.size(),
+            );
+            for _ in 0..self.passes() {
+                if let Some(timestamp_writes) = stamps.render() {
+                    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("taa compiling"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &targets.hdr_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: Some(timestamp_writes),
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                }
+            }
+            work.compiling += 1;
+            return;
+        }
         let (groups, sharpen) = self.groups.as_ref().expect("prepared");
-        let p = renderer.taa_pipelines(targets.samples);
+        let pipelines = &renderer.taa_pipelines(targets.samples).pipelines;
         let write = self.parity;
         let output = t.sharpen_input.as_ref().unwrap_or(&targets.hdr_view);
         let attachment = |view| {
@@ -494,7 +544,7 @@ impl TemporalState {
             multiview_mask: None,
         });
         let mut pass = TrackedPass::new(pass, work);
-        pass.pipeline(&p.resolve);
+        pass.pipeline(pipelines.get(RESOLVE));
         pass.bind_group(0, Some(&groups[write]), &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
@@ -508,7 +558,7 @@ impl TemporalState {
                 multiview_mask: None,
             });
             let mut pass = TrackedPass::new(pass, work);
-            pass.pipeline(&p.sharpen);
+            pass.pipeline(pipelines.get(SHARPEN));
             pass.bind_group(0, Some(group), &[]);
             pass.draw(0..3, 0..1);
         }
@@ -527,14 +577,21 @@ fn texture_entry(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry
     }
 }
 
-/// The resolve's and the sharpening's pipelines over a main pass of some samples per pixel.
+/// The resolve's index in [`TaaPipelines::pipelines`].
+pub(super) const RESOLVE: usize = 0;
+/// The sharpening's, compiled only for a viewport that sharpens.
+pub(super) const SHARPEN: usize = 1;
+
+/// The resolve's and the sharpening's layouts and pipelines over a main pass of some samples per
+/// pixel.
 pub(super) struct TaaPipelines {
     layout: wgpu::BindGroupLayout,
-    resolve: wgpu::RenderPipeline,
     sharpen_layout: wgpu::BindGroupLayout,
-    sharpen: wgpu::RenderPipeline,
     nearest: wgpu::Sampler,
     linear: wgpu::Sampler,
+    /// The resolve and the sharpening, each compiled on its first use or in a warm-up, in the
+    /// background like the main pass's variants (#371): creating the family compiles nothing.
+    pub(super) pipelines: LazyPipelines,
 }
 
 impl TaaPipelines {
@@ -593,57 +650,20 @@ impl TaaPipelines {
             label: Some("taa sharpening"),
             entries: &[texture(0, unfilterable, false), uniform(1)],
         });
-        let pipeline = |label, layout: &wgpu::BindGroupLayout, entry_point, targets: &[_]| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline_layout = |label, group: &wgpu::BindGroupLayout| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
-                layout: Some(
-                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some(label),
-                        bind_group_layouts: &[Some(layout)],
-                        immediate_size: 0,
-                    }),
-                ),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("fullscreen_vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(entry_point),
-                    compilation_options: Default::default(),
-                    targets,
-                }),
-                multiview_mask: None,
-                cache: None,
+                bind_group_layouts: &[Some(group)],
+                immediate_size: 0,
             })
         };
-        let target = |format| {
-            Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })
-        };
-        let resolve = pipeline(
-            "taa",
-            &layout,
-            "taa_fs",
-            &[
-                target(HDR_FORMAT),
-                target(HDR_FORMAT),
-                target(DEPTH_HISTORY_FORMAT),
-            ],
-        );
-        let sharpen = pipeline(
-            "taa sharpening",
-            &sharpen_layout,
-            "sharpen_fs",
-            &[target(HDR_FORMAT)],
+        let pipelines = LazyPipelines::new(
+            device,
+            &module,
+            Family::Taa {
+                resolve: pipeline_layout("taa", &layout),
+                sharpen: pipeline_layout("taa sharpening", &sharpen_layout),
+            },
         );
         let sampler = |label, filter| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -655,18 +675,76 @@ impl TaaPipelines {
         };
         Self {
             layout,
-            resolve,
             sharpen_layout,
-            sharpen,
             nearest: sampler("taa nearest", wgpu::FilterMode::Nearest),
             linear: sampler("taa linear", wgpu::FilterMode::Linear),
+            pipelines,
         }
     }
 }
 
+/// The resolve ([`RESOLVE`]) or the sharpening ([`SHARPEN`]) over `module` (`taa.wgsl`), for
+/// [`Family::Taa`].
+pub(super) fn pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    resolve_layout: &wgpu::PipelineLayout,
+    sharpen_layout: &wgpu::PipelineLayout,
+    index: usize,
+) -> wgpu::RenderPipeline {
+    let target = |format| {
+        Some(wgpu::ColorTargetState {
+            format,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    };
+    let (label, layout, entry_point, targets) = if index == RESOLVE {
+        (
+            "taa",
+            resolve_layout,
+            "taa_fs",
+            vec![
+                target(HDR_FORMAT),
+                target(HDR_FORMAT),
+                target(DEPTH_HISTORY_FORMAT),
+            ],
+        )
+    } else {
+        (
+            "taa sharpening",
+            sharpen_layout,
+            "sharpen_fs",
+            vec![target(HDR_FORMAT)],
+        )
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("fullscreen_vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entry_point),
+            compilation_options: Default::default(),
+            targets: &targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 impl Renderer {
-    /// The resolve's pipelines over a main pass of `samples` per pixel, compiled by the first
-    /// viewport that turns temporal anti-aliasing on.
+    /// The resolve's layouts and pipeline family over a main pass of `samples` per pixel,
+    /// created by the first viewport that turns temporal anti-aliasing on or warms up for it;
+    /// its pipelines compile on first use (#371).
     pub(super) fn taa_pipelines(&self, samples: u32) -> &TaaPipelines {
         self.taa_pipelines[usize::from(samples == 1)]
             .get_or_init(|| TaaPipelines::new(&self.device, samples))

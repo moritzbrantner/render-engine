@@ -1,8 +1,8 @@
 //! Pipeline variants compiled on first use, the warm-up that compiles them ahead (#245), and
 //! their background compiles (#322, #335).
 //!
-//! Each family of main-pass, water, shadow, prepass and tone-mapping pipelines is a
-//! [`LazyPipelines`], and the particle pass's a [`Lazy`] of its own (the sky and the underwater
+//! Each family of main-pass, water, shadow, prepass, tone-mapping, grass-blade and temporal
+//! anti-aliasing pipelines is a [`LazyPipelines`], and the particle pass's a [`Lazy`] of its own (the sky and the underwater
 //! part compile alike, whole): creating it compiles nothing, and a variant compiles when a frame
 //! first draws with it or when the consumer names it in a [`Warmup`]. A game that never draws a
 //! skinned, double-sided or water variant never compiles one, and a cold driver shader cache
@@ -10,7 +10,7 @@
 //! for a variant: it starts compiling it and leaves out the draws that need it until it is ready.
 
 use super::{
-    HDR_FORMAT, Renderer, Viewport,
+    HDR_FORMAT, MainTargets, Renderer, Viewport,
     pipelines::{
         FACE_VARIANTS, LIT_SLOTS, Masked, lit_pipeline_index, shadow_pipeline_index, tonemap_index,
     },
@@ -177,6 +177,18 @@ pub(super) enum Family {
     Prepass { layout: wgpu::PipelineLayout },
     /// Tone mapping, indexed by [`tonemap_index`].
     Tonemap { layout: wgpu::PipelineLayout },
+    /// Temporal anti-aliasing's resolve and sharpening (#356), indexed by [`super::taa::RESOLVE`]
+    /// and [`super::taa::SHARPEN`]: compiled in the background like the main pass's (#371).
+    Taa {
+        resolve: wgpu::PipelineLayout,
+        sharpen: wgpu::PipelineLayout,
+    },
+    /// The grass blades' near and far draws (#298) into the main pass's `targets`, motion
+    /// vectors under temporal anti-aliasing (#356): compiled in the background too (#371).
+    Grass {
+        layout: wgpu::PipelineLayout,
+        targets: MainTargets,
+    },
 }
 
 impl Family {
@@ -187,6 +199,7 @@ impl Family {
             Family::Shadow { .. } => VertexKind::COUNT * 2 * FACE_VARIANTS * 2,
             Family::Prepass { .. } => VertexKind::COUNT * FACE_VARIANTS * 2,
             Family::Tonemap { .. } => 6,
+            Family::Taa { .. } | Family::Grass { .. } => 2,
         }
     }
 }
@@ -704,6 +717,12 @@ impl Variants for FamilyPipelines {
                     cache: None,
                 })
             }
+            Family::Taa { resolve, sharpen } => {
+                super::taa::pipeline(device, shader, resolve, sharpen, index)
+            }
+            Family::Grass { layout, targets } => {
+                super::grass::draw_pipeline(device, shader, layout, *targets, index)
+            }
         }
     }
 }
@@ -718,16 +737,20 @@ impl Renderer {
     /// otherwise compile on the frame that first draws with them (#245): call this behind a
     /// loading screen, once the game's kits are loaded, so that a variant that first appears
     /// mid-play (a skinned figure, water coming into view) does not stall that frame. Natively
-    /// the main-pass, water, shadow, prepass, tone-mapping and particle variants compile in
-    /// parallel on the pipeline workers (#335) while this thread compiles the rest; the renderer
+    /// the main-pass, water, shadow, prepass, tone-mapping, particle, grass-blade and temporal
+    /// anti-aliasing variants compile in parallel on the pipeline workers (#335, #371) while this thread compiles the rest; the renderer
     /// is `Sync`, so the warm-up can also run on a thread of its own while the game loads, and a
     /// frame that needs a pipeline it is compiling waits for that one.
     ///
     /// With [`Renderer::set_async_pipelines`] on, those variants start compiling in the
     /// background instead (natively on the workers, in the browser with
     /// `createRenderPipelineAsync`) and count as compiled here; [`Renderer::pipelines_compiling`]
-    /// says how many are not ready yet (#322). The sky, grass, underwater part, light shafts and
-    /// mist grid compile now as before.
+    /// says how many are not ready yet (#322). The sky, the grass's placement, the underwater
+    /// part, light shafts and mist grid compile now as before.
+    ///
+    /// The variants are the viewport's: its multisampling and temporal anti-aliasing (#356) pick
+    /// the main pass's targets, so set those before the warm-up (#371). A warm-up for 4× MSAA
+    /// compiles nothing a viewport under temporal anti-aliasing draws with.
     pub fn warm_up(&self, viewport: &Viewport, warmup: &Warmup) -> usize {
         let asynchronous = self.async_pipelines();
         let variants = self.warm_up_variants(viewport, warmup);
@@ -780,15 +803,6 @@ impl Renderer {
             self.shafts_pipelines(samples);
             compiled += 2;
         }
-        // Temporal anti-aliasing's resolve and sharpening (#356), where the viewport has it on.
-        if viewport.taa.is_some()
-            && self.taa_pipelines[usize::from(samples == 1)]
-                .get()
-                .is_none()
-        {
-            self.taa_pipelines(samples);
-            compiled += 2;
-        }
         // The mist grid (#301), where the viewport evaluates its mist volumes in one.
         if viewport.mist_evaluation == crate::height_fog::MistEvaluation::Grid
             && viewport
@@ -801,7 +815,7 @@ impl Renderer {
             compiled += 1;
         }
         if warmup.grass {
-            compiled += self.warm_up_grass(viewport.main_targets());
+            compiled += self.warm_up_grass();
         }
         if warmup.sky && self.sky.get().is_none() {
             self.sky();
@@ -910,6 +924,23 @@ impl Renderer {
                 tonemap_index(viewport.tonemapping, scaled),
             );
         }
+        // The grass blades' draws into the viewport's targets, motion vectors under temporal
+        // anti-aliasing (#298, #356): with the rest, on the workers or in the background (#371).
+        if warmup.grass {
+            let draws = self.grass_draws(viewport.main_targets());
+            for i in 0..2 {
+                warm(draws, i);
+            }
+        }
+        // Temporal anti-aliasing's resolve, and its sharpening where the viewport sharpens
+        // (#356, #371).
+        if let Some(t) = &viewport.taa {
+            let taa = &self.taa_pipelines(viewport.targets.samples).pipelines;
+            warm(taa, super::taa::RESOLVE);
+            if t.settings.sharpening > 0.0 {
+                warm(taa, super::taa::SHARPEN);
+            }
+        }
         // A family's variant once, though the loops above name some twice.
         let mut seen = std::collections::HashSet::new();
         variants.retain(|(set, i)| seen.insert((std::ptr::from_ref(*set), *i)));
@@ -919,7 +950,7 @@ impl Renderer {
     /// How many of the lazily compiled pipelines (#245) this renderer has compiled so far:
     /// the main pass's, water, shadow, prepass, particle and tone-mapping variants under either
     /// light assignment, the water reflections', the underwater part's, the light shafts', the
-    /// mist grid's and the sky's. Evidence for startup and first-use costs.
+    /// mist grid's, the sky's, the grass's and temporal anti-aliasing's. Evidence for startup and first-use costs.
     pub fn compiled_pipelines(&self) -> usize {
         self.lazy_sets()
             .into_iter()
@@ -936,11 +967,6 @@ impl Renderer {
                 .iter()
                 .filter(|s| s.get().is_some())
                 .count()
-            + 2 * self
-                .taa_pipelines
-                .iter()
-                .filter(|t| t.get().is_some())
-                .count()
             + self.mist_grid_pipeline.get().map_or(0, |_| 1)
             + self.particles.compiled()
             + self.sky.get().map_or(0, |_| SKY_PIPELINES)
@@ -948,10 +974,13 @@ impl Renderer {
     }
 
     /// Compile pipeline variants in the background (#322, #335): with this on, a draw whose
-    /// main-pass, water, shadow, prepass, reflection or particle variant is not compiled yet
-    /// starts compiling it and is left out until it is ready
+    /// main-pass, water, shadow, prepass, reflection, particle or grass-blade variant is not
+    /// compiled yet starts compiling it and is left out until it is ready
     /// ([`EncodeWork::compiling`](super::EncodeWork::compiling) counts those draws), instead of
-    /// the frame waiting for the compile (seconds on a cold shader cache). Natively the variants
+    /// the frame waiting for the compile (seconds on a cold shader cache). Under temporal
+    /// anti-aliasing the resolve's pipelines compile so too (#371): until they are ready the frame
+    /// is the main pass's, unresolved (counted as one draw left out), and the history starts at
+    /// the first frame that resolves. Natively the variants
     /// compile on the pipeline workers (half the machine's threads, at most four); dropping the
     /// renderer cancels the queued ones and waits for those running. In the browser they compile
     /// with WebGPU's `createRenderPipelineAsync`, a quarter of `navigator.hardwareConcurrency` (1
@@ -999,6 +1028,13 @@ impl Renderer {
         if let Some(s) = self.ssao_pipelines.get() {
             sets.push(&s.prepass);
         }
+        sets.extend(
+            self.taa_pipelines
+                .iter()
+                .filter_map(OnceLock::get)
+                .map(|t| &t.pipelines),
+        );
+        sets.extend(self.grass_draw_sets());
         sets
     }
 }

@@ -10,7 +10,7 @@
 <script type="module">
   // The page of scripts/web-first-draws.sh (#335): examples/first_draws/scene.rs frame by frame
   // under one way of compiling its pipeline variants.
-  // ?mode=first-draw|warm-up|async|async-warm-up&frames=180
+  // ?mode=first-draw|warm-up|async|async-warm-up&aa=msaa|taa&frames=180
   import init, { run } from './pkg/first_draws.js';
 
   const q = new URLSearchParams(location.search);
@@ -18,7 +18,7 @@
   try {
     await init();
     const canvas = document.getElementById('view');
-    const result = JSON.parse(await run(canvas, q.get('mode') ?? 'first-draw', Number(q.get('frames') ?? 180)));
+    const result = JSON.parse(await run(canvas, q.get('mode') ?? 'first-draw', q.get('aa') ?? 'msaa', Number(q.get('frames') ?? 180)));
     result.userAgent = navigator.userAgent;
     globalThis.result = result;
     out.textContent = JSON.stringify(result, null, 2);

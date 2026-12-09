@@ -2,7 +2,8 @@
 # First draws of new pipeline variants in the browser (#335): builds render-engine-web's
 # `first_draws` example (release, wasm-opt) into web/first-draws/pkg/ and runs
 # web/first-draws/run.mjs in Chromium and Firefox: every mode in a fresh browser profile with an
-# empty NVIDIA driver shader cache, alternating, `ROUNDS` rounds (default 3). Evidence, not a gate;
+# empty NVIDIA driver shader cache, alternating, `ROUNDS` rounds (default 3), under 4× MSAA and
+# temporal anti-aliasing (`AA`, default `msaa,taa`, #371; `MODES` picks the modes). Evidence, not a gate;
 # needs the hardware GPU, `bun install`, the tools scripts/build-web.sh lists, and for Firefox a
 # display (xvfb-run without one).
 set -euo pipefail
@@ -21,5 +22,6 @@ for browser in ${BROWSERS:-chromium firefox}; do
   if [[ $browser == firefox && -z "${DISPLAY:-}" ]] && command -v xvfb-run >/dev/null; then
     display=(xvfb-run -a)
   fi
-  "${display[@]}" node web/first-draws/run.mjs "$browser" "${ROUNDS:-3}"
+  "${display[@]}" node web/first-draws/run.mjs "$browser" "${ROUNDS:-3}" \
+    "${MODES:-first-draw,async,warm-up,async-warm-up}" "${AA:-msaa,taa}"
 done

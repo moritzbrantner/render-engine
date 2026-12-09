@@ -1407,18 +1407,16 @@ impl Targets {
             }],
         });
         // The crate's own tests read the HDR frame back (bloom's energy); a single-sampled main
-        // pass copies it where a multisampled one resolves (the scene colour behind water).
-        let hdr_texture = texture_of(
-            "hdr colour",
-            render,
-            HDR_FORMAT,
-            1,
-            if cfg!(test) || samples == 1 {
-                sampled | wgpu::TextureUsages::COPY_SRC
-            } else {
-                sampled
-            },
-        );
+        // pass copies it where a multisampled one resolves (the scene colour behind water); under
+        // temporal anti-aliasing the frame is copied into it while the resolve compiles (#371).
+        let mut hdr_usage = sampled;
+        if cfg!(test) || samples == 1 {
+            hdr_usage |= wgpu::TextureUsages::COPY_SRC;
+        }
+        if taa.is_some() {
+            hdr_usage |= wgpu::TextureUsages::COPY_DST;
+        }
+        let hdr_texture = texture_of("hdr colour", render, HDR_FORMAT, 1, hdr_usage);
         Self {
             samples,
             msaa_view: (samples > 1)

@@ -46,12 +46,12 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "basisu"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36056503b9996959defdfcf058811637fdf68a2e35a48ee8e39c89a787fe9cdc"
+checksum = "fa6599689dacf7411a7b8529925ab952ead3fa57a1566dc06fc17f85bbe7c65d"
 dependencies = [
  "portable-atomic",
- "ruzstd 0.7.3",
+ "ruzstd",
 ]
 
 [[package]]
@@ -901,7 +901,7 @@ dependencies = [
  "ktx2",
  "pollster",
  "rand",
- "ruzstd 0.9.1",
+ "ruzstd",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wgpu",
@@ -949,12 +949,6 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
-
-[[package]]
-name = "ruzstd"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fad02996bfc73da3e301efe90b1837be9ed8f4a462b6ed410aa35d00381de89f"
 
 [[package]]
 name = "ruzstd"

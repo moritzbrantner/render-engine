@@ -31,6 +31,7 @@
 //! cargo run --release --example shooter_frame -- --ssao --motion   # and motion/<name>.{off,high}.NNN.png
 //! cargo run --release --example shooter_frame -- --startup         # startup and first frames, wall clock (#245)
 //! cargo run --release --example shooter_frame -- --startup --warm-up # the same after Renderer::warm_up
+//! cargo run --release --example shooter_frame -- --startup --taa   # under temporal anti-aliasing, MSAA off (#371)
 //! ```
 
 mod fixture;
@@ -41,8 +42,8 @@ use render_engine::{
     material::WaterMaterial,
     mesh::{MeshData, Shape},
     renderer::{
-        AmbientOcclusion, AmbientOcclusionQuality, Bloom, ClusterConfig, LightAssignment, Viewport,
-        Warmup,
+        AmbientOcclusion, AmbientOcclusionQuality, Bloom, ClusterConfig, LightAssignment, Msaa,
+        TemporalAntiAliasing, Viewport, Warmup,
     },
     scene::Scene,
     world::{Instance, ShadowCasting, World},
@@ -108,7 +109,11 @@ fn main() {
     let started = Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--startup") {
-        startup(started, args.iter().any(|a| a == "--warm-up"));
+        startup(
+            started,
+            args.iter().any(|a| a == "--warm-up"),
+            args.iter().any(|a| a == "--taa"),
+        );
         return;
     }
     let time = args.iter().any(|a| a == "--time");
@@ -313,13 +318,19 @@ fn elapsed_ms(since: Instant) -> f64 {
 /// [`STARTUP_WATER_FRAME`], so a pipeline first compiled mid-play shows as that frame's spike.
 /// Run it with an empty driver shader cache for a cold start
 /// (`__GL_SHADER_DISK_CACHE_PATH=<empty dir>` on NVIDIA) and again for a warm one.
-fn startup(started: Instant, warm_up: bool) {
+/// With `taa` the viewport draws under temporal anti-aliasing over a single-sampled main pass
+/// (#356), set before the warm-up (#371).
+fn startup(started: Instant, warm_up: bool, taa: bool) {
     let t = Instant::now();
     let gpu = Headless::new().expect("a wgpu adapter");
     let device_and_renderer = elapsed_ms(t);
     let renderer = gpu.renderer();
     let t = Instant::now();
     let mut viewport = Viewport::new(renderer, WIDTH, HEIGHT);
+    if taa {
+        viewport.set_msaa(renderer, Msaa::Off);
+        viewport.set_temporal_anti_aliasing(renderer, Some(TemporalAntiAliasing::DEFAULT));
+    }
     let viewport_ms = elapsed_ms(t);
     let t = Instant::now();
     let mut world = World::new(renderer);
@@ -391,11 +402,12 @@ fn startup(started: Instant, warm_up: bool) {
     }
     let water_at = STARTUP_WATER_FRAME;
     println!(
-        "{name}, {} ({:?}): device + Renderer::new {device_and_renderer:.0} ms (Renderer::new {:.0}), \
+        "{name}{}, {} ({:?}): device + Renderer::new {device_and_renderer:.0} ms (Renderer::new {:.0}), \
          Viewport::new {viewport_ms:.0} ms, world {world_ms:.0} ms, {}first frame {:.0} ms, \
          startup to the first frame {whole:.0} ms; frames 2–10 max {:.1} ms, frames 30–59 p50 \
          {:.2} ms; water appears: frame {} {:.1} ms, then p50 {:.2} ms; pipelines compiled by the \
          first frame {first_pipelines}, by the last {}",
+        if taa { " (TAA)" } else { "" },
         gpu.adapter.name,
         gpu.adapter.backend,
         gpu.renderer_creation.as_secs_f64() * 1e3,

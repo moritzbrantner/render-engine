@@ -5,11 +5,15 @@
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
+    grass::{GrassSpecies, GrassTile, GrassView, TileSplit},
     headless::Headless,
     material::*,
     mesh::{MeshData, Shape},
     particles::*,
-    renderer::{AmbientOcclusion, Bloom, EncodeWork, LightAssignment, Renderer, Viewport, Warmup},
+    renderer::{
+        AmbientOcclusion, Bloom, EncodeWork, LightAssignment, Msaa, Renderer, TemporalAntiAliasing,
+        Viewport, Warmup,
+    },
     scene::*,
     wgpu,
     wind::{FoliageWind, Wind, WindWeights},
@@ -542,4 +546,143 @@ fn background_compilation_leaves_out_draws_until_their_variants_are_ready() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(background.renderer().warm_up(&viewport, &Warmup::ALL), 0);
+}
+
+/// A patch of meadow under the mixed world (#298): its blades draw with the grass's own
+/// pipelines, into the main pass's targets.
+fn add_grass(world: &mut World) {
+    world.set_grass_species(&[GrassSpecies::MEADOW]);
+    let samples = 9;
+    let n = (samples * samples) as usize;
+    world.add_grass_tile(&GrassTile {
+        origin: Vec2::splat(-4.0),
+        size: 8.0,
+        samples,
+        heights: vec![0.0; n],
+        coverage: vec![[200, 0, 0, 0]; n],
+        scatter: Vec::new(),
+        split: TileSplit::MainDiagonal,
+    });
+}
+
+/// A viewport of the mixed world in the wind with grass, under temporal anti-aliasing over a
+/// single-sampled main pass (#356) when `taa`.
+fn taa_viewport(renderer: &Renderer, taa: bool) -> Viewport {
+    let mut viewport = Viewport::new(renderer, SIZE.0, SIZE.1);
+    viewport.set_wind(Some(Wind::default()));
+    viewport.set_grass(Some(GrassView::MEDIUM));
+    if taa {
+        viewport.set_msaa(renderer, Msaa::Off);
+        viewport.set_temporal_anti_aliasing(renderer, Some(TemporalAntiAliasing::DEFAULT));
+    }
+    viewport
+}
+
+/// #371: under temporal anti-aliasing the warm-up names what the viewport draws with, its main
+/// pass single-sampled with motion vectors, the grass blades' draws and the resolve, none of
+/// which a warm-up for 4× MSAA compiled; after it the frames compile nothing more.
+#[test]
+fn warm_up_covers_temporal_anti_aliasing() {
+    let Ok(gpu) = Headless::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let renderer = gpu.renderer();
+    let mut viewport = taa_viewport(renderer, false);
+    let (mut world, instances) = mixed_world(renderer, true);
+    add_grass(&mut world);
+    let warmup = Warmup {
+        local_shadows: true,
+        ..Warmup::of(&world)
+    };
+    assert!(warmup.grass);
+    // A game that warms up before it applies its anti-aliasing setting.
+    assert!(renderer.warm_up(&viewport, &warmup) > 0);
+    viewport.set_msaa(renderer, Msaa::Off);
+    viewport.set_temporal_anti_aliasing(renderer, Some(TemporalAntiAliasing::DEFAULT));
+    let before = renderer.compiled_pipelines();
+    let compiled = renderer.warm_up(&viewport, &warmup);
+    assert!(compiled > 20, "the TAA warm-up compiled {compiled}");
+    assert_eq!(renderer.compiled_pipelines(), before + compiled);
+    let scene = mixed_scene();
+    for _ in 0..3 {
+        let work = encode(&gpu, &mut viewport, &mut world, &scene, &instances);
+        assert!(work.draws > 0);
+        assert_eq!(work.compiling, 0);
+    }
+    assert_eq!(
+        renderer.compiled_pipelines(),
+        before + compiled,
+        "the frames compiled no variant the warm-up left out"
+    );
+}
+
+/// #371: with background compiles under temporal anti-aliasing the first frames leave out the
+/// resolve (the frame unresolved) and the grass and other draws whose variants are compiling;
+/// once they are ready, from a reset of both histories on, the frames are those of a renderer
+/// that compiled everything on its first draw.
+#[test]
+fn background_compilation_under_temporal_anti_aliasing() {
+    let (Ok(waits), Ok(background)) = (Headless::new(), Headless::new()) else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let scene = mixed_scene();
+    let (mut reference_world, instances) = mixed_world(waits.renderer(), true);
+    let (mut world, _) = mixed_world(background.renderer(), true);
+    add_grass(&mut reference_world);
+    add_grass(&mut world);
+    let mut reference = taa_viewport(waits.renderer(), true);
+    let mut viewport = taa_viewport(background.renderer(), true);
+    background.renderer().set_async_pipelines(true);
+
+    let first = encode(&background, &mut viewport, &mut world, &scene, &instances);
+    assert!(first.compiling > 0, "{first:?}");
+    let full = encode(
+        &waits,
+        &mut reference,
+        &mut reference_world,
+        &scene,
+        &instances,
+    );
+    assert_eq!(full.compiling, 0);
+
+    // In step with the reference (the same jitter), until every variant is ready.
+    let start = std::time::Instant::now();
+    loop {
+        let work = encode(&background, &mut viewport, &mut world, &scene, &instances);
+        encode(
+            &waits,
+            &mut reference,
+            &mut reference_world,
+            &scene,
+            &instances,
+        );
+        if work.compiling == 0 && background.renderer().pipelines_compiling() == 0 {
+            break;
+        }
+        assert!(
+            start.elapsed().as_secs() < 300,
+            "variants still compiling: {work:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    viewport.reset_temporal_history();
+    reference.reset_temporal_history();
+    for _ in 0..2 {
+        let frame = background
+            .render(&mut viewport, &world, &scene, &instances)
+            .expect("frame");
+        let expected = waits
+            .render(&mut reference, &reference_world, &scene, &instances)
+            .expect("frame");
+        assert!(
+            frame.rgba == expected.rgba,
+            "the frame is the reference's once its variants are ready"
+        );
+    }
+    assert_eq!(
+        background.renderer().compiled_pipelines(),
+        waits.renderer().compiled_pipelines()
+    );
 }
