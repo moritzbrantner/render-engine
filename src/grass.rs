@@ -357,8 +357,16 @@ pub struct GrassView {
     /// the near blades fold into the far shape over the last quarter, so the switch does not show.
     pub lod_distance: f32,
     /// The most blades drawn per frame, near and far each: the size of the viewport's blade
-    /// buffers (32 bytes a blade). Blades beyond it are dropped, nearest first kept is not
-    /// guaranteed, so leave headroom.
+    /// buffers (32 bytes a blade). A list that would hold more thins evenly (#365), as a lower
+    /// [`density`](Self::density) would: it keeps the same share of its blades everywhere, those
+    /// of lowest rank against their threshold (the distance's thinning's order), and widens them
+    /// by the share's inverse square root, so the field covers the ground as before with fewer,
+    /// wider blades, within about 1 to 4 % of the cap. The share is fit to the frame before's
+    /// blades, and a list that still runs out of room is placed again at once at its own frame's
+    /// share, so a still view keeps the same blades frame after frame and no frame drops blades
+    /// in the order they happened to be placed. Within the cap nothing is thinned.
+    /// [`Renderer::read_grass_counts`](crate::renderer::Renderer::read_grass_counts) reads the
+    /// shares back.
     pub max_blades: u32,
 }
 

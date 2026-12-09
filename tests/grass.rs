@@ -9,7 +9,7 @@ use render_engine::{
     headless::Headless,
     material::*,
     mesh::*,
-    renderer::{ClusterConfig, GrassCounts, LightAssignment, Viewport},
+    renderer::{ClusterConfig, GrassCounts, LightAssignment, Msaa, TemporalAntiAliasing, Viewport},
     scene::*,
     wind::Wind,
     world::*,
@@ -446,6 +446,27 @@ fn a_list_over_its_cap_thins_evenly_and_holds_still() {
             }
             previous = Some((rgba, thinned, roots));
         }
+        // Under temporal anti-aliasing (#356) the frustum is jittered every frame: the kept
+        // blades stay the same all the same (the whole tile is in view), so their motion vectors
+        // hold.
+        let (_, held, held_roots) = previous.expect("frames");
+        viewport.set_msaa(r, Msaa::Off);
+        viewport.set_temporal_anti_aliasing(r, Some(TemporalAntiAliasing::DEFAULT));
+        for k in 0..4 {
+            let (_, thinned, blades) = frame(&mut viewport, capped);
+            let mut roots: Vec<[u32; 3]> = blades
+                .iter()
+                .map(|b| [b.x.to_bits(), b.y.to_bits(), b.z.to_bits()])
+                .collect();
+            roots.sort_unstable();
+            assert_eq!(thinned, held, "{view:?} under TAA, frame {k}");
+            assert!(
+                roots == held_roots,
+                "{view:?} under TAA, frame {k}: the blades moved"
+            );
+        }
+        viewport.set_temporal_anti_aliasing(r, None);
+        viewport.set_msaa(r, Msaa::Sample4);
 
         // A view that fits again (a sparser one, under the same cap): one frame at the cut the
         // frame before kept, then as if it had never been over.

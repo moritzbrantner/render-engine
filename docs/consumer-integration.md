@@ -1845,6 +1845,12 @@ Every blade comes from a global lattice per species, so tiles never show seams a
 in any order; `grass::place` is the CPU reference of the placement. The wind (`set_wind`) bends
 the blades with the same gust field as `FoliageWind` materials. See [Vegetation](vegetation.md).
 
+`GrassView::max_blades` sizes the viewport's two blade lists (near and far, 32 bytes a blade). A
+view that would place more thins that list evenly (#365), as a lower `density` would, with fewer
+and wider blades covering the same ground, steady from frame to frame; so the cap is a budget, not
+a size to keep clear of: no headroom is needed. `Renderer::read_grass_counts` reads back each
+list's blades and the share it kept (`GrassCounts`, 1 within the cap).
+
 On WebGL 2 (#304), three-lighting's `GrassField` draws the same blades. It has no compute pass,
 so it places them on the CPU, per 8 m square, keeping each square's blades until the camera comes
 close enough to need more (a square still being placed draws a coarser thinning of itself
