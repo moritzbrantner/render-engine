@@ -114,14 +114,17 @@ it darkens where light cannot reach, it does not move the relief.
 
 `examples/baked_occlusion -- --time <variant>`: the flat cobbles filling a 1920×1080 frame under
 the low sun, the environment and 16 point lights (micro-shadowing runs per light), 300 frames per
-run, under `scripts/gpu-timing.sh ab --rounds 5` (RTX 3060 Ti, 2026-12-09, clean lease):
+run, under `scripts/gpu-timing.sh ab --rounds 5` (RTX 3060 Ti, 2026-12-10, clean lease, the
+shader as merged):
 
-| Variant | Median GPU ms, fastest / median of 5 rounds | p95, fastest / median |
+| Variant | Median GPU ms, fastest / median of 5 rounds (spread) | p95, fastest / median of 5 rounds |
 | --- | ---: | ---: |
-| baseline | 1.001 / 1.006 | 1.006 / 1.013 |
-| both | 1.014 / 1.016 | 1.019 / 1.021 |
+| baseline | 0.998 / 1.005 (0.998–1.081) | 1.079 / 1.083 |
+| both | 1.006 / 1.011 (1.006–1.021) | 1.091 / 1.091 |
 
-About +0.01 ms (+1 %) on a frame that is all baked-occlusion material and 16 lights: a few ALU
-operations per fragment and light, no texture reads or passes. Materials without it pay only the
-code's presence (the oracle's GPU-time gate). The procedural material kit `material_bench` draws
-has no occlusion (its ORM's red channel is 1), so it would time only the branch; it was not run.
+About +0.006–0.008 ms (under +1 %) on a frame that is all baked-occlusion material and 16 lights:
+a few ALU operations per fragment and light, no texture reads or passes. An earlier, quieter run
+of the same scene (with micro-shadowing inside `point_light`) measured 1.001 against 1.014 ms
+fastest, +0.012 ms. Materials without it pay only the code's presence (the oracle's GPU-time
+gate). The procedural material kit `material_bench` draws has no occlusion (its ORM's red channel
+is 1), so it would time only the branch; it was not run.
