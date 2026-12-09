@@ -1384,28 +1384,38 @@ pub struct WaterReflections {
     /// Fresnel reflectance where the camera sees it nearest grazing, 0.02 looking straight down.
     /// Looking steeply down, its water keeps the environment's reflection. 0 draws every plane.
     pub min_reflectance: f32,
-    /// Skips a plane whose water covers less than this share of the frame (#271), a far pond.
-    /// Every plane's pass is cut to the part of the frame its water covers (with the reach of
-    /// its ripples), so its cost follows its size. 0 draws every plane.
+    /// Skips a plane whose water covers less than this share of the frame (#271), a far pond:
+    /// its surfaces' bounds on the plane, clipped to the frustum, and with
+    /// [`Self::skip_hidden`] also the share of the frame's samples its water was seen to cover
+    /// (#357), a strip of a stream past a roof. Every plane's pass is cut to the part of the
+    /// frame its water's bounds cover (with the reach of its ripples), so its cost follows their
+    /// size. 0 draws every plane whose water is seen.
     pub min_coverage: f32,
     /// How many levels of detail coarser than the camera the mirrored views draw (#294): each
     /// instance's mesh follows that many of the links
     /// [`World::set_coarser_level`](crate::world::World::set_coarser_level) declares, stopping
     /// at a mesh without one; a mesh without links draws itself. 0 draws the camera's levels.
     pub lod_bias: u32,
-    /// Skips a plane none of whose water the camera saw in a recent frame (#301): the main pass
-    /// counts the samples of a box round each plane's water (0.25 m larger) that pass its
-    /// depth test, read back a few frames later without waiting, so a lake behind a ruin draws
-    /// no pass. A plane whose water reappears draws again once its count arrives (2–3 frames,
-    /// while the water shows the environment's reflection). `false` draws every plane. No effect
+    /// Skips a plane whose water the camera did not see in a recent frame (#301), or saw cover
+    /// less than [`Self::min_coverage`] of it (#357): the main pass counts the samples of each
+    /// water draw that pass its depth test, read back a few frames later without waiting, so a
+    /// lake behind a ruin or a sliver of a stream between roofs draws no pass. A plane whose
+    /// water covered `min_coverage` keeps drawing for 30 frames as its share falls (not when
+    /// it is hidden), so it does not pop or flicker at the threshold. A counted share is
+    /// scaled by how much the plane's bounds grew since, so a sliver draws again at once as the
+    /// camera turns to its water; water that was hidden draws again once its count arrives
+    /// (2–3 frames, while it shows the environment's reflection). Only Vulkan counts samples:
+    /// on Metal, D3D12 and GL wgpu's queries say only whether any passed, so there only hidden
+    /// water is skipped. `false` draws every plane. No effect
     /// in browsers (#317): wgpu's WebGPU backend cannot attach the queries, so every plane draws.
     pub skip_hidden: bool,
 }
 
 impl Default for WaterReflections {
     /// Half resolution, two planes, every frame, 0.25 m, skipping planes that reflect under
-    /// 2.5 % or cover under 0.1 % of the frame, one level of detail coarser than the camera, skipping
-    /// planes whose water is hidden.
+    /// 2.5 % or cover under 0.1 % of the frame (about 2 000 pixels at 1920 × 1080), one level
+    /// of detail coarser than the camera, skipping planes whose water is hidden or seen to
+    /// cover under 0.1 %.
     fn default() -> Self {
         Self {
             scale: 0.5,

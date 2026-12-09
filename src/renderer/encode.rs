@@ -96,11 +96,14 @@ impl<'a> SceneDraws<'a> {
             |_, d| phases.contains(&d.phase),
             shadow,
             index,
+            |_| None,
         );
     }
 
     /// [`Self::draw`] of the draws `keep(i, d)` keeps, `i` being the draw's place in the
-    /// viewport's draws.
+    /// viewport's draws; one with a `query(i)` counts its samples in that occlusion query
+    /// (#357), an empty one while its pipeline is still compiling.
+    #[allow(clippy::too_many_arguments)]
     fn draw_kept(
         &self,
         pass: &mut TrackedPass<'_, 'a, '_>,
@@ -109,6 +112,7 @@ impl<'a> SceneDraws<'a> {
         keep: impl Fn(usize, &Draw) -> bool,
         shadow: bool,
         index: impl Fn(&Draw) -> usize,
+        query: impl Fn(usize) -> Option<u32>,
     ) {
         let world = self.world;
         pass.bind_group(0, Some(self.frame_group), &[]);
@@ -117,11 +121,15 @@ impl<'a> SceneDraws<'a> {
         let mut slab_bound = None;
         // The last variant found still compiling in the background (#322).
         let mut compiling = None;
-        for (_, d) in draws
+        for (i, d) in draws
             .clone()
             .zip(&self.viewport.draws[draws])
             .filter(|(i, d)| keep(*i, d))
         {
+            let query = query(i);
+            if let Some(q) = query {
+                pass.raw().begin_occlusion_query(q);
+            }
             let pipeline = index(d);
             if pipeline_bound != Some(pipeline) {
                 // Still compiling in the background (#322): drawn from the frame it is ready.
@@ -133,6 +141,9 @@ impl<'a> SceneDraws<'a> {
                 let Some(ready) = ready else {
                     compiling = Some(pipeline);
                     pass.left_out();
+                    if query.is_some() {
+                        pass.raw().end_occlusion_query();
+                    }
                     continue;
                 };
                 pass.pipeline(ready);
@@ -164,6 +175,9 @@ impl<'a> SceneDraws<'a> {
                         d.instances.clone(),
                     );
                 }
+            }
+            if query.is_some() {
+                pass.raw().end_occlusion_query();
             }
         }
     }
@@ -232,6 +246,7 @@ impl<'a> SceneDraws<'a> {
             |i, d| d.phase == Phase::Mask && both_ready(i),
             false,
             |d| index(d, Masked::Depth),
+            |_| None,
         );
         if let Some(s) = scatter {
             draw_scatter(pass, self.world, s, pipelines, &scatter_ready, |d| {
@@ -249,6 +264,7 @@ impl<'a> SceneDraws<'a> {
             |i, d| d.phase < Phase::Water && both_ready(i),
             false,
             |d| index(d, Masked::Shade),
+            |_| None,
         );
         if let Some(s) = scatter {
             draw_scatter(pass, self.world, s, pipelines, &scatter_ready, |d| {
@@ -584,12 +600,11 @@ impl Renderer {
                 (None, Some(w)) => Resolve::Snapshot(&w.scene_color, &w.scene_color_texture),
                 (None, None) => Resolve::Keep,
             };
-            // The water reflections' planes counted against the opaque scene (#301).
+            // The water draws counted for the reflections' planes (#301, #357).
             let counts = viewport
                 .reflections
                 .as_ref()
-                .and_then(|r| r.occlusion.as_ref())
-                .filter(|o| o.query_set().is_some());
+                .and_then(|r| r.occlusion.as_ref());
             let opaque_resolve = if viewport.sky.is_some() || underwater.is_some() {
                 Resolve::Keep
             } else {
@@ -600,7 +615,6 @@ impl Renderer {
                 targets,
                 clear_color,
                 MainPass {
-                    occlusion: counts.and_then(|o| o.query_set()),
                     // Under temporal anti-aliasing its draws write their motion vectors (#356).
                     motion: viewport.taa.is_some(),
                     ..part("lit opaque", true, true, opaque_resolve)
@@ -622,15 +636,8 @@ impl Renderer {
             if stats.is_some() {
                 pass.raw().end_pipeline_statistics_query();
             }
-            // Last in the opaque part: each plane's boxes against the finished opaque depth.
-            if let Some(o) = counts {
-                o.draw(pass.raw(), self, scene.frame_group, viewport.main_targets());
-            }
             drop(pass);
             copy_snapshot(encoder, targets, opaque_resolve);
-            if let Some(o) = counts {
-                o.resolve(encoder);
-            }
             if let Some(sky) = &viewport.sky {
                 let sky_resolve = if underwater.is_some() {
                     Resolve::Keep
@@ -695,21 +702,26 @@ impl Renderer {
                         resolve: Resolve::Keep,
                         read_only_depth: true,
                         keep_depth: false,
-                        occlusion: None,
+                        // Each counted water draw's samples (#357).
+                        occlusion: counts.and_then(|o| o.query_set()),
                         motion: false,
                     },
                     stamps.render(),
                 );
                 let mut pass = TrackedPass::new(pass, &mut work);
                 bind_lighting(&mut pass, w.lighting_group.as_ref(), cluster_group);
-                scene.draw(
+                scene.draw_kept(
                     &mut pass,
                     water_pipelines,
                     viewport.main_draws.clone(),
-                    Phase::Water..Phase::Blend,
+                    |_, d| d.phase == Phase::Water,
                     false,
                     |d: &Draw| d.face,
+                    |i| counts.and_then(|o| o.query(i)),
                 );
+            }
+            if let Some(o) = counts {
+                o.resolve(encoder);
             }
             let pass = begin_main_pass(
                 encoder,

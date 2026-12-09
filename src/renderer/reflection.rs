@@ -31,9 +31,6 @@ use crate::{
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use std::ops::Range;
 
-/// A water surface's bounds, lowest and highest corner.
-type Bounds = (Vec3, Vec3);
-
 /// The most planes a viewport draws.
 pub const MAX_PLANES: u32 = 4;
 
@@ -41,9 +38,6 @@ pub const MAX_PLANES: u32 = 4;
 /// reference light loop (their views have no clusters of their own).
 pub(super) struct ReflectionPipelines {
     pub(super) lit: LazyPipelines,
-    /// The boxes the main pass counts each plane's water by (#301), per main-pass targets
-    /// (#356).
-    pub(super) occlusion: super::msaa::PerTargets<wgpu::RenderPipeline>,
 }
 
 impl ReflectionPipelines {
@@ -68,7 +62,6 @@ impl ReflectionPipelines {
         });
         Self {
             lit: lit_pipelines(device, &layout, &shader, 1, false),
-            occlusion: Default::default(),
         }
     }
 }
@@ -234,10 +227,11 @@ pub(super) struct Reflections {
     /// The sky's aerial perspective over the layers, reading `depth_view` (#272); `None`
     /// until the first frame with a sky, and after the sky's targets were replaced.
     pub(super) haze_group: Option<wgpu::BindGroup>,
-    /// The counts of each plane's water the camera sees, with `skip_hidden` (#301).
+    /// The counts of each plane's water the camera sees, with `skip_hidden` (#301, #357).
     pub(super) occlusion: Option<Occlusion>,
-    /// This frame's planes to count: their heights and their water's bounds.
-    counted: Vec<(f32, Vec<Bounds>)>,
+    /// This frame's planes to count: their heights and their surfaces' bounds' share of the
+    /// frame.
+    counted: Vec<(f32, f32)>,
 }
 
 impl Reflections {
@@ -376,7 +370,7 @@ impl Reflections {
             .map(|i| Obb::new(world.mesh(i.mesh).aabb, i.world_from_local));
         let kept = retained.water.iter().map(|&s| retained.obbs[s as usize]);
         let camera = Frustum::camera(clip_from_world);
-        let mut candidates: Vec<(f32, f32, Coverage, Bounds)> = listed
+        let mut candidates: Vec<(f32, f32, Coverage)> = listed
             .chain(kept)
             .filter_map(|obb| {
                 if !camera.intersects(&obb) {
@@ -388,23 +382,20 @@ impl Reflections {
                     return None;
                 }
                 let coverage = Coverage::of(lo, hi, height, eye, clip_from_world)?;
-                Some((eye.clamp(lo, hi).distance(eye), height, coverage, (lo, hi)))
+                Some((eye.clamp(lo, hi).distance(eye), height, coverage))
             })
             .collect();
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
         // Planes nearest first, each with what its surfaces cover together.
         let tolerance = self.settings.plane_tolerance;
-        let mut groups: Vec<(f32, Coverage, Vec<Bounds>)> = Vec::new();
-        for (_, height, coverage, bounds) in candidates {
+        let mut groups: Vec<(f32, Coverage)> = Vec::new();
+        for (_, height, coverage) in candidates {
             match groups
                 .iter_mut()
-                .find(|(h, _, _)| (h - height).abs() <= tolerance)
+                .find(|(h, _)| (h - height).abs() <= tolerance)
             {
-                Some((_, c, b)) => {
-                    *c = c.union(&coverage);
-                    b.push(bounds);
-                }
-                None => groups.push((height, coverage, vec![bounds])),
+                Some((_, c)) => *c = c.union(&coverage),
+                None => groups.push((height, coverage)),
             }
         }
         // With `update_interval` > 1 the water reads a layer drawn for an earlier camera, so it
@@ -413,25 +404,26 @@ impl Reflections {
         let (width, height) = self.size;
         let worth: Vec<_> = groups
             .into_iter()
-            .filter(|(_, c, _)| {
+            .filter(|(_, c)| {
                 c.fresnel >= self.settings.min_reflectance && c.area >= self.settings.min_coverage
             })
             .collect();
-        // Planes whose water the camera did not see in a recent frame draw no pass (#301);
-        // every plane worth drawing is counted again this frame.
-        let hidden = |h: f32| {
-            self.occlusion
-                .as_ref()
-                .is_some_and(|o| o.hidden(h, tolerance))
-        };
+        // Planes whose water the camera did not see in a recent frame, or saw cover less than
+        // `min_coverage` of it, draw no pass (#301, #357); every plane worth drawing is counted
+        // again this frame.
+        let min_coverage = self.settings.min_coverage;
         let drawn: Vec<(f32, Coverage)> = worth
             .iter()
-            .filter(|(h, _, _)| !hidden(*h))
+            .filter(|(h, c)| {
+                self.occlusion
+                    .as_mut()
+                    .is_none_or(|o| o.draws(*h, tolerance, c.area, min_coverage))
+            })
             .take(self.settings.max_planes as usize)
-            .map(|(h, c, _)| (*h, *c))
+            .copied()
             .collect();
         if self.occlusion.is_some() {
-            self.counted = worth.into_iter().map(|(h, _, b)| (h, b)).collect();
+            self.counted = worth.iter().map(|(h, c)| (*h, c.area)).collect();
         }
         self.planes = drawn
             .into_iter()
@@ -459,10 +451,12 @@ impl Reflections {
         }
     }
 
-    /// After choosing them: the boxes the main pass counts each plane's water by this frame.
-    pub(super) fn write_counts(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    /// After choosing them: the planes the main pass counts the water of this frame, over a
+    /// frame of `samples` samples.
+    pub(super) fn write_counts(&mut self, queue: &wgpu::Queue, samples: u64) {
+        let tolerance = self.settings.plane_tolerance;
         if let Some(o) = &mut self.occlusion {
-            o.write(device, queue, &self.counted);
+            o.write(queue, &self.counted, tolerance, samples);
         }
     }
 

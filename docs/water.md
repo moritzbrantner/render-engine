@@ -138,18 +138,33 @@ environment-only reflection is the cheap fallback). `src/renderer/reflection.rs`
   the mirrored frustum cut to it, so its cost follows its size (byte-identical on the water;
   with `update_interval` > 1 the whole frame, since the water then reads an older layer). Both
   thresholds at 0 draw every plane.
-- **Hidden water (#301).** Coverage clips a surface to the frustum, not to what hides it: a
-  lake behind a ruin still drew its pass (mmorpg's Wolfrun glade spent 2.7 ms on one,
-  mmorpg#1719). With `skip_hidden` (on by default) the main pass's opaque part ends with a box
-  per plane over its water's bounds (5 cm above and below; a flat surface's box is the surface
-  itself, running under the banks with it), depth-tested against the opaque scene with colour
-  writes off, each in an occlusion query (`renderer/water_occlusion.rs`, up to 16 planes a
-  frame). The counts are read back without waiting: mapped two `prepare`s after their frame
-  (by then the consumer has submitted it) and tagged with its number, so a frame encoded but
-  never submitted reads as no count. A plane whose newest count (at most 8 frames old) is zero
-  draws no pass, and the next plane may take its place within `max_planes`; a plane without a
-  count draws. When hidden water comes back into view its plane draws again once its count
-  arrives, 2–3 frames later; until then that water shows the environment's reflection.
+- **Hidden water and slivers of it (#301, #357).** Coverage clips a surface to the frustum,
+  not to what hides it: a lake behind a ruin still drew its pass (mmorpg's Wolfrun glade spent
+  2.7 ms on one, mmorpg#1719). With `skip_hidden` (on by default) the main pass's water part
+  wraps each water draw whose surfaces lie on a counted plane in an occlusion query
+  (`renderer/water_occlusion.rs`, up to 64 draws and 64 planes a frame; water in a draw past
+  them keeps its plane), so each counts the samples of that water which pass the opaque
+  scene's depth test, and the plane's samples over the frame's (render pixels times MSAA
+  samples) are the share of the frame its water covers. The counts are read back without
+  waiting: mapped two `prepare`s after their frame (by then the consumer has submitted it) and
+  tagged with its number, so a frame encoded but never submitted reads as no count. A plane
+  whose newest count (at most 8 frames old) is zero, or under `min_coverage` (0.1 %, about
+  2 000 pixels at 1920 × 1080: a strip of a stream between roofs), draws no pass, and the next
+  plane may take its place within `max_planes`; a plane without a count draws. The counted
+  share is scaled by how much the plane's bounds grew since its frame, so a sliver draws again
+  at once as the camera turns towards its water. A plane whose water covered `min_coverage`
+  keeps its pass for 30 frames while its share falls (not when its water is hidden), so the
+  reflection does not pop off as a lake slides out of view or a figure walks past, nor flicker
+  about the threshold. When hidden water comes back into view its plane draws again once its
+  count arrives, 2–3 frames later; until then that water shows the environment's reflection.
+  The trade-off: a strip under the threshold shows the environment's reflection instead of the
+  mirrored scene (`min_coverage: 0` keeps every plane whose water is seen). Only Vulkan counts
+  samples: wgpu asks Metal, D3D12 and GL for a boolean, so there only hidden water is skipped
+  (a count of exactly 1, which a non-precise Vulkan driver may return for any number, counts
+  as seen too). Until #357 the main pass counted a box over each plane's water bounds instead:
+  a curved stream's box covers far more than its water (and reaches 5 cm above it), and a
+  few of its samples passing where no water did kept the pass (2 samples of 8.3 million at
+  mmorpg's starter view: 2 ms for no water on screen).
   `skip_hidden: false` draws every plane. Not in browsers (#317): wgpu's WebGPU backend (30, and
   its trunk in December 2026) never passes a render pass's `occlusion_query_set` to the browser,
   so the queries failed validation and voided every frame's commands (black frames). On
@@ -394,22 +409,49 @@ all of them.
 | stream_above_day | 1.341 / 1.473 | +0.028 | +0.021 | +0.019 | +0.052 | +0.077 | +0.128 (1.469 / 1.601) |
 | lake_shore_day | 1.265 / 1.383 | 0.000 (no vertex inputs) | +0.018 | +0.017 | +0.049 | +0.037 | +0.094 (1.358 / 1.477) |
 
-### Hidden water evidence (#301)
+### Hidden water evidence (#301, #357)
 
-`water -- --time` adds `lake_hidden`: the lake seen from behind its shore through a wall that
-hides all of its water (the trees above it stay in view), at 1920×1080 on an RTX 3060 Ti, after
-six frames for the counts to arrive, GPU ms p50 / p95 over 200 frames:
+`water -- --time` (or `--time-hidden` for this table alone) adds `lake_hidden`: the lake seen
+from behind its shore through a wall that hides all of its water (the trees above it stay in
+view), `lake_sliver`: the same wall with a 5 mm slit, through which a strip of the water a few
+pixels wide shows (well under `min_coverage`), and `lake_shore_day`, where the lake fills most
+of the view; at 1920×1080 on an RTX 3060 Ti, after six frames for the counts to arrive, GPU ms
+p50 over 200 frames with `skip_hidden` on, the fastest of three alternated rounds per side under
+`scripts/gpu-timing.sh ab` (spread under 0.01 ms; the run was clean), before #357 (a box per
+plane's water bounds in the opaque part) and after (each water draw counted, `min_coverage`):
 
-| `skip_hidden` | Frame | Reflection passes | Planes |
-| --- | ---: | ---: | ---: |
-| false (as before) | 1.425 / 1.544 | 0.048 | 1 |
-| true | 1.364 / 1.483 | – | 0 |
+| View | Before | After | Reflection passes after | Pixels that change |
+| --- | ---: | ---: | ---: | ---: |
+| `lake_hidden` | 1.375 | 1.374 | 0 (none before either) | 0 |
+| `lake_sliver` | 1.459 (1 pass, 0.053) | 1.393 | 0 | 50 |
+| `lake_shore_day` | 1.602 | 1.595 | 1 (0.046) | 0 |
 
-The frames are byte-identical; the boxes cost nothing measurable. The synthetic lake's pass is
-cheap, so the saving here is small; a plane skipped this way saves its whole pass and haze, the
-2.7 ms of mmorpg's glade. `tests/reflections.rs` (`hidden_water_draws_no_plane`) checks that a
-hidden lake's plane goes within six frames without changing the frame, that visible water and
-`skip_hidden: false` keep theirs, and that it draws again within four frames of the wall going.
+The hidden lake's frame is byte-identical to `skip_hidden: false`, as is the open lake's; the
+strip loses its mirrored trees in 50 pixels (it shows the environment's reflection there). The
+boxes cost 0.007 ms where the lake fills the view; counting the water draws themselves costs
+nothing measurable. The synthetic lake's pass is cheap, so the savings here are small; a plane
+skipped this way saves its whole pass and haze. In mmorpg's native `outpost_frame_time`
+(1920×1080, high, main at 760291c9 with the engine before and after #357 as path patches,
+median GPU ms over 200 frames, fastest of three alternated rounds per side, spread under
+0.15 ms, clean):
+
+| View | Before | After | Water's share of the frame | Reflection |
+| --- | ---: | ---: | ---: | --- |
+| `starter` | 9.43 | 7.51 | 0 (the box's 2 samples of 8.3 million) | skipped |
+| `outpost-gate` | 10.63 | 8.45 | 0 | skipped |
+| `hub` | 10.48 | 8.65 | 0.06 % (the brook under the mill wheel) | skipped |
+| `crowd` | 8.16 | 8.14 | 0 (hidden before too, most frames) | skipped |
+| `outpost-market` | 9.45 | 9.45 | 0.2 % (the brook by the market) | kept |
+| `lake` | 11.08 | 11.04 | 37 % | kept |
+
+The frames are byte-identical except `hub`'s, where 2 904 pixels of the brook at the frame's
+edge show the environment's reflection instead of the mill's (at most 10 of 255).
+`tests/reflections.rs` checks that a hidden lake's plane goes within six frames without
+changing the frame, that visible water and `skip_hidden: false` keep theirs, and that it draws
+again within four frames of the wall going (`hidden_water_draws_no_plane`); that a strip under
+`min_coverage` loses its plane while `min_coverage: 0` keeps it, that water covering enough
+keeps its plane and its frame, and that a plane whose water shrinks to a strip is held for 30
+frames (`a_sliver_of_water_draws_no_plane`).
 
 ### Local reflection evidence (#228)
 
