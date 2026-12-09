@@ -5,7 +5,8 @@
 use render_engine::{
     glam::{Mat4, Quat, Vec2, Vec3, Vec4},
     material::{
-        AlphaMode, BackFaceNormals, Sampler, StandardMaterial, TextureData, Translucency, UvChannel,
+        AlphaMode, BackFaceNormals, ParallaxMappingMethod, Sampler, StandardMaterial, TextureData,
+        Translucency, UvChannel,
     },
     mesh::{MeshData, Shape},
     renderer::Renderer,
@@ -44,6 +45,11 @@ pub struct Material {
     pub metallic_roughness_channel: UvChannel,
     pub normal_map_channel: UvChannel,
     pub occlusion_channel: UvChannel,
+    /// Parallax mapping (#362): Bevy's `depth_map` and its parameters.
+    pub depth_map: Option<usize>,
+    pub parallax_depth_scale: f32,
+    pub parallax_mapping_method: ParallaxMappingMethod,
+    pub max_parallax_layer_count: f32,
     pub alpha_mode: AlphaMode,
     pub double_sided: bool,
     /// Bevy draws `Keep` as `double_sided: false` with `cull_mode: None`; it has no `Mirror`.
@@ -74,6 +80,10 @@ impl Default for Material {
             metallic_roughness_channel: m.metallic_roughness_channel,
             normal_map_channel: m.normal_map_channel,
             occlusion_channel: m.occlusion_channel,
+            depth_map: None,
+            parallax_depth_scale: m.parallax_depth_scale,
+            parallax_mapping_method: m.parallax_mapping_method,
+            max_parallax_layer_count: m.max_parallax_layer_count,
             alpha_mode: m.alpha_mode,
             double_sided: m.double_sided,
             back_face_normals: m.back_face_normals,
@@ -103,6 +113,10 @@ impl Material {
             metallic_roughness_channel: self.metallic_roughness_channel,
             normal_map_channel: self.normal_map_channel,
             occlusion_channel: self.occlusion_channel,
+            depth_map: t(self.depth_map),
+            parallax_depth_scale: self.parallax_depth_scale,
+            parallax_mapping_method: self.parallax_mapping_method,
+            max_parallax_layer_count: self.max_parallax_layer_count,
             alpha_mode: self.alpha_mode,
             double_sided: self.double_sided,
             back_face_normals: self.back_face_normals,

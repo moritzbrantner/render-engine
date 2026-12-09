@@ -154,6 +154,25 @@ pub struct StandardMaterial {
     pub occlusion_texture: Option<TextureId>,
     /// The UV set `occlusion_texture` is read at (#337).
     pub occlusion_channel: UvChannel,
+    /// Parallax mapping's depth map (#362, Bevy `depth_map`): a linear greyscale height field
+    /// in its red channel, white deepest and black the surface, as data. The fragment's UVs move
+    /// along the view ray through it (in the mesh's tangent frame, so the mesh needs tangents) so
+    /// the relief occludes itself; silhouettes and depth stay the mesh's. See [`ParallaxMappingMethod`].
+    pub depth_map: Option<TextureId>,
+    /// The UV set `depth_map` is read and marched at (#337). The other set's textures move by the
+    /// same shift on the surface, through the two sets' screen-space gradients.
+    pub depth_map_channel: UvChannel,
+    /// How deep the depth map's white lies, in UV units of its set (Bevy
+    /// `parallax_depth_scale`, default 0.1: a tenth of one repeat).
+    pub parallax_depth_scale: f32,
+    /// How the march refines its last layer (Bevy `parallax_mapping_method`).
+    pub parallax_mapping_method: ParallaxMappingMethod,
+    /// How many layers the march splits the depth into, seen edge-on; one seen head-on (Bevy
+    /// `max_parallax_layer_count`, default 16). The depth map is read about once per layer.
+    pub max_parallax_layer_count: f32,
+    /// Fewer layers and less depth with distance from the camera, none past a distance (#362;
+    /// `None`, the default, marches as Bevy at every distance).
+    pub parallax_fade: Option<ParallaxFade>,
     pub alpha_mode: AlphaMode,
     /// Shadow-only discard threshold for [`AlphaMode::Blend`]. Defaults to Bevy's 0.05.
     /// Set to 1.0 for translucent water that receives light/shadows without casting an
@@ -642,6 +661,115 @@ pub enum NormalMapSpace {
     Object,
 }
 
+/// How parallax mapping finds where the view ray meets a [`StandardMaterial::depth_map`] (#362;
+/// Bevy `ParallaxMappingMethod`, `parallax_mapping.wgsl`'s `parallaxed_uv`).
+///
+/// Both start with steep parallax mapping: the depth is split into layers, between one seen
+/// head-on and [`StandardMaterial::max_parallax_layer_count`] seen edge-on, and the ray steps
+/// through them, the UVs moving by `parallax_depth_scale` per unit of depth along the view's
+/// direction in the tangent frame, until it is below the depth map. Then they refine the last
+/// step. Every pass that shades or cuts out the material from the camera reads the parallaxed
+/// UVs: the main pass, the masked depth prepass, the SSAO prepass and the water reflections (from
+/// their mirrored views). Shadows cut out at the mesh's own UVs, as Bevy's prepass does, and
+/// depth, fog and ambient occlusion see the mesh's surface. The depth map is marched as it is: a
+/// [`Sampling`]'s hex tiling and world mapping do not apply to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ParallaxMappingMethod {
+    /// Parallax occlusion mapping: between the last two layers by their depths (one more read;
+    /// may skip small details).
+    #[default]
+    Occlusion,
+    /// Relief mapping: a binary search of `max_steps` reads between them.
+    Relief { max_steps: u32 },
+}
+
+impl ParallaxMappingMethod {
+    /// Bevy's `DEFAULT_RELIEF_MAPPING`: five binary steps.
+    pub const DEFAULT_RELIEF_MAPPING: Self = Self::Relief { max_steps: 5 };
+}
+
+/// Parallax mapping fading with distance (#362, beyond Bevy, as the detail normal does, #314):
+/// from `start` to `end` metres from the camera the depth and the number of layers fall to none,
+/// one layer kept until then; past `end` the depth map is not read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParallaxFade {
+    /// Distance from the camera (m) at which the parallax starts to fade.
+    pub start: f32,
+    /// Distance (m) beyond which it is gone and not marched.
+    pub end: f32,
+}
+
+impl ParallaxFade {
+    /// The share of the depth and layers left at `distance` from the camera: 1 to `start`, 0
+    /// from `end` (a smoothstep), as `lit.wgsl`'s `parallaxed` fades them.
+    pub fn share(&self, distance: f32) -> f32 {
+        let start = self.start.max(0.0);
+        let end = self.end.max(start + 1e-3);
+        let t = ((distance - start) / (end - start)).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// Bevy's `parallaxed_uv` on the CPU, the reference for `lit.wgsl`'s: the UV the view ray
+/// `vt` (from the camera towards the surface, in the tangent frame: tangent, bitangent, normal)
+/// meets the depth field `depth` at, starting from `uv`. `depth` is the depth map's red channel
+/// read at a UV (its level 0, as the shader reads it).
+pub fn parallaxed_uv(
+    depth: impl Fn(Vec2) -> f32,
+    depth_scale: f32,
+    max_layer_count: f32,
+    method: ParallaxMappingMethod,
+    uv: Vec2,
+    vt: Vec3,
+) -> Vec2 {
+    if max_layer_count < 1.0 {
+        return uv;
+    }
+    let mut uv = uv;
+    let view_steepness = vt.z.abs();
+    let layer_count = max_layer_count + (1.0 - max_layer_count) * view_steepness;
+    let layer_depth = 1.0 / layer_count;
+    let mut delta_uv =
+        depth_scale * layer_depth * Vec2::new(vt.x, vt.y) * Vec2::new(1.0, -1.0) / view_steepness;
+    let mut current_layer_depth = 0.0;
+    let mut texture_depth = depth(uv);
+    let mut i = 0;
+    while texture_depth > current_layer_depth && i <= layer_count as i32 {
+        current_layer_depth += layer_depth;
+        uv += delta_uv;
+        texture_depth = depth(uv);
+        i += 1;
+    }
+    match method {
+        ParallaxMappingMethod::Relief { max_steps } => {
+            delta_uv *= 0.5;
+            let mut delta_depth = 0.5 * layer_depth;
+            uv -= delta_uv;
+            current_layer_depth -= delta_depth;
+            for _ in 0..max_steps {
+                texture_depth = depth(uv);
+                delta_uv *= 0.5;
+                delta_depth *= 0.5;
+                if texture_depth > current_layer_depth {
+                    uv += delta_uv;
+                    current_layer_depth += delta_depth;
+                } else {
+                    uv -= delta_uv;
+                    current_layer_depth -= delta_depth;
+                }
+            }
+            uv
+        }
+        ParallaxMappingMethod::Occlusion => {
+            let previous_uv = uv - delta_uv;
+            let next_depth = texture_depth - current_layer_depth;
+            let previous_depth = depth(previous_uv) - current_layer_depth + layer_depth;
+            let weight = next_depth / (next_depth - previous_depth);
+            uv + (previous_uv - uv) * weight
+        }
+    }
+}
+
 /// How the back faces of a double-sided material shade (#278), as engines offer for vegetation
 /// (HDRP's double-sided normal mode). Front faces are never changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -1125,6 +1253,12 @@ impl Default for StandardMaterial {
             normal_map_channel: UvChannel::Uv0,
             occlusion_texture: None,
             occlusion_channel: UvChannel::Uv0,
+            depth_map: None,
+            depth_map_channel: UvChannel::Uv0,
+            parallax_depth_scale: 0.1,
+            parallax_mapping_method: ParallaxMappingMethod::Occlusion,
+            max_parallax_layer_count: 16.0,
+            parallax_fade: None,
             alpha_mode: AlphaMode::Opaque,
             blend_shadow_alpha_cutoff: 0.05,
             double_sided: false,

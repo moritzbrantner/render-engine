@@ -10,6 +10,7 @@ import { gradingShading } from './grading.js';
 import { samplingShading, samplingShadowVertex } from './sampling.js';
 import { wearShading, wearVertexDeclarations, wearVertexMain } from './wear.js';
 import { surfaceDetailShading } from './surface-detail.js';
+import { parallaxShading } from './parallax.js';
 import { foliageVolumeShading, foliageVolumeUniforms, foliageVolumeVertexDeclarations, foliageVolumeVertexMain } from './foliage-volume.js';
 import { windVertex } from './wind.js';
 
@@ -337,6 +338,7 @@ uniform sampler2D occlusionTexture;
 uniform sampler2D normalMapTexture;
 #endif
 ${foliageVolumeUniforms}
+${parallaxShading}
 `;
 
 export const litLighting: string = /* glsl */ `// Point lights then spot lights, shadow casters first (Bevy's clustered order), LIGHT_STRIDE
@@ -1548,6 +1550,10 @@ float specularAntiAliasingRoughness(float perceptualRoughness, vec3 N) {
 // alpha_discard for masked materials. Front faces follow three's winding, which flips for
 // mirroring model matrices (Bevy's winding_corrected_front_facing).
 void main() {
+#ifdef LIT_DEPTH_MAP
+    // Parallax mapping (render-engine parallaxed, #362): the UVs every texture below reads.
+    litParallax();
+#endif
 #ifdef LIT_CARD_FADE
     // The edge-on card fade (#299, render-engine card_fade): 1 while the card's face (the
     // triangle's own, from screen derivatives: foliage kits bend the authored normals out of the

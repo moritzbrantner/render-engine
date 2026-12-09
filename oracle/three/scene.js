@@ -75,7 +75,7 @@ export async function renderScenario(base, timedFrames = 0, quality = null) {
   const textures = doc.textures.map((t) =>
     textureFromData({ ...t, levels: t.levels.map((l) => new Uint8Array(bin, l.offset, l.length)) }),
   );
-  const TEXTURES = ['baseColorTexture', 'emissiveTexture', 'metallicRoughnessTexture', 'normalMapTexture', 'occlusionTexture'];
+  const TEXTURES = ['baseColorTexture', 'emissiveTexture', 'metallicRoughnessTexture', 'normalMapTexture', 'occlusionTexture', 'depthMap'];
   // Each skin as a three Skeleton whose bones sit at the joints' mesh-local transforms (outside
   // the scene graph, so nothing recomputes them): its palette is render-engine's.
   const matrices = (r) => {

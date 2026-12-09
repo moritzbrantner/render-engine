@@ -3,7 +3,7 @@
 
 use crate::content::{Assets, Geometry, Material, MeshInstance, OverlayImageRef};
 use render_engine::glam::{Quat, Vec2, Vec3, Vec4};
-use render_engine::material::{AlphaMode, Sampler, TextureData, UvChannel};
+use render_engine::material::{AlphaMode, ParallaxMappingMethod, Sampler, TextureData, UvChannel};
 use render_engine::mesh::Shape;
 use render_engine::renderer::{AmbientOcclusion, AmbientOcclusionQuality, Bloom};
 use render_engine::scene::{
@@ -129,6 +129,7 @@ pub fn all() -> Vec<Scenario> {
     all.push(anisotropic_ground());
     all.push(baked_maps_uv1());
     all.push(tangent_handedness());
+    all.extend(parallax_mapping());
     all.push(skinned_figure());
     all.extend(sky_day_cycle());
     all.push(hud_overlay());
@@ -909,6 +910,146 @@ pub fn tangent_handedness() -> Scenario {
         objects,
         assets,
     }
+}
+
+/// `parallax_mapping` and `parallax_occlusion` (#362), after Bevy's `parallax_mapping` example:
+/// ambientCG's CC0 `Bricks076C` (`assets/parallax/`: colour, OpenGL normal map, roughness and
+/// its displacement inverted into Bevy's depth map, 256²) on a metre cube, one repeat a face, and
+/// on the ground, one repeat a metre, under a low 16° sun with cascaded shadows and the Tiergarten
+/// environment map, seen from low enough that the bricks' faces turn edge-on towards the horizon.
+/// `parallax_mapping` takes the example's relief mapping (four binary steps, 32 layers, a depth of
+/// 0.09); `parallax_occlusion` Bevy's default parallax occlusion mapping (16 layers, 0.1).
+pub fn parallax_mapping() -> [Scenario; 2] {
+    [
+        (
+            "parallax_mapping",
+            "parallax mapping: relief mapping through a depth map",
+            ParallaxMappingMethod::Relief { max_steps: 4 },
+            32.0,
+            0.09,
+        ),
+        (
+            "parallax_occlusion",
+            "parallax mapping: parallax occlusion mapping through a depth map",
+            ParallaxMappingMethod::Occlusion,
+            16.0,
+            0.1,
+        ),
+    ]
+    .map(|(name, capability, method, layers, depth)| {
+        let mut assets = Assets::default();
+        let tiling = Sampler::default();
+        let load = |assets: &mut Assets, map: &str, srgb| {
+            assets.load_texture(&format!("parallax/bricks.{map}.png"), srgb, tiling)
+        };
+        let material = Material {
+            perceptual_roughness: 1.0,
+            base_color_texture: Some(load(&mut assets, "baseColor", true)),
+            metallic_roughness_texture: Some(load(&mut assets, "orm", false)),
+            normal_map_texture: Some(load(&mut assets, "normal", false)),
+            depth_map: Some(load(&mut assets, "depth", false)),
+            parallax_depth_scale: depth,
+            parallax_mapping_method: method,
+            max_parallax_layer_count: layers,
+            ..Material::default()
+        };
+        let ground = assets.add_generated_mesh(parallax_ground(8.0));
+        let cube = assets.add_generated_mesh(parallax_cube(1.0));
+        let objects = vec![
+            MeshInstance {
+                geometry: Geometry::Mesh(ground),
+                translation: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+                material,
+                skin: None,
+            },
+            MeshInstance {
+                geometry: Geometry::Mesh(cube),
+                translation: Vec3::new(0.0, 0.5, 0.0),
+                rotation: Quat::from_rotation_y(-20f32.to_radians()),
+                scale: Vec3::ONE,
+                material,
+                skin: None,
+            },
+        ];
+        let scene = Scene {
+            camera: Camera {
+                eye: Vec3::new(1.9, 1.15, 2.5),
+                target: Vec3::new(-0.1, 0.35, -0.1),
+                fov_y: 45f32.to_radians(),
+                near: 0.1,
+                ev100: 11.0,
+                shadow_filter: ShadowFilter::Gaussian,
+                tonemapping: Tonemapping::TonyMcMapface,
+            },
+            clear_color: rgb(0.45, 0.50, 0.55),
+            sun: Some(Sun {
+                direction: Vec3::new(0.45, -0.3, -0.85).normalize(),
+                color: rgb(1.0, 0.92, 0.8),
+                illuminance: 10_000.0,
+                shadows: Some(SunShadows::default()),
+            }),
+            ambient: Ambient {
+                color: Vec3::ONE,
+                brightness: 0.0,
+            },
+            point_lights: Vec::new(),
+            spot_lights: Vec::new(),
+            shadow_maps: ShadowMapSizes::default(),
+            environment: Some(tiergarten(IBL_INTENSITY)),
+            fog: None,
+            overlay: Vec::new(),
+            time: 0.0,
+            moon: None,
+            sky: None,
+        };
+        Scenario {
+            name,
+            capability,
+            feature: Feature::TexturedProps,
+            width: 1280,
+            height: 720,
+            scene,
+            objects,
+            assets,
+        }
+    })
+}
+
+/// A square ground `size` metres wide, its UVs in metres (x along u, z along v), so its texture
+/// repeats every metre; the caller generates tangents.
+fn parallax_ground(size: f32) -> render_engine::mesh::MeshData {
+    let mut mesh = render_engine::mesh::MeshData::shape(Shape::Plane(Vec2::splat(size)));
+    mesh.uvs = mesh.positions.iter().map(|p| Vec2::new(p.x, p.z)).collect();
+    mesh
+}
+
+/// A cube of side `size` with one texture repeat per face, upright on its sides (v down the face,
+/// as images run) and, on top and bottom, x along u and z along v; the caller generates tangents.
+fn parallax_cube(size: f32) -> render_engine::mesh::MeshData {
+    let mut mesh = render_engine::mesh::MeshData::shape(Shape::Cuboid(Vec3::splat(size)));
+    mesh.uvs = mesh
+        .positions
+        .iter()
+        .zip(&mesh.normals)
+        .map(|(p, n)| {
+            let p = *p / size + Vec3::splat(0.5);
+            if n.y.abs() > 0.5 {
+                Vec2::new(p.x, p.z)
+            } else {
+                // Across the face (to the right seen from outside), then down it.
+                let right = Vec3::Y.cross(*n);
+                let across = if right.dot(Vec3::ONE) > 0.0 {
+                    right.dot(p)
+                } else {
+                    1.0 + right.dot(p)
+                };
+                Vec2::new(across, 1.0 - p.y)
+            }
+        })
+        .collect();
+    mesh
 }
 
 /// A dusk courtyard under low ambient light: a shadow-casting lantern hanging among PBR boxes, a
