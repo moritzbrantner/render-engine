@@ -247,6 +247,7 @@ fn assert_matches(reference: &[(u32, Mat4, f32)], rows: &[ScatterRow], what: &st
         }
     }
     let (n, m) = (reference.len(), rows.len());
+    eprintln!("{what}: reference {n}, gpu {m}, missing {missing}, wrong {wrong}");
     assert!(
         missing * 1000 <= n * 3 + 1
             && wrong * 1000 <= n * 3 + 1

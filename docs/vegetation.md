@@ -648,9 +648,9 @@ masked depth prepass's per pixel, without → with the scatter.
 The scatter costs less than the patches it replaces on seven poses, the same at mmorpg's game
 camera and 0.04 ms more against the low sun. In the woodland it costs 0.13 ms more: there it draws
 the forest-floor kit (ferns, bracken, bluebells, litter), which the before mode never drew (its
-patches were grass where the grass grew). The placement takes 0.02–0.06 ms of it (the plants'
-candidates are a sixtieth of the blades'); the rest is drawing, most of it the cut-out cards' depth
-prepass (the flower patches and ferns are wide cards, mostly cut away: 3 to 8 more prepass
+patches were the meadow kit's grass and flower cards). The placement takes 0.02–0.06 ms of it
+(the plants' candidates are under 2 % of the blades'); the rest is drawing, most of it the cut-out
+cards' depth prepass (the flower patches and ferns are wide cards, mostly cut away: 3 to 8 more prepass
 fragments a pixel near the ground) and their lit fragments. The CPU's `prepare` and `encode` take
 0.13–0.18 ms more (listing the scatter's jobs for 15 species). The before frames draw 13 273
 patches as listed instances; the scatter places 0–1 310 instances a frame on the GPU.
