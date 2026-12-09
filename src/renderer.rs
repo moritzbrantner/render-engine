@@ -51,7 +51,7 @@ pub use clustered::{ClusterConfig, ClusteredLightingUnsupported, LightAssignment
 pub use encode::FrameTimestamps;
 pub(crate) use encode::Stamps;
 pub use gpu_cut::{GpuCutUnsupported, GpuCutView};
-pub use grass::GrassWork;
+pub use grass::{GrassCounts, GrassWork};
 pub use msaa::Msaa;
 pub(crate) use msaa::{MainTargets, source_for};
 pub(crate) use pipelines::WATER_VOLUME_SOURCE;

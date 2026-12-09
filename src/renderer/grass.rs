@@ -3,7 +3,10 @@
 //! and lattice level; a compute pass (`grass_place.wgsl`) places, culls and shapes every
 //! candidate blade of those jobs into a near and a far list; the main pass draws both lists with
 //! two indirect draws (15 and 7 vertices a blade, `grass.wgsl`) in a part of its own after the
-//! opaque draws.
+//! opaque draws. A list over its capacity thins evenly (#365): the placement counts its blades by
+//! how much thinning would still keep them, a one-workgroup `resolve` picks the share that fits,
+//! and the next frame places at it; a list that ran out of room is placed again at once, through
+//! an indirect dispatch that is empty otherwise.
 
 use super::{
     DEPTH_FORMAT, Growable, HDR_FORMAT, MainTargets, Renderer, Stamps, TrackedPass, Viewport,
@@ -31,6 +34,23 @@ const FAR_BATCH: u32 = 8192;
 /// Words of the draws buffer: two `DrawIndexedIndirectArgs` (near at 0, far at 5), then the near
 /// and far blade counts (10, 11).
 const DRAW_WORDS: usize = 12;
+/// Bins per list of the thinning over the capacity (#365, `THIN_BINS` in `grass_place.wgsl`), and
+/// per halving of the share.
+const THIN_BINS: u32 = 768;
+const THIN_PER_OCTAVE: f32 = 64.0;
+/// Bytes of the thinning's state before its bins (`GrassThin`: the lists placed again and run
+/// out of room, the cut each keeps, the cut this frame's blades were kept from).
+const THIN_HEADER: u64 = 32;
+
+/// The share of its blades a list thinned from bin `cut` keeps (1 for none).
+fn thin_share(cut: u32) -> f32 {
+    if cut == 0 {
+        1.0
+    } else {
+        (-(cut as f32) / THIN_PER_OCTAVE).exp2()
+    }
+}
+
 /// The draws buffer at the start of a frame: each draw's full batch of indices, no instance yet;
 /// no blades.
 const DRAW_RESET: [u32; DRAW_WORDS] = [
@@ -76,6 +96,8 @@ struct FrameUniform {
     wind: Vec4,
     wind_gust: Vec4,
     counts: [u32; 4],
+    /// The placement's workgroups along x and y (#365: the re-place's).
+    groups: [u32; 4],
 }
 
 #[repr(C)]
@@ -89,6 +111,20 @@ struct Job {
     count: [u32; 2],
     /// The square of its tile, `[min, max)` on x and z.
     rect: [f32; 4],
+}
+
+/// What the last frame's grass placement kept (#298), read back
+/// ([`Renderer::read_grass_counts`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrassCounts {
+    /// Blades in the near and far lists.
+    pub near: u32,
+    pub far: u32,
+    /// The share of its blades each list kept (#365): 1 when they fit
+    /// [`GrassView::max_blades`], else the share that fits, kept evenly as that much lower a
+    /// [`GrassView::density`] would keep them, the blades widened by its inverse square root.
+    pub near_share: f32,
+    pub far_share: f32,
 }
 
 /// What a frame's grass placement did on the CPU.
@@ -106,6 +142,9 @@ pub struct GrassWork {
 pub(super) struct GrassPipelines {
     place_layout: wgpu::BindGroupLayout,
     place: wgpu::ComputePipeline,
+    /// The thinning's share per list and the re-place's arguments (#365), after the placement.
+    resolve_layout: wgpu::BindGroupLayout,
+    resolve: wgpu::ComputePipeline,
     draw_layout: wgpu::BindGroupLayout,
     /// The near and far draws' batches of blades as triangle lists.
     near_indices: wgpu::Buffer,
@@ -167,7 +206,15 @@ impl GrassPipelines {
                 entry(6, write, compute),
                 // The blades' previous tilts under temporal anti-aliasing (#356).
                 entry(7, write, compute),
+                // The thinning over the capacity (#365).
+                entry(8, write, compute),
             ],
+        });
+        // The re-place's indirect arguments, bound for `resolve` alone: the re-place reads them
+        // as arguments, so its own groups must not hold them writable.
+        let resolve_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("grass resolve"),
+            entries: &[entry(0, write, compute)],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("grass place"),
@@ -183,6 +230,20 @@ impl GrassPipelines {
             layout: Some(&layout),
             module: &module,
             entry_point: Some("place"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let resolve = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("grass resolve"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("grass resolve"),
+                    bind_group_layouts: &[Some(&place_layout), Some(&resolve_layout)],
+                    immediate_size: 0,
+                }),
+            ),
+            module: &module,
+            entry_point: Some("resolve"),
             compilation_options: Default::default(),
             cache: None,
         });
@@ -202,6 +263,8 @@ impl GrassPipelines {
         Self {
             place_layout,
             place,
+            resolve_layout,
+            resolve,
             draw_layout,
             near_indices: index_buffer(device, NEAR_VERTICES, NEAR_BATCH),
             far_indices: index_buffer(device, FAR_VERTICES, FAR_BATCH),
@@ -303,6 +366,13 @@ pub(super) struct GrassFrame {
     /// The draws' starting values (index counts, no instances, no blades), copied over them at
     /// the start of every encoded frame: a prepared frame may be encoded more than once.
     draws_reset: wgpu::Buffer,
+    /// The thinning over the capacity (#365, `GrassThin`): which lists the re-place places and
+    /// ran out of room (cleared every encoded frame), the cut each list keeps (from frame to
+    /// frame), the cut this frame's were kept from, and the blades per bin (cleared).
+    thin: wgpu::Buffer,
+    /// The re-place's indirect dispatch, which `resolve` writes.
+    replace_groups: wgpu::Buffer,
+    resolve_group: Option<wgpu::BindGroup>,
     /// Under temporal anti-aliasing (#356): each kept blade's tilt at the frame before's time,
     /// the near ones from 0, the far ones from `far_tilts`, a 256-byte boundary.
     previous_tilts: Option<wgpu::Buffer>,
@@ -354,6 +424,21 @@ impl GrassFrame {
                     usage: wgpu::BufferUsages::COPY_SRC,
                 },
             ),
+            thin: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("grass thinning"),
+                size: THIN_HEADER + u64::from(2 * THIN_BINS) * 4,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            replace_groups: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("grass re-place"),
+                size: 12,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+                mapped_at_creation: false,
+            }),
+            resolve_group: None,
             draws: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("grass draws"),
                 size: (DRAW_WORDS * 4) as u64,
@@ -382,6 +467,8 @@ impl GrassFrame {
             + self.jobs.buffer.size()
             + self.blades.size()
             + self.draws.size()
+            + self.thin.size()
+            + self.replace_groups.size()
             + self.previous_tilts.as_ref().map_or(0, wgpu::Buffer::size)
     }
 
@@ -399,13 +486,24 @@ impl GrassFrame {
             0,
             (DRAW_WORDS * 4) as u64,
         );
+        // The thinning's lists placed again and run out of room, and its bins; the cuts stay.
+        encoder.clear_buffer(&self.thin, 0, Some(8));
+        encoder.clear_buffer(&self.thin, THIN_HEADER, None);
+        let p = renderer.grass_pipelines();
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("grass"),
             timestamp_writes: stamps.compute(),
         });
-        pass.set_pipeline(&renderer.grass_pipelines().place);
+        pass.set_pipeline(&p.place);
         pass.set_bind_group(0, self.place_group.as_ref(), &[]);
         pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
+        // Over the capacity (#365): the cut that fits, and the lists that ran out of room placed
+        // again at it (no workgroups otherwise).
+        pass.set_pipeline(&p.resolve);
+        pass.set_bind_group(1, self.resolve_group.as_ref(), &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(&p.place);
+        pass.dispatch_workgroups_indirect(&self.replace_groups, 0);
     }
 
     /// The near and far blades, in the main pass's opaque part (groups 0 and 1 bound), drawn
@@ -591,6 +689,7 @@ impl Renderer {
                         0
                     },
                 ],
+                groups: [frame.groups.0, frame.groups.1, 0, 0],
             }),
         );
         queue.write_buffer(
@@ -646,7 +745,19 @@ impl Renderer {
                         binding: 7,
                         resource: whole(frame.previous_tilts.as_ref().unwrap_or(&self.no_previous)),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: whole(&frame.thin),
+                    },
                 ],
+            }));
+            frame.resolve_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("grass resolve"),
+                layout: &p.resolve_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: whole(&frame.replace_groups),
+                }],
             }));
             let tilts = |offset: u32, blades: u32| match &frame.previous_tilts {
                 Some(buffer) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -700,9 +811,10 @@ impl Renderer {
         }
     }
 
-    /// The blades the last frame's grass placement kept, near and far (reads back: for tools
-    /// and tests). Natively the future completes on its first poll (`pollster::block_on`).
-    pub async fn read_grass_counts(&self, viewport: &Viewport) -> Option<(u32, u32)> {
+    /// The blades the last frame's grass placement kept, near and far, and the share of its
+    /// blades each list kept (#365; reads back: for tools and tests). Natively the future
+    /// completes on its first poll (`pollster::block_on`).
+    pub async fn read_grass_counts(&self, viewport: &Viewport) -> Option<GrassCounts> {
         let frame = viewport.grass.as_ref().filter(|g| g.active())?;
         let bytes = crate::readback::read_buffer(
             &self.device,
@@ -713,14 +825,30 @@ impl Renderer {
         )
         .await?;
         let words: &[u32] = bytemuck::cast_slice(&bytes);
-        Some((words[10], words[11]))
+        let (near, far) = (words[10], words[11]);
+        let bytes = crate::readback::read_buffer(
+            &self.device,
+            &self.queue,
+            &frame.thin,
+            THIN_HEADER,
+            "grass thinning readback",
+        )
+        .await?;
+        // `GrassThin::applied`.
+        let thin: &[u32] = bytemuck::cast_slice(&bytes);
+        Some(GrassCounts {
+            near,
+            far,
+            near_share: thin_share(thin[4]),
+            far_share: thin_share(thin[5]),
+        })
     }
 
     /// The blades the last frame's placement kept: root (m) and height (m) of each, near ones
     /// first (reads back: for tests).
     #[doc(hidden)]
     pub async fn read_grass_blades(&self, viewport: &Viewport) -> Option<Vec<Vec4>> {
-        let (near, far) = self.read_grass_counts(viewport).await?;
+        let GrassCounts { near, far, .. } = self.read_grass_counts(viewport).await?;
         let frame = viewport.grass.as_ref()?;
         let bytes = crate::readback::read_buffer(
             &self.device,
@@ -756,13 +884,14 @@ impl Renderer {
         let p = self.grass_pipelines();
         let drawn = p.draws.built().count();
         p.draws(self, targets);
-        usize::from(fresh) + 2 * (p.draws.built().count() - drawn)
+        2 * usize::from(fresh) + 2 * (p.draws.built().count() - drawn)
     }
 
-    /// How many grass pipelines are compiled.
+    /// How many grass pipelines are compiled: the placement and its resolve (#365), and the
+    /// draws.
     pub(super) fn grass_compiled(&self) -> usize {
         self.grass_pipelines
             .get()
-            .map_or(0, |p| 1 + 2 * p.draws.built().count())
+            .map_or(0, |p| 2 + 2 * p.draws.built().count())
     }
 }

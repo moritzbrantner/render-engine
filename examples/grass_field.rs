@@ -313,7 +313,7 @@ fn main() {
             let counts = pollster::block_on(gpu.renderer().read_grass_counts(&viewport));
             let mut entry = json!({
                 "pose": pose.name, "view": name,
-                "near_blades": counts.map(|c| c.0), "far_blades": counts.map(|c| c.1),
+                "near_blades": counts.map(|c| c.near), "far_blades": counts.map(|c| c.far),
             });
             if time {
                 // With and without the grass in alternating rounds, so a busy machine slows both

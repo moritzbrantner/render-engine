@@ -107,6 +107,13 @@ On WebGL 2, three-lighting's `GrassField` draws the same blades ([below](#webgl-
   opaque part draws both with two indexed indirect draws, a batch of 4096 or 8192 blades per
   instance through a static 16-bit index buffer. The counters reset in `encode`, so a prepared
   frame may be encoded more than once.
+- **Over the blade cap** (#365, [below](#over-the-blade-cap-365)). A list that would hold more
+  than `GrassView::max_blades` thins evenly, as a lower `density` would: the same share of its
+  blades everywhere, chosen by their ranks, the kept ones widened by the share's inverse square
+  root. The placement counts each list's blades by the share that would still keep them, a
+  one-workgroup pass picks the share that fits, and the next frame places at it; a list that
+  still runs out of room is placed again at once. WebGL 2 thins its lists the same way
+  (`GrassWork.thin`).
 
 Presets: `GrassSpecies::{MEADOW, SHORT, TALL_DRY}`; `GrassView::{HIGH, MEDIUM, LOW}` (120, 90 and
 60 m; full density within 12, 9 and 6 m; 100, 70 and 45 % of the blades). Like other vegetation
@@ -117,7 +124,15 @@ density, the view is the game's choice; the quality profiles leave it alone.
 - `tests/grass.rs`: the GPU placement keeps the CPU reference's blades at their roots and drawn
   heights (full density and the default thinning; within 3 per mille); grass draws and moves
   with the wind under both light assignments and stands still in still air; a world without
-  grass tiles renders byte-identically and lists no grass pass.
+  grass tiles renders byte-identically and lists no grass pass. Over the cap (#365): with
+  `max_blades` a quarter of the larger list, from above (all far; near and far each over at
+  their own share) and from beside at the default thinning, every quadrant of the tile keeps
+  its list's share within 5 %, the frame's grass covers its quadrants alike (within 0.1), three
+  consecutive frames keep the same blades and are byte-identical (the first one placed again at
+  once), four more under temporal anti-aliasing's jittered frustum keep the same blades, and the
+  blades are the reference's at `density` × each list's share (within 3 per mille); a view
+  exactly within its cap renders as with no cap, and a view back within it renders, a frame
+  later, as if it had never been over.
 - `grass::tests`: ranks keep exactly the threshold share; skipped levels keep nothing; one 32 m
   tile and four 16 m tiles give the same blades; farther ground keeps a subset; clearings stay
   clear; roots lie on the triangulated ground.
@@ -435,6 +450,86 @@ a frame (patches and trees), the after mode 560–800 (trees and ground): CPU ti
 Worldgen's chain for the valley takes 0.9 s once (amplify, erode, scatter with sun, soil and
 canopy); grass tiles are uploaded once and generate no per-frame CPU work beyond culling 8 m
 squares (0.05–0.4 ms of GPU placement).
+
+### Over the blade cap (#365)
+
+The placement appended each list's blades with an atomic counter and dropped those past
+`max_blades` in whatever order the threads ran, about nearest square first: a capped frame lost
+its farther grass to bare ground, and which blades survived changed from frame to frame.
+worldgen#168 asked for 1.5× the cap to keep clear of it, and mmorpg's Eastdown view sat at the
+near cap. Now a list over its cap thins evenly, as a lower `density` would (and as WebGL 2's
+`GrassWork.thin` does):
+
+- **Which blades.** A blade a list thinned to the share *s* keeps is one whose rank is at most
+  *s* times its threshold: the distance's thinning's order, so the list keeps exactly the blades
+  `density × s` keeps, the same share in every square, grown in by the same rule, and widened by
+  `1/√s` as the density widens them (up to the same 5×). The placement counts each list's
+  blades by that ratio into 768 bins, 64 an octave (each about 1 % of the share; a blade under a
+  2⁻¹² share counts in the last), after every test that does not depend on the share, so a list
+  within its cap is placed exactly as before.
+- **Which share.** A one-workgroup `resolve` after the placement sums the bins from the last and
+  finds the first bin from which the list fits; the list keeps from two bins past it (about 2 %
+  inside the cap, so a moving view seldom outgrows the frame before's share), and a cut that
+  still fits stays while it is within four bins, so a still view keeps the same blades even under
+  temporal anti-aliasing's jittered frustum. The next frame places at that cut. A list that still
+  runs out of room (the first frame of a view, a cut, a quick approach into denser grass) is
+  placed again at once at its own frame's cut, through an indirect dispatch that has no
+  workgroups otherwise. A list over the cap keeps 95–96 % of it on the poses below.
+- **Why this design.** The issue weighed the frame before's counts against a count pass before
+  the placement. Both were measured (below): placing again on every frame over the cap, or
+  counting before placing, adds a second walk over the candidates, 0.28–0.46 ms on these poses;
+  keeping the frame before's share costs nothing over the cap (the placement writes fewer blades)
+  and 0.01 ms within it, and placing again only when a list overflows keeps every frame within
+  its cap and thinned evenly. A still view settles on its share at its first frame and keeps it.
+
+`tests/grass.rs` gates it ([Checks](#checks)). With `max_blades` a quarter of the larger list,
+each quadrant of the tile keeps its list's share within 0.98–1.02 (from above at full density
+and from beside at the default thinning), the frame's quadrants keep 0.98–0.99 and 0.93–0.94 of
+their uncapped grass pixels, and the frames are byte-identical from the first. `main` at the same
+caps kept 0.78–1.27 of the share per quadrant and 0.37–0.81 of the grass pixels, and changed
+500–2 700 channels of the 128 × 128 frame every frame (lavapipe).
+
+At `--max-blades 60000`, uncapped (top), `main` (middle: forest edge, bare ground under the
+trees; game camera, the far meadow and the right side flattened to the ground's colour) and
+thinned (bottom, each list at its share: forest edge 0.36 near and 0.71 far, game camera 0.40
+far):
+
+![forest edge at a 60 000-blade cap](vegetation/cap-forest_edge.jpg)
+
+![game camera at a 60 000-blade cap](vegetation/cap-game.jpg)
+
+Cost (RTX 3060 Ti, Vulkan, 1920×1080, 2026-12-09, `--time`, after mode; fastest of three
+alternated rounds under the GPU lease, clean, spreads within 0.05 ms; grass: the frame less the
+same frame without it; placement: the compute pass). Within the cap (`GrassView::HIGH`, the
+same blades, stills equal to `main`'s but for 1–3 pixels that also differ between two runs of
+`main`, draw-order ties):
+
+| Pose | frame ms, `main` → #365 | grass ms | placement ms |
+| --- | --- | --- | --- |
+| meadow | 3.58 → 3.61 | 0.93 → 0.95 | 0.348 → 0.360 |
+| close | 4.29 → 4.30 | 1.59 → 1.60 | 0.393 → 0.403 |
+| forest_edge | 5.44 → 5.51 | 1.95 → 2.02 | 0.460 → 0.471 |
+| game | 3.47 → 3.48 | 1.05 → 1.07 | 0.367 → 0.378 |
+
+Five more alternated rounds on the forest edge: 5.43 → 5.48 ms (spreads 0.06), grass 1.97 →
+2.01, placement 0.459 → 0.469; beyond the placement's 0.01 ms the frames differ within their
+spread.
+
+Over the cap (`--max-blades 60000`): `main` dropping in append order, #365 (the frame before's
+share), and the two designs not taken, placing again every frame (`exact`) and counting before
+placing (`count`), which keep the same blades:
+
+| Pose | blades near / far (share) | frame ms: main, #365, exact, count | placement ms: main, #365, exact, count |
+| --- | --- | --- | --- |
+| meadow | 41 677 / 57 179 (1, 0.434) | 3.42, 3.42, 3.74, 3.70 | 0.347, 0.336, 0.663, 0.617 |
+| close | 57 296 / 57 683 (0.439, 0.430) | 3.74, 3.65, 4.04, 3.95 | 0.389, 0.367, 0.757, 0.674 |
+| forest_edge | 57 315 / 57 207 (0.361, 0.707) | 4.87, 4.70, 5.14, 5.08 | 0.458, 0.444, 0.901, 0.828 |
+| game | 39 685 / 57 643 (1, 0.398) | 3.25, 3.25, 3.60, 3.55 | 0.366, 0.351, 0.697, 0.648 |
+
+The thinned frames cost the same as or less than `main`'s capped ones (fewer blades, and wider
+ones covering what the dropped ones left bare; the close and forest-edge grass 0.10–0.17 ms
+less). A viewport holds 6 KB more (the bins and the re-place's arguments). So a consumer can
+size `max_blades` as a budget: worldgen's view can return to the default cap.
 
 ## WebGL 2 (three-lighting, #304)
 

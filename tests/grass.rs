@@ -9,7 +9,7 @@ use render_engine::{
     headless::Headless,
     material::*,
     mesh::*,
-    renderer::{ClusterConfig, LightAssignment, Viewport},
+    renderer::{ClusterConfig, GrassCounts, LightAssignment, Msaa, TemporalAntiAliasing, Viewport},
     scene::*,
     wind::Wind,
     world::*,
@@ -201,45 +201,294 @@ fn check(
         let blades = pollster::block_on(gpu.renderer().read_grass_blades(viewport)).unwrap();
         let work = viewport.grass_work();
         assert_eq!(work.tiles as usize, tiles.len());
-        // Every reference blade has a GPU blade at its root, drawn at its height (stored as
-        // f16); f32 rounding may move a blade across its threshold, so allow a few per mille.
-        let key = |p: Vec3| p.to_array().map(|v| (v * 1000.0).round() as i64);
-        let gpu_blades: std::collections::HashMap<[i64; 3], f32> =
-            blades.iter().map(|b| (key(b.truncate()), b.w)).collect();
-        let find = |p: Vec3| {
-            let k = key(p);
-            let mut near = vec![k];
-            for axis in 0..3 {
-                for d in [-1, 1] {
-                    let mut n = k;
-                    n[axis] += d;
-                    near.push(n);
-                }
-            }
-            near.iter().find_map(|n| gpu_blades.get(n).copied())
-        };
-        let mut missing = 0;
-        let mut wrong_height = 0;
-        for b in &reference {
-            match find(b.root) {
-                None => missing += 1,
-                Some(h) if (h - b.drawn_height).abs() > 2e-3 * b.drawn_height + 1e-4 => {
-                    wrong_height += 1
-                }
-                Some(_) => {}
-            }
-        }
-        let (n, m) = (reference.len(), blades.len());
-        assert!(n > 5_000, "{n} reference blades");
-        assert!(
-            missing * 1000 <= n * 3
-                && wrong_height * 1000 <= n * 3
-                && n.abs_diff(m) * 1000 <= n * 3,
-            "{:?} {view:?}: reference {n}, gpu {m}, missing {missing}, wrong height {wrong_height}",
+        let what = format!(
+            "{:?} {view:?}",
             tiles
                 .iter()
                 .map(|t| (t.samples, t.split))
                 .collect::<Vec<_>>()
+        );
+        assert!(
+            reference.len() > 5_000,
+            "{what}: {} reference blades",
+            reference.len()
+        );
+        assert_matches(&reference, &blades, &what);
+    }
+}
+
+/// Checks the GPU kept the reference's blades: every reference blade has a GPU blade (root and
+/// drawn height, `read_grass_blades`) at its root, drawn at its height (stored as f16); f32
+/// rounding may move a blade across its threshold, so allow a few per mille.
+fn assert_matches(reference: &[Blade], blades: &[glam::Vec4], what: &str) {
+    let key = |p: Vec3| p.to_array().map(|v| (v * 1000.0).round() as i64);
+    let gpu_blades: std::collections::HashMap<[i64; 3], f32> =
+        blades.iter().map(|b| (key(b.truncate()), b.w)).collect();
+    let find = |p: Vec3| {
+        let k = key(p);
+        let mut near = vec![k];
+        for axis in 0..3 {
+            for d in [-1, 1] {
+                let mut n = k;
+                n[axis] += d;
+                near.push(n);
+            }
+        }
+        near.iter().find_map(|n| gpu_blades.get(n).copied())
+    };
+    let mut missing = 0;
+    let mut wrong_height = 0;
+    for b in reference {
+        match find(b.root) {
+            None => missing += 1,
+            Some(h) if (h - b.drawn_height).abs() > 2e-3 * b.drawn_height + 1e-4 => {
+                wrong_height += 1
+            }
+            Some(_) => {}
+        }
+    }
+    let (n, m) = (reference.len(), blades.len());
+    assert!(
+        missing * 1000 <= n * 3 && wrong_height * 1000 <= n * 3 && n.abs_diff(m) * 1000 <= n * 3,
+        "{what}: reference {n}, gpu {m}, missing {missing}, wrong height {wrong_height}"
+    );
+}
+
+/// The reference's blades of `t` thinned as the GPU's lists were (#365): those within
+/// `view.lod_distance` of the eye as that much lower a density as the near list's share keeps
+/// them, the rest as the far list's.
+fn thinned_reference(t: &GrassTile, view: GrassView, eye: Vec3, counts: GrassCounts) -> Vec<Blade> {
+    let at = |share: f32| GrassView {
+        density: view.density * share,
+        ..view
+    };
+    let near = place(t, &SPECIES, &at(counts.near_share), eye)
+        .into_iter()
+        .filter(|b| (b.root - eye).length() < view.lod_distance);
+    let far = place(t, &SPECIES, &at(counts.far_share), eye)
+        .into_iter()
+        .filter(|b| (b.root - eye).length() >= view.lod_distance);
+    near.chain(far).collect()
+}
+
+/// Per quadrant of the tile around the origin: the blades rooted in it.
+fn quadrants(blades: &[glam::Vec4]) -> [usize; 4] {
+    let mut q = [0; 4];
+    for b in blades {
+        q[usize::from(b.x >= 0.0) + 2 * usize::from(b.z >= 0.0)] += 1;
+    }
+    q
+}
+
+/// Per quadrant of the frame: the share of its pixels that differ from `bare` (grass).
+fn grass_pixels(frame: &[u8], bare: &[u8], size: u32) -> [f64; 4] {
+    let mut q = [0.0; 4];
+    for (i, (a, b)) in frame.chunks(4).zip(bare.chunks(4)).enumerate() {
+        let (x, y) = (i as u32 % size, i as u32 / size);
+        if a.iter().zip(b).any(|(p, q)| p.abs_diff(*q) > 2) {
+            q[usize::from(x >= size / 2) + 2 * usize::from(y >= size / 2)] += 1.0;
+        }
+    }
+    q.map(|n| n / f64::from(size * size / 4))
+}
+
+/// Over the blade cap (#365): a list thins evenly, as a lower density would (no quadrant of the
+/// ground or the frame short of the others), keeps the same blades from frame to frame, and
+/// keeps the reference's blades thinned by its share; within the cap nothing changes, and a view
+/// that fits again draws as if it had never been over.
+#[test]
+fn a_list_over_its_cap_thins_evenly_and_holds_still() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    world.set_grass_species(&SPECIES);
+    let t = tile(Vec2::new(-16.0, -16.0), TileSplit::MainDiagonal, 0.0);
+    world.add_grass_tile(&t);
+    let size = 128;
+    let mut viewport = Viewport::new(gpu.renderer(), size, size);
+    let full_density = GrassView {
+        near: 200.0,
+        distance: 400.0,
+        max_blades: 1_000_000,
+        ..GrassView::HIGH
+    };
+    // From above at full density, all far; the same with the near list the tile's middle (within
+    // 43 m) and the far list its corners, each thinned to its own share (so the frame's coverage
+    // is not one share: not compared); and the default view from beside the tile, all far,
+    // thinned by distance.
+    let above = Vec3::new(0.0, 40.0, 0.01);
+    let cases = [
+        (full_density, above, true),
+        (
+            GrassView {
+                lod_distance: 43.0,
+                ..full_density
+            },
+            above,
+            false,
+        ),
+        (
+            GrassView {
+                max_blades: 1_000_000,
+                ..GrassView::HIGH
+            },
+            Vec3::new(-58.0, 26.0, 0.0),
+            true,
+        ),
+    ];
+    let r = gpu.renderer();
+    for (view, eye, one_share) in cases {
+        let s = scene(eye, Vec3::ZERO, 0.0);
+        viewport.set_grass(None);
+        let bare = gpu.render(&mut viewport, &world, &s, &[]).unwrap().rgba;
+        let frame = |viewport: &mut Viewport, view: GrassView| {
+            viewport.set_grass(Some(view));
+            let rgba = gpu.render(viewport, &world, &s, &[]).unwrap().rgba;
+            let counts = pollster::block_on(r.read_grass_counts(viewport)).unwrap();
+            let blades = pollster::block_on(r.read_grass_blades(viewport)).unwrap();
+            (rgba, counts, blades)
+        };
+        let (full, counts, all) = frame(&mut viewport, view);
+        assert_eq!((counts.near_share, counts.far_share), (1.0, 1.0));
+        // Within the cap, exactly: the same frame and blades.
+        let fits = GrassView {
+            max_blades: counts.near.max(counts.far),
+            ..view
+        };
+        let (rgba, at_cap, _) = frame(&mut viewport, fits);
+        assert_eq!(at_cap, counts, "{view:?}");
+        assert!(rgba == full, "{view:?}: a view within its cap changed");
+
+        // A quarter of the larger list.
+        let cap = counts.near.max(counts.far) / 4;
+        let capped = GrassView {
+            max_blades: cap,
+            ..view
+        };
+        let mut previous: Option<(Vec<u8>, GrassCounts, Vec<[u32; 3]>)> = None;
+        for k in 0..3 {
+            let (rgba, thinned, blades) = frame(&mut viewport, capped);
+            let what = format!("{view:?} capped at {cap}, frame {k}");
+            for (kept, all, share) in [
+                (thinned.near, counts.near, thinned.near_share),
+                (thinned.far, counts.far, thinned.far_share),
+            ] {
+                if all > cap {
+                    // Fits, and uses most of the room: about the share's part of the blades.
+                    assert!(
+                        kept <= cap && kept * 10 >= cap * 9,
+                        "{what}: {kept} of {all}"
+                    );
+                    assert!(share < 1.0, "{what}");
+                } else {
+                    assert_eq!((kept, share), (all, 1.0), "{what}");
+                }
+            }
+            // Evenly: each quadrant of the ground keeps its part of each list's share.
+            let lists = |b: &[glam::Vec4], c: GrassCounts| {
+                let (near, far) = b.split_at(c.near as usize);
+                [quadrants(near), quadrants(far)]
+            };
+            let (q0, q1) = (lists(&all, counts), lists(&blades, thinned));
+            let mut ratios = Vec::new();
+            for (list, (kept, all)) in [(thinned.near, counts.near), (thinned.far, counts.far)]
+                .into_iter()
+                .enumerate()
+            {
+                let share = f64::from(kept) / f64::from(all.max(1));
+                for i in 0..4 {
+                    if q0[list][i] >= 2_000 {
+                        ratios.push(q1[list][i] as f64 / q0[list][i] as f64 / share);
+                    }
+                }
+            }
+            assert!(
+                ratios.iter().all(|r| (0.95..1.05).contains(r)),
+                "{what}: quadrants keep {ratios:?} of their list's share ({q1:?} of {q0:?})"
+            );
+            // And the frame: the grass covers each quadrant about alike.
+            let (p0, p1) = (
+                grass_pixels(&full, &bare, size),
+                grass_pixels(&rgba, &bare, size),
+            );
+            let cover: Vec<f64> = (0..4)
+                .filter(|&i| p0[i] > 0.05)
+                .map(|i| p1[i] / p0[i])
+                .collect();
+            let (lo, hi) = cover
+                .iter()
+                .fold((f64::MAX, 0.0f64), |(lo, hi), &c| (lo.min(c), hi.max(c)));
+            assert!(
+                !one_share || hi - lo < 0.1,
+                "{what}: grass pixels per quadrant {p1:?} against {p0:?}"
+            );
+            eprintln!(
+                "{what}: kept {} / {} near, {} / {} far (shares {:.3}, {:.3}); ground quadrants \
+                 {ratios:.3?} of the share; frame quadrants' grass pixels {cover:.3?} of uncapped",
+                thinned.near,
+                counts.near,
+                thinned.far,
+                counts.far,
+                thinned.near_share,
+                thinned.far_share
+            );
+            assert_matches(&thinned_reference(&t, view, eye, thinned), &blades, &what);
+            // Still: the same blades and frame as the frame before, the first one included
+            // (placed again over the cap at once).
+            let mut roots: Vec<[u32; 3]> = blades
+                .iter()
+                .map(|b| [b.x.to_bits(), b.y.to_bits(), b.z.to_bits()])
+                .collect();
+            roots.sort_unstable();
+            if let Some((rgba_before, counts_before, roots_before)) = &previous {
+                assert_eq!(&thinned, counts_before, "{what}");
+                assert!(&roots == roots_before, "{what}: the kept blades moved");
+                assert!(&rgba == rgba_before, "{what}: the frame changed");
+            }
+            previous = Some((rgba, thinned, roots));
+        }
+        // Under temporal anti-aliasing (#356) the frustum is jittered every frame: the kept
+        // blades stay the same all the same (the whole tile is in view), so their motion vectors
+        // hold.
+        let (_, held, held_roots) = previous.expect("frames");
+        viewport.set_msaa(r, Msaa::Off);
+        viewport.set_temporal_anti_aliasing(r, Some(TemporalAntiAliasing::DEFAULT));
+        for k in 0..4 {
+            let (_, thinned, blades) = frame(&mut viewport, capped);
+            let mut roots: Vec<[u32; 3]> = blades
+                .iter()
+                .map(|b| [b.x.to_bits(), b.y.to_bits(), b.z.to_bits()])
+                .collect();
+            roots.sort_unstable();
+            assert_eq!(thinned, held, "{view:?} under TAA, frame {k}");
+            assert!(
+                roots == held_roots,
+                "{view:?} under TAA, frame {k}: the blades moved"
+            );
+        }
+        viewport.set_temporal_anti_aliasing(r, None);
+        viewport.set_msaa(r, Msaa::Sample4);
+
+        // A view that fits again (a sparser one, under the same cap): one frame at the cut the
+        // frame before kept, then as if it had never been over.
+        let sparse = GrassView {
+            density: 0.15 * view.density,
+            ..capped
+        };
+        viewport.set_grass(Some(sparse));
+        gpu.render(&mut viewport, &world, &s, &[]).unwrap();
+        let again = gpu.render(&mut viewport, &world, &s, &[]).unwrap().rgba;
+        let counts = pollster::block_on(r.read_grass_counts(&viewport)).unwrap();
+        assert_eq!(
+            (counts.near_share, counts.far_share),
+            (1.0, 1.0),
+            "{view:?}"
+        );
+        let mut fresh = Viewport::new(r, size, size);
+        fresh.set_grass(Some(sparse));
+        let never = gpu.render(&mut fresh, &world, &s, &[]).unwrap().rgba;
+        assert!(
+            again == never,
+            "{view:?}: a view back within its cap changed"
         );
     }
 }
