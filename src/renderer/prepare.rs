@@ -193,8 +193,8 @@ impl Renderer {
                 // The retained water too (#271): the copy is synced here, before its rows.
                 viewport.retained.sync(world);
                 let clip_from_world = clip_from_view * view_from_world;
-                // Hidden water draws no plane (#301): the counts read back so far, then this
-                // frame's boxes.
+                // Hidden water and slivers of it draw no plane (#301, #357): the counts read
+                // back so far, then this frame's planes to count.
                 r.read_counts(device);
                 r.choose_planes(
                     world,
@@ -204,7 +204,10 @@ impl Renderer {
                     viewport.water_volume.as_ref(),
                     clip_from_world,
                 );
-                r.write_counts(device, queue);
+                let samples = u64::from(viewport.render_width)
+                    * u64::from(viewport.render_height)
+                    * u64::from(viewport.targets.samples);
+                r.write_counts(queue, samples);
             }
             (frame.water_reflection, frame.water_reflection_heights) = r.water_fields();
             viewport.work.upload_bytes += r.write_frames(queue, &frame);
@@ -1729,6 +1732,27 @@ fn cull_views(
     };
     let camera = Frustum::camera(clip_from_world);
     viewport.main_draws = culler.cull(&mut viewport.draws, 0, ViewKind::Camera, &camera, None, 0.0);
+    // The camera's water draws the main pass counts the reflection planes' water by (#357).
+    if let Some(o) = viewport
+        .reflections
+        .as_mut()
+        .and_then(|r| r.occlusion.as_mut())
+    {
+        let retained = &viewport.retained;
+        o.count_draws(
+            &viewport.draws[viewport.main_draws.clone()],
+            viewport.main_draws.start,
+            &culler.scratch.visible,
+            gpu_region,
+            |row| {
+                if row < grouped.first_listed {
+                    retained.obbs[row as usize]
+                } else {
+                    grouped.listed_obbs[(row - grouped.first_listed) as usize]
+                }
+            },
+        );
+    }
     for (i, pass) in viewport.shadow_passes.iter_mut().enumerate() {
         let kind = if pass.local {
             ViewKind::Local

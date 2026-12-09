@@ -4,6 +4,7 @@
 //!
 //!   cargo run --release --locked --example water                # target/water/<shot>.native.png
 //!   cargo run --release --locked --example water -- --time      # also GPU/CPU cost with and without water
+//!   cargo run --release --locked --example water -- --time-hidden  # only hidden water and slivers of it (#357)
 //!   node examples/water_web/run.mjs                              # the same shots on three-lighting (WebGL 2)
 //!
 //! It also writes `target/water/scenes.json` and `scenes.bin`, the same meshes, texture,
@@ -428,6 +429,8 @@ fn scene(shot: &Shot) -> Scene {
 
 fn main() {
     let timing = std::env::args().any(|a| a == "--time");
+    // Only the hidden water table (#301, #357), for A/B timing.
+    let time_hidden = std::env::args().any(|a| a == "--time-hidden");
     let out = Path::new("target/water");
     std::fs::create_dir_all(out).unwrap();
 
@@ -988,6 +991,112 @@ fn main() {
         &[("stream", &stream), ("lake", &lake)],
     );
 
+    if timing || time_hidden {
+        let (w, h) = (1920, 1080);
+        // Hidden water (#301) and slivers of it (#357): the lake from its shore behind a ruin's
+        // wall that hides all of its water (the trees above it stay in view), the same wall
+        // with a 5 mm slit that shows a strip of the water a few pixels wide, and the lake from
+        // its shore (`lake_shore_day`), with `skip_hidden` off (every plane draws, as before
+        // #301) and on, after a few frames for the counts to arrive: GPU p50 / p95 of 200
+        // frames, the reflection passes' p50, their count and whether the frames match.
+        println!("\n| view | skip_hidden | GPU ms p50 / p95 | reflection passes p50 | planes |");
+        println!("| --- | --- | --- | --- | --- |");
+        // From behind the lake's shore (its water reaches 17 m from the centre), looking as
+        // `lake_shore_day` does.
+        let behind = scene(&Shot {
+            name: "lake_hidden",
+            scene: "lake",
+            eye: Vec3::new(1.0, 1.3, 22.0),
+            target: Vec3::new(0.0, -0.4, 11.5),
+            dusk: false,
+            time: 0.0,
+        });
+        // From 20 m left of the eye to `to` and from `from` to 20 m right of it, from 2 m under
+        // the water to 1.6 m above it (over the eye), 2.5 m in front, past the water's edge.
+        let wall = |from: f32, to: f32| {
+            [(-19.0, to), (from, 21.0)].map(|(a, b)| {
+                instance(
+                    block,
+                    rim,
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::new(b - a, 3.6, 0.5),
+                        Quat::IDENTITY,
+                        Vec3::new(0.5 * (a + b), -0.2, 19.5),
+                    ),
+                )
+            })
+        };
+        let lake_list = reflect_instances("lake", 0.0);
+        let with = |walls: [Instance; 2]| {
+            let mut list = lake_list.clone();
+            list.extend(walls);
+            list
+        };
+        let open = scene(SHOTS.iter().find(|s| s.name == "lake_shore_day").unwrap());
+        let views = [
+            ("lake_hidden", &behind, with(wall(1.0, 1.0))),
+            ("lake_sliver", &behind, with(wall(1.0025, 0.9975))),
+            ("lake_shore_day", &open, lake_list.clone()),
+        ];
+        for (name, s, list) in &views {
+            let mut frames = Vec::new();
+            for skip_hidden in [false, true] {
+                let mut v = Viewport::new(gpu.renderer(), w, h);
+                v.set_water_reflections(
+                    gpu.renderer(),
+                    Some(WaterReflections {
+                        skip_hidden,
+                        ..WaterReflections::default()
+                    }),
+                );
+                let mut frame = None;
+                for _ in 0..6 {
+                    frame = Some(gpu.render(&mut v, &world, s, list).unwrap());
+                }
+                let frame = frame.expect("rendered");
+                save_sized(
+                    &out.join(format!("{name}.skip-{skip_hidden}.png")),
+                    &frame.rgba,
+                    w,
+                    h,
+                );
+                frames.push(frame.rgba);
+                let Ok(times) = gpu.gpu_frame_times(&mut v, &mut world, s, list, 200, None) else {
+                    return;
+                };
+                let mut total = times.total.clone();
+                total.sort_by(f64::total_cmp);
+                let labels = v.pass_labels();
+                let mut passes: Vec<f64> = times
+                    .passes
+                    .iter()
+                    .map(|p| {
+                        labels
+                            .iter()
+                            .zip(p)
+                            .filter(|(l, _)| **l == "water reflection")
+                            .map(|(_, t)| t)
+                            .sum()
+                    })
+                    .collect();
+                passes.sort_by(f64::total_cmp);
+                println!(
+                    "| {name} | {skip_hidden} | {:.3} / {:.3} | {:.3} | {} |",
+                    total[total.len() / 2],
+                    total[total.len() * 95 / 100],
+                    passes[passes.len() / 2] + 0.0,
+                    labels.iter().filter(|l| **l == "water reflection").count()
+                );
+            }
+            let differ = frames[0]
+                .chunks(4)
+                .zip(frames[1].chunks(4))
+                .filter(|(a, b)| a != b)
+                .count();
+            println!("{name} pixels that differ: {differ}");
+        }
+    }
+
     if timing {
         // At the consumer's resolution: each view with its water and without it.
         let (w, h) = (1920, 1080);
@@ -1216,86 +1325,6 @@ fn main() {
         }
         viewport.set_water_reflections(gpu.renderer(), None);
 
-        // Hidden water (#301): the lake from its shore behind a ruin's wall that hides all of
-        // its water (the trees above it stay in view), with `skip_hidden` off (every plane
-        // draws, as before) and on, after a few frames for the counts to arrive: GPU p50 / p95
-        // of 200 frames, the reflection passes' p50 and whether the frames match.
-        println!("\n| view | skip_hidden | GPU ms p50 / p95 | reflection passes p50 | planes |");
-        println!("| --- | --- | --- | --- | --- |");
-        // From behind the lake's shore (its water reaches 17 m from the centre), looking as
-        // `lake_shore_day` does.
-        let s = scene(&Shot {
-            name: "lake_hidden",
-            scene: "lake",
-            eye: Vec3::new(1.0, 1.3, 22.0),
-            target: Vec3::new(0.0, -0.4, 11.5),
-            dusk: false,
-            time: 0.0,
-        });
-        let mut list = reflect_instances("lake", 0.0);
-        // 40 m long, from 2 m under the water to 1.6 m above it (over the eye), 2.5 m in front,
-        // past the water's edge.
-        list.push(instance(
-            block,
-            rim,
-            Mat4::from_scale_rotation_translation(
-                Vec3::new(40.0, 3.6, 0.5),
-                Quat::IDENTITY,
-                Vec3::new(0.0, -0.2, 19.5),
-            ),
-        ));
-        let mut frames = Vec::new();
-        for skip_hidden in [false, true] {
-            let mut v = Viewport::new(gpu.renderer(), w, h);
-            v.set_water_reflections(
-                gpu.renderer(),
-                Some(WaterReflections {
-                    skip_hidden,
-                    ..WaterReflections::default()
-                }),
-            );
-            let mut frame = None;
-            for _ in 0..6 {
-                frame = Some(gpu.render(&mut v, &world, &s, &list).unwrap());
-            }
-            let frame = frame.expect("rendered");
-            save_sized(
-                &out.join(format!("lake_hidden.skip-{skip_hidden}.png")),
-                &frame.rgba,
-                w,
-                h,
-            );
-            frames.push(frame.rgba);
-            let Ok(times) = gpu.gpu_frame_times(&mut v, &mut world, &s, &list, 200, None) else {
-                return;
-            };
-            let mut total = times.total.clone();
-            total.sort_by(f64::total_cmp);
-            let labels = v.pass_labels();
-            let mut passes: Vec<f64> = times
-                .passes
-                .iter()
-                .map(|p| {
-                    labels
-                        .iter()
-                        .zip(p)
-                        .filter(|(l, _)| **l == "water reflection")
-                        .map(|(_, t)| t)
-                        .sum()
-                })
-                .collect();
-            passes.sort_by(f64::total_cmp);
-            println!(
-                "| lake_hidden | {skip_hidden} | {:.3} / {:.3} | {:.3} | {} |",
-                total[total.len() / 2],
-                total[total.len() * 95 / 100],
-                passes[passes.len() / 2],
-                labels.iter().filter(|l| **l == "water reflection").count()
-            );
-        }
-        println!("lake_hidden frames identical: {}", frames[0] == frames[1]);
-
-        // Each water effect (#229) on its own against none of them (the low tier's water) and all
         // of them, the same views: GPU p50 / p95 of 200 frames.
         let tiers = [
             ("none (low)", WaterEffects::NONE),

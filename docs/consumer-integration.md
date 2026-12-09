@@ -1742,6 +1742,13 @@ viewport.set_water_volume(camera_near_lake.then_some(lake_volume));
   (the default, and the low tier) keeps the environment-only reflection and the frame as before.
   Not with `Culling::GpuIndirect`; WebGL 2 reports it unsupported (`waterReflectionSupport`).
   [Details](water.md#local-reflections-228).
+- Hidden water and slivers of it (#301, #357): with `WaterReflections::skip_hidden` (on by
+  default) the main pass counts each water draw's visible samples, and a plane whose water was
+  hidden or covered less than `min_coverage` (0.1 % of the frame) a few frames ago draws no
+  pass (held 30 frames once it covered enough, so it does not pop). The trade-off is a strip of
+  water under the threshold showing the environment's reflection; `min_coverage: 0` keeps every
+  plane whose water is seen. Counts need Vulkan; on Metal, D3D12 and GL only hidden water is
+  skipped, and none in browsers.
 - Coarser levels in the mirror (#294): declare each level's next coarser mesh, part by part,
   once per mesh, and the mirrored views draw `WaterReflections::lod_bias` levels (1 by default)
   coarser than the level the consumer chose for the camera; the camera's view is unchanged.

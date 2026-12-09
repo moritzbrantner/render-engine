@@ -690,3 +690,79 @@ fn hidden_water_draws_no_plane() {
     let back = frames[settle..].iter().position(|(p, _)| *p == 1).unwrap();
     assert!(back <= 4, "back after {back} frames");
 }
+
+/// #357: a plane whose water the main pass saw cover less than `min_coverage` of the frame (a
+/// strip under a wall here) draws no pass once the counts arrive, while `min_coverage: 0` keeps
+/// it (its water is not hidden); water that covers enough keeps its plane and its frame; and a
+/// plane whose water shrinks to a strip keeps drawing for 30 frames before it goes.
+#[test]
+fn a_sliver_of_water_draws_no_plane() {
+    let gpu = Headless::new().expect("an adapter");
+    let mut world = World::new(gpu.renderer());
+    let plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(12.0))));
+    let water_plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(40.0))));
+    let painted = world.add_material(&unlit(Vec3::new(0.9, 0.7, 0.5)));
+    let water = world.add_water_material(&mirror_water());
+    let look = scene(EYE, TARGET);
+    let surface = placed(water_plane, water, Mat4::IDENTITY);
+    let bank = placed(plane, painted, wall(-6.0, 0.0));
+    // A wall 1.5 m in front of the camera, its lower edge 0.25 m over the water: only the
+    // bottom few rows see the water under it.
+    let screen = placed(plane, painted, wall(2.5, 6.25));
+    let sliver = [surface, bank, screen];
+    let open = [surface, bank];
+    // The strip covers about 8 % of this small frame, the open lake about 60 %.
+    let settings = |min_coverage| WaterReflections {
+        min_coverage,
+        ..WaterReflections::default()
+    };
+    let settle = 6;
+    let run = |settings: WaterReflections, sequence: &[&[Instance]]| {
+        let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+        viewport.set_water_reflections(gpu.renderer(), Some(settings));
+        sequence
+            .iter()
+            .map(|instances| {
+                let frame = gpu.render(&mut viewport, &world, &look, instances).unwrap();
+                (reflection_passes(&viewport), frame)
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let frames = run(settings(0.2), &vec![&sliver[..]; settle]);
+    assert_eq!(frames[0].0, 1, "the first frame has no counts yet");
+    assert_eq!(frames[settle - 1].0, 0, "then the strip's plane is skipped");
+    let frames = run(settings(0.0), &vec![&sliver[..]; settle]);
+    assert!(
+        frames.iter().all(|(passes, _)| *passes == 1),
+        "seen water keeps its plane at 0"
+    );
+
+    let shown = run(settings(0.2), &vec![&open[..]; settle]);
+    assert!(
+        shown.iter().all(|(passes, _)| *passes == 1),
+        "water covering enough keeps its plane"
+    );
+    let reference = run(
+        WaterReflections {
+            skip_hidden: false,
+            ..settings(0.2)
+        },
+        &vec![&open[..]; settle],
+    );
+    for ((_, a), (_, b)) in shown.iter().zip(&reference) {
+        assert_eq!(a.rgba, b.rgba, "and its frame");
+    }
+
+    // Open, then the wall comes: the plane is held for 30 frames after the counts last saw
+    // enough water, then skipped.
+    let mut sequence = vec![&open[..]; settle];
+    sequence.extend(vec![&sliver[..]; 40]);
+    let frames = run(settings(0.2), &sequence);
+    let held = frames[settle..]
+        .iter()
+        .take_while(|(passes, _)| *passes == 1)
+        .count();
+    assert!((28..=36).contains(&held), "held for {held} frames");
+    assert_eq!(frames.last().unwrap().0, 0);
+}
