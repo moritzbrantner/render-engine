@@ -5,7 +5,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { cardFadeCoverage, FOLIAGE_CARD_FADE, LitMaterial } from './index.js';
+import { cardFadeCoverage, FOLIAGE_CARD_FADE, LitMaterial } from './dist/index.js';
 
 test('cardFade defines its numbers on cut-out materials only', () => {
   const m = new LitMaterial({ alphaMode: 'mask', cardFade: true });
@@ -42,7 +42,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/index.js';
+  import { Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   window.run = () => {

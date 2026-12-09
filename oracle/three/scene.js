@@ -28,8 +28,8 @@ import {
   loadCubemap,
   loadToneMappingLuts,
   textureFromData,
-} from '../../packages/three-lighting/index.js';
-import { applyQuality, lightingOptions, resolveQuality, webgl2Capabilities } from '../../packages/three-lighting/quality.js';
+} from '../../packages/three-lighting/dist/index.js';
+import { applyQuality, lightingOptions, resolveQuality, webgl2Capabilities } from '../../packages/three-lighting/dist/quality.js';
 
 /**
  * Renders the exported scenario at `base` (`<base>.three.json` + `.three.bin`) and returns

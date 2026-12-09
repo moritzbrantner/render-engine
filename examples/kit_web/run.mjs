@@ -16,8 +16,11 @@ import { inflateSync } from 'node:zlib';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { buildThreeLighting } from '../../packages/three-lighting/build.mjs';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+// The pages load three-lighting's build (packages/three-lighting/dist).
+buildThreeLighting();
 const out = join(root, 'target/kit-showcase');
 const scenes = process.argv.slice(2).length ? process.argv.slice(2) : ['combat_bursts', 'zoo_bursts'];
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json' };

@@ -2,7 +2,7 @@
 // view or the sun forces a redraw. Runs without a GPU.
 import { expect, test } from 'bun:test';
 import { PerspectiveCamera } from 'three';
-import { cascadeRanges, fitCascade, sliceInside, STAGGER_MARGIN, StaggeredCascades } from './cascades.js';
+import { cascadeRanges, fitCascade, sliceInside, STAGGER_MARGIN, StaggeredCascades } from './dist/cascades.js';
 
 const SHADOWS = {
   numCascades: 3,

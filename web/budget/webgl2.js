@@ -27,8 +27,8 @@ import {
   SPOT_LIGHT_SHADOWS,
   Spawner,
   loadToneMappingLuts,
-} from '/packages/three-lighting/index.js';
-import { applyParticleQuality, applyQuality, lightingOptions, resolveQuality, webgl2Capabilities } from '/packages/three-lighting/quality.js';
+} from '/packages/three-lighting/dist/index.js';
+import { applyParticleQuality, applyQuality, lightingOptions, resolveQuality, webgl2Capabilities } from '/packages/three-lighting/dist/quality.js';
 
 // budget_scene/scene.rs's constants.
 const WIDTH = 1280;

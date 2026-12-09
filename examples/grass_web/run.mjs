@@ -10,8 +10,10 @@
 // runs ANGLE on the system's OpenGL instead of Vulkan. For the placement (#333): GRASS_MODES
 // (`workers,main`) picks its modes; GRASS_PACKAGE (a served path) loads another copy of
 // three-lighting, an earlier commit's for a before/after (`git archive <rev>
-// packages/three-lighting | tar -x -C target/base`, `ln -s ../../src target/base/src`,
-// GRASS_PACKAGE=/target/base/packages/three-lighting GRASS_MODES=main); GRASS_SHOTS=0 skips the
+// packages/three-lighting | tar -x -C target/base`, `ln -s ../../src target/base/src`, from #345
+// on `node_modules/.bin/tsc -p target/base/packages/three-lighting`, then
+// GRASS_PACKAGE=/target/base/packages/three-lighting/dist, without `/dist` for a commit before
+// #345, and GRASS_MODES=main); GRASS_SHOTS=0 skips the
 // frames; GRASS_LABEL names the report (`web.<label>.json`).
 
 import { createServer } from 'node:http';
@@ -20,8 +22,11 @@ import { inflateSync } from 'node:zlib';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { buildThreeLighting } from '../../packages/three-lighting/build.mjs';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+// The pages load three-lighting's build (packages/three-lighting/dist).
+buildThreeLighting();
 const out = join(root, 'target/grass_field');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json', '.ktx2': 'image/ktx2' };
 const server = createServer(async (req, res) => {

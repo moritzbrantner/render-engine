@@ -13,8 +13,11 @@ import { inflateSync } from 'node:zlib';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { buildThreeLighting } from '../../packages/three-lighting/build.mjs';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+// The pages load three-lighting's build (packages/three-lighting/dist).
+buildThreeLighting();
 const out = join(root, 'target/water');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json', '.ktx2': 'image/ktx2' };
 const server = createServer(async (req, res) => {

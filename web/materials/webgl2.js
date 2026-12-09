@@ -23,7 +23,7 @@ import {
   WebGLRenderTarget,
   WebGLRenderer,
 } from 'three';
-import { Lighting, LitMaterial, loadToneMappingLuts, textureFromData } from '/packages/three-lighting/index.js';
+import { Lighting, LitMaterial, loadToneMappingLuts, textureFromData } from '/packages/three-lighting/dist/index.js';
 import init, { files, layouts, transcode } from './pkg/material_bench.js';
 
 const KIT = '/target/kits/procedural-materials/';

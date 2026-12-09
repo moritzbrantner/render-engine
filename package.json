@@ -5,31 +5,32 @@
   "type": "module",
   "license": "MIT",
   "files": [
-    "packages/three-lighting",
-    "!packages/three-lighting/*.test.js",
+    "packages/three-lighting/dist",
+    "packages/three-lighting/quality-profiles.json",
     "src/luts/*.ktx2",
     "src/luts/LICENSE-*",
     "src/luts/README.md"
   ],
   "exports": {
     ".": {
-      "types": "./packages/three-lighting/index.d.ts",
-      "import": "./packages/three-lighting/index.js"
+      "types": "./packages/three-lighting/dist/index.d.ts",
+      "import": "./packages/three-lighting/dist/index.js"
     },
     "./backend": {
-      "types": "./packages/three-lighting/backend.d.ts",
-      "import": "./packages/three-lighting/backend.js"
+      "types": "./packages/three-lighting/dist/backend.d.ts",
+      "import": "./packages/three-lighting/dist/backend.js"
     },
     "./quality": {
-      "types": "./packages/three-lighting/quality.d.ts",
-      "import": "./packages/three-lighting/quality.js"
+      "types": "./packages/three-lighting/dist/quality.d.ts",
+      "import": "./packages/three-lighting/dist/quality.js"
     },
     "./kits": {
-      "types": "./packages/three-lighting/kits.d.ts",
-      "import": "./packages/three-lighting/kits.js"
+      "types": "./packages/three-lighting/dist/kits.d.ts",
+      "import": "./packages/three-lighting/dist/kits.js"
     }
   },
   "scripts": {
+    "build": "node packages/three-lighting/build.mjs",
     "test": "bun test packages"
   },
   "peerDependencies": {

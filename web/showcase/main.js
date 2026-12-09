@@ -1,6 +1,6 @@
 // The showcase page (#128): shooter frames rendered live by render-engine compiled to wasm, on
 // WebGPU through render-engine-web, behind the browser backend selection of
-// packages/three-lighting/backend.js. The shooter frames have no three.js export yet, so this page
+// packages/three-lighting/dist/backend.js. The shooter frames have no three.js export yet, so this page
 // offers no WebGL 2 backend: without WebGPU it shows NoGraphicsBackendError's message.
 //
 // Serve the repository root and open /web/showcase/ (build first: scripts/build-web.sh).
@@ -10,7 +10,7 @@
 // task=capture|time|startup|lose|resize|status runs one evidence step for
 // oracle/webgpu-smoke/run.mjs (mode `showcase`) and leaves its result in window.smokeResult.
 
-import { NoGraphicsBackendError, selectBackend } from '../../packages/three-lighting/backend.js';
+import { NoGraphicsBackendError, selectBackend } from '../../packages/three-lighting/dist/backend.js';
 
 const moduleAt = performance.now();
 const FRAMES = ['tick1422', 'tick1782'];

@@ -99,8 +99,8 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-  # Oracle clippy and unit tests and the three-lighting unit tests: no rendering, but for
-  # Lighting.prepare's test in headless Chromium (SwiftShader).
+  # Oracle clippy and unit tests and three-lighting's type check, build and tests: no rendering,
+  # but for three-lighting's WebGL 2 tests in headless Chromium.
   oracle-checks:
     needs: docs-scope
     if: needs.docs-scope.outputs.docs-only != 'true'
@@ -145,8 +145,13 @@ jobs:
       - name: Install headless Chromium
         run: bunx --no-install playwright install chromium-headless-shell
 
+      # Strict TypeScript (#345): tsc type-checks src/ and builds dist/, which the tests load.
+      - name: three-lighting type check and build
+        run: bun run build
       - name: three-lighting tests
         run: bun test packages
+      - name: three-lighting package (assembled as dist/three-lighting publishes it)
+        run: node scripts/publish-three-lighting.mjs --assemble-only
 
   # The Bevy oracle in four parallel slices (`--shard`): FLIP image gate enforced on lavapipe.
   # No GPU timing: lavapipe times gate nothing; the GPU-time gate is local (AGENTS.md).
@@ -190,6 +195,9 @@ jobs:
           playwright_cli: bunx --no-install playwright
       - name: Install headless Chromium
         run: bunx --no-install playwright install chromium-headless-shell
+      # The three.js side loads three-lighting's build (render.mjs builds it too).
+      - name: Build three-lighting
+        run: bun run build
 
       - name: Bevy oracle (FLIP image gate on render-engine and three.js)
         run: cargo run --release --locked --manifest-path oracle/Cargo.toml -- --no-timing --shard ${{ matrix.shard }}/4 --out target/oracle
@@ -249,6 +257,9 @@ jobs:
           playwright_cli: bunx --no-install playwright
       - name: Install Firefox
         run: bunx --no-install playwright install firefox
+      # The pages load three-lighting's build (run.mjs builds it too).
+      - name: Build three-lighting
+        run: bun run build
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

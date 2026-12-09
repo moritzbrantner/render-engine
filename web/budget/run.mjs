@@ -10,8 +10,11 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, firefox } from 'playwright';
+import { buildThreeLighting } from '../../packages/three-lighting/build.mjs';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+// The pages load three-lighting's build (packages/three-lighting/dist).
+buildThreeLighting();
 const [which = 'chromium', backend = 'webgpu', frames = '300'] = process.argv.slice(2);
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
 const server = createServer((req, res) => {

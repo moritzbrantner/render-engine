@@ -3,7 +3,7 @@
 // when it changes (render-engine#54). Runs without a GPU: a stand-in renderer counts the passes.
 import { expect, test } from 'bun:test';
 import { Matrix4, Vector3 } from 'three';
-import { ENVIRONMENT_ALTITUDE_TOLERANCE, ENVIRONMENT_TURN_TOLERANCE, SkyPasses } from './sky.js';
+import { ENVIRONMENT_ALTITUDE_TOLERANCE, ENVIRONMENT_TURN_TOLERANCE, SkyPasses } from './dist/sky.js';
 
 /** A stand-in WebGL 2 context with `drawBuffers` draw buffers: it records the aerial LUT layers attached. */
 function fakeGl(drawBuffers) {

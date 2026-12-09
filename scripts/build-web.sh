@@ -5,12 +5,14 @@
 #   rustup target add wasm32-unknown-unknown
 #   cargo install wasm-bindgen-cli --version 0.2.130 --locked    # the crate's exact version
 #   wasm-opt (binaryen) on PATH
-# Serve the repository root and open /web/showcase/ (it fetches tests/fixtures/shooter/ and
-# packages/three-lighting/backend.js from there), e.g. `python3 -m http.server` and
+# Builds three-lighting too (`bun run build`). Serve the repository root and open
+# /web/showcase/ (it fetches tests/fixtures/shooter/ and packages/three-lighting/dist/backend.js
+# from there), e.g. `python3 -m http.server` and
 # http://localhost:8000/web/showcase/ (WebGPU needs a secure context: localhost is one).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 pkg=web/showcase/pkg
+bun run build
 (cd web && cargo build --release --locked --target wasm32-unknown-unknown --example shooter_showcase)
 wasm-bindgen --target web --no-typescript --out-dir "$pkg" \
   web/target/wasm32-unknown-unknown/release/examples/shooter_showcase.wasm
@@ -22,7 +24,7 @@ wasm-opt -O3 --strip-debug --strip-producers \
 total=0
 total_gz=0
 for f in "$pkg/shooter_showcase_bg.wasm" "$pkg/shooter_showcase.js" web/showcase/main.js web/showcase/index.html \
-  packages/three-lighting/backend.js; do
+  packages/three-lighting/dist/backend.js; do
   bytes=$(stat -c %s "$f")
   gz=$(gzip -9c "$f" | wc -c)
   total=$((total + bytes))

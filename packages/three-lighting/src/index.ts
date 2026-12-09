@@ -842,8 +842,8 @@ export async function loadCubemap(url: string): Promise<CubeTexture> {
  * package's files can pass the URLs they serve the two KTX2 files at.
  */
 export async function loadToneMappingLuts({
-  tonyMcMapface = new URL('../../src/luts/tony_mc_mapface.ktx2', import.meta.url).href,
-  agx = new URL('../../src/luts/AgX-default_contrast.ktx2', import.meta.url).href,
+  tonyMcMapface = new URL('../../../src/luts/tony_mc_mapface.ktx2', import.meta.url).href,
+  agx = new URL('../../../src/luts/AgX-default_contrast.ktx2', import.meta.url).href,
 }: { tonyMcMapface?: string; agx?: string } = {}): Promise<ToneMappingLuts> {
   const [tony, agxLut] = await Promise.all([loadLut(tonyMcMapface), loadLut(agx)]);
   return { tonyMcMapface: tony, agx: agxLut };

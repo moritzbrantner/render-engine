@@ -7,7 +7,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { detailFade, LitMaterial, MOSS_FOREST, mossWeight, resolveSurfaceDetail, surfaceMaskSource, WETNESS_SOAKED } from './index.js';
+import { detailFade, LitMaterial, MOSS_FOREST, mossWeight, resolveSurfaceDetail, surfaceMaskSource, WETNESS_SOAKED } from './dist/index.js';
 
 test('surface detail resolves as render-engine clamps it', () => {
   const texture = { isTexture: true };
@@ -50,7 +50,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { Lighting, LitMaterial, loadToneMappingLuts, WETNESS_SOAKED } from '/packages/three-lighting/index.js';
+  import { Lighting, LitMaterial, loadToneMappingLuts, WETNESS_SOAKED } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   const dataTexture = (size, texel, nearest) => {

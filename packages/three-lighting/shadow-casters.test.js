@@ -1,7 +1,7 @@
 // The per-object shadow-caster opt-out (Bevy's NotShadowCaster). Runs without a GPU.
 import { expect, test } from 'bun:test';
 import { BoxGeometry, Group, InstancedMesh, Mesh } from 'three';
-import { casterRadius, notShadowCaster, shadowCascades, shadowGeometry } from './index.js';
+import { casterRadius, notShadowCaster, shadowCascades, shadowGeometry } from './dist/index.js';
 
 test('only an object marked notShadowCaster opts out, and its children still cast', () => {
   const parent = new Group();

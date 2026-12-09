@@ -375,7 +375,7 @@ As built (#11):
   sees it mirrored. With it, every exported scenario matches Bevy about as closely as
   render-engine does (table in the README).
 - **Sky, moon and the sky's ambient light (#39)** port `src/sky.rs` and `src/shaders/sky/` term
-  by term (`packages/three-lighting/sky.js`, `sky-shaders.js`). WebGL 2 has no compute shaders,
+  by term (`packages/three-lighting/src/sky.ts`, `sky-shaders.ts`). WebGL 2 has no compute shaders,
   so every LUT texel and cube texel is a fragment of a fullscreen pass that writes it at its
   `gl_FragCoord` (GL and wgpu both put row 0 at t = 0, so cube faces and LUTs need no flip);
   the medium LUTs are built on the CPU as `Rgba32Float` like Bevy's, so a sky needs
@@ -664,7 +664,7 @@ Each capture is judged by one of two tiers:
   encoder (`bevy_side::HanabiTimer`, found by system name, which needs Bevy's `debug`
   feature); Bevy submits the encoders in system order. Rounds alternate as for lighting, each
   side keeping its fastest, and the local gate applies as for lighting.
-- **Web (three.js) side** (#126). `packages/three-lighting/particles.js` runs render-engine's
+- **Web (three.js) side** (#126). `packages/three-lighting/src/particles.ts` runs render-engine's
   emitters on WebGL 2 for the WebGL 2 fallback: a CPU simulation that replays the engine's GPU
   one (the spawner, the seed chain with its ChaCha12 `StdRng`, `pcg_hash` streams, the dead-slot
   stack and the init and update passes, pinned to each other by test vectors on both sides) and

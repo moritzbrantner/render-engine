@@ -6,7 +6,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { hash3, pcg3d, resolveSampling, samplingDefines, samplingValues } from './sampling.js';
+import { hash3, pcg3d, resolveSampling, samplingDefines, samplingValues } from './dist/sampling.js';
 
 // shader-lab#42's `pcg_lab.pcg3d`.
 const GOLDEN = [
@@ -55,7 +55,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { DEFAULT_SUN_SHADOWS, Lighting, LitMaterial, loadToneMappingLuts, pcg3d, samplingShading } from '/packages/three-lighting/index.js';
+  import { DEFAULT_SUN_SHADOWS, Lighting, LitMaterial, loadToneMappingLuts, pcg3d, samplingShading } from '/packages/three-lighting/dist/index.js';
 
   // The GLSL hash against the JavaScript one: one pcg3d and one hash3 per pixel.
   window.hashes = () => {

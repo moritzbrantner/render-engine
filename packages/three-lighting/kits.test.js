@@ -15,7 +15,7 @@ import {
   lodSwitches,
   plantWind,
   selectLevel,
-} from './kits.js';
+} from './dist/kits.js';
 
 const fixtures = resolve(import.meta.dir, '../../kits/tests/fixtures');
 const json = (path) => JSON.parse(readFileSync(resolve(fixtures, path), 'utf8'));

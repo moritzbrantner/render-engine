@@ -1,7 +1,7 @@
 //! Rendering quality profiles (#202): low, medium and high settings over the renderer's existing
 //! options, resolved against what the device supports. A profile is independent of the backend:
 //! the same three profiles, with the same values, drive three-lighting's WebGL 2 path
-//! (`packages/three-lighting/quality.js`); both read their values from
+//! (`packages/three-lighting/src/quality.ts`); both read their values from
 //! `packages/three-lighting/quality-profiles.json`, which a test here keeps equal to
 //! [`QualityProfile::settings`].
 //!

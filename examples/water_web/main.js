@@ -16,7 +16,7 @@ import {
   WebGLRenderTarget,
   WebGLRenderer,
 } from 'three';
-import { Lighting, LitMaterial, WaterMaterial, loadToneMappingLuts, textureFromData } from '/packages/three-lighting/index.js';
+import { Lighting, LitMaterial, WaterMaterial, loadToneMappingLuts, textureFromData } from '/packages/three-lighting/dist/index.js';
 
 async function run() {
   const doc = await (await fetch('/target/water/scenes.json')).json();

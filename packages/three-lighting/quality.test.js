@@ -14,9 +14,9 @@ import {
   resolveQuality,
   shadowBudget,
   webgl2Capabilities,
-} from './quality.js';
-import { DEFAULT_SAMPLER, samplerAnisotropy, textureFromData } from './index.js';
-import { MAX_POINT_SHADOWS, MAX_SPOT_SHADOWS } from './shaders.js';
+} from './dist/quality.js';
+import { DEFAULT_SAMPLER, samplerAnisotropy, textureFromData } from './dist/index.js';
+import { MAX_POINT_SHADOWS, MAX_SPOT_SHADOWS } from './dist/shaders.js';
 
 const shared = JSON.parse(readFileSync(new URL('./quality-profiles.json', import.meta.url), 'utf8'));
 

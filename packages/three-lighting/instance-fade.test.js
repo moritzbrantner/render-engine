@@ -6,7 +6,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { fadeKeeps, LitMaterial } from './index.js';
+import { fadeKeeps, LitMaterial } from './dist/index.js';
 
 test('a fade and its complement keep each pixel once', () => {
   for (let k = 0; k <= 20; k++) {
@@ -31,7 +31,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/index.js';
+  import { Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   window.run = () => {

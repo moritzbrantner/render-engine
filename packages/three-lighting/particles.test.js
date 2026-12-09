@@ -2,7 +2,7 @@
 // streams, spawner counts, slot allocation and update. Runs without a GPU.
 import { describe, expect, test } from 'bun:test';
 import { Matrix4 } from 'three';
-import { ParticleEmitter, Spawner, nextSeed, pcgHash, sampleGradient, toFloat01 } from './particles.js';
+import { ParticleEmitter, Spawner, nextSeed, pcgHash, sampleGradient, toFloat01 } from './dist/particles.js';
 
 const DT = 1 / 64;
 

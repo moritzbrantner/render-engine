@@ -5,7 +5,7 @@
 // `{ png (base64), renderer }` in `window.kitResult` for run.mjs.
 
 import { Matrix4, PerspectiveCamera, RGBAFormat, SRGBColorSpace, Scene, UnsignedByteType, WebGLRenderTarget, WebGLRenderer } from 'three';
-import { Lighting, ParticleEmitter, loadToneMappingLuts, textureFromData } from '/packages/three-lighting/index.js';
+import { Lighting, ParticleEmitter, loadToneMappingLuts, textureFromData } from '/packages/three-lighting/dist/index.js';
 
 const WIDTH = 1280;
 const HEIGHT = 720;

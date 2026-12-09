@@ -5,7 +5,7 @@
 // behind it itself. Its part of the main pass runs after the opaque draws and the sky, with the
 // depth attached read-only, so it reads the opaque scene's depth (multisampled) and its colour
 // (resolved once the sky is drawn), point-sampled like the GLSL port's. Not a Bevy term: Bevy has
-// no water material. The GLSL port is `waterFragment` in packages/three-lighting/shaders.js; keep
+// no water material. The GLSL port is `waterFragment` in packages/three-lighting/src/shaders.ts; keep
 // the two in step.
 //
 // Water v2 (#229) adds four effects, each off when its material parameter is zero and each

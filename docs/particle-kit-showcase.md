@@ -120,7 +120,7 @@ snow fade into the fog with the crag faces behind them.
 ## The kits on WebGL 2 (#126)
 
 The browser's WebGL 2 fallback draws particles with `ParticleEmitter`
-(`packages/three-lighting/particles.js`), a CPU replay of the engine's simulation. A web game builds
+(`packages/three-lighting/src/particles.ts`), a CPU replay of the engine's simulation. A web game builds
 its emitters from the kit's descriptor itself, so `examples/kit_web/` does what such a game would:
 it reads `combat-effects` and `zoo-effects` (descriptor, manifest, PNG atlases decoded without
 premultiplication and box-filtered into the same mip chain), maps each burst preset as

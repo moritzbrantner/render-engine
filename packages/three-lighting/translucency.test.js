@@ -4,7 +4,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { LitMaterial } from './index.js';
+import { LitMaterial } from './dist/index.js';
 
 test('translucency defines only with transmission', () => {
   expect(new LitMaterial({ translucency: true }).defines.LIT_TRANSLUCENCY).toBe('');
@@ -20,7 +20,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { FOLIAGE_TRANSLUCENCY, Lighting, LitMaterial, POINT_LIGHT_SHADOWS, loadToneMappingLuts } from '/packages/three-lighting/index.js';
+  import { FOLIAGE_TRANSLUCENCY, Lighting, LitMaterial, POINT_LIGHT_SHADOWS, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   window.run = () => {

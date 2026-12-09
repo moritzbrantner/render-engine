@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, firefox } from 'playwright';
+import { buildThreeLighting } from '../../packages/three-lighting/build.mjs';
 
 // The repository root, so the `select` mode can load packages/three-lighting, three.js and the
 // oracle's three.js scene; /out/ is the output directory (the scenario exports it reads).
@@ -35,6 +36,8 @@ if (!outDir || !mode || !scene) {
 }
 const out = resolve(outDir);
 mkdirSync(out, { recursive: true });
+// Every page imports three-lighting's build (packages/three-lighting/dist): the backend selection.
+buildThreeLighting();
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
 const server = createServer((req, res) => {
   const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);

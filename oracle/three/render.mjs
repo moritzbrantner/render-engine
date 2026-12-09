@@ -19,6 +19,7 @@ import { readFile, writeFile, rm } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { buildThreeLighting } from '../../packages/three-lighting/build.mjs';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const [outDir, ...names] = process.argv.slice(2);
@@ -27,6 +28,9 @@ if (!outDir || names.length === 0) {
   process.exit(2);
 }
 const out = resolve(outDir);
+
+// The page loads three-lighting's build (packages/three-lighting/dist).
+buildThreeLighting();
 
 const types = {
   '.html': 'text/html',
