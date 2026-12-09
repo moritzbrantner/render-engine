@@ -14,7 +14,8 @@
 // on `node_modules/.bin/tsc -p target/base/packages/three-lighting`, then
 // GRASS_PACKAGE=/target/base/packages/three-lighting/dist, without `/dist` for a commit before
 // #345, and GRASS_MODES=main); GRASS_SHOTS=0 skips the
-// frames; GRASS_LABEL names the report (`web.<label>.json`).
+// frames; GRASS_LABEL names the report (`web.<label>.json`). GRASS_AA=taa renders under temporal
+// anti-aliasing (#360), the frames written as `<pose>.<view>.taa.web.png`.
 
 import { createServer } from 'node:http';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -114,6 +115,8 @@ const query = new URLSearchParams();
 if (process.env.GRASS_PACKAGE) query.set('pkg', process.env.GRASS_PACKAGE);
 if (process.env.GRASS_MODES) query.set('modes', process.env.GRASS_MODES);
 if (process.env.GRASS_SHOTS === '0') query.set('shots', '0');
+if (process.env.GRASS_AA) query.set('aa', process.env.GRASS_AA);
+const aa = process.env.GRASS_AA === 'taa' ? '.taa' : '';
 await page.goto(`http://127.0.0.1:${server.address().port}/examples/grass_web/index.html?${query}`);
 const result = await (await page.waitForFunction(() => window.grassResult, null, { timeout: 1_800_000, polling: 1000 })).jsonValue();
 const version = browser.version();
@@ -132,7 +135,7 @@ console.log('| --- | --- | --- | --- | --- | --- | --- | --- |');
 const shots = [];
 for (const { png, ...shot } of result.shots) {
   const web = Buffer.from(png, 'base64');
-  await writeFile(join(out, `${shot.pose}.${shot.view}.web.png`), web);
+  await writeFile(join(out, `${shot.pose}.${shot.view}${aa}.web.png`), web);
   const n = native.find((e) => e.pose === shot.pose && e.view === shot.view);
   let diff = null;
   try {

@@ -12,8 +12,8 @@ shimmer of a slow pan by 55–70 % on every pose, and with MSAA off (Bevy's conf
 costs the same as with 4× MSAA or less (−0.36 to +0.08 ms at 1080p on an RTX 3060 Ti in all three
 grass views): the resolve (0.2 ms) is paid for by the samples it replaces. Over MSAA it helps much
 less and sometimes shimmers more, so TAA replaces MSAA. It stays opt-in (D10): a frame converges
-over about a second at rest, softens a little in motion, and the WebGL 2 port does not have it yet
-(#360).
+over about a second at rest and softens a little in motion. three-lighting has it on WebGL 2 too
+([below](#webgl-2-three-lighting-360), #360), gated against Bevy like the engine.
 
 ## What it does
 
@@ -103,8 +103,8 @@ resolve, so it averages their per-pixel offsets too.
 - **Memory.** `memory().temporal_anti_aliasing_bytes`: at 1920×1080 single-sampled about 87 MiB
   (the frame it resolves, motion vectors, two colour and two depth histories, the opaque snapshot)
   plus 64 bytes per instance row.
-- **Backends.** Natively and on WebGPU it is the same code. three-lighting reports it unsupported
-  on WebGL 2 (`temporalAntiAliasingSupport`); the port is #360.
+- **Backends.** Natively and on WebGPU it is the same code. On WebGL 2 three-lighting ports it
+  ([below](#webgl-2-three-lighting-360), #360).
 
 ## Checks
 
@@ -131,6 +131,10 @@ Bevy's it was 0.0062 and 0.056: the sequence's start matters, the resolve matche
 
 The full oracle (every scenario, the GPU-time gate enforced) passes with `taa_tufts` at 0.280 ms
 against Bevy's 0.365 ms (0.77×), RTX 3060 Ti, clean.
+
+The three.js side (#360) renders the same path through three-lighting on WebGL 2 and passes the
+same gate: FLIP mean 0.0011, p99 0.0115 against Bevy on the RTX 3060 Ti (ANGLE on Vulkan), 0.0009
+and 0.0104 on lavapipe as CI runs it, within a ten-thousandth of the engine's on each.
 
 ## Shimmer
 
@@ -325,9 +329,70 @@ mode), TAA settled for 128 frames:
 ![the meadow in the wind](taa/record-meadow.webp)
 
 
+## WebGL 2 (three-lighting, #360)
+
+`Lighting.temporalAntiAliasing = true` (`TAA_DEFAULT`; `TAA_BEVY`, or any of `{ sharpening,
+mipBias, disocclusion, reactive }`) and `Lighting.resetTemporalHistory()` at a camera cut; how to
+use it: [consumer integration](consumer-integration.md#temporal-anti-aliasing-web-360). The port
+(`packages/three-lighting/src/taa.ts`) does what the engine does, on what WebGL 2 has:
+
+- **Jitter.** The same Halton (2, 3) offsets from the same frame (`taaJitter`, `TAA_JITTER`,
+  `jitterProjection`), added to the camera's projection for the main pass and the sky's composite;
+  shadow views and tone mapping are not jittered.
+- **Motion vectors.** The main pass's opaque part draws into a second, `RG16F` render target
+  (WebGL 2's multiple render targets, `EXT_color_buffer_float`): `LitMaterial` (opaque, masked and
+  alpha-to-coverage, under the `LIT_TAA` define) and `GrassField`'s blades (`GRASS_TAA`) write
+  Bevy's `(clip − previous clip) · (0.5, −0.5)` per fragment. Multiple render targets rather than a
+  separate velocity pass: a second pass would draw every opaque object again with a material that
+  has to cut out, fade, skin and bend exactly as the lit one does, where the lit shader already
+  has the position. Where the frame before's position comes from, without the consumer doing
+  anything:
+  - **objects:** each object's world matrix as the frame before drew it (`Lighting` keeps it);
+  - **`InstancedMesh` and `BatchedMesh` instances:** their matrices before the last change of
+    `instanceMatrix` (its version) or the batch's matrix texture, in a texture of their own laid out
+    as three's;
+  - **skins:** each skeleton's palette the frame before, in a copy of its bone texture;
+  - **the wind (#273):** the same displacement at the frame before's `Lighting.time`;
+  - **grass blades (#304):** the blade's tilt at the frame before's time, shaped again with the
+    frame before's eye.
+
+  The per-draw values go up through each LitMaterial's `onBeforeRender` (`uniformsNeedUpdate`)
+  while the opaque part draws. Blended draws, water, particles and other three.js materials write
+  no motion vectors: the clear's 0 or, for other opaque materials, whatever WebGL leaves there.
+- **The main pass, single-sampled.** TAA replaces the 4× MSAA HDR pass (Bevy's configuration, and
+  the engine's measured best): the main pass draws into the single-sampled targets. WebGL 2 cannot
+  sample the depth and colour a pass draws into, so the sky's composite, water, soft particles and
+  the reactive mask read a copy of the opaque scene's depth and colour (`taaCopyFragment`), taken
+  after the opaque draws and again after the sky when water or the reactive mask need its colour.
+- **Resolve** (`taaResolveFragment`): `taa.wgsl` line for line in GLSL, writing the resolved frame,
+  the history and its depth as three render targets, read and written by turns. three's depth
+  buffer is not reversed, so the depths the resolve compares are turned into the engine's
+  reverse-Z ones (1 / view distance; the sky's is 0) before the closest-depth search and the
+  disocclusion test.
+- **Sharpening** (`taaSharpenFragment`): RCAS as the engine runs it, with `sharpening` above 0.
+- **Mip bias, dither, coverage.** Material textures sample at `mipBias` (`texture(…, bias)`, the
+  engine's `taa_sample`); the dither fades' noise moves by the engine's offset every frame;
+  alpha-to-coverage cards, with no samples to cover, cut out against that noise by their coverage
+  (`taa_keeps`).
+- **Off.** With `temporalAntiAliasing` null (the default) the shaders compile without the defines
+  and the frame is the 4× MSAA one as before: the three.js images of ten other oracle scenarios
+  (shadows, fog, many lights, textured and procedural materials, skinning, the sky, foliage cards,
+  alpha-to-coverage, soft particles) are byte-identical to `main`'s.
+
+`temporalAntiAliasingSupport('webgl2', gl)` reports it unsupported where the context has no
+`EXT_color_buffer_float`. `Lighting.motionVectors` is the last frame's motion vectors texture.
+At 1920×1080 the targets take about 134 MiB (colour, motion vectors and depth; the opaque copy; two
+resolve outputs, histories and history depths), in place of the 4× MSAA pass's 119 MiB.
+
+Checks: `packages/three-lighting/taa.test.js` (the jitter table, the projection's jitter, the
+presets; in headless Chromium the motion vectors of a camera, a mesh, an instance and a bone each
+moved 0.1 m against Bevy's formula and 0 when still, a still edge converging towards the 4× MSAA
+frame, and the frame with it turned off again byte-identical); the oracle's `taa_tufts` on the
+three.js side (above); `GRASS_AA=taa node examples/grass_web/run.mjs` renders the grass meadow
+under it.
+
 ## Not done here
 
-- **three-lighting** (WebGL 2): #360.
 - **Upscaling** (TAAU): the resolve runs at the render size.
 - **Ambient occlusion's noise** rotated per frame, which TAA would average.
 - **Motion vectors of blended draws, water and particles**: the reactive mask stands in for them.

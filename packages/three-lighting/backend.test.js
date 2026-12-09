@@ -128,11 +128,14 @@ describe('probes', () => {
 });
 
 describe('temporalAntiAliasingSupport', () => {
-  test('temporal anti-aliasing runs on WebGPU and is reported unsupported on WebGL 2', () => {
+  test('temporal anti-aliasing runs on WebGPU and on WebGL 2 with float render targets (#360)', () => {
     expect(temporalAntiAliasingSupport('webgpu')).toEqual({ supported: true });
-    const webgl2 = temporalAntiAliasingSupport('webgl2');
-    expect(webgl2.supported).toBe(false);
-    expect(webgl2.reason).toContain('WebGL 2');
+    expect(temporalAntiAliasingSupport('webgl2')).toEqual({ supported: true });
+    const gl = (extensions) => ({ getExtension: (name) => (extensions.includes(name) ? {} : null) });
+    expect(temporalAntiAliasingSupport('webgl2', gl(['EXT_color_buffer_float']))).toEqual({ supported: true });
+    const without = temporalAntiAliasingSupport('webgl2', gl([]));
+    expect(without.supported).toBe(false);
+    expect(without.reason).toContain('EXT_color_buffer_float');
   });
 });
 

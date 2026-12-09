@@ -9,8 +9,9 @@
 // fill each pose's view from cold, and a cold walk (5 m/s) and flight (15 m/s, 4 m up) from the
 // first pose, with the squares still waiting and the main thread's milliseconds per frame.
 // `?pkg=` loads another copy of three-lighting (an earlier commit's, for a before/after);
-// `?shots=0` skips the frames. Leaves `{ shots, placement, renderer }` or `{ error }` in
-// `window.grassResult`.
+// `?shots=0` skips the frames; `?aa=taa` renders under temporal anti-aliasing (#360,
+// `Lighting.temporalAntiAliasing`, settled for 64 still frames before each shot). Leaves
+// `{ shots, placement, renderer }` or `{ error }` in `window.grassResult`.
 
 import { BufferAttribute, BufferGeometry, Mesh, PerspectiveCamera, RGBAFormat, SRGBColorSpace, Scene, UnsignedByteType, WebGLRenderTarget, WebGLRenderer } from 'three';
 
@@ -25,6 +26,9 @@ const VIEWS = [
 ].filter(([name]) => !params.has('views') || params.get('views').split(',').includes(name));
 const MODES = (params.get('modes') ?? 'workers,main').split(',');
 const SHOTS = params.get('shots') !== '0';
+const TAA = params.get('aa') === 'taa';
+// Frames a still pose renders under TAA before its shot, so the history settles.
+const SETTLE = 64;
 const FRAMES = 30;
 const ROUNDS = 7;
 const WARM_UP = 10;
@@ -102,6 +106,7 @@ async function run() {
   lighting.ambient = { color: [1, 1, 1], brightness: 0 };
   lighting.wind = { ...DEFAULT_WIND };
   lighting.time = doc.time;
+  if (TAA) lighting.temporalAntiAliasing = true;
   const target = new WebGLRenderTarget(width, height, { type: UnsignedByteType, format: RGBAFormat, colorSpace: SRGBColorSpace, depthBuffer: false });
   const camera = new PerspectiveCamera((doc.fovY * 180) / Math.PI, width / height, doc.near, 10_000);
   const pose = (p) => {
@@ -109,6 +114,8 @@ async function run() {
     camera.lookAt(...p.target);
     camera.updateMatrixWorld();
     lighting.sun = { direction: p.toSun.map((v) => -v), color: [1, 1, 1], illuminance: doc.illuminance, shadows: DEFAULT_SUN_SHADOWS };
+    // A camera cut.
+    lighting.resetTemporalHistory?.();
   };
 
   // `frames` frames of `draw`: their GPU times (ms, none when the timer is missing or disjoint)
@@ -174,7 +181,8 @@ async function run() {
           field.update(camera, height);
         }
         const work = field.work;
-        lighting.render(renderer, scene, camera, target);
+        lighting.resetTemporalHistory?.();
+        for (let f = 0; f < (TAA ? SETTLE : 1); f++) lighting.render(renderer, scene, camera, target);
         const image = shot();
         // Steady frames: the field updates (nothing left to place) and draws; with and without the
         // grass in alternating rounds, so a busy machine slows both alike.

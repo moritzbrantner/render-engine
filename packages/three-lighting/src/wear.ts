@@ -109,7 +109,7 @@ uint roofUnitAt(ivec2 t, ivec2 size) {
 void applyWear(inout MaterialSample m) {
     float wear = clamp(wearAmount, 0.0, 1.0);
     if (wear <= 0.0) return;
-    vec4 mask = texture(wearMask, vUv);
+    vec4 mask = LIT_SAMPLE(wearMask, vUv);
     vec3 base = m.baseColor.rgb;
     float lum = dot(base, vec3(0.2126, 0.7152, 0.0722));
 #if LIT_WEAR_KIND == 0

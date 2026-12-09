@@ -212,6 +212,18 @@ export async function renderScenario(base, timedFrames = 0, quality = null) {
     return dataUrl.slice(dataUrl.indexOf(',') + 1);
   };
   if (doc.particles) return { renderer: rendererName, ...runParticles(doc.particles, scene, textures, capture) };
+  // Temporal anti-aliasing (render-engine#360): the scenario's camera path, the history started
+  // over at its reset frame and the last frame captured, as the engine side renders it.
+  if (doc.taa) {
+    lighting.temporalAntiAliasing = doc.taa.settings;
+    const last = doc.taa.path.length - 1;
+    doc.taa.path.forEach((p, i) => {
+      camera.position.set(...p.eye);
+      camera.lookAt(...p.target);
+      if (i === doc.taa.resetFrame) lighting.resetTemporalHistory();
+      if (i < last) lighting.render(renderer, scene, camera, target);
+    });
+  }
   const frame = capture();
 
   // Advisory GPU time: the whole Lighting.render per frame, median of timedFrames.
