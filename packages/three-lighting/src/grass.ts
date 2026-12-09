@@ -23,6 +23,7 @@
 // that never grow: 15 vertices a blade within `lodDistance`, 7 beyond. `Lighting` lights it like a
 // LitMaterial (it receives the sun's shadow and casts none, as render-engine's).
 
+import type { Camera, IUniform } from 'three';
 import {
   BufferAttribute,
   DoubleSide,
@@ -54,6 +55,18 @@ import {
   squareMemo,
   tileParts,
 } from './grass-place.js';
+import type {
+  GrassSpeciesParams,
+  GrassTile,
+  GrassViewParams,
+  PlaceCursor,
+  PlacedBand,
+  ResolvedTile,
+  SpeciesParams,
+  SquareMemo,
+  TilePart,
+} from './grass-place.js';
+import type { GrassWorkerReply, GrassWorkerRequest } from './grass-worker.js';
 import { litLighting, litMaterialUniforms, litPrelude, NO_LOCAL_LIGHTS } from './shaders.js';
 import { windGustShader } from './wind.js';
 
@@ -66,11 +79,110 @@ export {
   MAX_GRASS_SPECIES,
   placeGrass,
 } from './grass-place.js';
+export type { GrassBlade, GrassSpeciesParams, GrassTile, GrassViewParams } from './grass-place.js';
+
+/** What a `GrassField.update` did. */
+export interface GrassWork {
+  /** Squares (8 m) in the frustum and within the view's distance. */
+  squares: number;
+  /** Squares drawn. */
+  drawn: number;
+  /** Blade instances drawn, near (15 vertices) and far (7); the shader drops those not kept. */
+  blades: { near: number; far: number };
+  /** Candidates placed (on the workers: appended), and tested, this update. */
+  placed: number;
+  tested: number;
+  /** Squares in view still short of the blades their nearest point keeps (waiting or being placed). */
+  pending: number;
+  /** Blades kept by all squares. */
+  cached: number;
+  /** Workers placing the blades (0: the main thread does, within `budgetMs`), and their jobs in flight. */
+  workers: number;
+  jobs: number;
+  /** Main-thread milliseconds of the update, and of its placing (or appending the workers' blades). */
+  ms: number;
+  placeMs: number;
+  /**
+   * The share of its blades each list keeps over its cap (twice `GrassView.maxBlades` drawn): 1
+   * under it; below, the list thins evenly and widens its blades, as a lower `density` would.
+   */
+  thin: { near: number; far: number };
+}
+
+/** A `GrassField`'s options. */
+export interface GrassFieldOptions {
+  species?: readonly Partial<GrassSpeciesParams>[];
+  view?: GrassViewParams;
+  /** Main-thread milliseconds each `update` may spend placing (without workers) or appending blades; 4. */
+  budgetMs?: number;
+  /** Module workers placing the blades: by default a quarter of the cores, 1 to 4; 0 places them on the main thread. */
+  workers?: number;
+}
+
+/** The uniforms a field's two materials share. */
+export interface GrassUniforms {
+  grassSpecies: { value: Vector4[] };
+  grassView: { value: Vector4 };
+  grassPlanes: { value: Vector4[] };
+  grassPixel: { value: number };
+  reflectance: { value: number };
+}
+
+/** A field's material: lit by `Lighting` like a LitMaterial. */
+type GrassMaterial = ShaderMaterial & { usesLighting?: boolean; isGrassMaterial?: boolean };
+
+/** A page of a square's blades: an instanced mesh over arrays that never grow. */
+interface Page {
+  first: number;
+  count: number;
+  capacity: number;
+  root: Float32Array;
+  data: Uint32Array;
+  wind: Uint32Array;
+  mesh: Mesh<InstancedBufferGeometry, ShaderMaterial>;
+}
+
+/** A placement worker and its jobs in flight. */
+interface Slot {
+  worker: Worker;
+  busy: number;
+}
+
+/** A square's band in a worker's job. */
+interface JobSquare {
+  square: Square;
+  epoch: number;
+  from: number;
+  to: number;
+}
+
+/** A job in flight on a worker. */
+interface Job {
+  squares: JobSquare[];
+  slot: Slot;
+  cancelled: boolean;
+}
+
+/** A band a worker placed, waiting to be appended. */
+interface Received {
+  square: Square;
+  epoch: number;
+  to: number;
+  band: PlacedBand;
+}
+
+/** The main thread's placing job. */
+interface MainJob {
+  square: Square;
+  target: number;
+  k: number;
+  at: PlaceCursor;
+}
 
 // ------------------------------------------------------------------------------------ shaders
 // The blade vertex: grass_place.wgsl's shaping for this frame, then grass.wgsl's blade, lit by
 // litLighting with this vertex's values as its inputs.
-export const grassVertex = /* glsl */ `
+export const grassVertex: string = /* glsl */ `
 ${litPrelude}
 // litLighting's inputs, per blade vertex.
 vec3 vWorld;
@@ -381,7 +493,7 @@ void main() {
 }
 `;
 
-export const grassFragment = /* glsl */ `
+export const grassFragment: string = /* glsl */ `
 in vec3 vRadiance;
 layout(location = 0) out highp vec4 fragColor;
 void main() {
@@ -393,14 +505,14 @@ void main() {
 // strips; each vertex's index in its blade in position.x.
 const NEAR_VERTICES = 15;
 const FAR_VERTICES = 7;
-const strip = (n) => Array.from({ length: n - 2 }, (_, k) => [k, k + 1, k + 2]).flat();
+const strip = (n: number) => Array.from({ length: n - 2 }, (_, k) => [k, k + 1, k + 2]).flat();
 const BLADE_INDICES = new Uint16Array([...strip(NEAR_VERTICES), ...strip(FAR_VERTICES)]);
 const NEAR_INDICES = (NEAR_VERTICES - 2) * 3;
 const FAR_INDICES = (FAR_VERTICES - 2) * 3;
 const BLADE_POSITIONS = new Float32Array(Array.from({ length: NEAR_VERTICES }, (_, i) => [i, 0, 0]).flat());
 
-function grassMaterial(segments, uniforms) {
-  const m = new ShaderMaterial({
+function grassMaterial(segments: number, uniforms: { [uniform: string]: IUniform }): ShaderMaterial {
+  const m: GrassMaterial = new ShaderMaterial({
     glslVersion: GLSL3,
     vertexShader: grassVertex,
     fragmentShader: grassFragment,
@@ -441,7 +553,28 @@ function defaultWorkers() {
 
 /** One 8 m square of a tile: its cached candidates, sorted by share, and their instanced mesh. */
 class Square {
-  constructor(tile, id, part, index) {
+  declare tile: ResolvedTile;
+  declare part: TilePart;
+  declare tileId: number;
+  declare index: number;
+  declare key: number;
+  declare cached: number;
+  declare placing: number;
+  declare job: number;
+  declare bands: number;
+  declare epoch: number;
+  declare count: number;
+  declare pages: Page[];
+  declare memo: (SquareMemo | undefined)[];
+  declare seen: number;
+  declare grows: boolean;
+  declare perRank: number;
+  declare nearest: number;
+  declare threshold: number;
+  declare priority: number;
+  declare drawn: number;
+
+  constructor(tile: ResolvedTile, id: number, part: TilePart, index: number) {
     this.tile = tile;
     this.part = part;
     // The tile's handle, and the square's key in the workers (its tile's handle × 16 + its part).
@@ -474,7 +607,7 @@ class Square {
   }
 }
 
-const byPriority = (a, b) => a.priority - b.priority;
+const byPriority = (a: Square, b: Square) => a.priority - b.priority;
 
 /**
  * Procedural grass (render-engine `World::set_grass_species`, `World::add_grass_tile`,
@@ -484,6 +617,19 @@ const byPriority = (a, b) => a.priority - b.priority;
  * is ignored), and call `update(camera, height)` each frame before `lighting.render`.
  */
 export class GrassField extends Group {
+  declare readonly isGrassField: true;
+  /** How far and how dense (`GrassView`-shaped); may change between frames. */
+  declare view: GrassViewParams;
+  /** Main-thread milliseconds each `update` may spend placing or appending blades (at least one square). */
+  declare budgetMs: number;
+  /** Frames a square out of view keeps its blades before they are freed. */
+  declare keepFrames: number;
+  /** What the last `update` did. */
+  declare work: GrassWork;
+  declare readonly uniforms: GrassUniforms;
+  declare readonly nearMaterial: ShaderMaterial;
+  declare readonly farMaterial: ShaderMaterial;
+
   /**
    * @param {{ species?: object[], view?: object, budgetMs?: number, workers?: number }} options
    * `species` (up to four, `GrassSpecies`-shaped), `view` (`GrassView.HIGH` by default),
@@ -492,7 +638,7 @@ export class GrassField extends Group {
    * main-thread time each `update` may spend placing blades (without workers) or appending the
    * workers' (squares come in nearest and ahead first; the rest wait).
    */
-  constructor({ species = [], view = GrassView.HIGH, budgetMs = 4, workers = defaultWorkers() } = {}) {
+  constructor({ species = [], view = GrassView.HIGH, budgetMs = 4, workers = defaultWorkers() }: GrassFieldOptions = {}) {
     super();
     this.isGrassField = true;
     /** How far and how dense (`GrassView`-shaped); may change between frames. */
@@ -529,36 +675,36 @@ export class GrassField extends Group {
     this.setSpecies(species);
   }
 
-  #species;
-  #rawSpecies;
-  #tiles;
-  #next;
-  #frame;
+  #species: SpeciesParams[];
+  #rawSpecies: GrassSpeciesParams[];
+  #tiles: Map<number, { t: ResolvedTile; squares: Square[] }>;
+  #next: number;
+  #frame: number;
   // The main thread's placing (without workers): the square being placed, the candidates it
   // placed so far, and how many candidates this update tested.
-  #job = null;
+  #job: MainJob | null = null;
   #candidates = new Candidates();
   #tested = 0;
   // The workers: requested, then null (not started), their slots (`{ worker, busy }`) or false (the
   // main thread places); jobs in flight by id; bands received, to append in order; the squares in
   // view by priority (the queue the workers take from between updates); `settled` promises.
-  #workerCount;
-  #pool = null;
-  #jobs = new Map();
+  #workerCount: number;
+  #pool: Slot[] | false | null = null;
+  #jobs = new Map<number, Job>();
   #nextJob = 1;
-  #received = [];
-  #queue = [];
-  #waiters = [];
+  #received: Received[] = [];
+  #queue: Square[] = [];
+  #waiters: (() => void)[] = [];
   #frustum = new Frustum();
   #planes = new Float64Array(24);
-  #inView = [];
+  #inView: Square[] = [];
   #clip = new Matrix4();
   #eye = new Vector3();
   #forward = new Vector3();
-  #lastEye = null;
+  #lastEye: number[] | null = null;
 
   /** The species (up to four, `GrassSpecies`-shaped); every square places its blades again. */
-  setSpecies(species) {
+  setSpecies(species: readonly Partial<GrassSpeciesParams>[]): void {
     if (species.length > MAX_GRASS_SPECIES) throw new Error(`a grass field has at most ${MAX_GRASS_SPECIES} species`);
     this.#species = species.map((s, i) => speciesParams(s, i));
     this.#rawSpecies = this.#species.map((s) => s.raw);
@@ -584,7 +730,7 @@ export class GrassField extends Group {
   }
 
   /** Whether a species grows on `square`, and its candidates per unit of share at full coverage. */
-  #measure(square) {
+  #measure(square: Square) {
     const p = square.part;
     const area = (p.max[0] - p.min[0]) * (p.max[1] - p.min[1]);
     square.grows = this.#species.some((s) => p.maxCoverage[s.index] > 0);
@@ -597,7 +743,7 @@ export class GrassField extends Group {
    * bytes, one channel per species; `split` the terrain's diagonal, `TileSplit`; tiles may differ in
    * `samples`, as a chunk's levels of detail do, #308). Returns its handle for `removeTile`.
    */
-  addTile(tile) {
+  addTile(tile: GrassTile): number {
     const t = resolveTile(tile);
     const handle = this.#next++;
     const squares = tileParts(t).map((part, i) => new Square(t, handle, part, i));
@@ -608,7 +754,7 @@ export class GrassField extends Group {
   }
 
   /** Removes a tile added by `addTile`, freeing its blades. */
-  removeTile(handle) {
+  removeTile(handle: number): void {
     const tile = this.#tiles.get(handle);
     if (!tile) return;
     for (const square of tile.squares) {
@@ -627,7 +773,7 @@ export class GrassField extends Group {
    * (or places them itself within `budgetMs`, without workers), queues what the squares in view
    * still need (nearest and ahead first) and sets what each draws.
    */
-  update(camera, height) {
+  update(camera: Camera, height: number): void {
     const start = performance.now();
     const frame = ++this.#frame;
     const view = this.view;
@@ -643,7 +789,7 @@ export class GrassField extends Group {
     this.uniforms.grassView.value.set(view.near, view.distance, view.density, view.lodDistance);
     this.uniforms.grassPixel.value = 2 / (camera.projectionMatrix.elements[5] * Math.max(height, 1));
     const tallest = this.#species.reduce((m, s) => Math.max(m, s.raw.height[1]), 0);
-    const work = { squares: 0, drawn: 0, blades: { near: 0, far: 0 }, placed: 0, tested: 0, pending: 0, cached: 0, workers: 0, jobs: 0, ms: 0, placeMs: 0, thin: { near: 1, far: 1 } };
+    const work: GrassWork = { squares: 0, drawn: 0, blades: { near: 0, far: 0 }, placed: 0, tested: 0, pending: 0, cached: 0, workers: 0, jobs: 0, ms: 0, placeMs: 0, thin: { near: 1, far: 1 } };
     const [ex, ey, ez] = eye;
     // The heading on the ground: where the camera went since the last update, else where it looks.
     const forward = camera.getWorldDirection(this.#forward);
@@ -784,9 +930,9 @@ export class GrassField extends Group {
    * need (the next `update` appends and draws it); at once without workers, where `update` places
    * within its budget. For tests, captures and benchmarks.
    */
-  settled() {
+  settled(): Promise<void> {
     if (this.#isSettled()) return Promise.resolve();
-    return new Promise((resolve) => this.#waiters.push(resolve));
+    return new Promise<void>((resolve) => this.#waiters.push(resolve));
   }
 
   #isSettled() {
@@ -810,32 +956,32 @@ export class GrassField extends Group {
       this.#pool = false;
       return;
     }
-    const pool = [];
+    const pool: Slot[] = [];
     this.#pool = pool;
     try {
       for (let i = 0; i < this.#workerCount; i++) {
         // Written out so bundlers (Vite) see the worker and bundle it with its imports.
         const worker = new Worker(new URL('./grass-worker.js', import.meta.url), { type: 'module' });
-        const slot = { worker, busy: 0 };
+        const slot: Slot = { worker, busy: 0 };
         pool.push(slot);
-        worker.onmessage = (e) => this.#onPlaced(slot, e.data);
+        worker.onmessage = (e: MessageEvent<GrassWorkerReply>) => this.#onPlaced(slot, e.data);
         worker.onerror = (e) => this.#fail(e.message || 'the worker failed to load');
         worker.onmessageerror = () => this.#fail('a message could not be read');
         worker.postMessage({ type: 'species', species: this.#rawSpecies });
         for (const [handle, { t }] of this.#tiles) this.#sendTile(slot, handle, t);
       }
     } catch (error) {
-      this.#fail(error.message);
+      this.#fail((error as Error).message);
     }
   }
 
   /** Sends a worker its own copy of a tile, transferred. */
-  #sendTile(slot, handle, t) {
+  #sendTile(slot: Slot, handle: number, t: ResolvedTile) {
     const tile = { ...t, heights: t.heights.slice(), coverage: t.coverage.slice() };
-    slot.worker.postMessage({ type: 'tile', id: handle, tile }, [tile.heights.buffer, tile.coverage.buffer]);
+    slot.worker.postMessage({ type: 'tile', id: handle, tile } satisfies GrassWorkerRequest, [tile.heights.buffer, tile.coverage.buffer]);
   }
 
-  #broadcast(message) {
+  #broadcast(message: GrassWorkerRequest) {
     if (this.#pool) for (const slot of this.#pool) slot.worker.postMessage(message);
   }
 
@@ -850,12 +996,12 @@ export class GrassField extends Group {
     const queue = this.#queue;
     let i = 0;
     for (;;) {
-      let slot = null;
+      let slot: Slot | null = null;
       for (const w of pool) if (w.busy < WORKER_DEPTH && (!slot || w.busy < slot.busy)) slot = w;
       if (!slot) return;
       const id = this.#nextJob;
-      const squares = [];
-      const message = [];
+      const squares: JobSquare[] = [];
+      const message: { tile: number; part: number; square: number; from: number; to: number }[] = [];
       let blades = 0;
       for (; i < queue.length && blades < WORKER_BAND && squares.length < WORKER_SQUARES; i++) {
         const s = queue[i];
@@ -879,7 +1025,7 @@ export class GrassField extends Group {
   }
 
   /** A worker's answer: bands placed (kept to append at the next update) or a job cancelled. */
-  #onPlaced(slot, m) {
+  #onPlaced(slot: Slot, m: GrassWorkerReply) {
     const job = this.#jobs.get(m.job);
     if (!job) return;
     this.#jobs.delete(m.job);
@@ -899,7 +1045,7 @@ export class GrassField extends Group {
   }
 
   /** The workers failed (a bundler that left the worker out, say): the main thread places from now on. */
-  #fail(reason) {
+  #fail(reason: string) {
     if (this.#pool === false) return;
     console.warn(`GrassField: placing on the main thread (${reason})`);
     if (this.#pool) for (const slot of this.#pool) slot.worker.terminate();
@@ -917,7 +1063,7 @@ export class GrassField extends Group {
   }
 
   /** Appends the bands received, in order, until `deadline` (at least one). */
-  #append(deadline, work) {
+  #append(deadline: number, work: GrassWork) {
     const received = this.#received;
     let i = 0;
     for (; i < received.length; i++) {
@@ -944,15 +1090,15 @@ export class GrassField extends Group {
    * Runs the placing job (a square's candidates with shares above what it has, up to the job's
    * target) until `deadline`: when it finishes, the blades it placed; otherwise -1.
    */
-  #place(deadline) {
-    const job = this.#job;
+  #place(deadline: number) {
+    const job = this.#job!;
     const square = job.square;
     for (; job.k < this.#species.length; job.k++, job.at.level = 0, job.at.row = null) {
       const sp = this.#species[job.k];
       if (square.part.maxCoverage[sp.index] === 0) continue;
       square.memo[sp.index] ??= squareMemo(square.part, sp);
       const before = job.at.tested;
-      const done = placeSquare(square.tile, square.part, sp, square.memo[sp.index], square.cached, job.target, this.#candidates, job.at, deadline);
+      const done = placeSquare(square.tile, square.part, sp, square.memo[sp.index]!, square.cached, job.target, this.#candidates, job.at, deadline);
       this.#tested += job.at.tested - before;
       if (!done) return -1;
     }
@@ -973,14 +1119,14 @@ export class GrassField extends Group {
    * its blades per share so far (between `MIN_PAGE` and 4× what it will have), so a square filling
    * in band by band has a page or a few, and uploads its blades about once.
    */
-  #reserve(square, count, to) {
+  #reserve(square: Square, count: number, to: number) {
     const last = square.pages.at(-1);
     if (last && last.capacity - last.count >= count) return last;
     const total = square.count + count;
     const expected = (total / Math.max(to, 1e-6)) * Math.min(1, 2 * square.threshold) * 1.1;
     const capacity = Math.ceil(Math.max(MIN_PAGE, count, Math.min(expected, 4 * total) - square.count));
     const geometry = new InstancedBufferGeometry();
-    const page = {
+    const page: Page = {
       first: square.count,
       count: 0,
       capacity,
@@ -1006,38 +1152,38 @@ export class GrassField extends Group {
   }
 
   /** `page` of `square` has `count` new blades at its end: count them and upload them. */
-  #uploaded(square, page, count) {
+  #uploaded(square: Square, page: Page, count: number) {
     const first = page.count;
     page.count += count;
     square.count += count;
-    const { grassRoot, grassData, grassWind } = page.mesh.geometry.attributes;
+    const { grassRoot, grassData, grassWind } = page.mesh.geometry.attributes as Record<string, BufferAttribute>;
     for (const [a, size] of [
       [grassRoot, 4],
       [grassData, 4],
       [grassWind, 1],
-    ]) {
+    ] as [BufferAttribute, number][]) {
       a.addUpdateRange(first * size, count * size);
       a.needsUpdate = true;
     }
   }
 
   /** Keeps only `square`'s candidates with shares up to `threshold`, freeing the pages beyond. */
-  #truncate(square, threshold) {
+  #truncate(square: Square, threshold: number) {
     const count = drawnCount(square, threshold);
-    while (square.pages.length > 0 && square.pages.at(-1).first >= count) this.#drop(square.pages.pop());
+    while (square.pages.length > 0 && square.pages.at(-1)!.first >= count) this.#drop(square.pages.pop()!);
     const last = square.pages.at(-1);
     if (last) last.count = Math.min(last.count, count - last.first);
     square.count = count;
     square.cached = square.placing = threshold;
   }
 
-  #drop(page) {
+  #drop(page: Page) {
     page.mesh.geometry.dispose();
     this.remove(page.mesh);
   }
 
   /** Frees `square`'s blades and meshes; it places them again when it comes into view. */
-  #release(square) {
+  #release(square: Square) {
     if (this.#job?.square === square) this.#job = null;
     for (const page of square.pages) this.#drop(page);
     square.pages = [];
@@ -1051,7 +1197,7 @@ export class GrassField extends Group {
   }
 
   /** Frees every square's blades, the workers and the field's materials. */
-  dispose() {
+  override dispose(): void {
     for (const { squares } of this.#tiles.values()) for (const s of squares) this.#release(s);
     this.#tiles.clear();
     if (this.#pool) for (const slot of this.#pool) slot.worker.terminate();
@@ -1066,7 +1212,7 @@ export class GrassField extends Group {
 }
 
 /** How many of `square`'s blades (over its pages, in share order) have share ≤ `threshold`. */
-function drawnCount(square, threshold) {
+function drawnCount(square: Square, threshold: number) {
   for (const page of square.pages) {
     if (page.count > 0 && !(page.root[(page.count - 1) * 4 + 3] <= threshold)) return page.first + upperBound(page.root, page.count, threshold);
   }
@@ -1074,7 +1220,7 @@ function drawnCount(square, threshold) {
 }
 
 /** How many of a square's `count` blades (share in `root`'s w, sorted) have share ≤ `threshold`. */
-function upperBound(root, count, threshold) {
+function upperBound(root: Float32Array, count: number, threshold: number) {
   let [lo, hi] = [0, count];
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;

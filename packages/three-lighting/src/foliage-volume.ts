@@ -7,12 +7,52 @@
 
 import { Vector4 } from 'three';
 
+/** Three numbers: a point, half-axes or a colour. */
+type Triple = readonly number[];
+
+/**
+ * A crown's volume (render-engine `FoliageVolume`, #342): the ellipsoid a tree's or bush's leaves
+ * fill, in the object's (or instance's) frame, and how it shades the leaves in it.
+ */
+export interface FoliageVolume {
+  /** The ellipsoid's centre in the object's frame (m). */
+  centre: Triple;
+  /** Its half-axes along the object's x, y and z (m). */
+  radii: Triple;
+  /** The share of the crown's normal in the shading normal at the camera, 0 to 1. */
+  nearShare: number;
+  /** Its share from `far` metres on, 0 to 1. */
+  farShare: number;
+  /** The distance (m) at which the share reaches `farShare`. */
+  far: number;
+  /** The share of the indirect light lost at the crown's centre, 0 to 1; none at its shell. */
+  interiorShade: number;
+  /** The sunlight's optical depth per radius of crown it crosses. */
+  density: number;
+  /** The share of that optical depth the sunlit front takes, 0 to 1 (the transmitted light takes all of it). */
+  selfShadow: number;
+  /** The leaf sheen's reflectance, linear RGB, times the leaf's hue (zero: none). */
+  sheen: Triple;
+  /** The leaf sheen's perceptual roughness. */
+  sheenRoughness: number;
+}
+
+/** A LitMaterial's `foliageVolume`: its ellipsoid and any of `CROWN_DEFAULTS`' fields. */
+export type FoliageVolumeOptions = Partial<FoliageVolume> & Pick<FoliageVolume, 'centre' | 'radii'>;
+
+/** A crown volume resolved for a LitMaterial (`resolveFoliageVolume`). */
+export interface ResolvedFoliageVolume {
+  volume: Readonly<FoliageVolume> | null;
+  defines: Record<string, string>;
+  uniforms: { foliageVolume?: { value: Vector4[] } };
+}
+
 /**
  * A crown's defaults besides its ellipsoid (render-engine `FoliageVolume::crown`): crown normals
  * from 0.15 at the camera to 0.9 from 40 m, interior shade to half, an optical depth of 1.6 per
  * radius, 0.15 of it on the sunlit front, a faint pale green sheen.
  */
-export const CROWN_DEFAULTS = Object.freeze({
+export const CROWN_DEFAULTS: Readonly<Omit<FoliageVolume, 'centre' | 'radii'>> = Object.freeze({
   nearShare: 0.15,
   farShare: 0.9,
   far: 40,
@@ -24,45 +64,45 @@ export const CROWN_DEFAULTS = Object.freeze({
 });
 
 /** A crown centred at `centre` with half-axes `radii` (object frame, m), with the defaults (render-engine `FoliageVolume::crown`). */
-export function crownVolume(centre, radii) {
+export function crownVolume(centre: Triple, radii: Triple): FoliageVolume {
   return { ...CROWN_DEFAULTS, centre: [...centre], radii: [...radii], sheen: [...CROWN_DEFAULTS.sheen] };
 }
 
 /** The crown inscribed in the box `min`..`max` (object frame): a kit piece's leaves' bounds (render-engine `FoliageVolume::from_bounds`). */
-export function crownFromBounds(min, max) {
+export function crownFromBounds(min: Triple, max: Triple): FoliageVolume {
   return crownVolume(
     min.map((v, i) => (v + max[i]) / 2),
     min.map((v, i) => Math.max((max[i] - v) / 2, 1e-3)),
   );
 }
 
-const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
-const smoothstep = (e0, e1, x) => {
+const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
+const smoothstep = (e0: number, e1: number, x: number) => {
   if (!(e1 > e0)) return x < e0 ? 0 : 1;
   const t = clamp((x - e0) / (e1 - e0), 0, 1);
   return t * t * (3 - 2 * t);
 };
-const radiiOf = (v) => v.radii.map((r) => Math.max(r, 1e-3));
-const unit = (v, local) => {
+const radiiOf = (v: FoliageVolume) => v.radii.map((r) => Math.max(r, 1e-3));
+const unit = (v: FoliageVolume, local: Triple) => {
   const r = radiiOf(v);
   return local.map((p, i) => (p - v.centre[i]) / r[i]);
 };
-const length = (a) => Math.hypot(...a);
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const length = (a: Triple) => Math.hypot(...a);
+const dot = (a: Triple, b: Triple) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 /** The crown's outward normal at `local` (object frame; not normalised), render-engine `FoliageVolume::gradient`. */
-export function crownGradient(volume, local) {
+export function crownGradient(volume: FoliageVolume, local: Triple): number[] {
   const r = radiiOf(volume);
   return unit(volume, local).map((q, i) => q / r[i]);
 }
 
 /** How deep `local` lies in the crown, 0 at its shell (and outside) to 1 at its centre (`FoliageVolume::depth`). */
-export function crownDepth(volume, local) {
+export function crownDepth(volume: FoliageVolume, local: Triple): number {
   return clamp(1 - length(unit(volume, local)), 0, 1);
 }
 
 /** The crown normal's share at `local` seen from `distance` metres (`FoliageVolume::share`). */
-export function crownShare(volume, distance, local) {
+export function crownShare(volume: FoliageVolume, distance: number, local: Triple): number {
   const share = volume.nearShare + (volume.farShare - volume.nearShare) * smoothstep(0, volume.far, distance);
   return share * (1 - smoothstep(1.2, 1.8, length(unit(volume, local))));
 }
@@ -71,7 +111,7 @@ export function crownShare(volume, distance, local) {
  * How far, in radii, light from `towardsLight` (object frame) crosses the crown before it reaches
  * `local` (`FoliageVolume::light_path`).
  */
-export function crownLightPath(volume, local, towardsLight) {
+export function crownLightPath(volume: FoliageVolume, local: Triple, towardsLight: Triple): number {
   const q = unit(volume, local);
   const r = radiiOf(volume);
   const d0 = towardsLight.map((v, i) => v / r[i]);
@@ -91,7 +131,7 @@ export function crownLightPath(volume, local, towardsLight) {
  * it: `{ volume, defines, uniforms }`, volume null without one (or on an unlit material). `volume`
  * takes `{ centre, radii }` and any of `CROWN_DEFAULTS`' fields.
  */
-export function resolveFoliageVolume(volume, unlit = false) {
+export function resolveFoliageVolume(volume: FoliageVolumeOptions | null | undefined, unlit = false): ResolvedFoliageVolume {
   if (!volume || unlit) return { volume: null, defines: {}, uniforms: {} };
   if (!volume.centre || !volume.radii) throw new Error('foliageVolume needs its centre and radii');
   const v = Object.freeze({ ...CROWN_DEFAULTS, ...volume, centre: [...volume.centre], radii: [...volume.radii], sheen: [...(volume.sheen ?? CROWN_DEFAULTS.sheen)] });
@@ -101,10 +141,10 @@ export function resolveFoliageVolume(volume, unlit = false) {
     uniforms: {
       foliageVolume: {
         value: [
-          new Vector4(...v.centre, clamp(v.nearShare, 0, 1)),
-          new Vector4(...v.radii.map((r) => Math.max(r, 1e-3)), clamp(v.farShare, 0, 1)),
+          new Vector4(...(v.centre as [number, number, number]), clamp(v.nearShare, 0, 1)),
+          new Vector4(...(v.radii.map((r) => Math.max(r, 1e-3)) as [number, number, number]), clamp(v.farShare, 0, 1)),
           new Vector4(Math.max(v.far, 1e-3), clamp(v.interiorShade, 0, 1), Math.max(v.density, 0), clamp(v.selfShadow, 0, 1)),
-          new Vector4(...v.sheen.map((c) => Math.max(c, 0)), clamp(v.sheenRoughness, 0, 1)),
+          new Vector4(...(v.sheen.map((c) => Math.max(c, 0)) as [number, number, number]), clamp(v.sheenRoughness, 0, 1)),
         ],
       },
     },
@@ -112,7 +152,7 @@ export function resolveFoliageVolume(volume, unlit = false) {
 }
 
 /** The vertex stage's part: the object's frame and the position in it, as the fragment needs them. */
-export const foliageVolumeVertexDeclarations = /* glsl */ `
+export const foliageVolumeVertexDeclarations: string = /* glsl */ `
 #ifdef LIT_FOLIAGE_VOLUME
 // The crown's frame (#342): the object's normal matrix and the (wind-moved) position in it.
 flat out mat3 vVolumeFrame;
@@ -121,7 +161,7 @@ out vec3 vVolumeLocal;
 `;
 
 /** In the vertex stage's main, once `world` holds the wind-moved world position. */
-export const foliageVolumeVertexMain = /* glsl */ `
+export const foliageVolumeVertexMain: string = /* glsl */ `
 #ifdef LIT_FOLIAGE_VOLUME
     mat4 volumeObject = litObjectMatrix();
     vVolumeFrame = inverseTranspose3x3(mat3(volumeObject));
@@ -130,7 +170,7 @@ export const foliageVolumeVertexMain = /* glsl */ `
 `;
 
 /** The fragment's inputs and the material's uniforms (with `litMaterialUniforms`). */
-export const foliageVolumeUniforms = /* glsl */ `
+export const foliageVolumeUniforms: string = /* glsl */ `
 #ifdef LIT_FOLIAGE_VOLUME
 flat in mat3 vVolumeFrame;
 in vec3 vVolumeLocal;
@@ -146,7 +186,7 @@ vec3 litVolumeNormal = vec3(0.0, 1.0, 0.0);
 `;
 
 /** render-engine `foliage_volume`: the shading normal under the crown, and its light for litRadiance. */
-export const foliageVolumeShading = /* glsl */ `
+export const foliageVolumeShading: string = /* glsl */ `
 #ifdef LIT_FOLIAGE_VOLUME
 // How far, in radii, light from towardsLight (world, unit) crosses the crown before it reaches q.
 float foliageVolumePath(vec3 q, vec3 towardsLight) {

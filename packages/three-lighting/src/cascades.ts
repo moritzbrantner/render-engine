@@ -5,8 +5,52 @@
 
 const f = Math.fround;
 
+export type Vec3 = [number, number, number];
+export type Vec4 = [number, number, number, number];
+
+/** Bevy `CascadeShadowConfigBuilder` and the sun's shadow biases. */
+export interface SunShadows {
+  numCascades: number;
+  minDistance: number;
+  firstCascadeFarBound: number;
+  maxDistance: number;
+  overlapProportion: number;
+  /** World-space offset towards the light (m). */
+  depthBias: number;
+  /** Offset along the surface normal, in shadow texels. */
+  normalBias: number;
+}
+
+/** One fitted sun cascade (`fitCascade`). */
+export interface Cascade {
+  clipFromWorld: number[];
+  cascadeFromWorld: number[];
+  texelSize: number;
+  diameter: number;
+  depthRange: number;
+}
+
+/** One of a frame's sun cascades (`StaggeredCascades.update`); `redraw` false keeps an earlier frame's map. */
+export type FrameCascade = Cascade & { far: number; redraw: boolean };
+
+/** What `StaggeredCascades.update` fits a frame's cascades to. */
+export interface CascadeFrame {
+  shadows: SunShadows;
+  mapSize: number;
+  sunDirection: readonly number[];
+  fovY: number;
+  aspect: number;
+  /** Column-major camera world matrix. */
+  worldFromView: readonly number[];
+  intervals?: readonly number[];
+  scene?: unknown;
+  peek?: boolean;
+}
+
+type KeptCascade = FrameCascade & { sun: number[] };
+
 /** Bevy `CascadeShadowConfigBuilder` defaults. */
-export const DEFAULT_SUN_SHADOWS = Object.freeze({
+export const DEFAULT_SUN_SHADOWS: Readonly<SunShadows> = Object.freeze({
   numCascades: 4,
   minDistance: 0.1,
   firstCascadeFarBound: 10.0,
@@ -17,12 +61,12 @@ export const DEFAULT_SUN_SHADOWS = Object.freeze({
 });
 
 /** One cascade covering `minDistance..maxDistance`. */
-export function singleCascade(maxDistance) {
+export function singleCascade(maxDistance: number): SunShadows {
   return { ...DEFAULT_SUN_SHADOWS, numCascades: 1, maxDistance };
 }
 
 /** Far bound of each cascade (Bevy `calculate_cascade_bounds`). */
-export function farBounds(s) {
+export function farBounds(s: SunShadows): number[] {
   if (s.numCascades < 1 || s.numCascades > 4) throw new Error(`numCascades must be 1..=4, was ${s.numCascades}`);
   if (s.numCascades === 1) return [f(s.maxDistance)];
   const base = f(Math.pow(f(s.maxDistance / s.firstCascadeFarBound), f(1 / (s.numCascades - 1))));
@@ -30,27 +74,27 @@ export function farBounds(s) {
 }
 
 /** `[near, far]` view distances of each cascade. */
-export function cascadeRanges(s) {
+export function cascadeRanges(s: SunShadows): [number, number][] {
   const far = farBounds(s);
-  return far.map((fb, i) => [i === 0 ? f(s.minDistance) : f(f(1 - s.overlapProportion) * far[i - 1]), fb]);
+  return far.map((fb, i): [number, number] => [i === 0 ? f(s.minDistance) : f(f(1 - s.overlapProportion) * far[i - 1]), fb]);
 }
 
-const v3 = (x, y, z) => [f(x), f(y), f(z)];
-const sub = (a, b) => v3(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-const dot = (a, b) => f(f(f(a[0] * b[0]) + f(a[1] * b[1])) + f(a[2] * b[2]));
-const cross = (a, b) => v3(
+const v3 = (x: number, y: number, z: number): number[] => [f(x), f(y), f(z)];
+const sub = (a: readonly number[], b: readonly number[]) => v3(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const dot = (a: readonly number[], b: readonly number[]) => f(f(f(a[0] * b[0]) + f(a[1] * b[1])) + f(a[2] * b[2]));
+const cross = (a: readonly number[], b: readonly number[]) => v3(
   f(a[1] * b[2]) - f(a[2] * b[1]),
   f(a[2] * b[0]) - f(a[0] * b[2]),
   f(a[0] * b[1]) - f(a[1] * b[0]),
 );
-const normalize = (a) => {
+const normalize = (a: readonly number[]) => {
   const inv = f(1 / f(Math.sqrt(dot(a, a))));
   return v3(a[0] * inv, a[1] * inv, a[2] * inv);
 };
 
 // Column-major 4×4 (glam/three layout): m[c * 4 + r].
-function mul(a, b) {
-  const out = new Array(16);
+function mul(a: readonly number[], b: readonly number[]): number[] {
+  const out: number[] = new Array(16);
   for (let c = 0; c < 4; c++) {
     for (let r = 0; r < 4; r++) {
       // glam: a.x_axis * b.x + a.y_axis * b.y + a.z_axis * b.z + a.w_axis * b.w
@@ -64,7 +108,7 @@ function mul(a, b) {
   return out;
 }
 
-function transformPoint(m, p) {
+function transformPoint(m: readonly number[], p: readonly number[]): number[] {
   const out = [0, 1, 2].map((r) => {
     let s = f(m[r] * p[0]);
     s = f(s + f(m[4 + r] * p[1]));
@@ -75,9 +119,9 @@ function transformPoint(m, p) {
 }
 
 // The eight view-space corners of the frustum slice `near..far`, near ones first.
-function sliceCorners(near, far, fovY, aspect) {
+function sliceCorners(near: number, far: number, fovY: number, aspect: number): number[][] {
   const t = f(Math.tan(f(fovY * 0.5)));
-  const corners = [];
+  const corners: number[][] = [];
   for (const z of [-near, -far]) {
     const a = f(f(Math.abs(z)) * t);
     const ax = f(a * aspect);
@@ -92,9 +136,17 @@ function sliceCorners(near, far, fovY, aspect) {
  * diameter, rounded up to whole metres, so a camera that moves on stays inside it for a while
  * (`StaggeredCascades`); whole metres keep the texel size and its snapping stable.
  * @param {number[]} worldFromView column-major camera world matrix
- * @returns {{ clipFromWorld: number[], texelSize: number, cascadeFromWorld: number[], diameter: number, depthRange: number }}
  */
-export function fitCascade(near, far, mapSize, sunDirection, fovY, aspect, worldFromView, marginProportion = 0) {
+export function fitCascade(
+  near: number,
+  far: number,
+  mapSize: number,
+  sunDirection: readonly number[],
+  fovY: number,
+  aspect: number,
+  worldFromView: readonly number[],
+  marginProportion = 0,
+): Cascade {
   const back = normalize(v3(-sunDirection[0], -sunDirection[1], -sunDirection[2]));
   const right = normalize(cross([0, 1, 0], back));
   const up = cross(back, right);
@@ -157,7 +209,16 @@ export function fitCascade(near, far, mapSize, sunDirection, fovY, aspect, world
  * `marginTexels` of its texels to spare on every side: then every receiver in the slice, moved by
  * the normal and depth biases and sampled by the filter, still finds its texels in that map.
  */
-export function sliceInside(cascade, near, far, fovY, aspect, worldFromView, mapSize, marginTexels = 8) {
+export function sliceInside(
+  cascade: Cascade,
+  near: number,
+  far: number,
+  fovY: number,
+  aspect: number,
+  worldFromView: readonly number[],
+  mapSize: number,
+  marginTexels = 8,
+): boolean {
   const xy = 1 - (2 * marginTexels) / mapSize;
   const z = (marginTexels * cascade.texelSize) / cascade.depthRange;
   const m = cascade.clipFromWorld;
@@ -172,12 +233,12 @@ export function sliceInside(cascade, near, far, fovY, aspect, worldFromView, map
 }
 
 /** Share of a staggered cascade's diameter added on every side (`fitCascade`'s margin). */
-export const STAGGER_MARGIN = 0.05;
+export const STAGGER_MARGIN: number = 0.05;
 
 /** A kept cascade follows a sun that turned less than this since it was drawn (cos 0.5°). */
 const SUN_TURN_COS = Math.cos((0.5 * Math.PI) / 180);
 
-const unit = (d) => {
+const unit = (d: readonly number[]) => {
   const l = Math.hypot(d[0], d[1], d[2]);
   return [d[0] / l, d[1] / l, d[2] / l];
 };
@@ -192,13 +253,13 @@ const unit = (d) => {
  * with a margin (`STAGGER_MARGIN`); the others are Bevy's fit, drawn every frame.
  */
 export class StaggeredCascades {
-  #key = null;
-  #scene = null;
-  #kept = [];
+  #key: string | null = null;
+  #scene: unknown = null;
+  #kept: KeptCascade[] = [];
   #frame = 0;
 
   /** Forgets every kept cascade: the next frame redraws all. */
-  reset() {
+  reset(): void {
     this.#key = null;
     this.#kept = [];
   }
@@ -209,7 +270,7 @@ export class StaggeredCascades {
    * `scene` is any identity of what the maps hold. With `peek`, fresh fits that change nothing
    * kept and advance no frame (`Lighting.prepare`).
    */
-  update({ shadows, mapSize, sunDirection, fovY, aspect, worldFromView, intervals = [], scene = null, peek = false }) {
+  update({ shadows, mapSize, sunDirection, fovY, aspect, worldFromView, intervals = [], scene = null, peek = false }: CascadeFrame): FrameCascade[] {
     const ranges = cascadeRanges(shadows);
     if (peek) {
       return ranges.map(([near, far]) => ({ far, redraw: true, ...fitCascade(near, far, mapSize, sunDirection, fovY, aspect, worldFromView) }));
@@ -235,7 +296,7 @@ export class StaggeredCascades {
         return { ...kept, redraw: false };
       }
       const margin = n > 1 ? STAGGER_MARGIN : 0;
-      const cascade = { far, redraw: true, sun, ...fitCascade(near, far, mapSize, sunDirection, fovY, aspect, worldFromView, margin) };
+      const cascade: KeptCascade = { far, redraw: true, sun, ...fitCascade(near, far, mapSize, sunDirection, fovY, aspect, worldFromView, margin) };
       this.#kept[i] = cascade;
       return cascade;
     });

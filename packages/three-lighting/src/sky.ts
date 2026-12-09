@@ -61,13 +61,122 @@ import {
   skyViewFragment,
   transmittanceFragment,
 } from './sky-shaders.js';
+import type { Camera, IUniform, Object3D, RenderTargetOptions, ShaderMaterialParameters, Texture, WebGLRenderer } from 'three';
+
+type Vec3 = readonly [number, number, number];
+
+/**
+ * How far the inputs of the sky's LUTs may drift before they are drawn again
+ * (`Lighting.skyReuse`): the sun's or moon's turn (radians) and the camera's move (metres) for the
+ * sky-view LUT, and also the camera's turn (radians) for the aerial-view LUT. 0 redraws on any
+ * change.
+ */
+export interface SkyReuse {
+  lightTurn: number;
+  cameraMove: number;
+  cameraTurn: number;
+}
+
+/** A directional light as the sky passes take it: colour × illuminance, towards the light. */
+export interface SkyLight {
+  directionToLight: Vector3;
+  color: Vec3;
+  diskSize: number;
+  diskIntensity: number;
+}
+
+/** One frame's inputs to `SkyPasses.render`. */
+export interface SkyFrame {
+  groundAlbedo: Vec3;
+  /** The directional lights in Bevy's order. */
+  lights: readonly SkyLight[];
+  worldFromView: Matrix4;
+  clipFromView: Matrix4;
+  exposure: number;
+  /** Whether to filter the environment cubes. */
+  environment: boolean;
+  reuse?: SkyReuse;
+}
+
+// The inputs a sky-view or aerial-view LUT was drawn for.
+interface LutKey {
+  exact: number[];
+  directions: Vector3[];
+  position: Vector3;
+  rotation: number[] | null;
+}
+
+// The inputs the environment cubes were filtered for.
+interface EnvironmentInputs {
+  groundAlbedo: number[];
+  radius: number;
+  lights: { direction: Vector3; color: number[]; diskSize: number; diskIntensity: number }[];
+}
+
+// One pass of the aerial march.
+interface AerialPass {
+  first: number;
+  count: number;
+  from: WebGLRenderTarget;
+  framebuffer: WebGLFramebuffer | null;
+}
+
+// The aerial march's passes for one context's GL textures.
+interface AerialPasses {
+  gl: WebGL2RenderingContext;
+  textures: unknown[];
+  perPass: number;
+  passes: AerialPass[];
+  target: WebGLRenderTarget;
+}
+
+type Uniform<T> = IUniform<T>;
+
+/** The uniforms every sky pass shares. */
+export interface SkyUniforms {
+  [name: string]: IUniform;
+  groundAlbedo: Uniform<Vector3>;
+  worldToAtmosphere: Uniform<Matrix4>;
+  worldFromAtmosphere: Uniform<Matrix4>;
+  atmosphereFromWorld: Uniform<Matrix4>;
+  worldFromView: Uniform<Matrix4>;
+  viewFromClip: Uniform<Matrix4>;
+  viewPosition: Uniform<Vector3>;
+  viewExposure: Uniform<number>;
+  lightColor: Uniform<Vector4[]>;
+  lightDirection: Uniform<Vector4[]>;
+  lightDisk: Uniform<Vector4[]>;
+  lightCount: Uniform<number>;
+  mediumDensityLut: Uniform<DataTexture>;
+  mediumScatteringLut: Uniform<DataTexture>;
+  transmittanceLut: Uniform<Texture>;
+  multiscatteringLut: Uniform<Texture>;
+  skyViewLut: Uniform<Texture>;
+  aerialViewLut: Uniform<Texture>;
+}
+
+/** The sky passes' materials. */
+export interface SkyMaterials {
+  transmittance: ShaderMaterial;
+  multiscattering: ShaderMaterial;
+  skyView: ShaderMaterial;
+  aerialMarch: ShaderMaterial | null;
+  environment: ShaderMaterial;
+  downsample: ShaderMaterial;
+  copyLevel: ShaderMaterial;
+  copyFace: ShaderMaterial;
+  radiance: ShaderMaterial;
+  irradiance: ShaderMaterial;
+}
+
+type SkyMaterial = (fragmentShader: string, own?: Record<string, IUniform>, extra?: ShaderMaterialParameters) => ShaderMaterial;
 
 /** Bevy `Atmosphere::earth`: the planet centre this far below the world origin. */
 export const INNER_RADIUS = 6_360_000;
 export const OUTER_RADIUS = 6_460_000;
-const TRANSMITTANCE_SIZE = [256, 128];
-const MULTISCATTERING_SIZE = [32, 32];
-const SKY_VIEW_SIZE = [400, 200];
+const TRANSMITTANCE_SIZE: [number, number] = [256, 128];
+const MULTISCATTERING_SIZE: [number, number] = [32, 32];
+const SKY_VIEW_SIZE: [number, number] = [400, 200];
 const AERIAL_VIEW_SIZE = 32;
 /**
  * The most aerial-view slices one pass marches: one colour attachment each beside the two of the
@@ -96,21 +205,21 @@ const PHASE_RESOLUTION = 256;
  * absorption and scattering density per falloff parameter (two rows), and scattering × phase per
  * falloff and (non-linearly mapped) `neg_LdotV`.
  */
-function earthMedium() {
+function earthMedium(): { density: DataTexture; scattering: DataTexture } {
   const FRAC_4_PI = 0.25 / Math.PI;
   const FRAC_3_16_PI = 0.1875 / Math.PI;
   const terms = [
     {
       absorption: [0, 0, 0],
       scattering: [5.802e-6, 13.558e-6, 33.1e-6],
-      falloff: (p) => exponential(8 / 60, p),
-      phase: (x) => FRAC_3_16_PI * (1 + x * x),
+      falloff: (p: number) => exponential(8 / 60, p),
+      phase: (x: number) => FRAC_3_16_PI * (1 + x * x),
     },
     {
       absorption: [3.996e-6, 3.996e-6, 3.996e-6],
       scattering: [0.444e-6, 0.444e-6, 0.444e-6],
-      falloff: (p) => exponential(1.2 / 60, p),
-      phase: (x) => {
+      falloff: (p: number) => exponential(1.2 / 60, p),
+      phase: (x: number) => {
         const g = 0.8;
         const denom = 1 + g * g - 2 * g * x;
         return (FRAC_4_PI * (1 - g * g)) / (denom * Math.sqrt(denom));
@@ -119,11 +228,11 @@ function earthMedium() {
     {
       absorption: [0.65e-6, 1.881e-6, 0.085e-6],
       scattering: [0, 0, 0],
-      falloff: (p) => Math.max(1 - Math.abs(p - 0.75) / (0.5 * 0.3), 0),
+      falloff: (p: number) => Math.max(1 - Math.abs(p - 0.75) / (0.5 * 0.3), 0),
       phase: () => FRAC_4_PI,
     },
   ];
-  function exponential(scale, p) {
+  function exponential(scale: number, p: number): number {
     const s = -1 / scale;
     const expS = Math.exp(s);
     return (Math.exp((1 - p) * s) - expS) / (1 - expS);
@@ -153,7 +262,7 @@ function earthMedium() {
       for (let c = 0; c < 3; c++) scattering[rawI * 4 + c] += t.scattering[c] * k;
     }
   }
-  const texture = (data, height) => {
+  const texture = (data: Float32Array, height: number) => {
     const t = new DataTexture(data, n, height, RGBAFormat, FloatType);
     Object.assign(t, {
       minFilter: LinearFilter,
@@ -171,7 +280,7 @@ function earthMedium() {
 }
 
 /** Bevy's `AtmosphereSampler` (bilinear, clamped) on an Rgba16Float LUT. */
-const LUT = {
+const LUT: RenderTargetOptions = {
   type: HalfFloatType,
   format: RGBAFormat,
   minFilter: LinearFilter,
@@ -182,25 +291,25 @@ const LUT = {
 };
 
 /** A target whose texture has every mip level allocated, rendered level by level. */
-function mipmapped(target, levels) {
-  target.texture.mipmaps = Array.from({ length: levels }, () => ({}));
+function mipmapped<T extends { texture: Texture }>(target: T, levels: number): T {
+  target.texture.mipmaps = Array.from({ length: levels }, () => ({})) as Texture['mipmaps'];
   return target;
 }
 
 /** Whether a LUT drawn for the inputs `was` (null: not drawn) holds what `now` would draw. */
-function sameKey(was, now) {
+function sameKey(was: readonly number[] | null, now: readonly number[]): boolean {
   return was !== null && was.length === now.length && was.every((x, i) => x === now[i]);
 }
 
 /** No reuse beyond unchanged inputs (`Lighting.skyReuse`'s default). */
-export const NO_SKY_REUSE = Object.freeze({ lightTurn: 0, cameraMove: 0, cameraTurn: 0 });
+export const NO_SKY_REUSE: Readonly<SkyReuse> = Object.freeze({ lightTurn: 0, cameraMove: 0, cameraTurn: 0 });
 
 /**
  * Whether a sky-view or aerial-view LUT drawn for `was` (null: not drawn) stands for `now` under
  * `reuse`'s tolerances (`lightTurn` and `cameraTurn` in radians, `cameraMove` in metres). A
  * tolerance of 0 compares exactly, so the default keeps a LUT only for unchanged inputs.
  */
-function lutCurrent(was, now, reuse) {
+function lutCurrent(was: LutKey | null, now: LutKey, reuse: SkyReuse): boolean {
   if (was === null || !sameKey(was.exact, now.exact) || was.directions.length !== now.directions.length) return false;
   const turn = reuse.lightTurn > 0 ? Math.cos(reuse.lightTurn) : null;
   for (let i = 0; i < now.directions.length; i++) {
@@ -209,7 +318,7 @@ function lutCurrent(was, now, reuse) {
   }
   if (reuse.cameraMove > 0 ? was.position.distanceTo(now.position) > reuse.cameraMove : !was.position.equals(now.position)) return false;
   if (now.rotation === null) return true;
-  const [a, b] = [was.rotation, now.rotation];
+  const [a, b] = [was.rotation!, now.rotation];
   if (!(reuse.cameraTurn > 0)) return a.every((x, i) => x === b[i]);
   // The angle between two rotations: the trace of one times the other's transpose is 1 + 2 cos.
   let trace = 0;
@@ -218,7 +327,7 @@ function lutCurrent(was, now, reuse) {
 }
 
 /** Bevy `extract_atmosphere`: world to atmosphere space, the planet centre at the origin. */
-export function worldToAtmosphere() {
+export function worldToAtmosphere(): Matrix4 {
   return new Matrix4().makeTranslation(0, INNER_RADIUS, 0);
 }
 
@@ -227,6 +336,28 @@ export function worldToAtmosphere() {
  * for a frame; `composite` blends the sky into the HDR frame.
  */
 export class SkyPasses {
+  declare medium: { density: DataTexture; scattering: DataTexture };
+  declare transmittance: WebGLRenderTarget;
+  declare multiscattering: WebGLRenderTarget;
+  declare skyView: WebGLRenderTarget;
+  declare aerialView: WebGL3DRenderTarget;
+  declare aerialState: WebGLRenderTarget[];
+  declare source: WebGLArrayRenderTarget;
+  declare scratch: WebGLArrayRenderTarget;
+  declare specular: WebGLCubeRenderTarget;
+  declare diffuse: WebGLCubeRenderTarget;
+  declare atlas: WebGLRenderTarget;
+  declare uniforms: SkyUniforms;
+  declare materials: SkyMaterials;
+  declare compositeMaterial: ShaderMaterial;
+  declare compositeMesh: Mesh<BufferGeometry, ShaderMaterial>;
+  declare compositeCamera: OrthographicCamera;
+  declare quad: FullScreenQuad;
+  /** How many times `render` has filtered the environment cubes. */
+  declare environmentFilters: number;
+  /** How many fullscreen passes `render` has drawn into the four atmosphere LUTs. */
+  declare lutPasses: number;
+
   constructor() {
     const medium = earthMedium();
     this.medium = medium;
@@ -235,11 +366,11 @@ export class SkyPasses {
     this.skyView = new WebGLRenderTarget(...SKY_VIEW_SIZE, LUT);
     this.aerialView = new WebGL3DRenderTarget(AERIAL_VIEW_SIZE, AERIAL_VIEW_SIZE, AERIAL_VIEW_SIZE, LUT);
     // The aerial march's running sums between slices (f32, like the compute pass's registers).
-    const state = { ...LUT, type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter, count: 2 };
+    const state: RenderTargetOptions = { ...LUT, type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter, count: 2 };
     this.aerialState = [0, 1].map(() => new WebGLRenderTarget(AERIAL_VIEW_SIZE, AERIAL_VIEW_SIZE, state));
     // The sky cube as the filter reads it (Bevy's intermediate 2D array, one layer per face,
     // trilinear), a scratch array for its downsampling, the specular and the diffuse cube.
-    const filtered = { ...LUT, minFilter: LinearMipmapLinearFilter, depth: 6 };
+    const filtered: RenderTargetOptions = { ...LUT, minFilter: LinearMipmapLinearFilter, depth: 6 };
     this.source = mipmapped(new WebGLArrayRenderTarget(ENVIRONMENT_SIZE, ENVIRONMENT_SIZE, 6, filtered), ENVIRONMENT_MIPS);
     this.scratch = mipmapped(
       new WebGLArrayRenderTarget(ENVIRONMENT_SIZE, ENVIRONMENT_SIZE, 6, { ...LUT, minFilter: NearestFilter, magFilter: NearestFilter }),
@@ -275,7 +406,7 @@ export class SkyPasses {
       skyViewLut: { value: this.skyView.texture },
       aerialViewLut: { value: this.aerialView.texture },
     };
-    const material = (fragmentShader, own = {}, extra = {}) =>
+    const material: SkyMaterial = (fragmentShader, own = {}, extra = {}) =>
       new ShaderMaterial({
         glslVersion: GLSL3,
         vertexShader: skyVertex,
@@ -286,7 +417,7 @@ export class SkyPasses {
         blending: NoBlending,
         ...extra,
       });
-    const filter = (fragmentShader, own = {}) =>
+    const filter = (fragmentShader: string, own: Record<string, IUniform> = {}) =>
       material(fragmentShader, { inputTexture: { value: null }, face: { value: 0 }, size: { value: 0 }, ...own });
     this.materials = {
       transmittance: material(transmittanceFragment),
@@ -328,11 +459,11 @@ export class SkyPasses {
     // materials only switch all colour writes); three's cached mask stays all-on.
     this.compositeMesh = new Mesh(this.#fullscreenTriangle(), this.compositeMaterial);
     this.compositeMesh.frustumCulled = false;
-    this.compositeMesh.onBeforeRender = (renderer) => {
+    this.compositeMesh.onBeforeRender = (renderer: WebGLRenderer) => {
       const c = this.compositeMaterial.uniforms.channel.value;
       renderer.getContext().colorMask(c === 0, c === 1, c === 2, false);
     };
-    this.compositeMesh.onAfterRender = (renderer) => renderer.getContext().colorMask(true, true, true, true);
+    this.compositeMesh.onAfterRender = (renderer: WebGLRenderer) => renderer.getContext().colorMask(true, true, true, true);
     this.compositeCamera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
     this.quad = new FullScreenQuad(this.materials.transmittance);
     this.#material = material;
@@ -342,30 +473,30 @@ export class SkyPasses {
     this.lutPasses = 0;
   }
 
-  #material;
+  #material: SkyMaterial;
 
   /**
    * The inputs each LUT was last drawn for: the GL texture of the transmittance LUT (a new one, as
    * after a lost context, holds none of them), the multiscattering LUT's ground albedo, the sky
    * view's and the aerial view's inputs (null: not drawn).
    */
-  #drawn = { texture: undefined, multiscattering: null, skyView: null, aerialView: null };
+  #drawn: { texture: unknown; multiscattering: number[] | null; skyView: LutKey | null; aerialView: LutKey | null } = { texture: undefined, multiscattering: null, skyView: null, aerialView: null };
 
   /**
    * The aerial march's passes: each pass's first slice, slice count and framebuffer (the running
    * sums' target it writes and its slices' layers of the 3D LUT), built for the GL textures in
    * `textures`; `target` is the render target that binds them (`setRenderTargetFramebuffer`).
    */
-  #aerial = null;
+  #aerial: AerialPasses | null = null;
 
   /** The inputs the environment cubes were last filtered for (null: not filtered). */
-  #filtered = null;
+  #filtered: EnvironmentInputs | null = null;
 
   /** Whether the cubes filtered for `#filtered` still stand for `inputs`. */
-  #environmentCurrent(inputs) {
+  #environmentCurrent(inputs: EnvironmentInputs): boolean {
     const was = this.#filtered;
     if (!was || was.lights.length !== inputs.lights.length) return false;
-    const same = (a, b) => a.every((x, i) => x === b[i]);
+    const same = (a: number[], b: number[]) => a.every((x, i) => x === b[i]);
     if (!same(was.groundAlbedo, inputs.groundAlbedo)) return false;
     if (Math.abs(was.radius - inputs.radius) > ENVIRONMENT_ALTITUDE_TOLERANCE) return false;
     const cosTurn = Math.cos(ENVIRONMENT_TURN_TOLERANCE);
@@ -381,7 +512,15 @@ export class SkyPasses {
   }
 
   /** A fullscreen pass into `target`'s `layer` (or cube face) and `mip`, or its `w × h` corner. */
-  #draw(renderer, material, target, layer = 0, mip = 0, w = Math.max(1, target.width >> mip), h = Math.max(1, target.height >> mip)) {
+  #draw(
+    renderer: WebGLRenderer,
+    material: ShaderMaterial,
+    target: WebGLRenderTarget,
+    layer = 0,
+    mip = 0,
+    w = Math.max(1, target.width >> mip),
+    h = Math.max(1, target.height >> mip),
+  ): void {
     target.viewport.set(0, 0, w, h);
     renderer.setRenderTarget(target, layer, mip);
     this.quad.material = material;
@@ -389,15 +528,15 @@ export class SkyPasses {
   }
 
   /** One fullscreen pass into an atmosphere LUT. */
-  #lutPass(renderer, material, target, layer = 0) {
+  #lutPass(renderer: WebGLRenderer, material: ShaderMaterial, target: WebGLRenderTarget, layer = 0): void {
     this.lutPasses++;
     this.#draw(renderer, material, target, layer);
   }
 
   /** The aerial-view LUT: its march over every slice, `#aerialPasses`' passes in order. */
-  #marchAerialView(renderer) {
+  #marchAerialView(renderer: WebGLRenderer): void {
     const { passes, target } = this.#aerialPasses(renderer);
-    const material = this.materials.aerialMarch;
+    const material = this.materials.aerialMarch!;
     const u = material.uniforms;
     this.quad.material = material;
     for (const pass of passes) {
@@ -405,7 +544,7 @@ export class SkyPasses {
       u.sliceCount.value = pass.count;
       u.totalIn.value = pass.from.textures[0];
       u.throughputIn.value = pass.from.textures[1];
-      renderer.setRenderTargetFramebuffer(target, pass.framebuffer);
+      (renderer as WebGLRenderer & { setRenderTargetFramebuffer(target: WebGLRenderTarget, framebuffer: WebGLFramebuffer | null): void }).setRenderTargetFramebuffer(target, pass.framebuffer);
       renderer.setRenderTarget(target);
       this.lutPasses++;
       this.quad.render(renderer);
@@ -420,10 +559,10 @@ export class SkyPasses {
    * three binds one layer of a 3D target at a time, so the framebuffers are the GL context's own,
    * bound through `setRenderTargetFramebuffer`.
    */
-  #aerialPasses(renderer) {
-    const gl = renderer.getContext();
-    const glTexture = (t) => renderer.properties.get(t).__webglTexture;
-    for (const t of [this.aerialView, ...this.aerialState]) renderer.initRenderTarget(t);
+  #aerialPasses(renderer: WebGLRenderer): AerialPasses {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    const glTexture = (t: Texture) => (renderer.properties.get(t) as { __webglTexture: WebGLTexture }).__webglTexture;
+    for (const t of [this.aerialView, ...this.aerialState]) renderer.initRenderTarget(t as WebGLRenderTarget);
     const textures = [this.aerialView.texture, ...this.aerialState.flatMap((s) => s.textures)].map(glTexture);
     const was = this.#aerial;
     if (was?.gl === gl && was.textures.every((t, i) => t === textures[i])) return was;
@@ -440,7 +579,7 @@ export class SkyPasses {
         throughputIn: { value: null },
       });
     }
-    const passes = [];
+    const passes: AerialPass[] = [];
     for (let first = 0, i = 0; first < AERIAL_VIEW_SIZE; first += perPass, i++) {
       const count = Math.min(perPass, AERIAL_VIEW_SIZE - first);
       const to = this.aerialState[(i + 1) % 2];
@@ -448,7 +587,7 @@ export class SkyPasses {
       renderer.state.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
       to.textures.forEach((t, k) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, glTexture(t), 0));
       for (let k = 0; k < count; k++) {
-        gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2 + k, textures[0], 0, first + k);
+        gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2 + k, textures[0] as WebGLTexture, 0, first + k);
       }
       gl.drawBuffers(Array.from({ length: 2 + count }, (_, k) => gl.COLOR_ATTACHMENT0 + k));
       passes.push({ first, count, from: this.aerialState[i % 2], framebuffer });
@@ -460,7 +599,7 @@ export class SkyPasses {
     return this.#aerial;
   }
 
-  #deleteAerialFramebuffers() {
+  #deleteAerialFramebuffers(): void {
     const was = this.#aerial;
     if (!was) return;
     for (const { framebuffer } of was.passes) if (was.gl.isFramebuffer(framebuffer)) was.gl.deleteFramebuffer(framebuffer);
@@ -473,7 +612,7 @@ export class SkyPasses {
    * @param lights the directional lights in Bevy's order: `{ directionToLight, color, diskSize,
    *   diskIntensity }`, colour × illuminance
    */
-  render(renderer, { groundAlbedo, lights, worldFromView, clipFromView, exposure, environment, reuse = NO_SKY_REUSE }) {
+  render(renderer: WebGLRenderer, { groundAlbedo, lights, worldFromView, clipFromView, exposure, environment, reuse = NO_SKY_REUSE }: SkyFrame): void {
     const u = this.uniforms;
     u.groundAlbedo.value.set(...groundAlbedo);
     u.worldFromView.value.copy(worldFromView);
@@ -484,7 +623,7 @@ export class SkyPasses {
     // Bevy `prepare_atmosphere_transforms`.
     const camPos = camWorld.clone().applyMatrix4(u.worldToAtmosphere.value);
     const atmoY = camPos.lengthSq() > 0 ? camPos.clone().normalize() : new Vector3(0, 1, 0);
-    const horizontal = (ref) => ref.clone().sub(atmoY.clone().multiplyScalar(atmoY.dot(ref)));
+    const horizontal = (ref: Vector3) => ref.clone().sub(atmoY.clone().multiplyScalar(atmoY.dot(ref)));
     let atmoZ = horizontal(new Vector3(0, 0, -1));
     atmoZ = atmoZ.lengthSq() > 0 ? atmoZ.normalize() : horizontal(new Vector3(0, -1, 0)).normalize();
     const atmoX = atmoY.clone().cross(atmoZ).normalize();
@@ -500,7 +639,7 @@ export class SkyPasses {
     const m = this.materials;
     // A new GL texture (the first frame, or a restored context) holds no LUT nor cube yet.
     renderer.initRenderTarget(this.transmittance);
-    const texture = renderer.properties.get(this.transmittance.texture).__webglTexture;
+    const texture = (renderer.properties.get(this.transmittance.texture) as { __webglTexture?: WebGLTexture }).__webglTexture;
     if (texture !== this.#drawn.texture) {
       this.#drawn = { texture, multiscattering: null, skyView: null, aerialView: null };
       this.#filtered = null;
@@ -516,8 +655,8 @@ export class SkyPasses {
     const exact = [...multiscatteringKey, ...lights.slice(0, 2).flatMap((l) => [...l.color, l.diskSize, l.diskIntensity])];
     const directions = lights.slice(0, 2).map((l) => new Vector3().copy(l.directionToLight).normalize());
     const e = worldFromView.elements;
-    const skyViewKey = { exact, directions, position: camWorld, rotation: null };
-    const aerialViewKey = { exact: [...exact, ...clipFromView.elements], directions, position: camWorld, rotation: [e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10]] };
+    const skyViewKey: LutKey = { exact, directions, position: camWorld, rotation: null };
+    const aerialViewKey: LutKey = { exact: [...exact, ...clipFromView.elements], directions, position: camWorld, rotation: [e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10]] };
     if (!sameKey(this.#drawn.multiscattering, multiscatteringKey)) {
       this.#drawn.multiscattering = multiscatteringKey;
       this.#lutPass(renderer, m.multiscattering, this.multiscattering);
@@ -535,7 +674,7 @@ export class SkyPasses {
       return;
     }
     // The cubes sample the sky-view LUT at the camera's distance from the planet centre.
-    const inputs = {
+    const inputs: EnvironmentInputs = {
       groundAlbedo: [...groundAlbedo],
       radius: camPos.length(),
       lights: lights.slice(0, 2).map((l) => ({
@@ -569,7 +708,7 @@ export class SkyPasses {
     }
     // Each level's six faces in one atlas draw (as Bevy dispatches them together), then copied
     // into the cube.
-    const toCube = (cube, size, mip) => {
+    const toCube = (cube: WebGLCubeRenderTarget, size: number, mip: number) => {
       const c = m.copyFace.uniforms;
       c.atlas.value = this.atlas.texture;
       c.size.value = size;
@@ -600,7 +739,7 @@ export class SkyPasses {
    * Blends the sky and aerial perspective into `target` (the current MSAA HDR target, its frame
    * stored top row first) after the opaque draws, whose resolved depth is `depthTexture`.
    */
-  composite(renderer, target, depthTexture, cameraProjectionInverse) {
+  composite(renderer: WebGLRenderer, target: WebGLRenderTarget, depthTexture: Texture | null, cameraProjectionInverse: Matrix4): void {
     const u = this.compositeMaterial.uniforms;
     u.sceneDepth.value = depthTexture;
     u.cameraViewFromClip.value.copy(cameraProjectionInverse);
@@ -618,25 +757,25 @@ export class SkyPasses {
    * (`Lighting.prepare`): `compile(object, camera)` on each pass's mesh. They all draw into
    * render targets, so one bound target stands for theirs.
    */
-  compile(renderer, compile) {
+  compile(renderer: WebGLRenderer, compile: (object: Object3D, camera: Camera) => void): void {
     // The aerial march's program depends on the context's draw buffers.
     this.#aerialPasses(renderer);
     renderer.setRenderTarget(this.transmittance);
     for (const material of Object.values(this.materials)) {
       this.quad.material = material;
       // FullScreenQuad.render draws this mesh.
-      compile(this.quad._mesh, this.compositeCamera);
+      compile((this.quad as unknown as { _mesh: Mesh })._mesh, this.compositeCamera);
     }
     compile(this.compositeMesh, this.compositeCamera);
   }
 
-  #fullscreenTriangle() {
+  #fullscreenTriangle(): BufferGeometry {
     const geometry = new BufferGeometry();
     geometry.setAttribute('position', new Float32BufferAttribute([-1, 3, 0, -1, -1, 0, 3, -1, 0], 3));
     return geometry;
   }
 
-  dispose() {
+  dispose(): void {
     for (const t of [
       this.transmittance,
       this.multiscattering,

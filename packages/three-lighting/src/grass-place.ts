@@ -4,9 +4,9 @@
 // can import it without an import map.
 
 /** How many species a field's grass has at most: one coverage channel each. */
-export const MAX_GRASS_SPECIES = 4;
+export const MAX_GRASS_SPECIES: 4 = 4;
 /** Levels of the nested lattice (render-engine `grass::LEVELS`). */
-export const GRASS_LEVELS = 5;
+export const GRASS_LEVELS: 5 = 5;
 const TOP = GRASS_LEVELS - 1;
 
 // Hash salts of the placement's streams (render-engine `grass::salt`).
@@ -22,6 +22,146 @@ const SALT_FIELD = 0x27d4eb2f;
 
 const TAU = 2 * Math.PI;
 const fround = Math.fround;
+
+/** One kind of grass (render-engine `GrassSpecies`): lengths in metres, colours linear RGB. */
+export interface GrassSpeciesParams {
+  /** Blades per square metre at full coverage, near the camera. */
+  density: number;
+  /** The shortest and tallest blades: clumps and blades pick between them. */
+  height: readonly [number, number];
+  /** The blade's width at its root; it tapers to a point. */
+  width: number;
+  /** How much a blade arches over: 0 straight, 1 rising upright and bending over near the top. */
+  curvature: number;
+  /** The mean lean of a blade from vertical (radians), outwards from its clump. */
+  lean: number;
+  /** The size of a clump (the Voronoi cell); blades of a clump share height, colour and lean. */
+  clumpSize: number;
+  /**
+   * How strongly blades follow their clump, 0 (independent) to 1: the height, colour, lean and
+   * facing they share and the tuft. Where partial coverage grows is `coverClumping`'s.
+   */
+  clumping: number;
+  /**
+   * How partial coverage is thinned, 0 to 1 (render-engine `GrassSpecies::cover_clumping`): 0 keeps
+   * the coverage's share of the blades evenly everywhere, 1 grows whole clumps at full density with
+   * bare ground between (#340); values between pick that share by clumps, the rest by blades.
+   */
+  coverClumping: number;
+  rootColor: readonly [number, number, number];
+  tipColor: readonly [number, number, number];
+  /** The colour of dry blades, which `dryness` mixes in by patches. */
+  dryColor: readonly [number, number, number];
+  /** The share of the field that is dry, in patches of about 9 m. */
+  dryness: number;
+  /** Brightness and hue variation between clumps and blades, 0 to 1. */
+  variation: number;
+  perceptualRoughness: number;
+  /** The share of light passing through a blade (Bevy's diffuse transmission). */
+  translucency: number;
+  /** How dark the depths of a dense canopy get, 0 to 1 (#341): by depth below the clump's top and the cover. */
+  rootOcclusion: number;
+  /** How stiff the blades are in the wind: 1 the default response, 2 bends half as far. */
+  stiffness: number;
+  /** How much noise breaks up the edges of the coverage, 0 to 1. */
+  edgeNoise: number;
+  /** The share of broad blades (#341), 0 to 1: a few per clump, twice as wide. */
+  broadBlades?: number;
+}
+
+/** How a field draws its grass (render-engine `GrassView`). */
+export interface GrassViewParams {
+  /** Beyond this distance (m) no blade grows; blades shrink into the ground over its last quarter. */
+  distance: number;
+  /** Within this distance (m) every candidate grows; beyond it the density falls with its square. */
+  near: number;
+  /** The share of the blades kept everywhere, 0 to 1; the blades widen by its inverse square root. */
+  density: number;
+  /** Up to this distance (m) blades have 7 segments (15 vertices), beyond it 3 (7 vertices). */
+  lodDistance: number;
+  /** The most blades drawn per frame, near and far each; over it a list thins evenly (`GrassWork.thin`). */
+  maxBlades: number;
+}
+
+/**
+ * A square of ground the grass grows on (render-engine `GrassTile`): `samples × samples` points
+ * over `size` metres from `origin` ([x, z]) along +x and +z, rows along +z; heights are world y
+ * (m), coverage one byte per species (0 none, 255 full), flat (`samples² × 4`) or per sample.
+ */
+export interface GrassTile {
+  origin: readonly [number, number];
+  size: number;
+  samples: number;
+  heights: ArrayLike<number>;
+  coverage: ArrayLike<number> | ArrayLike<readonly [number, number, number, number]>;
+  /**
+   * The diagonal its lattice cells are split along, as the terrain under it is triangulated
+   * (render-engine `TileSplit`, #308): 'mainDiagonal' (the default) from (x, z) to (x + 1, z + 1),
+   * 'antiDiagonal' from (x + 1, z) to (x, z + 1).
+   */
+  split?: 'mainDiagonal' | 'antiDiagonal';
+}
+
+/** One blade the placement keeps (render-engine `grass::Blade`). */
+export interface GrassBlade {
+  species: number;
+  /** The lattice cell of its candidate, on its species' finest level. */
+  cell: [number, number];
+  root: [number, number, number];
+  rank: number;
+  threshold: number;
+  /** Its full height (m), before it grows in or fades out with distance. */
+  height: number;
+  /** The height it is drawn at (m). */
+  drawnHeight: number;
+  facing: [number, number];
+  lean: number;
+  tone: number;
+  bladeValue: number;
+  dryness: number;
+  /** The share its coverage and tuft keep (#340). */
+  cover: number;
+  /** Its clump's top (m, #341). */
+  canopyTop: number;
+  /** How far out in its clump, squared, at most 1 (#341). */
+  clumpEdge: number;
+}
+
+/** A tile checked and flattened (`resolveTile`). */
+export interface ResolvedTile {
+  origin: [number, number];
+  size: number;
+  samples: number;
+  spacing: number;
+  end: [number, number];
+  heights: Float32Array;
+  coverage: Uint8Array;
+  anti: boolean;
+  lo: number;
+  hi: number;
+}
+
+/** A square of a tile: its corners ([x, z]). */
+export interface GrassSquare {
+  min: readonly [number, number];
+  max: readonly [number, number];
+}
+
+/** A part of a tile (`tileParts`): its square, its heights' range and its coverage's most per species. */
+export interface TilePart extends GrassSquare {
+  min: [number, number];
+  max: [number, number];
+  lo: number;
+  hi: number;
+  maxCoverage: number[];
+}
+
+/** Where a square's placement left off (`placeSquare`). */
+export interface PlaceCursor {
+  level: number;
+  row: number | null;
+  tested: number;
+}
 
 /**
  * Grass species presets (render-engine `GrassSpecies::{MEADOW, SHORT, TALL_DRY}`): lengths in
@@ -95,7 +235,11 @@ export const GrassSpecies = Object.freeze({
     edgeNoise: 0.5,
     broadBlades: 0.03,
   }),
-});
+}) as Readonly<{
+  MEADOW: Readonly<GrassSpeciesParams>;
+  SHORT: Readonly<GrassSpeciesParams>;
+  TALL_DRY: Readonly<GrassSpeciesParams>;
+}>;
 
 /**
  * How a field draws its grass (render-engine `GrassView::{HIGH, MEDIUM, LOW}`): `distance` (m)
@@ -103,32 +247,36 @@ export const GrassSpecies = Object.freeze({
  * of the blades kept everywhere, `lodDistance` (m) up to which blades have 7 segments (3 beyond)
  * and `maxBlades` drawn per frame, near and far each.
  */
-export const GrassView = Object.freeze({
+export const GrassView: Readonly<{
+  HIGH: Readonly<GrassViewParams>;
+  MEDIUM: Readonly<GrassViewParams>;
+  LOW: Readonly<GrassViewParams>;
+}> = Object.freeze({
   HIGH: Object.freeze({ distance: 120, near: 12, density: 1, lodDistance: 24, maxBlades: 400_000 }),
   MEDIUM: Object.freeze({ distance: 90, near: 9, density: 0.7, lodDistance: 16, maxBlades: 250_000 }),
   LOW: Object.freeze({ distance: 60, near: 6, density: 0.45, lodDistance: 10, maxBlades: 120_000 }),
 });
 
-const lerp3 = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+const lerp3 = (a: readonly number[], b: readonly number[], t: number) => a.map((v, i) => v + (b[i] - v) * t);
 
 /**
  * The colour the ground under dense grass of `species` should have, so the grass hands over to
  * the terrain beyond the view's distance without a line (render-engine
  * `GrassSpecies::ground_color`).
  */
-export function grassGroundColor(species) {
+export function grassGroundColor(species: Partial<GrassSpeciesParams>): [number, number, number] {
   const s = resolveSpecies(species);
   const green = lerp3(s.rootColor, s.tipColor, 0.72).map((v) => v * (1 - 0.25 * s.rootOcclusion));
-  return lerp3(green, s.dryColor.map((v) => v * 0.9), s.dryness * 0.5);
+  return lerp3(green, s.dryColor.map((v) => v * 0.9), s.dryness * 0.5) as [number, number, number];
 }
 
 /** A species with its defaults (MEADOW's) filled in. */
-function resolveSpecies(s) {
+function resolveSpecies(s: Partial<GrassSpeciesParams>): GrassSpeciesParams {
   return { ...GrassSpecies.MEADOW, ...s };
 }
 
-export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
-const smoothstep = (e0, e1, x) => {
+export const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+const smoothstep = (e0: number, e1: number, x: number) => {
   const t = clamp((x - e0) / (e1 - e0), 0, 1);
   return t * t * (3 - 2 * t);
 };
@@ -137,7 +285,7 @@ const smoothstep = (e0, e1, x) => {
  * The share of candidate blades `view` keeps at `distance` metres from the eye, before coverage
  * (render-engine `grass::distance_density`).
  */
-export function grassDistanceDensity(view, distance) {
+export function grassDistanceDensity(view: GrassViewParams, distance: number): number {
   const near = Math.max(view.near, 0.01);
   const falloff = distance > near ? (near / distance) * (near / distance) : 1;
   const fade = 1 - smoothstep(0.75 * view.distance, view.distance, distance);
@@ -145,12 +293,12 @@ export function grassDistanceDensity(view, distance) {
 }
 
 /** 4^-(ℓ+1): the lowest rank of level ℓ (0 for the top level). */
-function levelFloor(level) {
+function levelFloor(level: number) {
   return level >= TOP ? 0 : 1 / 4 ** (level + 1);
 }
 
 /** The finest lattice level a threshold of at most `t` can keep, or -1 when nothing is kept. */
-function firstLevel(t) {
+function firstLevel(t: number) {
   if (!(t > 0)) return -1;
   for (let l = 0; l < TOP; l++) if (levelFloor(l) <= t) return l;
   return TOP;
@@ -163,12 +311,12 @@ const CLUMP_SOFT = 0.12;
 const CLUMP_FIELDS = 5;
 
 /** Where a point lies in its clump (`d2` its squared distance from the centre, in clump cells). */
-function clumpDepth(d2) {
+function clumpDepth(d2: number) {
   return 1 - Math.exp(-(3.18 + 3.73 * d2) * d2);
 }
 
 /** The value of the clumps' rank and depth below which a share `cov` of the ground lies. */
-function clumpLevel(cov) {
+function clumpLevel(cov: number) {
   const a = 1 - CLUMP_RADIAL;
   const b = CLUMP_RADIAL;
   const corner = (0.5 * b) / a;
@@ -181,7 +329,7 @@ function clumpLevel(cov) {
  * The share of candidates a point keeps for its coverage, before the tuft and the distance:
  * `byClumps` (`coverClumping`) of it by clumps, the rest evenly by single blades.
  */
-export function clumpCover(cov, clumpRank, d2, byClumps) {
+export function clumpCover(cov: number, clumpRank: number, d2: number, byClumps: number): number {
   if (cov <= 0 || cov >= 1) return clamp(cov, 0, 1);
   const v = (1 - CLUMP_RADIAL) * clumpRank + CLUMP_RADIAL * clumpDepth(d2);
   const soft = CLUMP_SOFT * 4 * cov * (1 - cov);
@@ -193,7 +341,7 @@ const LEVEL_TOP = [1, 1 / 4, 1 / 16, 1 / 64, 1 / 256];
 const LEVEL_QUARTER = LEVEL_TOP.map((t) => fround(t * 0.25));
 
 /** A candidate's rank from its level and a uniform number, in f32 like render-engine. */
-function rank(level, u) {
+function rank(level: number, u: number) {
   if (level >= TOP) return fround(LEVEL_TOP[TOP] * u);
   return fround(LEVEL_QUARTER[level] * fround(1 + fround(3 * u)));
 }
@@ -205,7 +353,7 @@ function rank(level, u) {
 let H0 = 0;
 let H1 = 0;
 let H2 = 0;
-function hash(cx, cy, salt) {
+function hash(cx: number, cy: number, salt: number) {
   let x = (Math.imul(cx | 0, 1664525) + 1013904223) | 0;
   let y = (Math.imul(cy | 0, 1664525) + 1013904223) | 0;
   let z = (Math.imul(salt | 0, 1664525) + 1013904223) | 0;
@@ -223,7 +371,7 @@ function hash(cx, cy, salt) {
   H2 = (z >>> 8) / 16777216;
 }
 
-function hashX(cx, cy, salt) {
+function hashX(cx: number, cy: number, salt: number) {
   let x = (Math.imul(cx | 0, 1664525) + 1013904223) | 0;
   let y = (Math.imul(cy | 0, 1664525) + 1013904223) | 0;
   let z = (Math.imul(salt | 0, 1664525) + 1013904223) | 0;
@@ -237,14 +385,22 @@ function hashX(cx, cy, salt) {
 }
 
 /** The species' salt for `stream` (render-engine `grass::species_salt`). */
-const speciesSalt = (species, stream) => Math.imul(species + 1, SALT_SPECIES) ^ stream;
+const speciesSalt = (species: number, stream: number) => Math.imul(species + 1, SALT_SPECIES) ^ stream;
 
 /**
  * Value noise over a lattice of `scale` metres (render-engine `wind::noise` at `p / scale`), its
  * lattice values kept for the nodes around `[x0, x1) × [z0, z1)`.
  */
 class NoiseGrid {
-  constructor(scale, salt, x0, z0, x1, z1) {
+  declare scale: number;
+  declare salt: number;
+  declare ix: number;
+  declare iz: number;
+  declare nx: number;
+  declare nz: number;
+  declare values: Float64Array;
+
+  constructor(scale: number, salt: number, x0: number, z0: number, x1: number, z1: number) {
     this.scale = scale;
     this.salt = salt;
     this.ix = Math.floor(x0 / scale) - 1;
@@ -258,7 +414,7 @@ class NoiseGrid {
     }
   }
 
-  at(px, pz) {
+  at(px: number, pz: number): number {
     const x = px / this.scale;
     const z = pz / this.scale;
     const ix = Math.floor(x);
@@ -289,7 +445,14 @@ class NoiseGrid {
 
 /** The clump lattice of a species around a square: per Voronoi cell its jittered centre and traits. */
 class ClumpGrid {
-  constructor(size, species, x0, z0, x1, z1) {
+  declare size: number;
+  declare ix: number;
+  declare iz: number;
+  declare nx: number;
+  declare nz: number;
+  declare cells: Float64Array;
+
+  constructor(size: number, species: number, x0: number, z0: number, x1: number, z1: number) {
     this.size = size;
     this.ix = Math.floor(x0 / size) - 2;
     this.iz = Math.floor(z0 / size) - 2;
@@ -325,8 +488,8 @@ class ClumpGrid {
  * are split along (render-engine `TileSplit`, #308): 'mainDiagonal' (the default) or
  * 'antiDiagonal'.
  */
-const TILE_SPLITS = ['mainDiagonal', 'antiDiagonal'];
-export function resolveTile(tile) {
+const TILE_SPLITS: readonly string[] = ['mainDiagonal', 'antiDiagonal'];
+export function resolveTile(tile: GrassTile): ResolvedTile {
   const n = tile.samples;
   const split = tile.split ?? 'mainDiagonal';
   if (!TILE_SPLITS.includes(split)) throw new Error(`unknown grass tile split ${split}`);
@@ -336,14 +499,14 @@ export function resolveTile(tile) {
   let coverage = tile.coverage;
   if (coverage.length === n * n && typeof coverage[0] !== 'number') {
     const flat = new Uint8Array(n * n * 4);
-    coverage.forEach((c, i) => flat.set(c, i * 4));
+    (coverage as unknown as readonly (readonly number[])[]).forEach((c, i) => flat.set(c, i * 4));
     coverage = flat;
   }
   if (coverage.length !== n * n * 4) throw new Error('a grass tile needs one coverage per sample');
   const heights = Float32Array.from(tile.heights);
   let [lo, hi] = [Infinity, -Infinity];
   for (const h of heights) [lo, hi] = [Math.min(lo, h), Math.max(hi, h)];
-  const origin = [fround(tile.origin[0]), fround(tile.origin[1])];
+  const origin: [number, number] = [fround(tile.origin[0]), fround(tile.origin[1])];
   const size = fround(tile.size);
   return {
     origin,
@@ -352,7 +515,7 @@ export function resolveTile(tile) {
     spacing: fround(size / (n - 1)),
     end: [fround(origin[0] + size), fround(origin[1] + size)],
     heights,
-    coverage: Uint8Array.from(coverage),
+    coverage: Uint8Array.from(coverage as ArrayLike<number>),
     anti: split === 'antiDiagonal',
     lo,
     hi,
@@ -364,7 +527,7 @@ let LC = 0;
 let LR = 0;
 let LFX = 0;
 let LFZ = 0;
-function locate(t, px, pz) {
+function locate(t: ResolvedTile, px: number, pz: number) {
   const last = t.samples - 2;
   const lx = (px - t.origin[0]) / t.spacing;
   const lz = (pz - t.origin[1]) / t.spacing;
@@ -375,7 +538,7 @@ function locate(t, px, pz) {
 }
 
 /** The ground height at the located point, on the lattice's triangles (`GrassTile::height_at`). */
-function locatedHeight(t) {
+function locatedHeight(t: ResolvedTile) {
   const n = t.samples;
   const k = LR * n + LC;
   const h = t.heights;
@@ -390,7 +553,7 @@ function locatedHeight(t) {
   return h00 + (h11 - h[k + n]) * LFX + (h[k + n] - h00) * LFZ;
 }
 
-function locatedCoverage(t, channel) {
+function locatedCoverage(t: ResolvedTile, channel: number) {
   const n = t.samples;
   const k = (LR * n + LC) * 4 + channel;
   const c = t.coverage;
@@ -404,13 +567,13 @@ function locatedCoverage(t, channel) {
  * The tile in up to 4 × 4 squares of whole lattice cells, partitioning it exactly, in f32 like
  * render-engine's `GrassTile::parts`: `{ min, max, lo, hi, maxCoverage }`.
  */
-export function tileParts(t) {
+export function tileParts(t: ResolvedTile): TilePart[] {
   const cells = t.samples - 1;
   const perSide = [4, 2, 1].find((s) => cells % s === 0) ?? 1;
   const step = cells / perSide;
   const n = t.samples;
-  const edge = (k) => (k === perSide ? t.size : fround(k * step * t.spacing));
-  const parts = [];
+  const edge = (k: number) => (k === perSide ? t.size : fround(k * step * t.spacing));
+  const parts: TilePart[] = [];
   for (let j = 0; j < perSide; j++) {
     for (let i = 0; i < perSide; i++) {
       let [lo, hi] = [Infinity, -Infinity];
@@ -438,7 +601,7 @@ export function tileParts(t) {
 // ------------------------------------------------------------------------------- placement
 
 /** A species as the placement and the shader read it, clamped like render-engine's uniform. */
-export function speciesParams(s, index) {
+export function speciesParams(s: Partial<GrassSpeciesParams>, index: number) {
   const r = resolveSpecies(s);
   return {
     index,
@@ -496,7 +659,7 @@ export class Candidates {
   count = 0;
   data = new Float64Array(FIELDS * 256);
 
-  push() {
+  push(): number {
     if ((this.count + 1) * FIELDS > this.data.length) {
       const grown = new Float64Array(this.data.length * 2);
       grown.set(this.data);
@@ -515,7 +678,17 @@ export class Candidates {
  * after a row, keeping its place in `at`; returns whether it finished. `at.tested` counts the
  * candidates tested.
  */
-export function placeSquare(t, square, sp, memo, tLo, tHi, out, at, deadline = Infinity) {
+export function placeSquare(
+  t: ResolvedTile,
+  square: GrassSquare,
+  sp: SpeciesParams,
+  memo: SquareMemo,
+  tLo: number,
+  tHi: number,
+  out: Candidates,
+  at: PlaceCursor,
+  deadline = Infinity,
+): boolean {
   const x0 = square.min[0];
   const z0 = square.min[1];
   const x1 = square.max[0];
@@ -692,10 +865,10 @@ export function placeSquare(t, square, sp, memo, tLo, tHi, out, at, deadline = I
 }
 
 /** The lattices a square's placement reads for species `sp`, kept with the square. */
-export function squareMemo(square, sp) {
+export function squareMemo(square: GrassSquare, sp: SpeciesParams) {
   const [x0, z0] = square.min;
   const [x1, z1] = square.max;
-  const grid = (scale, salt) => new NoiseGrid(scale, salt, x0, z0, x1, z1);
+  const grid = (scale: number, salt: number) => new NoiseGrid(scale, salt, x0, z0, x1, z1);
   return {
     noise: {
       edge: grid(1.3, sp.salts.edge),
@@ -708,7 +881,7 @@ export function squareMemo(square, sp) {
 }
 
 /** How far the box `[x0, x1] × [y0, y1] × [z0, z1]`'s nearest point is from the eye `(ex, ey, ez)`. */
-export function boxDistance(x0, y0, z0, x1, y1, z1, ex, ey, ez) {
+export function boxDistance(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, ex: number, ey: number, ez: number): number {
   const dx = ex < x0 ? x0 - ex : ex > x1 ? ex - x1 : 0;
   const dy = ey < y0 ? y0 - ey : ey > y1 ? ey - y1 : 0;
   const dz = ez < z0 ? z0 - ez : ez > z1 ? ez - z1 : 0;
@@ -716,7 +889,7 @@ export function boxDistance(x0, y0, z0, x1, y1, z1, ex, ey, ez) {
 }
 
 /** Whether a box is at least partly inside each of the six planes `p` (nx, ny, nz, d each). */
-export function boxIn(p, x0, y0, z0, x1, y1, z1) {
+export function boxIn(p: ArrayLike<number>, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): boolean {
   for (let i = 0; i < 24; i += 4) {
     const nx = p[i];
     const ny = p[i + 1];
@@ -733,9 +906,14 @@ export function boxIn(p, x0, y0, z0, x1, y1, z1) {
  * dryness, cover, canopyTop, clumpEdge }` per blade. For tests and for consumers that need the
  * blades (to keep them out of a footprint, say).
  */
-export function placeGrass(tile, species, view, eye) {
+export function placeGrass(
+  tile: GrassTile,
+  species: readonly Partial<GrassSpeciesParams>[],
+  view: GrassViewParams,
+  eye: readonly [number, number, number],
+): GrassBlade[] {
   const t = resolveTile(tile);
-  const blades = [];
+  const blades: GrassBlade[] = [];
   const square = { min: t.origin, max: t.end };
   species.slice(0, MAX_GRASS_SPECIES).forEach((s, k) => {
     const sp = speciesParams(s, k);
@@ -787,9 +965,9 @@ export function placeGrass(tile, species, view, eye) {
 // dryness 6, lean 10 of π); the wind's u.x (10 bits), b.x (11) and b.z (11). `grassVertex` reads it.
 export const HEIGHT_RANGE = 16;
 
-const unorm16 = (v) => Math.round(clamp(v, 0, 1) * 65535);
-const snorm16 = (v) => Math.round(clamp(v, -1, 1) * 32767) & 0xffff;
-const quantize = (v, bits) => Math.min(Math.floor(v * 2 ** bits), 2 ** bits - 1);
+const unorm16 = (v: number) => Math.round(clamp(v, 0, 1) * 65535);
+const snorm16 = (v: number) => Math.round(clamp(v, -1, 1) * 32767) & 0xffff;
+const quantize = (v: number, bits: number) => Math.min(Math.floor(v * 2 ** bits), 2 ** bits - 1);
 // A rank's f32 bits, and how many candidates one placing may sort (keys stay below 2^53).
 const RANK_F32 = new Float32Array(1);
 const RANK_BITS = new Uint32Array(RANK_F32.buffer);
@@ -802,7 +980,7 @@ let keyScratch = new Float64Array(0);
  * blades of lower share, keeps them sorted. Sorted as numbers, each key the share's f32 bits
  * (ordered like the shares, which are not negative) above its index.
  */
-export function packCandidates(out, root, data, wind, first) {
+export function packCandidates(out: Candidates, root: Float32Array, data: Uint32Array, wind: Uint32Array, first: number): void {
   const d = out.data;
   if (keyScratch.length < out.count) keyScratch = new Float64Array(out.count * 2);
   const keys = keyScratch.subarray(0, out.count);
@@ -819,11 +997,11 @@ export function packCandidates(out, root, data, wind, first) {
  * (6 bits), its clump's top over 1.6 times the species' tallest blade (6) and how far out in the
  * clump (4), rounded.
  */
-const canopyWord = (cover, top, edge) =>
+const canopyWord = (cover: number, top: number, edge: number) =>
   Math.floor(clamp(cover, 0, 1) * 63 + 0.5) | (Math.floor(clamp(top, 0, 1) * 63 + 0.5) << 6) | (Math.floor(clamp(edge, 0, 1) * 15 + 0.5) << 12);
 
 /** Packs the candidate at `o` of `d` as blade `i` (see `packCandidates`). */
-function packBlade(d, o, r, w, wind, i) {
+function packBlade(d: Float64Array, o: number, r: Float32Array, w: Uint32Array, wind: Uint32Array, i: number) {
   r[i * 4] = d[o + F_X];
   r[i * 4 + 1] = d[o + F_Y];
   r[i * 4 + 2] = d[o + F_Z];
@@ -849,19 +1027,40 @@ function packBlade(d, o, r, w, wind, i) {
  * their lattices kept in `memo` (by species index), packed in share order. What a placement worker
  * runs per job, start to end.
  */
-export function placeBand(t, part, species, memo, from, to, out) {
+export function placeBand(
+  t: ResolvedTile,
+  part: TilePart,
+  species: readonly SpeciesParams[],
+  memo: (SquareMemo | undefined)[],
+  from: number,
+  to: number,
+  out: Candidates,
+): PlacedBand {
   out.count = 0;
-  const at = { level: 0, row: null, tested: 0 };
+  const at: PlaceCursor = { level: 0, row: null, tested: 0 };
   for (const sp of species) {
     if (part.maxCoverage[sp.index] === 0) continue;
     memo[sp.index] ??= squareMemo(part, sp);
     at.level = 0;
     at.row = null;
-    placeSquare(t, part, sp, memo[sp.index], from, to, out, at);
+    placeSquare(t, part, sp, memo[sp.index]!, from, to, out, at);
   }
   const root = new Float32Array(out.count * 4);
   const data = new Uint32Array(out.count * 4);
   const wind = new Uint32Array(out.count);
   packCandidates(out, root, data, wind, 0);
   return { count: out.count, tested: at.tested, root, data, wind };
+}
+
+/** A species as the placement and the shader read it (`speciesParams`). */
+export type SpeciesParams = ReturnType<typeof speciesParams>;
+/** The lattices a square's placement reads for a species (`squareMemo`). */
+export type SquareMemo = ReturnType<typeof squareMemo>;
+/** A placed band, packed (`placeBand`). */
+export interface PlacedBand {
+  count: number;
+  tested: number;
+  root: Float32Array<ArrayBuffer>;
+  data: Uint32Array<ArrayBuffer>;
+  wind: Uint32Array<ArrayBuffer>;
 }

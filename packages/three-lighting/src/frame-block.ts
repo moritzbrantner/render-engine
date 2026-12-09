@@ -41,18 +41,53 @@ export const FRAME_BLOCK = 'LitFrame';
 // Room for the local lights grows by this many floats (16 lights of five vec4s).
 const LIGHT_ROOM = 16 * 5 * 4;
 
+/** A frame value three writes into the block (`Vector3`, `Vector4`, `Color`, `Matrix4`). */
+interface ToArray {
+  toArray(array: Float32Array, offset: number): unknown;
+}
+
+/** The frame's values by uniform name (`Lighting`'s uniforms) that `FrameBlock.write` reads. */
+export interface FrameValues {
+  cascadeClipFromWorld: { value: ArrayLike<number> };
+  worldToAtmosphere: { value: ToArray };
+  cascadeParams: { value: ArrayLike<number> };
+  shadowParams: { value: ToArray };
+  fogColor: { value: ToArray };
+  fogDirectionalLightColor: { value: ToArray };
+  fogBe: { value: ToArray };
+  fogBi: { value: ToArray };
+  moonDirectionToLight: { value: ToArray };
+  atmosphere: { value: ToArray };
+  directionToLight: { value: ToArray };
+  exposure: { value: number };
+  sunColor: { value: ToArray };
+  hasSun: { value: number };
+  ambientColor: { value: ToArray };
+  sunShadows: { value: number };
+  environment: { value: ToArray };
+  gaussianFilter: { value: number };
+  moonColor: { value: ToArray };
+  shadowMapSize: { value: number };
+  disks: { value: ToArray };
+  time: { value: number };
+  waterEffectBits: { value: number };
+  heightFog: {
+    value: { color: ArrayLike<number>; params: ArrayLike<number>; glow: ArrayLike<number>; count: number; mist: ArrayLike<number> };
+  };
+}
+
 /** The block's size in bytes in a program compiled for `lights` floats of local lights. */
-export function frameBlockBytes(lights) {
+export function frameBlockBytes(lights: number): number {
   return (LOCAL_LIGHTS + lights) * 4;
 }
 
 export class FrameBlock {
   /** The group a material lists in `uniformsGroups`; a new one when the lights outgrow it. */
-  group = null;
+  group: UniformsGroup | null = null;
   /** The block's floats. */
   data = new Float32Array(0);
 
-  #room(lights) {
+  #room(lights: number): void {
     if (this.group && this.data.length >= LOCAL_LIGHTS + lights) return;
     this.group?.dispose();
     this.data = new Float32Array(LOCAL_LIGHTS + Math.ceil(lights / LIGHT_ROOM) * LIGHT_ROOM);
@@ -64,7 +99,7 @@ export class FrameBlock {
   /**
    * Writes the frame's values (`Lighting`'s, by uniform name) and the local lights' flat vec4s.
    */
-  write(v, lights) {
+  write(v: FrameValues, lights: ArrayLike<number>): void {
     this.#room(lights.length);
     const f = this.data;
     f.set(v.cascadeClipFromWorld.value, CASCADE_CLIP_FROM_WORLD);
@@ -99,7 +134,7 @@ export class FrameBlock {
     f.set(lights, LOCAL_LIGHTS);
   }
 
-  dispose() {
+  dispose(): void {
     this.group?.dispose();
     this.group = null;
   }

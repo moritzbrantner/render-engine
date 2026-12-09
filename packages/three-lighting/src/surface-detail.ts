@@ -4,13 +4,96 @@
 // `surface_detail` computes them.
 
 import { Vector2, Vector3, Vector4 } from 'three';
+import type { Texture } from 'three';
+
+/**
+ * Where a moss or wetness mask comes from (render-engine `SurfaceMask`): a channel of the
+ * material's `surfaceMaskTexture` (none without it) or of the vertex colour; null for none.
+ */
+export type SurfaceMask =
+  | 'texture.r'
+  | 'texture.g'
+  | 'texture.b'
+  | 'texture.a'
+  | 'vertexColor.r'
+  | 'vertexColor.g'
+  | 'vertexColor.b'
+  | 'vertexColor.a'
+  | null;
+
+/**
+ * A tiling detail normal map (render-engine `DetailNormal`, #314): tangent-space (+Y up, as data),
+ * repeating; its slopes are added to the shading normal and fade out with distance. Read at the
+ * mesh's `uv` × `uvScale` along its tangents (or the UVs' screen-space frame without), or along a
+ * world-mapped `sampling`'s projections.
+ */
+export interface DetailNormal {
+  texture: Texture;
+  /** Repeats per repeat of the material's own maps (default 1). */
+  uvScale?: number;
+  /** 0 none, 1 as authored (default 1). */
+  strength?: number;
+  /** Metres from the camera where it starts to fade (default 8) and is gone (default 24). */
+  fadeStart?: number;
+  fadeEnd?: number;
+}
+
+/** A detail normal's values without its texture, every one present. */
+export type DetailNormalValues = Required<Omit<DetailNormal, 'texture'>>;
+
+/** Moss where the shading normal faces up (render-engine `Moss`, #314). */
+export interface Moss {
+  /** Linear RGB albedo. */
+  color: readonly [number, number, number];
+  perceptualRoughness: number;
+  /** In [0, 1]. */
+  amount: number;
+  /** The up component around which moss starts, and half the transition's width. */
+  facing: number;
+  softness: number;
+  /** How much it smooths the relief under it, in [0, 1]. */
+  flatten: number;
+  mask: SurfaceMask;
+}
+
+/** Wetness by height: full at and below `level` (world y, m), none `fade` metres above. */
+export interface WetHeight {
+  level: number;
+  fade: number;
+}
+
+/** A wet surface (render-engine `Wetness`, #314): darker albedo, roughness lowered. */
+export interface Wetness {
+  amount: number;
+  darkening: number;
+  perceptualRoughness: number;
+  mask: SurfaceMask;
+  height: WetHeight | null;
+}
+
+/** A LitMaterial's surface detail options (`resolveSurfaceDetail`). */
+export interface SurfaceDetailOptions {
+  detailNormal?: DetailNormal | null;
+  moss?: boolean | Partial<Moss> | null;
+  wetness?: boolean | Partial<Wetness> | null;
+  surfaceMaskTexture?: Texture | null;
+}
+
+/** The resolved, clamped surface detail with the defines and uniforms a LitMaterial takes. */
+export interface ResolvedSurfaceDetail {
+  detailNormal: Readonly<DetailNormalValues> | null;
+  moss: Readonly<Moss & { source: number }> | null;
+  wetness: Readonly<Wetness & { source: number }> | null;
+  defines: Record<string, string | number>;
+  uniforms: Record<string, { value: unknown }>;
+}
 
 /** A detail normal's defaults (render-engine `DetailNormal::new`): full strength, fading out between 8 and 24 m. */
-export const DETAIL_NORMAL_DEFAULTS = Object.freeze({ uvScale: 1, strength: 1, fadeStart: 8, fadeEnd: 24 });
+export const DETAIL_NORMAL_DEFAULTS: Readonly<DetailNormalValues> = Object.freeze({ uvScale: 1, strength: 1, fadeStart: 8, fadeEnd: 24 });
 
 /** Damp forest moss (render-engine `Moss::FOREST`), the default. */
-export const MOSS_FOREST = Object.freeze({
-  color: Object.freeze([0.08, 0.12, 0.03]),
+export const MOSS_FOREST: Readonly<Moss> = Object.freeze({
+  color: Object.freeze([0.08, 0.12, 0.03] as const),
   perceptualRoughness: 0.9,
   amount: 1,
   facing: 0.65,
@@ -20,8 +103,8 @@ export const MOSS_FOREST = Object.freeze({
 });
 
 /** Dry lichen (render-engine `Moss::LICHEN`). */
-export const MOSS_LICHEN = Object.freeze({
-  color: Object.freeze([0.25, 0.27, 0.18]),
+export const MOSS_LICHEN: Readonly<Moss> = Object.freeze({
+  color: Object.freeze([0.25, 0.27, 0.18] as const),
   perceptualRoughness: 0.85,
   amount: 1,
   facing: 0.5,
@@ -31,16 +114,16 @@ export const MOSS_LICHEN = Object.freeze({
 });
 
 /** Rain-soaked stone, bark or ground (render-engine `Wetness::SOAKED`), the default. */
-export const WETNESS_SOAKED = Object.freeze({ amount: 1, darkening: 0.45, perceptualRoughness: 0.15, mask: null, height: null });
+export const WETNESS_SOAKED: Readonly<Wetness> = Object.freeze({ amount: 1, darkening: 0.45, perceptualRoughness: 0.15, mask: null, height: null });
 
-const CHANNELS = { r: 0, g: 1, b: 2, a: 3 };
+const CHANNELS: Record<string, number> = { r: 0, g: 1, b: 2, a: 3 };
 
 /**
  * A moss or wetness mask as the shader's source (`lit.wgsl`'s `surface_mask`): 0 none, 1–4 the
  * surface mask texture's R–A ('texture.r' … 'texture.a', none without the texture), 5–8 the
  * vertex colour's ('vertexColor.r' … 'vertexColor.a').
  */
-export function surfaceMaskSource(mask, hasTexture) {
+export function surfaceMaskSource(mask: SurfaceMask | undefined, hasTexture: boolean): number {
   if (mask == null) return 0;
   const [from, channel] = String(mask).split('.');
   if (!(channel in CHANNELS) || (from !== 'texture' && from !== 'vertexColor')) throw new Error(`unknown surface mask ${mask}`);
@@ -48,17 +131,17 @@ export function surfaceMaskSource(mask, hasTexture) {
   return 5 + CHANNELS[channel];
 }
 
-const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 
 /**
  * A LitMaterial's surface detail, resolved and clamped as render-engine's `material_uniform`
  * clamps it: `{ detailNormal, moss, wetness }`, each null when off (no texture, zero strength or
  * amount), with the defines and uniforms the shader takes.
  */
-export function resolveSurfaceDetail({ detailNormal = null, moss = null, wetness = null, surfaceMaskTexture = null } = {}) {
-  const defines = {};
-  const uniforms = {};
-  let detail = null;
+export function resolveSurfaceDetail({ detailNormal = null, moss = null, wetness = null, surfaceMaskTexture = null }: SurfaceDetailOptions = {}): ResolvedSurfaceDetail {
+  const defines: ResolvedSurfaceDetail['defines'] = {};
+  const uniforms: ResolvedSurfaceDetail['uniforms'] = {};
+  let detail: ResolvedSurfaceDetail['detailNormal'] = null;
   if (detailNormal) {
     if (!detailNormal.texture) throw new Error('detailNormal needs its texture');
     const d = { ...DETAIL_NORMAL_DEFAULTS, ...detailNormal };
@@ -71,18 +154,18 @@ export function resolveSurfaceDetail({ detailNormal = null, moss = null, wetness
     }
   }
   const hasMask = Boolean(surfaceMaskTexture);
-  let mossy = null;
+  let mossy: ResolvedSurfaceDetail['moss'] = null;
   if (moss) {
     const s = { ...MOSS_FOREST, ...(moss === true ? {} : moss) };
     if (s.amount > 0) {
       mossy = Object.freeze({ ...s, source: surfaceMaskSource(s.mask, hasMask) });
       defines.LIT_MOSS = '';
       defines.LIT_MOSS_MASK = mossy.source;
-      uniforms.mossColor = { value: new Vector4(...s.color.map((c) => Math.max(c, 0)), clamp(s.perceptualRoughness, 0, 1)) };
+      uniforms.mossColor = { value: new Vector4(...(s.color.map((c) => Math.max(c, 0)) as [number, number, number]), clamp(s.perceptualRoughness, 0, 1)) };
       uniforms.moss = { value: new Vector4(clamp(s.facing, -1, 1), Math.max(s.softness, 1e-3), Math.min(s.amount, 1), clamp(s.flatten, 0, 1)) };
     }
   }
-  let wet = null;
+  let wet: ResolvedSurfaceDetail['wetness'] = null;
   if (wetness) {
     const w = { ...WETNESS_SOAKED, ...(wetness === true ? {} : wetness) };
     if (w.amount > 0) {
@@ -105,14 +188,14 @@ export function resolveSurfaceDetail({ detailNormal = null, moss = null, wetness
 }
 
 /** The moss a surface gathers where its shading normal's up component is `up` (WGSL smoothstep). */
-export function mossWeight(up, moss = MOSS_FOREST, mask = 1) {
+export function mossWeight(up: number, moss: Pick<Moss, 'facing' | 'softness' | 'amount'> = MOSS_FOREST, mask = 1): number {
   const softness = Math.max(moss.softness, 1e-3);
   const t = clamp((up - (moss.facing - softness)) / (2 * softness), 0, 1);
   return t * t * (3 - 2 * t) * Math.min(moss.amount, 1) * mask;
 }
 
 /** The share of a detail normal left at `distance` metres (1 − WGSL smoothstep). */
-export function detailFade(distance, detail = DETAIL_NORMAL_DEFAULTS) {
+export function detailFade(distance: number, detail: Pick<DetailNormalValues, 'fadeStart' | 'fadeEnd'> = DETAIL_NORMAL_DEFAULTS): number {
   const start = Math.max(detail.fadeStart, 0);
   const end = Math.max(detail.fadeEnd, start + 1e-3);
   const t = clamp((distance - start) / (end - start), 0, 1);
@@ -121,7 +204,7 @@ export function detailFade(distance, detail = DETAIL_NORMAL_DEFAULTS) {
 
 // The fragment stage's part: uniforms and `surfaceDetail`, after the material and sampling
 // chunks (it reads `samplingParams`, `samplingProject` and the axes of a world-mapped material).
-export const surfaceDetailShading = /* glsl */ `
+export const surfaceDetailShading: string = /* glsl */ `
 #if defined(LIT_DETAIL_NORMAL) || defined(LIT_MOSS) || defined(LIT_WETNESS)
 #define LIT_SURFACE_DETAIL
 #ifdef LIT_DETAIL_NORMAL

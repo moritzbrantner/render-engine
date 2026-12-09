@@ -688,7 +688,7 @@ void main() {
  * Rgba32Float targets between draws. The last draw may hold fewer slices (`sliceCount`); its
  * remaining outputs have no attachment.
  */
-export function aerialMarchFragment(slices) {
+export function aerialMarchFragment(slices: number): string {
   const outputs = Array.from({ length: slices }, (_, k) => `layout(location = ${k + 2}) out highp vec4 slice${k}Out;`);
   const steps = Array.from(
     { length: slices },

@@ -4,14 +4,65 @@
 // LitMaterial without `sampling` draws as before. The modes are compile-time defines, the
 // numbers uniforms. Imports nothing from three.
 
+/** Where a LitMaterial's maps are read from (render-engine `Mapping`). */
+export type SamplingMapping = 'uv0' | 'worldPlanar' | 'triplanar';
+
+/** Hex tiling's parameters (render-engine `HexTiling`); each defaults to `HEX_DEFAULTS`. */
+export interface HexTiling {
+  /** The lattice's size in texture repeats (hexagons ≈ 0.58 of it across). */
+  scale?: number;
+  /** `free` for isotropic materials, `flip` (0° or 180°) for directional ones, `none` offsets only. */
+  rotation?: 'free' | 'flip' | 'none';
+  /** What wins at the seams: the base colour's luminance, or its texture's alpha as height (asset-tooling's
+   * encoding, h = 2 alpha − 1; `height` as its kits name it). */
+  weight?: 'luminance' | 'heightAlpha' | 'height';
+  exponent?: number;
+  contrast?: number;
+  /** Copies whose share is below this are not read. */
+  skipBelow?: number;
+  seed?: number;
+}
+
+/**
+ * Non-repetitive sampling (render-engine `Sampling`, #263): a world-space mapping, hex tiling and
+ * macro variation. Per material and explicit: stochastic materials only (grass, dirt, gravel, rock,
+ * sand), never structured ones (cobbles, planks, weaves). Plain (`uv0`, no hex, no macro) draws as
+ * without it.
+ */
+export interface Sampling {
+  mapping?: SamplingMapping;
+  /** `worldPlanar`'s projection axis (default `y`: u = x, v = z). */
+  up?: 'x' | 'y' | 'z';
+  /** World mappings: metres per texture repeat (default 1). */
+  metresPerTile?: number;
+  /** `triplanar`: the blend's exponent of the normal (default 4). */
+  sharpness?: number;
+  /** `triplanar`: projections weighing less are not read (default 0). */
+  skipBelow?: number;
+  hex?: HexTiling | null;
+  /** ALU value noise over world x and z: the base colour × up to 1 ± strength, `scaleM` across. */
+  macro?: { scaleM?: number; strength?: number } | null;
+}
+
+/** A sampling with its defaults filled in (`resolveSampling`). */
+export interface ResolvedSampling {
+  mapping: SamplingMapping;
+  up: 'x' | 'y' | 'z';
+  metresPerTile: number;
+  sharpness: number;
+  skipBelow: number;
+  hex: Required<HexTiling> | null;
+  macro: { scaleM: number; strength: number } | null;
+}
+
 /** `sampling.hex.rotation` → the shader's rotation (render-engine `HexRotation`). */
-export const HEX_ROTATIONS = Object.freeze({ free: 0, flip: 1, none: 2 });
+export const HEX_ROTATIONS: Readonly<Record<'free' | 'flip' | 'none', number>> = Object.freeze({ free: 0, flip: 1, none: 2 });
 /** `sampling.mapping` → the shader's mapping (render-engine `Mapping`). */
-export const MAPPINGS = Object.freeze({ uv0: 0, worldPlanar: 1, triplanar: 2 });
-const AXES = Object.freeze({ x: 0, y: 1, z: 2 });
+export const MAPPINGS: Readonly<Record<SamplingMapping, number>> = Object.freeze({ uv0: 0, worldPlanar: 1, triplanar: 2 });
+const AXES: Readonly<Record<'x' | 'y' | 'z', number>> = Object.freeze({ x: 0, y: 1, z: 2 });
 
 /** Hex tiling's defaults (render-engine `HexTiling::default`, shader-lab#42). */
-export const HEX_DEFAULTS = Object.freeze({
+export const HEX_DEFAULTS: Readonly<Required<HexTiling>> = Object.freeze({
   scale: 1,
   rotation: 'free',
   weight: 'luminance',
@@ -25,7 +76,7 @@ export const HEX_DEFAULTS = Object.freeze({
 export const MACRO_NOISE = Object.freeze({ scaleM: 9, strength: 0.18 });
 
 /** pcg3d (Jarzynski & Olano 2020), the shader's integer hash: three unsigned 32-bit words. */
-export function pcg3d(x, y, z) {
+export function pcg3d(x: number, y: number, z: number): [number, number, number] {
   const v = [x, y, z].map((a) => (Math.imul(a >>> 0, 1664525) + 1013904223) >>> 0);
   const round = () => {
     v[0] = (v[0] + Math.imul(v[1], v[2])) >>> 0;
@@ -35,12 +86,12 @@ export function pcg3d(x, y, z) {
   round();
   for (let i = 0; i < 3; i++) v[i] = (v[i] ^ (v[i] >>> 16)) >>> 0;
   round();
-  return v;
+  return v as [number, number, number];
 }
 
 /** A lattice cell's three uniform numbers in [0, 1) (render-engine `sampling::hash3`). */
-export function hash3(cx, cy, salt) {
-  return pcg3d(cx | 0, cy | 0, salt).map((h) => (h >>> 8) / 16777216);
+export function hash3(cx: number, cy: number, salt: number): [number, number, number] {
+  return pcg3d(cx | 0, cy | 0, salt).map((h) => (h >>> 8) / 16777216) as [number, number, number];
 }
 
 /**
@@ -50,13 +101,13 @@ export function hash3(cx, cy, salt) {
  * | 'none', weight: 'luminance' | 'heightAlpha', exponent, contrast, skipBelow, seed }, macro: null
  * | { scaleM, strength } }`. Null when it samples as without (render-engine `Sampling::is_plain`).
  */
-export function resolveSampling(sampling) {
+export function resolveSampling(sampling: Sampling | null | undefined): ResolvedSampling | null {
   if (!sampling) return null;
   const mapping = sampling.mapping ?? 'uv0';
   if (!(mapping in MAPPINGS)) throw new Error(`unknown sampling mapping ${mapping}`);
   const up = sampling.up ?? 'y';
   if (!(up in AXES)) throw new Error(`unknown sampling axis ${up}`);
-  const hex = sampling.hex ? { ...HEX_DEFAULTS, ...sampling.hex } : null;
+  const hex: Required<HexTiling> | null = sampling.hex ? { ...HEX_DEFAULTS, ...sampling.hex } : null;
   // asset-tooling's kits say `height` (docs/material-sampling.md).
   if (hex?.weight === 'height') hex.weight = 'heightAlpha';
   if (hex && !(hex.rotation in HEX_ROTATIONS)) throw new Error(`unknown hex rotation ${hex.rotation}`);
@@ -74,11 +125,11 @@ export function resolveSampling(sampling) {
   };
 }
 
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 /** The shader defines of a resolved sampling (`LIT_SAMPLING*`). */
-export function samplingDefines(s) {
-  const d = { LIT_SAMPLING: '', LIT_SAMPLING_MAPPING: MAPPINGS[s.mapping], LIT_SAMPLING_AXIS: AXES[s.up] };
+export function samplingDefines(s: ResolvedSampling): Record<string, string | number> {
+  const d: Record<string, string | number> = { LIT_SAMPLING: '', LIT_SAMPLING_MAPPING: MAPPINGS[s.mapping], LIT_SAMPLING_AXIS: AXES[s.up] };
   if (s.mapping !== 'uv0') d.LIT_SAMPLING_WORLD = '';
   if (s.hex) {
     d.LIT_SAMPLING_HEX = '';
@@ -94,7 +145,7 @@ export function samplingDefines(s) {
  * `[metres per tile, hex scale, exponent, contrast]`, `[hex skip, triplanar sharpness, triplanar
  * skip, macro scale (m)]`, `[macro strength, 0, 0, 0]`, and the seed.
  */
-export function samplingValues(s) {
+export function samplingValues(s: ResolvedSampling): { params: number[][]; seed: number } {
   const hex = s.hex ?? { scale: 1, exponent: 7, contrast: 0.6, skipBelow: 0, seed: 0 };
   const triplanar = s.mapping === 'triplanar';
   return {
@@ -115,7 +166,7 @@ export function samplingValues(s) {
 // The fragment stage's part (`lit.wgsl`'s non-repetitive sampling section), after
 // MaterialSample: `samplingTaps` and the readers `sampleMaterial` calls under LIT_SAMPLING, and
 // `samplingCoverage` for the shadow pass's cut-out.
-export const samplingShading = /* glsl */ `
+export const samplingShading: string = /* glsl */ `
 #ifdef LIT_SAMPLING
 uniform vec4 samplingParams[3];
 uniform uint samplingSeed;
@@ -319,7 +370,7 @@ vec4 samplingCoverage(vec3 world, vec3 normal, vec2 uv) {
 `;
 
 // The shadow pass's part: a sampled material's cut-out needs the world position and normal.
-export const samplingShadowVertex = /* glsl */ `
+export const samplingShadowVertex: string = /* glsl */ `
 #if defined(LIT_ALPHA_DISCARD) && defined(LIT_SAMPLING)
 out vec3 vWorld;
 out vec3 vNormal;

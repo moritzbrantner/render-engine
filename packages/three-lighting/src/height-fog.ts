@@ -3,16 +3,48 @@
 // view ray before the distance fog, as `lit.wgsl` does. `heightFogOpticalDepth` is the same
 // reference as render-engine's `height_fog::optical_depth`.
 
+type V3 = readonly [number, number, number];
+
+/** A patch of mist (render-engine `MistVolume`): a box falling off with height above its floor and ramped over `edge` metres inside its faces, or a sphere thinning to its surface. */
+export type MistVolume =
+  | { shape: 'box'; min: V3; max: V3; density: number; falloff?: number; edge?: number }
+  | { shape: 'sphere'; center: V3; radius: number; density: number };
+
+/** Lighting.heightFog (render-engine `HeightFog`, #279). */
+export interface HeightFog {
+  /** Linear RGB, blended into the exposed colour as it is. */
+  color?: V3;
+  /** Extinction (1/m) at and below `baseHeight`. */
+  density?: number;
+  baseHeight?: number;
+  /** Density × e^(-falloff · h) at h metres above the base (1/m). */
+  falloff?: number;
+  /** Sun glow, rgb × a times the exposed sun light; a = 0 off. */
+  directionalLightColor?: readonly [number, number, number, number];
+  directionalLightExponent?: number;
+  /** At most `MAX_MIST_VOLUMES`. */
+  volumes?: readonly MistVolume[];
+}
+
+/** The frame's height fog as the shader reads it (`heightFogFrameFields`). */
+export interface HeightFogFrameFields {
+  color: readonly number[];
+  params: readonly number[];
+  glow: readonly number[];
+  count: number;
+  mist: Float32Array;
+}
+
 /** How many mist volumes a frame shades (render-engine `MAX_MIST_VOLUMES`). */
 export const MAX_MIST_VOLUMES = 8;
 
-function exponentialHeightIntegral(k, h0, h1, length) {
+function exponentialHeightIntegral(k: number, h0: number, h1: number, length: number): number {
   const x = k * (h1 - h0);
   if (Math.abs(x) < 1e-3) return length * Math.exp(-k * 0.5 * (h0 + h1));
   return (length * (Math.exp(-k * h0) - Math.exp(-k * h1))) / x;
 }
 
-function layerDepth(fog, y0, y1, length) {
+function layerDepth(fog: HeightFog, y0: number, y1: number, length: number): number {
   const h0 = y0 - (fog.baseHeight ?? 0);
   const h1 = y1 - (fog.baseHeight ?? 0);
   const density = fog.density ?? 0;
@@ -28,7 +60,7 @@ function layerDepth(fog, y0, y1, length) {
   return density * (below + exponentialHeightIntegral(fog.falloff ?? 0, lo, hi, above));
 }
 
-function slab(o, d, min, max, length) {
+function slab(o: ArrayLike<number>, d: ArrayLike<number>, min: ArrayLike<number>, max: ArrayLike<number>, length: number): [number, number] | null {
   let t0 = 0;
   let t1 = length;
   for (let i = 0; i < 3; i++) {
@@ -41,9 +73,9 @@ function slab(o, d, min, max, length) {
   return t1 > t0 ? [t0, t1] : null;
 }
 
-function volumeDepth(v, o, d, length) {
-  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+function volumeDepth(v: MistVolume, o: ArrayLike<number>, d: ArrayLike<number>, length: number): number {
+  const sub = (a: ArrayLike<number>, b: ArrayLike<number>) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const dot = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   if (v.shape === 'sphere') {
     const to = sub(v.center, o);
     const tc = dot(to, d);
@@ -74,7 +106,7 @@ function volumeDepth(v, o, d, length) {
  * The fog's optical depth along the view ray from `eye` to `world` over its first `distance`
  * metres (render-engine `height_fog::optical_depth`).
  */
-export function heightFogOpticalDepth(fog, eye, world, distance = Infinity) {
+export function heightFogOpticalDepth(fog: HeightFog, eye: V3, world: V3, distance = Infinity): number {
   const to = [world[0] - eye[0], world[1] - eye[1], world[2] - eye[2]];
   const full = Math.hypot(...to);
   if (full <= 0) return 0;
@@ -90,7 +122,7 @@ export function heightFogOpticalDepth(fog, eye, world, distance = Infinity) {
  * and density; base, falloff, sun-glow exponent, 1 when on; the sun glow; the volume count; and
  * three vec4s per volume.
  */
-export function heightFogFrameFields(fog) {
+export function heightFogFrameFields(fog: HeightFog | null | undefined): HeightFogFrameFields {
   const mist = new Float32Array(4 * 3 * MAX_MIST_VOLUMES);
   if (!fog) return { color: [0, 0, 0, 0], params: [0, 0, 0, 0], glow: [0, 0, 0, 0], count: 0, mist };
   const volumes = (fog.volumes ?? []).slice(0, MAX_MIST_VOLUMES);
@@ -101,7 +133,7 @@ export function heightFogFrameFields(fog) {
     } else if (v.shape === 'box') {
       mist.set([...v.min, v.density, ...v.max, 0, Math.max(v.falloff ?? 0, 0), Math.max(v.edge ?? 0, 0), 0, 0], o);
     } else {
-      throw new Error(`unknown mist shape ${v.shape}`);
+      throw new Error(`unknown mist shape ${(v as MistVolume).shape}`);
     }
   });
   return {

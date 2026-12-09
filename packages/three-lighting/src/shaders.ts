@@ -74,7 +74,7 @@ ${['BASE_COLOR', 'EMISSIVE', 'METALLIC_ROUGHNESS', 'OCCLUSION', 'NORMAL_MAP', 'S
   .map((t) => `#ifdef LIT_${t}_UV1\n#define LIT_${t}_UV vUv1\n#else\n#define LIT_${t}_UV vUv\n#endif\n`)
   .join('')}`;
 
-export const litVertex = /* glsl */ `
+export const litVertex: string = /* glsl */ `
 ${skinnedModel}
 // glTF TANGENT and COLOR_0 (three declares uv, TEXCOORD_0). Declared here rather than by three,
 // which only does for its own materials; absent attributes read LitMaterial's
@@ -170,7 +170,7 @@ ${wearVertexMain}
 // `lit.wgsl`. Its parts: `litPrelude`, the fragment's inputs, the material's uniforms and
 // `litLighting`; the grass blades (grass.js, #304) run the lighting per vertex with inputs of
 // their own in place of the fragment's.
-export const litPrelude = /* glsl */ `
+export const litPrelude: string = /* glsl */ `
 #define PI 3.141592653589793
 #define MAX_CASCADES ${MAX_CASCADES}
 
@@ -204,7 +204,7 @@ layout(location = 0) out highp vec4 fragColor;
 
 `;
 
-export const litMaterialUniforms = /* glsl */ `// Material (Bevy StandardMaterial, the glTF core subset). Each texture multiplies its factor and
+export const litMaterialUniforms: string = /* glsl */ `// Material (Bevy StandardMaterial, the glTF core subset). Each texture multiplies its factor and
 // samples TEXCOORD_0 or, with its LIT_*_UV1, TEXCOORD_1 (#337); LIT_* defines say which textures are bound and how alpha and faces are used.
 uniform vec4 baseColor;
 uniform vec3 emissive;
@@ -238,7 +238,7 @@ uniform sampler2D normalMapTexture;
 ${foliageVolumeUniforms}
 `;
 
-export const litLighting = /* glsl */ `// Point lights then spot lights, shadow casters first (Bevy's clustered order), LIGHT_STRIDE
+export const litLighting: string = /* glsl */ `// Point lights then spot lights, shadow casters first (Bevy's clustered order), LIGHT_STRIDE
 // vec4s each, laid out like render-engine's GpuLight: custom data (point: the cube projection's
 // lower-right 2×2 terms; spot: direction x and z, spot scale, spot offset), colour × lm/sr and
 // 1/range², position and radius, (depth bias, normal bias, near z, soft shadow size), (tan of the
@@ -1423,9 +1423,9 @@ vec3 applyFog(vec3 fragmentColor, vec3 world) {
 
 `;
 
-export const litShading = litPrelude + litFragmentInputs + litMaterialUniforms + litLighting;
+export const litShading: string = litPrelude + litFragmentInputs + litMaterialUniforms + litLighting;
 
-export const litFragment = /* glsl */ `${litShading}
+export const litFragment: string = /* glsl */ `${litShading}
 ${surfaceDetailShading}
 ${foliageVolumeShading}
 #ifdef LIT_SPECULAR_AA
@@ -1581,7 +1581,7 @@ void main() {
 // the lit pass's lights, shadows, environment and fog over the opaque scene behind it, which it
 // composites itself. Lighting draws it after the opaque draws and the sky, before the blended
 // ones, reading their resolved depth (sceneDepth) and colour (sceneColor). Not a Bevy term.
-export const waterFragment = /* glsl */ `${litShading}
+export const waterFragment: string = /* glsl */ `${litShading}
 // The opaque scene behind the surface, resolved (Lighting.render; sceneDepth is in the frame's
 // textures), and three's depth-to-view-distance terms (the projection's elements 10 and 14).
 uniform highp sampler2D sceneDepth;
@@ -1970,7 +1970,7 @@ vec4 litShadowWorld() {
 }
 `;
 
-export const shadowVertex = /* glsl */ `
+export const shadowVertex: string = /* glsl */ `
 uniform mat4 cascadeClip;
 out float vDepth;
 ${shadowUv}
@@ -1991,7 +1991,7 @@ void main() {
 }
 `;
 
-export const shadowFragment = /* glsl */ `
+export const shadowFragment: string = /* glsl */ `
 in float vDepth;
 layout(location = 0) out highp vec4 fragColor;
 ${shadowAlphaDiscard}
@@ -2009,7 +2009,7 @@ void main() {
 // caller): GL stores a face's NDC y = −1 in row 0, where wgpu stores y = +1, and both look cube
 // maps up the same way. The colour target (R32F) keeps the depth for the soft-shadow blocker
 // search.
-export const localShadowVertex = /* glsl */ `
+export const localShadowVertex: string = /* glsl */ `
 uniform mat4 lightClip;
 uniform float flipY;
 ${shadowUv}
@@ -2029,7 +2029,7 @@ void main() {
 }
 `;
 
-export const localShadowFragment = /* glsl */ `
+export const localShadowFragment: string = /* glsl */ `
 layout(location = 0) out highp vec4 fragColor;
 ${shadowAlphaDiscard}
 void main() {
@@ -2038,7 +2038,7 @@ void main() {
 }
 `;
 
-export const fullscreenVertex = /* glsl */ `
+export const fullscreenVertex: string = /* glsl */ `
 void main() {
     gl_Position = vec4(position.xy, 0.0, 1.0);
 }
@@ -2046,7 +2046,7 @@ void main() {
 
 // Bevy tonemapping.wesl operators. ACES fitted is three.js' own ACESFilmicToneMapping (the same
 // Stephen Hill fit), with toneMappingExposure = 0.6 to cancel its built-in 1 / 0.6.
-export const tonemapFragment = /* glsl */ `
+export const tonemapFragment: string = /* glsl */ `
 #include <tonemapping_pars_fragment>
 uniform sampler2D hdrTexture;
 uniform highp sampler3D lutTexture;
@@ -2117,7 +2117,7 @@ void main() {
 
 // Copies the tone-mapped Rgba16Float frame into the 8-bit output with the sRGB transfer function
 // (Bevy's blit into an sRGB target).
-export const outputFragment = /* glsl */ `
+export const outputFragment: string = /* glsl */ `
 uniform sampler2D postTexture;
 // 0 for an sRGB target, which encodes on store.
 uniform float encodeSrgb;

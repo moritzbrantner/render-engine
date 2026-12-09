@@ -27,15 +27,92 @@
 // and uploaded only when the instances in the view change. The mesh's own list is not touched.
 
 import { DataTexture, DynamicDrawUsage, Frustum, Group, InstancedMesh, Matrix4, RedIntegerFormat, Sphere, UnsignedIntType } from 'three';
+import type { BatchedMesh, BufferAttribute, BufferGeometry, Camera, Material, Object3D, Scene } from 'three';
 
-const RANGE = {};
+// three's private BatchedMesh state this module reads and, on stand-ins, replaces.
+interface BatchedInternals {
+  _instanceInfo: { visible: boolean; active: boolean; geometryIndex: number }[];
+  _geometryInfo: { start: number; count: number; boundingSphere: Sphere | null }[];
+  _matricesTexture: DataTexture & { image: { data: Float32Array } };
+  _indirectTexture: DataTexture & { image: { width: number; data: Uint32Array } };
+  _multiDrawStarts: Int32Array;
+  _multiDrawCounts: Int32Array;
+  _multiDrawCount: number;
+  _visibilityChanged: boolean;
+}
+
+type Batched = BatchedMesh & BatchedInternals;
+
+// A shadow view's record of an InstancedMesh straddling it.
+interface InstancedView {
+  result: boolean | InstancedView | null;
+  revision: number;
+  stamp: number;
+  min: number;
+  standIn: InstancedMesh | null;
+  capacity: number;
+  indices: Uint32Array | null;
+  count: number;
+  filled: number;
+}
+
+// An InstancedMesh's cached world bounding spheres.
+interface InstancedState {
+  spheres: Float32Array;
+  all: Float64Array;
+  smallest: number;
+  largest: number;
+  revision: number;
+  version: number;
+  count: number;
+  attribute: BufferAttribute | null;
+  geometry: BufferGeometry | null;
+  world: Matrix4;
+  views: (InstancedView | undefined)[];
+}
+
+// A shadow view's record of a BatchedMesh straddling it.
+interface BatchView {
+  result: boolean | BatchView | null;
+  revision: number;
+  stamp: number;
+  min: number;
+  standIn: Batched | null;
+  texture: (DataTexture & { image: { data: Uint32Array } }) | null;
+  starts: Int32Array | null;
+  counts: Int32Array | null;
+  size: number;
+}
+
+// A BatchedMesh's cached world bounding spheres of its drawn instances.
+interface BatchState {
+  spheres: Float32Array;
+  ids: Uint32Array;
+  starts: Int32Array;
+  counts: Int32Array;
+  codes: Int32Array;
+  bounds: (Sphere | null)[];
+  count: number;
+  all: Float64Array;
+  smallest: number;
+  largest: number;
+  revision: number;
+  matrices: DataTexture | null;
+  version: number;
+  world: Matrix4;
+  views: (BatchView | undefined)[];
+}
+
+type Elements = ArrayLike<number>;
+
+const RANGE = {} as NonNullable<Parameters<BatchedMesh['getGeometryRangeAt']>[1]>;
 const SPHERE = new Sphere();
 const NOTHING = () => {};
 
 /** Below this many instances a straddling InstancedMesh draws whole, not instance by instance. */
 export const PER_INSTANCE_MIN = 64;
 
-const maxScale = (m, o) =>
+const maxScale = (m: Elements, o: number) =>
   Math.sqrt(
     Math.max(
       m[o] * m[o] + m[o + 1] * m[o + 1] + m[o + 2] * m[o + 2],
@@ -45,11 +122,11 @@ const maxScale = (m, o) =>
   );
 
 // The spheres are stored in f32: round them out a little.
-const pad = (r) => r * 1.0001 + 1e-4;
+const pad = (r: number) => r * 1.0001 + 1e-4;
 
 // Whether sphere `i` of `spheres` (x, y, z, radius) meets the six planes `p` (normal, constant)
 // and has at least radius `min`.
-const meets = (p, spheres, i, min = 0) => {
+const meets = (p: Float64Array, spheres: Float32Array, i: number, min = 0) => {
   if (spheres[i * 4 + 3] < min) return false;
   const x = spheres[i * 4];
   const y = spheres[i * 4 + 1];
@@ -66,8 +143,11 @@ const meets = (p, spheres, i, min = 0) => {
 };
 
 export class ShadowCulling {
-  /** @param {import('three').Material} hidden the material a culled mesh with children takes */
-  constructor(hidden) {
+  /** The material a culled mesh with children takes. */
+  declare hidden: Material;
+
+  /** @param hidden the material a culled mesh with children takes */
+  constructor(hidden: Material) {
     this.hidden = hidden;
     this.#instanced = [];
     this.#states = [];
@@ -88,17 +168,17 @@ export class ShadowCulling {
     this.#standIns.matrixWorldAutoUpdate = false;
   }
 
-  #instanced;
-  #states;
-  #state;
-  #frustum;
-  #clip;
-  #planes;
-  #indices;
-  #viewPlanes;
-  #viewStamps;
-  #hidden;
-  #standIns;
+  #instanced: InstancedMesh[];
+  #states: InstancedState[];
+  #state: WeakMap<Object3D, InstancedState | BatchState>;
+  #frustum: Frustum;
+  #clip: Matrix4;
+  #planes: Float64Array;
+  #indices: Uint32Array;
+  #viewPlanes: Float64Array[];
+  #viewStamps: number[];
+  #hidden: [Object3D, Material | Material[] | null][];
+  #standIns: Group;
 
   /**
    * How many instance bounding spheres the last `view` tested against its frustum: none where a
@@ -107,7 +187,7 @@ export class ShadowCulling {
   tests = 0;
 
   /** The group of the stand-ins the current view draws, for a caller that lists what it draws. */
-  get standIns() {
+  get standIns(): Group {
     return this.#standIns;
   }
 
@@ -115,26 +195,26 @@ export class ShadowCulling {
    * Starts this frame's shadow passes with the visible InstancedMeshes that draw any instance.
    * With `scene` the stand-ins join it until `end`; otherwise the caller draws `standIns`.
    */
-  begin(instanced, scene = null, batched = []) {
+  begin(instanced: InstancedMesh[], scene: Scene | Object3D | null = null, batched: BatchedMesh[] = []): void {
     this.#instanced = instanced;
     this.#states = instanced.map((mesh) => this.#spheres(mesh));
     this.#batched = batched;
-    this.#batchStates = batched.map((mesh) => this.#batchSpheres(mesh));
+    this.#batchStates = batched.map((mesh) => this.#batchSpheres(mesh as Batched));
     scene?.add(this.#standIns);
   }
 
   // The visible BatchedMeshes that cast, and their states.
-  #batched = [];
-  #batchStates = [];
+  #batched: BatchedMesh[] = [];
+  #batchStates: BatchState[] = [];
 
   /** Ends the shadow passes: every mesh as it was, the stand-ins out of the scene. */
-  end() {
+  end(): void {
     this.reset();
     this.#standIns.removeFromParent();
   }
 
-  #spheres(mesh) {
-    let s = this.#state.get(mesh);
+  #spheres(mesh: InstancedMesh): InstancedState {
+    let s = this.#state.get(mesh) as InstancedState | undefined;
     if (!s) {
       s = {
         spheres: new Float32Array(0),
@@ -151,7 +231,7 @@ export class ShadowCulling {
       };
       this.#state.set(mesh, s);
       mesh.addEventListener('dispose', () => {
-        for (const v of s.views) v?.standIn?.dispose();
+        for (const v of s!.views) v?.standIn?.dispose();
         this.#state.delete(mesh);
       });
     }
@@ -167,10 +247,10 @@ export class ShadowCulling {
       return s;
     }
     if (geometry.boundingSphere === null) geometry.computeBoundingSphere();
-    const { center, radius } = geometry.boundingSphere;
+    const { center, radius } = geometry.boundingSphere!;
     const m = mesh.matrixWorld.elements;
     const objectScale = maxScale(m, 0);
-    const a = instances.array;
+    const a = instances.array as Float32Array;
     const n = mesh.count;
     if (s.spheres.length < n * 4) s.spheres = new Float32Array(instances.count * 4);
     const spheres = s.spheres;
@@ -220,7 +300,7 @@ export class ShadowCulling {
 
   // A culled mesh without children turns invisible, which three skips before any other work;
   // one with children only draws with the hidden material.
-  #hide(mesh) {
+  #hide(mesh: Object3D & { material: Material | Material[] }): void {
     if (mesh.children.length === 0) {
       this.#hidden.push([mesh, null]);
       mesh.visible = false;
@@ -232,8 +312,8 @@ export class ShadowCulling {
 
   // The instances of `mesh`, straddling view `index`, it draws there: none, all, or (a view
   // record with a stand-in) some. Kept while neither the mesh nor the view's planes change.
-  #classify(mesh, s, index, stamp, min) {
-    const v = (s.views[index] ??= { result: null, revision: -1, stamp: -1, min: -1, standIn: null, capacity: 0, indices: null, count: -1, filled: -1 });
+  #classify(mesh: InstancedMesh, s: InstancedState, index: number, stamp: number, min: number): boolean | InstancedView | null {
+    const v: InstancedView = (s.views[index] ??= { result: null, revision: -1, stamp: -1, min: -1, standIn: null, capacity: 0, indices: null, count: -1, filled: -1 });
     if (v.revision === s.revision && v.stamp === stamp && v.min === min) return v.result;
     v.revision = s.revision;
     v.stamp = stamp;
@@ -266,13 +346,13 @@ export class ShadowCulling {
     v.result = v;
     // The same instances as this view's last upload: the matrices hold.
     let same = v.filled === s.revision && v.count === visible;
-    for (let j = 0; same && j < visible; j++) same = v.indices[j] === indices[j];
+    for (let j = 0; same && j < visible; j++) same = v.indices![j] === indices[j];
     if (same) return v;
-    const from = mesh.instanceMatrix.array;
+    const from = mesh.instanceMatrix.array as Float32Array;
     const attribute = v.standIn.instanceMatrix;
     const to = attribute.array;
     for (let j = 0; j < visible; j++) to.set(from.subarray(indices[j] * 16, indices[j] * 16 + 16), j * 16);
-    v.indices.set(indices.subarray(0, visible));
+    v.indices!.set(indices.subarray(0, visible));
     v.count = visible;
     v.filled = s.revision;
     v.standIn.count = visible;
@@ -287,7 +367,7 @@ export class ShadowCulling {
    * InstancedMesh draws only what of it meets the camera's frustum, and of that only the instances
    * whose bounding sphere has at least radius `min` (projected-size culling; 0 keeps all).
    */
-  view(index, camera, min = 0) {
+  view(index: number, camera: Camera, min = 0): void {
     this.reset();
     this.tests = 0;
     this.#clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -340,7 +420,7 @@ export class ShadowCulling {
       const result = outside ? false : this.#classify(mesh, s, index, stamp, min);
       if (result === true) continue;
       if (result) {
-        const standIn = result.standIn;
+        const standIn = (result as InstancedView).standIn!;
         standIn.geometry = mesh.geometry;
         standIn.material = mesh.material;
         standIn.matrixWorld.copy(mesh.matrixWorld);
@@ -368,17 +448,17 @@ export class ShadowCulling {
         if (d < ar) inside = false;
       }
       if (inside && !outside) continue;
-      const result = outside ? false : this.#classifyBatch(mesh, s, index, stamp, min);
+      const result = outside ? false : this.#classifyBatch(mesh as Batched, s, index, stamp, min);
       if (result === true) continue;
-      if (result) standIns.push(result.standIn);
+      if (result) standIns.push(result.standIn!);
       this.#hide(mesh);
     }
   }
 
   // The world bounding spheres of `mesh`'s drawn instances (active and visible), with each one's
   // id and draw range; recomputed when its matrices, its world matrix, or what it draws change.
-  #batchSpheres(mesh) {
-    let s = this.#state.get(mesh);
+  #batchSpheres(mesh: Batched): BatchState {
+    let s = this.#state.get(mesh) as BatchState | undefined;
     if (!s) {
       s = {
         spheres: new Float32Array(0),
@@ -400,8 +480,8 @@ export class ShadowCulling {
       };
       this.#state.set(mesh, s);
       const dispose = () => {
-        for (const v of s.views) v?.texture?.dispose();
-        s.views.length = 0;
+        for (const v of s!.views) v?.texture?.dispose();
+        s!.views.length = 0;
         this.#state.delete(mesh);
       };
       mesh.addEventListener('dispose', dispose);
@@ -444,7 +524,7 @@ export class ShadowCulling {
       const range = mesh.getGeometryRangeAt(geometry, RANGE);
       s.codes[i * 3 + 1] = range.start;
       s.codes[i * 3 + 2] = range.count;
-      const { center, radius } = mesh.getBoundingSphereAt(geometry, SPHERE);
+      const { center, radius } = mesh.getBoundingSphereAt(geometry, SPHERE)!;
       s.bounds[i] = mesh._geometryInfo[geometry].boundingSphere;
       const o = i * 16;
       const x = a[o] * center.x + a[o + 4] * center.y + a[o + 8] * center.z + a[o + 12];
@@ -486,7 +566,7 @@ export class ShadowCulling {
 
   // Whether what `mesh` draws (which instances, each one's geometry, range and sphere) differs
   // from what `s` holds.
-  #batchChanged(mesh, s) {
+  #batchChanged(mesh: Batched, s: BatchState): boolean {
     const info = mesh._instanceInfo;
     const geometries = mesh._geometryInfo;
     const codes = s.codes;
@@ -507,8 +587,8 @@ export class ShadowCulling {
   // The instances of the BatchedMesh `mesh`, straddling view `index`, it draws there: none, all,
   // or (a view record with a stand-in) some. Kept while neither the mesh nor the view's planes
   // change.
-  #classifyBatch(mesh, s, index, stamp, min) {
-    const v = (s.views[index] ??= { result: null, revision: -1, stamp: -1, min: -1, standIn: null, texture: null, starts: null, counts: null, size: 0 });
+  #classifyBatch(mesh: Batched, s: BatchState, index: number, stamp: number, min: number): boolean | BatchView | null {
+    const v: BatchView = (s.views[index] ??= { result: null, revision: -1, stamp: -1, min: -1, standIn: null, texture: null, starts: null, counts: null, size: 0 });
     if (v.revision === s.revision && v.stamp === stamp && v.min === min) return v.result;
     v.revision = s.revision;
     v.stamp = stamp;
@@ -527,16 +607,16 @@ export class ShadowCulling {
     // three's own list has room for every instance; the indirect texture is as large as its.
     const size = mesh._indirectTexture.image.width;
     const capacity = mesh._multiDrawStarts.length;
-    if (!v.standIn || v.size !== size || v.starts.length !== capacity) {
+    if (!v.standIn || v.size !== size || v.starts!.length !== capacity) {
       v.texture?.dispose();
-      v.texture = new DataTexture(new Uint32Array(size * size), size, size, RedIntegerFormat, UnsignedIntType);
+      v.texture = new DataTexture(new Uint32Array(size * size), size, size, RedIntegerFormat, UnsignedIntType) as BatchView['texture'] & object;
       v.starts = new Int32Array(capacity);
       v.counts = new Int32Array(capacity);
       v.size = size;
       // The mesh itself with another draw list: everything else (geometry, the material a view
       // gives it, matrices, colours) is read through to the mesh. It draws its list as it is, so
       // neither three's per-instance culling and sorting nor a subclass's hook runs for it.
-      const standIn = Object.create(mesh);
+      const standIn: Batched = Object.create(mesh);
       standIn.name = `${mesh.name} (shadow view ${index})`;
       standIn.visible = true;
       standIn.children = [];
@@ -553,18 +633,18 @@ export class ShadowCulling {
       v.standIn = standIn;
     }
     v.result = v;
-    const data = v.texture.image.data;
+    const data = v.texture!.image.data;
     let same = v.standIn._multiDrawCount === visible;
-    for (let j = 0; same && j < visible; j++) same = data[j] === s.ids[indices[j]] && v.starts[j] === s.starts[indices[j]] && v.counts[j] === s.counts[indices[j]];
+    for (let j = 0; same && j < visible; j++) same = data[j] === s.ids[indices[j]] && v.starts![j] === s.starts[indices[j]] && v.counts![j] === s.counts[indices[j]];
     if (same) return v;
     for (let j = 0; j < visible; j++) {
       const k = indices[j];
       data[j] = s.ids[k];
-      v.starts[j] = s.starts[k];
-      v.counts[j] = s.counts[k];
+      v.starts![j] = s.starts[k];
+      v.counts![j] = s.counts[k];
     }
     v.standIn._multiDrawCount = visible;
-    v.texture.needsUpdate = true;
+    v.texture!.needsUpdate = true;
     return v;
   }
 
@@ -573,7 +653,7 @@ export class ShadowCulling {
    * through stand-ins whose program differs from the mesh's own (stand-ins carry no instance
    * colours or morphs), so compiling the view compiles that program too. `reset` drops them.
    */
-  standInVariants() {
+  standInVariants(): void {
     this.reset();
     const standIns = this.#standIns.children;
     for (let i = 0; i < this.#instanced.length; i++) {
@@ -595,13 +675,13 @@ export class ShadowCulling {
   }
 
   // Per mesh, the stand-in standInVariants compiles.
-  #variants = new WeakMap();
+  #variants = new WeakMap<InstancedMesh, InstancedMesh>();
 
   /** Gives every mesh back its visibility and material, and drops this view's stand-ins. */
-  reset() {
+  reset(): void {
     for (const [mesh, material] of this.#hidden) {
       if (material === null) mesh.visible = true;
-      else mesh.material = material;
+      else (mesh as Object3D & { material: Material | Material[] }).material = material;
     }
     this.#hidden.length = 0;
     this.#standIns.children.length = 0;

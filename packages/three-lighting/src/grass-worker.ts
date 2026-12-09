@@ -5,16 +5,52 @@
 // module worker sees no import map.
 
 import { Candidates, placeBand, speciesParams, tileParts } from './grass-place.js';
+import type { GrassSpeciesParams, PlacedBand, ResolvedTile, SpeciesParams, SquareMemo, TilePart } from './grass-place.js';
+
+/** A square of a job: its tile and part, its key in the memo, and the band of shares to place. */
+export interface PlaceSquare {
+  tile: number;
+  part: number;
+  square: number;
+  from: number;
+  to: number;
+}
+
+/** A job of squares (`GrassField` → worker). */
+export interface PlaceJob {
+  type: 'place';
+  job: number;
+  squares: PlaceSquare[];
+}
+
+/** What a field sends its workers. */
+export type GrassWorkerRequest =
+  | { type: 'species'; species: readonly Partial<GrassSpeciesParams>[] }
+  | { type: 'tile'; id: number; tile: ResolvedTile }
+  | { type: 'removeTile'; id: number }
+  | PlaceJob
+  | { type: 'cancel'; job: number };
+
+/** What a worker answers: a job's bands placed (one per square, in order) or the job cancelled. */
+export type GrassWorkerReply =
+  | { type: 'placed'; job: number; ms: number; bands: PlacedBand[] }
+  | { type: 'cancelled'; job: number };
+
+// This module runs as a dedicated worker; the DOM lib types `self` as a window.
+declare const self: {
+  postMessage(message: GrassWorkerReply, transfer?: Transferable[]): void;
+  onmessage: ((event: MessageEvent<GrassWorkerRequest>) => void) | null;
+};
 
 /** How many squares' lattices (noise and clump grids per species, up to about 60 kB a square) a
  * worker keeps: a square's next band reuses them; they cost tens of microseconds to make again. */
 const MEMOS = 64;
 
-let species = [];
-const tiles = new Map();
+let species: SpeciesParams[] = [];
+const tiles = new Map<number, { t: ResolvedTile; parts: TilePart[] }>();
 // Per square (`job.square`), its lattices by species index; oldest first.
-const memos = new Map();
-const queue = [];
+const memos = new Map<number, (SquareMemo | undefined)[]>();
+const queue: PlaceJob[] = [];
 const out = new Candidates();
 // Runs the next job in a task of its own, after the messages already waiting (cancels among them).
 const tick = new MessageChannel();
@@ -33,19 +69,19 @@ tick.port1.onmessage = () => {
   schedule();
 };
 
-function memo(key) {
+function memo(key: number) {
   let m = memos.get(key);
   if (m) {
     memos.delete(key);
   } else {
     m = [];
-    if (memos.size >= MEMOS) memos.delete(memos.keys().next().value);
+    if (memos.size >= MEMOS) memos.delete(memos.keys().next().value!);
   }
   memos.set(key, m);
   return m;
 }
 
-function run(job) {
+function run(job: PlaceJob) {
   // A tile removed meanwhile: the field drops the job.
   if (!job.squares.every((s) => tiles.has(s.tile))) {
     self.postMessage({ type: 'cancelled', job: job.job });
@@ -53,7 +89,7 @@ function run(job) {
   }
   const start = performance.now();
   const bands = job.squares.map((s) => {
-    const tile = tiles.get(s.tile);
+    const tile = tiles.get(s.tile)!;
     return placeBand(tile.t, tile.parts[s.part], species, memo(s.square), s.from, s.to, out);
   });
   const ms = performance.now() - start;

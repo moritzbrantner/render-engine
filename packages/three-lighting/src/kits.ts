@@ -6,24 +6,175 @@
 
 import { FOLIAGE_CARD_FADE, FOLIAGE_TRANSLUCENCY } from './index.js';
 import { MOSS_FOREST, WETNESS_SOAKED } from './surface-detail.js';
+import type { Texture } from 'three';
+import type { FoliageWind, WindWeights } from './wind.js';
+
+type Vec3 = [number, number, number];
+
+/** asset-tooling's hardware tiers. */
+export type LodTier = 'high' | 'mid' | 'low';
+
+/** A UV set as LitMaterial names it. */
+export type UvChannelName = 'uv0' | 'uv1';
+
+/** An asset of a kit's `manifest.json` (or one of its attachments), as far as the reader reads it. */
+export interface KitManifestAsset {
+  key?: unknown;
+  variant?: unknown;
+  path?: unknown;
+  name?: unknown;
+  mediaType?: unknown;
+  source?: { kind?: unknown };
+  attachments?: KitManifestAsset[];
+  resources?: { path: string }[];
+}
+
+/** A kit's parsed `manifest.json`. */
+export interface KitManifest {
+  assets?: KitManifestAsset[];
+}
+
+/** A descriptor's LOD policy (`lodPolicy`, else `lodSelection`). */
+export interface KitLodPolicySource {
+  referenceFovYDegrees?: unknown;
+  tiers?: Partial<Record<LodTier, { minScreenSizeScale?: unknown; resolution?: unknown }>>;
+}
+
+/** A level of a descriptor's LOD chain. */
+export interface KitLodLevelSource {
+  level?: string;
+  variant: string;
+  triangles?: number;
+  minScreenSize?: number;
+  referenceMaxDistance?: number;
+  tiers?: unknown;
+  silhouette?: { iou?: number };
+}
+
+/** A descriptor's LOD chain (`lodChain`, else `lods`). */
+export interface KitLodChainSource {
+  levels?: KitLodLevelSource[];
+  boundingSphere?: { center?: unknown; radius?: unknown };
+}
+
+/** A descriptor's surface detail for one material (`surface-detail-fields-v1`). */
+export interface KitSurfaceDetailSource {
+  detailNormal?: { map?: unknown; key?: unknown; uvScale?: number; strength?: number; fadeStart?: number; fadeEnd?: number };
+  moss?: Partial<typeof MOSS_FOREST> & { mask?: unknown };
+  wetness?: Partial<typeof WETNESS_SOAKED> & { mask?: unknown };
+}
+
+/** A kit's parsed descriptor attachment, as far as the reader reads it. */
+export interface KitDescriptor {
+  lodPolicy?: KitLodPolicySource;
+  lodSelection?: KitLodPolicySource;
+  surfaceDetail?: { materials?: Record<string, KitSurfaceDetailSource | undefined> };
+  [field: string]: unknown;
+}
+
+/** A descriptor's entry for one key (`Kit.piece`). */
+export interface KitPiece {
+  key?: string;
+  kind?: unknown;
+  individual?: number;
+  crown?: { center?: unknown; radii?: unknown };
+  lodChain?: KitLodChainSource;
+  lods?: KitLodChainSource;
+  lodBake?: { levels?: { level: string; variant: string }[] };
+  maxDistance?: number;
+  surfaceDetail?: Record<string, { uvScale?: number } | undefined>;
+  [field: string]: unknown;
+}
+
+export interface LodPolicy {
+  /** `minScreenSizeScale` per tier. */
+  scale: Record<LodTier, number>;
+  resolution: Record<LodTier, [number, number]>;
+  /** The vertical field of view (radians) the reference distances are stated at. */
+  referenceFovY: number;
+}
+
+export interface LodLevel {
+  /** 'lod0', 'lod1', … or 'impostor'. */
+  level: string;
+  /** The manifest variant that draws it. */
+  variant: string;
+  /** Its baked variant ('lod2.baked', object-space normal map), or null. */
+  baked: string | null;
+  triangles: number | null;
+  minScreenSize: number;
+  referenceMaxDistance: number | null;
+  /** The tiers that draw it. */
+  tiers: LodTier[];
+  silhouetteIoU: number | null;
+}
+
+export interface LodChain {
+  center: Vec3;
+  radius: number;
+  levels: LodLevel[];
+  /** Not drawn beyond this distance (m), whatever its scale (the scatter rule), or null. */
+  maxDistance: number | null;
+  policy: LodPolicy;
+}
+
+export interface LodView {
+  tier?: LodTier;
+  /** Vertical field of view (radians); the policy's reference by default. */
+  fovY?: number;
+  /** The instance's scale. */
+  scale?: number;
+}
+
+export interface SurfaceDetailFields {
+  /** The `surface-detail` map's name and the set's entry whose normal texture is the map. */
+  map: string;
+  key: string;
+  /** LitMaterial's `detailNormal`, without its texture. */
+  detailNormal: { uvScale: number; strength: number; fadeStart: number; fadeEnd: number };
+  moss: (Omit<typeof MOSS_FOREST, 'mask'> & { mask: string | null }) | null;
+  wetness: (Omit<typeof WETNESS_SOAKED, 'mask' | 'height'> & { mask: string | null; height: null }) | null;
+}
+
+export interface KitMaterialConventions {
+  name: string;
+  normalMapSpace: 'tangent' | 'object';
+  baseColorChannel: UvChannelName;
+  metallicRoughnessChannel: UvChannelName;
+  normalMapChannel: UvChannelName;
+  occlusionChannel: UvChannelName;
+  emissiveChannel: UvChannelName;
+}
+
+/** The parts of a parsed kit glTF `kitMaterialConventions` reads. */
+export interface KitGltf {
+  materials?: {
+    name?: string;
+    extras?: { normalMapSpace?: unknown };
+    pbrMetallicRoughness?: { baseColorTexture?: { texCoord?: number }; metallicRoughnessTexture?: { texCoord?: number } };
+    normalTexture?: { texCoord?: number };
+    occlusionTexture?: { texCoord?: number };
+    emissiveTexture?: { texCoord?: number };
+  }[];
+}
 
 /** asset-tooling's hardware tiers (`LOD_TIERS`), finest first. */
-export const LOD_TIERS = Object.freeze(['high', 'mid', 'low']);
+export const LOD_TIERS: readonly LodTier[] = Object.freeze(['high', 'mid', 'low']);
 
 /** The LOD policy where a descriptor states none: `LOD_TIERS` at the 60° reference. */
-export const DEFAULT_LOD_POLICY = Object.freeze({
+export const DEFAULT_LOD_POLICY: Readonly<LodPolicy> = Object.freeze({
   scale: Object.freeze({ high: 1, mid: 1.5, low: 2 }),
-  resolution: Object.freeze({ high: [1920, 1080], mid: [1920, 1080], low: [1280, 720] }),
+  resolution: Object.freeze({ high: [1920, 1080] as [number, number], mid: [1920, 1080] as [number, number], low: [1280, 720] as [number, number] }),
   referenceFovY: (60 * Math.PI) / 180,
 });
 
-const isDescriptor = (a) =>
+const isDescriptor = (a: KitManifestAsset | undefined): boolean =>
   a?.mediaType === 'application/json' && [a.name, a.source?.kind].some((n) => typeof n === 'string' && n.endsWith('descriptor'));
 
 /** The descriptor's LOD policy (`lodPolicy`, else the older `lodSelection`). */
-function lodPolicy(descriptor) {
-  const policy = descriptor?.lodPolicy ?? descriptor?.lodSelection ?? {};
-  const out = {
+function lodPolicy(descriptor: KitDescriptor | null): LodPolicy {
+  const policy: KitLodPolicySource = descriptor?.lodPolicy ?? descriptor?.lodSelection ?? {};
+  const out: LodPolicy = {
     scale: { ...DEFAULT_LOD_POLICY.scale },
     resolution: { ...DEFAULT_LOD_POLICY.resolution },
     referenceFovY: typeof policy.referenceFovYDegrees === 'number' ? (policy.referenceFovYDegrees * Math.PI) / 180 : DEFAULT_LOD_POLICY.referenceFovY,
@@ -31,7 +182,7 @@ function lodPolicy(descriptor) {
   for (const tier of LOD_TIERS) {
     const t = policy.tiers?.[tier];
     if (typeof t?.minScreenSizeScale === 'number') out.scale[tier] = t.minScreenSizeScale;
-    if (Array.isArray(t?.resolution)) out.resolution[tier] = t.resolution;
+    if (Array.isArray(t?.resolution)) out.resolution[tier] = t.resolution as [number, number];
   }
   return out;
 }
@@ -39,53 +190,58 @@ function lodPolicy(descriptor) {
 /** One kit: its manifest (`manifest.json`, parsed) and its descriptor attachment (parsed, or null). */
 export class Kit {
   /** The kit-relative files to fetch beside `manifest.json` before constructing a Kit. */
-  static descriptorPaths(manifest) {
-    return manifest.assets.flatMap((a) => (a.attachments ?? []).filter(isDescriptor).map((d) => d.path));
+  static descriptorPaths(manifest: KitManifest): string[] {
+    return manifest.assets!.flatMap((a) => (a.attachments ?? []).filter(isDescriptor).map((d) => d.path as string));
   }
 
-  constructor(manifest, descriptor = null) {
+  /** key → variant → { scene, resources } */
+  declare entries: Map<string, Map<string, { scene: string; resources: string[] }>>;
+  declare readonly descriptor: KitDescriptor | null;
+  declare readonly policy: LodPolicy;
+
+  constructor(manifest: KitManifest, descriptor: KitDescriptor | null = null) {
     /** key → variant → { scene, resources } */
     this.entries = new Map();
     for (const a of manifest.assets ?? []) {
       if (typeof a.key !== 'string' || typeof a.variant !== 'string' || typeof a.path !== 'string') continue;
       if (!this.entries.has(a.key)) this.entries.set(a.key, new Map());
-      this.entries.get(a.key).set(a.variant, { scene: a.path, resources: (a.resources ?? []).map((r) => r.path) });
+      this.entries.get(a.key)!.set(a.variant, { scene: a.path, resources: (a.resources ?? []).map((r) => r.path) });
     }
     this.descriptor = descriptor;
     this.policy = lodPolicy(descriptor);
   }
 
   /** Every entry key, sorted. */
-  keys() {
+  keys(): string[] {
     return [...this.entries.keys()].sort();
   }
 
   /** The variants `key` ships in, sorted. */
-  variants(key) {
+  variants(key: string): string[] {
     return [...(this.entries.get(key)?.keys() ?? [])].sort();
   }
 
-  has(key, variant) {
+  has(key: string, variant: string): boolean {
     return this.entries.get(key)?.has(variant) ?? false;
   }
 
   /** The kit-relative glTF of `key` in `variant`, or null. */
-  scenePath(key, variant) {
+  scenePath(key: string, variant: string): string | null {
     return this.entries.get(key)?.get(variant)?.scene ?? null;
   }
 
   /** The kit-relative files `key` in `variant` reads: its glTF, buffers and images. */
-  filesOf(key, variant) {
+  filesOf(key: string, variant: string): string[] {
     const e = this.entries.get(key)?.get(variant);
     return e ? [e.scene, ...e.resources] : [];
   }
 
   /** The descriptor's entry for `key`: in `assets` or any other list of keyed entries. */
-  piece(key) {
+  piece(key: string): KitPiece | null {
     const d = this.descriptor;
     if (!d) return null;
     for (const v of Object.values(d)) {
-      for (const list of [v, v?.entries]) {
+      for (const list of [v, (v as { entries?: unknown } | null)?.entries]) {
         if (Array.isArray(list)) {
           const found = list.find((e) => e?.key === key);
           if (found) return found;
@@ -96,21 +252,21 @@ export class Kit {
   }
 
   /** `key` and every `<key>-<n>` the kit ships: the individuals of its species, in order. */
-  individuals(key) {
+  individuals(key: string): string[] {
     return this.keys()
       .map((k) => {
-        if (k === key) return [1, k];
+        if (k === key) return [1, k] as [number, string];
         const rest = k.startsWith(`${key}-`) ? k.slice(key.length + 1) : null;
-        return rest !== null && /^\d+$/.test(rest) ? [Number(rest), k] : null;
+        return rest !== null && /^\d+$/.test(rest) ? ([Number(rest), k] as [number, string]) : null;
       })
-      .filter(Boolean)
+      .filter(Boolean as unknown as (e: [number, string] | null) => e is [number, string])
       .sort((a, b) => a[0] - b[0])
       .map(([, k]) => k);
   }
 
   /** The descriptor's species (entries' `kind`), each with its keys, individual 1 first. */
-  species() {
-    const out = {};
+  species(): Record<string, string[]> {
+    const out: Record<string, [number, string][]> = {};
     for (const key of this.keys()) {
       const p = this.piece(key);
       if (typeof p?.kind !== 'string') continue;
@@ -124,31 +280,31 @@ export class Kit {
   }
 
   /** A tree's crown ellipsoid ({ center, radii }, the piece's frame), or null. */
-  crown(key) {
+  crown(key: string): { center: Vec3; radii: Vec3 } | null {
     const c = this.piece(key)?.crown;
-    return Array.isArray(c?.center) && Array.isArray(c?.radii) ? { center: c.center, radii: c.radii } : null;
+    return Array.isArray(c?.center) && Array.isArray(c?.radii) ? { center: c!.center as Vec3, radii: c!.radii as Vec3 } : null;
   }
 
   /** `key`'s mesh levels as the manifest ships them: default, lod1, …, impostor. */
-  lodVariants(key) {
-    const rank = (v) => (v === 'default' ? 0 : v === 'impostor' ? Infinity : /^lod\d+$/.test(v) ? Number(v.slice(3)) : null);
+  lodVariants(key: string): string[] {
+    const rank = (v: string): number | null => (v === 'default' ? 0 : v === 'impostor' ? Infinity : /^lod\d+$/.test(v) ? Number(v.slice(3)) : null);
     return this.variants(key)
       .filter((v) => rank(v) !== null)
-      .sort((a, b) => rank(a) - rank(b));
+      .sort((a, b) => rank(a)! - rank(b)!);
   }
 
   /**
    * `key`'s LOD chain from the descriptor (`lodChain`, else `lods`), each level with its baked
    * variant (`lodBake.levels`, else `<variant>.baked` in the manifest); null when it declares none.
    */
-  lodChain(key) {
+  lodChain(key: string): LodChain | null {
     const piece = this.piece(key);
     const tiered = Array.isArray(piece?.lodChain?.levels);
-    const chain = tiered ? piece.lodChain : Array.isArray(piece?.lods?.levels) ? piece.lods : null;
+    const chain = tiered ? piece!.lodChain! : Array.isArray(piece?.lods?.levels) ? piece.lods : null;
     const sphere = chain?.boundingSphere;
     if (!chain || !Array.isArray(sphere?.center) || typeof sphere.radius !== 'number') return null;
-    const listed = (level) => piece.lodBake?.levels?.find((b) => b.level === level)?.variant ?? null;
-    const levels = chain.levels.map((l) => {
+    const listed = (level: string) => piece!.lodBake?.levels?.find((b) => b.level === level)?.variant ?? null;
+    const levels = chain.levels!.map((l): LodLevel => {
       const level = l.level ?? (l.variant === 'default' ? 'lod0' : l.variant);
       const baked = listed(level) ?? (this.has(key, `${l.variant}.baked`) ? `${l.variant}.baked` : null);
       return {
@@ -158,12 +314,12 @@ export class Kit {
         triangles: l.triangles ?? null,
         minScreenSize: l.minScreenSize ?? 0,
         referenceMaxDistance: l.referenceMaxDistance ?? null,
-        tiers: tiered && Array.isArray(l.tiers) ? LOD_TIERS.filter((t) => l.tiers.includes(t)) : [...LOD_TIERS],
+        tiers: tiered && Array.isArray(l.tiers) ? LOD_TIERS.filter((t) => (l.tiers as unknown[]).includes(t)) : [...LOD_TIERS],
         silhouetteIoU: l.silhouette?.iou ?? null,
       };
     });
     return levels.length
-      ? { center: sphere.center, radius: sphere.radius, levels, maxDistance: piece.maxDistance ?? null, policy: this.policy }
+      ? { center: sphere.center as Vec3, radius: sphere.radius, levels, maxDistance: piece!.maxDistance ?? null, policy: this.policy }
       : null;
   }
 
@@ -172,46 +328,46 @@ export class Kit {
    * UV scale where its entry gives one: LitMaterial's `detailNormal` (without its texture),
    * `moss` and `wetness`, and the map's name and swatch key; null without.
    */
-  surfaceDetail(material, key = null) {
+  surfaceDetail(material: string, key: string | null = null): SurfaceDetailFields | null {
     const fields = this.descriptor?.surfaceDetail?.materials?.[material];
     const d = fields?.detailNormal;
     if (typeof d?.map !== 'string' || typeof d?.key !== 'string') return null;
     const own = key ? this.piece(key)?.surfaceDetail?.[material]?.uvScale : undefined;
-    const mask = (m) => (typeof m === 'string' ? m : null);
+    const mask = (m: unknown) => (typeof m === 'string' ? m : null);
     return {
       map: d.map,
       key: d.key,
       detailNormal: { uvScale: own ?? d.uvScale ?? 1, strength: d.strength ?? 1, fadeStart: d.fadeStart ?? 8, fadeEnd: d.fadeEnd ?? 24 },
-      moss: fields.moss ? { ...MOSS_FOREST, ...fields.moss, mask: mask(fields.moss.mask) } : null,
-      wetness: fields.wetness ? { ...WETNESS_SOAKED, ...fields.wetness, mask: mask(fields.wetness.mask), height: null } : null,
+      moss: fields!.moss ? { ...MOSS_FOREST, ...fields!.moss, mask: mask(fields!.moss.mask) } : null,
+      wetness: fields!.wetness ? { ...WETNESS_SOAKED, ...fields!.wetness, mask: mask(fields!.wetness.mask), height: null } : null,
     };
   }
 }
 
 /** The projected size the LOD rule compares: bounding-sphere diameter over viewport height. */
-export function screenSize(chain, distance, { fovY, scale = 1 }) {
+export function screenSize(chain: LodChain, distance: number, { fovY, scale = 1 }: { fovY: number; scale?: number }): number {
   return (chain.radius * scale) / (Math.max(distance, 1e-6) * Math.tan(fovY / 2));
 }
 
 /** The levels `tier` draws, finest first (indices into chain.levels). */
-export function tierLevels(chain, tier) {
+export function tierLevels(chain: LodChain, tier: LodTier): number[] {
   return chain.levels.flatMap((l, i) => (l.tiers.includes(tier) ? [i] : []));
 }
 
 /** Where level `index` ends on the view's tier (m), capped by the piece's maxDistance. */
-export function levelEnd(chain, index, { tier = 'high', fovY = chain.policy.referenceFovY, scale = 1 } = {}) {
+export function levelEnd(chain: LodChain, index: number, { tier = 'high', fovY = chain.policy.referenceFovY, scale = 1 }: LodView = {}): number {
   const mss = chain.levels[index].minScreenSize * chain.policy.scale[tier];
   const end = mss > 0 ? (chain.radius * scale) / (mss * Math.tan(fovY / 2)) : Infinity;
   return chain.maxDistance === null ? end : Math.min(end, chain.maxDistance);
 }
 
 /** Each of the tier's levels with where it ends: [[index, metres], …], finest first. */
-export function lodSwitches(chain, view = {}) {
-  return tierLevels(chain, view.tier ?? 'high').map((i) => [i, levelEnd(chain, i, view)]);
+export function lodSwitches(chain: LodChain, view: LodView = {}): [number, number][] {
+  return tierLevels(chain, view.tier ?? 'high').map((i): [number, number] => [i, levelEnd(chain, i, view)]);
 }
 
 /** The level drawn at `distance` (an index into chain.levels), or null beyond its maxDistance. */
-export function selectLevel(chain, distance, { tier = 'high', fovY = chain.policy.referenceFovY, scale = 1 } = {}) {
+export function selectLevel(chain: LodChain, distance: number, { tier = 'high', fovY = chain.policy.referenceFovY, scale = 1 }: LodView = {}): number | null {
   if (chain.maxDistance !== null && distance > chain.maxDistance) return null;
   const size = screenSize(chain, distance, { fovY, scale });
   const levels = tierLevels(chain, tier);
@@ -222,10 +378,10 @@ export function selectLevel(chain, distance, { tier = 'high', fovY = chain.polic
  * The conventions of material `index` of a kit glTF (its parsed JSON): its normal map's space
  * (`extras.normalMapSpace`) and each texture's UV channel (`texCoord`), as LitMaterial names them.
  */
-export function kitMaterialConventions(gltf, index) {
-  const m = gltf.materials?.[index] ?? {};
-  const pbr = m.pbrMetallicRoughness ?? {};
-  const channel = (info) => (info?.texCoord === 1 ? 'uv1' : 'uv0');
+export function kitMaterialConventions(gltf: KitGltf, index: number): KitMaterialConventions {
+  const m: NonNullable<KitGltf['materials']>[number] = gltf.materials?.[index] ?? {};
+  const pbr: NonNullable<typeof m.pbrMetallicRoughness> = m.pbrMetallicRoughness ?? {};
+  const channel = (info: { texCoord?: number } | undefined): UvChannelName => (info?.texCoord === 1 ? 'uv1' : 'uv0');
   return {
     name: m.name ?? '',
     normalMapSpace: m.extras?.normalMapSpace === 'object' ? 'object' : 'tangent',
@@ -241,7 +397,7 @@ export function kitMaterialConventions(gltf, index) {
 // LitMaterial options in, LitMaterial options out.
 
 /** Leaf and needle cards' flutter (render-engine `FoliageWind::LEAF_FLUTTER`). */
-export const LEAF_FLUTTER = 0.03;
+export const LEAF_FLUTTER: number = 0.03;
 
 /** Detail repeats per UV unit on the tree kits' bark atlas (render-engine-kits `BARK_DETAIL_REPEATS`). */
 export const BARK_DETAIL_REPEATS = 7 / (480 / 1024);
@@ -250,22 +406,22 @@ export const BARK_DETAIL_REPEATS = 7 / (480 / 1024);
 export const MOSS_BARK = Object.freeze({ ...MOSS_FOREST, amount: 0.7, facing: 0.55, softness: 0.2 });
 
 /** A kit tree or bush `height` m tall (render-engine `FoliageWind::plant`). */
-export function plantWind(height, weights = 'attribute') {
+export function plantWind(height: number, weights: WindWeights = 'attribute'): Required<FoliageWind> {
   return { sway: 0.018 * height, height, branch: 0.05, flutter: weights === 'attribute' ? LEAF_FLUTTER : 0, weights };
 }
 
 /** The plant's wind on its leaf cards (render-engine `FoliageWind::leaves`). */
-export function leafWind(wind) {
+export function leafWind<W extends FoliageWind>(wind: W): W & { flutter: number } {
   return { ...wind, flutter: LEAF_FLUTTER };
 }
 
 /** Leaf, needle and grass cards (render-engine `StandardMaterial::foliage_card`). */
-export function foliageCard(options, wind = null) {
+export function foliageCard<T extends object>(options: T, wind: FoliageWind | null = null) {
   return {
     ...options,
-    alphaMode: 'alphaToCoverage',
+    alphaMode: 'alphaToCoverage' as const,
     doubleSided: true,
-    backFaceNormals: 'keep',
+    backFaceNormals: 'keep' as const,
     translucency: FOLIAGE_TRANSLUCENCY,
     cardFade: FOLIAGE_CARD_FADE,
     wind,
@@ -273,18 +429,18 @@ export function foliageCard(options, wind = null) {
 }
 
 /** The bark detail normal (render-engine `DetailNormal::bark`). */
-export function barkDetail(texture, uvScale = BARK_DETAIL_REPEATS) {
+export function barkDetail<X = Texture>(texture: X, uvScale: number = BARK_DETAIL_REPEATS) {
   return { texture, uvScale, strength: 2.5, fadeStart: 15, fadeEnd: 40 };
 }
 
 /** Bark in the plant's wind, with its detail and moss up close (render-engine `StandardMaterial::bark`). */
-export function bark(options, wind = null, detail = null) {
+export function bark<T extends object>(options: T, wind: FoliageWind | null = null, detail: object | null = null) {
   return { ...options, wind, detailNormal: detail, moss: detail ? MOSS_BARK : null };
 }
 
 /** A level baked from full detail (render-engine `StandardMaterial::baked_level`). */
-export function bakedLevel(options, channel = 'uv0') {
-  return { ...options, normalMapSpace: 'object', normalMapChannel: channel, occlusionChannel: channel };
+export function bakedLevel<T extends object>(options: T, channel: UvChannelName = 'uv0') {
+  return { ...options, normalMapSpace: 'object' as const, normalMapChannel: channel, occlusionChannel: channel };
 }
 
 /**
@@ -294,11 +450,15 @@ export function bakedLevel(options, channel = 'uv0') {
  * `crownFromBounds`) the cards and hulls take all of it, the bark inside (`barkTexture` given) its
  * shade alone.
  */
-export function foliage(options, { height, weights = 'attribute', crown = null }, barkTexture = null) {
+export function foliage<T extends { alphaMode?: string }, X = Texture>(
+  options: T,
+  { height, weights = 'attribute', crown = null }: { height: number; weights?: WindWeights; crown?: object | null },
+  barkTexture: X | null = null,
+) {
   const wind = plantWind(height, weights);
   if (options.alphaMode === 'mask' || options.alphaMode === 'alphaToCoverage') {
     return { ...foliageCard(options, leafWind(wind)), foliageVolume: crown };
   }
-  const inside = crown && barkTexture ? { ...crown, nearShare: 0, farShare: 0, sheen: [0, 0, 0] } : crown;
+  const inside: object | null = crown && barkTexture ? { ...crown, nearShare: 0, farShare: 0, sheen: [0, 0, 0] } : crown;
   return { ...bark(options, wind, barkTexture ? barkDetail(barkTexture) : null), foliageVolume: inside };
 }

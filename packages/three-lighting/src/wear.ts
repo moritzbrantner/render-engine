@@ -3,14 +3,33 @@
 // browser client (`web/src/world/outpost-wear.ts`). Roofs lose units: each occurrence of a unit (its
 // id in the mask, its 1 m texture tile, the object's placement) goes missing at its own random wear.
 
+import type { Texture } from 'three';
+
+/** What a wear mask's channels mean, by the Outpost kit material that reads it (render-engine `WearKind`). */
+export type WearKind = 'plaster' | 'wood' | 'stone' | 'roof';
+
+/**
+ * How a LitMaterial ages from its texture's wear mask (render-engine `Wear`, #215): asset-tooling's
+ * Outpost kit wear masks, drawn as mmorpg's browser client draws them. A roof loses units: each
+ * occurrence of a unit (its id in R, its 1 m texture tile, the object's placement) goes missing at
+ * its own random wear, 7 % of them at full wear.
+ */
+export interface Wear {
+  /** The mask, as data (`NoColorSpace`), sampled with the mesh's `uv`; a roof's ids are read unfiltered from level 0. */
+  mask: Texture;
+  kind: WearKind;
+  /** How worn, in [0, 1] (default 0); the material's `uniforms.wearAmount` afterwards. */
+  amount?: number;
+}
+
 /** `Wear.kind` → the shader's `LIT_WEAR_KIND` (render-engine `WearKind`). */
-export const WEAR_KINDS = Object.freeze({ plaster: 0, wood: 1, stone: 2, roof: 3 });
+export const WEAR_KINDS: Readonly<Record<WearKind, number>> = Object.freeze({ plaster: 0, wood: 1, stone: 2, roof: 3 });
 
 /** The share of a roof's units missing at full wear (asset-tooling's `MISSING_SHARE`). */
-export const MISSING_SHARE = 0.07;
+export const MISSING_SHARE: number = 0.07;
 
 /** Chris Wellons' lowbias32, an avalanching 32-bit integer hash: the shader's `lowbias32`. */
-export function lowbias32(value) {
+export function lowbias32(value: number): number {
   let v = value >>> 0;
   v = Math.imul(v ^ (v >>> 16), 0x7feb352d) >>> 0;
   v = Math.imul(v ^ (v >>> 15), 0x846ca68b) >>> 0;
@@ -18,40 +37,40 @@ export function lowbias32(value) {
 }
 
 /** An object's placement key: its origin to the centimetre (in f32, as the shader), mixed. */
-export function roofPlacement([x, y, z]) {
-  const c = (v) => Math.floor(Math.fround(Math.fround(v * 100) + 0.5)) >>> 0;
+export function roofPlacement([x, y, z]: readonly [number, number, number]): number {
+  const c = (v: number) => Math.floor(Math.fround(Math.fround(v * 100) + 0.5)) >>> 0;
   return (Math.imul(c(x), 73856093) ^ Math.imul(c(y), 19349663) ^ Math.imul(c(z), 83492791)) >>> 0;
 }
 
 /** The tile a unit occurrence is keyed by: `floor(uv)`, `floor(u + 0.5)` for the unit on the row's seam. */
-export function roofTile([u, v], straddlesSeam) {
+export function roofTile([u, v]: readonly [number, number], straddlesSeam: boolean): [number, number] {
   const tu = straddlesSeam ? Math.floor(Math.fround(u + 0.5)) : Math.floor(u);
   return [(tu + 32768) >>> 0, (Math.floor(v) + 32768) >>> 0];
 }
 
 /** The hash of one occurrence of `unit` in `tile` of the object at `placement`, nested. */
-export function roofUnitHash(unit, [tileX, tileY], placement) {
+export function roofUnitHash(unit: number, [tileX, tileY]: readonly [number, number], placement: number): number {
   return lowbias32(unit ^ lowbias32(tileX ^ lowbias32(tileY ^ lowbias32(placement))));
 }
 
 /** Whether the occurrence with hash `h` is missing at `wear` in [0, 1]. */
-export function roofUnitGone(h, wear) {
+export function roofUnitGone(h: number, wear: number): boolean {
   return (h >>> 8) / 16777216 < Math.fround(Math.fround(MISSING_SHARE) * Math.fround(wear));
 }
 
 /** How light a missing occurrence's recess is, in [0.39, 1] of its darkest. */
-export function recessTone(h) {
+export function recessTone(h: number): number {
   return 0.39 + 0.61 * ((lowbias32(h) & 255) / 255);
 }
 
 // The vertex stage's part: a roof's placement, from its object matrix.
-export const wearVertexDeclarations = /* glsl */ `
+export const wearVertexDeclarations: string = /* glsl */ `
 #if defined(LIT_WEAR) && LIT_WEAR_KIND == 3
 flat out uint vWearPlacement;
 #endif
 `;
 
-export const wearVertexMain = /* glsl */ `
+export const wearVertexMain: string = /* glsl */ `
 #if defined(LIT_WEAR) && LIT_WEAR_KIND == 3
     // The object's origin to the centimetre: its roof units go missing independently of others'.
     uvec3 placed = uvec3(ivec3(floor(litObjectMatrix()[3].xyz * 100.0 + 0.5)));
@@ -63,7 +82,7 @@ export const wearVertexMain = /* glsl */ `
 // from `wearMask` (R where plaster reveals its undercoat or a roof unit's id, G how much full
 // wear darkens it, B the undercoat tone or when moss settles, A how far a roof pixel turns to
 // the recess when its unit is gone).
-export const wearShading = /* glsl */ `
+export const wearShading: string = /* glsl */ `
 #ifdef LIT_WEAR
 uniform sampler2D wearMask;
 uniform float wearAmount;

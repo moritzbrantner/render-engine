@@ -15,8 +15,26 @@
 // are listed themselves, so for the frame's passes it has none (`enter`, `leave`).
 
 import { Frustum, Line, Matrix4, Mesh, Points, WebGLCoordinateSystem } from 'three';
+import type { BatchedMesh, BufferGeometry, Camera, InstancedMesh, Material, Object3D, Sphere } from 'three';
 
-const NO_CHILDREN = Object.freeze([]);
+// A scene node as the walk reads it: three's type flags and the parts of a drawable it may have.
+type Node = Object3D & {
+  material?: Material | Material[] | null;
+  isLOD?: boolean;
+  isGroup?: boolean;
+  isLight?: boolean;
+  isMesh?: boolean;
+  isLine?: boolean;
+  isPoints?: boolean;
+  isSprite?: boolean;
+  isInstancedMesh?: boolean;
+  isBatchedMesh?: boolean;
+  count?: number;
+  boundingSphere?: Sphere | null;
+  geometry?: BufferGeometry;
+};
+
+const NO_CHILDREN = Object.freeze([]) as unknown as Object3D[];
 
 // Kinds of listed node.
 const DRAWN = 0;
@@ -24,10 +42,10 @@ const LIGHT = 1;
 const TREE = 2;
 
 // three's own frustum tests, by the bounding sphere `sphereOf` reads.
-const SPHERE_TESTS = new Set([Mesh.prototype.intersectsFrustum, Line.prototype.intersectsFrustum, Points.prototype.intersectsFrustum]);
+const SPHERE_TESTS = new Set<unknown>([Mesh.prototype.intersectsFrustum, Line.prototype.intersectsFrustum, Points.prototype.intersectsFrustum]);
 
 /** Whether any of a node's materials draws now. */
-function draws(material) {
+function draws(material: Material | Material[] | null | undefined): boolean {
   if (!Array.isArray(material)) return material ? material.visible : true;
   for (let i = 0; i < material.length; i++) if (material[i]?.visible) return true;
   return false;
@@ -37,33 +55,33 @@ export class PassLists {
   /** How many nodes the last `walk` visited (a hidden node counts, what is below it does not). */
   nodes = 0;
   /** Every node with a material and that material, in walk order. */
-  materials = [];
+  materials: [Object3D, Material | Material[]][] = [];
   /** The visible InstancedMeshes that draw an instance and cast (`ShadowCulling`). */
-  instanced = [];
+  instanced: InstancedMesh[] = [];
   /** Whether the last `list` holds nothing that draws (three.js lights at most). */
   empty = false;
   /** The visible BatchedMeshes that cast (`ShadowCulling`). */
-  batched = [];
+  batched: BatchedMesh[] = [];
 
-  #objects = [];
-  #kinds = [];
+  #objects: Node[] = [];
+  #kinds: number[] = [];
   // Per listed node its world bounding sphere (x, y, z, radius); radius -1 without one.
   #spheres = new Float64Array(0);
   // Per listed node whether a shadow view draws it with another geometry (`userData.shadowGeometry`).
-  #proxied = [];
+  #proxied: boolean[] = [];
   #count = 0;
   // The scene's own children, and whether its passes take them as they are.
-  #children = null;
+  #children: Object3D[] | null = null;
   #whole = false;
   // Listed nodes with children: [node, its children].
-  #aside = [];
-  #list = [];
+  #aside: [Object3D, Object3D[]][] = [];
+  #list: Object3D[] = [];
   #frustum = new Frustum();
   #clip = new Matrix4();
   #planes = new Float64Array(24);
-  #notCaster = () => false;
+  #notCaster: (node: Object3D) => boolean = () => false;
   #all = false;
-  #material = () => {};
+  #material: (node: Object3D, material: Material | Material[]) => void = () => {};
 
   /**
    * Walks `scene` once: `material(node, its material)` runs for each visited node that has one,
@@ -72,7 +90,12 @@ export class PassLists {
    * with `all` every node is (`Lighting.prepare` compiles hidden objects' materials too).
    * `notCaster(node)` says which InstancedMeshes and BatchedMeshes cast nothing.
    */
-  walk(scene, material, notCaster, all = false) {
+  walk(
+    scene: Object3D,
+    material: (node: Object3D, material: Material | Material[]) => void,
+    notCaster: (node: Object3D) => boolean,
+    all = false,
+  ): void {
     this.#all = all;
     this.nodes = 0;
     this.materials.length = 0;
@@ -85,13 +108,13 @@ export class PassLists {
     this.#material = material;
     this.#notCaster = notCaster;
     // An LOD shows and hides its own children per camera.
-    this.#whole = scene.isLOD === true;
+    this.#whole = (scene as Node).isLOD === true;
     this.#visit(scene, true, true, true);
     if (this.#spheres.length < this.#count * 4) this.#spheres = new Float64Array(this.#count * 8);
     for (let i = 0; i < this.#count; i++) this.#sphereOf(i);
   }
 
-  #visit(node, visible, tree, root) {
+  #visit(node: Node, visible: boolean, tree: boolean, root: boolean): void {
     this.nodes++;
     visible &&= node.visible !== false;
     if (!visible && !tree && !this.#all) return;
@@ -99,8 +122,8 @@ export class PassLists {
     if (material) {
       this.materials.push([node, material]);
       this.#material(node, material);
-      if (visible && node.isInstancedMesh && node.count > 0 && !this.#notCaster(node)) this.instanced.push(node);
-      if (visible && node.isBatchedMesh && !this.#notCaster(node)) this.batched.push(node);
+      if (visible && node.isInstancedMesh && node.count! > 0 && !this.#notCaster(node)) this.instanced.push(node as unknown as InstancedMesh);
+      if (visible && node.isBatchedMesh && !this.#notCaster(node)) this.batched.push(node as unknown as BatchedMesh);
     }
     // Most nodes are plain ones (transforms, bones): three's own `type` settles them at once.
     const plain = !material && (node.type === 'Object3D' || node.type === 'Bone');
@@ -129,7 +152,7 @@ export class PassLists {
 
   // The sphere three's frustum test gives node `i` (`Frustum.intersectsObject`), a little larger;
   // none for what three tests otherwise or has yet to compute.
-  #sphereOf(i) {
+  #sphereOf(i: number): void {
     const o = this.#objects[i];
     const s = this.#spheres;
     s[i * 4 + 3] = -1;
@@ -148,7 +171,7 @@ export class PassLists {
   }
 
   /** Before the frame's passes: the listed nodes give up their children, which are listed too. */
-  enter(scene) {
+  enter(scene: Object3D): void {
     this.#children = scene.children;
     if (this.#whole) return;
     for (let i = 0; i < this.#count; i++) {
@@ -160,7 +183,7 @@ export class PassLists {
   }
 
   /** After the passes: the scene and every listed node have their children back. */
-  leave(scene) {
+  leave(scene: Object3D): void {
     if (this.#children) scene.children = this.#children;
     this.#children = null;
     for (const [o, children] of this.#aside) o.children = children;
@@ -173,11 +196,11 @@ export class PassLists {
    * view takes no three.js lights (its materials read none) and tests no node drawn with a
    * shadow proxy, whose sphere may differ.
    */
-  list(camera, shadow, extra = null) {
+  list(camera: Camera, shadow: boolean, extra: Object3D | null = null): Object3D[] {
     this.empty = false;
     if (this.#whole) {
-      if (!extra) return this.#children;
-      return [...this.#children, extra];
+      if (!extra) return this.#children!;
+      return [...this.#children!, extra];
     }
     this.#clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.#frustum.setFromProjectionMatrix(this.#clip, WebGLCoordinateSystem, camera.reversedDepth);

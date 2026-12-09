@@ -35,6 +35,97 @@ import {
   ZeroFactor,
 } from 'three';
 import { litShading, NO_LOCAL_LIGHTS } from './shaders.js';
+import type { BufferAttribute, Camera, Scene, Texture, WebGLRenderer } from 'three';
+
+type Vec2 = [number, number];
+type Vec3 = [number, number, number];
+type Vec4 = [number, number, number, number];
+
+/** A constant, or uniform between `min` and `max` per particle (render-engine `Value`). */
+export type Value<T> = T | { min: T; max: T };
+
+/** render-engine `Spawner`: `count` particles over `spawnDuration` of every `period`, `cycles` times (0 = forever). */
+export interface SpawnerSettings {
+  count: number;
+  spawnDuration: number;
+  period: number;
+  cycles: number;
+}
+
+/** render-engine `InitModifier`, applied in order. */
+export type InitModifier =
+  | { kind: 'positionSphere'; center: Vec3; radius: number; dimension: 'volume' | 'surface' }
+  | { kind: 'position'; value: Value<Vec3> }
+  | { kind: 'velocitySphere'; center: Vec3; speed: Value<number> }
+  | { kind: 'velocity'; value: Value<Vec3> }
+  | { kind: 'velocityCone'; direction: Vec3; spread: number; speed: Value<number> }
+  | { kind: 'lifetime'; value: Value<number> }
+  | { kind: 'age'; value: Value<number> }
+  | { kind: 'size'; value: Value<number> }
+  | { kind: 'color'; value: Value<Vec4> };
+
+/** Keys `[normalised age, value]`, sorted by age. */
+export type Gradient<T> = [number, T][];
+
+/** render-engine `Emitter` in camelCase. Omitted fields take the engine's defaults. */
+export interface EmitterDescription {
+  capacity: number;
+  spawner: SpawnerSettings;
+  seed?: number;
+  init?: InitModifier[];
+  accel?: Vec3;
+  sizeOverLife?: Gradient<Vec2> | null;
+  colorOverLife?: { gradient: Gradient<Vec4>; blend: 'overwrite' | 'multiply' | 'add' } | null;
+  orient?: 'cameraPlane' | 'alongVelocity';
+  texture?: {
+    texture: Texture | null;
+    mapping: 'modulate' | 'modulateRgb' | 'modulateOpacityFromR';
+    flipbook?: { grid: [number, number]; frames: number } | null;
+  } | null;
+  roundness?: number;
+  /**
+   * Soft particles: metres over which a particle fades out in front of the opaque scene (0:
+   * hard). `Lighting.render` resolves the opaque draws' depth for it.
+   */
+  depthFade?: number;
+  /** Lit particles: each quad shaded as a StandardMaterial under `Lighting`'s lights. */
+  lighting?: { perceptualRoughness: number; metallic: number; reflectance: number } | null;
+  /** Fogged particles: `Lighting.fog`, lit or not. */
+  fog?: boolean;
+  blend?: 'add' | 'alpha';
+  active?: boolean;
+  /** Cosmetic: spawns only `cosmeticScale` of what it asks for (render-engine#204, `applyParticleQuality`). */
+  cosmetic?: boolean;
+}
+
+/** render-engine `ParticleState`, world space. */
+export interface ParticleState {
+  position?: Vec3;
+  velocity?: Vec3;
+  age?: number;
+  lifetime?: number;
+  size?: number;
+  color?: Vec4;
+}
+
+// Gradient keys flattened for the per-particle path.
+interface FlatGradient {
+  times: Float32Array;
+  values: Float32Array;
+  n: number;
+}
+
+// The material of an emitter: Lighting reads these flags.
+type EmitterMaterial = ShaderMaterial & { usesLighting?: boolean; readsSceneDepth?: boolean };
+
+// The instance attributes' arrays `#quad` writes.
+interface EmitterOut {
+  position: Float32Array;
+  velocity: Float32Array;
+  size: Float32Array;
+  color: Float32Array;
+  sprite: Float32Array;
+}
 
 const f32 = Math.fround;
 
@@ -42,7 +133,7 @@ const f32 = Math.fround;
 // Random streams.
 
 /** hanabi's `pcg_hash` (`vfx_common.wesl`), on u32. */
-export function pcgHash(input) {
+export function pcgHash(input: number): number {
   const state = (Math.imul(input >>> 0, 747796405) + 2891336453) >>> 0;
   const word = Math.imul(((state >>> ((state >>> 28) + 4)) ^ state) >>> 0, 277803737) >>> 0;
   return ((word >>> 22) ^ word) >>> 0;
@@ -52,24 +143,26 @@ const bits = new Uint32Array(1);
 const asFloat = new Float32Array(bits.buffer);
 
 /** hanabi's `to_float01`: 23 random mantissa bits as a float in [0, 1). */
-export function toFloat01(u) {
+export function toFloat01(u: number): number {
   bits[0] = (u & 0x007fffff) | 0x3f800000;
   return f32(asFloat[0] - 1);
 }
 
 /** The per-particle stream of `particle_sim.wgsl` (`frand`, `frand3`, `frand4`). */
 class Stream {
-  constructor(seed) {
+  declare seed: number;
+
+  constructor(seed: number) {
     this.seed = seed >>> 0;
   }
 
-  frand() {
+  frand(): number {
     this.seed = pcgHash(this.seed);
     return toFloat01(pcgHash(this.seed));
   }
 
-  frand3() {
-    const out = [];
+  frand3(): number[] {
+    const out: number[] = [];
     for (let i = 0; i < 3; i++) {
       this.seed = pcgHash(this.seed);
       out.push(toFloat01(this.seed));
@@ -77,7 +170,7 @@ class Stream {
     return out;
   }
 
-  frand4() {
+  frand4(): number[] {
     const r0 = pcgHash(this.seed);
     const r1 = pcgHash(r0);
     const r2 = pcgHash(r1);
@@ -94,7 +187,7 @@ class Stream {
 const U64 = (1n << 64n) - 1n;
 
 /** rand_core's `pcg32`, which `seed_from_u64` fills the seed with. */
-function pcg32(state) {
+function pcg32(state: { v: bigint }): number {
   state.v = (state.v * 0x5851f42d4c957f2dn + 0xa17654e46fbe17f3n) & U64;
   const s = state.v;
   const xorshifted = Number((((s >> 18n) ^ s) >> 27n) & 0xffffffffn);
@@ -102,9 +195,9 @@ function pcg32(state) {
   return ((xorshifted >>> rot) | (xorshifted << ((32 - rot) & 31))) >>> 0;
 }
 
-const rotl = (x, n) => ((x << n) | (x >>> (32 - n))) >>> 0;
+const rotl = (x: number, n: number) => ((x << n) | (x >>> (32 - n))) >>> 0;
 
-function quarter(x, a, b, c, d) {
+function quarter(x: number[], a: number, b: number, c: number, d: number): void {
   x[a] = (x[a] + x[b]) >>> 0;
   x[d] = rotl(x[d] ^ x[a], 16);
   x[c] = (x[c] + x[d]) >>> 0;
@@ -120,7 +213,7 @@ function quarter(x, a, b, c, d) {
  * `particles::next_seed`): `StdRng::seed_from_u64(seed).random::<u32>()`, the first word of
  * ChaCha12's first block keyed by eight `pcg32` outputs, counter and nonce zero.
  */
-export function nextSeed(seed) {
+export function nextSeed(seed: number): number {
   const state = { v: BigInt(seed >>> 0) };
   const input = new Uint32Array(16);
   input.set([0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]);
@@ -143,31 +236,35 @@ export function nextSeed(seed) {
 // Description.
 
 /** render-engine `Spawner`: `count` particles over `spawnDuration` of every `period`, `cycles` times (0 = forever). */
-export const Spawner = Object.freeze({
+export const Spawner: Readonly<{
+  once(count: number): SpawnerSettings;
+  rate(perSecond: number): SpawnerSettings;
+  burst(count: number, period: number): SpawnerSettings;
+}> = Object.freeze({
   /** `count` particles once, on the first step (hanabi `SpawnerSettings::once`). */
-  once: (count) => ({ count, spawnDuration: 0, period: 0, cycles: 1 }),
+  once: (count: number) => ({ count, spawnDuration: 0, period: 0, cycles: 1 }),
   /** A steady rate; fractions carry over between steps (hanabi `SpawnerSettings::rate`). */
-  rate: (perSecond) => ({ count: perSecond, spawnDuration: 1, period: 1, cycles: 0 }),
+  rate: (perSecond: number) => ({ count: perSecond, spawnDuration: 1, period: 1, cycles: 0 }),
   /** `count` particles at once every `period` seconds, forever (hanabi `SpawnerSettings::burst`). */
-  burst: (count, period) => ({ count, spawnDuration: 0, period, cycles: 0 }),
+  burst: (count: number, period: number) => ({ count, spawnDuration: 0, period, cycles: 0 }),
 });
 
 /** Most init modifiers per emitter, and keys per gradient (render-engine's limits). */
-export const MAX_INIT_MODIFIERS = 8;
-export const MAX_GRADIENT_KEYS = 8;
+export const MAX_INIT_MODIFIERS: number = 8;
+export const MAX_GRADIENT_KEYS: number = 8;
 
-const ORIENT = { cameraPlane: 0, alongVelocity: 1 };
-const MAPPING = { modulate: 1, modulateRgb: 2, modulateOpacityFromR: 3 };
+const ORIENT: Record<string, number> = { cameraPlane: 0, alongVelocity: 1 };
+const MAPPING: Record<string, number> = { modulate: 1, modulateRgb: 2, modulateOpacityFromR: 3 };
 const COLOR_BLEND = { overwrite: 0, multiply: 1, add: 2 };
 
 /**
  * An emitter description with the engine's defaults filled in (`src/particles.rs`, `Emitter`).
  * Vectors are arrays; a `Value` is a constant (number or array) or `{ min, max }`.
  */
-export function emitterDescription(desc) {
+export function emitterDescription(desc: EmitterDescription): Required<EmitterDescription> {
   if (!(desc.capacity > 0)) throw new RangeError('emitter capacity must be positive');
   if (!desc.spawner) throw new TypeError('emitter needs a spawner (Spawner.once/rate/burst)');
-  const d = {
+  const d: Required<EmitterDescription> = {
     seed: 0,
     init: [],
     accel: [0, 0, 0],
@@ -198,27 +295,27 @@ export function emitterDescription(desc) {
 }
 
 /** A gradient's value at normalised age `t` (hanabi's generated function: clamped, `mix`). */
-export function sampleGradient(keys, t) {
+export function sampleGradient<T extends number[]>(keys: Gradient<T>, t: number): T {
   if (keys.length === 1 || t <= keys[0][0]) return keys[0][1];
   for (let i = 1; i < keys.length; i++) {
     const [ta, va] = keys[i - 1];
     const [tb, vb] = keys[i];
     if (t <= tb) {
       const s = f32((t - ta) / (tb - ta));
-      return va.map((a, k) => f32(a * (1 - s) + vb[k] * s));
+      return va.map((a, k) => f32(a * (1 - s) + vb[k] * s)) as T;
     }
   }
   return keys[keys.length - 1][1];
 }
 
 /** Gradient keys as `{ times, values }` Float32Arrays, `n` components per value. */
-function flatten(keys, n) {
+function flatten(keys: Gradient<number[]> | null | undefined, n: number): FlatGradient | null {
   if (!keys) return null;
   return { times: Float32Array.from(keys, (k) => k[0]), values: Float32Array.from(keys.flatMap((k) => k[1])), n };
 }
 
 /** `sampleGradient` into `out[at..at + n]`, without allocating (the per-particle path). */
-function sampleInto(g, t, out, at) {
+function sampleInto(g: FlatGradient, t: number, out: Float32Array, at: number): void {
   const { times, values, n } = g;
   const k = times.length;
   let i = 1;
@@ -247,7 +344,7 @@ class SpawnerState {
   sampledCount = 0;
   remainder = 0;
 
-  tick(s, dt) {
+  tick(s: SpawnerSettings, dt: number): number {
     const forever = s.cycles === 0;
     if (!forever && this.completedCycles >= s.cycles) return 0;
     dt = f32(dt);
@@ -285,16 +382,17 @@ class SpawnerState {
   }
 }
 
-const value = (v, draw) => (typeof v === 'object' && !Array.isArray(v) ? draw(v.min, v.max) : v);
-const scalar = (v, r) => value(v, (min, max) => f32(min + r.frand() * (max - min)));
-const vector = (v, r, rand) =>
+const value = <T>(v: Value<T>, draw: (min: T, max: T) => T): T =>
+  typeof v === 'object' && !Array.isArray(v) ? draw((v as { min: T }).min, (v as { max: T }).max) : (v as T);
+const scalar = (v: Value<number>, r: Stream) => value(v, (min, max) => f32(min + r.frand() * (max - min)));
+const vector = (v: Value<number[]>, r: Stream, rand: (this: Stream) => number[]) =>
   value(v, (min, max) => {
     const x = rand.call(r);
     return min.map((a, i) => f32(x[i] * (max[i] - a) + a));
   });
 
 /** glam's `Vec3::any_orthonormal_pair` (Duff et al. 2017) around unit `d`. */
-function orthonormalPair([x, y, z]) {
+function orthonormalPair([x, y, z]: number[]): [number[], number[]] {
   const sign = z >= 0 ? 1 : -1;
   const k = -1 / (sign + z);
   const b = x * y * k;
@@ -304,7 +402,7 @@ function orthonormalPair([x, y, z]) {
   ];
 }
 
-const normalize = (v) => {
+const normalize = (v: number[]) => {
   const l = Math.hypot(...v);
   return v.map((c) => c / l);
 };
@@ -465,11 +563,35 @@ const back = new Vector3();
  * The description is render-engine's `Emitter` in camelCase (`emitterDescription`); a texture
  * is `{ texture: THREE.Texture, mapping, flipbook: { grid: [columns, rows], frames } }`.
  */
-export class ParticleEmitter extends Mesh {
-  constructor(desc) {
+export class ParticleEmitter extends Mesh<InstancedBufferGeometry, EmitterMaterial> {
+  declare readonly isParticleEmitter: true;
+  declare desc: Required<EmitterDescription>;
+  /** Where new particles spawn (`World::set_emitter_transform`). */
+  declare readonly transform: Matrix4;
+  /** The effect seed the next step uses. */
+  declare seed: number;
+  /** Particles the spawner and bursts asked for in the last step. */
+  declare spawnCount: number;
+  /** The share (0 to 1) of its spawns a `cosmetic` emitter keeps (default 1; `applyParticleQuality`). */
+  declare cosmeticScale: number;
+  declare private spawner: SpawnerState;
+  declare private bursts: [number, Matrix4][];
+  declare private budgetCarry: number;
+  declare private sizeKeys: FlatGradient | null;
+  declare private colorKeys: FlatGradient | null;
+  declare private colorBlend: number;
+  declare private frames: number;
+  declare private state: Float32Array;
+  declare private dead: Uint32Array;
+  declare private current: Uint32Array;
+  declare private next: Uint32Array;
+  declare private alive: number;
+  declare private out: EmitterOut;
+
+  constructor(desc: EmitterDescription) {
     const geometry = new InstancedBufferGeometry();
     geometry.setAttribute('position', new Float32BufferAttribute(CORNERS, 3));
-    const material = new ShaderMaterial({
+    const material: EmitterMaterial = new ShaderMaterial({
       glslVersion: GLSL3,
       vertexShader,
       fragmentShader,
@@ -527,7 +649,7 @@ export class ParticleEmitter extends Mesh {
    * Replaces the description (`World::set_emitter`): alive particles keep their attributes and
    * the new modifiers apply to them; a different capacity drops them.
    */
-  setEmitter(desc) {
+  setEmitter(desc: EmitterDescription): void {
     const d = emitterDescription(desc);
     if (d.capacity !== this.desc?.capacity) this.#allocate(d.capacity);
     this.desc = d;
@@ -561,7 +683,7 @@ export class ParticleEmitter extends Mesh {
   }
 
   /** The fragment stage for the emitter's opt-ins (setEmitter flags the material for update). */
-  #setShader(lit, fog, soft) {
+  #setShader(lit: boolean, fog: boolean, soft: boolean): void {
     const m = this.material;
     m.fragmentShader = lit || fog ? shadedFragmentShader : fragmentShader;
     for (const [name, on] of Object.entries({ PARTICLE_LIT: lit, PARTICLE_FOG: fog, PARTICLE_SOFT: soft })) {
@@ -573,30 +695,30 @@ export class ParticleEmitter extends Mesh {
   }
 
   /** Where new particles spawn; alive ones stay where they are (world-space simulation). */
-  setTransform(worldFromEmitter) {
+  setTransform(worldFromEmitter: Matrix4): void {
     this.transform.copy(worldFromEmitter);
     this.position.setFromMatrixPosition(worldFromEmitter);
     this.updateMatrix();
   }
 
   /** `count` particles at `worldFromEmitter` on the next step, active or not (`World::burst`). */
-  burst(count, worldFromEmitter = this.transform) {
+  burst(count: number, worldFromEmitter: Matrix4 = this.transform): void {
     if (count > 0) this.bursts.push([count, worldFromEmitter.clone()]);
   }
 
   /** Particles alive after the last step (or `setParticles`). */
-  get aliveCount() {
+  get aliveCount(): number {
     return this.alive;
   }
 
-  #allocate(capacity) {
+  #allocate(capacity: number): void {
     this.state = new Float32Array(capacity * STRIDE);
     this.dead = Uint32Array.from({ length: capacity }, (_, i) => i);
     this.current = new Uint32Array(capacity);
     this.next = new Uint32Array(capacity);
     this.alive = 0;
     const g = this.geometry;
-    const attribute = (name, size) => {
+    const attribute = (name: string, size: number) => {
       const a = new InstancedBufferAttribute(new Float32Array(capacity * size), size);
       a.setUsage(DynamicDrawUsage);
       g.setAttribute(name, a);
@@ -609,11 +731,11 @@ export class ParticleEmitter extends Mesh {
     g.instanceCount = 0;
     const a = g.attributes;
     this.out = {
-      position: a.particlePosition.array,
-      velocity: a.particleVelocity.array,
-      size: a.particleSize.array,
-      color: a.particleColor.array,
-      sprite: a.particleSprite.array,
+      position: a.particlePosition.array as Float32Array,
+      velocity: a.particleVelocity.array as Float32Array,
+      size: a.particleSize.array as Float32Array,
+      color: a.particleColor.array as Float32Array,
+      sprite: a.particleSprite.array as Float32Array,
     };
   }
 
@@ -622,7 +744,7 @@ export class ParticleEmitter extends Mesh {
    * velocity, age, lifetime, size, color }`, defaults as `ParticleState::default`. Those whose
    * age has reached their lifetime are left out, and those beyond the capacity.
    */
-  setParticles(states) {
+  setParticles(states: Iterable<ParticleState>): void {
     const cap = this.desc.capacity;
     this.dead = Uint32Array.from({ length: cap }, (_, i) => i);
     let n = 0;
@@ -648,13 +770,13 @@ export class ParticleEmitter extends Mesh {
   }
 
   /** One simulation step of `dt` seconds (`World::step_particles` for this emitter). */
-  step(dt) {
+  step(dt: number): void {
     const d = this.desc;
     const spawn = d.active ? this.spawner.tick(d.spawner, dt) : 0;
     const seed = this.seed;
     this.seed = nextSeed(seed);
     // A burst per entry at its transform, then the spawner's, each taking the next dead rows.
-    const entries = [...this.bursts, [spawn, this.transform]];
+    const entries: [number, Matrix4][] = [...this.bursts, [spawn, this.transform]];
     this.bursts = [];
     // The cosmetic particle budget (render-engine `EmitterState::tick`): bursts, then the spawner.
     const scale = f32(this.cosmeticScale);
@@ -708,8 +830,8 @@ export class ParticleEmitter extends Mesh {
     this.#upload(drawn);
   }
 
-  #init(slot, r, transform) {
-    const p = { position: [0, 0, 0], velocity: [0, 0, 0], age: 0, lifetime: 1, size: 1, color: [1, 1, 1, 1] };
+  #init(slot: number, r: Stream, transform: Matrix4): void {
+    const p: { position: number[]; velocity: number[]; age: number; lifetime: number; size: number; color: number[] } = { position: [0, 0, 0], velocity: [0, 0, 0], age: 0, lifetime: 1, size: 1, color: [1, 1, 1, 1] };
     for (const m of this.desc.init) {
       switch (m.kind) {
         case 'positionSphere': {
@@ -755,7 +877,7 @@ export class ParticleEmitter extends Mesh {
           p.color = vector(m.value, r, r.frand4);
           break;
         default:
-          throw new TypeError(`init modifier ${m.kind}`);
+          throw new TypeError(`init modifier ${(m as { kind: string }).kind}`);
       }
     }
     const e = transform.elements;
@@ -774,7 +896,7 @@ export class ParticleEmitter extends Mesh {
   }
 
   /** Instance `j` from slot `slot`, through the render modifiers (`render_attributes`). */
-  #quad(j, slot) {
+  #quad(j: number, slot: number): void {
     const s = this.state;
     const out = this.out;
     const o = slot * STRIDE;
@@ -800,18 +922,18 @@ export class ParticleEmitter extends Mesh {
     out.sprite[j] = this.frames > 0 ? Math.trunc(f32(t * this.frames)) : 0;
   }
 
-  #upload(count) {
+  #upload(count: number): void {
     const g = this.geometry;
     g.instanceCount = count;
     for (const name of ['particlePosition', 'particleSprite', 'particleVelocity', 'particleSize', 'particleColor']) {
-      const a = g.attributes[name];
+      const a = g.attributes[name] as BufferAttribute;
       a.clearUpdateRanges();
       if (count > 0) a.addUpdateRange(0, count * a.itemSize);
       a.needsUpdate = true;
     }
   }
 
-  onBeforeRender(renderer, scene, camera) {
+  override onBeforeRender(renderer: WebGLRenderer, scene: Scene, camera: Camera): void {
     const u = this.material.uniforms;
     camera.matrixWorld.extractBasis(right, up, back);
     u.cameraRight.value.copy(right).normalize();
@@ -821,7 +943,7 @@ export class ParticleEmitter extends Mesh {
     u.depthToDistance.value.set(p[10], p[14]);
   }
 
-  dispose() {
+  override dispose(): void {
     this.geometry.dispose();
     this.material.dispose();
   }

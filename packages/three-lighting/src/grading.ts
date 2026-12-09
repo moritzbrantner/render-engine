@@ -2,21 +2,62 @@
 // hue, exposure and per-section saturation, contrast, lift, gamma and gain before tone mapping,
 // saturation after) and `DebandDither`, as Lighting's tone-mapping pass applies them.
 
+/** A section of the frame's grading (render-engine `ColorGradingSection`, Bevy's). */
+export interface ColorGradingSection {
+  saturation: number;
+  contrast: number;
+  gamma: number;
+  gain: number;
+  lift: number;
+}
+
+/** The grading's values for the whole frame (render-engine `ColorGradingGlobal`, Bevy's). */
+export interface ColorGradingGlobal {
+  /** Exposure offset in stops. */
+  exposure: number;
+  /** White balance: CIE x of the white point moves by −temperature (positive warms). */
+  temperature: number;
+  /** White balance: its y moves by tint (positive towards magenta). */
+  tint: number;
+  /** Hue rotation (radians). */
+  hue: number;
+  /** Saturation after tone mapping. */
+  postSaturation: number;
+  /** The levels between shadows, midtones and highlights (Bevy's [0.2, 0.7]). */
+  midtonesRange: readonly [number, number];
+}
+
+/** Lighting.colorGrading (render-engine `ColorGrading`, #275); missing fields the identity's. */
+export interface ColorGrading {
+  global?: Partial<ColorGradingGlobal>;
+  shadows?: Partial<ColorGradingSection>;
+  midtones?: Partial<ColorGradingSection>;
+  highlights?: Partial<ColorGradingSection>;
+}
+
+/** A grading with every field present (`resolveColorGrading`, `lerpColorGrading`). */
+export interface ResolvedColorGrading {
+  global: ColorGradingGlobal;
+  shadows: ColorGradingSection;
+  midtones: ColorGradingSection;
+  highlights: ColorGradingSection;
+}
+
 /** A section's identity (render-engine `ColorGradingSection::default`). */
-export const DEFAULT_GRADING_SECTION = Object.freeze({ saturation: 1, contrast: 1, gamma: 1, gain: 1, lift: 0 });
+export const DEFAULT_GRADING_SECTION: Readonly<ColorGradingSection> = Object.freeze({ saturation: 1, contrast: 1, gamma: 1, gain: 1, lift: 0 });
 
 /** The identity (render-engine `ColorGrading::default`). */
-export const DEFAULT_COLOR_GRADING = Object.freeze({
-  global: Object.freeze({ exposure: 0, temperature: 0, tint: 0, hue: 0, postSaturation: 1, midtonesRange: Object.freeze([0.2, 0.7]) }),
+export const DEFAULT_COLOR_GRADING: Readonly<ResolvedColorGrading> = Object.freeze({
+  global: Object.freeze({ exposure: 0, temperature: 0, tint: 0, hue: 0, postSaturation: 1, midtonesRange: Object.freeze([0.2, 0.7] as [number, number]) }),
   shadows: DEFAULT_GRADING_SECTION,
   midtones: DEFAULT_GRADING_SECTION,
   highlights: DEFAULT_GRADING_SECTION,
 });
 
 /** `grading` with every missing field the identity's. */
-export function resolveColorGrading(grading) {
+export function resolveColorGrading(grading: ColorGrading | null | undefined): ResolvedColorGrading {
   const g = grading ?? {};
-  const section = (s) => ({ ...DEFAULT_GRADING_SECTION, ...s });
+  const section = (s: Partial<ColorGradingSection> | undefined): ColorGradingSection => ({ ...DEFAULT_GRADING_SECTION, ...s });
   return {
     global: { ...DEFAULT_COLOR_GRADING.global, ...g.global },
     shadows: section(g.shadows),
@@ -26,10 +67,11 @@ export function resolveColorGrading(grading) {
 }
 
 /** Every value blended linearly from `a` (t = 0) to `b` (t = 1): render-engine `ColorGrading::lerp`. */
-export function lerpColorGrading(a, b, t) {
+export function lerpColorGrading(a: ColorGrading | null | undefined, b: ColorGrading | null | undefined, t: number): ResolvedColorGrading {
   const [x, y] = [resolveColorGrading(a), resolveColorGrading(b)];
-  const l = (p, q) => p + (q - p) * t;
-  const section = (p, q) => Object.fromEntries(Object.keys(DEFAULT_GRADING_SECTION).map((k) => [k, l(p[k], q[k])]));
+  const l = (p: number, q: number) => p + (q - p) * t;
+  const section = (p: ColorGradingSection, q: ColorGradingSection) =>
+    Object.fromEntries((Object.keys(DEFAULT_GRADING_SECTION) as (keyof ColorGradingSection)[]).map((k) => [k, l(p[k], q[k])])) as unknown as ColorGradingSection;
   return {
     global: {
       exposure: l(x.global.exposure, y.global.exposure),
@@ -37,7 +79,7 @@ export function lerpColorGrading(a, b, t) {
       tint: l(x.global.tint, y.global.tint),
       hue: l(x.global.hue, y.global.hue),
       postSaturation: l(x.global.postSaturation, y.global.postSaturation),
-      midtonesRange: [l(x.global.midtonesRange[0], y.global.midtonesRange[0]), l(x.global.midtonesRange[1], y.global.midtonesRange[1])],
+      midtonesRange: [l(x.global.midtonesRange[0], y.global.midtonesRange[0]), l(x.global.midtonesRange[1], y.global.midtonesRange[1])] as [number, number],
     },
     shadows: section(x.shadows, y.shadows),
     midtones: section(x.midtones, y.midtones),
@@ -46,8 +88,8 @@ export function lerpColorGrading(a, b, t) {
 }
 
 // 3×3 matrices as column-major arrays of 9.
-const mul = (a, b) => {
-  const out = new Array(9).fill(0);
+const mul = (a: readonly number[], b: readonly number[]): number[] => {
+  const out: number[] = new Array(9).fill(0);
   for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) out[c * 3 + r] += a[k * 3 + r] * b[c * 3 + k];
   return out;
 };
@@ -57,7 +99,7 @@ const D65_XY = [0.31272, 0.32903];
 const D65_LMS = [0.975538, 1.01648, 1.08475];
 
 /** Bevy's white-balance matrix (column-major), as render-engine `ColorGrading::white_balance`. */
-export function whiteBalance(grading) {
+export function whiteBalance(grading: ColorGrading | null | undefined): number[] {
   const g = resolveColorGrading(grading).global;
   const [x, y] = [D65_XY[0] - g.temperature, D65_XY[1] + g.tint];
   const lms = [
@@ -70,9 +112,9 @@ export function whiteBalance(grading) {
 }
 
 /** The flags the shader branches on, as Bevy's pipeline keys: hue, white balance, sections, dither. */
-export function gradingFlags(grading, dither) {
+export function gradingFlags(grading: ColorGrading | null | undefined, dither: boolean): [number, number, number, number] {
   const g = resolveColorGrading(grading);
-  const plain = (s) => Object.keys(DEFAULT_GRADING_SECTION).every((k) => s[k] === DEFAULT_GRADING_SECTION[k]);
+  const plain = (s: ColorGradingSection) => (Object.keys(DEFAULT_GRADING_SECTION) as (keyof ColorGradingSection)[]).every((k) => s[k] === DEFAULT_GRADING_SECTION[k]);
   return [
     g.global.hue !== 0 ? 1 : 0,
     g.global.temperature !== 0 || g.global.tint !== 0 ? 1 : 0,
@@ -82,7 +124,7 @@ export function gradingFlags(grading, dither) {
 }
 
 // GLSL: the grading uniforms and Bevy's tone_mapping terms around the operator.
-export const gradingShading = /* glsl */ `
+export const gradingShading: string = /* glsl */ `
 uniform mat3 gradingBalance;
 uniform vec3 gradingSaturation;
 uniform vec3 gradingContrast;

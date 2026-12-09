@@ -90,6 +90,30 @@ import {
   tonemapFragment,
   waterFragment,
 } from './shaders.js';
+import type {
+  Camera,
+  MinificationTextureFilter,
+  Wrapping,
+  DepthTexture as DepthTextureType,
+  IUniform,
+  Material,
+  Object3D,
+  RenderItem,
+  Side,
+  Texture,
+  WebGLProgram,
+  WebGLRenderer,
+} from 'three';
+import type { Cascade, CascadeFrame, FrameCascade, SunShadows, Vec3, Vec4 } from './cascades.js';
+import type { FrameValues } from './frame-block.js';
+import type { Wear, WearKind } from './wear.js';
+import type { DetailNormal, Moss, ResolvedSurfaceDetail, Wetness } from './surface-detail.js';
+import type { FoliageVolume, ResolvedFoliageVolume } from './foliage-volume.js';
+import type { ColorGrading, ColorGradingSection } from './grading.js';
+import type { FoliageWind, Wind } from './wind.js';
+import type { HeightFog } from './height-fog.js';
+import type { ResolvedSampling, Sampling } from './sampling.js';
+import type { SkyLight, SkyReuse } from './sky.js';
 
 export {
   DEFAULT_SUN_SHADOWS,
@@ -112,9 +136,459 @@ export * from './grading.js';
 export * from './wind.js';
 export * from './height-fog.js';
 export * from './grass.js';
+export type { Cascade, CascadeFrame, FrameCascade, SunShadows, Vec3, Vec4 } from './cascades.js';
+export type { SkyReuse } from './sky.js';
+
+/** Bevy `DirectionalLight`. */
+export interface Sun {
+  /** Direction the light travels. */
+  direction: Vec3;
+  /** Linear RGB. */
+  color: Vec3;
+  /** Lux. */
+  illuminance: number;
+  shadows: SunShadows | null;
+}
+
+/** An unshadowed directional light: the moon (Bevy `DirectionalLight` without shadow maps). */
+export interface Moon {
+  /** Direction the light travels. */
+  direction: Vec3;
+  /** Linear RGB. */
+  color: Vec3;
+  /** Lux. */
+  illuminance: number;
+}
+
+/** The visible disc of a directional light in the sky (Bevy `SunDisk`). */
+export interface SunDiskValue {
+  /** Angular diameter in radians. */
+  angularSize: number;
+  /** Brightness multiplier; 0 hides the disc. */
+  intensity: number;
+}
+
+/**
+ * Bevy's physically based atmosphere (`Atmosphere::earth`, Hillaire's LUTs) with the sun and moon
+ * discs (render-engine `Sky`).
+ */
+export interface Sky {
+  /** Average albedo of the planet's surface, for light reflected into the sky. */
+  groundAlbedo: Readonly<Vec3>;
+  sunDisk: Readonly<SunDiskValue>;
+  moonDisk: Readonly<SunDiskValue>;
+  /**
+   * Ambient and reflected light from the sky, filtered like Bevy's
+   * `GeneratedEnvironmentMapLight` (cd/m² scale) when the sun, moon, ground albedo or camera altitude
+   * changed (Bevy filters every frame); null leaves it to `ambient` and `environment`.
+   */
+  environmentIntensity: number | null;
+}
+
+/** Shadows of a point or spot light (Bevy `shadow_depth_bias`, `shadow_normal_bias`, `shadow_map_near_z`, `soft_shadows_enabled`). */
+export interface LightShadows {
+  /** World-space offset towards the light (m). */
+  depthBias: number;
+  /** Offset along the surface normal, in shadow texels. */
+  normalBias: number;
+  /** Near plane of the shadow projection (m); casters closer to the light cast nothing. */
+  nearZ: number;
+  /** Percentage-closer soft shadows with a penumbra from the light's radius (Bevy PCSS); otherwise `Lighting.shadowFilter`. */
+  soft: boolean;
+}
+
+/** Bevy `PointLight`. */
+export interface PointLight {
+  position: Vec3;
+  /** Linear RGB. */
+  color: Vec3;
+  /** Luminous power, lumens. */
+  intensity: number;
+  /** Distance where the light has faded out (m; Bevy's smooth window over 1/d²). */
+  range: number;
+  /** Radius of the light's sphere (m): widens highlights and soft-shadow penumbrae. */
+  radius?: number;
+  /** Cube-map shadows, or null for none. At most 4 shadowed point lights per frame. */
+  shadows: Readonly<LightShadows> | null;
+}
+
+/** Bevy `SpotLight`. Shadows: a perspective map at `Lighting.shadowMapSize`, at most 4 per frame. */
+export interface SpotLight extends PointLight {
+  /** Direction the light points. */
+  direction: Vec3;
+  /** Radians off the axis where the falloff starts. */
+  innerAngle: number;
+  /** Radians off the axis where the light ends (below π/2). */
+  outerAngle: number;
+}
+
+/** Bevy `GlobalAmbientLight`. */
+export interface Ambient {
+  color: Vec3;
+  /** cd/m². */
+  brightness: number;
+}
+
+/** Bevy `EnvironmentMapLight`: prefiltered cube maps from `loadCubemap`. */
+export interface EnvironmentMap {
+  diffuse: CubeTexture;
+  specular: CubeTexture;
+  /** cd/m² scale. */
+  intensity: number;
+}
+
+export type FogFalloffValue =
+  | { type: 'linear'; start: number; end: number }
+  | { type: 'exponential'; density: number }
+  | { type: 'exponentialSquared'; density: number }
+  | { type: 'atmospheric'; extinction: Vec3; inscattering: Vec3 };
+
+/** Bevy `DistanceFog`. */
+export interface Fog {
+  /** Linear RGBA; alpha scales how much fog is blended in. */
+  color: Vec4;
+  /** Sun inscattering colour, alpha its strength (0 = off). */
+  directionalLightColor?: Vec4;
+  directionalLightExponent?: number;
+  falloff: FogFalloffValue;
+}
+
+export type ToneMapping = 'tonyMcMapface' | 'agx' | 'acesFitted';
+export type ShadowFilter = 'gaussian' | 'hardware2x2';
+
+export interface ToneMappingLuts {
+  tonyMcMapface: Data3DTexture;
+  agx: Data3DTexture;
+}
+
+/** A decoded KTX2 file (`decodeKtx2`). */
+export interface Ktx2Image {
+  vkFormat: number;
+  faceCount: number;
+  levels: { width: number; height: number; depth: number; faces: (Uint32Array | Uint16Array)[] }[];
+}
+
+export type AddressMode = 'repeat' | 'clampToEdge' | 'mirrorRepeat';
+export type FilterMode = 'linear' | 'nearest';
+
+/** How a texture is sampled (glTF `sampler`, render-engine `Sampler`). */
+export interface Sampler {
+  addressModeU: AddressMode;
+  addressModeV: AddressMode;
+  magFilter: FilterMode;
+  minFilter: FilterMode;
+  mipmapFilter: FilterMode;
+  /**
+   * Anisotropic filtering, 1 to 16 (render-engine#262); `null` or absent follows the page's level
+   * (`textureFromData`'s `anisotropy`, `applyTextureQuality`). Needs linear filters.
+   */
+  anisotropyClamp?: number | null;
+}
+
+/** `textureFromData`'s input: render-engine's `TextureData`. */
+export interface TextureData {
+  width: number;
+  height: number;
+  srgb: boolean;
+  levels: Uint8Array[];
+  sampler?: Readonly<Sampler>;
+  /** The page's texture anisotropy, which a sampler without `anisotropyClamp` follows (default 1). */
+  anisotropy?: number;
+}
+
+/** Geometric specular anti-aliasing's parameters (render-engine `SpecularAntiAliasing`). */
+export interface SpecularAntiAliasing {
+  variance: number;
+  threshold: number;
+}
+
+/**
+ * Bevy `AlphaMode`. 'alphaToCoverage' (#276): the alpha, sharpened around 0.5, sets the coverage
+ * of the multisampled main pass (`Lighting`'s target has 4 samples); shadows cut out at 0.05.
+ */
+export type AlphaMode = 'opaque' | 'mask' | 'blend' | 'alphaToCoverage';
+/** A double-sided LitMaterial's back-face normals (render-engine `BackFaceNormals`, #278). */
+export type BackFaceNormals = 'flip' | 'keep' | 'mirror';
+export type NormalMapSpace = 'tangent' | 'object';
+/** The UV set a texture reads (render-engine `UvChannel`, #337). */
+export type UvChannel = 'uv0' | 'uv1';
+/** The textures of a LitMaterial that read a UV set. */
+export type LitTextureName =
+  | 'baseColorTexture'
+  | 'emissiveTexture'
+  | 'metallicRoughnessTexture'
+  | 'occlusionTexture'
+  | 'normalMapTexture'
+  | 'surfaceMaskTexture';
+
+/** LitMaterial's edge-on card fade (render-engine `CardFade`, #299). */
+export interface CardFade {
+  /** |cos| between face and view below which the card starts to fade. */
+  start: number;
+  /** |cos| below which it is gone (at most `start`). */
+  end: number;
+}
+
+/** LitMaterial translucency (render-engine `Translucency`, #274). */
+export interface Translucency {
+  /** Share of the diffuse light transmitted, 0 to 1 (Bevy `diffuse_transmission`). */
+  diffuseTransmission: number;
+  /** How far behind the surface the back lobe lies (m; Bevy `thickness`). */
+  thickness: number;
+  /** Forward scatter towards a sun behind the leaf (0: Bevy's lobe). */
+  forwardScatter: number;
+  /** Its tightness (1 or more). */
+  forwardScatterExponent: number;
+}
+
+export interface LitMaterialParameters {
+  /** Linear RGB (glTF `baseColorFactor`). */
+  baseColor?: Readonly<Vec3>;
+  alpha?: number;
+  metallic?: number;
+  perceptualRoughness?: number;
+  /** Dielectric specular reflectance, 0.5 = 4% F0. */
+  reflectance?: number;
+  /** Emissive radiance, cd/m². */
+  emissive?: Readonly<Vec3>;
+  /** sRGB colour texture; its alpha feeds `alphaMode`. Textures sample the mesh's `uv` (TEXCOORD_0). */
+  baseColorTexture?: Texture | null;
+  /** sRGB, multiplies `emissive`. */
+  emissiveTexture?: Texture | null;
+  /** Linear; green scales roughness, blue scales metallic (glTF). */
+  metallicRoughnessTexture?: Texture | null;
+  /** Linear tangent-space normal map (OpenGL convention, +Y up); needs the mesh's MikkTSpace `tangent` attribute. */
+  normalMapTexture?: Texture | null;
+  /** Linear; red darkens ambient and environment diffuse light. */
+  occlusionTexture?: Texture | null;
+  /**
+   * The UV set each texture reads (render-engine `UvChannel`, #337; Bevy's `*_channel`, glTF's
+   * `texCoord`): 'uv0' (default, the mesh's `uv`) or 'uv1' (its `uv1`, TEXCOORD_1), so a map baked
+   * onto unique UVs (normal, occlusion) sits beside colour textures that tile on the first set. A
+   * geometry without `uv1` reads `uv` there, as Bevy does. A world-mapped `sampling` maps only the
+   * textures on 'uv0'. A tangent-space normal map on 'uv1' turns along the mesh's tangents, which
+   * follow `uv`: right where the two sets run the same way; an object-space one needs none.
+   */
+  baseColorChannel?: UvChannel;
+  emissiveChannel?: UvChannel;
+  metallicRoughnessChannel?: UvChannel;
+  normalMapChannel?: UvChannel;
+  occlusionChannel?: UvChannel;
+  /**
+   * 'opaque' (default); 'mask': fragments and shadows cut out below `alphaCutoff`; 'blend':
+   * straight alpha, drawn after opaque and masked meshes from back to front by object origin,
+   * without depth writes, shadows cut out below 0.05.
+   */
+  alphaMode?: AlphaMode;
+  /** glTF `alphaCutoff` for 'mask' (default 0.5). */
+  alphaCutoff?: number;
+  /** Draws back faces too, with the normal flipped (glTF `doubleSided`). */
+  doubleSided?: boolean;
+  /**
+   * How a double-sided material's back faces shade (render-engine `BackFaceNormals`, #278):
+   * 'flip' (default, Bevy), 'keep' the authored normal (foliage cards), or 'mirror' it through
+   * the face's plane.
+   */
+  backFaceNormals?: BackFaceNormals;
+  /**
+   * How `normalMapTexture` encodes its normals (render-engine `NormalMapSpace`, #329): 'tangent'
+   * (default, glTF) or 'object', the mesh's own normal turned by the object's normal matrix: no
+   * tangents needed, for levels of detail baked onto unique UVs and for terrain. Rigid meshes.
+   */
+  normalMapSpace?: NormalMapSpace;
+  /** Outputs the base colour as is, without lighting or exposure (glTF `KHR_materials_unlit`). */
+  unlit?: boolean;
+  /** Ages the material from a wear mask (#215); none by default. */
+  wear?: Wear | null;
+  /** Non-repetitive sampling (#263): world mapping, hex tiling, macro variation; none by default. */
+  sampling?: Sampling | null;
+  /**
+   * Geometric specular anti-aliasing (render-engine `SpecularAntiAliasing`, #264): widens the
+   * specular lobe where the shading normal varies within a pixel. `true` for the defaults; none by
+   * default.
+   */
+  specularAntiAliasing?: boolean | Partial<SpecularAntiAliasing> | null;
+  /**
+   * Per-instance dither fade (render-engine `Appearance::fade`, #277): reads the geometry's
+   * `instanceFade` attribute (an `InstancedBufferAttribute` of one float per instance, −1..=1; 1
+   * where the mesh has none). `t` keeps that share of pixels, `t − 1` exactly the complement;
+   * blended materials multiply alpha by `|fade|`. Shadows draw whole. The per-instance tint is
+   * three's `InstancedMesh.setColorAt`. Off by default.
+   */
+  instanceFade?: boolean;
+  /**
+   * Moves its vertices in `Lighting.wind` (render-engine `FoliageWind`, #273), shadows included; none
+   * by default. `weights: 'attribute'` reads the geometry's `_wind` attribute (#312).
+   */
+  wind?: FoliageWind | null;
+  /**
+   * Thin-surface translucency (render-engine `Translucency`, #274): Bevy's diffuse transmission
+   * lobe (lit by every light through the shadow maps, the ambient and the environment) plus an
+   * optional forward scatter towards the sun. `true` for `TRANSLUCENCY_DEFAULTS`; none by default.
+   */
+  translucency?: boolean | Partial<Translucency> | null;
+  /**
+   * Edge-on card fade (render-engine `CardFade`, #299): a 'mask' or 'alphaToCoverage' card keeps
+   * its coverage while the |cos| between its face (the triangle's own, from screen derivatives)
+   * and the view is above `start` and has none below `end`, so leaf cards never show as slivers.
+   * Shadows keep the whole card; other alpha modes ignore it. `true` for `FOLIAGE_CARD_FADE`;
+   * none by default.
+   */
+  cardFade?: boolean | Partial<CardFade> | null;
+  /**
+   * A tiling detail normal map over the shading normal, fading out with distance (render-engine
+   * `DetailNormal`, #314); none by default.
+   */
+  detailNormal?: DetailNormal | null;
+  /** Moss on up-facing surfaces (render-engine `Moss`, #314); `true` for `MOSS_FOREST`; none by default. */
+  moss?: boolean | Partial<Moss> | null;
+  /** Wet darkening and smoothing (render-engine `Wetness`, #314); `true` for `WETNESS_SOAKED`; none by default. */
+  wetness?: boolean | Partial<Wetness> | null;
+  /** The mask 'texture.*' moss and wetness masks read (as data, at `surfaceMaskChannel`). */
+  surfaceMaskTexture?: Texture | null;
+  /** The UV set `surfaceMaskTexture` reads (#337): 'uv1' for a mask baked from the source mesh. */
+  surfaceMaskChannel?: UvChannel;
+  /**
+   * The crown its leaves fill (render-engine `FoliageVolume`, #342): `{ centre, radii }` in the
+   * object's frame and any of `CROWN_DEFAULTS`' fields (`crownFromBounds(min, max)` fits one).
+   * Crown normals by distance, interior shade, the sun's way through the crown and a leaf sheen;
+   * none by default.
+   */
+  foliageVolume?: (Partial<FoliageVolume> & Pick<FoliageVolume, 'centre' | 'radii'>) | null;
+}
+
+/** Which plane a WaterMaterial's ripples and current live in (render-engine `FlowSpace`). */
+export type FlowSpace = 'world' | 'uv';
+
+/** WaterMaterial's parameters (render-engine `WaterMaterial`); every one defaults to `DEFAULT_WATER`'s. */
+export interface WaterParameters {
+  /** Beer–Lambert absorption per metre, linear RGB. */
+  absorption?: Readonly<Vec3>;
+  /** Linear albedo the water body scatters back: the colour deep water tends to. */
+  scattering?: Readonly<Vec3>;
+  /** The current in m/s, in `flowSpace`'s plane (world x/z, or uv authored in metres); [0, 0] still. */
+  flow?: readonly [number, number];
+  flowSpace?: FlowSpace;
+  /** Wavelength of the larger ripples in metres (the smaller are 0.31 of it). */
+  rippleScale?: number;
+  /** Slope of the ripples (0 a mirror). */
+  rippleStrength?: number;
+  /** How fast the two ripple scales drift apart on top of the current (m/s). */
+  rippleDrift?: number;
+  perceptualRoughness?: number;
+  /** How far ripples bend the view of the bed (fraction of the frame height per unit tilt and metre); 0 off. */
+  refraction?: number;
+  /** Vertical depth (m) assumed where nothing is drawn behind the surface, times the vertex colour alpha. */
+  fallbackDepth?: number;
+  /** Slope of the small directional waves (render-engine#229); 0 off. */
+  waves?: number;
+  /** The longest wavelet's wavelength in metres (0.02 to 8). */
+  waveLength?: number;
+  /** Which way the waves travel in the flow plane; [0, 0] with the current. */
+  waveDirection?: readonly [number, number];
+  /** How much of the surface foam may cover near shores and stones (0 off, at most 1). */
+  foam?: number;
+  /** The water depth (m) under which foam forms. */
+  foamDepth?: number;
+  /** How far (m) from where the water meets the bed foam reaches. */
+  foamWidth?: number;
+  /** Contrast of the sun's caustics on the visible bed (0 off, at most 1). */
+  caustics?: number;
+  /** The caustic network's cell size in metres. */
+  causticScale?: number;
+  /** Reads the vertex colour: r the local current as a factor of `flow`, g the foam allowed. */
+  vertexInputs?: boolean;
+  doubleSided?: boolean;
+}
+
+/** The water effects (render-engine `WaterEffects`, #229) in the shader's bit order. */
+export type WaterEffect = 'localFlow' | 'waves' | 'foam' | 'caustics';
+
+/** One shadow view of a point-light cube face or a spot light (`packLocalLights`). */
+interface LocalView {
+  world: Matrix4;
+  clipFromWorld: Matrix4;
+  fovY: number;
+  near: number;
+  range: number;
+}
+
+/** The packed local lights of a frame (`packLocalLights`). */
+interface LocalLights {
+  data: Vector4[];
+  pointViews: LocalView[];
+  spotViews: LocalView[];
+  defines: Record<string, number | string>;
+}
+
+/** What `Lighting.prepare` compiles instead of drawing: `renderer.compile`. */
+type Compile = (object: Object3D, camera: Camera) => void;
+
+/** The plain uniforms a Lighting shares with its materials (`frameUniforms`). */
+type FrameUniforms = ReturnType<typeof frameUniforms>;
+
+/**
+ * The fields three's materials and objects carry that `Lighting` reads off any of them: its own
+ * materials' markers and three's `is*` flags, untyped on the base classes.
+ */
+type AnyMaterial = Material & {
+  isLitMaterial?: boolean;
+  isWaterMaterial?: boolean;
+  usesLighting?: boolean;
+  readsSceneDepth?: boolean;
+  alphaMode?: AlphaMode;
+  doubleSided?: boolean;
+  uniforms: Record<string, IUniform>;
+  defines: Record<string, unknown>;
+  uniformsGroups: unknown[];
+};
+type MeshLike = Object3D & {
+  geometry?: BufferGeometry;
+  isMesh?: boolean;
+  isSkinnedMesh?: boolean;
+  isInstancedMesh?: boolean;
+  isBatchedMesh?: boolean;
+  instanceColor?: unknown;
+  morphTexture?: unknown;
+  _colorsTexture?: unknown;
+};
+type AnyObject = MeshLike & { material: Material | Material[] };
+/** A fog falloff with every variant's fields, read by its `type`. */
+type AnyFogFalloff = { type: FogFalloffValue['type']; start: number; end: number; density: number; extinction: Vec3; inscattering?: Vec3 };
+type ShaderQuad = FullScreenQuad & { material: ShaderMaterial };
+/** `EXT_clip_control`. */
+interface ClipControlExtension {
+  LOWER_LEFT_EXT: GLenum;
+  ZERO_TO_ONE_EXT: GLenum;
+  NEGATIVE_ONE_TO_ONE_EXT: GLenum;
+  clipControlEXT(origin: GLenum, depth: GLenum): void;
+}
+/** The fields of the materials three's GLTFLoader makes that `LitMaterial.fromGltf` reads. */
+/** Vertex attribute defaults beyond the ones three's typings list (`defaultAttributeValues`). */
+type AttributeDefaults = ShaderMaterial['defaultAttributeValues'];
+
+type GltfMaterial = Material & {
+  color?: Color;
+  map?: Texture | null;
+  isMeshBasicMaterial?: boolean;
+  emissive?: Color;
+  emissiveIntensity?: number;
+  emissiveMap?: Texture | null;
+  metalness?: number;
+  roughness?: number;
+  roughnessMap?: Texture | null;
+  metalnessMap?: Texture | null;
+  normalMap?: Texture | null;
+  aoMap?: Texture | null;
+};
+/** A shadow material's variants for a LitMaterial (`#shadowMaterial`). */
+interface ShadowVariants {
+  cascade: ShaderMaterial;
+  local: ShaderMaterial;
+}
 
 /** Bevy `Exposure::exposure()` for an EV100. */
-export function exposureFromEv100(ev100) {
+export function exposureFromEv100(ev100: number): number {
   return Math.pow(2, -ev100) / 1.2;
 }
 
@@ -122,7 +596,7 @@ export function exposureFromEv100(ev100) {
 export const RAW_SUNLIGHT = 130_000;
 
 /** The visible disc of a directional light in the sky (Bevy `SunDisk`): radians, brightness. */
-export const SunDisk = Object.freeze({
+export const SunDisk: { readonly EARTH: Readonly<SunDiskValue>; readonly MOON: Readonly<SunDiskValue>; readonly OFF: Readonly<SunDiskValue> } = Object.freeze({
   /** Bevy `SunDisk::EARTH`: the sun seen from Earth (about 32′). */
   EARTH: Object.freeze({ angularSize: 0.00930842, intensity: 1 }),
   /** The moon seen from Earth (about 31′). */
@@ -136,8 +610,8 @@ export const SunDisk = Object.freeze({
  * moon discs, and the sky's environment-map light at intensity 1 (`environmentIntensity: null`
  * leaves ambient light to `Lighting.ambient` and `Lighting.environment`).
  */
-export const DEFAULT_SKY = Object.freeze({
-  groundAlbedo: Object.freeze([0.3, 0.3, 0.3]),
+export const DEFAULT_SKY: Readonly<Sky> = Object.freeze({
+  groundAlbedo: Object.freeze([0.3, 0.3, 0.3] as Vec3),
   sunDisk: SunDisk.EARTH,
   moonDisk: SunDisk.MOON,
   environmentIntensity: 1,
@@ -151,20 +625,25 @@ export const DEFAULT_SKY = Object.freeze({
  * them for `Lighting.sun.direction`).
  */
 export class DayCycle {
-  constructor({ noonElevation = (60 * Math.PI) / 180, moonLagHours = 12 } = {}) {
+  /** Radians above the horizon at noon (default 60°). */
+  declare noonElevation: number;
+  /** Hours the moon trails the sun (default 12). */
+  declare moonLagHours: number;
+
+  constructor({ noonElevation = (60 * Math.PI) / 180, moonLagHours = 12 }: { noonElevation?: number; moonLagHours?: number } = {}) {
     this.noonElevation = noonElevation;
     this.moonLagHours = moonLagHours;
   }
 
   /** Unit direction towards the sun at `hours` (any value; the path repeats every 24 h). */
-  toSun(hours) {
+  toSun(hours: number): Vec3 {
     const angle = ((hours - 6) / 12) * Math.PI;
     const [c, s] = [Math.cos(angle), Math.sin(angle)];
     return [c, Math.sin(this.noonElevation) * s, Math.cos(this.noonElevation) * s];
   }
 
   /** Unit direction towards the moon at `hours`. */
-  toMoon(hours) {
+  toMoon(hours: number): Vec3 {
     return this.toSun(hours - this.moonLagHours);
   }
 
@@ -172,7 +651,7 @@ export class DayCycle {
    * The hour between noon and midnight at which the sun stands `elevation` radians above (or,
    * negative, below) the horizon; clamped to noon and midnight.
    */
-  afternoonHour(elevation) {
+  afternoonHour(elevation: number): number {
     const s = Math.min(Math.max(Math.sin(elevation) / Math.sin(this.noonElevation), -1), 1);
     return 6 + (12 * (Math.PI - Math.asin(s))) / Math.PI;
   }
@@ -181,10 +660,18 @@ export class DayCycle {
 /** Bevy `REVISED_KOSCHMIEDER_CONTRAST_THRESHOLD`. */
 export const KOSCHMIEDER_CONTRAST_THRESHOLD = 0.05;
 
-const koschmieder = (visibility, threshold) => -Math.log(threshold) / visibility;
+const koschmieder = (visibility: number, threshold: number): number => -Math.log(threshold) / visibility;
 
 /** Fog falloffs (Bevy `FogFalloff`). */
-export const FogFalloff = {
+export const FogFalloff: {
+  linear(start: number, end: number): FogFalloffValue;
+  exponential(density: number): FogFalloffValue;
+  exponentialSquared(density: number): FogFalloffValue;
+  atmospheric(extinction: Vec3, inscattering: Vec3): FogFalloffValue;
+  fromVisibility(visibility: number): FogFalloffValue;
+  fromVisibilitySquared(visibility: number): FogFalloffValue;
+  fromVisibilityColors(visibility: number, extinction: Readonly<Vec4>, inscattering: Readonly<Vec4>): FogFalloffValue;
+} = {
   linear: (start, end) => ({ type: 'linear', start, end }),
   exponential: (density) => ({ type: 'exponential', density }),
   exponentialSquared: (density) => ({ type: 'exponentialSquared', density }),
@@ -201,13 +688,13 @@ export const FogFalloff = {
     const k = koschmieder(visibility, KOSCHMIEDER_CONTRAST_THRESHOLD);
     const E = Math.E;
     return FogFalloff.atmospheric(
-      [0, 1, 2].map((i) => Math.pow(1 - extinction[i], E) * k * Math.pow(extinction[3], E)),
-      [0, 1, 2].map((i) => Math.pow(inscattering[i], E) * k * Math.pow(inscattering[3], E)),
+      [0, 1, 2].map((i) => Math.pow(1 - extinction[i], E) * k * Math.pow(extinction[3], E)) as Vec3,
+      [0, 1, 2].map((i) => Math.pow(inscattering[i], E) * k * Math.pow(inscattering[3], E)) as Vec3,
     );
   },
 };
 
-const TONEMAPPING = { acesFitted: 0, tonyMcMapface: 1, agx: 2 };
+const TONEMAPPING: Record<ToneMapping, number> = { acesFitted: 0, tonyMcMapface: 1, agx: 2 };
 
 // Negates clip-space y: the main pass renders upside down (Lighting.render).
 const FLIP_Y = new Matrix4().makeScale(1, -1, 1);
@@ -217,8 +704,8 @@ const FLIP_Y = new Matrix4().makeScale(1, -1, 1);
 const FULLSCREEN_CAMERA = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
 /** Draws a FullScreenQuad into the bound target, or with `compile` compiles its mesh. */
-function fullscreen(renderer, quad, compile) {
-  if (compile) compile(quad._mesh, FULLSCREEN_CAMERA);
+function fullscreen(renderer: WebGLRenderer, quad: FullScreenQuad, compile: Compile | null): void {
+  if (compile) compile((quad as unknown as { _mesh: Mesh })._mesh, FULLSCREEN_CAMERA);
   else quad.render(renderer);
 }
 
@@ -228,23 +715,23 @@ function fullscreen(renderer, quad, compile) {
  * `programs` its first use (its link status and uniform and attribute lists), so a frame that
  * draws with them waits on nothing.
  */
-async function linkPrograms(renderer, programs) {
+async function linkPrograms(renderer: WebGLRenderer, programs: WebGLProgram[]): Promise<void> {
   const parallel = renderer.extensions.has('KHR_parallel_shader_compile');
   // `info.programs` holds the live programs: one released meanwhile (its material disposed) leaves it.
-  while (renderer.info.programs.some((p) => !p.isReady())) {
+  while (renderer.info.programs!.some((p) => !(p as WebGLProgram & { isReady(): boolean }).isReady())) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   for (const program of programs) {
     // Without the extension each first use waits on its link: yield between them.
     if (!parallel) await new Promise((resolve) => setTimeout(resolve, 0));
-    if (!renderer.info.programs.includes(program)) continue;
+    if (!renderer.info.programs!.includes(program)) continue;
     program.getUniforms();
     program.getAttributes();
   }
 }
 
-let zstd;
-async function decoder() {
+let zstd: Promise<ZSTDDecoder> | undefined;
+async function decoder(): Promise<ZSTDDecoder> {
   zstd ??= (async () => {
     const d = new ZSTDDecoder();
     await d.init();
@@ -253,7 +740,7 @@ async function decoder() {
   return zstd;
 }
 
-async function fetchBytes(url) {
+async function fetchBytes(url: string): Promise<Uint8Array> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
   return new Uint8Array(await response.arrayBuffer());
@@ -266,10 +753,10 @@ const VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 = 123;
  * Decodes an uncompressed KTX2 file (zstd or no supercompression) into per-level, per-face
  * texel arrays: `E5B9G9R9_UFLOAT_PACK32` (Uint32Array) or `R16G16B16A16_SFLOAT` (Uint16Array).
  */
-export async function decodeKtx2(bytes) {
+export async function decodeKtx2(bytes: Uint8Array): Promise<Ktx2Image> {
   const container = readKtx2(bytes);
   const { vkFormat, pixelWidth, pixelHeight, pixelDepth, faceCount } = container;
-  const texel = { [VK_FORMAT_E5B9G9R9_UFLOAT_PACK32]: 4, [VK_FORMAT_R16G16B16A16_SFLOAT]: 8 }[vkFormat];
+  const texel = ({ [VK_FORMAT_E5B9G9R9_UFLOAT_PACK32]: 4, [VK_FORMAT_R16G16B16A16_SFLOAT]: 8 } as Record<number, number | undefined>)[vkFormat];
   if (!texel) throw new Error(`unsupported KTX2 vkFormat ${vkFormat}`);
   const zstdDecoder = container.supercompressionScheme === 2 ? await decoder() : null;
   if (container.supercompressionScheme !== 0 && !zstdDecoder) {
@@ -294,14 +781,14 @@ export async function decodeKtx2(bytes) {
   return { vkFormat, levels, faceCount };
 }
 
-function formatOf(vkFormat) {
+function formatOf(vkFormat: number) {
   return vkFormat === VK_FORMAT_E5B9G9R9_UFLOAT_PACK32
     ? { format: RGBFormat, type: UnsignedInt5999Type }
     : { format: RGBAFormat, type: HalfFloatType };
 }
 
 /** A 3D tone-mapping LUT (Bevy's own KTX2 files), trilinear and clamped like Bevy's sampler. */
-export async function loadLut(url) {
+export async function loadLut(url: string): Promise<Data3DTexture> {
   const { vkFormat, levels } = await decodeKtx2(await fetchBytes(url));
   const { width, height, depth, faces } = levels[0];
   const { format, type } = formatOf(vkFormat);
@@ -326,15 +813,15 @@ export async function loadLut(url) {
  * A prefiltered cube map (render-engine's `bake_ibl` output, Bevy's `EnvironmentMapLight`
  * layout): faces in +X, −X, +Y, −Y, +Z, −Z order, every mip level, uploaded unflipped.
  */
-export async function loadCubemap(url) {
+export async function loadCubemap(url: string): Promise<CubeTexture> {
   const { vkFormat, levels, faceCount } = await decodeKtx2(await fetchBytes(url));
   if (faceCount !== 6) throw new Error(`${url} is not a cube map`);
   const { format, type } = formatOf(vkFormat);
-  const level = (l) =>
+  const level = (l: Ktx2Image['levels'][number]) =>
     Array.from({ length: 6 }, (_, face) => new DataTexture(l.faces[face], l.width, l.height, format, type));
   const cube = new CubeTexture(level(levels[0]));
   // three.js reads an uncompressed cube's mips (base level excluded) as `mipmaps[j].image[face]`.
-  cube.mipmaps = levels.slice(1).map((l) => ({ image: level(l) }));
+  cube.mipmaps = levels.slice(1).map((l) => ({ image: level(l) })) as unknown as CubeTexture['mipmaps'];
   Object.assign(cube, {
     format,
     type,
@@ -357,7 +844,7 @@ export async function loadCubemap(url) {
 export async function loadToneMappingLuts({
   tonyMcMapface = new URL('../../src/luts/tony_mc_mapface.ktx2', import.meta.url).href,
   agx = new URL('../../src/luts/AgX-default_contrast.ktx2', import.meta.url).href,
-} = {}) {
+}: { tonyMcMapface?: string; agx?: string } = {}): Promise<ToneMappingLuts> {
   const [tony, agxLut] = await Promise.all([loadLut(tonyMcMapface), loadLut(agx)]);
   return { tonyMcMapface: tony, agx: agxLut };
 }
@@ -406,7 +893,7 @@ function frameValues() {
  * The frame's textures: the plain uniforms every LitMaterial shares with its Lighting (a sampler
  * cannot be a member of the uniform block the frame's values are in).
  */
-function frameUniforms() {
+function frameUniforms(): Record<string, IUniform> {
   return {
     shadowMap0: { value: null },
     shadowMap1: { value: null },
@@ -435,12 +922,12 @@ function frameUniforms() {
 }
 
 /** Bevy's `PointLight` shadow defaults. */
-export const POINT_LIGHT_SHADOWS = Object.freeze({ depthBias: 0.08, normalBias: 0.6, nearZ: 0.1, soft: false });
+export const POINT_LIGHT_SHADOWS: Readonly<LightShadows> = Object.freeze({ depthBias: 0.08, normalBias: 0.6, nearZ: 0.1, soft: false });
 /** Bevy's `SpotLight` shadow defaults. */
-export const SPOT_LIGHT_SHADOWS = Object.freeze({ depthBias: 0.02, normalBias: 1.8, nearZ: 0.1, soft: false });
+export const SPOT_LIGHT_SHADOWS: Readonly<LightShadows> = Object.freeze({ depthBias: 0.02, normalBias: 1.8, nearZ: 0.1, soft: false });
 
 /** Bevy's point-light cube faces (`CUBE_MAP_FACES`): look direction and up per cube face. */
-const CUBE_FACES = [
+const CUBE_FACES: [Vec3, Vec3][] = [
   [[1, 0, 0], [0, 1, 0]],
   [[-1, 0, 0], [0, 1, 0]],
   [[0, 1, 0], [0, 0, 1]],
@@ -450,13 +937,13 @@ const CUBE_FACES = [
 ];
 
 /** Bevy's right-handed infinite reverse-Z perspective projection (column-major). */
-function perspectiveInfiniteReverse(fovY, aspect, near) {
+function perspectiveInfiniteReverse(fovY: number, aspect: number, near: number): Matrix4 {
   const f = 1 / Math.tan(fovY / 2);
   return new Matrix4().set(f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, 0, near, 0, 0, -1, 0);
 }
 
 /** Bevy `maths::orthonormalize`: a right-handed basis whose z axis is `z`. */
-function orthonormalize(z) {
+function orthonormalize(z: Vector3): [Vector3, Vector3, Vector3] {
   // `1.copysign(z.z)`: −0 counts as negative.
   const sign = z.z > 0 || Object.is(z.z, 0) ? 1 : -1;
   const a = -1 / (sign + z.z);
@@ -465,14 +952,14 @@ function orthonormalize(z) {
 }
 
 /** The rotation of Bevy `Transform::looking_to(direction, up)` as [right, up, back]. */
-function lookingTo(direction, up) {
+function lookingTo(direction: Readonly<Vec3>, up: Readonly<Vec3>): [Vector3, Vector3, Vector3] {
   const back = new Vector3(...direction).normalize().negate();
   const right = new Vector3(...up).cross(back).normalize();
   return [right, back.clone().cross(right), back];
 }
 
 /** World-from-view for a light at `position` with basis columns `[x, y, z]`. */
-function worldFromView(position, [x, y, z]) {
+function worldFromView(position: Readonly<Vec3>, [x, y, z]: [Vector3, Vector3, Vector3]): Matrix4 {
   return new Matrix4().makeBasis(x, y, z).setPosition(...position);
 }
 
@@ -481,12 +968,12 @@ function worldFromView(position, [x, y, z]) {
  * `LocalLights`): the packed uniform data, point lights then spot lights with the shadow casters
  * first, and one shadow view per spot map and point-light cube face.
  */
-function packLocalLights(pointLights, spotLights, directionalSize, pointSize) {
-  const data = [];
-  const pointViews = [];
-  const spotViews = [];
+function packLocalLights(pointLights: readonly PointLight[], spotLights: readonly SpotLight[], directionalSize: number, pointSize: number): LocalLights {
+  const data: Vector4[] = [];
+  const pointViews: LocalView[] = [];
+  const spotViews: LocalView[] = [];
   const softShadows = [...pointLights, ...spotLights].some((l) => l.shadows?.soft);
-  const base = (l) => {
+  const base = (l: PointLight): Vector4[] => {
     const k = l.intensity / (4 * Math.PI);
     return [
       new Vector4(),
@@ -496,13 +983,13 @@ function packLocalLights(pointLights, spotLights, directionalSize, pointSize) {
       new Vector4(),
     ];
   };
-  const shadowed = (light, s, texelSize, radius, index) => {
+  const shadowed = (light: Vector4[], s: Readonly<LightShadows>, texelSize: number, radius: number, index: number): void => {
     // √2 for the worst-case diagonal texel offset, as in Bevy.
     light[3].set(s.depthBias, s.normalBias * texelSize * Math.SQRT2, s.nearZ, s.soft ? radius : 0);
     light[4].y = index;
     light[4].z = 1;
   };
-  const casterFirst = (lights) => [...lights.filter((l) => l.shadows), ...lights.filter((l) => !l.shadows)];
+  const casterFirst = <L extends PointLight>(lights: readonly L[]): L[] => [...lights.filter((l) => l.shadows), ...lights.filter((l) => !l.shadows)];
 
   for (const l of casterFirst(pointLights)) {
     const light = base(l);
@@ -557,17 +1044,17 @@ function packLocalLights(pointLights, spotLights, directionalSize, pointSize) {
   };
 }
 
-const WRAP = { repeat: RepeatWrapping, clampToEdge: ClampToEdgeWrapping, mirrorRepeat: MirroredRepeatWrapping };
+const WRAP: Record<AddressMode, Wrapping> = { repeat: RepeatWrapping, clampToEdge: ClampToEdgeWrapping, mirrorRepeat: MirroredRepeatWrapping };
 
 /** three's minification filter for render-engine's `min_filter` and `mipmap_filter`. */
-function minFilterOf(min, mipmap, mipmapped) {
+function minFilterOf(min: FilterMode, mipmap: FilterMode, mipmapped: boolean): MinificationTextureFilter {
   if (!mipmapped) return min === 'nearest' ? NearestFilter : LinearFilter;
   if (min === 'nearest') return mipmap === 'nearest' ? NearestMipmapNearestFilter : NearestMipmapLinearFilter;
   return mipmap === 'nearest' ? LinearMipmapNearestFilter : LinearMipmapLinearFilter;
 }
 
 /** glTF's default sampler (render-engine `Sampler::default`): repeat, trilinear. */
-export const DEFAULT_SAMPLER = Object.freeze({
+export const DEFAULT_SAMPLER: Readonly<Sampler> = Object.freeze({
   addressModeU: 'repeat',
   addressModeV: 'repeat',
   magFilter: 'linear',
@@ -582,7 +1069,7 @@ export const DEFAULT_SAMPLER = Object.freeze({
  * 1 to 16, and 1 unless every filter is linear. three clamps it further to the context's
  * `EXT_texture_filter_anisotropic` limit.
  */
-export function samplerAnisotropy(sampler, level = 1) {
+export function samplerAnisotropy(sampler: Readonly<Sampler>, level = 1): number {
   const linear = sampler.magFilter === 'linear' && sampler.minFilter === 'linear' && sampler.mipmapFilter === 'linear';
   return linear ? Math.min(16, Math.max(1, sampler.anisotropyClamp ?? level)) : 1;
 }
@@ -596,7 +1083,7 @@ export function samplerAnisotropy(sampler, level = 1) {
  * default 1), which a sampler without its own `anisotropyClamp` follows; `applyTextureQuality`
  * (`quality.js`) changes it later.
  */
-export function textureFromData({ width, height, srgb, levels, sampler = DEFAULT_SAMPLER, anisotropy = 1 }) {
+export function textureFromData({ width, height, srgb, levels, sampler = DEFAULT_SAMPLER, anisotropy = 1 }: TextureData): DataTexture {
   const texture = new DataTexture(levels[0], width, height, RGBAFormat, UnsignedByteType);
   const mipmapped = levels.length > 1;
   texture.mipmaps = mipmapped
@@ -620,18 +1107,18 @@ export function textureFromData({ width, height, srgb, levels, sampler = DEFAULT
 }
 
 /** Geometric specular anti-aliasing's defaults (render-engine `SpecularAntiAliasing::default`, #264). */
-export const SPECULAR_AA_DEFAULTS = Object.freeze({ variance: 0.03, threshold: 0.05 });
+export const SPECULAR_AA_DEFAULTS: Readonly<SpecularAntiAliasing> = Object.freeze({ variance: 0.03, threshold: 0.05 });
 
 /** LitMaterial translucency's defaults (render-engine `Translucency::default`, #274). */
-export const TRANSLUCENCY_DEFAULTS = Object.freeze({ diffuseTransmission: 0.4, thickness: 0.005, forwardScatter: 0, forwardScatterExponent: 8 });
+export const TRANSLUCENCY_DEFAULTS: Readonly<Translucency> = Object.freeze({ diffuseTransmission: 0.4, thickness: 0.005, forwardScatter: 0, forwardScatterExponent: 8 });
 /** Foliage under a low sun (render-engine `Translucency::FOLIAGE`). */
-export const FOLIAGE_TRANSLUCENCY = Object.freeze({ ...TRANSLUCENCY_DEFAULTS, forwardScatter: 2 });
+export const FOLIAGE_TRANSLUCENCY: Readonly<Translucency> = Object.freeze({ ...TRANSLUCENCY_DEFAULTS, forwardScatter: 2 });
 
 /** Leaf cards' edge-on fade (render-engine `CardFade::FOLIAGE`, #299): whole down to about 70°, gone at about 84°. */
-export const FOLIAGE_CARD_FADE = Object.freeze({ start: 0.35, end: 0.1 });
+export const FOLIAGE_CARD_FADE: Readonly<CardFade> = Object.freeze({ start: 0.35, end: 0.1 });
 
 /** A card fade's numbers as the shaders take them: `start` in [0, 1], `end` in [0, start]. */
-function clampCardFade({ start, end }) {
+function clampCardFade({ start, end }: Readonly<CardFade>): CardFade {
   const s = Math.min(Math.max(start, 0), 1);
   return { start: s, end: Math.min(Math.max(end, 0), s) };
 }
@@ -641,7 +1128,7 @@ function clampCardFade({ start, end }) {
  * face and the view (render-engine `card_fade`, WGSL's smoothstep): 1 above `start`, 0 below
  * `end`, smooth between.
  */
-export function cardFadeCoverage(facing, fade = FOLIAGE_CARD_FADE) {
+export function cardFadeCoverage(facing: number, fade: Readonly<CardFade> = FOLIAGE_CARD_FADE): number {
   const { start, end } = clampCardFade(fade);
   if (!(start > end)) return facing < end ? 0 : 1;
   const t = Math.min(Math.max((facing - end) / (start - end), 0), 1);
@@ -653,7 +1140,11 @@ export function cardFadeCoverage(facing, fade = FOLIAGE_CARD_FADE) {
  * the summed squared lengths of the shading normal's screen derivatives (render-engine
  * `SpecularAntiAliasing::roughness`): never lower, and unchanged where the normal does not vary.
  */
-export function specularAntiAliasingRoughness(perceptualRoughness, normalChange, { variance, threshold } = SPECULAR_AA_DEFAULTS) {
+export function specularAntiAliasingRoughness(
+  perceptualRoughness: number,
+  normalChange: number,
+  { variance, threshold }: Readonly<SpecularAntiAliasing> = SPECULAR_AA_DEFAULTS,
+): number {
   const kernel = Math.min(2 * Math.max(0, variance) * normalChange, Math.max(0, threshold));
   if (!(kernel > 0)) return perceptualRoughness;
   const alpha = perceptualRoughness * perceptualRoughness;
@@ -661,16 +1152,16 @@ export function specularAntiAliasingRoughness(perceptualRoughness, normalChange,
 }
 
 /** Bevy `AlphaMode`: 'opaque', 'mask' (with `alphaCutoff`) or 'blend'. */
-const ALPHA_MODES = ['opaque', 'mask', 'blend', 'alphaToCoverage'];
-const BACK_FACE_NORMALS = ['flip', 'keep', 'mirror'];
-const NORMAL_MAP_SPACES = ['tangent', 'object'];
+const ALPHA_MODES: readonly string[] = ['opaque', 'mask', 'blend', 'alphaToCoverage'];
+const BACK_FACE_NORMALS: readonly string[] = ['flip', 'keep', 'mirror'];
+const NORMAL_MAP_SPACES: readonly string[] = ['tangent', 'object'];
 // The UV set a texture reads (render-engine `UvChannel`, #337): TEXCOORD_0 (three's `uv`) or
 // TEXCOORD_1 (`uv1`).
-const UV_CHANNELS = ['uv0', 'uv1'];
+const UV_CHANNELS: readonly string[] = ['uv0', 'uv1'];
 // Below any UV: a geometry without `uv1` reads this, and the shader falls back to `uv`.
 const UV1_ABSENT = -1e30;
 
-const TEXTURE_UV1_DEFINES = {
+const TEXTURE_UV1_DEFINES: Partial<Record<LitTextureName, string>> = {
   baseColorTexture: 'LIT_BASE_COLOR_UV1',
   emissiveTexture: 'LIT_EMISSIVE_UV1',
   metallicRoughnessTexture: 'LIT_METALLIC_ROUGHNESS_UV1',
@@ -678,7 +1169,7 @@ const TEXTURE_UV1_DEFINES = {
   normalMapTexture: 'LIT_NORMAL_MAP_UV1',
 };
 
-const TEXTURE_DEFINES = {
+const TEXTURE_DEFINES: Partial<Record<LitTextureName, string>> = {
   baseColorTexture: 'LIT_BASE_COLOR_TEXTURE',
   emissiveTexture: 'LIT_EMISSIVE_TEXTURE',
   metallicRoughnessTexture: 'LIT_METALLIC_ROUGHNESS_TEXTURE',
@@ -699,6 +1190,37 @@ const TEXTURE_DEFINES = {
  * The parameters are fixed at construction.
  */
 export class LitMaterial extends ShaderMaterial {
+  declare readonly isLitMaterial: true;
+  declare readonly alphaMode: AlphaMode;
+  declare readonly doubleSided: boolean;
+  declare readonly backFaceNormals: BackFaceNormals;
+  declare readonly normalMapSpace: NormalMapSpace;
+  /** Each bound texture's UV set (#337), by its parameter name. */
+  declare readonly uvChannels: Readonly<Partial<Record<LitTextureName, UvChannel>>>;
+  declare readonly unlit: boolean;
+  /** The wear mask's kind, or null without wear. */
+  declare readonly wearKind: WearKind | null;
+  /** The resolved sampling, or null when plain. */
+  declare readonly sampling: ResolvedSampling | null;
+  /** The specular anti-aliasing parameters, or null without it. */
+  declare readonly specularAntiAliasing: SpecularAntiAliasing | null;
+  /** Whether it reads the per-instance `instanceFade` attribute. */
+  declare readonly instanceFade: boolean;
+  /** The resolved wind response, or null. */
+  declare readonly wind: Readonly<Required<FoliageWind>> | null;
+  /** The resolved translucency, or null without it. */
+  declare readonly translucency: Readonly<Translucency> | null;
+  /** The resolved card fade, or null without it (or for an opaque or blended material). */
+  declare readonly cardFade: Readonly<CardFade> | null;
+  /** The resolved detail normal (#314), or null without it. */
+  declare readonly detailNormal: ResolvedSurfaceDetail['detailNormal'];
+  /** The resolved moss (#314), or null without it. */
+  declare readonly moss: ResolvedSurfaceDetail['moss'];
+  /** The resolved wetness (#314), or null without it; `uniforms.wetness.value.x` is its amount. */
+  declare readonly wetness: ResolvedSurfaceDetail['wetness'];
+  /** The resolved crown volume (#342), or null without it. */
+  declare readonly foliageVolume: ResolvedFoliageVolume['volume'];
+
   constructor({
     baseColor = [1, 1, 1],
     alpha = 1,
@@ -735,11 +1257,11 @@ export class LitMaterial extends ShaderMaterial {
     surfaceMaskTexture = null,
     surfaceMaskChannel = 'uv0',
     foliageVolume = null,
-  } = {}) {
+  }: LitMaterialParameters = {}) {
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     if (!BACK_FACE_NORMALS.includes(backFaceNormals)) throw new Error(`unknown backFaceNormals ${backFaceNormals}`);
     if (!NORMAL_MAP_SPACES.includes(normalMapSpace)) throw new Error(`unknown normalMapSpace ${normalMapSpace}`);
-    const channels = {
+    const channels: Record<LitTextureName, UvChannel> = {
       baseColorTexture: baseColorChannel,
       emissiveTexture: emissiveChannel,
       metallicRoughnessTexture: metallicRoughnessChannel,
@@ -747,17 +1269,17 @@ export class LitMaterial extends ShaderMaterial {
       normalMapTexture: normalMapChannel,
       surfaceMaskTexture: surfaceMaskChannel,
     };
-    for (const [name, channel] of Object.entries(channels)) {
+    for (const [name, channel] of Object.entries(channels) as [LitTextureName, UvChannel][]) {
       if (!UV_CHANNELS.includes(channel)) throw new Error(`unknown ${name.replace('Texture', 'Channel')} ${channel}`);
     }
     const plant = resolveWind(wind);
-    const textures = { baseColorTexture, emissiveTexture, metallicRoughnessTexture, normalMapTexture, occlusionTexture };
-    const defines = { ...NO_LOCAL_LIGHTS };
-    for (const [name, define] of Object.entries(TEXTURE_DEFINES)) {
+    const textures: Partial<Record<LitTextureName, Texture | null>> = { baseColorTexture, emissiveTexture, metallicRoughnessTexture, normalMapTexture, occlusionTexture };
+    const defines: Record<string, unknown> = { ...NO_LOCAL_LIGHTS };
+    for (const [name, define] of Object.entries(TEXTURE_DEFINES) as [LitTextureName, string][]) {
       if (textures[name]) defines[define] = '';
     }
     // Textures on TEXCOORD_1 (#337).
-    for (const [name, define] of Object.entries(TEXTURE_UV1_DEFINES)) {
+    for (const [name, define] of Object.entries(TEXTURE_UV1_DEFINES) as [LitTextureName, string][]) {
       if (textures[name] && channels[name] === 'uv1') defines[define] = '';
     }
     if (alphaMode === 'mask') defines.LIT_ALPHA_MASK = '';
@@ -807,8 +1329,8 @@ export class LitMaterial extends ShaderMaterial {
     const sampled = resolveSampling(sampling);
     if (sampled) Object.assign(defines, samplingDefines(sampled));
     const samplingUniforms = sampled
-      ? (({ params, seed }) => ({
-          samplingParams: { value: params.map((p) => new Vector4(...p)) },
+      ? (({ params, seed }: { params: number[][]; seed: number }) => ({
+          samplingParams: { value: params.map((p) => new Vector4(...(p as [number, number, number, number]))) },
           samplingSeed: { value: seed },
         }))(samplingValues(sampled))
       : {};
@@ -869,7 +1391,7 @@ export class LitMaterial extends ShaderMaterial {
       instanceFade: [1],
       _wind: [0, 0, 0, 0],
       uv1: [UV1_ABSENT, 0],
-    };
+    } as unknown as AttributeDefaults;
     this.isLitMaterial = true;
     this.toneMapped = false;
     this.instanceFade = Boolean(instanceFade);
@@ -879,7 +1401,7 @@ export class LitMaterial extends ShaderMaterial {
     this.normalMapSpace = normalMapSpace;
     // Each bound texture's UV set (#337).
     this.uvChannels = Object.freeze(
-      Object.fromEntries(Object.entries(channels).filter(([name]) => (name === 'surfaceMaskTexture' ? surface.defines.LIT_SURFACE_MASK !== undefined : textures[name]))),
+      Object.fromEntries((Object.entries(channels) as [LitTextureName, UvChannel][]).filter(([name]) => (name === 'surfaceMaskTexture' ? surface.defines.LIT_SURFACE_MASK !== undefined : textures[name]))),
     );
     this.unlit = unlit;
     this.wearKind = wear ? wear.kind : null;
@@ -902,11 +1424,12 @@ export class LitMaterial extends ShaderMaterial {
    * `userData`) may state `normalMapSpace: 'object'` for a normal map baked in object space, as
    * asset-tooling's kits do.
    */
-  static fromGltf(material) {
-    const channel = (texture) => (texture?.channel === 1 ? 'uv1' : 'uv0');
-    const color = material.color ? [material.color.r, material.color.g, material.color.b] : [1, 1, 1];
-    const alphaMode = material.transparent ? 'blend' : material.alphaTest > 0 ? 'mask' : 'opaque';
-    const common = {
+  static fromGltf(material: Material): LitMaterial;
+  static fromGltf(material: GltfMaterial): LitMaterial {
+    const channel = (texture: Texture | null | undefined): UvChannel => (texture?.channel === 1 ? 'uv1' : 'uv0');
+    const color: Vec3 = material.color ? [material.color.r, material.color.g, material.color.b] : [1, 1, 1];
+    const alphaMode: AlphaMode = material.transparent ? 'blend' : material.alphaTest > 0 ? 'mask' : 'opaque';
+    const common: LitMaterialParameters = {
       baseColor: color,
       alpha: material.opacity ?? 1,
       baseColorTexture: material.map ?? null,
@@ -940,14 +1463,14 @@ export class LitMaterial extends ShaderMaterial {
  * Whether a pixel of an instance at `fade` (−1..=1) is drawn by its dither value `noise` in
  * [0, 1): render-engine's `world::fade_keeps`, in 32767 steps, as the shader's `fadedOut`.
  */
-export function fadeKeeps(fade, noise) {
+export function fadeKeeps(fade: number, noise: number): boolean {
   const v = Number.isNaN(fade) ? 32767 : Math.floor(Math.fround(Math.min(Math.max(fade, -1), 1) * 32767));
   const n = Math.trunc(Math.fround(noise * 32767));
   return v >= 0 ? n < v : n >= 32767 + v;
 }
 
 /** WaterMaterial's defaults: clear, calm fresh water (render-engine `WaterMaterial::default`). */
-export const DEFAULT_WATER = Object.freeze({
+export const DEFAULT_WATER: Readonly<Required<WaterParameters>> = Object.freeze<Required<WaterParameters>>({
   absorption: [0.5, 0.2, 0.18],
   scattering: [0.004, 0.012, 0.012],
   flow: [0, 0],
@@ -970,13 +1493,13 @@ export const DEFAULT_WATER = Object.freeze({
   doubleSided: false,
 });
 
-const FLOW_SPACES = ['world', 'uv'];
+const FLOW_SPACES: readonly string[] = ['world', 'uv'];
 
 /** The water effects (render-engine#229, `WaterEffects`) in the shader's bit order. */
-export const WATER_EFFECTS = Object.freeze(['localFlow', 'waves', 'foam', 'caustics']);
+export const WATER_EFFECTS: readonly WaterEffect[] = Object.freeze(['localFlow', 'waves', 'foam', 'caustics']);
 
 /** The shader's bits for a list of water effect names (an unknown name is an error). */
-export function waterEffectBits(effects) {
+export function waterEffectBits(effects: readonly WaterEffect[]): number {
   let bits = 0;
   for (const name of effects) {
     const i = WATER_EFFECTS.indexOf(name);
@@ -1013,10 +1536,17 @@ export function waterEffectBits(effects) {
  * changes them in place.
  */
 export class WaterMaterial extends ShaderMaterial {
-  constructor(params = {}) {
+  declare readonly isWaterMaterial: true;
+  /** Lighting gives it the frame's uniforms and light-count defines, as a LitMaterial. */
+  declare readonly usesLighting: true;
+  declare readonly doubleSided: boolean;
+  /** Its parameters, `DEFAULT_WATER`'s where `setWater` left one out. */
+  declare water: Readonly<Required<WaterParameters>>;
+
+  constructor(params: WaterParameters = {}) {
     const p = { ...DEFAULT_WATER, ...params };
     if (!FLOW_SPACES.includes(p.flowSpace)) throw new Error(`unknown flowSpace ${p.flowSpace}`);
-    const defines = { ...NO_LOCAL_LIGHTS };
+    const defines: Record<string, unknown> = { ...NO_LOCAL_LIGHTS };
     if (p.doubleSided) defines.LIT_DOUBLE_SIDED = '';
     super({
       glslVersion: GLSL3,
@@ -1043,7 +1573,7 @@ export class WaterMaterial extends ShaderMaterial {
       blending: NoBlending,
       forceSinglePass: true,
     });
-    this.defaultAttributeValues = { ...this.defaultAttributeValues, tangent: [0, 0, 0, 0], color: [1, 1, 1, 1] };
+    this.defaultAttributeValues = { ...this.defaultAttributeValues, tangent: [0, 0, 0, 0], color: [1, 1, 1, 1] } as unknown as AttributeDefaults;
     this.isWaterMaterial = true;
     // Lighting gives it the frame's uniforms and light-count defines, as a LitMaterial.
     this.usesLighting = true;
@@ -1053,16 +1583,16 @@ export class WaterMaterial extends ShaderMaterial {
   }
 
   /** Changes the water's parameters (all but `doubleSided`) without a new program. */
-  setWater(params) {
+  setWater(params: WaterParameters): void {
     const p = { ...DEFAULT_WATER, ...params };
     if (!FLOW_SPACES.includes(p.flowSpace)) throw new Error(`unknown flowSpace ${p.flowSpace}`);
     const u = this.uniforms;
-    const nonNegative = (v) => Math.max(0, v);
+    const nonNegative = (v: number): number => Math.max(0, v);
     u.perceptualRoughness.value = p.perceptualRoughness;
-    u.waterAbsorption.value.set(...p.absorption.map(nonNegative), p.rippleStrength);
-    u.waterScattering.value.set(...p.scattering.map(nonNegative), p.rippleDrift);
+    u.waterAbsorption.value.set(...(p.absorption.map(nonNegative) as Vec3), p.rippleStrength);
+    u.waterScattering.value.set(...(p.scattering.map(nonNegative) as Vec3), p.rippleDrift);
     u.waterFlow.value.set(p.flow[0], p.flow[1], Math.max(p.rippleScale, 1e-3), p.flowSpace === 'uv' ? 1 : 0);
-    const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+    const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi);
     u.waterParams.value.set(
       nonNegative(p.fallbackDepth),
       nonNegative(p.refraction),
@@ -1087,7 +1617,7 @@ export class WaterMaterial extends ShaderMaterial {
  * `userData.notShadowCaster`, not inherited by its children. three's `castShadow` defaults to
  * false, so it cannot be the opt-out without turning every unmarked mesh off.
  */
-export function notShadowCaster(object) {
+export function notShadowCaster(object: Object3D): boolean {
   return object.userData.notShadowCaster === true;
 }
 
@@ -1096,7 +1626,7 @@ export function notShadowCaster(object) {
  * (a whole number from 0), not inherited by its children, or all of them. Small detail can stay
  * out of the far cascades, where it covers less than a texel. Spot and point views ignore it.
  */
-export function shadowCascades(object) {
+export function shadowCascades(object: Object3D): number {
   const n = object.userData.shadowCascades;
   return Number.isInteger(n) && n >= 0 ? n : Infinity;
 }
@@ -1108,10 +1638,10 @@ export function shadowCascades(object) {
  * point views take cascade 0's. A proxy keeps the attributes the shadow pass reads: positions,
  * skin joints and weights on a skinned mesh, and UVs where the material cuts out by alpha.
  */
-export function shadowGeometry(object, cascade = 0) {
+export function shadowGeometry(object: Object3D, cascade = 0): BufferGeometry {
   const proxy = object.userData.shadowGeometry;
   const g = Array.isArray(proxy) ? proxy[Math.min(cascade, proxy.length - 1)] : proxy;
-  return g?.isBufferGeometry ? g : object.geometry;
+  return g?.isBufferGeometry ? g : (object as AnyObject).geometry!;
 }
 
 /**
@@ -1120,7 +1650,8 @@ export function shadowGeometry(object, cascade = 0) {
  * never culled by size (batched or instanced meshes, which are culled per instance, and objects
  * without geometry).
  */
-export function casterRadius(object) {
+export function casterRadius(object: Object3D): number;
+export function casterRadius(object: MeshLike): number {
   const geometry = object.geometry;
   if (!object.isMesh || object.isBatchedMesh || object.isInstancedMesh || !geometry?.isBufferGeometry) return Infinity;
   if (geometry.boundingSphere === null) geometry.computeBoundingSphere();
@@ -1128,12 +1659,12 @@ export function casterRadius(object) {
   const scale = Math.sqrt(
     Math.max(m[0] * m[0] + m[1] * m[1] + m[2] * m[2], m[4] * m[4] + m[5] * m[5] + m[6] * m[6], m[8] * m[8] + m[9] * m[9] + m[10] * m[10]),
   );
-  return geometry.boundingSphere.radius * scale;
+  return geometry.boundingSphere!.radius * scale;
 }
 
 /** Opaque, then alpha-masked draws (Bevy's Opaque3d and AlphaMask3d), each three's way. */
-function opaqueSort(a, b) {
-  const phase = (item) => (item.material.alphaMode === 'mask' || item.material.alphaMode === 'alphaToCoverage' ? 1 : 0);
+function opaqueSort(a: RenderItem, b: RenderItem): number {
+  const phase = (item: RenderItem): number => ((item.material as AnyMaterial).alphaMode === 'mask' || (item.material as AnyMaterial).alphaMode === 'alphaToCoverage' ? 1 : 0);
   return (
     phase(a) - phase(b) ||
     a.groupOrder - b.groupOrder ||
@@ -1146,18 +1677,18 @@ function opaqueSort(a, b) {
 }
 
 /** Blended draws from back to front by object origin in view space (Bevy's Transparent3d). */
-function transparentSort(camera) {
+function transparentSort(camera: Camera): (a: RenderItem, b: RenderItem) => number {
   const v = camera.matrixWorldInverse.elements;
-  const viewZ = (item) => {
+  const viewZ = (item: RenderItem): number => {
     const m = item.object.matrixWorld.elements;
     return v[2] * m[12] + v[6] * m[13] + v[10] * m[14] + v[14];
   };
-  return (a, b) =>
+  return (a: RenderItem, b: RenderItem) =>
     a.groupOrder - b.groupOrder || a.renderOrder - b.renderOrder || viewZ(a) - viewZ(b) || a.id - b.id;
 }
 
 /** Turns a define on or off, recompiling when it changes. */
-function setDefine(material, name, on) {
+function setDefine(material: ShaderMaterial, name: string, on: boolean): void {
   if (on === Object.hasOwn(material.defines, name)) return;
   if (on) material.defines[name] = '';
   else delete material.defines[name];
@@ -1165,14 +1696,14 @@ function setDefine(material, name, on) {
 }
 
 /** A reverse-Z comparison depth texture with Bevy's linear shadow sampler. */
-function comparisonDepth(depthTexture) {
+function comparisonDepth<T extends DepthTextureType | CubeDepthTexture>(depthTexture: T): T {
   depthTexture.compareFunction = GreaterEqualCompare;
   depthTexture.minFilter = LinearFilter;
   depthTexture.magFilter = LinearFilter;
   return depthTexture;
 }
 
-function shadowTarget(size) {
+function shadowTarget(size: number): WebGLRenderTarget {
   const depthTexture = comparisonDepth(new DepthTexture(size, size, FloatType));
   return new WebGLRenderTarget(size, size, { depthBuffer: true, depthTexture, type: HalfFloatType });
 }
@@ -1188,15 +1719,15 @@ const LOCAL_COLOR = {
   colorSpace: LinearSRGBColorSpace,
 };
 
-function spotShadowTarget(size) {
+function spotShadowTarget(size: number): WebGLRenderTarget {
   const depthTexture = comparisonDepth(new DepthTexture(size, size, FloatType));
   return new WebGLRenderTarget(size, size, { ...LOCAL_COLOR, depthBuffer: true, depthTexture });
 }
 
-function pointShadowTarget(size) {
+function pointShadowTarget(size: number): WebGLCubeRenderTarget {
   const target = new WebGLCubeRenderTarget(size, { ...LOCAL_COLOR, depthBuffer: true });
   // three.js allocates cube depth as DEPTH_COMPONENT24 (Bevy: Depth32Float).
-  target.depthTexture = comparisonDepth(new CubeDepthTexture(size, UnsignedIntType));
+  target.depthTexture = comparisonDepth(new CubeDepthTexture(size, UnsignedIntType)) as unknown as DepthTextureType;
   return target;
 }
 
@@ -1205,131 +1736,186 @@ function pointShadowTarget(size) {
  * with them. Fields mirror render-engine's `Scene` and `Camera` (Bevy units).
  */
 export class Lighting {
+  declare luts: ToneMappingLuts;
+  /** Linear RGB written where nothing is drawn; tone mapped, not exposed (Bevy ClearColor). */
+  declare clearColor: Vec3;
   /**
-   * @param {{ tonyMcMapface: Data3DTexture, agx: Data3DTexture }} luts from loadToneMappingLuts()
+   * Alpha written where nothing is drawn: 1 is opaque; below 1 the page shows through a canvas
+   * created with `alpha: true` (premultiplied, three's default).
    */
-  constructor(luts, { shadowMapSize = 2048, pointShadowMapSize = 1024 } = {}) {
+  declare clearAlpha: number;
+  declare ev100: number;
+  /** 'tonyMcMapface' (Bevy's default), 'agx' or 'acesFitted'. */
+  declare tonemapping: ToneMapping;
+  /** 'gaussian' (Bevy's default) or 'hardware2x2': the filter of the sun's shadows and of point and spot shadows that are not soft. */
+  declare shadowFilter: ShadowFilter;
+  /**
+   * `{ direction, color, illuminance, shadows }`: direction the light travels, linear colour,
+   * lux, and `DEFAULT_SUN_SHADOWS`-shaped cascades or null.
+   */
+  declare sun: Sun | null;
+  /** `{ color, brightness }` (cd/m²). */
+  declare ambient: Ambient;
+  /** `{ diffuse, specular, intensity }`: cube maps from loadCubemap, cd/m² scale. */
+  declare environment: (EnvironmentMap & { mipLevels?: number }) | null;
+  /** `{ color: rgba, directionalLightColor: rgba, directionalLightExponent, falloff }`. */
+  declare fog: Fog | null;
+  /**
+   * `{ position, color, intensity, range, radius, shadows }`: lumens, metres, and
+   * `POINT_LIGHT_SHADOWS`-shaped cube-map shadows or null. Shaded before the spot lights and the
+   * sun (Bevy's order), shadow casters first.
+   */
+  declare pointLights: PointLight[];
+  /**
+   * `{ position, direction, color, intensity, range, radius, innerAngle, outerAngle, shadows }`:
+   * the direction the light points, lumens over the full sphere like a point light's, radians
+   * off the axis, and `SPOT_LIGHT_SHADOWS`-shaped shadows or null.
+   */
+  declare spotLights: SpotLight[];
+  /**
+   * `{ direction, color, illuminance }`: an unshadowed directional light, the moon (lux; its
+   * disc shows under a sky). Shaded with the sun (unshadowed lights first, Bevy's order).
+   */
+  declare moon: Moon | null;
+  /**
+   * `DEFAULT_SKY`-shaped: Bevy's physically based atmosphere (transmittance, multiscattering,
+   * sky-view and aerial-view LUTs every frame) with the sun and moon discs, the sky drawn where
+   * nothing else is and aerial perspective over the scene. With `environmentIntensity` it is
+   * also the ambient light: rendered into a cube and filtered like Bevy's
+   * `GeneratedEnvironmentMapLight` when its inputs change (then `environment` must be null). Under a sky
+   * the sun's illuminance is the light above the atmosphere (`RAW_SUNLIGHT`). Needs
+   * `EXT_color_buffer_float` and `OES_texture_float_linear`.
+   */
+  declare sky: Readonly<Sky> | null;
+  /**
+   * `{ lightTurn, cameraMove, cameraTurn }` (radians, metres, radians): how far the sun or moon
+   * may turn and the camera move before the sky-view LUT is drawn again, and the camera also
+   * turn before the aerial-view LUT is. The default (`NO_SKY_REUSE`, all 0) draws each whenever
+   * an input changed at all, so under a moving sun or camera every frame; with tolerances a kept
+   * LUT lags by at most that much (the sun's and moon's discs and their light on the scene never
+   * do).
+   */
+  declare skyReuse: Readonly<SkyReuse>;
+  /**
+   * Per sun cascade, nearest first, every how many frames it is redrawn (default 1, every
+   * frame). A cascade with an interval above 1 keeps its map and matrices in between, is fitted
+   * with a margin, and is redrawn early when the view leaves it (`StaggeredCascades`).
+   */
+  declare cascadeUpdateIntervals: number[];
+  /**
+   * Projected-size caster culling: in each sun cascade, a mesh or an `InstancedMesh` or
+   * `BatchedMesh` instance whose bounding sphere's radius is below this many of the cascade's
+   * texels casts nothing there (0, the default, keeps every caster).
+   */
+  declare minCasterTexels: number;
+  /**
+   * Shadowed-light budgets (render-engine#204; `applyQuality` sets them): at most this many
+   * point and spot lights keep their shadows, the nearest to the camera first (equally near ones
+   * in list order), and the others light the scene unshadowed. The defaults keep every one;
+   * more shadowed lights than the port has maps for (`WEBGL2_SHADOWED_LIGHTS`) are then an error.
+   */
+  declare maxShadowedPointLights: number;
+  declare maxShadowedSpotLights: number;
+  /**
+   * The presentation time in seconds on the consumer's clock (any origin): `WaterMaterial`
+   * ripples move with it (render-engine `Scene::time`). Keep it running rather than wrapping it.
+   */
+  declare time: number;
+  /**
+   * How the tone-mapping pass grades the frame (render-engine `Viewport::set_color_grading`,
+   * #275; Bevy `ColorGrading`): `{ global: { exposure, temperature, tint, hue, postSaturation,
+   * midtonesRange }, shadows, midtones, highlights: { saturation, contrast, gamma, gain, lift } }`,
+   * missing fields the identity's (`DEFAULT_COLOR_GRADING`). `lerpColorGrading` blends two for
+   * the time of day.
+   */
+  declare colorGrading: ColorGrading;
+  /** Dithers the tone-mapped frame against banding (render-engine `set_deband_dither`, #275). */
+  declare debandDither: boolean;
+  /**
+   * The wind LitMaterials with a `wind` move in (render-engine `Viewport::set_wind`, #273), on
+   * the clock of `time`: `{ direction: [x, z], strength, gustStrength, gustSpacing, gustSpeed }`,
+   * missing fields `DEFAULT_WIND`'s; null (the default) draws them still.
+   */
+  declare wind: Wind | null;
+  /**
+   * Fog thickening towards the ground and local mist (render-engine `Viewport::set_height_fog`,
+   * #279), before the distance fog: `{ color, density, baseHeight, falloff,
+   * directionalLightColor, directionalLightExponent, volumes }`, each volume `{ shape: 'box',
+   * min, max, density, falloff, edge }` or `{ shape: 'sphere', center, radius, density }`; null
+   * (the default) draws without.
+   */
+  declare heightFog: HeightFog | null;
+  /**
+   * The water effects (render-engine#229) `WaterMaterial`s draw, like render-engine's
+   * `Viewport::set_water_effects`: any of `localFlow`, `waves`, `foam` and `caustics`; all of
+   * them by default, none for the cheapest water (as before them). `applyQuality` sets the
+   * profile's.
+   */
+  declare waterEffects: WaterEffect[];
+  /**
+   * The scene work of the last `render`: `nodes` the frame's one walk of the scene visited, and
+   * per scene pass in drawing order (`cascade 0`, `spot 0`, `point 0 face 0`, `main opaque`,
+   * `main water` with water, `main blended`, or `main` without a sky, water or soft particles)
+   * how many `objects` it handed three.js to draw and how many `instances` of InstancedMeshes and
+   * BatchedMeshes it tested against its frustum.
+   */
+  declare frameWork: { nodes: number; passes: { pass: string; objects: number; instances: number }[] };
+  /** The frame's textures, which every material drawn with this lighting shares. */
+  declare uniforms: FrameUniforms;
+  /** Texels per side of each sun cascade and spot map (Bevy `DirectionalLightShadowMap`). */
+  declare readonly shadowMapSize: number;
+  /** Texels per side of each point-light cube face (Bevy `PointLightShadowMap`). */
+  declare readonly pointShadowMapSize: number;
+  declare spotShadowTargets: WebGLRenderTarget[];
+  declare pointShadowTargets: WebGLCubeRenderTarget[];
+  declare localShadowCamera: PerspectiveCamera;
+  declare localShadowMaterial: ShaderMaterial;
+  declare shadowVariants: WeakMap<Material, ShadowVariants>;
+  declare noShadow: ShaderMaterial;
+  declare shadowCulling: ShadowCulling;
+  declare shadowTargets: WebGLRenderTarget[];
+  declare shadowCamera: OrthographicCamera;
+  declare shadowMaterial: ShaderMaterial;
+  declare tonemapQuad: ShaderQuad;
+  declare outputQuad: ShaderQuad;
+  declare size: [number, number];
+  declare hdrTarget: WebGLRenderTarget;
+  declare postTarget: WebGLRenderTarget;
+  declare shadowTargetsReady: boolean | undefined;
+
+  /**
+   * `shadowMapSize`: texels per side of each sun cascade and spot map (Bevy
+   * `DirectionalLightShadowMap`, default 2048); `pointShadowMapSize`: per point-light cube face
+   * (Bevy `PointLightShadowMap`, default 1024).
+   *
+   * @param luts from loadToneMappingLuts()
+   */
+  constructor(luts: ToneMappingLuts, { shadowMapSize = 2048, pointShadowMapSize = 1024 }: { shadowMapSize?: number; pointShadowMapSize?: number } = {}) {
     this.luts = luts;
-    /** Linear RGB written where nothing is drawn; tone mapped, not exposed (Bevy ClearColor). */
     this.clearColor = [0, 0, 0];
-    /**
-     * Alpha written where nothing is drawn: 1 is opaque; below 1 the page shows through a canvas
-     * created with `alpha: true` (premultiplied, three's default).
-     */
     this.clearAlpha = 1;
     this.ev100 = 9.7;
-    /** 'tonyMcMapface' (Bevy's default), 'agx' or 'acesFitted'. */
     this.tonemapping = 'tonyMcMapface';
-    /** 'gaussian' (Bevy's default) or 'hardware2x2'. */
     this.shadowFilter = 'gaussian';
-    /**
-     * `{ direction, color, illuminance, shadows }`: direction the light travels, linear colour,
-     * lux, and `DEFAULT_SUN_SHADOWS`-shaped cascades or null.
-     */
     this.sun = null;
-    /** `{ color, brightness }` (cd/m²). */
     this.ambient = { color: [1, 1, 1], brightness: 80 };
-    /** `{ diffuse, specular, intensity }`: cube maps from loadCubemap, cd/m² scale. */
     this.environment = null;
-    /** `{ color: rgba, directionalLightColor: rgba, directionalLightExponent, falloff }`. */
     this.fog = null;
-    /**
-     * `{ position, color, intensity, range, radius, shadows }`: lumens, metres, and
-     * `POINT_LIGHT_SHADOWS`-shaped cube-map shadows or null.
-     */
     this.pointLights = [];
-    /**
-     * `{ position, direction, color, intensity, range, radius, innerAngle, outerAngle, shadows }`:
-     * the direction the light points, lumens over the full sphere like a point light's, radians
-     * off the axis, and `SPOT_LIGHT_SHADOWS`-shaped shadows or null.
-     */
     this.spotLights = [];
-    /**
-     * `{ direction, color, illuminance }`: an unshadowed directional light, the moon (lux; its
-     * disc shows under a sky).
-     */
     this.moon = null;
-    /**
-     * `DEFAULT_SKY`-shaped: Bevy's physically based atmosphere (transmittance, multiscattering,
-     * sky-view and aerial-view LUTs every frame) with the sun and moon discs, the sky drawn where
-     * nothing else is and aerial perspective over the scene. With `environmentIntensity` it is
-     * also the ambient light: rendered into a cube and filtered like Bevy's
-     * `GeneratedEnvironmentMapLight` when its inputs change (then `environment` must be null). Under a sky
-     * the sun's illuminance is the light above the atmosphere (`RAW_SUNLIGHT`). Needs
-     * `EXT_color_buffer_float` and `OES_texture_float_linear`.
-     */
     this.sky = null;
-    /**
-     * `{ lightTurn, cameraMove, cameraTurn }` (radians, metres, radians): how far the sun or moon
-     * may turn and the camera move before the sky-view LUT is drawn again, and the camera also
-     * turn before the aerial-view LUT is. The default (`NO_SKY_REUSE`, all 0) draws each whenever
-     * an input changed at all, so under a moving sun or camera every frame; with tolerances a kept
-     * LUT lags by at most that much (the sun's and moon's discs and their light on the scene never
-     * do).
-     */
     this.skyReuse = NO_SKY_REUSE;
-    /**
-     * Per sun cascade, nearest first, every how many frames it is redrawn (default 1, every
-     * frame). A cascade with an interval above 1 keeps its map and matrices in between, is fitted
-     * with a margin, and is redrawn early when the view leaves it (`StaggeredCascades`).
-     */
     this.cascadeUpdateIntervals = [];
-    /**
-     * Projected-size caster culling: in each sun cascade, a mesh or an `InstancedMesh` or
-     * `BatchedMesh` instance whose bounding sphere's radius is below this many of the cascade's
-     * texels casts nothing there (0, the default, keeps every caster).
-     */
     this.minCasterTexels = 0;
-    /**
-     * Shadowed-light budgets (render-engine#204; `applyQuality` sets them): at most this many
-     * point and spot lights keep their shadows, the nearest to the camera first (equally near ones
-     * in list order), and the others light the scene unshadowed. The defaults keep every one;
-     * more shadowed lights than the port has maps for (`WEBGL2_SHADOWED_LIGHTS`) are then an error.
-     */
     this.maxShadowedPointLights = Infinity;
     this.maxShadowedSpotLights = Infinity;
-    /**
-     * The presentation time in seconds on the consumer's clock (any origin): `WaterMaterial`
-     * ripples move with it (render-engine `Scene::time`). Keep it running rather than wrapping it.
-     */
     this.time = 0;
-    /**
-     * How the tone-mapping pass grades the frame (render-engine `Viewport::set_color_grading`,
-     * #275; Bevy `ColorGrading`): `{ global: { exposure, temperature, tint, hue, postSaturation,
-     * midtonesRange }, shadows, midtones, highlights: { saturation, contrast, gamma, gain, lift } }`,
-     * missing fields the identity's (`DEFAULT_COLOR_GRADING`). `lerpColorGrading` blends two for
-     * the time of day.
-     */
     this.colorGrading = DEFAULT_COLOR_GRADING;
-    /** Dithers the tone-mapped frame against banding (render-engine `set_deband_dither`, #275). */
     this.debandDither = false;
-    /**
-     * The wind LitMaterials with a `wind` move in (render-engine `Viewport::set_wind`, #273), on
-     * the clock of `time`: `{ direction: [x, z], strength, gustStrength, gustSpacing, gustSpeed }`,
-     * missing fields `DEFAULT_WIND`'s; null (the default) draws them still.
-     */
     this.wind = null;
-    /**
-     * Fog thickening towards the ground and local mist (render-engine `Viewport::set_height_fog`,
-     * #279), before the distance fog: `{ color, density, baseHeight, falloff,
-     * directionalLightColor, directionalLightExponent, volumes }`, each volume `{ shape: 'box',
-     * min, max, density, falloff, edge }` or `{ shape: 'sphere', center, radius, density }`; null
-     * (the default) draws without.
-     */
     this.heightFog = null;
-    /**
-     * The water effects (render-engine#229) `WaterMaterial`s draw, like render-engine's
-     * `Viewport::set_water_effects`: any of `localFlow`, `waves`, `foam` and `caustics`; all of
-     * them by default, none for the cheapest water (as before them). `applyQuality` sets the
-     * profile's.
-     */
     this.waterEffects = [...WATER_EFFECTS];
-    /**
-     * The scene work of the last `render`: `nodes` the frame's one walk of the scene visited, and
-     * per scene pass in drawing order (`cascade 0`, `spot 0`, `point 0 face 0`, `main opaque`,
-     * `main blended`, or `main` without a sky) how many `objects` it handed three.js to draw and
-     * how many `instances` of InstancedMeshes and BatchedMeshes it tested against its frustum.
-     */
     this.frameWork = { nodes: 0, passes: [] };
     this.#staggered = new StaggeredCascades();
 
@@ -1391,7 +1977,7 @@ export class Lighting {
         depthWrite: false,
         blending: NoBlending,
       }),
-    );
+    ) as ShaderQuad;
     this.outputQuad = new FullScreenQuad(
       new ShaderMaterial({
         glslVersion: GLSL3,
@@ -1402,11 +1988,11 @@ export class Lighting {
         depthWrite: false,
         blending: NoBlending,
       }),
-    );
+    ) as ShaderQuad;
     this.size = [0, 0];
   }
 
-  #targets(width, height) {
+  #targets(width: number, height: number): void {
     if (this.size[0] === width && this.size[1] === height) return;
     this.hdrTarget?.dispose();
     this.postTarget?.dispose();
@@ -1429,19 +2015,19 @@ export class Lighting {
   }
 
   /** Cascades for this frame, fitted to `camera` (a PerspectiveCamera with updated matrices). */
-  cascades(camera, aspect) {
+  cascades(camera: PerspectiveCamera, aspect: number): (Cascade & { far: number })[] {
     const shadows = this.sun?.shadows;
     if (!shadows) return [];
     const fovY = (camera.fov * Math.PI) / 180;
     return cascadeRanges(shadows).map(([near, far]) => ({
       far,
-      ...fitCascade(near, far, this.shadowMapSize, this.sun.direction, fovY, aspect, camera.matrixWorld.elements),
+      ...fitCascade(near, far, this.shadowMapSize, this.sun!.direction, fovY, aspect, camera.matrixWorld.elements),
     }));
   }
 
-  #updateUniforms(camera, cascades, local) {
+  #updateUniforms(camera: Camera, cascades: readonly FrameCascade[], local: LocalLights): void {
     // The frame's textures (plain uniforms) and values (the uniform block), by name.
-    const u = { ...this.uniforms, ...this.#values };
+    const u: Record<string, IUniform> = { ...this.uniforms, ...this.#values };
     const lights = local.data;
     if (this.#localLights.length !== lights.length * 4) this.#localLights = new Float32Array(lights.length * 4);
     for (let i = 0; i < lights.length; i++) lights[i].toArray(this.#localLights, i * 4);
@@ -1468,7 +2054,7 @@ export class Lighting {
     u.gaussianFilter.value = this.shadowFilter === 'gaussian' ? 1 : 0;
     u.shadowMapSize.value = this.shadowMapSize;
     if (cascades.length) {
-      const s = sun.shadows;
+      const s = sun!.shadows!;
       u.shadowParams.value.set(s.depthBias, s.normalBias * Math.SQRT2, s.overlapProportion, cascades.length);
     }
     cascades.forEach((c, i) => {
@@ -1519,19 +2105,19 @@ export class Lighting {
     u.specularEnvironmentMap.value = env?.specular ?? null;
     const fog = this.fog;
     if (fog) {
-      const fl = fog.falloff;
+      const fl = fog.falloff as AnyFogFalloff;
       const be = {
         linear: () => [fl.start, fl.end, 0],
         exponential: () => [fl.density, 0, 0],
         exponentialSquared: () => [fl.density, 0, 0],
         atmospheric: () => fl.extinction,
       }[fl.type]();
-      const bi = {
+      const bi = ({
         linear: [0, 0, 0, 1],
         exponential: [0, 0, 0, 2],
         exponentialSquared: [0, 0, 0, 3],
         atmospheric: [...(fl.inscattering ?? [0, 0, 0]), 4],
-      }[fl.type];
+      } as Record<FogFalloffValue['type'], Vec4>)[fl.type];
       u.fogColor.value.set(...fog.color);
       u.fogDirectionalLightColor.value.set(...(fog.directionalLightColor ?? [0, 0, 0, 0]));
       u.fogBe.value.set(be[0], be[1], be[2], fog.directionalLightExponent ?? 8);
@@ -1543,9 +2129,9 @@ export class Lighting {
   }
 
   // The frame's values and the uniform block they are written into (frame-block.js).
-  #values;
+  #values: ReturnType<typeof frameValues>;
   #block = new FrameBlock();
-  #maxBlockBytes = null;
+  #maxBlockBytes: number | null = null;
 
   /**
    * The sun's cascades, then the spot and point-light views. With `compile` (Lighting.prepare)
@@ -1554,7 +2140,15 @@ export class Lighting {
    * the first's), so it compiles one of each. `instanced` holds the visible InstancedMeshes that
    * cast (`PassLists`).
    */
-  #renderShadows(renderer, scene, casters, instanced, cascades, local, compile) {
+  #renderShadows(
+    renderer: WebGLRenderer,
+    scene: Scene,
+    casters: [AnyObject, Material | Material[]][],
+    instanced: InstancedMesh[],
+    cascades: readonly FrameCascade[],
+    local: LocalLights,
+    compile: Compile | null,
+  ): void {
     const cam = this.shadowCamera;
     const state = renderer.state;
     if (!compile && !this.shadowTargetsReady) {
@@ -1569,9 +2163,9 @@ export class Lighting {
     }
     // Bevy's shadow pipeline where the browser allows it: zero-to-one clip space and unclipped
     // depth clamped by the rasterizer (EXT_clip_control + EXT_depth_clamp).
-    const ext = (name) => (renderer.extensions.has(name) ? renderer.extensions.get(name) : null);
-    const clipControl = ext('EXT_clip_control');
-    const depthClamp = ext('EXT_depth_clamp');
+    const ext = <T,>(name: string): T | null => (renderer.extensions.has(name) ? (renderer.extensions.get(name) as T) : null);
+    const clipControl = ext<ClipControlExtension>('EXT_clip_control');
+    const depthClamp = ext<{ DEPTH_CLAMP_EXT: GLenum }>('EXT_depth_clamp');
     const native = Boolean(clipControl && depthClamp);
     if (native !== Boolean(this.shadowMaterial.defines.NATIVE_DEPTH)) {
       if (native) this.shadowMaterial.defines.NATIVE_DEPTH = '';
@@ -1587,7 +2181,7 @@ export class Lighting {
     }
     const gl = renderer.getContext();
     if (clipControl) clipControl.clipControlEXT(clipControl.LOWER_LEFT_EXT, clipControl.ZERO_TO_ONE_EXT);
-    if (native) gl.enable(depthClamp.DEPTH_CLAMP_EXT);
+    if (native) gl.enable(depthClamp!.DEPTH_CLAMP_EXT);
     // Every caster draws with a shadow material: the shared one, or its LitMaterial's variant
     // when that cuts out by alpha or draws both faces. three culls a plain mesh per view by its
     // sphere; culling.js culls the instances of each visible InstancedMesh. An object marked
@@ -1597,8 +2191,8 @@ export class Lighting {
     // the scene itself, so the stand-ins join it.
     const culling = this.shadowCulling;
     culling.begin(instanced, compile ? scene : null, this.#lists.batched);
-    const assign = (local) => {
-      const pick = (m) => this.#shadowMaterial(m, local, native, localNative);
+    const assign = (local: boolean): void => {
+      const pick = (m: Material): ShaderMaterial => this.#shadowMaterial(m as LitMaterial, local, native, localNative);
       for (const [o, m] of casters) {
         if (notShadowCaster(o)) o.material = Array.isArray(m) ? m.map(() => this.noShadow) : this.noShadow;
         else o.material = Array.isArray(m) ? m.map((x) => this.#kindMaterial(pick(x), o)) : this.#kindMaterial(pick(m), o);
@@ -1608,9 +2202,9 @@ export class Lighting {
     // Casters kept out of some cascades, by `userData.shadowCascades` or by their size against
     // `minCasterTexels` (the radius they need there): [object, its shadow material, radius].
     const minTexels = compile ? 0 : this.minCasterTexels;
-    const limited = [];
+    const limited: [AnyObject, Material | Material[], number][] = [];
     // Casters with a shadow proxy (`userData.shadowGeometry`): [object, its own geometry].
-    const proxied = [];
+    const proxied: [AnyObject, BufferGeometry][] = [];
     for (const [o] of casters) {
       if (notShadowCaster(o)) continue;
       const radius = minTexels > 0 ? casterRadius(o) : Infinity;
@@ -1650,7 +2244,7 @@ export class Lighting {
       culling.reset();
       for (const [o, m] of limited) o.material = m;
     });
-    if (native) gl.disable(depthClamp.DEPTH_CLAMP_EXT);
+    if (native) gl.disable(depthClamp!.DEPTH_CLAMP_EXT);
     if (local.spotViews.length || local.pointViews.length) {
       for (const [o] of proxied) o.geometry = shadowGeometry(o, 0);
       this.#renderLocalShadows(renderer, scene, local, () => assign(true), compile);
@@ -1672,7 +2266,7 @@ export class Lighting {
    * The shadow material `material`'s casters draw with: a LitMaterial's own variant when it is
    * masked, blended or double-sided (sharing its uniforms), otherwise the shared one.
    */
-  #shadowMaterial(material, local, native, localNative) {
+  #shadowMaterial(material: LitMaterial, local: boolean, native: boolean, localNative: boolean): ShaderMaterial {
     // Objects drawn with any other material (sprites, overlays, a backdrop) cast no shadow.
     if (!material.isLitMaterial) return this.noShadow;
     const shared = local ? this.localShadowMaterial : this.shadowMaterial;
@@ -1680,7 +2274,7 @@ export class Lighting {
     let variants = this.shadowVariants.get(material);
     if (!variants) {
       const discard = material.alphaMode !== 'opaque';
-      const variant = (base) => {
+      const variant = (base: ShaderMaterial): ShaderMaterial => {
         const m = base.clone();
         // Clones copy uniforms; share the pass's and the material's instead.
         m.uniforms = {
@@ -1703,11 +2297,11 @@ export class Lighting {
           m.defines.LIT_WIND = '';
           if (material.wind.weights === 'vertexColor') {
             m.defines.LIT_WIND_VERTEX_COLOR = '';
-            m.defaultAttributeValues = { ...m.defaultAttributeValues, color: [1, 1, 1, 1] };
+            m.defaultAttributeValues = { ...m.defaultAttributeValues, color: [1, 1, 1, 1] } as unknown as AttributeDefaults;
           }
           if (material.wind.weights === 'attribute') {
             m.defines.LIT_WIND_ATTRIBUTE = '';
-            m.defaultAttributeValues = { ...m.defaultAttributeValues, _wind: [0, 0, 0, 0] };
+            m.defaultAttributeValues = { ...m.defaultAttributeValues, _wind: [0, 0, 0, 0] } as unknown as AttributeDefaults;
           }
           m.uniforms.windMaterial = material.uniforms.windMaterial;
           m.uniforms.windFrame = this.uniforms.windFrame;
@@ -1724,8 +2318,8 @@ export class Lighting {
       variants = { cascade: variant(this.shadowMaterial), local: variant(this.localShadowMaterial) };
       this.shadowVariants.set(material, variants);
       material.addEventListener('dispose', () => {
-        variants.cascade.dispose();
-        variants.local.dispose();
+        variants!.cascade.dispose();
+        variants!.local.dispose();
         this.shadowVariants.delete(material);
       });
     }
@@ -1742,7 +2336,7 @@ export class Lighting {
    * shared by all casters would look its program up at nearly every draw of a shadow view (#179).
    * A copy shares the material's uniforms and follows its defines and side.
    */
-  #kindMaterial(material, object) {
+  #kindMaterial(material: ShaderMaterial, object: AnyObject): ShaderMaterial {
     if (material === this.noShadow) return material;
     const kind =
       (object.isSkinnedMesh ? 1 : 0) |
@@ -1754,7 +2348,7 @@ export class Lighting {
       kinds = [];
       this.#kinds.set(material, kinds);
       material.addEventListener('dispose', () => {
-        for (const k of kinds) k?.dispose();
+        for (const k of kinds!) k?.dispose();
         this.#kinds.delete(material);
       });
     }
@@ -1775,14 +2369,14 @@ export class Lighting {
   }
 
   // Per shadow material, its copies by object kind (#kindMaterial).
-  #kinds = new Map();
+  #kinds = new Map<Material, (ShaderMaterial | undefined)[]>();
 
   /**
    * Spot maps, then point-light cube faces (render-engine's pass order). `assign` gives the
    * casters their local shadow materials, whose faces follow the shared material's side. With
    * `compile`, one spot view and one cube face (see #renderShadows).
    */
-  #renderLocalShadows(renderer, scene, local, assign, compile) {
+  #renderLocalShadows(renderer: WebGLRenderer, scene: Scene, local: LocalLights, assign: () => void, compile: Compile | null): void {
     const state = renderer.state;
     const material = this.localShadowMaterial;
     const cam = this.localShadowCamera;
@@ -1791,7 +2385,7 @@ export class Lighting {
     renderer.setClearColor(new Color(0, 0, 0), 0);
     state.buffers.color.setMask(true);
     let index = MAX_CASCADES;
-    const pass = (name, view, target, face) => {
+    const pass = (name: string, view: LocalView, target: WebGLRenderTarget, face?: number): void => {
       // Culling camera: the light's frustum out to its range (Bevy also culls casters beyond it).
       cam.fov = (view.fovY * 180) / Math.PI;
       cam.aspect = 1;
@@ -1812,7 +2406,7 @@ export class Lighting {
       renderer.clear(true, true, false);
       this.#renderScene(renderer, scene, cam, name, true);
     };
-    const views = (all) => (compile ? all.slice(0, 1) : all);
+    const views = (all: LocalView[]): LocalView[] => (compile ? all.slice(0, 1) : all);
     material.uniforms.flipY.value = 1;
     material.side = FrontSide;
     assign();
@@ -1827,15 +2421,15 @@ export class Lighting {
   }
 
   /** The sky's LUTs and environment cubes, created with the first sky. */
-  get skyPasses() {
+  get skyPasses(): SkyPasses {
     this.#sky ??= new SkyPasses();
     return this.#sky;
   }
 
-  #sky = null;
+  #sky: SkyPasses | null = null;
   // The local lights' uniform data, flat.
   #localLights = new Float32Array(0);
-  #staggered;
+  #staggered: StaggeredCascades;
   // three's render count when this frame began (#renderScene).
   #renderFrame = 0;
   // The frame's one walk of the scene, and each pass's nodes from it.
@@ -1855,7 +2449,7 @@ export class Lighting {
    * stand-ins are per view), so every scene pass counts as the frame's first: that work runs
    * once a frame, not once per sun cascade, light view and main draw.
    */
-  #renderScene(renderer, scene, camera, pass, shadow) {
+  #renderScene(renderer: WebGLRenderer, scene: Scene, camera: Camera, pass: string, shadow: boolean): void {
     const culling = this.shadowCulling;
     scene.children = this.#lists.list(camera, shadow, shadow ? culling.standIns : null);
     this.frameWork.passes.push({ pass, objects: scene.children.length, instances: shadow ? culling.tests : 0 });
@@ -1870,7 +2464,7 @@ export class Lighting {
    * This frame's cascades (`StaggeredCascades`), each with `redraw`; with `compile`, fresh fits
    * that leave the kept cascades alone.
    */
-  #frameCascades(camera, aspect, scene, compile) {
+  #frameCascades(camera: PerspectiveCamera, aspect: number, scene: Scene, compile: Compile | null): FrameCascade[] {
     const shadows = this.sun?.shadows;
     if (!shadows) {
       this.#staggered.reset();
@@ -1879,7 +2473,7 @@ export class Lighting {
     return this.#staggered.update({
       shadows,
       mapSize: this.shadowMapSize,
-      sunDirection: this.sun.direction,
+      sunDirection: this.sun!.direction,
       fovY: (camera.fov * Math.PI) / 180,
       aspect,
       worldFromView: camera.matrixWorld.elements,
@@ -1893,27 +2487,27 @@ export class Lighting {
    * The sky's directional lights in Bevy's order (`prepare_lights` sorts unshadowed lights
    * first, then by spawn order, sun before moon), each with its disc.
    */
-  #skyLights() {
-    const light = (l, disk) => ({
+  #skyLights(): SkyLight[] {
+    const light = (l: Sun | Moon, disk: Readonly<SunDiskValue>): SkyLight => ({
       directionToLight: new Vector3(...l.direction).normalize().negate(),
-      color: l.color.map((c) => c * l.illuminance),
+      color: l.color.map((c) => c * l.illuminance) as Vec3,
       diskSize: disk.angularSize,
       diskIntensity: disk.intensity,
     });
-    const sun = this.sun ? light(this.sun, this.sky.sunDisk) : null;
-    const moon = this.moon ? light(this.moon, this.sky.moonDisk) : null;
+    const sun = this.sun ? light(this.sun, this.sky!.sunDisk) : null;
+    const moon = this.moon ? light(this.moon, this.sky!.moonDisk) : null;
     const ordered = this.sun?.shadows ? [moon, sun] : [sun, moon];
-    return ordered.filter(Boolean);
+    return ordered.filter(Boolean) as SkyLight[];
   }
 
-  #renderSky(renderer, camera, aspect) {
+  #renderSky(renderer: WebGLRenderer, camera: PerspectiveCamera, aspect: number): void {
     this.skyPasses.render(renderer, {
-      groundAlbedo: this.sky.groundAlbedo,
+      groundAlbedo: this.sky!.groundAlbedo,
       lights: this.#skyLights(),
       worldFromView: camera.matrixWorld,
       clipFromView: perspectiveInfiniteReverse((camera.fov * Math.PI) / 180, aspect, camera.near),
       exposure: exposureFromEv100(this.ev100),
-      environment: (this.sky.environmentIntensity ?? null) !== null,
+      environment: (this.sky!.environmentIntensity ?? null) !== null,
       reuse: this.skyReuse,
     });
   }
@@ -1921,7 +2515,14 @@ export class Lighting {
   /**
    * Renders `scene` from `camera` into `target` (null: the canvas), sized `width × height`.
    */
-  render(renderer, scene, camera, target = null, width = target?.width, height = target?.height) {
+  render(
+    renderer: WebGLRenderer,
+    scene: Scene,
+    camera: PerspectiveCamera,
+    target: WebGLRenderTarget | null = null,
+    width: number | undefined = target?.width,
+    height: number | undefined = target?.height,
+  ): void {
     this.#frame(renderer, scene, camera, target, width, height, null);
   }
 
@@ -1935,10 +2536,17 @@ export class Lighting {
    * will be for that frame: a different light count or new material is a new program. Resolves
    * to how many programs it created.
    */
-  async prepare(renderer, scene, camera, target = null, width = target?.width, height = target?.height) {
-    const before = new Set(renderer.info.programs);
+  async prepare(
+    renderer: WebGLRenderer,
+    scene: Scene,
+    camera: PerspectiveCamera,
+    target: WebGLRenderTarget | null = null,
+    width: number | undefined = target?.width,
+    height: number | undefined = target?.height,
+  ): Promise<number> {
+    const before = new Set(renderer.info.programs!);
     this.#frame(renderer, scene, camera, target, width, height, (object, view) => renderer.compile(object, view));
-    const programs = renderer.info.programs.filter((p) => !before.has(p));
+    const programs = renderer.info.programs!.filter((p) => !before.has(p));
     await linkPrograms(renderer, programs);
     return programs.length;
   }
@@ -1952,14 +2560,21 @@ export class Lighting {
    * would draw it in (shadow views included) under this lighting's lights, sky and fog, with
    * `camera`, `target` and size as for `render`. Resolves to how many programs it created.
    */
-  async prepareMaterials(renderer, materials, camera, target = null, width = target?.width, height = target?.height) {
+  async prepareMaterials(
+    renderer: WebGLRenderer,
+    materials: ReadonlyArray<Material | { material: Material; instanced?: boolean }>,
+    camera: PerspectiveCamera,
+    target: WebGLRenderTarget | null = null,
+    width: number | undefined = target?.width,
+    height: number | undefined = target?.height,
+  ): Promise<number> {
     const geometry = new BufferGeometry();
     geometry.setAttribute('position', new BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
     geometry.setAttribute('normal', new BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), 3));
     geometry.setAttribute('uv', new BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1]), 2));
     const scene = new Scene();
     for (const entry of materials) {
-      const { material, instanced = false } = entry.isMaterial ? { material: entry } : entry;
+      const { material, instanced = false } = (entry as Material).isMaterial ? { material: entry as Material } : (entry as { material: Material; instanced?: boolean });
       const mesh = instanced ? new InstancedMesh(geometry, material, 1) : new Mesh(geometry, material);
       mesh.frustumCulled = false;
       mesh.castShadow = true;
@@ -1973,15 +2588,23 @@ export class Lighting {
   }
 
   /** `render`, or with `compile` its programs (`prepare`). */
-  #frame(renderer, scene, camera, target, width, height, compile) {
+  #frame(
+    renderer: WebGLRenderer,
+    scene: Scene,
+    camera: PerspectiveCamera,
+    target: WebGLRenderTarget | null,
+    width: number | undefined,
+    height: number | undefined,
+    compile: Compile | null,
+  ): void {
     // A lost context (a GPU process restarting) draws and compiles nothing until three restores it,
     // as three's own render does; its limits read null meanwhile (#198).
     if (renderer.getContext().isContextLost()) return;
     if (width === undefined) {
-      const size = renderer.getDrawingBufferSize(new Vector3());
+      const size = renderer.getDrawingBufferSize(new Vector3() as unknown as Vector2);
       [width, height] = [size.x, size.y];
     }
-    this.#targets(width, height);
+    this.#targets(width, height!);
     const autoClear = renderer.autoClear;
     const clearColor = renderer.getClearColor(new Color());
     const clearAlpha = renderer.getClearAlpha();
@@ -1994,7 +2617,7 @@ export class Lighting {
     scene.matrixWorldAutoUpdate = false;
     this.#renderFrame = renderer.info.render.frame;
     try {
-      this.#renderPasses(renderer, scene, camera, target, width, height, compile);
+      this.#renderPasses(renderer, scene, camera, target, width, height!, compile);
     } finally {
       scene.matrixWorldAutoUpdate = matrixWorldAutoUpdate;
       renderer.setClearColor(clearColor, clearAlpha);
@@ -2006,7 +2629,15 @@ export class Lighting {
    * Every pass of a frame. With `compile(object, camera)` each pass compiles what it would draw
    * instead (with its target bound, which three's programs depend on), and nothing is drawn.
    */
-  #renderPasses(renderer, scene, camera, target, width, height, compile) {
+  #renderPasses(
+    renderer: WebGLRenderer,
+    scene: Scene,
+    camera: PerspectiveCamera,
+    target: WebGLRenderTarget | null,
+    width: number,
+    height: number,
+    compile: Compile | null,
+  ): void {
     const cascades = this.#frameCascades(camera, width / height, scene, compile);
     const eye = camera.getWorldPosition(new Vector3()).toArray();
     const local = packLocalLights(
@@ -2027,16 +2658,16 @@ export class Lighting {
     const frameGroup = this.#block.group;
     // A program's block holds every local light: the context bounds its size.
     const blockBytes = frameBlockBytes(local.data.length * 4);
-    this.#maxBlockBytes ??= renderer.getContext().getParameter(renderer.getContext().MAX_UNIFORM_BLOCK_SIZE);
-    if (blockBytes > this.#maxBlockBytes) {
+    this.#maxBlockBytes ??= renderer.getContext().getParameter((renderer.getContext() as WebGL2RenderingContext).MAX_UNIFORM_BLOCK_SIZE) as number;
+    if (blockBytes > this.#maxBlockBytes!) {
       throw new Error(`${local.data.length / 5} local lights need a uniform block of ${blockBytes} bytes; this context allows ${this.#maxBlockBytes}`);
     }
     const definesKey = JSON.stringify(local.defines);
-    const sceneMaterials = new Set();
+    const sceneMaterials = new Set<AnyMaterial>();
     // Soft particles read the opaque draws' depth (particles.js); water their depth and colour.
     let readsSceneDepth = false;
     let drawsWater = false;
-    const take = (m, o) => {
+    const take = (m: AnyMaterial, o: Object3D): void => {
       sceneMaterials.add(m);
       if (!m.isLitMaterial && !m.usesLighting) return;
       readsSceneDepth ||= Boolean(m.readsSceneDepth && o.visible);
@@ -2060,14 +2691,14 @@ export class Lighting {
     lists.walk(
       scene,
       (o, material) => {
-        if (!Array.isArray(material)) take(material, o);
-        else for (const m of material) if (m) take(m, o);
+        if (!Array.isArray(material)) take(material as AnyMaterial, o);
+        else for (const m of material) if (m) take(m as AnyMaterial, o);
       },
       notShadowCaster,
       // Compiling walks the scene as it is: three compiles hidden objects' materials too.
       Boolean(compile),
     );
-    const casters = lists.materials;
+    const casters = lists.materials as [AnyObject, Material | Material[]][];
     this.frameWork = { nodes: lists.nodes, passes: [] };
 
     // Compiling walks the scene as it is (three compiles hidden objects' materials too).
@@ -2090,7 +2721,7 @@ export class Lighting {
     tm.hdrTexture.value = this.hdrTarget.texture;
     tm.method.value = TONEMAPPING[this.tonemapping];
     const grading = resolveColorGrading(this.colorGrading);
-    const sections = (k) => [grading.shadows[k], grading.midtones[k], grading.highlights[k]];
+    const sections = (k: keyof ColorGradingSection): Vec3 => [grading.shadows[k], grading.midtones[k], grading.highlights[k]];
     tm.gradingBalance.value.fromArray(whiteBalance(grading));
     tm.gradingSaturation.value.set(...sections('saturation'));
     tm.gradingContrast.value.set(...sections('contrast'));
@@ -2113,7 +2744,14 @@ export class Lighting {
   }
 
   /** The 4× MSAA HDR pass, its render target bound: the scene with the sky composited in. */
-  #renderMain(renderer, scene, camera, sceneMaterials, readsSceneDepth, drawsWater) {
+  #renderMain(
+    renderer: WebGLRenderer,
+    scene: Scene,
+    camera: Camera,
+    sceneMaterials: Set<AnyMaterial>,
+    readsSceneDepth: boolean,
+    drawsWater: boolean,
+  ): void {
     // Premultiplied, so a transparent clear leaves nothing behind for the page.
     const alpha = Math.min(1, Math.max(0, this.clearAlpha));
     renderer.setClearColor(new Color(...this.clearColor).multiplyScalar(alpha), alpha);
@@ -2130,11 +2768,11 @@ export class Lighting {
     const projection = camera.projectionMatrix;
     const upright = projection.clone();
     const state = renderer.state;
-    const setMaterial = state.setMaterial;
-    const drawScene = (pass) => {
+    const setMaterial = state.setMaterial as (material: Material, frontFaceCW: boolean) => void;
+    const drawScene = (pass: string): void => {
       try {
         projection.premultiply(FLIP_Y);
-        state.setMaterial = (material, frontFaceCW) => setMaterial(material, !frontFaceCW);
+        state.setMaterial = (material: Material, frontFaceCW: boolean) => setMaterial(material, !frontFaceCW);
         this.#renderScene(renderer, scene, camera, pass, false);
       } finally {
         state.setMaterial = setMaterial;
@@ -2169,7 +2807,7 @@ export class Lighting {
     renderer.setTransparentSort(null);
   }
 
-  dispose() {
+  dispose(): void {
     for (const t of [...this.shadowTargets, ...this.spotShadowTargets, ...this.pointShadowTargets]) t.dispose();
     this.hdrTarget?.dispose();
     this.postTarget?.dispose();
