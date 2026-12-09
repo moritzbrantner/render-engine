@@ -2,6 +2,7 @@ import { BufferGeometry, CubeTexture, Data3DTexture, DataTexture, OrthographicCa
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { ShadowCulling } from './culling.js';
 import { SkyPasses } from './sky.js';
+import type { TemporalAntiAliasing } from './taa.js';
 import type { IUniform, Material, Object3D, Texture, WebGLRenderer } from 'three';
 import type { Cascade, SunShadows, Vec3, Vec4 } from './cascades.js';
 import type { Wear, WearKind } from './wear.js';
@@ -24,6 +25,8 @@ export * from './grading.js';
 export * from './wind.js';
 export * from './height-fog.js';
 export * from './grass.js';
+export { jitterProjection, resolveTemporalAntiAliasing, TAA_BEVY, TAA_DEFAULT, TAA_JITTER, taaDitherOffset, taaJitter } from './taa.js';
+export type { TemporalAntiAliasing } from './taa.js';
 export type { Cascade, CascadeFrame, FrameCascade, SunShadows, Vec3, Vec4 } from './cascades.js';
 export type { SkyReuse } from './sky.js';
 /** Bevy `DirectionalLight`. */
@@ -761,6 +764,18 @@ export declare class Lighting {
      */
     waterEffects: WaterEffect[];
     /**
+     * Temporal anti-aliasing (render-engine `Viewport::set_temporal_anti_aliasing`, #356; this port
+     * #360): null (the default, the frame unchanged), `true` for `TAA_DEFAULT`, or `{ sharpening,
+     * mipBias, disocclusion, reactive }` with `TAA_DEFAULT`'s for the missing fields (`TAA_BEVY` is
+     * Bevy's own). The camera's projection moves by Bevy's Halton (2, 3) jitter each frame, the
+     * opaque LitMaterials and grass blades write motion vectors into a second target and a
+     * fullscreen resolve blends each frame into the history, before tone mapping. It replaces the
+     * main pass's 4× MSAA, as Bevy and render-engine's measurements run it (`Msaa::Off`). Needs
+     * `EXT_color_buffer_float` (`temporalAntiAliasingSupport`). Turning it on, resizing or
+     * `resetTemporalHistory` start the history over.
+     */
+    temporalAntiAliasing: Partial<TemporalAntiAliasing> | boolean | null;
+    /**
      * The scene work of the last `render`: `nodes` the frame's one walk of the scene visited, and
      * per scene pass in drawing order (`cascade 0`, `spot 0`, `point 0 face 0`, `main opaque`,
      * `main water` with water, `main blended`, or `main` without a sky, water or soft particles)
@@ -808,6 +823,17 @@ export declare class Lighting {
         shadowMapSize?: number;
         pointShadowMapSize?: number;
     });
+    /**
+     * Starts temporal anti-aliasing's history over at the next frame: a camera cut (render-engine
+     * `Viewport::reset_temporal_history`, Bevy's `TemporalAntiAliasing::reset`).
+     */
+    resetTemporalHistory(): void;
+    /**
+     * Under temporal anti-aliasing, the last frame's motion vectors (RG16F, in UV units: this
+     * frame's position less the frame before's, Bevy's convention, rows top first like the main
+     * pass's frame); null without it.
+     */
+    get motionVectors(): Texture | null;
     /** Cascades for this frame, fitted to `camera` (a PerspectiveCamera with updated matrices). */
     cascades(camera: PerspectiveCamera, aspect: number): (Cascade & {
         far: number;

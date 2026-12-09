@@ -81,12 +81,13 @@ export declare function selectBackend<G, W>(init: {
 export declare function bloomSupport(backend: Backend): Support;
 /**
  * Whether temporal anti-aliasing (render-engine#356, `Viewport::set_temporal_anti_aliasing`) runs on
- * `backend`: on WebGPU it is render-engine's own jitter, motion vectors and resolve; this WebGL 2
- * port does not have it (its follow-up is render-engine#360), so a page there renders the
- * frame without it, anti-aliased by the canvas's MSAA. `{ supported: true }` or
- * `{ supported: false, reason }`.
+ * `backend`: on WebGPU it is render-engine's own jitter, motion vectors and resolve; on WebGL 2
+ * this port's (render-engine#360, `Lighting.temporalAntiAliasing`), whose motion vectors and
+ * history are float render targets: given the page's WebGL 2 context `gl`, it is unsupported
+ * where the context lacks `EXT_color_buffer_float` (the frame then renders without it, with the
+ * main pass's 4× MSAA). `{ supported: true }` or `{ supported: false, reason }`.
  */
-export declare function temporalAntiAliasingSupport(backend: Backend): Support;
+export declare function temporalAntiAliasingSupport(backend: Backend, gl?: Pick<WebGL2RenderingContext, 'getExtension'> | null): Support;
 /**
  * Whether screen-space ambient occlusion (render-engine#232, `Viewport::set_ambient_occlusion`)
  * runs on `backend`: on WebGPU it is render-engine's own prepass and compute passes (where the

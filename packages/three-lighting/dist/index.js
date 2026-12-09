@@ -7,7 +7,8 @@
 //
 // The consumer owns the WebGLRenderer, the Scene and the camera. Meshes use `LitMaterial`;
 // `Lighting.render` draws the sky's LUTs, the shadow maps, the 4× MSAA HDR main pass (with the
-// sky), tone mapping and the sRGB output.
+// sky; single-sampled and resolved into a history under `Lighting.temporalAntiAliasing`, taa.js),
+// tone mapping and the sRGB output.
 import { BackSide, BufferAttribute, BufferGeometry, ClampToEdgeWrapping, Color, CubeDepthTexture, CubeTexture, Data3DTexture, DataTexture, DepthTexture, DoubleSide, FloatType, FrontSide, GLSL3, GreaterEqualCompare, GreaterEqualDepth, HalfFloatType, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, LinearMipmapNearestFilter, Matrix3, LinearSRGBColorSpace, Matrix4, Mesh, MirroredRepeatWrapping, NearestFilter, NearestMipmapLinearFilter, NearestMipmapNearestFilter, NoBlending, OrthographicCamera, PerspectiveCamera, RGBAFormat, RedFormat, RepeatWrapping, RGBFormat, SRGBColorSpace, Scene, ShaderMaterial, UnsignedByteType, UnsignedInt5999Type, UnsignedIntType, Vector2, Vector3, Vector4, WebGLCubeRenderTarget, WebGLRenderTarget, } from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { read as readKtx2 } from 'three/addons/libs/ktx-parse.module.js';
@@ -25,6 +26,7 @@ import { heightFogFrameFields } from './height-fog.js';
 import { resolveSampling, samplingDefines, samplingValues } from './sampling.js';
 import { shadowBudget } from './quality.js';
 import { ENVIRONMENT_MIPS, INNER_RADIUS, NO_SKY_REUSE, OUTER_RADIUS, SkyPasses, worldToAtmosphere } from './sky.js';
+import { resolveTemporalAntiAliasing, TemporalPass, taaFrameUniforms } from './taa.js';
 import { fullscreenVertex, litFragment, litVertex, localShadowFragment, localShadowVertex, MAX_CASCADES, MAX_POINT_SHADOWS, MAX_SPOT_SHADOWS, NO_LOCAL_LIGHTS, outputFragment, shadowFragment, shadowVertex, tonemapFragment, waterFragment, } from './shaders.js';
 export { DEFAULT_SUN_SHADOWS, singleCascade, farBounds, cascadeRanges, fitCascade, sliceInside, StaggeredCascades, STAGGER_MARGIN, } from './cascades.js';
 export { NO_SKY_REUSE } from './sky.js';
@@ -38,6 +40,7 @@ export * from './grading.js';
 export * from './wind.js';
 export * from './height-fog.js';
 export * from './grass.js';
+export { jitterProjection, resolveTemporalAntiAliasing, TAA_BEVY, TAA_DEFAULT, TAA_JITTER, taaDitherOffset, taaJitter } from './taa.js';
 /** Bevy `Exposure::exposure()` for an EV100. */
 export function exposureFromEv100(ev100) {
     return Math.pow(2, -ev100) / 1.2;
@@ -322,6 +325,8 @@ function frameUniforms() {
         // spacing, gust speed, the time. Plain uniforms, as the shadow passes read them too.
         windFrame: { value: new Vector4() },
         windGust: { value: new Vector4() },
+        // Temporal anti-aliasing (#360, taa.js): the views, times and per-draw matrices of motion vectors.
+        ...taaFrameUniforms(),
         ...Object.fromEntries(['pointShadowMap', 'pointShadowDepth', 'spotShadowMap', 'spotShadowDepth'].flatMap((name) => Array.from({ length: 4 }, (_, i) => [`${name}${i}`, { value: null }]))),
     };
 }
@@ -1056,6 +1061,7 @@ export class Lighting {
         this.wind = null;
         this.heightFog = null;
         this.waterEffects = [...WATER_EFFECTS];
+        this.temporalAntiAliasing = null;
         this.frameWork = { nodes: 0, passes: [] };
         this.#staggered = new StaggeredCascades();
         this.uniforms = frameUniforms();
@@ -1126,9 +1132,51 @@ export class Lighting {
         }));
         this.size = [0, 0];
     }
-    #targets(width, height) {
-        if (this.size[0] === width && this.size[1] === height)
+    /**
+     * Starts temporal anti-aliasing's history over at the next frame: a camera cut (render-engine
+     * `Viewport::reset_temporal_history`, Bevy's `TemporalAntiAliasing::reset`).
+     */
+    resetTemporalHistory() {
+        this.#taa?.resetHistory();
+    }
+    /**
+     * Under temporal anti-aliasing, the last frame's motion vectors (RG16F, in UV units: this
+     * frame's position less the frame before's, Bevy's convention, rows top first like the main
+     * pass's frame); null without it.
+     */
+    get motionVectors() {
+        return this.#taa?.scene.textures[1] ?? null;
+    }
+    // Temporal anti-aliasing's targets and history while it is on (taa.js).
+    #taa = null;
+    /** The frame's temporal anti-aliasing at `width × height`, or null (its targets released). */
+    #temporal(width, height) {
+        const settings = resolveTemporalAntiAliasing(this.temporalAntiAliasing);
+        if (!settings) {
+            this.#taa?.dispose();
+            this.#taa = null;
+            return null;
+        }
+        if (this.#taa)
+            this.#taa.settings = settings;
+        else
+            this.#taa = new TemporalPass(settings);
+        this.#taa.resize(width, height);
+        return this.#taa;
+    }
+    /**
+     * The main pass's targets at `width × height`: the 4× MSAA HDR target (`multisampled`; under
+     * temporal anti-aliasing `TemporalPass` has the main pass's, single-sampled) and tone mapping's.
+     */
+    #targets(width, height, multisampled) {
+        if (!multisampled && this.hdrTarget) {
+            this.hdrTarget.depthTexture?.dispose();
+            this.hdrTarget.dispose();
+            this.hdrTarget = undefined;
+        }
+        if (this.size[0] === width && this.size[1] === height && (Boolean(this.hdrTarget) || !multisampled))
             return;
+        this.hdrTarget?.depthTexture?.dispose();
         this.hdrTarget?.dispose();
         this.postTarget?.dispose();
         const options = {
@@ -1139,12 +1187,14 @@ export class Lighting {
             colorSpace: LinearSRGBColorSpace,
         };
         // The depth resolves into a texture after each draw, for the sky's aerial perspective.
-        this.hdrTarget = new WebGLRenderTarget(width, height, {
-            ...options,
-            samples: 4,
-            depthBuffer: true,
-            depthTexture: new DepthTexture(width, height, UnsignedIntType),
-        });
+        if (multisampled) {
+            this.hdrTarget = new WebGLRenderTarget(width, height, {
+                ...options,
+                samples: 4,
+                depthBuffer: true,
+                depthTexture: new DepthTexture(width, height, UnsignedIntType),
+            });
+        }
         this.postTarget = new WebGLRenderTarget(width, height, { ...options, depthBuffer: false });
         this.size = [width, height];
     }
@@ -1716,7 +1766,8 @@ export class Lighting {
             const size = renderer.getDrawingBufferSize(new Vector3());
             [width, height] = [size.x, size.y];
         }
-        this.#targets(width, height);
+        const taa = this.#temporal(width, height);
+        this.#targets(width, height, !taa);
         const autoClear = renderer.autoClear;
         const clearColor = renderer.getClearColor(new Color());
         const clearAlpha = renderer.getClearAlpha();
@@ -1728,7 +1779,7 @@ export class Lighting {
         scene.matrixWorldAutoUpdate = false;
         this.#renderFrame = renderer.info.render.frame;
         try {
-            this.#renderPasses(renderer, scene, camera, target, width, height, compile);
+            this.#renderPasses(renderer, scene, camera, target, width, height, compile, taa);
         }
         finally {
             scene.matrixWorldAutoUpdate = matrixWorldAutoUpdate;
@@ -1740,7 +1791,7 @@ export class Lighting {
      * Every pass of a frame. With `compile(object, camera)` each pass compiles what it would draw
      * instead (with its target bound, which three's programs depend on), and nothing is drawn.
      */
-    #renderPasses(renderer, scene, camera, target, width, height, compile) {
+    #renderPasses(renderer, scene, camera, target, width, height, compile, taa) {
         const cascades = this.#frameCascades(camera, width / height, scene, compile);
         const eye = camera.getWorldPosition(new Vector3()).toArray();
         const local = packLocalLights(shadowBudget(this.pointLights, this.maxShadowedPointLights, eye), shadowBudget(this.spotLights, this.maxShadowedSpotLights, eye), this.shadowMapSize, this.pointShadowMapSize);
@@ -1767,12 +1818,20 @@ export class Lighting {
         // Soft particles read the opaque draws' depth (particles.js); water their depth and colour.
         let readsSceneDepth = false;
         let drawsWater = false;
+        // Blended draws over the opaque scene (temporal anti-aliasing's reactive mask).
+        let drawsBlended = false;
         const take = (m, o) => {
             sceneMaterials.add(m);
+            drawsBlended ||= Boolean(m.transparent && o.visible);
             if (!m.isLitMaterial && !m.usesLighting)
                 return;
             readsSceneDepth ||= Boolean(m.readsSceneDepth && o.visible);
             drawsWater ||= Boolean(m.isWaterMaterial && o.visible);
+            // Temporal anti-aliasing (#360): motion vectors, the mip bias and moving dither patterns.
+            if (m.isLitMaterial)
+                setDefine(m, 'LIT_TAA', Boolean(taa));
+            if (m.isGrassMaterial)
+                setDefine(m, 'GRASS_TAA', Boolean(taa));
             // The frame uniforms are shared objects whose values #updateUniforms sets: a material
             // takes them once.
             if (m.uniforms.shadowMap0 !== this.uniforms.shadowMap0)
@@ -1808,21 +1867,31 @@ export class Lighting {
             lists.enter(scene);
         try {
             this.#renderShadows(renderer, scene, casters, lists.instanced, cascades, local, compile);
-            renderer.setRenderTarget(this.hdrTarget);
-            this.uniforms.sceneDepth.value = readsSceneDepth || drawsWater ? this.hdrTarget.depthTexture : null;
-            this.uniforms.sceneColor.value = drawsWater ? this.hdrTarget.texture : null;
+            // Under temporal anti-aliasing the main pass draws single-sampled into its targets, and
+            // what reads its depth and colour reads their copies (taa.js).
+            const main = taa ? taa.scene : this.hdrTarget;
+            renderer.setRenderTarget(main);
+            this.uniforms.sceneDepth.value = readsSceneDepth || drawsWater ? (taa ? taa.snapshot.textures[1] : this.hdrTarget.depthTexture) : null;
+            this.uniforms.sceneColor.value = drawsWater ? (taa ? taa.snapshot.textures[0] : this.hdrTarget.texture) : null;
             // One compile covers the opaque and the blended draws: the split only toggles visibility.
             // The sky's composite compiled with its other passes.
-            if (compile)
+            if (compile) {
                 compile(scene, camera);
-            else
-                this.#renderMain(renderer, scene, camera, sceneMaterials, readsSceneDepth, drawsWater);
+                taa?.copy(renderer, compile, false);
+            }
+            else {
+                const jittered = taa ? taa.begin(camera, this.time, this.uniforms) : null;
+                this.#renderMain(renderer, scene, camera, sceneMaterials, readsSceneDepth, drawsWater, taa && { pass: taa, jittered: jittered, blended: drawsBlended });
+            }
         }
         finally {
             lists.leave(scene);
         }
         const tm = this.tonemapQuad.material.uniforms;
-        tm.hdrTexture.value = this.hdrTarget.texture;
+        // Temporal anti-aliasing resolves the main pass's frame into its history (taa.js).
+        tm.hdrTexture.value = taa ? taa.resolve(renderer, compile) : this.hdrTarget.texture;
+        if (taa && !compile)
+            taa.end(casters.map(([o]) => o));
         tm.method.value = TONEMAPPING[this.tonemapping];
         const grading = resolveColorGrading(this.colorGrading);
         const sections = (k) => [grading.shadows[k], grading.midtones[k], grading.highlights[k]];
@@ -1845,14 +1914,22 @@ export class Lighting {
         renderer.setRenderTarget(target);
         fullscreen(renderer, this.outputQuad, compile);
     }
-    /** The 4× MSAA HDR pass, its render target bound: the scene with the sky composited in. */
-    #renderMain(renderer, scene, camera, sceneMaterials, readsSceneDepth, drawsWater) {
+    /**
+     * The 4× MSAA HDR pass, its render target bound: the scene with the sky composited in. Under
+     * temporal anti-aliasing (`taa`) single-sampled through the jittered projection, the opaque
+     * draws writing motion vectors into the target's second texture (#360).
+     */
+    #renderMain(renderer, scene, camera, sceneMaterials, readsSceneDepth, drawsWater, taa) {
         // Premultiplied, so a transparent clear leaves nothing behind for the page.
         const alpha = Math.min(1, Math.max(0, this.clearAlpha));
         renderer.setClearColor(new Color(...this.clearColor).multiplyScalar(alpha), alpha);
         // The shadow material left colour writes off.
         renderer.state.buffers.color.setMask(true);
         renderer.clear(true, true, false);
+        const gl = renderer.getContext();
+        // Nothing drawn moved: the sky's motion is the resolve's.
+        if (taa)
+            gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 0]);
         renderer.setOpaqueSort(opaqueSort);
         renderer.setTransparentSort(transparentSort(camera));
         // WebGL stores NDC y = -1 in row 0 where wgpu stores +1, which mirrors the frame and its 4×
@@ -1866,6 +1943,9 @@ export class Lighting {
         const setMaterial = state.setMaterial;
         const drawScene = (pass) => {
             try {
+                // Temporal anti-aliasing's jitter (#360) moves the projection, upright.
+                if (taa)
+                    projection.copy(taa.jittered);
                 projection.premultiply(FLIP_Y);
                 state.setMaterial = (material, frontFaceCW) => setMaterial(material, !frontFaceCW);
                 this.#renderScene(renderer, scene, camera, pass, false);
@@ -1875,19 +1955,58 @@ export class Lighting {
                 projection.copy(upright);
             }
         };
-        if (this.sky || readsSceneDepth || drawsWater) {
+        if (this.sky || readsSceneDepth || drawsWater || taa) {
             // Like Bevy's main pass with a sky: the opaque and alpha-masked draws, the sky over them
             // (reading their depth), then the blended draws. Soft particles read the same resolved
             // depth (render-engine reads the multisampled one, which WebGL 2 cannot sample). Water
             // draws between the sky and the blended draws, reading the resolved depth and colour.
+            // Under temporal anti-aliasing (#360) the opaque draws alone write motion vectors, and the
+            // passes after them read the depth and colour from copies (`TemporalPass.copy`).
             const visible = new Map([...sceneMaterials].map((m) => [m, m.visible]));
+            const main = taa ? taa.pass.scene : this.hdrTarget;
+            // Each opaque LitMaterial's draw sets where it was the frame before (`TemporalPass.motion`).
+            const hooked = [];
             try {
                 for (const [m, v] of visible)
                     m.visible = v && !m.transparent;
-                drawScene('main opaque');
-                if (this.sky) {
-                    this.skyPasses.composite(renderer, this.hdrTarget, this.hdrTarget.depthTexture, camera.projectionMatrixInverse);
+                if (taa) {
+                    for (const m of sceneMaterials) {
+                        if (!m.isLitMaterial || m.transparent)
+                            continue;
+                        const own = Object.hasOwn(m, 'onBeforeRender') ? m.onBeforeRender : undefined;
+                        const before = m.onBeforeRender;
+                        m.onBeforeRender = (r, s, c, g, o, group) => {
+                            before.call(m, r, s, c, g, o, group);
+                            taa.pass.motion(o, m, this.uniforms);
+                        };
+                        hooked.push([m, own]);
+                    }
                 }
+                try {
+                    drawScene('main opaque');
+                }
+                finally {
+                    for (const [m, own] of hooked) {
+                        if (own)
+                            m.onBeforeRender = own;
+                        else
+                            delete m.onBeforeRender;
+                    }
+                }
+                // The opaque draws' motion vectors are done: the rest draws into the colour alone.
+                if (taa)
+                    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.NONE]);
+                // What the sky reads, then what water, soft particles and the reactive mask read.
+                const reactive = Boolean(taa?.pass.wantsSnapshot(taa.blended));
+                if (taa && this.sky)
+                    taa.pass.copy(renderer, null, false);
+                if (this.sky) {
+                    const depth = taa ? taa.pass.snapshot.textures[1] : main.depthTexture;
+                    const inverse = taa ? taa.jittered.clone().invert() : camera.projectionMatrixInverse;
+                    this.skyPasses.composite(renderer, main, depth, inverse);
+                }
+                if (taa && (drawsWater || reactive || (readsSceneDepth && !this.sky)))
+                    taa.pass.copy(renderer, null, reactive);
                 if (drawsWater) {
                     for (const [m, v] of visible)
                         m.visible = v && Boolean(m.isWaterMaterial);
@@ -1900,6 +2019,10 @@ export class Lighting {
             finally {
                 for (const [m, v] of visible)
                     m.visible = v;
+                if (taa) {
+                    renderer.setRenderTarget(main);
+                    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+                }
             }
         }
         else {
@@ -1913,6 +2036,8 @@ export class Lighting {
             t.dispose();
         this.hdrTarget?.dispose();
         this.postTarget?.dispose();
+        this.#taa?.dispose();
+        this.#taa = null;
         this.shadowMaterial.dispose();
         this.localShadowMaterial.dispose();
         this.noShadow.dispose();

@@ -67,6 +67,14 @@ uniform float grassPixel;
 // The share this list keeps over its cap (GrassField.update), 1 under it.
 uniform float grassThin;
 out vec3 vRadiance;
+#ifdef GRASS_TAA
+// Temporal anti-aliasing (#360, taa.js): the frame before's time (x) and eye; this vertex's world
+// position now and the frame before.
+uniform vec4 taaFrame;
+uniform vec3 taaPreviousEye;
+out vec3 vGrassWorld;
+out vec3 vGrassPreviousWorld;
+#endif
 
 const float GRASS_TAU = 6.283185307179586;
 // grass.wgsl's volume tricks (#341).
@@ -106,6 +114,100 @@ bool grassInFrustum(vec3 centre, float radius) {
         }
     }
     return true;
+}
+
+// The blade's tilt at time (s): its own lean and the wind's bend (#273: the gust field at the
+// root, in gust, and each blade's own sway and flick), stored as render-engine stores it (f16).
+vec2 grassTilt(vec3 root, vec2 facing, float leanAngle0, float stiffness, float time, out float gust) {
+    vec2 tilt = facing * leanAngle0;
+    gust = 0.0;
+    if (windFrame.z > 0.0) {
+        float ux = (float(grassWind & 1023u) + 0.5) / 1024.0;
+        float bx = (float((grassWind >> 10u) & 2047u) + 0.5) / 2048.0;
+        float bz = (float(grassWind >> 21u) + 0.5) / 2048.0;
+        gust = windGustAt(root.xz, time);
+        float strength = windFrame.z * (1.0 + windFrame.w * gust);
+        float phase = (bz + ux) * GRASS_TAU;
+        float sway = 0.75 + 0.25 * sin(time * 1.3 * (0.8 + 0.4 * bz) + phase);
+        float flick = 0.08 * sin(time * (3.1 + 1.7 * bx) + 2.3 * phase);
+        float bend = strength * (0.55 * sway + flick) / max(stiffness, 0.05);
+        tilt += windFrame.xy * min(bend, 1.2);
+    }
+    return unpackHalf2x16(packHalf2x16(tilt));
+}
+
+// A blade vertex (grass.wgsl's grass_shape): its position, its spine's point and tangent, the
+// blade's side, how far up and across.
+struct GrassShape {
+    vec3 world;
+    vec3 spine;
+    vec3 tangent;
+    vec3 side;
+    float t;
+    float across;
+};
+
+// Vertex vertex of a blade at root, h tall and w wide, facing facing (normalised),
+// tilted by tilt, seen from eye.
+GrassShape grassShape(vec3 root, float h, float w, vec2 facing, vec2 tilt, float curvature, float morph, vec3 eye, int vertex) {
+    // Blades seen edge-on turn their plane a little to the camera; the lean keeps its direction.
+    vec3 toEye = eye - root;
+    vec2 view = toEye.xz;
+    if (dot(view, view) < 1e-8) {
+        view = facing;
+    }
+    view = normalize(view);
+    float facingView = dot(facing, view);
+    float edgeOn = 1.0 - abs(facingView);
+    vec2 turned = normalize(facing + view * ((facingView >= 0.0 ? 1.0 : -1.0) * 0.6 * edgeOn));
+    vec3 side = vec3(-turned.y, 0.0, turned.x);
+
+    // The spine: a quadratic Bezier rising from the root at the base lean and curving over to the
+    // tip's, scaled to the blade's length.
+    float lean = length(tilt);
+    vec2 dir = facing;
+    if (lean > 1e-4) {
+        dir = tilt / lean;
+    }
+    float aBase = min(lean, 1.35) * (1.0 - 0.7 * curvature);
+    float aTip = min(min(lean, 1.35) * (1.0 + 0.6 * curvature) + 0.25 * curvature, 1.6);
+    vec3 baseDir = vec3(dir.x * sin(aBase), cos(aBase), dir.y * sin(aBase));
+    vec3 tipDir = vec3(dir.x * sin(aTip), cos(aTip), dir.y * sin(aTip));
+    vec3 p1 = baseDir * (0.5 * h);
+    vec3 p2 = p1 + tipDir * (0.5 * h);
+    // Jahrmann and Wimmer's length estimate of a quadratic Bezier.
+    float estimate = (2.0 * length(p2) + length(p1) + length(p2 - p1)) / 3.0;
+    float scale = h / max(estimate, 1e-6);
+    p1 = root + p1 * scale;
+    p2 = root + p2 * scale;
+
+    float t = 1.0;
+    float across = 0.0;
+    if (vertex < 2 * GRASS_SEGMENTS) {
+        t = float(vertex / 2) / float(GRASS_SEGMENTS);
+        across = (vertex & 1) == 1 ? 1.0 : -1.0;
+    }
+    vec3 spine = grassBezier(root, p1, p2, t);
+    float width = grassWidth(t);
+#if GRASS_SEGMENTS > 3
+    if (morph > 0.0) {
+        // Near the switch, the 7-segment blade folds onto the 3-segment one.
+        float j = min(floor(t * 3.0), 2.0);
+        float s = t * 3.0 - j;
+        vec3 a = grassBezier(root, p1, p2, j / 3.0);
+        vec3 c = grassBezier(root, p1, p2, (j + 1.0) / 3.0);
+        spine = mix(spine, mix(a, c, s), morph);
+        width = mix(width, mix(grassWidth(j / 3.0), grassWidth((j + 1.0) / 3.0), s), morph);
+    }
+#endif
+    GrassShape shape;
+    shape.world = spine + side * (across * 0.5 * w * width);
+    shape.spine = spine;
+    shape.tangent = normalize(2.0 * (1.0 - t) * (p1 - root) + 2.0 * t * (p2 - p1));
+    shape.side = side;
+    shape.t = t;
+    shape.across = across;
+    return shape;
 }
 
 void main() {
@@ -151,26 +253,12 @@ void main() {
     float bladeWidth = max(sp0.y * widen * min(inversesqrt(max(falloff * density, 0.04)), 5.0), 1.2 * grassPixel * d);
     vec2 facing = unpackSnorm2x16(grassData.y);
     float leanAngle0 = float(traits >> 22u) / 1023.0 * PI;
-    vec2 tilt = facing * leanAngle0;
-    float gust = 0.0;
-    if (windFrame.z > 0.0) {
-        // The wind (#273): the gust field at the root and each blade's own sway and flick.
-        float time = windGust.z;
-        float ux = (float(grassWind & 1023u) + 0.5) / 1024.0;
-        float bx = (float((grassWind >> 10u) & 2047u) + 0.5) / 2048.0;
-        float bz = (float(grassWind >> 21u) + 0.5) / 2048.0;
-        gust = windGustAt(root.xz, time);
-        float strength = windFrame.z * (1.0 + windFrame.w * gust);
-        float phase = (bz + ux) * GRASS_TAU;
-        float sway = 0.75 + 0.25 * sin(time * 1.3 * (0.8 + 0.4 * bz) + phase);
-        float flick = 0.08 * sin(time * (3.1 + 1.7 * bx) + 2.3 * phase);
-        float bend = strength * (0.55 * sway + flick) / max(sp0.z, 0.05);
-        tilt += windFrame.xy * min(bend, 1.2);
-    }
+    float gust;
+    vec2 tilt = grassTilt(root, facing, leanAngle0, sp0.z, windGust.z, gust);
     float lod = grassView.w;
-    // Stored as render-engine stores them: f16 height, width and tilt, 5-bit morph and gust.
+    // Stored as render-engine stores them: f16 height, width and tilt (grassTilt), 5-bit morph
+    // and gust.
     vec2 size = unpackHalf2x16(packHalf2x16(vec2(height, bladeWidth)));
-    tilt = unpackHalf2x16(packHalf2x16(tilt));
     float morph = float(uint(smoothstep(0.75 * lod, lod, d) * 31.0) & 31u) / 31.0;
     gust = float(uint(gust * 31.0) & 31u) / 31.0;
     float tone = float((traits >> 2u) & 127u) / 127.0;
@@ -197,59 +285,22 @@ void main() {
     vec3 ground = vec3(gxz.x, sqrt(max(1.0 - dot(gxz, gxz), 0.0)), gxz.y);
     vec3 toEye = cameraPosition - root;
     float distance = length(toEye);
-    // Blades seen edge-on turn their plane a little to the camera; the lean keeps its direction.
-    vec2 view = toEye.xz;
-    if (dot(view, view) < 1e-8) {
-        view = facing;
-    }
-    view = normalize(view);
-    float facingView = dot(facing, view);
-    float edgeOn = 1.0 - abs(facingView);
-    vec2 turned = normalize(facing + view * ((facingView >= 0.0 ? 1.0 : -1.0) * 0.6 * edgeOn));
-    vec3 side = vec3(-turned.y, 0.0, turned.x);
-
-    // The spine: a quadratic Bezier rising from the root at the base lean and curving over to the
-    // tip's, scaled to the blade's length.
-    float lean = length(tilt);
-    vec2 dir = facing;
-    if (lean > 1e-4) {
-        dir = tilt / lean;
-    }
-    float curvature = sp0.x;
-    float aBase = min(lean, 1.35) * (1.0 - 0.7 * curvature);
-    float aTip = min(min(lean, 1.35) * (1.0 + 0.6 * curvature) + 0.25 * curvature, 1.6);
-    vec3 baseDir = vec3(dir.x * sin(aBase), cos(aBase), dir.y * sin(aBase));
-    vec3 tipDir = vec3(dir.x * sin(aTip), cos(aTip), dir.y * sin(aTip));
-    vec3 p1 = baseDir * (0.5 * h);
-    vec3 p2 = p1 + tipDir * (0.5 * h);
-    // Jahrmann and Wimmer's length estimate of a quadratic Bezier.
-    float estimate = (2.0 * length(p2) + length(p1) + length(p2 - p1)) / 3.0;
-    float scale = h / max(estimate, 1e-6);
-    p1 = root + p1 * scale;
-    p2 = root + p2 * scale;
-
     int vertex = int(position.x + 0.5);
-    float t = 1.0;
-    float across = 0.0;
-    if (vertex < 2 * GRASS_SEGMENTS) {
-        t = float(vertex / 2) / float(GRASS_SEGMENTS);
-        across = (vertex & 1) == 1 ? 1.0 : -1.0;
-    }
-    vec3 spine = grassBezier(root, p1, p2, t);
-    float width = grassWidth(t);
-#if GRASS_SEGMENTS > 3
-    if (morph > 0.0) {
-        // Near the switch, the 7-segment blade folds onto the 3-segment one.
-        float j = min(floor(t * 3.0), 2.0);
-        float s = t * 3.0 - j;
-        vec3 a = grassBezier(root, p1, p2, j / 3.0);
-        vec3 c = grassBezier(root, p1, p2, (j + 1.0) / 3.0);
-        spine = mix(spine, mix(a, c, s), morph);
-        width = mix(width, mix(grassWidth(j / 3.0), grassWidth((j + 1.0) / 3.0), s), morph);
-    }
+    GrassShape shape = grassShape(root, h, w, facing, tilt, sp0.x, morph, cameraPosition, vertex);
+    vec3 world = shape.world;
+    vec3 spine = shape.spine;
+    vec3 tangent = shape.tangent;
+    vec3 side = shape.side;
+    float t = shape.t;
+    float across = shape.across;
+#ifdef GRASS_TAA
+    // Under temporal anti-aliasing (#360): where this vertex was the frame before, the blade bent
+    // by the wind at that frame's time and turned to that frame's eye (render-engine's previous tilt).
+    float previousGust;
+    vec2 previousTilt = grassTilt(root, unpackSnorm2x16(grassData.y), leanAngle0, sp0.z, taaFrame.x, previousGust);
+    vGrassWorld = world;
+    vGrassPreviousWorld = grassShape(root, h, w, facing, previousTilt, sp0.x, morph, taaPreviousEye, vertex).world;
 #endif
-    vec3 world = spine + side * (across * 0.5 * w * width);
-    vec3 tangent = normalize(2.0 * (1.0 - t) * (p1 - root) + 2.0 * t * (p2 - p1));
     // Rounded across the blade: the normal turns towards each edge.
     vec3 flatNormal = normalize(cross(tangent, side));
     vec3 normal = normalize(flatNormal + side * (0.45 * across));
@@ -343,8 +394,22 @@ void main() {
 export const grassFragment = /* glsl */ `
 in vec3 vRadiance;
 layout(location = 0) out highp vec4 fragColor;
+#ifdef GRASS_TAA
+// The blade's motion vector into the main pass's second target (render-engine motion.wgsl's
+// grass_fs): (clip − previous clip) · (0.5, −0.5) through the unjittered views.
+in vec3 vGrassWorld;
+in vec3 vGrassPreviousWorld;
+uniform mat4 taaClipFromWorld;
+uniform mat4 taaPreviousClipFromWorld;
+layout(location = 1) out highp vec4 grassMotion;
+#endif
 void main() {
     fragColor = vec4(vRadiance, 1.0);
+#ifdef GRASS_TAA
+    vec4 clip = taaClipFromWorld * vec4(vGrassWorld, 1.0);
+    vec4 previous = taaPreviousClipFromWorld * vec4(vGrassPreviousWorld, 1.0);
+    grassMotion = vec4((clip.xy / clip.w - previous.xy / previous.w) * vec2(0.5, -0.5), 0.0, 0.0);
+#endif
 }
 `;
 // A near blade (7 segments, 15 vertices) then a far one (3, 7) as triangle lists from their

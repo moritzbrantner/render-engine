@@ -162,12 +162,13 @@ uniform vec4 windMaterial;
 #ifdef LIT_WIND_ATTRIBUTE
 in vec4 _wind;
 #endif
-vec3 windDisplace(vec3 world, vec3 origin, vec3 normal, vec4 color) {
+// At time (s): the frame's (windGust.z), or under temporal anti-aliasing (#360) the frame
+// before's for the motion vectors.
+vec3 windDisplaceAt(vec3 world, vec3 origin, vec3 normal, vec4 color, float time) {
     if (windFrame.z <= 0.0) {
         return world;
     }
     const float TAU = 6.283185307179586;
-    float time = windGust.z;
     vec4 m = windMaterial;
     vec3 dir = vec3(windFrame.x, 0.0, windFrame.y);
     float phase = fract(origin.x * 0.1031 + origin.z * 0.1137) * TAU;
@@ -196,6 +197,9 @@ vec3 windDisplace(vec3 world, vec3 origin, vec3 normal, vec4 color) {
     p += (dir * 0.5 + vec3(0.0, 1.0, 0.0)) * (m.z * strength * branchW * sin(time * 3.1 + b));
     p += normal * (m.w * strength * flutterW * sin(time * 9.7 + 2.3 * b));
     return p;
+}
+vec3 windDisplace(vec3 world, vec3 origin, vec3 normal, vec4 color) {
+    return windDisplaceAt(world, origin, normal, color, windGust.z);
 }
 #endif
 `;
