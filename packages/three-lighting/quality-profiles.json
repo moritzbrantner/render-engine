@@ -1,0 +1,44 @@
+{
+  "low": {
+    "shadowMapSize": 1024,
+    "pointShadowMapSize": 256,
+    "sunCascades": 2,
+    "shadowFilter": "hardware2x2",
+    "cascadeUpdateIntervals": [1, 2, 2, 2],
+    "minCasterTexels": 2.0,
+    "maxShadowedPointLights": 1,
+    "maxShadowedSpotLights": 2,
+    "cosmeticParticles": 0.25,
+    "waterEffects": [],
+    "lightShafts": "off",
+    "textureAnisotropy": 4
+  },
+  "medium": {
+    "shadowMapSize": 2048,
+    "pointShadowMapSize": 512,
+    "sunCascades": 3,
+    "shadowFilter": "gaussian",
+    "cascadeUpdateIntervals": [1, 1, 2, 2],
+    "minCasterTexels": 1.0,
+    "maxShadowedPointLights": 2,
+    "maxShadowedSpotLights": 4,
+    "cosmeticParticles": 0.5,
+    "waterEffects": ["localFlow", "waves", "foam"],
+    "lightShafts": "half",
+    "textureAnisotropy": 8
+  },
+  "high": {
+    "shadowMapSize": 2048,
+    "pointShadowMapSize": 1024,
+    "sunCascades": 4,
+    "shadowFilter": "gaussian",
+    "cascadeUpdateIntervals": [1, 1, 1, 1],
+    "minCasterTexels": 0.0,
+    "maxShadowedPointLights": null,
+    "maxShadowedSpotLights": null,
+    "cosmeticParticles": 1.0,
+    "waterEffects": ["localFlow", "waves", "foam", "caustics"],
+    "lightShafts": "full",
+    "textureAnisotropy": 16
+  }
+}

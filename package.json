@@ -1,0 +1,39 @@
+{
+  "name": "@moritzbrantner/three-lighting",
+  "version": "0.1.0",
+  "description": "render-engine's lighting on three.js: Bevy's PBR, sun cascades, point and spot lights, IBL, atmosphere and sky, fog and tone mapping, gated against Bevy",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "packages/three-lighting/dist",
+    "packages/three-lighting/quality-profiles.json",
+    "src/luts/*.ktx2",
+    "src/luts/LICENSE-*",
+    "src/luts/README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./packages/three-lighting/dist/index.d.ts",
+      "import": "./packages/three-lighting/dist/index.js"
+    },
+    "./backend": {
+      "types": "./packages/three-lighting/dist/backend.d.ts",
+      "import": "./packages/three-lighting/dist/backend.js"
+    },
+    "./quality": {
+      "types": "./packages/three-lighting/dist/quality.d.ts",
+      "import": "./packages/three-lighting/dist/quality.js"
+    },
+    "./kits": {
+      "types": "./packages/three-lighting/dist/kits.d.ts",
+      "import": "./packages/three-lighting/dist/kits.js"
+    }
+  },
+  "peerDependencies": {
+    "three": ">=0.186.0 <0.188.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/moritzbrantner/render-engine.git"
+  }
+}

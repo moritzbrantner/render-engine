@@ -1,0 +1,124 @@
+import type { Camera } from 'three';
+import { Group, ShaderMaterial, Vector4 } from 'three';
+import type { GrassSpeciesParams, GrassTile, GrassViewParams } from './grass-place.js';
+export { GRASS_LEVELS, GrassSpecies, GrassView, grassDistanceDensity, grassGroundColor, MAX_GRASS_SPECIES, placeGrass, } from './grass-place.js';
+export type { GrassBlade, GrassSpeciesParams, GrassTile, GrassViewParams } from './grass-place.js';
+/** What a `GrassField.update` did. */
+export interface GrassWork {
+    /** Squares (8 m) in the frustum and within the view's distance. */
+    squares: number;
+    /** Squares drawn. */
+    drawn: number;
+    /** Blade instances drawn, near (15 vertices) and far (7); the shader drops those not kept. */
+    blades: {
+        near: number;
+        far: number;
+    };
+    /** Candidates placed (on the workers: appended), and tested, this update. */
+    placed: number;
+    tested: number;
+    /** Squares in view still short of the blades their nearest point keeps (waiting or being placed). */
+    pending: number;
+    /** Blades kept by all squares. */
+    cached: number;
+    /** Workers placing the blades (0: the main thread does, within `budgetMs`), and their jobs in flight. */
+    workers: number;
+    jobs: number;
+    /** Main-thread milliseconds of the update, and of its placing (or appending the workers' blades). */
+    ms: number;
+    placeMs: number;
+    /**
+     * The share of its blades each list keeps over its cap (twice `GrassView.maxBlades` drawn): 1
+     * under it; below, the list thins evenly and widens its blades, as a lower `density` would.
+     */
+    thin: {
+        near: number;
+        far: number;
+    };
+}
+/** A `GrassField`'s options. */
+export interface GrassFieldOptions {
+    species?: readonly Partial<GrassSpeciesParams>[];
+    view?: GrassViewParams;
+    /** Main-thread milliseconds each `update` may spend placing (without workers) or appending blades; 4. */
+    budgetMs?: number;
+    /** Module workers placing the blades: by default a quarter of the cores, 1 to 4; 0 places them on the main thread. */
+    workers?: number;
+}
+/** The uniforms a field's two materials share. */
+export interface GrassUniforms {
+    grassSpecies: {
+        value: Vector4[];
+    };
+    grassView: {
+        value: Vector4;
+    };
+    grassPlanes: {
+        value: Vector4[];
+    };
+    grassPixel: {
+        value: number;
+    };
+    reflectance: {
+        value: number;
+    };
+}
+export declare const grassVertex: string;
+export declare const grassFragment: string;
+/**
+ * Procedural grass (render-engine `World::set_grass_species`, `World::add_grass_tile`,
+ * `Viewport::set_grass`; #298, #304): blades placed from the consumer's tiles of heights and
+ * per-species coverage, drawn and lit by `Lighting` like a LitMaterial, bent by `lighting.wind`.
+ * Add it to the scene, give it species and tiles (in world coordinates: the field's own transform
+ * is ignored), and call `update(camera, height)` each frame before `lighting.render`.
+ */
+export declare class GrassField extends Group {
+    #private;
+    readonly isGrassField: true;
+    /** How far and how dense (`GrassView`-shaped); may change between frames. */
+    view: GrassViewParams;
+    /** Main-thread milliseconds each `update` may spend placing or appending blades (at least one square). */
+    budgetMs: number;
+    /** Frames a square out of view keeps its blades before they are freed. */
+    keepFrames: number;
+    /** What the last `update` did. */
+    work: GrassWork;
+    readonly uniforms: GrassUniforms;
+    readonly nearMaterial: ShaderMaterial;
+    readonly farMaterial: ShaderMaterial;
+    /**
+     * @param {{ species?: object[], view?: object, budgetMs?: number, workers?: number }} options
+     * `species` (up to four, `GrassSpecies`-shaped), `view` (`GrassView.HIGH` by default),
+     * `workers`, how many module workers place the blades (by default a quarter of the cores, 1 to
+     * 4; 0 places them on the main thread, as where workers are unavailable), and `budgetMs`, the
+     * main-thread time each `update` may spend placing blades (without workers) or appending the
+     * workers' (squares come in nearest and ahead first; the rest wait).
+     */
+    constructor({ species, view, budgetMs, workers }?: GrassFieldOptions);
+    /** The species (up to four, `GrassSpecies`-shaped); every square places its blades again. */
+    setSpecies(species: readonly Partial<GrassSpeciesParams>[]): void;
+    /**
+     * Adds a tile of ground (`{ origin: [x, z], size, samples, heights, coverage }`, render-engine
+     * `GrassTile`: heights `samples²` world y in metres, rows along +z; coverage `samples² × 4`
+     * bytes, one channel per species; `split` the terrain's diagonal, `TileSplit`; tiles may differ in
+     * `samples`, as a chunk's levels of detail do, #308). Returns its handle for `removeTile`.
+     */
+    addTile(tile: GrassTile): number;
+    /** Removes a tile added by `addTile`, freeing its blades. */
+    removeTile(handle: number): void;
+    /**
+     * This frame's grass for `camera` (a PerspectiveCamera) drawing `height` pixels high: culls the
+     * squares against the frustum and the view's distance, appends the blades the workers placed
+     * (or places them itself within `budgetMs`, without workers), queues what the squares in view
+     * still need (nearest and ahead first) and sets what each draws.
+     */
+    update(camera: Camera, height: number): void;
+    /**
+     * Resolves once the workers have placed everything the squares in view at the last `update`
+     * need (the next `update` appends and draws it); at once without workers, where `update` places
+     * within its budget. For tests, captures and benchmarks.
+     */
+    settled(): Promise<void>;
+    /** Frees every square's blades, the workers and the field's materials. */
+    dispose(): void;
+}

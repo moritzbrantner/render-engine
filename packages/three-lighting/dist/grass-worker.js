@@ -1,0 +1,88 @@
+// A placement worker of three-lighting's `GrassField` (#333): it keeps the field's species and
+// tiles and places the bands of blades the field asks for, a band of each of a job's 8 m squares,
+// with `placeBand`, sending them back packed in transferable arrays. Jobs wait in its own queue,
+// one run at a time, so a job cancelled before it starts never runs. Only relative imports: a
+// module worker sees no import map.
+import { Candidates, placeBand, speciesParams, tileParts } from './grass-place.js';
+/** How many squares' lattices (noise and clump grids per species, up to about 60 kB a square) a
+ * worker keeps: a square's next band reuses them; they cost tens of microseconds to make again. */
+const MEMOS = 64;
+let species = [];
+const tiles = new Map();
+// Per square (`job.square`), its lattices by species index; oldest first.
+const memos = new Map();
+const queue = [];
+const out = new Candidates();
+// Runs the next job in a task of its own, after the messages already waiting (cancels among them).
+const tick = new MessageChannel();
+let scheduled = false;
+function schedule() {
+    if (scheduled || queue.length === 0)
+        return;
+    scheduled = true;
+    tick.port2.postMessage(null);
+}
+tick.port1.onmessage = () => {
+    scheduled = false;
+    const job = queue.shift();
+    if (job)
+        run(job);
+    schedule();
+};
+function memo(key) {
+    let m = memos.get(key);
+    if (m) {
+        memos.delete(key);
+    }
+    else {
+        m = [];
+        if (memos.size >= MEMOS)
+            memos.delete(memos.keys().next().value);
+    }
+    memos.set(key, m);
+    return m;
+}
+function run(job) {
+    // A tile removed meanwhile: the field drops the job.
+    if (!job.squares.every((s) => tiles.has(s.tile))) {
+        self.postMessage({ type: 'cancelled', job: job.job });
+        return;
+    }
+    const start = performance.now();
+    const bands = job.squares.map((s) => {
+        const tile = tiles.get(s.tile);
+        return placeBand(tile.t, tile.parts[s.part], species, memo(s.square), s.from, s.to, out);
+    });
+    const ms = performance.now() - start;
+    const buffers = bands.flatMap((b) => [b.root.buffer, b.data.buffer, b.wind.buffer]);
+    self.postMessage({ type: 'placed', job: job.job, ms, bands }, buffers);
+}
+self.onmessage = ({ data: m }) => {
+    switch (m.type) {
+        case 'species':
+            species = m.species.map((s, i) => speciesParams(s, i));
+            memos.clear();
+            break;
+        case 'tile':
+            tiles.set(m.id, { t: m.tile, parts: tileParts(m.tile) });
+            break;
+        case 'removeTile':
+            tiles.delete(m.id);
+            for (const key of memos.keys())
+                if (Math.floor(key / 16) === m.id)
+                    memos.delete(key);
+            break;
+        case 'place':
+            queue.push(m);
+            schedule();
+            break;
+        case 'cancel': {
+            const i = queue.findIndex((j) => j.job === m.job);
+            if (i >= 0) {
+                queue.splice(i, 1);
+                self.postMessage({ type: 'cancelled', job: m.job });
+            }
+            break;
+        }
+    }
+};
