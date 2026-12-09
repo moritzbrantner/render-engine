@@ -494,3 +494,172 @@ fn grass_without_scatter_coverage_renders_as_before() {
     assert_eq!(after, before);
     assert_eq!(viewport.pass_labels(), labels);
 }
+
+/// The cross-port reference (#369): `grass::scatter`'s plants for a 24 m tile of three species
+/// (flowers in the meadow's lush clumps over two levels, stones along the slope over two levels,
+/// ferns over one), seen from beside it under a view whose falloff, far fade and level switches
+/// all cross it. Written with `GRASS_FIXTURE=write`, like `tests/grass.rs`'s `place.json`;
+/// otherwise the committed file must still be what `scatter` keeps.
+/// `packages/three-lighting/scatter.test.js` places the same plants in JavaScript.
+#[test]
+fn the_reference_fixture_matches_the_scatter() {
+    use serde_json::{Value, json};
+    let (size, samples, origin) = (24.0f32, 25u32, Vec2::new(-4.0, -12.0));
+    let spacing = size / (samples - 1) as f32;
+    let (mut heights, mut coverage, mut channels) = (Vec::new(), Vec::new(), Vec::new());
+    for r in 0..samples {
+        for c in 0..samples {
+            let p = origin + Vec2::new(c as f32, r as f32) * spacing;
+            heights.push(
+                0.4 * (p.x * 0.23).sin() + 0.3 * (p.y * 0.19).cos() + 0.04 * p.x
+                    - 0.25 * (p.x * 0.7).cos() * (p.y * 0.6).sin(),
+            );
+            // Meadow but for a clearing of short grass.
+            let d = (p - Vec2::new(8.0, -2.0)).length();
+            let open = ((d - 2.0) / 3.0).clamp(0.0, 1.0);
+            coverage.push([(open * 255.0) as u8, ((1.0 - open) * 200.0) as u8, 0, 0]);
+            // Flowers rising across x, stones in a band, ferns in a corner.
+            let rising = ((p.x - origin.x) / size).clamp(0.0, 1.0);
+            let band = (1.0 - (p.y + 3.0).abs() / 5.0).clamp(0.0, 1.0);
+            let corner = if p.x > 4.0 && p.y > -4.0 { 230 } else { 0 };
+            channels.push([(rising * 255.0) as u8, (band * 240.0) as u8, corner, 0]);
+        }
+    }
+    let tile = GrassTile {
+        origin,
+        size,
+        samples,
+        heights,
+        coverage,
+        scatter: channels,
+        split: TileSplit::AntiDiagonal,
+    };
+    let grass = [
+        GrassSpecies {
+            clumping: 0.7,
+            ..GrassSpecies::MEADOW
+        },
+        GrassSpecies::SHORT,
+    ];
+    let level = |distance| ScatterLevel {
+        parts: Vec::new(),
+        distance,
+    };
+    let species = [
+        ScatterSpecies {
+            coverage: 0.8,
+            near: 6.0,
+            distance: 30.0,
+            ..ScatterSpecies::flowers(vec![level(9.0), level(30.0)], 10.0)
+        },
+        ScatterSpecies {
+            channel: 1,
+            near: 8.0,
+            distance: 34.0,
+            ..ScatterSpecies::stones(vec![level(12.0), level(40.0)], 4.0)
+        },
+        ScatterSpecies {
+            channel: 2,
+            grass: Some(1),
+            lushness: 0.5,
+            near: 10.0,
+            distance: 26.0,
+            ..ScatterSpecies::ferns(vec![level(40.0)], 6.0)
+        },
+    ];
+    let view = GrassView {
+        distance: 32.0,
+        scatter_density: 0.85,
+        ..GrassView::HIGH
+    };
+    let eye = Vec3::new(-7.0, 1.7, 3.0);
+    let plants = scatter(&tile, &grass, &species, &view, eye);
+    let r = |v: f32| (f64::from(v) * 1e6).round() / 1e6;
+    let rgb = |v: Vec3| [r(v.x), r(v.y), r(v.z)];
+    let fixture = json!({
+        "tile": {
+            "origin": [tile.origin.x, tile.origin.y],
+            "size": tile.size,
+            "samples": tile.samples,
+            "heights": tile.heights.iter().map(|&h| r(h)).collect::<Vec<_>>(),
+            "coverage": tile.coverage.iter().flatten().collect::<Vec<_>>(),
+            "scatter": tile.scatter.iter().flatten().collect::<Vec<_>>(),
+            "split": "antiDiagonal",
+        },
+        "grass": grass.iter().map(|s| json!({
+            "density": s.density, "height": [r(s.height[0]), r(s.height[1])], "width": r(s.width),
+            "curvature": r(s.curvature), "lean": r(s.lean), "clumpSize": r(s.clump_size),
+            "clumping": r(s.clumping), "coverClumping": r(s.cover_clumping), "rootColor": rgb(s.root_color), "tipColor": rgb(s.tip_color),
+            "dryColor": rgb(s.dry_color), "dryness": r(s.dryness), "variation": r(s.variation),
+            "perceptualRoughness": r(s.perceptual_roughness), "translucency": r(s.translucency),
+            "rootOcclusion": r(s.root_occlusion), "stiffness": r(s.stiffness),
+            "edgeNoise": r(s.edge_noise), "broadBlades": r(s.broad_blades),
+        })).collect::<Vec<_>>(),
+        "species": species.iter().map(|s| json!({
+            "levels": s.levels.iter().map(|l| r(l.distance)).collect::<Vec<_>>(),
+            "density": r(s.density), "channel": s.channel, "coverage": r(s.coverage),
+            "driftSize": r(s.drift_size), "drifting": r(s.drifting), "grass": s.grass,
+            "lushness": r(s.lushness), "scale": [r(s.scale[0]), r(s.scale[1])], "sink": r(s.sink),
+            "align": r(s.align), "tilt": r(s.tilt), "tint": rgb(s.tint), "variation": r(s.variation),
+            "near": r(s.near), "distance": r(s.distance),
+        })).collect::<Vec<_>>(),
+        "view": { "distance": view.distance, "scatterDensity": r(view.scatter_density) },
+        "eye": [r(eye.x), r(eye.y), r(eye.z)],
+        // Per plant: species, cell x and z, ground x, y and z, rank, threshold, visibility, the
+        // model matrix's columns (x, y, z axes and translation), tint, level and blend.
+        "plants": plants.iter().map(|p| {
+            let m = p.world_from_local;
+            let mut row = vec![
+                json!(p.species), json!(p.cell.x), json!(p.cell.y), json!(r(p.ground.x)),
+                json!(r(p.ground.y)), json!(r(p.ground.z)), json!(r(p.rank)),
+                json!(r(p.threshold)), json!(r(p.visibility)),
+            ];
+            for axis in [m.x_axis, m.y_axis, m.z_axis, m.w_axis] {
+                row.extend(axis.truncate().to_array().map(|v| json!(r(v))));
+            }
+            row.extend(p.tint.to_array().map(|v| json!(r(v))));
+            row.extend([json!(p.level), json!(r(p.blend))]);
+            Value::Array(row)
+        }).collect::<Vec<_>>(),
+    });
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/grass/scatter.json");
+    if std::env::var("GRASS_FIXTURE").as_deref() == Ok("write") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string(&fixture).unwrap() + "\n").unwrap();
+    }
+    let committed: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).expect(
+        "tests/fixtures/grass/scatter.json (GRASS_FIXTURE=write cargo test --test grass_scatter)",
+    );
+    let (a, b) = (&committed["plants"], &fixture["plants"]);
+    let n = b.as_array().unwrap().len();
+    assert!((300..3_000).contains(&n), "{n} plants");
+    for k in 0..species.len() as u64 {
+        assert!(
+            b.as_array().unwrap().iter().any(|p| p[0] == k),
+            "species {k} keeps plants"
+        );
+    }
+    assert!(plants.iter().any(|p| p.blend > 0.0) && plants.iter().any(|p| p.visibility < 1.0));
+    assert_eq!(a.as_array().unwrap().len(), n);
+    let close = |x: &Value, y: &Value| {
+        let (x, y) = (x.as_array().unwrap(), y.as_array().unwrap());
+        x.len() == y.len()
+            && x.iter()
+                .zip(y)
+                .all(|(p, q)| (p.as_f64().unwrap() - q.as_f64().unwrap()).abs() < 1e-5)
+    };
+    for (x, y) in a.as_array().unwrap().iter().zip(b.as_array().unwrap()) {
+        assert!(close(x, y), "committed {x} placed {y}");
+    }
+    for key in ["grass", "species", "view", "eye"] {
+        assert_eq!(committed[key], fixture[key], "{key}");
+    }
+    assert!(close(
+        &committed["tile"]["heights"],
+        &fixture["tile"]["heights"]
+    ));
+    for key in ["coverage", "scatter", "split"] {
+        assert_eq!(committed["tile"][key], fixture["tile"][key], "{key}");
+    }
+}

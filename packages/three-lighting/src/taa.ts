@@ -662,7 +662,9 @@ export class TemporalPass {
     uniforms.taaPreviousModel.value.copy(this.#previousWorld.get(object) ?? object.matrixWorld);
     const flags = uniforms.taaPreviousFlags.value as Vector4;
     flags.set(0, 0, 0, 0);
-    if (object.isInstancedMesh && object.instanceMatrix) {
+    // Instances that stand still (`userData.stillInstances`: the grass scatter's plants, #369, whose
+    // lists are written again in another order as the eye moves) were where they are now.
+    if (object.isInstancedMesh && object.instanceMatrix && !object.userData.stillInstances) {
       const h = this.#history(object, object.instanceMatrix.array as Float32Array, object.instanceMatrix.version);
       uniforms.taaPreviousInstances.value = h.previous;
       flags.x = h.moved === this.frame ? 1 : 0;

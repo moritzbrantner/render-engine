@@ -15,7 +15,8 @@
 // GRASS_PACKAGE=/target/base/packages/three-lighting/dist, without `/dist` for a commit before
 // #345, and GRASS_MODES=main); GRASS_SHOTS=0 skips the
 // frames; GRASS_LABEL names the report (`web.<label>.json`). GRASS_AA=taa renders under temporal
-// anti-aliasing (#360), the frames written as `<pose>.<view>.taa.web.png`.
+// anti-aliasing (#360), the frames written as `<pose>.<view>.taa.web.png`. GRASS_SCATTER=0 leaves
+// out the flowers and stones scattered through the grass (#369; `grass_field -- --no-scatter`).
 
 import { createServer } from 'node:http';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -116,6 +117,7 @@ if (process.env.GRASS_PACKAGE) query.set('pkg', process.env.GRASS_PACKAGE);
 if (process.env.GRASS_MODES) query.set('modes', process.env.GRASS_MODES);
 if (process.env.GRASS_SHOTS === '0') query.set('shots', '0');
 if (process.env.GRASS_AA) query.set('aa', process.env.GRASS_AA);
+if (process.env.GRASS_SCATTER === '0') query.set('scatter', '0');
 const aa = process.env.GRASS_AA === 'taa' ? '.taa' : '';
 await page.goto(`http://127.0.0.1:${server.address().port}/examples/grass_web/index.html?${query}`);
 const result = await (await page.waitForFunction(() => window.grassResult, null, { timeout: 1_800_000, polling: 1000 })).jsonValue();
@@ -130,8 +132,8 @@ const errors = logs.filter((l) => l.startsWith('error') || l.startsWith('pageerr
 if (errors.length) console.error(errors.join('\n'));
 const native = JSON.parse(await readFile(join(out, 'native.json'), 'utf8').catch(() => '[]'));
 console.log(`renderer: ${result.renderer} (Chromium ${version}), timer: ${result.timer}`);
-console.log('| pose | view | blades near / far (WebGL 2) | blades near / far (native) | grass GPU ms WebGL 2 (frame) | grass GPU ms native (frame) | update ms | frame vs native: mean steps, > 8 steps |');
-console.log('| --- | --- | --- | --- | --- | --- | --- | --- |');
+console.log('| pose | view | blades near / far (WebGL 2) | blades near / far (native) | grass GPU ms WebGL 2 (frame) | grass GPU ms native (frame) | scatter instances WebGL 2 / native | update ms | frame vs native: mean steps, > 8 steps |');
+console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
 const shots = [];
 for (const { png, ...shot } of result.shots) {
   const web = Buffer.from(png, 'base64');
@@ -144,7 +146,7 @@ for (const { png, ...shot } of result.shots) {
   shots.push({ ...shot, native: n ?? null, diff });
   const f = (v) => (v === null || v === undefined ? '–' : v.toFixed(2));
   console.log(
-    `| ${shot.pose} | ${shot.view} | ${shot.blades.near} / ${shot.blades.far} | ${n ? `${n.near_blades} / ${n.far_blades}` : '–'} | ${f(shot.gpuMs.grass)} (${f(shot.gpuMs.frame)}) | ${f(n?.gpu_ms?.grass)} (${f(n?.gpu_ms?.frame)}) | ${f(shot.cpuMs.update)} | ${diff ? `${diff.mean.toFixed(2)}, ${(100 * diff.over).toFixed(1)} %` : '–'} |`,
+    `| ${shot.pose} | ${shot.view} | ${shot.blades.near} / ${shot.blades.far} | ${n ? `${n.near_blades} / ${n.far_blades}` : '–'} | ${f(shot.gpuMs.grass)} (${f(shot.gpuMs.frame)}) | ${f(n?.gpu_ms?.grass)} (${f(n?.gpu_ms?.frame)}) | ${shot.scatter?.instances ?? '–'} / ${n?.scatter_instances ?? '–'} | ${f(shot.cpuMs.update)} | ${diff ? `${diff.mean.toFixed(2)}, ${(100 * diff.over).toFixed(1)} %` : '–'} |`,
   );
 }
 const ms = (s) => `${s.median} / ${s.p95} / ${s.max}`;

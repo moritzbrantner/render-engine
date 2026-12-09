@@ -46,7 +46,7 @@ test('placeGrass keeps the blades render-engine’s reference keeps', () => {
 });
 
 test('presets and helpers follow render-engine', () => {
-  expect(GrassView.HIGH).toEqual({ distance: 120, near: 12, density: 1, lodDistance: 24, maxBlades: 400_000 });
+  expect(GrassView.HIGH).toEqual({ distance: 120, near: 12, density: 1, lodDistance: 24, maxBlades: 400_000, scatterDensity: 1, maxScatter: 32_768 });
   expect(GrassView.LOW.density).toBe(0.45);
   expect(grassDistanceDensity(GrassView.HIGH, 6)).toBe(1);
   expect(grassDistanceDensity(GrassView.HIGH, 24)).toBeCloseTo(0.25, 12);
