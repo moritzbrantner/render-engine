@@ -120,8 +120,11 @@ let warmup = Warmup {
 let compiled = renderer.warm_up(&viewport, &warmup);
 ```
 
-`warm_up` compiles for the viewport's current light assignment, ambient occlusion, water
-reflections, light shafts, mist grid and tone mapping (call it again after changing those),
+`warm_up` compiles for the viewport's current multisampling and temporal anti-aliasing, light
+assignment, ambient occlusion, water reflections, light shafts, mist grid and tone mapping (call
+it again after changing those; set the anti-aliasing first, #371: a warm-up for 4× MSAA compiles
+nothing a viewport under temporal anti-aliasing draws with, and the switch then compiles its
+variants again),
 skips what is compiled already, and returns how many pipelines it compiled. `Warmup::ALL`
 compiles every variant, as `Renderer::new` and `Viewport::new` did before. `Warmup::of` covers
 every variant the world's meshes, materials, emitters, grass and retained instances can draw
@@ -129,8 +132,8 @@ with: skinned and compact meshes, mirrored and fading retained instances (#277: 
 instance draws with the masked variants), double-sided, masked, blended, alpha-to-coverage, wind
 and water materials, particles and grass (`tests/warm_up.rs` draws such a world after its
 warm-up and checks that nothing more compiles). Natively the main-pass, water, shadow, prepass,
-tone-mapping and particle variants compile in parallel on the pipeline workers (half the
-machine's threads, at most four, #335) while the calling thread compiles the rest. The renderer
+tone-mapping, particle, grass-blade and temporal anti-aliasing variants compile in parallel on the
+pipeline workers (half the machine's threads, at most four, #335, #371) while the calling thread compiles the rest. The renderer
 is `Sync`, so the warm-up can also run on a thread of its own while the game loads:
 
 ```rust
@@ -181,8 +184,9 @@ or a variant nobody named still stops the frame that first draws it: seconds wit
 cache, and in the browser the whole page, since wgpu creates pipelines with WebGPU's synchronous
 `createRenderPipeline` (the page's thread does not wait, but the GPU process compiles each before
 anything queued after it). `Renderer::set_async_pipelines(true)` compiles the main-pass, water,
-shadow, prepass, reflection, tone-mapping and particle variants in the background instead: a draw
-whose pipeline is not ready is left out until it is (`EncodeWork::compiling` counts those
+shadow, prepass, reflection, tone-mapping, particle and grass-blade variants and temporal
+anti-aliasing's resolve (#371) in the background instead: a draw whose pipeline is not ready is
+left out until it is (a frame whose resolve is not ready is the main pass's, unresolved) (`EncodeWork::compiling` counts those
 draws), and `warm_up` starts its variants compiling and returns. `Renderer::pipelines_compiling()`
 counts those not ready, so a loading screen can wait for 0 (in the browser, yielding to it
 between checks). Once ready, the pipeline is the same one, and so are the frames.
@@ -197,8 +201,8 @@ between checks). Once ready, the pipeline is the same one, and so are the frames
   once (#335): handed every variant at once, Chromium's GPU process held frames up (below). On
   wgpu's WebGL 2 backend the switch changes nothing.
 
-The sky, grass, underwater part, light shafts, mist grid and the first frame's fixed passes (the
-pipelines `Renderer::new`, `Viewport::new`, `World::new` and the viewport's setters create) still
+The sky, the grass's placement, the underwater part, light shafts, mist grid and the first
+frame's fixed passes (the pipelines `Renderer::new`, `Viewport::new`, `World::new` and the viewport's setters create) still
 compile on the frame that first needs them, or in `warm_up`. The default, off, keeps every frame
 whole, as the oracle, the browser gate and screenshots need.
 
@@ -249,8 +253,10 @@ All three end on the same frame, byte for byte.
 at frame 60 a kit of every kind of variant coming into view at once (double-sided masked cards in
 the wind, alpha-to-coverage cards, a blended pane, a rock with a detail normal, moss and wetness,
 a skinned figure, water, a mirrored and a fading copy, lit particles, a point light casting
-shadows), with `--mode` `first-draw` (compiled on the frame), `warm-up` (`warm_up` of the 78
-variants it can draw before the first frame), `async` (`set_async_pipelines(true)`) and
+shadows; since #371 also a patch of grass, and `--aa taa` for temporal anti-aliasing, measured in
+[TAA's startup](temporal-anti-aliasing.md#startup-371)), with `--mode` `first-draw` (compiled on
+the frame), `warm-up` (`warm_up` of the 78 variants it could draw before #371, before the first
+frame), `async` (`set_async_pipelines(true)`) and
 `async-warm-up` (both). Each run is a fresh process or browser profile with an empty NVIDIA
 shader cache (`__GL_SHADER_DISK_CACHE_PATH`), the modes alternated over three rounds, on the RTX
 3060 Ti on a machine at load 36–63 (other agents' builds and browsers), so the spread is wide.
@@ -1014,6 +1020,12 @@ MSAA, and so should a game: it shimmers least and costs about what 4× MSAA did.
   the resolve; `mip_bias` (−1) sharpens material textures, as Bevy's `MipBias`.
 - **Cost.** `pass_labels()` lists `taa` (and `taa sharpening`), `memory().temporal_anti_aliasing_bytes`
   its targets (about 87 MiB at 1920×1080).
+- **Startup (#371).** Set the anti-aliasing before `Renderer::warm_up`: its single-sampled main
+  pass with motion vectors, the grass blades' draws and the resolve are variants of their own,
+  and a warm-up for 4× MSAA compiles none of them. They compile as fast as MSAA's and alongside
+  them, on the pipeline workers or, with `set_async_pipelines(true)`, in the background; until
+  the resolve is ready the frame is the main pass's, unresolved. The sharpening compiles only for
+  a viewport that sharpens. Numbers: [TAA's startup](temporal-anti-aliasing.md#startup-371).
 - **Backends.** Natively and on WebGPU. On WebGL 2 three-lighting reports it unsupported
   (`temporalAntiAliasingSupport`, #360).
 

@@ -2,19 +2,21 @@
 //! and at frame [`REVEAL`] a kit that draws with every other kind of variant coming into view
 //! together: double-sided masked cards in the wind, alpha-to-coverage cards, a blended pane, a
 //! rock with a detail normal, moss and wetness (uniform branches of the lit shader, no variant of
-//! their own), a skinned figure, a pond of water, a mirrored and a fading copy, particles, and a
-//! point light casting shadows. Shared by the native `first_draws` example and the browser's
+//! their own), a skinned figure, a pond of water, a mirrored and a fading copy, particles, a
+//! patch of grass (#298; with motion vectors under temporal anti-aliasing, #371) and a point
+//! light casting shadows. Shared by the native `first_draws` example and the browser's
 //! (`web/examples/first_draws`).
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
+    grass::{GrassSpecies, GrassTile, GrassView, TileSplit},
     material::*,
     mesh::{MeshData, Shape},
     particles::*,
-    renderer::Warmup,
+    renderer::{Msaa, Renderer, TemporalAntiAliasing, Viewport, Warmup},
     scene::*,
     wgpu,
-    wind::{FoliageWind, WindWeights},
+    wind::{FoliageWind, Wind, WindWeights},
     world::{Appearance, Instance, ShadowCasting, World},
 };
 
@@ -25,11 +27,12 @@ pub const REVEAL: u32 = 60;
 /// The simulation step: a 60 Hz game.
 pub const DT: f32 = 1.0 / 60.0;
 
-/// The scene's content: what the first frame draws, the kit, and its emitter.
+/// The scene's content: what the first frame draws, the kit, its emitter and its grass.
 pub struct Built {
     pub base: Vec<Instance>,
     pub kit: Vec<Instance>,
     pub emitter: Emitter,
+    pub grass: GrassTile,
 }
 
 impl Built {
@@ -45,14 +48,31 @@ impl Built {
 
 /// What the game would name once its kits are loaded: [`Warmup::of`] the world with the kit,
 /// plus what only the scene decides (the listed mirrored and fading copies, the point light's
-/// shadows, the emitter added at the reveal).
+/// shadows, the emitter and the grass added at the reveal).
 pub fn warmup(world: &World) -> Warmup {
     Warmup {
         mirrored: true,
         masked: true,
         local_shadows: true,
         particles: true,
+        grass: true,
         ..Warmup::of(world)
+    }
+}
+
+/// The viewport's wind, grass view and anti-aliasing (`--aa`, `?aa=`): `msaa` (4× MSAA, the
+/// default) or `taa` (temporal anti-aliasing over a single-sampled main pass, #356, as Bevy runs
+/// it), set before the warm-up so it compiles the variants the frames draw with (#371).
+pub fn configure(viewport: &mut Viewport, renderer: &Renderer, aa: &str) {
+    viewport.set_wind(Some(Wind::default()));
+    viewport.set_grass(Some(GrassView::MEDIUM));
+    match aa {
+        "msaa" => {}
+        "taa" => {
+            viewport.set_msaa(renderer, Msaa::Off);
+            viewport.set_temporal_anti_aliasing(renderer, Some(TemporalAntiAliasing::DEFAULT));
+        }
+        _ => panic!("aa: msaa|taa"),
     }
 }
 
@@ -124,6 +144,7 @@ pub fn build(world: &mut World) -> Built {
         ..plain(Vec3::new(0.5, 0.5, 0.48))
     });
     let water = world.add_water_material(&WaterMaterial::default());
+    world.set_grass_species(&[GrassSpecies::MEADOW]);
 
     let instance = |mesh, material, world_from_local| Instance {
         mesh,
@@ -199,6 +220,7 @@ pub fn build(world: &mut World) -> Built {
     Built {
         base,
         kit,
+        grass: grass_patch(),
         emitter: Emitter {
             capacity: 256,
             spawner: Spawner::rate(80.0),
@@ -234,6 +256,21 @@ pub fn build(world: &mut World) -> Built {
             active: true,
             cosmetic: false,
         },
+    }
+}
+
+/// A flat 8 m patch of meadow grass around the kit, on the ground (`y = 0`).
+fn grass_patch() -> GrassTile {
+    let samples = 9;
+    let n = (samples * samples) as usize;
+    GrassTile {
+        origin: Vec2::splat(-4.0),
+        size: 8.0,
+        samples,
+        heights: vec![0.0; n],
+        coverage: vec![[200, 0, 0, 0]; n],
+        scatter: Vec::new(),
+        split: TileSplit::MainDiagonal,
     }
 }
 

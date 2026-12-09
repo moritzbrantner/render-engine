@@ -1,9 +1,10 @@
 // Opens web/first-draws/ (#335) once per mode and round, each in a freshly launched Playwright
 // Chromium or Firefox (a fresh profile: empty browser shader caches) with an empty NVIDIA driver
 // shader cache (__GL_SHADER_DISK_CACHE_PATH), on the hardware GPU, alternating the modes. Prints
-// one JSON line per run, then the longest frame per mode over the rounds.
+// one JSON line per run, then the longest frame per mode and anti-aliasing (`msaa`, `taa`, #371)
+// over the rounds.
 //
-//   node web/first-draws/run.mjs [chromium|firefox] [rounds] [modes,…]
+//   node web/first-draws/run.mjs [chromium|firefox] [rounds] [modes,…] [msaa,taa]
 
 import { createServer } from 'node:http';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -13,9 +14,10 @@ import { fileURLToPath } from 'node:url';
 import { chromium, firefox } from 'playwright';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
-const [which = 'chromium', rounds = '3', list = 'first-draw,async,warm-up,async-warm-up'] =
+const [which = 'chromium', rounds = '3', list = 'first-draw,async,warm-up,async-warm-up', aaList = 'msaa'] =
   process.argv.slice(2);
 const modes = list.split(',');
+const variants = modes.flatMap((mode) => aaList.split(',').map((aa) => ({ mode, aa })));
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' };
 const server = createServer((req, res) => {
   const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
@@ -36,7 +38,7 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
-async function once(mode) {
+async function once({ mode, aa }) {
   const cache = mkdtempSync(join(process.env.FIRST_DRAWS_CACHE ?? tmpdir(), 'first-draws-'));
   const env = { ...process.env, __GL_SHADER_DISK_CACHE_PATH: cache };
   const browser =
@@ -52,7 +54,7 @@ async function once(mode) {
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-    await page.goto(`${origin}/web/first-draws/?mode=${mode}`);
+    await page.goto(`${origin}/web/first-draws/?mode=${mode}&aa=${aa}`);
     await page.waitForFunction(() => globalThis.result !== undefined, null, { timeout: 400_000 });
     const result = await page.evaluate(() => globalThis.result);
     return { browser: which, version: browser.version(), ...result, pageErrors: errors.slice(0, 5) };
@@ -64,19 +66,19 @@ async function once(mode) {
 
 const runs = [];
 for (let round = 0; round < Number(rounds); round++) {
-  for (const mode of modes) {
-    const result = await once(mode);
+  for (const variant of variants) {
+    const result = await once(variant);
     runs.push(result);
     console.log(JSON.stringify({ round, ...result }));
   }
 }
 const summary = Object.fromEntries(
-  modes.map((mode) => {
-    const of = runs.filter((r) => r.mode === mode && !r.error);
+  variants.map(({ mode, aa }) => {
+    const of = runs.filter((r) => r.mode === mode && r.aa === aa && !r.error);
     const max = (key) => Math.max(...of.map((r) => r[key] ?? NaN));
     const values = (key) => of.map((r) => r[key]);
     return [
-      mode,
+      `${mode} ${aa}`,
       {
         runs: of.length,
         longestFrameMs: Math.max(max('firstFrameMs'), max('longestBeforeRevealMs'), max('longestFromRevealMs')),

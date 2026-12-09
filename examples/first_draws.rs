@@ -7,6 +7,9 @@
 //! - `async`: `Renderer::set_async_pipelines(true)`, frames leaving out what is compiling;
 //! - `async-warm-up`: both, the warm-up starting them and returning.
 //!
+//! `--aa taa` draws under temporal anti-aliasing over a single-sampled main pass (#356, #371)
+//! instead of 4× MSAA (`--aa msaa`, the default).
+//!
 //! Each frame is timed by the wall clock from `prepare` to the GPU having finished it. Prints
 //! one JSON object: startup, the warm-up, the first frame, the longest frame from the reveal
 //! on, the frames that left draws out. For a cold start run each mode in a fresh process with an
@@ -14,7 +17,7 @@
 //! gate; the browser's counterpart is `web/examples/first_draws`.
 //!
 //! ```sh
-//! cargo run --release --example first_draws -- --mode async
+//! cargo run --release --example first_draws -- --mode async [--aa taa]
 //! ```
 
 #[path = "first_draws/scene.rs"]
@@ -24,7 +27,6 @@ use render_engine::{
     headless::{COLOR_FORMAT, Headless},
     renderer::Viewport,
     wgpu,
-    wind::Wind,
     world::World,
 };
 use std::time::Instant;
@@ -40,6 +42,7 @@ fn main() {
     };
     let mode = value("--mode").unwrap_or_else(|| "first-draw".into());
     let frames: u32 = value("--frames").map_or(180, |f| f.parse().expect("--frames <n>"));
+    let aa = value("--aa").unwrap_or_else(|| "msaa".into());
     let (asynchronous, warm) = match mode.as_str() {
         "first-draw" => (false, false),
         "warm-up" => (false, true),
@@ -54,7 +57,7 @@ fn main() {
     let mut world = World::new(renderer);
     let built = scene::build(&mut world);
     let mut viewport = Viewport::new(renderer, scene::WIDTH, scene::HEIGHT);
-    viewport.set_wind(Some(Wind::default()));
+    scene::configure(&mut viewport, renderer, &aa);
     renderer.set_async_pipelines(asynchronous);
     let t = Instant::now();
     let warmed = warm.then(|| renderer.warm_up(&viewport, &scene::warmup(&world)));
@@ -93,6 +96,7 @@ fn main() {
         }
         if frame == scene::REVEAL {
             world.add_emitter(&built.emitter);
+            world.add_grass_tile(&built.grass);
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         world.step_particles(&mut encoder, scene::DT, None);
@@ -129,7 +133,7 @@ fn main() {
         });
     let info = &gpu.adapter;
     println!(
-        "{{\"mode\":{mode:?},\"adapter\":{:?},\"frames\":{frames},\"startupMs\":{startup_ms:.1},\"warmUpMs\":{:.1},\"warmed\":{},\"firstFrameMs\":{:.1},\"longestBeforeRevealMs\":{:.1},\"revealFrameMs\":{:.1},\"longestFromRevealMs\":{:.1},\"medianMs\":{:.2},\"framesLeavingOut\":{},\"firstCompleteFrame\":{},\"firstCompleteFromReveal\":{},\"kitDrawnAfterMs\":{kit_ms},\"compiled\":{}}}",
+        "{{\"mode\":{mode:?},\"aa\":{aa:?},\"adapter\":{:?},\"frames\":{frames},\"startupMs\":{startup_ms:.1},\"warmUpMs\":{:.1},\"warmed\":{},\"firstFrameMs\":{:.1},\"longestBeforeRevealMs\":{:.1},\"revealFrameMs\":{:.1},\"longestFromRevealMs\":{:.1},\"medianMs\":{:.2},\"framesLeavingOut\":{},\"firstCompleteFrame\":{},\"firstCompleteFromReveal\":{},\"kitDrawnAfterMs\":{kit_ms},\"compiled\":{}}}",
         format!("{} {}", info.name, info.driver).trim(),
         if warm { warm_up_ms } else { 0.0 },
         warmed.unwrap_or(0),

@@ -10,7 +10,9 @@
 
 use super::{
     DEPTH_FORMAT, Growable, HDR_FORMAT, MainTargets, Renderer, Stamps, TrackedPass, Viewport,
-    msaa::PerTargets, pipelines::main_source,
+    msaa::PerTargets,
+    pipelines::main_source,
+    warm_up::{Family, LazyPipelines},
 };
 use crate::{
     grass::{
@@ -21,6 +23,7 @@ use crate::{
 };
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
+use std::sync::OnceLock;
 
 /// Bytes of a placed blade (`GrassBlade` in `grass_place.wgsl`).
 const BLADE_BYTES: u64 = 32;
@@ -149,21 +152,37 @@ pub struct GrassWork {
     pub scatter_candidates: u64,
 }
 
-/// The grass's compute pipeline and its draw pipelines, compiled by the first frame with grass.
+/// The grass's layouts and pipelines, created by the first frame with grass or a warm-up; each
+/// pipeline compiles on its first use.
 pub(super) struct GrassPipelines {
     place_layout: wgpu::BindGroupLayout,
-    place: wgpu::ComputePipeline,
     /// The thinning's share per list and the re-place's arguments (#365), after the placement.
     resolve_layout: wgpu::BindGroupLayout,
-    resolve: wgpu::ComputePipeline,
+    /// The placement and its resolve.
+    compute: OnceLock<GrassCompute>,
     draw_layout: wgpu::BindGroupLayout,
+    /// The draws' groups: the frame, the lighting and `draw_layout`.
+    draw_pipeline_layout: wgpu::PipelineLayout,
     /// The near and far draws' batches of blades as triangle lists.
     near_indices: wgpu::Buffer,
     far_indices: wgpu::Buffer,
-    /// Near and far. Blades are lit per vertex, through the reference light loop (a vertex has
-    /// no pixel to look its light cluster up by).
-    draws: PerTargets<[wgpu::RenderPipeline; 2]>,
+    /// Near ([`NEAR`]) and far ([`FAR`]) per main-pass targets, compiled on first use or in a
+    /// warm-up, in the background like the main pass's variants (#371). Blades are lit per
+    /// vertex, through the reference light loop (a vertex has no pixel to look its light cluster
+    /// up by).
+    draws: PerTargets<LazyPipelines>,
 }
+
+/// The placement's compute pipelines.
+struct GrassCompute {
+    place: wgpu::ComputePipeline,
+    resolve: wgpu::ComputePipeline,
+}
+
+/// The near blades' draw in a [`Family::Grass`].
+const NEAR: usize = 0;
+/// The far blades'.
+const FAR: usize = 1;
 
 /// `lit.wgsl`'s block between `// <name>-begin` and `// <name>-end`.
 pub(super) fn lit_block(name: &str) -> &'static str {
@@ -228,37 +247,6 @@ impl GrassPipelines {
             label: Some("grass resolve"),
             entries: &[entry(0, write, compute)],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("grass place"),
-            source: wgpu::ShaderSource::Wgsl(place_source().into()),
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("grass place"),
-            bind_group_layouts: &[Some(&place_layout)],
-            immediate_size: 0,
-        });
-        let place = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("grass place"),
-            layout: Some(&layout),
-            module: &module,
-            entry_point: Some("place"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        let resolve = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("grass resolve"),
-            layout: Some(
-                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("grass resolve"),
-                    bind_group_layouts: &[Some(&place_layout), Some(&resolve_layout)],
-                    immediate_size: 0,
-                }),
-            ),
-            module: &module,
-            entry_point: Some("resolve"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
         let draw = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("grass draw"),
@@ -272,95 +260,167 @@ impl GrassPipelines {
                 entry(4, read, wgpu::ShaderStages::VERTEX),
             ],
         });
+        let draw_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("grass"),
+            bind_group_layouts: &[
+                Some(&renderer.frame_layout),
+                Some(&renderer.lighting_layout),
+                Some(&draw_layout),
+            ],
+            immediate_size: 0,
+        });
         Self {
             place_layout,
-            place,
             resolve_layout,
-            resolve,
+            compute: OnceLock::new(),
             draw_layout,
+            draw_pipeline_layout,
             near_indices: index_buffer(device, NEAR_VERTICES, NEAR_BATCH),
             far_indices: index_buffer(device, FAR_VERTICES, FAR_BATCH),
             draws: Default::default(),
         }
     }
 
-    /// The near and far draw pipelines into the main pass's `targets` (#356).
-    fn draws(&self, renderer: &Renderer, targets: MainTargets) -> &[wgpu::RenderPipeline; 2] {
-        self.draws.get(targets, || {
-            let device = &renderer.device;
-            let source = main_source(include_str!("../shaders/lit.wgsl"), targets);
+    /// The placement and its resolve, compiled now if this is their first use.
+    fn compute(&self, device: &wgpu::Device) -> &GrassCompute {
+        self.compute.get_or_init(|| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("grass"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
+                label: Some("grass place"),
+                source: wgpu::ShaderSource::Wgsl(place_source().into()),
             });
-            let groups = [
-                Some(&renderer.frame_layout),
-                Some(&renderer.lighting_layout),
-                Some(&self.draw_layout),
-            ];
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("grass"),
-                bind_group_layouts: &groups,
+                label: Some("grass place"),
+                bind_group_layouts: &[Some(&self.place_layout)],
                 immediate_size: 0,
             });
-            // The blades' colour and, under temporal anti-aliasing, their motion (#356).
-            let mut color_targets = vec![Some(wgpu::ColorTargetState {
-                format: HDR_FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })];
-            if targets.motion {
-                color_targets.push(Some(wgpu::ColorTargetState {
-                    format: super::taa::MOTION_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                }));
-            }
-            let pipeline = |entry: &str| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(entry),
-                    layout: Some(&layout),
-                    vertex: wgpu::VertexState {
-                        module: &module,
-                        entry_point: Some(entry),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        cull_mode: None,
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: DEPTH_FORMAT,
-                        depth_write_enabled: Some(true),
-                        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                        stencil: wgpu::StencilState::default(),
-                        bias: wgpu::DepthBiasState::default(),
+            let place = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("grass place"),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some("place"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let resolve = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("grass resolve"),
+                layout: Some(
+                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("grass resolve"),
+                        bind_group_layouts: &[Some(&self.place_layout), Some(&self.resolve_layout)],
+                        immediate_size: 0,
                     }),
-                    multisample: wgpu::MultisampleState {
-                        count: targets.samples,
-                        ..Default::default()
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &module,
-                        entry_point: Some("grass_fs"),
-                        compilation_options: Default::default(),
-                        targets: &color_targets,
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
-            [pipeline("grass_near_vs"), pipeline("grass_far_vs")]
+                ),
+                module: &module,
+                entry_point: Some("resolve"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            GrassCompute { place, resolve }
         })
     }
+
+    /// The near and far draws into the main pass's `targets` (#356): their module is created
+    /// now if this is the first use of `targets`, and each pipeline compiles on its own first
+    /// use (#371).
+    fn draws(&self, device: &wgpu::Device, targets: MainTargets) -> &LazyPipelines {
+        self.draws.get(targets, || {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("grass"),
+                source: wgpu::ShaderSource::Wgsl(
+                    main_source(include_str!("../shaders/lit.wgsl"), targets).into(),
+                ),
+            });
+            LazyPipelines::new(
+                device,
+                &module,
+                Family::Grass {
+                    layout: self.draw_pipeline_layout.clone(),
+                    targets,
+                },
+            )
+        })
+    }
+}
+
+/// The near ([`NEAR`]) or far ([`FAR`]) blades' draw over `module` (the main pass's for
+/// `targets`), for [`Family::Grass`]: its colour and, under temporal anti-aliasing, its motion
+/// (#356).
+pub(super) fn draw_pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    targets: MainTargets,
+    index: usize,
+) -> wgpu::RenderPipeline {
+    let mut color_targets = vec![Some(wgpu::ColorTargetState {
+        format: HDR_FORMAT,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
+    if targets.motion {
+        color_targets.push(Some(wgpu::ColorTargetState {
+            format: super::taa::MOTION_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        }));
+    }
+    let entry = if index == NEAR {
+        "grass_near_vs"
+    } else {
+        "grass_far_vs"
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: targets.samples,
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("grass_fs"),
+            compilation_options: Default::default(),
+            targets: &color_targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 impl Renderer {
     fn grass_pipelines(&self) -> &GrassPipelines {
         self.grass_pipelines
             .get_or_init(|| GrassPipelines::new(self))
+    }
+
+    /// The grass's near and far draws into `targets`, for `Renderer::warm_up` (#371).
+    pub(super) fn grass_draws(&self, targets: MainTargets) -> &LazyPipelines {
+        self.grass_pipelines().draws(&self.device, targets)
+    }
+
+    /// The grass draws' families created so far.
+    pub(super) fn grass_draw_sets(&self) -> Vec<&LazyPipelines> {
+        self.grass_pipelines
+            .get()
+            .map_or_else(Vec::new, |p| p.draws.built().collect())
     }
 }
 
@@ -519,7 +579,7 @@ impl GrassFrame {
             timestamp_writes: stamps.compute(),
         });
         if self.active() {
-            let p = renderer.grass_pipelines();
+            let p = renderer.grass_pipelines().compute(&renderer.device);
             pass.set_pipeline(&p.place);
             pass.set_bind_group(0, self.place_group.as_ref(), &[]);
             pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
@@ -551,13 +611,17 @@ impl GrassFrame {
         targets: MainTargets,
     ) {
         let p = renderer.grass_pipelines();
-        let pipelines = p.draws(renderer, targets);
+        let pipelines = p.draws(&renderer.device, targets);
         let groups = self.draw_groups.as_ref().expect("prepared");
-        for (k, (pipeline, indices)) in pipelines
-            .iter()
+        for (k, indices) in [NEAR, FAR]
+            .into_iter()
             .zip([&p.near_indices, &p.far_indices])
-            .enumerate()
         {
+            // Left out while it compiles in the background (#322, #371).
+            let Some(pipeline) = pipelines.ready(k, renderer.async_pipelines()) else {
+                pass.left_out();
+                continue;
+            };
             pass.pipeline(pipeline);
             pass.bind_group(2, Some(&groups[k]), &[]);
             pass.index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
@@ -974,24 +1038,24 @@ impl Renderer {
 }
 
 impl Renderer {
-    /// Compiles the grass's placement and blade pipelines into the main pass's `targets` if
-    /// they are not yet (`Warmup::grass`), and the scatter's placement (#368; its draws are its
-    /// materials' lit pipelines); how many it compiled.
-    pub(super) fn warm_up_grass(&self, targets: MainTargets) -> usize {
-        let fresh = self.grass_pipelines.get().is_none();
+    /// Compiles the grass's placement if it is not yet (`Warmup::grass`; its blade draws compile
+    /// with the main pass's variants, `Renderer::grass_draws`, #371), and the scatter's
+    /// placement (#368; its draws are its materials' lit pipelines); how many it compiled.
+    pub(super) fn warm_up_grass(&self) -> usize {
         let p = self.grass_pipelines();
-        let drawn = p.draws.built().count();
-        p.draws(self, targets);
+        let fresh = p.compute.get().is_none();
+        p.compute(&self.device);
         let scattered = self.warm_up_scatter();
-        2 * usize::from(fresh) + 2 * (p.draws.built().count() - drawn) + 2 * usize::from(scattered)
+        2 * usize::from(fresh) + 2 * usize::from(scattered)
     }
 
-    /// How many grass pipelines are compiled: the placement and its resolve (#365), the draws,
-    /// and the scatter's placement and resolve (#368).
+    /// How many grass compute pipelines are compiled: the placement and its resolve (#365), and
+    /// the scatter's (#368). The draws count with the lazily compiled families.
     pub(super) fn grass_compiled(&self) -> usize {
-        self.grass_pipelines
-            .get()
-            .map_or(0, |p| 2 + 2 * p.draws.built().count())
-            + self.scatter_compiled()
+        2 * usize::from(
+            self.grass_pipelines
+                .get()
+                .is_some_and(|p| p.compute.get().is_some()),
+        ) + self.scatter_compiled()
     }
 }

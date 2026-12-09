@@ -81,6 +81,10 @@ resolve, so it averages their per-pixel offsets too.
   reflections' occlusion boxes) and every pass that reads the main pass's depth (water, soft
   particles, light shafts, ambient occlusion from the main pass's depth) comes in a single-sampled
   variant, compiled on first use. TAA works over either; see [MSAA](#msaa-taa-replaces-it).
+- **Warm-up (#245, #371).** `Renderer::warm_up` compiles for the viewport's targets: set MSAA and
+  TAA before it. The resolve, the sharpening (only where it sharpens) and the grass blades compile
+  with the main pass's variants, on the pipeline workers or in the background; see
+  [startup](#startup-371).
 - **Alpha-to-coverage (#276).** Without MSAA there are no samples to cover: alpha-to-coverage
   materials cut out stochastically, keeping a fragment with the probability its coverage would
   have had against a noise that moves every frame, so the history averages their edges.
@@ -199,6 +203,108 @@ was contaminated was repeated). The resolve itself (`taa` in `pass_labels()`) ta
 at 1080p on every pose; the opaque part without MSAA saves that and more, except under the
 canopy, where the main pass is light (+0.06 to +0.08 ms).
 
+## Startup (#371)
+
+Turning TAA on lengthened the consumers' startup: worldgen's native warm-up took 8.1 s against
+4.7 s with MSAA and its WebGPU flight started 3–11 s later, once after a 4.0 s frame
+(worldgen#174); mmorpg's warm-up took 2.3–3.6 s more with an empty driver cache (mmorpg#1808).
+Measured here, each run with an empty NVIDIA shader cache (RTX 3060 Ti, driver 595, under the GPU
+lease, machine at load 5–34 from other agents):
+
+**Shaders.** TAA's main pass has a module of its own (the lit, water and grass entry points with
+motion vectors, 198 KB of WGSL against MSAA's 193 KB, parsed in 15–25 ms natively and 57–93 ms in
+Chromium), and each of its shaders compiles in about the time MSAA's does. A plain wgpu or
+WebGPU page compiling one entry point at a time, the fastest of two or three runs in ms (Firefox
+one run):
+
+| Entry point | native MSAA | native TAA | Chromium MSAA | Chromium TAA | Firefox MSAA | Firefox TAA |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| opaque (`lit_fs`; `lit_motion_fs`) | 2 762 | 1 696 | 1 648 | 1 816 | 2 712 | 1 540 |
+| masked (`lit_masked_fs`) | 1 350 | 1 386 | 1 685 | 2 069 | 4 681 | 1 350 |
+| water (`water_fs`) | – | – | 1 419 | 1 643 | 3 669 | 888 |
+| grass (`grass_near_vs`, `grass_fs`) | 574 | 570 | 863 | 1 209 | 1 561 | 737 |
+
+Taking the mip bias or the motion vectors out of the opaque shader changed its compile time within
+the noise. The driver keeps compiled shaders by their code: the same entry point for one
+sample right after four compiled in 131–178 ms in Chromium and 5 ms in Firefox instead of
+1.6–3.1 s, while TAA's version of it (mip bias, moving dither, motion) compiles anew.
+
+**Where the time went.**
+- TAA's resolve and sharpening compiled on the calling thread, and in the browser synchronously in
+  the GPU process, the sharpening even at strength 0: they held up the first frame.
+- The grass blades' draws (with motion vectors under TAA) compiled on the calling thread in
+  `warm_up` and synchronously in the browser even with `set_async_pipelines`: seconds of frozen
+  page, MSAA or TAA, the 4.0 s frame of worldgen's flight.
+- A game that warms up before it switches to TAA (mmorpg) compiles the main pass twice: nothing of
+  the 4× MSAA set is drawn under TAA.
+- worldgen's native 4× did not reproduce with an empty cache per run: its runs shared a driver cache
+  that held main's shaders, on a machine whose other rounds ran 3× slower.
+
+**What changed.** The resolve, the sharpening (only for a viewport that sharpens) and the grass
+blades' near and far draws are lazily compiled families like the main pass's variants: `warm_up`
+hands them to the pipeline workers natively, and with `set_async_pipelines` they compile in the
+background (in the browser with `createRenderPipelineAsync`). A frame whose resolve is not ready
+shows the main pass's frame unresolved (`EncodeWork::compiling` counts it), and the history starts
+at the first frame that resolves; without background compiles nothing changes. The grass's
+placement (compute) still compiles on the calling thread. `warm_up` compiles for the viewport's
+targets, so set MSAA and TAA first.
+
+**`examples/first_draws`** (#335, now with a patch of grass coming into view with the kit;
+`--aa taa`, `?aa=taa`), main's engine (before) against this one (after), each run a fresh process
+or browser profile, alternated over three rounds, ranges in ms. Native, a frame is `prepare` to the
+GPU finishing it:
+
+| | MSAA before | MSAA after | TAA before | TAA after |
+| --- | ---: | ---: | ---: | ---: |
+| first frame, compiled on draw | 3 708–4 007 | 3 776–4 304 | 4 230–5 725 | 3 861–4 431 |
+| the kit's frame, compiled on draw | 18 917–21 864 | 18 852–20 251 | 17 120–17 956 | 15 892–17 610 |
+| `warm_up`, waiting (100–102 variants) | 9 443–10 711 | 9 264–12 781 | 8 373–12 983 | 9 966–14 707 |
+| `warm_up`, background compiles | 3 853–5 134 | 778–1 014 | 4 242–8 714 | 1 242–2 946 |
+| the kit drawn whole after, background | 3 625–7 521 | 8 754–15 744 | 4 882–7 082 | 8 633–11 753 |
+
+One MSAA before run's background warm-up took 279 s and never drew the kit, and one TAA after run's
+kit took 58 s, both at load peaks. In a second alternated set the background warm-up returned after
+0.98–1.46 s (MSAA) and 0.90–1.39 s (TAA), almost all of it the grass placement compiling beside
+the workers. The background warm-up now returns at once, so the kit, compiled by the workers
+alone, completes later after its reveal and about as soon after the start.
+
+In the browser (Chromium 159 and Firefox 159 in fresh profiles, `scripts/web-first-draws.sh`), a
+frame is the time between animation frames; frame 2 holds what the first frame compiles
+synchronously in the GPU process:
+
+| Chromium | MSAA before | MSAA after | TAA before | TAA after |
+| --- | ---: | ---: | ---: | ---: |
+| frame 2, compiled on draw | 2 777–3 154 | 2 877–3 067 | 3 406–3 659 | 2 877–3 194 |
+| the kit's longest frame, compiled on draw | 13 248–14 260 | 12 212–12 877 | 7 466–9 380 | 6 810–8 940 |
+| frame 2, background warm-up | 2 460–2 895 | 864–1 118 | 2 751–4 052 | 941–1 009 |
+| the kit drawn whole after, background warm-up | 3 178–3 702 | 3 994–5 836 | 1 894–3 615 | 3 814–4 477 |
+
+| Firefox | MSAA before | MSAA after | TAA before | TAA after |
+| --- | ---: | ---: | ---: | ---: |
+| frame 2, compiled on draw | 1 464–2 918 | 1 420–2 164 | 1 632–6 249 | 1 580–1 782 |
+| the kit's longest frame, compiled on draw | 6 642–15 960 | 6 711–14 580 | 5 717–19 741 | 5 869–7 241 |
+| frame 2, background warm-up | 7 005–24 497 | 6 021–6 568 | 7 078–20 624 | 4 644–5 111 |
+
+Compiled on draw, TAA's kit stalls twice in Chromium (3.1–4.1 s, then the rest) where MSAA's
+stalls once. Firefox holds frames while it compiles in the background (frames of 0.5–2.4 s until
+the kit's variants are done, MSAA and TAA alike), and one TAA run before did not finish within
+400 s; its kit was compiled before it came into view. A first Chromium set (frame 2 of the
+background warm-up 3 825–5 001 ms before, 1 274–1 679 ms after) shared the GPU with another
+agent's render and is not quoted above.
+
+`shooter_frame --startup [--warm-up] [--taa]` (natively, the shooter's first fixture, water coming
+into view at frame 61, three alternated rounds at load 8–9; pipelines compiled in parentheses):
+
+| | MSAA before | MSAA after | TAA before | TAA after |
+| --- | ---: | ---: | ---: | ---: |
+| `warm_up` | 1 266–1 502 (7) | 1 295–1 333 (7) | 1 312–2 208 (9) | 1 363–1 458 (8) |
+| startup to the first frame, warmed up | 1 649–1 923 | 1 706–1 741 | 1 699–2 704 | 1 753–1 861 |
+| startup to the first frame, compiled on draw | 2 647–3 996 | 2 840–4 693 | 2 880–4 791 | 2 893–3 128 |
+| water's first frame, compiled on draw | 831–1 876 | 871–903 | 863–2 356 | 843–891 |
+
+With TAA every row is now within about 10 % of MSAA's (the alternated rounds' means within
+1–6 %), and in the browser the long first frame of a background warm-up is a third of what it was,
+MSAA or TAA.
 
 ## Stills
 
@@ -225,3 +331,7 @@ mode), TAA settled for 128 frames:
 - **Upscaling** (TAAU): the resolve runs at the render size.
 - **Ambient occlusion's noise** rotated per frame, which TAA would average.
 - **Motion vectors of blended draws, water and particles**: the reactive mask stands in for them.
+- **Startup, MSAA or TAA (#371):** the grass's placement and the sky are compute pipelines and
+  still compile on the calling thread in `warm_up` (about 1 s beside the busy workers natively);
+  and the workers start a family's variants that share a shader (the water's four faces) at once,
+  each compiling it in full, where one after the other would take the driver's cache.
