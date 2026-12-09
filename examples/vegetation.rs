@@ -13,7 +13,7 @@
 //!   crown hulls.
 //!
 //! ```text
-//! bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow surface-detail
+//! bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow surface-detail greyhaven-forest-floor river-stones
 //! cargo run --release --example vegetation                       # stills, both modes
 //! cargo run --release --example vegetation -- --time             # + GPU and CPU timing per pose
 //! cargo run --release --example vegetation -- --record meadow    # wind frames (after)
@@ -22,6 +22,8 @@
 //! cargo run --release --example vegetation -- --quality medium   # a profile's grass view
 //! cargo run --release --example vegetation -- --max-blades 60000 # lists thinned over a cap (#365)
 //! cargo run --release --example vegetation -- --no-crown --no-proxies   # after, without #342
+//! cargo run --release --example vegetation -- --no-scatter         # after, without the scatter (#368)
+//! cargo run --release --example vegetation -- --no-patches         # before, without its meadow patches
 //! ```
 //!
 //! Writes `target/vegetation/<pose>.<mode>.png` and `target/vegetation/report.json`. Evidence,
@@ -1085,6 +1087,11 @@ fn main() {
     if !scattered {
         suffix += ".no-scatter";
     }
+    // The before mode without its meadow patches, to time what the scatter replaces (#368).
+    let patches = !flag("--no-patches");
+    if !patches {
+        suffix += ".no-patches";
+    }
     let mut report = Vec::new();
 
     if flag("--maps") {
@@ -1164,7 +1171,7 @@ fn main() {
         }
         for &mode in &modes {
             configure(&mut viewport, mode, view, true);
-            let instances = bench.instances(mode, pose.eye);
+            let instances = bench.instances_with(mode, pose.eye, patches);
             let s = scene(&pose, 1.5);
             // A new pose is a camera cut; temporal anti-aliasing settles at it (#356).
             viewport.reset_temporal_history();

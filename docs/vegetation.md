@@ -551,6 +551,82 @@ ones covering what the dropped ones left bare; the close and forest-edge grass 0
 less). A viewport holds 6 KB more (the bins and the re-place's arguments). So a consumer can
 size `max_blades` as a budget: worldgen's view can return to the default cap.
 
+### Scatter through the grass (#368)
+
+worldgen#168's review found the fuller sward uniform, "like a lawn": kodiakwhale's and Ghost of
+Tsushima's meadows carry flowers, ferns and stones through the grass. The consumers placed small
+plants as the meadow kit's card patches on a jittered 1.6 m lattice, with a hard LOD switch at
+40 m and a dead stop at 60 m (the before mode). Now the grass field scatters them
+([API](consumer-integration.md#scatter-through-the-grass-368)):
+
+- **Placement** (`grass_scatter.wgsl`, CPU reference `grass::scatter`). Each `ScatterSpecies`
+  has its own nested lattice of cells `1/√density` on a side, five levels with a rank per
+  candidate as the blades have, read in the same compute pass from the same jobs: per visible
+  8 m square, species and level, a square evaluating only the levels its nearest point can keep.
+  Its coverage is one of four scatter channels of the tiles (`GrassTile::scatter`) times its
+  share of it (`coverage`: three flowers sharing a meadow channel each grow in their own). Coverage
+  picks drifts, not plants: Voronoi drifts (`drift_size`) with a rank each, grown from their
+  centres by #340's `clump_cover`, so a meadow's red flowers come in drifts with plain grass
+  between. A species may follow a grass species' lush clumps (`grass`, `lushness`): its plants
+  are kept by that grass's kept share there (edge noise, clump cover, tuft) times twice a smooth
+  step of its clump's height trait, none in the shortest fifth of clumps, twice the mean in the
+  tallest. Nothing depends on tiles.
+- **Distance.** Within `near` every plant grows; beyond it the share falls with the distance
+  squared, and over the last quarter of `distance` (at most the view's) it goes to nothing. A
+  kept plant dithers in over the last tenth of the distance that keeps it (`Appearance::fade`,
+  #277), so the thinning does not pop and there is no dead stop; nearer than 0.89 of that
+  distance it is whole (the falloff is not capped at 1 within `near` for this, so near plants are
+  never dithered). Under temporal anti-aliasing the dither averages to a fade.
+- **Placement of each plant.** From its cell's hashes: a turn, the ground's normal by `align`
+  (0 upright flowers, 0.9 stones), a lean of up to `tilt`, a scale, a sink along its up axis and a
+  tint (brightness per plant, warmth per drift). Its level by distance (`ScatterLevel::distance`),
+  cross-fading over the last tenth before a switch: the outgoing level at `v (1 − b)`, the
+  incoming at the complementary `−v b`, covering the plant's share of pixels once.
+- **Draws.** A kept plant inside the frustum writes an instance row (the lit pass's layout: model
+  and normal matrices, tint, the fade's 16 bits, the mesh's tangents) for each part of its level
+  (and the next while they cross-fade), and appends its index to that part's list, counting it
+  into the list's indexed indirect draw (the part's mesh, first index and base vertex from the
+  mesh pool). The main pass draws each list through the lit pipelines of its material, masked (a
+  placement may be dithering): its depth into the masked depth prepass (#327) with the scene's,
+  its shading with theirs; under temporal anti-aliasing with its motion vectors (#356; a plant
+  stands still, its wind moves in the vertex stage). Each list binds a frame group of its own whose
+  instances are the scatter's rows and whose visible indices are the list's run, so a list needs
+  no `first_instance` and the browsers' WebGPU without `indirect-first-instance` draws it too.
+- **Shading.** The kit's materials as they are: the forest-floor and meadow kits' masked atlases
+  take the foliage card treatment (translucency, card fade, back faces lit alike) in a grass-like
+  `FoliageWind` (the grass's gusts), keeping their cut-out. On the forest-edge pose the scatter
+  costs 0.42 ms so; with alpha-to-coverage it cost 0.72 (0.57 without translucency), for edges a
+  few pixels long, and with the kit materials untouched 0.34 (fastest of two or three alternated
+  rounds under the lease). The river stones stay opaque.
+- **Over the cap** (`GrassView::max_scatter`, 32 768 instances at `HIGH`, 16 384 and 8 192 at
+  `MEDIUM` and `LOW`): #365's thinning for one list of all the scatter's rows: the placement counts
+  each plant's rows by the share that would still keep it, a one-workgroup resolve picks the
+  share that fits, the next frame keeps it and a frame that ran out of room is placed again at
+  once. Every species keeps the same share.
+
+The benchmark's species (`examples/vegetation/scatter.rs`): the meadow kit's four flower
+patches (yellow, white and mixed at 1.6 a square metre on 30 % of the meadow channel each, red at
+1.3 on 20 %; 1.0–1.35× scale; following the meadow grass's lush clumps; levels to 22 and 60 m,
+full density within 30 m); the forest-floor kit's fern, large fern, bracken, bluebells, wood
+anemones, mushrooms and leaf litter on the woodland floor; the river-stones kit's two pebble beds,
+a pebble bar and its smallest boulder on stony ground. The coverage comes from worldgen's fields
+on the benchmark's side (`valley::scatter_channels`), since worldgen's `grass_species` has no
+scatter species yet (worldgen#173): flowers where the meadow grows in the open, the woodland
+floor under the crowns' shade, stones on thin soil and within 3.5 m of water.
+
+Without (left) and with the scatter (right), the lower 70 % of each frame at half resolution,
+then a quarter of the frame at full resolution:
+
+![meadow](vegetation/scatter-meadow.jpg)
+![meadow, detail](vegetation/scatter-meadow-detail.jpg)
+![close](vegetation/scatter-close.jpg)
+![game camera](vegetation/scatter-game.jpg)
+![game camera, detail](vegetation/scatter-game-detail.jpg)
+![woodland](vegetation/scatter-woodland.jpg)
+![woodland, detail](vegetation/scatter-woodland-detail.jpg)
+
+COST_TABLE
+
 ## WebGL 2 (three-lighting, #304)
 
 WebGL 2 has no compute shaders, so three-lighting's `GrassField` splits the placement in two

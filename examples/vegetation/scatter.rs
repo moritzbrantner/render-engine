@@ -164,7 +164,7 @@ const PIECES: &[Piece] = &[
 /// A kit piece's material as the scatter draws it: cut-out cards take the engine's foliage card
 /// treatment (translucency, card fade, back faces lit alike) in a grass-like wind `height` tall,
 /// but keep the cut-out the kit declares (`MASK`): alpha-to-coverage cost the forest-edge pose
-/// 0.15 ms more for edges a few pixels long. `None` for stones, drawn as the kit declares.
+/// 0.3 ms more for edges a few pixels long. `None` for stones, drawn as the kit declares.
 fn material(m: &StandardMaterial, height: f32) -> Option<StandardMaterial> {
     matches!(
         m.alpha_mode,

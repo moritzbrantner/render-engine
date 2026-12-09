@@ -288,10 +288,10 @@ impl Valley {
 }
 
 /// The scatter's coverage (#368), from worldgen's fields on the consumer's side (worldgen's
-/// `grass_species` has no scatter species yet): channel 0 meadow flowers, where the sun-loving
-/// meadow grows in the open; channel 1 the woodland floor (ferns, bracken, woodland flowers,
-/// mushrooms and litter), under the crowns' shade; channel 2 stony ground, on thin soil and along
-/// the water's edge. None in water.
+/// `grass_species` has no scatter species yet, worldgen#173): channel 0 meadow flowers, where the
+/// sun-loving meadow grows in the open; channel 1 the woodland floor (ferns, bracken, woodland
+/// flowers, mushrooms and litter), under the crowns' shade; channel 2 stony ground, on thin soil
+/// and along the water's edge. None in water.
 fn scatter_channels(
     columns: usize,
     rows: usize,
