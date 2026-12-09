@@ -1463,11 +1463,13 @@ gltf.scene.traverse((o) => {
 (`KHR_materials_unlit`) the way Bevy's glTF loader does; the loader's textures keep their glTF
 samplers, and KTX2 textures keep their own mip chains. Normal maps need MikkTSpace tangents: use
 the file's `TANGENT`, or generate them as the engine does (`computeMikkTSpaceTangents` from
-`three/addons/utils/BufferGeometryUtils.js`). `textureFromData` uploads RGBA8 texels with an
-explicit mip chain and sampler, as the engine's `TextureData` does. Each texture reads its glTF
-`texCoord` (`TEXCOORD_1` as three's `uv1`, #337), and a material whose `extras` state
-`normalMapSpace: 'object'` gets an object-space normal map. Not mapped: `normalTexture.scale`,
-texture transforms and the physical extensions, which the engine does not cover either.
+`three/addons/utils/BufferGeometryUtils.js`, with its default `negateSign: true`): both give
+glTF's and Bevy's bitangent sign (#355), so imported tangents are used as they are.
+`textureFromData` uploads RGBA8 texels with an explicit mip chain and sampler, as the engine's
+`TextureData` does. Each texture reads its glTF `texCoord` (`TEXCOORD_1` as three's `uv1`,
+#337), and a material whose `extras` state `normalMapSpace: 'object'` gets an object-space
+normal map. Not mapped: `normalTexture.scale`, texture transforms and the physical extensions,
+which the engine does not cover either.
 
 ### Instanced meshes, other materials and a page background (web)
 

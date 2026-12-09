@@ -24,8 +24,8 @@ pub struct MeshData {
     /// vertex stream (8 bytes a vertex) and pipelines; without it, the default, it costs nothing
     /// and `Uv1` reads `TEXCOORD_0`. Not on compact meshes.
     pub uvs_1: Vec<Vec2>,
-    /// `TANGENT`: xyz tangent, w the bitangent sign (MikkTSpace). Needed by normal maps; see
-    /// [`MeshData::generate_tangents`].
+    /// `TANGENT`: xyz tangent, w glTF's bitangent sign (`B = w · N × T`, towards decreasing
+    /// v). Needed by normal maps; see [`MeshData::generate_tangents`].
     pub tangents: Vec<Vec4>,
     /// `COLOR_0`: linear RGBA multiplied into the material's base colour (Bevy
     /// `ATTRIBUTE_COLOR`).
@@ -266,18 +266,26 @@ mod tests {
     fn tangents_follow_the_u_direction() {
         let mut g = MeshData::shape(Shape::Plane(Vec2::splat(2.0)));
         assert_eq!(g.generate_tangents(), Err(TangentError::NoUvs));
-        // u along +X, v along +Z.
-        g.uvs = g
-            .positions
-            .iter()
-            .map(|p| Vec2::new(p.x, p.z) * 0.5 + 0.5)
-            .collect();
-        g.generate_tangents().unwrap();
-        for t in &g.tangents {
-            assert!((t.truncate() - Vec3::X).length() < 1e-5, "tangent {t}");
-            // glTF's (and Bevy's) sign (#355): with N = +Y and v growing along +Z, the bitangent
-            // w · (N × T) = −Z points towards decreasing v, the image's up (the map's +Y).
-            assert_eq!(t.w, 1.0, "tangent {t}");
+        // u along +X (then mirrored, along −X), v along +Z.
+        for sign in [1.0, -1.0] {
+            g.uvs = g
+                .positions
+                .iter()
+                .map(|p| Vec2::new(sign * p.x, p.z) * 0.5 + 0.5)
+                .collect();
+            g.generate_tangents().unwrap();
+            for (t, n) in g.tangents.iter().zip(&g.normals) {
+                assert!(
+                    (t.truncate() - sign * Vec3::X).length() < 1e-5,
+                    "tangent {t}"
+                );
+                // glTF's (and Bevy's) sign (#355): with N = +Y and v growing along +Z, the
+                // bitangent w · (N × T) = −Z points towards decreasing v, the image's up (the
+                // map's +Y), on ordinary and mirrored UVs alike.
+                assert_eq!(t.w, sign, "tangent {t}");
+                let b = t.w * n.cross(t.truncate());
+                assert!((b - Vec3::NEG_Z).length() < 1e-5, "bitangent {b}");
+            }
         }
     }
 }

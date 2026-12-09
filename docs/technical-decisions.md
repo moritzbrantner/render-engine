@@ -156,15 +156,18 @@ upgrade that changes a default shows up as a deliberate scenario change:
   colour, normal, metallic-roughness, occlusion and emissive textures, alpha mode, double-sided,
   `COLOR_0`, MikkTSpace tangents through the same `bevy_mikktspace` crate when a normal map needs
   them) and gives both sides the same vertex attributes, texels, box-filtered mip chains and
-  samplers. Bevy gets `Mesh`, `Image` and `StandardMaterial` assets built from that data
-  rather than `bevy_gltf`'s scene spawner, which keeps the translation field by field like
-  every other scenario. The props use alpha mask (in the main and the shadow pass), a blended
-  sphere and a mirrored instance. render-engine ports `pbr_input_from_standard_material`,
-  `apply_normal_mapping`, `alpha_discard` and `prepass_alpha_discard`. It normalises normals
-  and tangents per vertex and leaves the interpolated normal unnormalised for the shadow
-  biases, as Bevy does. Mirrored instances get a clockwise pipeline instead of Bevy's
-  `winding_corrected_front_facing`; for double-sided materials the two agree, and single-sided
-  mirrored meshes keep their outside faces. `procedural_materials` and
+  samplers, but for generated tangents: Bevy generates its own from the same geometry and UVs
+  (`Assets::generated_tangents`, #355), so the engine's generator is checked against Bevy's;
+  authored tangents pass through unchanged. Bevy gets `Mesh`, `Image` and `StandardMaterial`
+  assets built from that data rather than `bevy_gltf`'s scene spawner, which keeps the
+  translation field by field like every other scenario. The props use alpha mask (in the main
+  and the shadow pass), a blended sphere and a mirrored instance. render-engine ports
+  `pbr_input_from_standard_material`, `apply_normal_mapping`, `alpha_discard` and
+  `prepass_alpha_discard`. It normalises normals and tangents per vertex and leaves the
+  interpolated normal unnormalised for the shadow biases, as Bevy does. Mirrored instances get a
+  clockwise pipeline instead of Bevy's `winding_corrected_front_facing`; for double-sided
+  materials the two agree, and single-sided mirrored meshes keep their outside faces.
+  `procedural_materials` and
   `procedural_materials_low_sun` ([#210](https://github.com/moritzbrantner/render-engine/issues/210))
   load asset-tooling's procedural PBR materials the same way: a material board
   (`assets/materials/`) whose base colour, normal and ORM maps are the pinned kit's own mip level
@@ -175,7 +178,10 @@ upgrade that changes a default shows up as a deliberate scenario change:
   ([#337](https://github.com/moritzbrantner/render-engine/issues/337)) gives masonry blocks
   `Mesh::ATTRIBUTE_UV_1`, the rock's colour and ORM tiling on the first set and a tangent-space
   normal map and occlusion baked onto the second (`normal_map_channel` and `occlusion_channel`
-  `UvChannel::Uv1`), its tangents from the first UVs as Bevy's;
+  `UvChannel::Uv1`), its tangents from the first UVs as Bevy's; `tangent_handedness` (#355)
+  lays planes with ordinary and mirrored UVs, generated and authored tangents each, under a sun
+  that lights a normal map tilted towards its +Y (decreasing v) and darkens it tilted the other
+  way;
 - time-of-day sky: an `Atmosphere::earth` with `ScatteringMedium::earth(256, 256)` (placed by
   Bevy's hook 6 360 km below the origin), `AtmosphereSettings::default()` (LUT mode) and an
   `AtmosphereEnvironmentMapLight` (128², intensity 1) on the camera, a `SunDisk` on each

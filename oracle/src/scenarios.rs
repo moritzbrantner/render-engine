@@ -128,6 +128,7 @@ pub fn all() -> Vec<Scenario> {
     all.extend(procedural_materials());
     all.push(anisotropic_ground());
     all.push(baked_maps_uv1());
+    all.push(tangent_handedness());
     all.push(skinned_figure());
     all.extend(sky_day_cycle());
     all.push(hud_overlay());
@@ -590,10 +591,9 @@ pub fn anisotropic_ground() -> Scenario {
         .iter()
         .map(|p| Vec2::new(p.x, p.z))
         .collect();
-    ground.generate_tangents().expect("ground tangents");
-    assets.meshes.push(ground);
+    let ground = assets.add_generated_mesh(ground);
     let objects = vec![MeshInstance {
-        geometry: Geometry::Mesh(assets.meshes.len() - 1),
+        geometry: Geometry::Mesh(ground),
         translation: Vec3::ZERO,
         rotation: Quat::IDENTITY,
         scale: Vec3::ONE,
@@ -693,9 +693,9 @@ pub fn baked_maps_uv1() -> Scenario {
         (Vec3::splat(0.8), Vec3::new(1.05, 0.4, 0.25), -30.0),
         (Vec3::new(0.5, 1.6, 0.5), Vec3::new(0.35, 0.8, -1.45), 40.0),
     ] {
-        assets.meshes.push(baked_block(size));
+        let mesh = assets.add_generated_mesh(baked_block(size));
         objects.push(MeshInstance {
-            geometry: Geometry::Mesh(assets.meshes.len() - 1),
+            geometry: Geometry::Mesh(mesh),
             translation: at,
             rotation: Quat::from_rotation_y(f32::to_radians(turn)),
             scale: Vec3::ONE,
@@ -756,8 +756,8 @@ fn baked_cell(face: usize) -> (Vec2, Vec2) {
 }
 
 /// A box of full side lengths `size` with a quad per face (outward normals, as `Shape::Cuboid`'s):
-/// first UVs in metres along the face, second UVs over its [`baked_cell`] the same way round, and
-/// MikkTSpace tangents from the first.
+/// first UVs in metres along the face and second UVs over its [`baked_cell`] the same way round
+/// (the caller generates tangents from the first).
 fn baked_block(size: Vec3) -> render_engine::mesh::MeshData {
     let mut mesh = render_engine::mesh::MeshData::default();
     let h = size * 0.5;
@@ -785,12 +785,11 @@ fn baked_block(size: Vec3) -> render_engine::mesh::MeshData {
         mesh.indices
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
-    mesh.generate_tangents().expect("block tangents");
     mesh
 }
 
 /// [`baked_block`]'s maps on its second UVs, `size` texels square, RGBA8: a tangent-space normal
-/// map (OpenGL, +Y along the second UVs' v as along the first's) and an occlusion map (R),
+/// map (glTF, +Y towards decreasing v in both UV sets) and an occlusion map (R),
 /// computed from a height field per face: a chamfer 8 % of the face wide along its edges and three
 /// round dents. Outside a cell the nearest texel of its face repeats.
 fn baked_block_maps(size: u32) -> (Vec<u8>, Vec<u8>) {
@@ -822,7 +821,7 @@ fn baked_block_maps(size: u32) -> (Vec<u8>, Vec<u8>) {
             let dx = (depth(p + Vec2::X * e) - depth(p - Vec2::X * e)) / (2.0 * e);
             let dy = (depth(p + Vec2::Y * e) - depth(p - Vec2::Y * e)) / (2.0 * e);
             // The surface is −depth: its normal leans down the slope, away from the deeper side.
-            let n = Vec3::new(dx, dy, 1.0).normalize() * 0.5 + Vec3::splat(0.5);
+            let n = Vec3::new(dx, -dy, 1.0).normalize() * 0.5 + Vec3::splat(0.5);
             normal.extend((n * 255.0).round().to_array().map(|c| c as u8));
             normal.push(255);
             let ao = (1.0 - 3.0 * depth(p)).clamp(0.3, 1.0);
@@ -831,6 +830,85 @@ fn baked_block_maps(size: u32) -> (Vec<u8>, Vec<u8>) {
         }
     }
     (normal, occlusion)
+}
+
+/// Ordinary and mirrored UVs (#355), generated tangents beside authored glTF tangents.
+/// A normal map tilts towards +green, so the sign error reverses the response to the sun.
+pub fn tangent_handedness() -> Scenario {
+    let mut assets = Assets::default();
+    let rgba = vec![128, 218, 218, 255];
+    let normal = assets.add_rgba(1, 1, rgba, false, Sampler::default());
+    let material = Material {
+        base_color: Vec3::splat(0.5),
+        perceptual_roughness: 1.0,
+        normal_map_texture: Some(normal),
+        ..Material::default()
+    };
+    let mut objects = Vec::new();
+    for sign in [1.0, -1.0] {
+        let mut plane = render_engine::mesh::MeshData::shape(Shape::Plane(Vec2::splat(1.4)));
+        plane.uvs = plane
+            .positions
+            .iter()
+            .map(|p| Vec2::new(sign * p.x, p.z) / 1.4 + 0.5)
+            .collect();
+        let generated = assets.add_generated_mesh(plane.clone());
+        // Analytic glTF tangent for this UV orientation, independent of the generator.
+        plane.tangents = vec![(sign * Vec3::X).extend(sign); plane.positions.len()];
+        let authored = assets.meshes.len();
+        assets.meshes.push(plane);
+        for (mesh, x) in [(generated, -0.8), (authored, 0.8)] {
+            objects.push(MeshInstance {
+                geometry: Geometry::Mesh(mesh),
+                translation: Vec3::new(x, 0.0, sign * 0.8),
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+                material,
+                skin: None,
+            });
+        }
+    }
+    let scene = Scene {
+        camera: Camera {
+            eye: Vec3::new(0.0, 4.0, 3.0),
+            target: Vec3::ZERO,
+            fov_y: 45f32.to_radians(),
+            near: 0.1,
+            ev100: 12.0,
+            shadow_filter: ShadowFilter::Gaussian,
+            tonemapping: Tonemapping::AcesFitted,
+        },
+        clear_color: Vec3::splat(0.05),
+        sun: Some(Sun {
+            direction: Vec3::new(0.0, -0.6, 0.8),
+            color: Vec3::ONE,
+            illuminance: 20_000.0,
+            shadows: None,
+        }),
+        ambient: Ambient {
+            color: Vec3::ONE,
+            brightness: 100.0,
+        },
+        point_lights: Vec::new(),
+        spot_lights: Vec::new(),
+        shadow_maps: ShadowMapSizes::default(),
+        environment: None,
+        fog: None,
+        overlay: Vec::new(),
+        time: 0.0,
+        moon: None,
+        sky: None,
+    };
+    Scenario {
+        name: "tangent_handedness",
+        capability: "glTF tangent handedness on ordinary and mirrored UVs",
+        feature: Feature::TexturedProps,
+        width: 640,
+        height: 480,
+        scene,
+        objects,
+        assets,
+    }
 }
 
 /// A dusk courtyard under low ambient light: a shadow-casting lantern hanging among PBR boxes, a
