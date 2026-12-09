@@ -35,6 +35,7 @@ mod prepare;
 mod projection;
 mod reflection;
 mod retained;
+mod scatter;
 mod shafts;
 mod ssao;
 mod stagger;
@@ -58,6 +59,9 @@ pub(crate) use pipelines::WATER_VOLUME_SOURCE;
 #[cfg(test)]
 pub(crate) use projection::perspective_infinite_reverse;
 pub use projection::{Cascade, look_at};
+pub use scatter::ScatterCounts;
+#[doc(hidden)]
+pub use scatter::ScatterRow;
 pub use ssao::{
     AmbientOcclusion, AmbientOcclusionDepth, AmbientOcclusionQuality, AmbientOcclusionUnsupported,
     MAIN_PASS_DEPTH_TOLERANCE,
@@ -163,6 +167,7 @@ pub struct Renderer {
     shafts_pipelines: [std::sync::OnceLock<shafts::ShaftsPipelines>; 2],
     /// The grass placement and blade pipelines, compiled by the first frame with grass (#298).
     grass_pipelines: std::sync::OnceLock<grass::GrassPipelines>,
+    scatter_pipelines: std::sync::OnceLock<scatter::ScatterPipelines>,
     /// The mist grid's compute pipeline, compiled by the first frame that fills one (#301).
     mist_grid_pipeline: std::sync::OnceLock<mist_grid::MistGridPipeline>,
     /// A 1² texture bound in the frame group while a viewport has no mist grid, and the grid's

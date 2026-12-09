@@ -114,6 +114,10 @@ On WebGL 2, three-lighting's `GrassField` draws the same blades ([below](#webgl-
   one-workgroup pass picks the share that fits, and the next frame places at it; a list that
   still runs out of room is placed again at once. WebGL 2 thins its lists the same way
   (`GrassWork.thin`).
+- **Scatter** (#368, [below](#scatter-through-the-grass-368)). Small kit meshes (flowers, ferns,
+  pebbles, mushrooms, litter) placed by the same compute pass on the same kind of nested lattice,
+  per `ScatterSpecies` by the tiles' scatter channels, and drawn as instances of their kit meshes
+  through their own materials.
 
 Presets: `GrassSpecies::{MEADOW, SHORT, TALL_DRY}`; `GrassView::{HIGH, MEDIUM, LOW}` (120, 90 and
 60 m; full density within 12, 9 and 6 m; 100, 70 and 45 % of the blades). Like other vegetation
@@ -136,6 +140,19 @@ density, the view is the game's choice; the quality profiles leave it alone.
 - `grass::tests`: ranks keep exactly the threshold share; skipped levels keep nothing; one 32 m
   tile and four 16 m tiles give the same blades; farther ground keeps a subset; clearings stay
   clear; roots lie on the triangulated ground.
+- `tests/grass_scatter.rs` (#368): the GPU writes the instances the CPU reference
+  (`grass::scatter`) keeps, list by list, each at the reference's model matrix (within 2·10⁻⁴)
+  and fade (within 2·10⁻³), from above and from beside at `MEDIUM` (the distance's thinning, the
+  dither fades and the levels' cross-fades; every list drawing), within 3 per mille; the plants
+  draw, a still view renders byte-identically, the wind moves them, and under temporal
+  anti-aliasing's jittered frustum six frames keep the same plants (but those at the frame's
+  edges); over a cap of a third of the instances the plants are the reference's at that share,
+  each quadrant keeping its share within 12 %, three frames byte-identical; grass whose tiles have
+  no scatter coverage renders byte-identically and lists the same passes.
+  `grass::scatter::tests`: one 32 m tile and four 16 m tiles give the same plants; a farther eye
+  keeps a subset, whole up close and dithering far off; a coverage of a third keeps a third of the
+  plants (within 6 %); two levels' fades cover a plant's share of pixels once; placements stand
+  on the ground, upright within their lean, sunk as declared.
 - `wind::tests` and the shared vectors in `tests/wind.rs` and `wind.test.js`: the gust field is
   local and travels downwind; `windGust` and `windDisplace` match the Rust reference.
 - The WebGL 2 port (#304): `tests/grass.rs` writes `grass::place`'s blades for a 16 m tile of two
@@ -194,9 +211,12 @@ bushes), on the cards, the bark inside (its shade alone) and the coarsest level,
 `FoliageVolume::crown`'s tuning. The far sun cascades cast less: in the last (61 to 150 m) the
 trunk casts the kit's crown hull (`lod2`; a bush's coarsest core) in the cards' place, and in the
 one before it (25 to 61 m) the full detail casts the next level's cards and bark. `--no-crown` and `--no-proxies` turn either off.
+Through the grass the after mode scatters the meadow kit's flower patches, the forest-floor kit
+and the river-stones kit (#368, [below](#scatter-through-the-grass-368)); `--no-scatter` leaves
+them out.
 
 ```sh
-bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow surface-detail
+bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow surface-detail greyhaven-forest-floor river-stones
 cargo run --release --example vegetation -- [--time] [--stability] [--quality medium|low] [--pose meadow] [--mode after] [--aa taa|taa-msaa]
 cargo run --release --example vegetation -- --record meadow   # 4 s of wind at 30 fps
 cargo run --release --example vegetation -- --maps            # worldgen's coverage, soil and canopy
@@ -740,7 +760,7 @@ Remaining deficiencies, with their follow-ups:
   is the usual cure and the engine has none.
 - **Grass casts no shadows** (the canopy's occlusion and sun shade stand in, #341, and the
   consumer darkens the ground under dense grass, worldgen#163), is not in the SSAO prepass or the
-  water reflections, and grows no flowers (kodiakwhale's and Ghost of Tsushima's meadows do).
+  water reflections. Its flowers, ferns and stones (#368) cast none either.
   Casting the near blades into the nearest cascade was weighed for #341 and left out: it would
   draw the near list a second time (40–130 thousand blades of 15 vertices at `HIGH`, a third to
   a half of the grass's 0.9–1.5 ms, over the 10 % budget), and the blades, lit once per vertex,

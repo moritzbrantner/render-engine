@@ -163,6 +163,7 @@ fn mixed_world(renderer: &Renderer, particles: bool) -> (World, Vec<Instance>) {
         samples,
         heights: vec![0.0; (samples * samples) as usize],
         coverage: vec![[255, 0, 0, 0]; (samples * samples) as usize],
+        scatter: Vec::new(),
         split: render_engine::grass::TileSplit::MainDiagonal,
     });
     if particles {

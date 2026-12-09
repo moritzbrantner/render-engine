@@ -13,7 +13,10 @@ use super::{
     msaa::PerTargets, pipelines::main_source,
 };
 use crate::{
-    grass::{GrassView, MAX_GRASS_SPECIES, distance_density, nearest_distance, tile_levels},
+    grass::{
+        GrassView, MAX_GRASS_SPECIES, SCATTER_CHANNELS, distance_density, nearest_distance,
+        scatter_levels, tile_levels,
+    },
     world::World,
 };
 use bytemuck::{Pod, Zeroable};
@@ -98,6 +101,12 @@ struct FrameUniform {
     counts: [u32; 4],
     /// The placement's workgroups along x and y (#365: the re-place's).
     groups: [u32; 4],
+    /// The scatter (#368): its first job, the end of its jobs, its capacity and lists.
+    scatter: [u32; 4],
+    /// Its workgroups along x and y, and 1 when it writes previous transforms (#356).
+    scatter_groups: [u32; 4],
+    /// `GrassView::scatter_density`.
+    scatter_view: Vec4,
 }
 
 #[repr(C)]
@@ -136,6 +145,8 @@ pub struct GrassWork {
     pub jobs: u32,
     /// Candidate blades the placement tests.
     pub candidates: u64,
+    /// Candidate plants the scatter tests (#368).
+    pub scatter_candidates: u64,
 }
 
 /// The grass's compute pipeline and its draw pipelines, compiled by the first frame with grass.
@@ -155,7 +166,7 @@ pub(super) struct GrassPipelines {
 }
 
 /// `lit.wgsl`'s block between `// <name>-begin` and `// <name>-end`.
-fn lit_block(name: &str) -> &'static str {
+pub(super) fn lit_block(name: &str) -> &'static str {
     let lit = include_str!("../shaders/lit.wgsl");
     let begin = lit
         .find(&format!("// {name}-begin"))
@@ -171,6 +182,7 @@ fn place_source() -> String {
     [
         lit_block("sampling-hash"),
         lit_block("wind-gust"),
+        include_str!("../shaders/grass_common.wgsl"),
         include_str!("../shaders/grass_place.wgsl"),
     ]
     .join("\n")
@@ -354,9 +366,9 @@ impl Renderer {
 
 /// One viewport's grass: its per-frame jobs and the blades the placement writes.
 pub(super) struct GrassFrame {
-    frame_buffer: wgpu::Buffer,
+    pub(super) frame_buffer: wgpu::Buffer,
     view_buffer: wgpu::Buffer,
-    jobs: Growable,
+    pub(super) jobs: Growable,
     jobs_cpu: Vec<Job>,
     blades: wgpu::Buffer,
     near_capacity: u32,
@@ -384,6 +396,8 @@ pub(super) struct GrassFrame {
     /// Workgroups to dispatch along x and y; none when no tile is in view.
     groups: (u32, u32),
     pub(super) work: GrassWork,
+    /// The scatter (#368) while the world has any.
+    pub(super) scatter: Option<super::scatter::ScatterFrame>,
 }
 
 impl GrassFrame {
@@ -453,6 +467,7 @@ impl GrassFrame {
             bound: (0, 0),
             groups: (0, 0),
             work: GrassWork::default(),
+            scatter: None,
         }
     }
 
@@ -470,6 +485,10 @@ impl GrassFrame {
             + self.thin.size()
             + self.replace_groups.size()
             + self.previous_tilts.as_ref().map_or(0, wgpu::Buffer::size)
+            + self
+                .scatter
+                .as_ref()
+                .map_or(0, super::scatter::ScatterFrame::memory)
     }
 
     pub(super) fn encode_place(
@@ -478,32 +497,49 @@ impl GrassFrame {
         renderer: &Renderer,
         stamps: &Stamps,
     ) {
-        // Reset here, not in `prepare`: a prepared frame may be encoded more than once.
-        encoder.copy_buffer_to_buffer(
-            &self.draws_reset,
-            0,
-            &self.draws,
-            0,
-            (DRAW_WORDS * 4) as u64,
-        );
-        // The thinning's lists placed again and run out of room, and its bins; the cuts stay.
-        encoder.clear_buffer(&self.thin, 0, Some(8));
-        encoder.clear_buffer(&self.thin, THIN_HEADER, None);
-        let p = renderer.grass_pipelines();
+        let scatter = self.scatter.as_ref().filter(|s| s.active());
+        if self.active() {
+            // Reset here, not in `prepare`: a prepared frame may be encoded more than once.
+            encoder.copy_buffer_to_buffer(
+                &self.draws_reset,
+                0,
+                &self.draws,
+                0,
+                (DRAW_WORDS * 4) as u64,
+            );
+            // The thinning's lists placed again and run out of room, and its bins; the cuts stay.
+            encoder.clear_buffer(&self.thin, 0, Some(8));
+            encoder.clear_buffer(&self.thin, THIN_HEADER, None);
+        }
+        if let Some(s) = scatter {
+            s.encode_reset(encoder);
+        }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("grass"),
             timestamp_writes: stamps.compute(),
         });
-        pass.set_pipeline(&p.place);
-        pass.set_bind_group(0, self.place_group.as_ref(), &[]);
-        pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
-        // Over the capacity (#365): the cut that fits, and the lists that ran out of room placed
-        // again at it (no workgroups otherwise).
-        pass.set_pipeline(&p.resolve);
-        pass.set_bind_group(1, self.resolve_group.as_ref(), &[]);
-        pass.dispatch_workgroups(1, 1, 1);
-        pass.set_pipeline(&p.place);
-        pass.dispatch_workgroups_indirect(&self.replace_groups, 0);
+        if self.active() {
+            let p = renderer.grass_pipelines();
+            pass.set_pipeline(&p.place);
+            pass.set_bind_group(0, self.place_group.as_ref(), &[]);
+            pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
+            // Over the capacity (#365): the cut that fits, and the lists that ran out of room
+            // placed again at it (no workgroups otherwise).
+            pass.set_pipeline(&p.resolve);
+            pass.set_bind_group(1, self.resolve_group.as_ref(), &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+            pass.set_pipeline(&p.place);
+            pass.dispatch_workgroups_indirect(&self.replace_groups, 0);
+        }
+        // The scatter (#368): its plants into their lists, thinned over its capacity.
+        if let Some(s) = scatter {
+            s.encode_place(&mut pass, renderer);
+        }
+    }
+
+    /// Whether the grass's compute pass runs: blades or scattered plants to place.
+    pub(super) fn places(&self) -> bool {
+        self.active() || self.scatter.as_ref().is_some_and(|s| s.active())
     }
 
     /// The near and far blades, in the main pass's opaque part (groups 0 and 1 bound), drawn
@@ -601,7 +637,7 @@ impl Renderer {
             frame.place_group = None;
         }
         let planes = frustum_planes(clip_from_world);
-        let tallest = store.tallest();
+        let tallest = store.tallest().max(store.scatter.tallest);
         frame.jobs_cpu.clear();
         let mut work = GrassWork::default();
         let mut groups = 0u32;
@@ -629,7 +665,7 @@ impl Renderer {
             }
         }
         squares.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (nearest, slot, part) in squares {
+        for &(nearest, slot, part) in &squares {
             if distance_density(&view, nearest) <= 0.0 {
                 continue;
             }
@@ -653,6 +689,30 @@ impl Renderer {
                 }
             }
         }
+        // The scatter's jobs (#368), after the blades', their workgroups counted from 0.
+        let grass_jobs = frame.jobs_cpu.len() as u32;
+        let mut scatter_groups = 0u32;
+        for &(nearest, slot, part) in &squares {
+            for (k, s) in store.scatter.species.iter().enumerate() {
+                if part.max_scatter[s.channel as usize % SCATTER_CHANNELS] == 0 {
+                    continue;
+                }
+                for blocks in scatter_levels(part.min, part.max, s, &view, nearest) {
+                    let candidates = blocks.candidates();
+                    frame.jobs_cpu.push(Job {
+                        tile: slot,
+                        species: k as u32,
+                        level: blocks.level,
+                        first_group: scatter_groups,
+                        start: blocks.start.to_array(),
+                        count: blocks.count,
+                        rect: [part.min.x, part.min.y, part.max.x, part.max.y],
+                    });
+                    scatter_groups += candidates.div_ceil(GROUP);
+                    work.scatter_candidates += u64::from(candidates);
+                }
+            }
+        }
         work.jobs = frame.jobs_cpu.len() as u32;
         frame.work = work;
         frame.groups = if groups == 0 {
@@ -660,9 +720,14 @@ impl Renderer {
         } else {
             (groups.min(65_535), groups.div_ceil(65_535))
         };
-        if groups == 0 {
+        if frame.jobs_cpu.is_empty() {
+            if let Some(s) = &mut frame.scatter {
+                s.groups = (0, 0);
+            }
             return;
         }
+        let scatter_capacity = view.max_scatter.max(64).next_multiple_of(64);
+        let scatter_split = |g: u32| [g.min(65_535), g.div_ceil(65_535)];
         let queue = &self.queue;
         let jobs_bytes = (frame.jobs_cpu.len() * std::mem::size_of::<Job>()) as u64;
         let jobs_grown = frame.jobs.reserve(device, jobs_bytes);
@@ -680,7 +745,7 @@ impl Renderer {
                 wind,
                 wind_gust,
                 counts: [
-                    frame.jobs_cpu.len() as u32,
+                    grass_jobs,
                     frame.near_capacity,
                     frame.far_capacity,
                     if frame.previous_tilts.is_some() {
@@ -690,6 +755,17 @@ impl Renderer {
                     },
                 ],
                 groups: [frame.groups.0, frame.groups.1, 0, 0],
+                scatter: [
+                    grass_jobs,
+                    frame.jobs_cpu.len() as u32,
+                    scatter_capacity,
+                    store.scatter.lists.len() as u32,
+                ],
+                scatter_groups: {
+                    let [x, y] = scatter_split(scatter_groups);
+                    [x, y, u32::from(previous_time.is_some()), 0]
+                },
+                scatter_view: Vec4::new(view.scatter_density, 0.0, 0.0, 0.0),
             }),
         );
         queue.write_buffer(
@@ -809,6 +885,27 @@ impl Renderer {
             ]);
             frame.bound = bound;
         }
+        // The scatter (#368): its buffers, draws and groups.
+        let inputs = super::scatter::ScatterInputs {
+            frame_serial: viewport.frame_serial,
+            frame: &viewport.frame_buffer,
+            joints: &viewport.joint_buffer.buffer,
+            mist: viewport
+                .mist_grid
+                .as_ref()
+                .map_or(&self.no_mist_grid, |g| &g.view),
+        };
+        if self.prepare_scatter(
+            frame,
+            world,
+            &view,
+            scatter_groups,
+            previous_time.is_some(),
+            jobs_grown,
+            inputs,
+        ) {
+            viewport.work.allocations += 1;
+        }
     }
 
     /// The blades the last frame's grass placement kept, near and far, and the share of its
@@ -878,20 +975,23 @@ impl Renderer {
 
 impl Renderer {
     /// Compiles the grass's placement and blade pipelines into the main pass's `targets` if
-    /// they are not yet (`Warmup::grass`); how many it compiled.
+    /// they are not yet (`Warmup::grass`), and the scatter's placement (#368; its draws are its
+    /// materials' lit pipelines); how many it compiled.
     pub(super) fn warm_up_grass(&self, targets: MainTargets) -> usize {
         let fresh = self.grass_pipelines.get().is_none();
         let p = self.grass_pipelines();
         let drawn = p.draws.built().count();
         p.draws(self, targets);
-        2 * usize::from(fresh) + 2 * (p.draws.built().count() - drawn)
+        let scattered = self.warm_up_scatter();
+        2 * usize::from(fresh) + 2 * (p.draws.built().count() - drawn) + 2 * usize::from(scattered)
     }
 
-    /// How many grass pipelines are compiled: the placement and its resolve (#365), and the
-    /// draws.
+    /// How many grass pipelines are compiled: the placement and its resolve (#365), the draws,
+    /// and the scatter's placement and resolve (#368).
     pub(super) fn grass_compiled(&self) -> usize {
         self.grass_pipelines
             .get()
             .map_or(0, |p| 2 + 2 * p.draws.built().count())
+            + self.scatter_compiled()
     }
 }

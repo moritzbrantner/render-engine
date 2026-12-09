@@ -41,6 +41,7 @@ fn tile(origin: Vec2, split: TileSplit, twist: f32) -> GrassTile {
         samples,
         heights,
         coverage,
+        scatter: Vec::new(),
         split,
     }
 }
@@ -636,6 +637,7 @@ fn the_reference_fixture_matches_the_placement() {
         samples,
         heights,
         coverage,
+        scatter: Vec::new(),
         split: TileSplit::AntiDiagonal,
     };
     let species = [
@@ -654,6 +656,7 @@ fn the_reference_fixture_matches_the_placement() {
         density: 0.85,
         lod_distance: 10.0,
         max_blades: 100_000,
+        ..GrassView::HIGH
     };
     let eye = Vec3::new(-13.0, 1.7, 2.0);
     let blades = place(&tile, &species, &view, eye);

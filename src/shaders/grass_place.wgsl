@@ -7,59 +7,6 @@
 // fits, and the next frame keeps it (a list that ran out of room is placed again at once). The
 // module is this file after `lit.wgsl`'s `sampling-hash` and `wind-gust` blocks.
 
-struct GrassFrame {
-    // Frustum planes, inside where dot(xyz, p) + w >= 0: left, right, bottom, top, near.
-    planes: array<vec4<f32>, 5>,
-    // xyz: the eye, w: `Scene::time` (s).
-    eye: vec4<f32>,
-    // `GrassView`: near, distance, density, lod distance.
-    view: vec4<f32>,
-    // The wind (#273): x, z of its direction, strength, gust strength.
-    wind: vec4<f32>,
-    // x: gust spacing (m), y: gust speed (m/s), z: a pixel's width per metre of distance, w: the
-    // frame before's `Scene::time` (s) under temporal anti-aliasing (#356).
-    wind_gust: vec4<f32>,
-    // x: jobs, y: near capacity, z: far capacity (blades), w: under temporal anti-aliasing (#356)
-    // where the far blades' previous tilts start in `previous_tilts` (0 without).
-    counts: vec4<u32>,
-    // x, y: the placement's workgroups along x and y (the re-place's, #365).
-    groups: vec4<u32>,
-}
-
-struct GrassSpecies {
-    // x: cell (m), y: lean (rad), z: curvature, w: width (m).
-    shape: vec4<f32>,
-    // x, y: shortest and tallest blade (m), z: clump size (m), w: clumping.
-    heights: vec4<f32>,
-    root_color: vec4<f32>,
-    tip_color: vec4<f32>,
-    dry_color: vec4<f32>,
-    // x: translucency, y: root occlusion, z: stiffness, w: edge noise.
-    surface: vec4<f32>,
-    // x: dryness, y: variation, z: perceptual roughness, w: broad blades (#341).
-    tone: vec4<f32>,
-}
-
-struct GrassTile {
-    // x, z of the first sample, size, spacing (m).
-    area: vec4<f32>,
-    // x: samples per side, y: first height word, z: first coverage word, w: 1 when its cells split
-    // along the anti-diagonal (`TileSplit::AntiDiagonal`, #308).
-    data: vec4<u32>,
-}
-
-struct GrassJob {
-    tile: u32,
-    species: u32,
-    level: u32,
-    first_group: u32,
-    start: vec2<i32>,
-    count: vec2<u32>,
-    // The square of the tile it covers, `[xy, zw)` on x and z (m): a tile's squares partition
-    // it.
-    rect: vec4<f32>,
-}
-
 struct GrassBlade {
     root: vec3<f32>,
     // f16 height, f16 width (m).
@@ -74,11 +21,6 @@ struct GrassBlade {
     traits: u32,
 }
 
-@group(0) @binding(0) var<uniform> gf: GrassFrame;
-@group(0) @binding(1) var<uniform> species: array<GrassSpecies, 4>;
-@group(0) @binding(2) var<storage, read> tiles: array<GrassTile>;
-@group(0) @binding(3) var<storage, read> tile_data: array<u32>;
-@group(0) @binding(4) var<storage, read> jobs: array<GrassJob>;
 @group(0) @binding(5) var<storage, read_write> blades: array<GrassBlade>;
 // The two indexed indirect draws, near (words 0–4) then far (5–9), `index_count,
 // instance_count, first_index, base_vertex, first_instance` each, an instance per batch of
@@ -131,107 +73,6 @@ fn blade_bend(p: vec2<f32>, time: f32, bh: vec3<f32>, phase: f32, stiffness: f32
 const NEAR_BATCH: u32 = 4096u;
 const FAR_BATCH: u32 = 8192u;
 
-const GRASS_TOP: u32 = 4u;
-const SALT_SPECIES: u32 = 0x9e3779b9u;
-const SALT_CANDIDATE: u32 = 0x1b873593u;
-const SALT_BLADE: u32 = 0x2c1b3c6du;
-const SALT_CLUMP: u32 = 0x297a2d39u;
-const SALT_CLUMP_TRAITS: u32 = 0x6eed0e9du;
-const SALT_EDGE: u32 = 0x5bd1e995u;
-const SALT_DRY: u32 = 0x68e31da4u;
-const SALT_PATCH: u32 = 0x165667b1u;
-const SALT_FIELD: u32 = 0x27d4eb2fu;
-
-fn species_salt(s: u32, stream: u32) -> u32 {
-    return ((s + 1u) * SALT_SPECIES) ^ stream;
-}
-
-// The lattice cell `p` (world x, z) falls in on `tile`, clamped to it, and where in it.
-struct Located {
-    base: u32,
-    n: u32,
-    f: vec2<f32>,
-}
-
-fn locate(tile: GrassTile, p: vec2<f32>) -> Located {
-    let n = tile.data.x;
-    let last = f32(n - 2u);
-    let local = (p - tile.area.xy) / tile.area.w;
-    let c = clamp(floor(local), vec2(0.0), vec2(last));
-    var out: Located;
-    out.f = clamp(local - c, vec2(0.0), vec2(1.0));
-    out.n = n;
-    out.base = u32(c.y) * n + u32(c.x);
-    return out;
-}
-
-fn tile_height(tile: GrassTile, l: Located) -> f32 {
-    let o = tile.data.y + l.base;
-    let h00 = bitcast<f32>(tile_data[o]);
-    let h10 = bitcast<f32>(tile_data[o + 1u]);
-    let h01 = bitcast<f32>(tile_data[o + l.n]);
-    let h11 = bitcast<f32>(tile_data[o + l.n + 1u]);
-    if (tile.data.w == 1u) {
-        // From (x + 1, z) to (x, z + 1) (#308).
-        if (l.f.x + l.f.y <= 1.0) {
-            return h00 + (h10 - h00) * l.f.x + (h01 - h00) * l.f.y;
-        }
-        return h11 + (h01 - h11) * (1.0 - l.f.x) + (h10 - h11) * (1.0 - l.f.y);
-    }
-    if (l.f.x >= l.f.y) {
-        return h00 + (h10 - h00) * l.f.x + (h11 - h10) * l.f.y;
-    }
-    return h00 + (h11 - h01) * l.f.x + (h01 - h00) * l.f.y;
-}
-
-fn tile_normal(tile: GrassTile, l: Located) -> vec3<f32> {
-    let o = tile.data.y + l.base;
-    let h00 = bitcast<f32>(tile_data[o]);
-    let h10 = bitcast<f32>(tile_data[o + 1u]);
-    let h01 = bitcast<f32>(tile_data[o + l.n]);
-    let h11 = bitcast<f32>(tile_data[o + l.n + 1u]);
-    let s = tile.area.w;
-    let dx = ((h10 - h00) * (1.0 - l.f.y) + (h11 - h01) * l.f.y) / s;
-    let dz = ((h01 - h00) * (1.0 - l.f.x) + (h11 - h10) * l.f.x) / s;
-    return normalize(vec3(-dx, 1.0, -dz));
-}
-
-fn coverage_word(tile: GrassTile, k: u32, channel: u32) -> f32 {
-    return f32((tile_data[tile.data.z + k] >> (8u * channel)) & 255u) / 255.0;
-}
-
-fn tile_coverage(tile: GrassTile, l: Located, channel: u32) -> f32 {
-    let a = coverage_word(tile, l.base, channel);
-    let b = coverage_word(tile, l.base + 1u, channel);
-    let c = coverage_word(tile, l.base + l.n, channel);
-    let d = coverage_word(tile, l.base + l.n + 1u, channel);
-    let bottom = a + (b - a) * l.f.x;
-    let top = c + (d - c) * l.f.x;
-    return bottom + (top - bottom) * l.f.y;
-}
-
-// `grass::rank`.
-fn grass_rank(level: u32, u: f32) -> f32 {
-    let top = 1.0 / f32(1u << (2u * min(level, GRASS_TOP)));
-    if (level >= GRASS_TOP) {
-        return top * u;
-    }
-    return top * 0.25 * (1.0 + 3.0 * u);
-}
-
-// `grass::distance_density`'s parts: the falloff beyond the near distance and the far fade.
-fn grass_falloff(d: f32) -> f32 {
-    let near = max(gf.view.x, 0.01);
-    if (d > near) {
-        return (near / d) * (near / d);
-    }
-    return 1.0;
-}
-
-fn grass_fade(d: f32) -> f32 {
-    return 1.0 - smoothstep(0.75 * gf.view.y, gf.view.y, d);
-}
-
 // The facing word (#341): its angle (unorm16 of a turn) and the canopy it stands in
 // (`canopy_word`).
 fn grass_facing_word(facing: vec2<f32>, canopy: u32) -> u32 {
@@ -248,60 +89,6 @@ fn canopy_word(cover: f32, top: f32, edge: f32) -> u32 {
     return c | (t << 6u) | (e << 12u);
 }
 
-// `grass::clump_depth`, `clump_level` and `clump_cover` (#340).
-const CLUMP_RADIAL: f32 = 0.45;
-const CLUMP_SOFT: f32 = 0.12;
-
-fn clump_depth(d2: f32) -> f32 {
-    return 1.0 - exp(-(3.18 + 3.73 * d2) * d2);
-}
-
-fn clump_level(cov: f32) -> f32 {
-    let a = 1.0 - CLUMP_RADIAL;
-    let b = CLUMP_RADIAL;
-    let corner = 0.5 * b / a;
-    if (cov <= corner) {
-        return sqrt(2.0 * a * b * cov);
-    }
-    if (cov < 1.0 - corner) {
-        return a * cov + 0.5 * b;
-    }
-    return 1.0 - sqrt(2.0 * a * b * max(1.0 - cov, 0.0));
-}
-
-fn clump_cover(cov: f32, clump_rank: f32, d2: f32, clumping: f32) -> f32 {
-    if (cov <= 0.0 || cov >= 1.0) {
-        return clamp(cov, 0.0, 1.0);
-    }
-    let v = (1.0 - CLUMP_RADIAL) * clump_rank + CLUMP_RADIAL * clump_depth(d2);
-    let soft = CLUMP_SOFT * 4.0 * cov * (1.0 - cov);
-    let kept = clamp((clump_level(cov) - v) / max(soft, 1e-6) + 0.5, 0.0, 1.0);
-    return cov + (kept - cov) * min(2.0 * clumping, 1.0);
-}
-
-fn in_frustum(centre: vec3<f32>, radius: f32) -> bool {
-    for (var i = 0u; i < 5u; i++) {
-        if (dot(gf.planes[i].xyz, centre) + gf.planes[i].w < -radius) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// The job of workgroup `group`: the last whose first group is not after it.
-fn find_job(group: u32) -> u32 {
-    var lo = 0u;
-    var hi = gf.counts.x;
-    while (hi - lo > 1u) {
-        let mid = (lo + hi) / 2u;
-        if (jobs[mid].first_group <= group) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo;
-}
 
 @compute @workgroup_size(64)
 fn place(
@@ -312,7 +99,7 @@ fn place(
     if (gf.counts.x == 0u) {
         return;
     }
-    let job = jobs[find_job(group)];
+    let job = jobs[find_job(group, 0u, gf.counts.x)];
     let k = (group - job.first_group) * 64u + lid;
     if (k >= job.count.x * job.count.y) {
         return;

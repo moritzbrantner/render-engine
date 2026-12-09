@@ -98,6 +98,8 @@ pub struct Valley {
     pub canopy: Vec<f32>,
     /// Coverage of each engine species, `SPECIES` order.
     pub grass: Vec<[u8; 4]>,
+    /// The scatter's channels (#368): meadow flowers, the woodland floor, stony ground.
+    pub scatter: Vec<[u8; 4]>,
     /// Trees and shrubs (and worldgen's rocks), metres converted at use.
     pub placements: Vec<Placement>,
     /// Wall time of worldgen's chain (ms).
@@ -131,7 +133,7 @@ impl Valley {
         let ground = scatter.ground();
         let l = ground.lattice;
         let n = l.len();
-        let grass = (0..n)
+        let grass: Vec<[u8; 4]> = (0..n)
             .map(|i| {
                 let mut c = [0u8; 4];
                 for (k, s) in species.iter().enumerate().take(4) {
@@ -140,6 +142,15 @@ impl Valley {
                 c
             })
             .collect();
+        let soil = scatter.soil_field().to_vec();
+        let scatter_cover = scatter_channels(
+            l.columns as usize,
+            l.rows as usize,
+            &grass,
+            &canopy,
+            &soil,
+            &ground.water,
+        );
         Self {
             origin: Vec2::new(l.x(0) as f32, l.z(0) as f32) / 100.0,
             step: l.step as f32 / 100.0,
@@ -147,9 +158,10 @@ impl Valley {
             rows: l.rows as usize,
             heights: ground.heights.iter().map(|&h| h as f32 / 1000.0).collect(),
             water: ground.water.clone(),
-            soil: scatter.soil_field().to_vec(),
+            soil,
             canopy,
             grass,
+            scatter: scatter_cover,
             placements,
             generation_ms: start.elapsed().as_secs_f64() * 1e3,
         }
@@ -200,12 +212,14 @@ impl Valley {
         let n = (TILE / self.step).round() as usize + 1;
         let mut heights = Vec::with_capacity(n * n);
         let mut coverage = Vec::with_capacity(n * n);
+        let mut scatter = Vec::with_capacity(n * n);
         for r in r0..r0 + n {
             for c in c0..c0 + n {
                 let i = self.sample(c as i64, r as i64);
                 heights.push(self.heights[i]);
                 let inside = c < self.columns && r < self.rows;
                 coverage.push(if inside { self.grass[i] } else { [0; 4] });
+                scatter.push(if inside { self.scatter[i] } else { [0; 4] });
             }
         }
         GrassTile {
@@ -214,6 +228,7 @@ impl Valley {
             samples: n as u32,
             heights,
             coverage,
+            scatter,
             // As `terrain_mesh` triangulates.
             split: TileSplit::MainDiagonal,
         }
@@ -270,4 +285,54 @@ impl Valley {
         }
         m
     }
+}
+
+/// The scatter's coverage (#368), from worldgen's fields on the consumer's side (worldgen's
+/// `grass_species` has no scatter species yet): channel 0 meadow flowers, where the sun-loving
+/// meadow grows in the open; channel 1 the woodland floor (ferns, bracken, woodland flowers,
+/// mushrooms and litter), under the crowns' shade; channel 2 stony ground, on thin soil and along
+/// the water's edge. None in water.
+fn scatter_channels(
+    columns: usize,
+    rows: usize,
+    grass: &[[u8; 4]],
+    canopy: &[f32],
+    soil: &[f32],
+    water: &[bool],
+) -> Vec<[u8; 4]> {
+    let smooth = |e0: f32, e1: f32, x: f32| {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    // The water's edge: within 3 samples of water.
+    let bank = |c: usize, r: usize| {
+        let mut nearest = f32::MAX;
+        for dr in -3i64..=3 {
+            for dc in -3i64..=3 {
+                let (cc, rr) = (c as i64 + dc, r as i64 + dr);
+                if cc < 0 || rr < 0 || cc >= columns as i64 || rr >= rows as i64 {
+                    continue;
+                }
+                if water[rr as usize * columns + cc as usize] {
+                    nearest = nearest.min(((dc * dc + dr * dr) as f32).sqrt());
+                }
+            }
+        }
+        (1.0 - nearest / 3.5).clamp(0.0, 1.0)
+    };
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    (0..columns * rows)
+        .map(|i| {
+            if water[i] {
+                return [0; 4];
+            }
+            let shade = canopy.get(i).copied().unwrap_or(0.0);
+            let meadow = f32::from(grass[i][0]) / 255.0;
+            let flowers = meadow * (1.0 - shade);
+            let floor = smooth(0.1, 0.6, shade);
+            let thin = smooth(0.3, 0.12, soil.get(i).copied().unwrap_or(0.5));
+            let stones = thin.max(bank(i % columns, i / columns));
+            [byte(flowers), byte(floor), byte(stones), 0]
+        })
+        .collect()
 }

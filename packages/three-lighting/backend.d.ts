@@ -59,3 +59,6 @@ export function waterReflectionSupport(backend: Backend): { supported: true } | 
  * module workers, #333, else on the main thread) on WebGL 2.
  */
 export function grassSupport(backend: Backend): { supported: true; placement: 'gpu' | 'cpu' };
+
+/** Whether the grass scatter (render-engine's `World::set_grass_scatter`, #368) draws on `backend`: WebGPU only (WebGL 2 is render-engine#369). */
+export function grassScatterSupport(backend: Backend): { supported: true } | { supported: false; reason: string };

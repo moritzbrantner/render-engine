@@ -132,6 +132,9 @@ pub struct Viewport {
     pub(super) light_buffer: Growable,
     pub(super) shadow_view_buffer: Growable,
     pub(super) frame_group: Option<wgpu::BindGroup>,
+    /// Bumped whenever `frame_group` is built again, so groups made like it (the grass scatter's
+    /// draws, #368) follow.
+    pub(super) frame_serial: u64,
     pub(super) shadow_view_group: Option<wgpu::BindGroup>,
     pub(super) lighting_group: Option<wgpu::BindGroup>,
     /// Sun cascades, then spot maps (Bevy keeps both in one array).
@@ -707,6 +710,7 @@ impl Viewport {
             light_buffer: Growable::new(device, "lights", wgpu::BufferUsages::STORAGE),
             shadow_view_buffer: Growable::new(device, "shadow views", wgpu::BufferUsages::UNIFORM),
             frame_group: None,
+            frame_serial: 0,
             shadow_view_group: None,
             lighting_group: None,
             directional_shadows: ShadowArray::new(device, "directional shadow maps", 1, 1, false),
@@ -1023,11 +1027,11 @@ impl Viewport {
         self.grass.as_ref().map(|g| g.work).unwrap_or_default()
     }
 
-    /// Whether the last prepared frame draws grass: a compute pass and a main-pass part.
+    /// Whether the last prepared frame places grass or scattered plants (#368): its compute pass.
     pub(super) fn grass_active(&self) -> bool {
         self.grass
             .as_ref()
-            .is_some_and(super::grass::GrassFrame::active)
+            .is_some_and(super::grass::GrassFrame::places)
     }
 
     /// The wind [`Viewport::set_wind`] set.
