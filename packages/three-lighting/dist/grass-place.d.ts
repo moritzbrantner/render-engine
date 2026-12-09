@@ -59,6 +59,17 @@ export interface GrassViewParams {
     lodDistance: number;
     /** The most blades drawn per frame, near and far each; over it a list thins evenly (`GrassWork.thin`). */
     maxBlades: number;
+    /**
+     * The share of the scattered plants kept everywhere (#368, `ScatterSpecies`), 0 to 1 (1 when
+     * left out): a cheaper profile keeps fewer, as a lower `ScatterSpecies.density` would.
+     */
+    scatterDensity?: number;
+    /**
+     * The most scattered plants' instances drawn per frame (a plant's parts, twice while it
+     * cross-fades between levels; 32 768 when left out): over it the plants thin evenly
+     * (`GrassWork.scatter.thin`), as the blades do over `maxBlades`.
+     */
+    maxScatter?: number;
 }
 /**
  * A square of ground the grass grows on (render-engine `GrassTile`): `samples × samples` points
@@ -77,6 +88,11 @@ export interface GrassTile {
      * 'antiDiagonal' from (x + 1, z) to (x, z + 1).
      */
     split?: 'mainDiagonal' | 'antiDiagonal';
+    /**
+     * The coverage of scatter channels 0 to 3 (#368, `ScatterSpecies.channel`; render-engine
+     * `GrassTile::scatter`), as `coverage`, or none where nothing is scattered.
+     */
+    scatter?: ArrayLike<number> | ArrayLike<readonly [number, number, number, number]> | null;
 }
 /** One blade the placement keeps (render-engine `grass::Blade`). */
 export interface GrassBlade {
@@ -111,6 +127,8 @@ export interface ResolvedTile {
     end: [number, number];
     heights: Float32Array;
     coverage: Uint8Array;
+    /** The scatter channels' coverage (samples² × 4 bytes), or null without scatter. */
+    scatter: Uint8Array | null;
     anti: boolean;
     lo: number;
     hi: number;
@@ -127,6 +145,8 @@ export interface TilePart extends GrassSquare {
     lo: number;
     hi: number;
     maxCoverage: number[];
+    /** The scatter channels' most (#368), 0 without scatter. */
+    maxScatter: number[];
 }
 /** Where a square's placement left off (`placeSquare`). */
 export interface PlaceCursor {
@@ -147,8 +167,9 @@ export declare const GrassSpecies: Readonly<{
 /**
  * How a field draws its grass (render-engine `GrassView::{HIGH, MEDIUM, LOW}`): `distance` (m)
  * beyond which nothing grows, `near` (m) within which every candidate grows, `density` (0 to 1)
- * of the blades kept everywhere, `lodDistance` (m) up to which blades have 7 segments (3 beyond)
- * and `maxBlades` drawn per frame, near and far each.
+ * of the blades kept everywhere, `lodDistance` (m) up to which blades have 7 segments (3 beyond),
+ * `maxBlades` drawn per frame, near and far each, and the scatter's (#368) `scatterDensity` and
+ * `maxScatter` instances.
  */
 export declare const GrassView: Readonly<{
     HIGH: Readonly<GrassViewParams>;
@@ -162,16 +183,28 @@ export declare const GrassView: Readonly<{
  */
 export declare function grassGroundColor(species: Partial<GrassSpeciesParams>): [number, number, number];
 export declare const clamp: (v: number, lo: number, hi: number) => number;
+export declare const smoothstep: (e0: number, e1: number, x: number) => number;
 /**
  * The share of candidate blades `view` keeps at `distance` metres from the eye, before coverage
  * (render-engine `grass::distance_density`).
  */
 export declare function grassDistanceDensity(view: GrassViewParams, distance: number): number;
+/** 4^-(ℓ+1): the lowest rank of level ℓ (0 for the top level). */
+export declare function levelFloor(level: number): number;
+/** The finest lattice level a threshold of at most `t` can keep, or -1 when nothing is kept. */
+export declare function firstLevel(t: number): number;
 /**
  * The share of candidates a point keeps for its coverage, before the tuft and the distance:
  * `byClumps` (`coverClumping`) of it by clumps, the rest evenly by single blades.
  */
 export declare function clumpCover(cov: number, clumpRank: number, d2: number, byClumps: number): number;
+/** A candidate's rank from its level and a uniform number, in f32 like render-engine. */
+export declare function rank(level: number, u: number): number;
+/** A cell's three uniform numbers under `salt` (render-engine `sampling::hash3`), into `out`. */
+export declare function hashInto(out: Float64Array | number[], cx: number, cy: number, salt: number): void;
+export declare function hashX(cx: number, cy: number, salt: number): number;
+/** The species' salt for `stream` (render-engine `grass::species_salt`). */
+export declare const speciesSalt: (species: number, stream: number) => number;
 /**
  * Value noise over a lattice of `scale` metres (render-engine `wind::noise` at `p / scale`), its
  * lattice values kept for the nodes around `[x0, x1) × [z0, z1)`.
@@ -199,8 +232,16 @@ declare class ClumpGrid {
 }
 export declare function resolveTile(tile: GrassTile): ResolvedTile;
 /**
+ * The ground and the scatter's coverage at (px, pz) of a tile (render-engine `GrassTile::{height_at,
+ * normal_at, scatter_at}`), into `out`: its height, its smooth normal (x, y, z) and scatter channels
+ * 0 to 3 (0 without scatter).
+ */
+export declare function groundAt(t: ResolvedTile, px: number, pz: number, out: Float64Array): void;
+/** A grass species' coverage (channel `species`) at (px, pz) of a tile (`GrassTile::coverage_at`). */
+export declare function coverageAt(t: ResolvedTile, px: number, pz: number, species: number): number;
+/**
  * The tile in up to 4 × 4 squares of whole lattice cells, partitioning it exactly, in f32 like
- * render-engine's `GrassTile::parts`: `{ min, max, lo, hi, maxCoverage }`.
+ * render-engine's `GrassTile::parts`: `{ min, max, lo, hi, maxCoverage, maxScatter }`.
  */
 export declare function tileParts(t: ResolvedTile): TilePart[];
 /** A species as the placement and the shader read it, clamped like render-engine's uniform. */

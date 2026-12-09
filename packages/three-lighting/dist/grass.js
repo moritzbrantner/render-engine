@@ -22,11 +22,19 @@
 // A `GrassField` is a three.js Group of instanced meshes, a square's blades over one or a few pages
 // that never grow: 15 vertices a blade within `lodDistance`, 7 beyond. `Lighting` lights it like a
 // LitMaterial (it receives the sun's shadow and casts none, as render-engine's).
-import { BufferAttribute, DoubleSide, Frustum, GLSL3, Group, InstancedBufferAttribute, InstancedBufferGeometry, Matrix4, Mesh, ShaderMaterial, Vector3, Vector4, WebGLCoordinateSystem, } from 'three';
+//
+// Its scatter (render-engine `grass::scatter`, #368; here #369) splits the same way: the workers
+// place each square's plants beside its blades (scatter-place.js: cell, coverage, drift,
+// lushness, placement and tint), kept in share order on the CPU; each update keeps those its
+// distance keeps (fade, level, cross-fade), culls them and writes their instances into an
+// InstancedMesh per species, level and part, drawn through the kit's LitMaterials.
+import { BufferAttribute, BufferGeometry as Geometry, DynamicDrawUsage, DoubleSide, Frustum, GLSL3, Group, InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, Matrix4, Mesh, ShaderMaterial, Vector3, Vector4, WebGLCoordinateSystem, } from 'three';
 import { boxDistance, boxIn, Candidates, clamp, grassDistanceDensity, GrassView, HEIGHT_RANGE, MAX_GRASS_SPECIES, packCandidates, placeSquare, resolveTile, speciesParams, squareMemo, tileParts, } from './grass-place.js';
+import { fadeDraws, lushGrass, MAX_SCATTER_LEVELS, MAX_SCATTER_PARTS, MAX_SCATTER_SPECIES, P_MATRIX, P_RANK, P_SHARE, P_SPECIES, P_TINT, placePlantBand, PLANT_FIELDS, plantDraws, Plants, scatterParams, scatterReach, scatterShare, } from './scatter-place.js';
 import { litLighting, litMaterialUniforms, litPrelude, NO_LOCAL_LIGHTS } from './shaders.js';
 import { windGustShader } from './wind.js';
 export { GRASS_LEVELS, GrassSpecies, GrassView, grassDistanceDensity, grassGroundColor, MAX_GRASS_SPECIES, placeGrass, } from './grass-place.js';
+export { MAX_SCATTER_LEVELS, MAX_SCATTER_PARTS, MAX_SCATTER_SPECIES, placeScatter, SCATTER_CHANNELS, ScatterSpecies } from './scatter-place.js';
 // ------------------------------------------------------------------------------------ shaders
 // The blade vertex: grass_place.wgsl's shaping for this frame, then grass.wgsl's blade, lit by
 // litLighting with this vertex's values as its inputs.
@@ -460,6 +468,7 @@ function defaultWorkers() {
 /** One 8 m square of a tile: its cached candidates, sorted by share, and their instanced mesh. */
 class Square {
     constructor(tile, id, part, index) {
+        this.kind = 'blades';
         this.tile = tile;
         this.part = part;
         // The tile's handle, and the square's key in the workers (its tile's handle × 16 + its part).
@@ -491,6 +500,35 @@ class Square {
         this.drawn = 0;
     }
 }
+/**
+ * One 8 m square of a tile's scatter (#369): its cached plants (`PLANT_FIELDS` floats each, kept
+ * on the CPU), sorted by share, and the same placing state as a `Square`'s blades.
+ */
+class PlantSquare {
+    kind = 'plants';
+    cached = -1;
+    placing = -1;
+    job = 0;
+    bands = 0;
+    epoch = 0;
+    count = 0;
+    data = new Float32Array(0);
+    seen = 0;
+    grows = false;
+    perRank = 0;
+    nearest = 0;
+    threshold = 0;
+    priority = 0;
+    constructor(tile, id, part, index) {
+        this.tile = tile;
+        this.part = part;
+        this.tileId = id;
+        this.index = index;
+        this.key = id * 16 + index;
+    }
+}
+// The fewest instances a scatter list has room for.
+const MIN_LIST = 256;
 const byPriority = (a, b) => a.priority - b.priority;
 /**
  * Procedural grass (render-engine `World::set_grass_species`, `World::add_grass_tile`,
@@ -508,7 +546,7 @@ export class GrassField extends Group {
      * main-thread time each `update` may spend placing blades (without workers) or appending the
      * workers' (squares come in nearest and ahead first; the rest wait).
      */
-    constructor({ species = [], view = GrassView.HIGH, budgetMs = 4, workers = defaultWorkers() } = {}) {
+    constructor({ species = [], view = GrassView.HIGH, budgetMs = 4, workers = defaultWorkers(), scatter = [] } = {}) {
         super();
         this.isGrassField = true;
         /** How far and how dense (`GrassView`-shaped); may change between frames. */
@@ -522,9 +560,10 @@ export class GrassField extends Group {
          * far instances drawn, kept or collapsed by the shader), `placed` candidates placed (appended)
          * and `tested` candidates tested, `pending` squares in view still short of blades, `cached`
          * blades kept in all squares, `workers` placing (0: on the main thread) and their `jobs` in
-         * flight, and its main-thread milliseconds (`ms`, of which `placeMs` placing or appending).
+         * flight, its main-thread milliseconds (`ms`, of which `placeMs` placing or appending) and the
+         * scatter's (`scatter`, #369).
          */
-        this.work = { squares: 0, drawn: 0, blades: { near: 0, far: 0 }, placed: 0, tested: 0, pending: 0, cached: 0, workers: 0, jobs: 0, ms: 0, placeMs: 0, thin: { near: 1, far: 1 } };
+        this.work = emptyWork();
         this.uniforms = {
             grassSpecies: { value: Array.from({ length: 20 }, () => new Vector4()) },
             grassView: { value: new Vector4() },
@@ -542,7 +581,13 @@ export class GrassField extends Group {
         this.#tiles = new Map();
         this.#next = 1;
         this.#frame = 0;
+        // The scatter's instanced meshes, drawn where the instances say (the field's own transform is ignored).
+        this.#plantGroup = new Group();
+        this.#plantGroup.matrixAutoUpdate = false;
+        this.#plantGroup.matrixWorldAutoUpdate = false;
+        this.#plantGroup.name = 'scatter';
         this.setSpecies(species);
+        this.setScatter(scatter);
     }
     #species;
     #rawSpecies;
@@ -571,12 +616,42 @@ export class GrassField extends Group {
     #eye = new Vector3();
     #forward = new Vector3();
     #lastEye = null;
-    /** The species (up to four, `GrassSpecies`-shaped); every square places its blades again. */
+    // The scatter (#369): its species as given and as placed, the grass species its lushness reads,
+    // each species' bounds (centre, radius in its mesh frame) and largest scale, the tallest a
+    // placement stands, its draw lists by species and level, the squares in view, the plants placed
+    // on the main thread, the instances' inputs at their last writing (`#scatterKey`) and a serial
+    // bumped whenever any square's plants change.
+    #plantGroup;
+    #scatterRaw = [];
+    #scatter = [];
+    #lush = [];
+    #bounds = [];
+    #plantTallest = 0;
+    #lists = [];
+    #plantsInView = [];
+    #plants = new Plants();
+    #scatterKey = [];
+    #plantSerial = 0;
+    #draw = { threshold: 0, visibility: 0, level: 0, blend: 0 };
+    // Per plant this frame keeps: its square, index, the share of the view's at which it would go
+    // (its rank over its threshold) and its rows.
+    #keptSquares = [];
+    #keptIndices = new Int32Array(1024);
+    #keptShares = new Float32Array(1024);
+    #keptRows = new Uint8Array(1024);
+    // And at the view's share: its level, then its blend and visibility.
+    #keptLevels = new Uint8Array(1024);
+    #keptDraws = new Float32Array(2048);
+    /**
+     * The species (up to four, `GrassSpecies`-shaped); every square places its blades again, and its
+     * plants (a scatter species may follow a grass species' lush clumps).
+     */
     setSpecies(species) {
         if (species.length > MAX_GRASS_SPECIES)
             throw new Error(`a grass field has at most ${MAX_GRASS_SPECIES} species`);
         this.#species = species.map((s, i) => speciesParams(s, i));
         this.#rawSpecies = this.#species.map((s) => s.raw);
+        this.#lush = lushGrass(this.#rawSpecies);
         const u = this.uniforms.grassSpecies.value;
         u.forEach((v) => v.set(0, 0, 0, 0));
         this.#species.forEach((p, i) => {
@@ -588,14 +663,131 @@ export class GrassField extends Group {
             u[i * 5 + 4].set(p.h1, clamp(s.dryness, 0, 1), clamp(s.broadBlades ?? 0, 0, 1), 0);
         });
         this.#broadcast({ type: 'species', species: this.#rawSpecies });
+        // A scatter species following a grass species past the new ones follows none.
+        this.#scatter = this.#scatterRaw.map((s, i) => scatterParams(s, i, this.#lush.length));
         for (const tile of this.#tiles.values()) {
             for (const square of tile.squares) {
                 this.#release(square);
                 this.#measure(square);
             }
+            for (const square of tile.plants)
+                this.#release(square);
         }
         // The squares in view place again without waiting for an update.
         this.#dispatch();
+    }
+    /**
+     * The scatter (#369, render-engine `World::set_grass_scatter`): up to 16 species of small kit
+     * meshes (`ScatterSpecies`-shaped, each level's `parts` a geometry and a `LitMaterial` made with
+     * `instanceFade: true`) placed through the grass on the tiles' `scatter` channels, as
+     * render-engine's `grass::scatter` places them, and drawn as instanced meshes per species, level
+     * and part. Every square places its plants again. `[]` for none.
+     */
+    setScatter(species) {
+        if (species.length > MAX_SCATTER_SPECIES)
+            throw new Error(`a grass field scatters at most ${MAX_SCATTER_SPECIES} species`);
+        for (const s of species) {
+            if (s.levels.length < 1 || s.levels.length > MAX_SCATTER_LEVELS)
+                throw new Error(`a scatter species has 1 to ${MAX_SCATTER_LEVELS} levels`);
+            for (const level of s.levels) {
+                if (level.parts.length > MAX_SCATTER_PARTS)
+                    throw new Error(`a scatter level has at most ${MAX_SCATTER_PARTS} parts`);
+                for (const { material } of level.parts) {
+                    const m = material;
+                    if (m.isLitMaterial && !m.instanceFade)
+                        throw new Error('a scatter part\'s LitMaterial needs `instanceFade: true` (its placements dither in and out)');
+                }
+            }
+        }
+        for (const lists of this.#lists)
+            for (const list of lists)
+                disposeList(list);
+        this.#plantGroup.clear();
+        // A child only while there is a scatter: the blades' pages are the field's other children.
+        if (species.length > 0)
+            this.add(this.#plantGroup);
+        else
+            this.remove(this.#plantGroup);
+        this.#scatterRaw = [...species];
+        this.#scatter = species.map((s, i) => scatterParams(s, i, this.#lush.length));
+        // Each species' levels' bounding sphere in its mesh frame (render-engine `ScatterStore::set`).
+        this.#bounds = species.map((s) => {
+            let [x, y, z, radius] = [0, 0, 0, -1];
+            for (const level of s.levels) {
+                for (const { geometry } of level.parts) {
+                    if (!geometry.boundingSphere)
+                        geometry.computeBoundingSphere();
+                    const b = geometry.boundingSphere;
+                    if (radius < 0)
+                        [x, y, z, radius] = [b.center.x, b.center.y, b.center.z, b.radius];
+                    else {
+                        // The sphere around both.
+                        const d = Math.hypot(b.center.x - x, b.center.y - y, b.center.z - z);
+                        if (d + b.radius <= radius)
+                            continue;
+                        if (d + radius <= b.radius)
+                            [x, y, z, radius] = [b.center.x, b.center.y, b.center.z, b.radius];
+                        else {
+                            const r = 0.5 * (d + radius + b.radius);
+                            const k = (r - radius) / d;
+                            [x, y, z, radius] = [x + (b.center.x - x) * k, y + (b.center.y - y) * k, z + (b.center.z - z) * k, r];
+                        }
+                    }
+                }
+            }
+            return { x, y, z, radius: Math.max(radius, 0), largest: Math.max(s.scale[0], s.scale[1]) };
+        });
+        this.#plantTallest = this.#bounds.reduce((m, b) => Math.max(m, (Math.hypot(b.x, b.y, b.z) + b.radius) * b.largest), 0);
+        this.#lists = species.map((s, k) => s.levels.map((level, l) => this.#makeList(k, l, level, MIN_LIST)));
+        this.#broadcast({ type: 'scatter', species: species.map((s) => ({ ...s, levels: s.levels.map((l) => l.distance) })) });
+        for (const tile of this.#tiles.values()) {
+            for (const square of tile.plants) {
+                this.#release(square);
+                this.#measurePlants(square);
+            }
+        }
+        this.#scatterKey = [];
+        this.#dispatch();
+    }
+    /** A draw list of species `k`'s level `l` with room for `capacity` instances: an InstancedMesh per part. */
+    #makeList(k, l, level, capacity) {
+        const matrices = new InstancedBufferAttribute(new Float32Array(capacity * 16), 16).setUsage(DynamicDrawUsage);
+        const colors = new InstancedBufferAttribute(new Float32Array(capacity * 3), 3).setUsage(DynamicDrawUsage);
+        const fades = new InstancedBufferAttribute(new Float32Array(capacity), 1).setUsage(DynamicDrawUsage);
+        const meshes = level.parts.map(({ geometry, material }) => {
+            // The part's geometry with the list's fades: its own attributes object over the kit's.
+            const g = new Geometry();
+            g.setIndex(geometry.index);
+            for (const [name, attribute] of Object.entries(geometry.attributes))
+                g.setAttribute(name, attribute);
+            for (const group of geometry.groups)
+                g.addGroup(group.start, group.count, group.materialIndex);
+            g.setDrawRange(geometry.drawRange.start, geometry.drawRange.count);
+            g.setAttribute('instanceFade', fades);
+            const mesh = new InstancedMesh(g, material, 0);
+            mesh.instanceMatrix = matrices;
+            mesh.instanceColor = colors;
+            mesh.count = 0;
+            mesh.visible = false;
+            mesh.frustumCulled = false;
+            mesh.matrixAutoUpdate = false;
+            mesh.matrixWorldAutoUpdate = false;
+            // render-engine's scatter casts no shadow; a placement stands still (temporal
+            // anti-aliasing's motion takes the instance's matrix as the frame before's, taa.js).
+            mesh.userData.notShadowCaster = true;
+            mesh.userData.stillInstances = true;
+            mesh.name = `scatter ${k}.${l}`;
+            this.#plantGroup.add(mesh);
+            return mesh;
+        });
+        return { species: k, level: l, capacity, count: 0, matrices, colors, fades, meshes };
+    }
+    /** Whether a scatter species grows on `square`, and its candidates per unit of share at full coverage. */
+    #measurePlants(square) {
+        const p = square.part;
+        const area = (p.max[0] - p.min[0]) * (p.max[1] - p.min[1]);
+        square.grows = this.#scatter.some((s) => p.maxScatter[s.channel] > 0 && s.coverage > 0);
+        square.perRank = this.#scatter.reduce((sum, sp) => sum + ((p.maxScatter[sp.channel] / 255) * sp.coverage * area) / (sp.cell * sp.cell), 0);
     }
     /** Whether a species grows on `square`, and its candidates per unit of share at full coverage. */
     #measure(square) {
@@ -605,29 +797,34 @@ export class GrassField extends Group {
         square.perRank = this.#species.reduce((sum, sp) => sum + ((p.maxCoverage[sp.index] / 255) * area) / (sp.cell * sp.cell), 0);
     }
     /**
-     * Adds a tile of ground (`{ origin: [x, z], size, samples, heights, coverage }`, render-engine
-     * `GrassTile`: heights `samples²` world y in metres, rows along +z; coverage `samples² × 4`
-     * bytes, one channel per species; `split` the terrain's diagonal, `TileSplit`; tiles may differ in
-     * `samples`, as a chunk's levels of detail do, #308). Returns its handle for `removeTile`.
+     * Adds a tile of ground (`{ origin: [x, z], size, samples, heights, coverage, scatter }`,
+     * render-engine `GrassTile`: heights `samples²` world y in metres, rows along +z; coverage
+     * `samples² × 4` bytes, one channel per species; `scatter` likewise, one channel per scatter
+     * channel, or none; `split` the terrain's diagonal, `TileSplit`; tiles may differ in `samples`, as
+     * a chunk's levels of detail do, #308). Returns its handle for `removeTile`.
      */
     addTile(tile) {
         const t = resolveTile(tile);
         const handle = this.#next++;
-        const squares = tileParts(t).map((part, i) => new Square(t, handle, part, i));
+        const parts = tileParts(t);
+        const squares = parts.map((part, i) => new Square(t, handle, part, i));
+        const plants = parts.map((part, i) => new PlantSquare(t, handle, part, i));
         for (const square of squares)
             this.#measure(square);
-        this.#tiles.set(handle, { t, squares });
+        for (const square of plants)
+            this.#measurePlants(square);
+        this.#tiles.set(handle, { t, squares, plants });
         if (this.#pool)
             for (const slot of this.#pool)
                 this.#sendTile(slot, handle, t);
         return handle;
     }
-    /** Removes a tile added by `addTile`, freeing its blades. */
+    /** Removes a tile added by `addTile`, freeing its blades and plants. */
     removeTile(handle) {
         const tile = this.#tiles.get(handle);
         if (!tile)
             return;
-        for (const square of tile.squares) {
+        for (const square of [...tile.squares, ...tile.plants]) {
             this.#release(square);
             // Out of the queue until the next update leaves it out.
             square.seen = 0;
@@ -658,7 +855,7 @@ export class GrassField extends Group {
         this.uniforms.grassView.value.set(view.near, view.distance, view.density, view.lodDistance);
         this.uniforms.grassPixel.value = 2 / (camera.projectionMatrix.elements[5] * Math.max(height, 1));
         const tallest = this.#species.reduce((m, s) => Math.max(m, s.raw.height[1]), 0);
-        const work = { squares: 0, drawn: 0, blades: { near: 0, far: 0 }, placed: 0, tested: 0, pending: 0, cached: 0, workers: 0, jobs: 0, ms: 0, placeMs: 0, thin: { near: 1, far: 1 } };
+        const work = emptyWork();
         const [ex, ey, ez] = eye;
         // The heading on the ground: where the camera went since the last update, else where it looks.
         const forward = camera.getWorldDirection(this.#forward);
@@ -707,7 +904,10 @@ export class GrassField extends Group {
         }
         inView.sort(byPriority);
         work.squares = inView.length;
-        if (this.#pool === null && this.#workerCount > 0 && inView.some((s) => s.placing < s.threshold))
+        const plantsInView = this.#cullPlants(eye, planes, frame, hx, hz);
+        work.scatter.squares = plantsInView.length;
+        const lacking = (s) => s.placing < s.threshold;
+        if (this.#pool === null && this.#workerCount > 0 && (inView.some(lacking) || plantsInView.some(lacking)))
             this.#startPool();
         const placeStart = performance.now();
         const deadline = placeStart + this.budgetMs;
@@ -722,7 +922,7 @@ export class GrassField extends Group {
                     job.slot.worker.postMessage({ type: 'cancel', job: id });
                 }
             }
-            this.#queue = inView;
+            this.#queue = plantsInView.length > 0 ? [...inView, ...plantsInView].sort(byPriority) : inView;
             this.#dispatch();
             work.workers = this.#pool.length;
             work.jobs = this.#jobs.size;
@@ -757,6 +957,7 @@ export class GrassField extends Group {
             }
             work.tested += this.#tested;
             this.#tested = 0;
+            this.#placePlants(plantsInView, deadline, work);
         }
         work.placeMs = performance.now() - placeStart;
         // What each square draws: the prefix its nearest point keeps, near or far blades.
@@ -804,9 +1005,16 @@ export class GrassField extends Group {
             work.drawn++;
             work.blades[near ? 'near' : 'far'] += count;
         }
-        for (const { squares } of this.#tiles.values())
+        for (const { squares, plants } of this.#tiles.values()) {
             for (const s of squares)
                 work.cached += s.count;
+            for (const s of plants)
+                work.scatter.cached += s.count;
+        }
+        for (const s of plantsInView)
+            if (s.cached < s.threshold)
+                work.scatter.pending++;
+        this.#drawPlants(eye, planes, work);
         work.ms = performance.now() - start;
         this.work = work;
         this.#checkSettled();
@@ -855,6 +1063,8 @@ export class GrassField extends Group {
                 worker.onerror = (e) => this.#fail(e.message || 'the worker failed to load');
                 worker.onmessageerror = () => this.#fail('a message could not be read');
                 worker.postMessage({ type: 'species', species: this.#rawSpecies });
+                if (this.#scatterRaw.length > 0)
+                    worker.postMessage({ type: 'scatter', species: this.#scatterRaw.map((s) => ({ ...s, levels: s.levels.map((l) => l.distance) })) });
                 for (const [handle, { t }] of this.#tiles)
                     this.#sendTile(slot, handle, t);
             }
@@ -865,8 +1075,9 @@ export class GrassField extends Group {
     }
     /** Sends a worker its own copy of a tile, transferred. */
     #sendTile(slot, handle, t) {
-        const tile = { ...t, heights: t.heights.slice(), coverage: t.coverage.slice() };
-        slot.worker.postMessage({ type: 'tile', id: handle, tile }, [tile.heights.buffer, tile.coverage.buffer]);
+        const tile = { ...t, heights: t.heights.slice(), coverage: t.coverage.slice(), scatter: t.scatter?.slice() ?? null };
+        const buffers = [tile.heights.buffer, tile.coverage.buffer, ...(tile.scatter ? [tile.scatter.buffer] : [])];
+        slot.worker.postMessage({ type: 'tile', id: handle, tile }, buffers);
     }
     #broadcast(message) {
         if (this.#pool)
@@ -907,7 +1118,7 @@ export class GrassField extends Group {
                 s.placing = to;
                 blades += s.perRank * (to - Math.max(from, 0));
                 squares.push({ square: s, epoch: s.epoch, from, to });
-                message.push({ tile: s.tileId, part: s.index, square: s.key, from, to });
+                message.push({ kind: s.kind, tile: s.tileId, part: s.index, square: s.key, from, to });
             }
             if (squares.length === 0)
                 return;
@@ -976,11 +1187,16 @@ export class GrassField extends Group {
             work.tested += band.tested;
             if (band.count === 0)
                 continue;
-            const page = this.#reserve(square, band.count, to);
-            page.root.set(band.root, page.count * 4);
-            page.data.set(band.data, page.count * 4);
-            page.wind.set(band.wind, page.count);
-            this.#uploaded(square, page, band.count);
+            if (square.kind === 'plants') {
+                this.#appendPlants(square, band);
+                continue;
+            }
+            const blades = band;
+            const page = this.#reserve(square, blades.count, to);
+            page.root.set(blades.root, page.count * 4);
+            page.data.set(blades.data, page.count * 4);
+            page.wind.set(blades.wind, page.count);
+            this.#uploaded(square, page, blades.count);
         }
         received.splice(0, i);
     }
@@ -1084,23 +1300,323 @@ export class GrassField extends Group {
     }
     /** Frees `square`'s blades and meshes; it places them again when it comes into view. */
     #release(square) {
+        // A job in flight or a band received belongs to what it had.
+        square.epoch++;
+        square.job = 0;
+        square.bands = 0;
+        square.count = 0;
+        square.cached = square.placing = -1;
+        if (square.kind === 'plants') {
+            square.data = new Float32Array(0);
+            this.#plantSerial++;
+            return;
+        }
         if (this.#job?.square === square)
             this.#job = null;
         for (const page of square.pages)
             this.#drop(page);
         square.pages = [];
-        square.count = 0;
-        square.cached = square.placing = -1;
-        // A job in flight or a band received belongs to what it had.
-        square.epoch++;
-        square.job = 0;
-        square.bands = 0;
         square.memo = [];
     }
-    /** Frees every square's blades, the workers and the field's materials. */
+    // ------------------------------------------------------------------------------ the scatter
+    /**
+     * Every scatter square in view (#369), with the largest share of plants its nearest point keeps
+     * (its threshold), nearest and ahead first; frees those out of view for `keepFrames`.
+     */
+    #cullPlants(eye, planes, frame, hx, hz) {
+        const inView = this.#plantsInView;
+        inView.length = 0;
+        if (this.#scatter.length === 0)
+            return inView;
+        const view = this.view;
+        const keep = clamp(view.scatterDensity ?? 1, 0, 1);
+        const reaches = this.#scatter.map((sp) => scatterReach(sp, view));
+        const reach = Math.max(...reaches);
+        const tallest = this.#plantTallest;
+        const [ex, ey, ez] = eye;
+        for (const { t, plants } of this.#tiles.values()) {
+            const hi = t.hi + tallest + 0.05;
+            const tileIn = keep > 0 &&
+                boxDistance(t.origin[0], t.lo - 0.05, t.origin[1], t.end[0], hi, t.end[1], ex, ey, ez) < reach &&
+                boxIn(planes, t.origin[0], t.lo - 0.05, t.origin[1], t.end[0], hi, t.end[1]);
+            for (const square of plants) {
+                const p = square.part;
+                if (tileIn && square.grows) {
+                    const top = p.hi + tallest + 0.05;
+                    const nearest = boxDistance(p.min[0], p.lo - 0.05, p.min[1], p.max[0], top, p.max[1], ex, ey, ez);
+                    let threshold = 0;
+                    this.#scatter.forEach((sp, k) => {
+                        if (p.maxScatter[sp.channel] > 0)
+                            threshold = Math.max(threshold, scatterShare(sp, reaches[k], keep, nearest));
+                    });
+                    if (nearest < reach && threshold > 0 && boxIn(planes, p.min[0], p.lo - 0.05, p.min[1], p.max[0], top, p.max[1])) {
+                        const [cx, cz] = [0.5 * (p.min[0] + p.max[0]) - ex, 0.5 * (p.min[1] + p.max[1]) - ez];
+                        const cl = Math.hypot(cx, cz);
+                        const ahead = cl > 1e-6 ? (cx * hx + cz * hz) / cl : 0;
+                        square.nearest = nearest;
+                        square.threshold = threshold;
+                        square.priority = nearest * (1 - AHEAD * ahead);
+                        square.seen = frame;
+                        inView.push(square);
+                        // Receding, it lets go of what it placed for a nearer camera.
+                        if (square.cached > 4 * threshold && square.job === 0 && square.bands === 0)
+                            this.#truncatePlants(square, 2 * threshold);
+                        continue;
+                    }
+                }
+                if (square.count > 0 && frame - square.seen > this.keepFrames)
+                    this.#release(square);
+            }
+        }
+        return inView.sort(byPriority);
+    }
+    /** Without workers: places what the scatter squares in view lack, at least one square an update, then within `deadline`. */
+    #placePlants(inView, deadline, work) {
+        let placed = 0;
+        for (const s of inView) {
+            if (s.cached >= s.threshold || s.bands > 0)
+                continue;
+            if (placed > 0 && performance.now() > deadline)
+                break;
+            const to = Math.min(1, 2 * s.threshold);
+            const band = placePlantBand(s.tile, s.part, this.#scatter, this.#lush, s.cached, to, this.#plants);
+            s.cached = s.placing = to;
+            work.placed += band.count;
+            work.tested += band.tested;
+            this.#appendPlants(s, band);
+            placed++;
+        }
+    }
+    /** Keeps only `square`'s plants of share up to `threshold`. */
+    #truncatePlants(square, threshold) {
+        let [lo, hi] = [0, square.count];
+        while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (square.data[mid * PLANT_FIELDS + P_SHARE] <= threshold)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        square.count = lo;
+        square.cached = square.placing = threshold;
+        this.#plantSerial++;
+    }
+    /** Appends a band of plants (in share order, above what `square` has) to its plants. */
+    #appendPlants(square, band) {
+        this.#plantSerial++;
+        if (band.count === 0)
+            return;
+        const needed = (square.count + band.count) * PLANT_FIELDS;
+        if (needed > square.data.length) {
+            const grown = new Float32Array(Math.max(needed, 2 * square.data.length));
+            grown.set(square.data.subarray(0, square.count * PLANT_FIELDS));
+            square.data = grown;
+        }
+        square.data.set(band.data, square.count * PLANT_FIELDS);
+        square.count += band.count;
+    }
+    /**
+     * Writes this frame's scatter instances (#369): every plant the squares in view keep at its own
+     * distance (`plantDraws`) and inside the frustum, an instance a part of each level it draws with
+     * its dither fade; over `GrassView.maxScatter` instances the plants thin evenly, as a lower
+     * `scatterDensity` would. Only when the eye, the frustum, the view or the plants changed.
+     */
+    #drawPlants(eye, planes, work) {
+        const scatter = work.scatter;
+        if (this.#scatter.length === 0)
+            return;
+        const view = this.view;
+        const keep = clamp(view.scatterDensity ?? 1, 0, 1);
+        const cap = Math.max(1, Math.floor(view.maxScatter ?? 32_768));
+        const key = [...eye, ...planes, keep, cap, view.distance, this.#plantSerial, this.#plantsInView.length];
+        if (key.length === this.#scatterKey.length && key.every((v, i) => v === this.#scatterKey[i])) {
+            Object.assign(scatter, this.#lastScatter, { cached: scatter.cached, pending: scatter.pending, squares: scatter.squares, rebuilt: false });
+            return;
+        }
+        this.#scatterKey = key;
+        const [ex, ey, ez] = eye;
+        const reaches = this.#scatter.map((sp) => scatterReach(sp, view));
+        const draw = this.#draw;
+        // The plants kept at the view's share, with the share of it each would still be kept at.
+        let kept = 0;
+        let rows = 0;
+        for (const s of this.#plantsInView) {
+            const d = s.data;
+            for (let i = 0; i < s.count; i++) {
+                const o = i * PLANT_FIELDS;
+                // In share order: past the square's threshold, none is kept.
+                if (d[o + P_SHARE] > s.threshold)
+                    break;
+                const k = d[o + P_SPECIES];
+                const sp = this.#scatter[k];
+                if (!plantDraws(d, o, sp, reaches[k], keep, ex, ey, ez, draw))
+                    continue;
+                if (!this.#plantInFrustum(d, o, k, planes))
+                    continue;
+                const parts = this.#scatterRaw[k].levels;
+                let n = parts[draw.level].parts.length * (fadeDraws(draw.visibility * (1 - draw.blend)) ? 1 : 0);
+                if (draw.blend > 0 && fadeDraws(draw.visibility * draw.blend))
+                    n += parts[draw.level + 1].parts.length;
+                if (n === 0)
+                    continue;
+                if (kept === this.#keptIndices.length)
+                    this.#growKept();
+                this.#keptSquares[kept] = s;
+                this.#keptIndices[kept] = o;
+                this.#keptShares[kept] = draw.threshold > 0 ? d[o + P_RANK] / draw.threshold : 0;
+                this.#keptRows[kept] = n;
+                this.#keptLevels[kept] = draw.level;
+                this.#keptDraws[kept * 2] = draw.blend;
+                this.#keptDraws[kept * 2 + 1] = draw.visibility;
+                kept++;
+                rows += n;
+            }
+        }
+        // Over the cap: the largest share of the view's whose plants' instances fit (render-engine's
+        // thinning, #365: every species keeps the same share, those of lowest rank against their
+        // threshold), from a histogram of the shares at which each plant would go.
+        let thin = 1;
+        if (rows > cap) {
+            const BINS = 1024;
+            const histogram = new Uint32Array(BINS);
+            for (let i = 0; i < kept; i++)
+                histogram[Math.min(BINS - 1, Math.floor(this.#keptShares[i] * BINS))] += this.#keptRows[i];
+            let sum = 0;
+            let b = 0;
+            for (; b < BINS && sum + histogram[b] <= cap; b++)
+                sum += histogram[b];
+            thin = b / BINS;
+        }
+        // The instances, list by list.
+        for (const lists of this.#lists)
+            for (const list of lists)
+                list.count = 0;
+        let plants = 0;
+        let instances = 0;
+        for (let i = 0; i < kept; i++) {
+            const s = this.#keptSquares[i];
+            const d = s.data;
+            const o = this.#keptIndices[i];
+            const k = d[o + P_SPECIES];
+            let [level, blend, v] = [this.#keptLevels[i], this.#keptDraws[i * 2], this.#keptDraws[i * 2 + 1]];
+            if (thin < 1) {
+                if (!(this.#keptShares[i] < thin) || !plantDraws(d, o, this.#scatter[k], reaches[k], keep * thin, ex, ey, ez, draw))
+                    continue;
+                [level, blend, v] = [draw.level, draw.blend, draw.visibility];
+            }
+            const lists = this.#lists[k];
+            plants++;
+            for (let next = 0; next < 2; next++) {
+                const fade = next === 0 ? v * (1 - blend) : -v * blend;
+                if (!fadeDraws(fade))
+                    continue;
+                const list = lists[level + next];
+                if (list.count === list.capacity)
+                    this.#growList(list);
+                const n = list.count++;
+                const m = list.matrices.array;
+                const b = n * 16;
+                const a = o + P_MATRIX;
+                m[b] = d[a];
+                m[b + 1] = d[a + 1];
+                m[b + 2] = d[a + 2];
+                m[b + 3] = 0;
+                m[b + 4] = d[a + 3];
+                m[b + 5] = d[a + 4];
+                m[b + 6] = d[a + 5];
+                m[b + 7] = 0;
+                m[b + 8] = d[a + 6];
+                m[b + 9] = d[a + 7];
+                m[b + 10] = d[a + 8];
+                m[b + 11] = 0;
+                m[b + 12] = d[a + 9];
+                m[b + 13] = d[a + 10];
+                m[b + 14] = d[a + 11];
+                m[b + 15] = 1;
+                const c = list.colors.array;
+                c[n * 3] = d[o + P_TINT];
+                c[n * 3 + 1] = d[o + P_TINT + 1];
+                c[n * 3 + 2] = d[o + P_TINT + 2];
+                list.fades.array[n] = fade;
+                instances += list.meshes.length;
+            }
+        }
+        for (const lists of this.#lists) {
+            for (const list of lists) {
+                for (const mesh of list.meshes) {
+                    mesh.count = list.count;
+                    mesh.visible = list.count > 0;
+                }
+                if (list.count === 0)
+                    continue;
+                for (const [a, size] of [
+                    [list.matrices, 16],
+                    [list.colors, 3],
+                    [list.fades, 1],
+                ]) {
+                    a.clearUpdateRanges();
+                    a.addUpdateRange(0, list.count * size);
+                    a.needsUpdate = true;
+                }
+            }
+        }
+        Object.assign(scatter, { plants, instances, thin, rebuilt: true });
+        this.#lastScatter = { plants, instances, thin };
+    }
+    #lastScatter = { plants: 0, instances: 0, thin: 1 };
+    /** Whether the plant at `o` of `d` (species `k`) reaches into the frustum: its levels' sphere, placed. */
+    #plantInFrustum(d, o, k, planes) {
+        const b = this.#bounds[k];
+        const a = o + P_MATRIX;
+        const x = d[a] * b.x + d[a + 3] * b.y + d[a + 6] * b.z + d[a + 9];
+        const y = d[a + 1] * b.x + d[a + 4] * b.y + d[a + 7] * b.z + d[a + 10];
+        const z = d[a + 2] * b.x + d[a + 5] * b.y + d[a + 8] * b.z + d[a + 11];
+        const r = b.radius * Math.hypot(d[a], d[a + 1], d[a + 2]) + 0.05;
+        for (let i = 0; i < 24; i += 4)
+            if (planes[i] * x + planes[i + 1] * y + planes[i + 2] * z + planes[i + 3] < -r)
+                return false;
+        return true;
+    }
+    #growKept() {
+        const n = this.#keptIndices.length * 2;
+        const indices = new Int32Array(n);
+        indices.set(this.#keptIndices);
+        const shares = new Float32Array(n);
+        shares.set(this.#keptShares);
+        const rows = new Uint8Array(n);
+        rows.set(this.#keptRows);
+        const levels = new Uint8Array(n);
+        levels.set(this.#keptLevels);
+        const draws = new Float32Array(2 * n);
+        draws.set(this.#keptDraws);
+        [this.#keptIndices, this.#keptShares, this.#keptRows, this.#keptLevels, this.#keptDraws] = [indices, shares, rows, levels, draws];
+    }
+    /** Doubles a list's room: new instance arrays (the old ones' buffers freed), its first `count` kept. */
+    #growList(list) {
+        const capacity = list.capacity * 2;
+        const grow = (a, size) => {
+            const array = new Float32Array(capacity * size);
+            array.set(a.array.subarray(0, list.count * size));
+            return new InstancedBufferAttribute(array, size).setUsage(DynamicDrawUsage);
+        };
+        // InstancedMesh.dispose frees its matrices' and colours' buffers; the fades are the
+        // geometry's, replaced (three frees the old buffer with the attribute).
+        for (const mesh of list.meshes)
+            mesh.dispose();
+        list.matrices = grow(list.matrices, 16);
+        list.colors = grow(list.colors, 3);
+        list.fades = grow(list.fades, 1);
+        for (const mesh of list.meshes) {
+            mesh.instanceMatrix = list.matrices;
+            mesh.instanceColor = list.colors;
+            mesh.geometry.setAttribute('instanceFade', list.fades);
+        }
+        list.capacity = capacity;
+    }
+    /** Frees every square's blades and plants, the workers and the field's materials. */
     dispose() {
-        for (const { squares } of this.#tiles.values())
-            for (const s of squares)
+        for (const { squares, plants } of this.#tiles.values())
+            for (const s of [...squares, ...plants])
                 this.#release(s);
         this.#tiles.clear();
         if (this.#pool)
@@ -1111,8 +1627,47 @@ export class GrassField extends Group {
         this.#received.length = 0;
         this.#queue = [];
         this.#checkSettled();
+        for (const lists of this.#lists)
+            for (const list of lists)
+                disposeList(list);
+        this.#lists = [];
+        this.#plantGroup.clear();
         this.nearMaterial.dispose();
         this.farMaterial.dispose();
+    }
+}
+/** A field's `work` before its first update. */
+function emptyWork() {
+    return {
+        squares: 0,
+        drawn: 0,
+        blades: { near: 0, far: 0 },
+        placed: 0,
+        tested: 0,
+        pending: 0,
+        cached: 0,
+        workers: 0,
+        jobs: 0,
+        ms: 0,
+        placeMs: 0,
+        thin: { near: 1, far: 1 },
+        scatter: { squares: 0, pending: 0, cached: 0, plants: 0, instances: 0, thin: 1, rebuilt: false },
+    };
+}
+/**
+ * Frees a scatter list's meshes: their instance buffers, and their geometries' own (the fades),
+ * leaving the kit geometry's attributes they share alone.
+ */
+function disposeList(list) {
+    for (const mesh of list.meshes) {
+        mesh.dispose();
+        const g = mesh.geometry;
+        for (const name of Object.keys(g.attributes))
+            if (name !== 'instanceFade')
+                g.deleteAttribute(name);
+        g.setIndex(null);
+        g.dispose();
+        mesh.removeFromParent();
     }
 }
 /** How many of `square`'s blades (over its pages, in share order) have share ≤ `threshold`. */

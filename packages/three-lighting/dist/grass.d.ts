@@ -1,8 +1,11 @@
-import type { Camera } from 'three';
+import type { BufferGeometry, Camera, Material } from 'three';
 import { Group, ShaderMaterial, Vector4 } from 'three';
 import type { GrassSpeciesParams, GrassTile, GrassViewParams } from './grass-place.js';
+import type { ScatterSpeciesParams } from './scatter-place.js';
 export { GRASS_LEVELS, GrassSpecies, GrassView, grassDistanceDensity, grassGroundColor, MAX_GRASS_SPECIES, placeGrass, } from './grass-place.js';
 export type { GrassBlade, GrassSpeciesParams, GrassTile, GrassViewParams } from './grass-place.js';
+export { MAX_SCATTER_LEVELS, MAX_SCATTER_PARTS, MAX_SCATTER_SPECIES, placeScatter, SCATTER_CHANNELS, ScatterSpecies } from './scatter-place.js';
+export type { ScatterLevelLike, ScatterPlant, ScatterSpeciesParams } from './scatter-place.js';
 /** What a `GrassField.update` did. */
 export interface GrassWork {
     /** Squares (8 m) in the frustum and within the view's distance. */
@@ -35,6 +38,38 @@ export interface GrassWork {
         near: number;
         far: number;
     };
+    /** The scatter (#369). */
+    scatter: ScatterWork;
+}
+/** What a `GrassField.update` did with the scatter (#369). */
+export interface ScatterWork {
+    /** Squares (8 m) in the frustum and within the scatter's reach, and those still short of plants. */
+    squares: number;
+    pending: number;
+    /** Plants kept by all squares, and those this frame draws (inside the frustum, kept at their distance). */
+    cached: number;
+    plants: number;
+    /** Instances drawn: a plant's parts, twice while it cross-fades between levels. */
+    instances: number;
+    /** The share of its plants the scatter keeps over its cap (`GrassView.maxScatter`), 1 under it. */
+    thin: number;
+    /** Whether this update wrote the instances again (the eye, the view or the plants changed). */
+    rebuilt: boolean;
+}
+/** A part of a scatter level (#369): a kit primitive, drawn at every placement of its level. */
+export interface ScatterPart {
+    geometry: BufferGeometry;
+    /**
+     * A `LitMaterial` with `instanceFade: true` (each placement dithers in and out, #277): opaque,
+     * masked or alpha-to-coverage, with any translucency, card fade or wind.
+     */
+    material: Material;
+}
+/** A level of detail of a scatter species (render-engine `ScatterLevel`): its parts and switch distance (m). */
+export interface ScatterLevel {
+    parts: readonly ScatterPart[];
+    /** A plant nearer than this draws this level, else the next; they cross-fade over its last tenth. */
+    distance: number;
 }
 /** A `GrassField`'s options. */
 export interface GrassFieldOptions {
@@ -44,6 +79,8 @@ export interface GrassFieldOptions {
     budgetMs?: number;
     /** Module workers placing the blades: by default a quarter of the cores, 1 to 4; 0 places them on the main thread. */
     workers?: number;
+    /** Small meshes scattered through the grass (#369, `setScatter`); none by default. */
+    scatter?: readonly ScatterSpeciesParams<ScatterLevel>[];
 }
 /** The uniforms a field's two materials share. */
 export interface GrassUniforms {
@@ -94,17 +131,29 @@ export declare class GrassField extends Group {
      * main-thread time each `update` may spend placing blades (without workers) or appending the
      * workers' (squares come in nearest and ahead first; the rest wait).
      */
-    constructor({ species, view, budgetMs, workers }?: GrassFieldOptions);
-    /** The species (up to four, `GrassSpecies`-shaped); every square places its blades again. */
+    constructor({ species, view, budgetMs, workers, scatter }?: GrassFieldOptions);
+    /**
+     * The species (up to four, `GrassSpecies`-shaped); every square places its blades again, and its
+     * plants (a scatter species may follow a grass species' lush clumps).
+     */
     setSpecies(species: readonly Partial<GrassSpeciesParams>[]): void;
     /**
-     * Adds a tile of ground (`{ origin: [x, z], size, samples, heights, coverage }`, render-engine
-     * `GrassTile`: heights `samples²` world y in metres, rows along +z; coverage `samples² × 4`
-     * bytes, one channel per species; `split` the terrain's diagonal, `TileSplit`; tiles may differ in
-     * `samples`, as a chunk's levels of detail do, #308). Returns its handle for `removeTile`.
+     * The scatter (#369, render-engine `World::set_grass_scatter`): up to 16 species of small kit
+     * meshes (`ScatterSpecies`-shaped, each level's `parts` a geometry and a `LitMaterial` made with
+     * `instanceFade: true`) placed through the grass on the tiles' `scatter` channels, as
+     * render-engine's `grass::scatter` places them, and drawn as instanced meshes per species, level
+     * and part. Every square places its plants again. `[]` for none.
+     */
+    setScatter(species: readonly ScatterSpeciesParams<ScatterLevel>[]): void;
+    /**
+     * Adds a tile of ground (`{ origin: [x, z], size, samples, heights, coverage, scatter }`,
+     * render-engine `GrassTile`: heights `samples²` world y in metres, rows along +z; coverage
+     * `samples² × 4` bytes, one channel per species; `scatter` likewise, one channel per scatter
+     * channel, or none; `split` the terrain's diagonal, `TileSplit`; tiles may differ in `samples`, as
+     * a chunk's levels of detail do, #308). Returns its handle for `removeTile`.
      */
     addTile(tile: GrassTile): number;
-    /** Removes a tile added by `addTile`, freeing its blades. */
+    /** Removes a tile added by `addTile`, freeing its blades and plants. */
     removeTile(handle: number): void;
     /**
      * This frame's grass for `camera` (a PerspectiveCamera) drawing `height` pixels high: culls the
@@ -119,6 +168,6 @@ export declare class GrassField extends Group {
      * within its budget. For tests, captures and benchmarks.
      */
     settled(): Promise<void>;
-    /** Frees every square's blades, the workers and the field's materials. */
+    /** Frees every square's blades and plants, the workers and the field's materials. */
     dispose(): void;
 }

@@ -129,10 +129,14 @@ export declare function grassSupport(backend: Backend): {
 };
 /**
  * Whether the grass scatter (render-engine#368, `World::set_grass_scatter`: flowers, ferns and
- * stones placed through the grass field on its lattice) draws on `backend`: on WebGPU
- * render-engine's compute pass places them with the blades and the lit pipelines draw their kit
- * meshes; this WebGL 2 port's `GrassField` does not place them yet (its follow-up is
- * render-engine#369), so a page there draws the grass without them. `{ supported: true }` or
- * `{ supported: false, reason }`.
+ * stones placed through the grass field on its lattice) draws on `backend`, and where its plants
+ * are placed: on WebGPU render-engine's compute pass places them with the blades and the lit
+ * pipelines draw their kit meshes (`placement: 'gpu'`); on WebGL 2 this port's `GrassField`
+ * places the same plants per 8 m square in its workers beside the blades (#369) and draws them as
+ * instanced meshes of the kit pieces through their `LitMaterial`s (`placement: 'cpu'`).
+ * `{ supported: true, placement }`.
  */
-export declare function grassScatterSupport(backend: Backend): Support;
+export declare function grassScatterSupport(backend: Backend): {
+    supported: true;
+    placement: 'gpu' | 'cpu';
+};

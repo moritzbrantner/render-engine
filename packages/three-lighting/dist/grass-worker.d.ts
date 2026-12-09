@@ -1,6 +1,8 @@
 import type { GrassSpeciesParams, PlacedBand, ResolvedTile } from './grass-place.js';
-/** A square of a job: its tile and part, its key in the memo, and the band of shares to place. */
+import type { PlacedPlants, ScatterSpeciesParams } from './scatter-place.js';
+/** A square of a job: blades or plants, its tile and part, its key in the memo, and the band of shares to place. */
 export interface PlaceSquare {
+    kind: 'blades' | 'plants';
     tile: number;
     part: number;
     square: number;
@@ -18,6 +20,9 @@ export type GrassWorkerRequest = {
     type: 'species';
     species: readonly Partial<GrassSpeciesParams>[];
 } | {
+    type: 'scatter';
+    species: readonly ScatterSpeciesParams<number>[];
+} | {
     type: 'tile';
     id: number;
     tile: ResolvedTile;
@@ -33,7 +38,7 @@ export type GrassWorkerReply = {
     type: 'placed';
     job: number;
     ms: number;
-    bands: PlacedBand[];
+    bands: (PlacedBand | PlacedPlants)[];
 } | {
     type: 'cancelled';
     job: number;
