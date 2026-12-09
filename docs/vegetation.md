@@ -745,6 +745,26 @@ differences against the native ones.
 The main thread, steady (nothing to place): `update` 0.0–0.1 ms (the browser's timer resolution),
 `update` and the frame's render 0.4–1.8 ms.
 
+Under temporal anti-aliasing (#360, `GRASS_AA=taa`: `Lighting.temporalAntiAliasing`, each shot
+settled for 64 still frames) the blades write motion vectors, shaping each vertex a second time
+with the frame before's tilt and eye. Against the 4× MSAA frame, one alternated round each under
+the GPU timing lease (clean), RTX 3060 Ti, Chromium 159 on ANGLE's Vulkan, grass GPU ms (frame):
+
+| Pose | View | 4× MSAA | TAA |
+| --- | --- | --- | --- |
+| meadow | high | 3.77 (4.87) | 4.21 (5.17) |
+| meadow | medium | 1.95 (3.04) | 1.97 (2.92) |
+| meadow | low | 0.89 (1.99) | 0.81 (1.77) |
+| close | high | 3.58 (4.62) | 3.97 (4.89) |
+| close | medium | 1.89 (2.93) | 1.88 (2.80) |
+| close | low | 0.95 (1.99) | 0.80 (1.71) |
+| elevated | high | 0.84 (2.12) | 0.76 (1.84) |
+| elevated | medium | 0.32 (1.60) | 0.26 (1.34) |
+| elevated | low | 0.05 (1.33) | 0.04 (1.13) |
+
+The frame without the grass is 0.1–0.2 ms cheaper under TAA (the single-sampled main pass and the
+resolve against the 4× MSAA pass); the densest grass costs 0.4 ms more, its vertices shaped twice.
+
 ### Placing off the main thread (#333)
 
 `run.mjs` then times the placing as a page's frame loop meets it: 60 frames a second of wall time,

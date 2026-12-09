@@ -27,12 +27,7 @@ use std::{collections::HashMap, path::Path};
 pub const GAPS: &[(&str, u32)] = &[];
 
 /// Follow-up issue per capability the port does not cover yet.
-const UNPORTED_ISSUE: &[(&str, u32)] = &[(TAA_UNSUPPORTED, 360)];
-
-/// Temporal anti-aliasing (`Viewport::set_temporal_anti_aliasing`, #356): three-lighting reports
-/// it unsupported on WebGL 2 (`temporalAntiAliasingSupport`); its port is #360.
-const TAA_UNSUPPORTED: &str =
-    "temporal anti-aliasing: unsupported on WebGL 2 (three-lighting `temporalAntiAliasingSupport`)";
+const UNPORTED_ISSUE: &[(&str, u32)] = &[];
 
 pub fn gap_issue(name: &str) -> Option<u32> {
     GAPS.iter().find(|(n, _)| *n == name).map(|(_, i)| *i)
@@ -54,9 +49,6 @@ pub fn gap_issue(name: &str) -> Option<u32> {
 /// and three-lighting reports it unsupported on WebGL 2 (`ambientOcclusionSupport`: no compute
 /// or storage textures there).
 pub fn unsupported(s: &Scenario) -> Option<&'static str> {
-    if crate::scenarios::taa_settings(s.name).is_some() {
-        return Some(TAA_UNSUPPORTED);
-    }
     if crate::scenarios::bloom_settings(s.name).is_some() {
         return Some("HDR bloom: unsupported on WebGL 2 (three-lighting `bloomSupport`)");
     }
@@ -85,8 +77,33 @@ fn v4(v: render_engine::glam::Vec4) -> Value {
 
 /// Writes `<name>.three.json` and `<name>.three.bin` into `dir`.
 pub fn export(s: &Scenario, dir: &Path) -> Result<(), String> {
-    let (doc, bin) = scene_document(s.name, s.width, s.height, &s.scene, &s.objects, &s.assets);
+    let (mut doc, bin) = scene_document(s.name, s.width, s.height, &s.scene, &s.objects, &s.assets);
+    if let Some(taa) = crate::scenarios::taa_settings(s.name) {
+        doc["taa"] = taa_document(s, taa);
+    }
     write(s.name, &doc, &bin, dir)
+}
+
+/// Temporal anti-aliasing (#356, its port #360): three-lighting's `Lighting.temporalAntiAliasing`
+/// and the scenario's camera path (`scenarios::taa_path`), the history started over at
+/// `TAA_RESET_FRAME` and the last frame captured, as the engine side renders it.
+fn taa_document(s: &Scenario, taa: render_engine::renderer::TemporalAntiAliasing) -> Value {
+    let path: Vec<Value> = (0..=crate::scenarios::TAA_CAPTURE_FRAME)
+        .map(|frame| {
+            let camera = crate::scenarios::taa_path(s, frame);
+            json!({ "eye": v3(camera.eye), "target": v3(camera.target) })
+        })
+        .collect();
+    json!({
+        "settings": {
+            "sharpening": taa.sharpening,
+            "mipBias": taa.mip_bias,
+            "disocclusion": taa.disocclusion,
+            "reactive": taa.reactive,
+        },
+        "path": path,
+        "resetFrame": crate::scenarios::TAA_RESET_FRAME,
+    })
 }
 
 fn write(name: &str, doc: &Value, bin: &[u8], dir: &Path) -> Result<(), String> {

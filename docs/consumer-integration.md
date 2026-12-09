@@ -1026,8 +1026,8 @@ MSAA, and so should a game: it shimmers least and costs about what 4× MSAA did.
   them, on the pipeline workers or, with `set_async_pipelines(true)`, in the background; until
   the resolve is ready the frame is the main pass's, unresolved. The sharpening compiles only for
   a viewport that sharpens. Numbers: [TAA's startup](temporal-anti-aliasing.md#startup-371).
-- **Backends.** Natively and on WebGPU. On WebGL 2 three-lighting reports it unsupported
-  (`temporalAntiAliasingSupport`, #360).
+- **Backends.** Natively and on WebGPU. On WebGL 2 three-lighting has its port (#360,
+  [below](#temporal-anti-aliasing-web-360)).
 
 Evidence and the comparison with Bevy and MSAA are in [temporal anti-aliasing](temporal-anti-aliasing.md).
 
@@ -1660,6 +1660,41 @@ opaque depth `Lighting.render` resolves for it (#130). The simulation runs on th
 takes about 4 ms (median, Node 24 on an Intel Core Ultra 7 258V, one thread; measured
 2026-11-20), plus the upload of their instance data, so very large emitters cost CPU time where
 the native build pays GPU time.
+
+### Temporal anti-aliasing (web, #360)
+
+```js
+import { TAA_DEFAULT } from '@moritzbrantner/three-lighting';
+import { temporalAntiAliasingSupport } from '@moritzbrantner/three-lighting/backend';
+
+if (temporalAntiAliasingSupport('webgl2', renderer.getContext()).supported) {
+  lighting.temporalAntiAliasing = TAA_DEFAULT;   // or true; TAA_BEVY; { sharpening: 0.3 }
+}
+lighting.resetTemporalHistory();                 // at a camera cut
+```
+
+The engine's temporal anti-aliasing on WebGL 2 ([above](#temporal-anti-aliasing-356)): the same
+jitter, motion vectors and resolve, with the same settings (`sharpening`, `mipBias`,
+`disocclusion`, `reactive`; null, the default, leaves the frame as it was). It replaces the 4× MSAA
+HDR pass: the main pass draws single-sampled, as Bevy and the engine run TAA.
+
+- **Moving things.** Nothing to do: `Lighting` remembers each object's world matrix, the
+  instances of an `InstancedMesh` (when `instanceMatrix.needsUpdate` marks a change) and of a
+  `BatchedMesh`, each skeleton's palette, the wind's time and the grass blades' bend from the frame
+  before. Only `LitMaterial` (opaque, masked, alpha-to-coverage) and `GrassField` write motion
+  vectors; blended draws, water and particles lean on the reactive mask, and an opaque object with
+  another three.js material smears where it moves.
+- **Camera cuts.** `resetTemporalHistory()` when the view jumps. Turning it on and a new size start
+  the history over too.
+- **Compile ahead.** Set `temporalAntiAliasing` before `Lighting.prepare` or `prepareMaterials`:
+  under it LitMaterials and grass compile with their motion vectors (the `LIT_TAA` and `GRASS_TAA`
+  defines), and the resolve and the copies are programs of their own.
+- **Custom passes.** `Lighting.motionVectors` is the last frame's motion vectors texture (RG16F,
+  UV units, rows top first). Under TAA the sky, water and soft particles read the opaque scene's
+  depth and colour from a copy (`sceneDepth` and `sceneColor` are the copy's).
+- **Memory.** About 134 MiB at 1920×1080, in place of the 4× MSAA pass's 119 MiB.
+
+Settings, evidence and the comparison with Bevy: [temporal anti-aliasing](temporal-anti-aliasing.md#webgl-2-three-lighting-360).
 
 ## Water surfaces
 

@@ -74,8 +74,72 @@ ${['BASE_COLOR', 'EMISSIVE', 'METALLIC_ROUGHNESS', 'OCCLUSION', 'NORMAL_MAP', 'S
   .map((t) => `#ifdef LIT_${t}_UV1\n#define LIT_${t}_UV vUv1\n#else\n#define LIT_${t}_UV vUv\n#endif\n`)
   .join('')}`;
 
+// Temporal anti-aliasing (#360, render-engine's `motion.wgsl`): Lighting defines LIT_TAA on its
+// LitMaterials while `Lighting.temporalAntiAliasing` is on. Opaque, masked and alpha-to-coverage
+// draws (the main pass's opaque part) then write their motion vectors (LIT_MOTION) into its
+// second target; every draw samples its material textures at the mip bias and moves its dither
+// patterns every frame.
+const litMotionDefine = /* glsl */ `#ifdef LIT_TAA
+// x the frame before's time (s), y the dither patterns' offset (px), z the mip bias (taa.js).
+uniform vec4 taaFrame;
+#ifndef LIT_ALPHA_BLEND
+#define LIT_MOTION
+#endif
+#endif
+`;
+
+// Where the vertex was the frame before (render-engine's previous_model, previous_skinned_model,
+// previous_world): through the object's world matrix then, its instance's or batch draw's matrix
+// then where they moved this frame (taaPreviousFlags.x), its skin's palette then, bent by the
+// wind at that frame's time from that frame's origin. TemporalPass.motion sets them per draw.
+const litMotionVertex = /* glsl */ `#ifdef LIT_MOTION
+uniform mat4 taaPreviousModel;
+uniform vec4 taaPreviousFlags;
+#if defined(USE_INSTANCING) || defined(USE_BATCHING)
+uniform highp sampler2D taaPreviousInstances;
+#endif
+#ifdef USE_SKINNING
+uniform highp sampler2D taaPreviousBones;
+#endif
+out vec3 vPreviousWorld;
+// Matrix i of a texture laid out as three's bone and batching textures (four texels a matrix).
+mat4 taaMatrixAt(highp sampler2D matrices, int i) {
+    int size = textureSize(matrices, 0).x;
+    int j = i * 4;
+    int x = j % size;
+    int y = j / size;
+    return mat4(
+        texelFetch(matrices, ivec2(x, y), 0),
+        texelFetch(matrices, ivec2(x + 1, y), 0),
+        texelFetch(matrices, ivec2(x + 2, y), 0),
+        texelFetch(matrices, ivec2(x + 3, y), 0));
+}
+mat4 litPreviousObjectMatrix() {
+#if defined(USE_BATCHING)
+    float i = getIndirectIndex(gl_DrawID);
+    return taaPreviousModel * (taaPreviousFlags.x > 0.5 ? taaMatrixAt(taaPreviousInstances, int(i)) : getBatchingMatrix(i));
+#elif defined(USE_INSTANCING)
+    return taaPreviousModel * (taaPreviousFlags.x > 0.5 ? taaMatrixAt(taaPreviousInstances, gl_InstanceID) : instanceMatrix);
+#else
+    return taaPreviousModel;
+#endif
+}
+mat4 litPreviousModelMatrix() {
+#ifdef USE_SKINNING
+    mat4 skin = skinWeight.x * taaMatrixAt(taaPreviousBones, int(skinIndex.x))
+        + skinWeight.y * taaMatrixAt(taaPreviousBones, int(skinIndex.y))
+        + skinWeight.z * taaMatrixAt(taaPreviousBones, int(skinIndex.z))
+        + skinWeight.w * taaMatrixAt(taaPreviousBones, int(skinIndex.w));
+    return litPreviousObjectMatrix() * bindMatrixInverse * skin * bindMatrix;
+#else
+    return litPreviousObjectMatrix();
+#endif
+}
+#endif
+`;
+
 export const litVertex: string = /* glsl */ `
-${skinnedModel}
+${litMotionDefine}${skinnedModel}${litMotionVertex}
 // glTF TANGENT and COLOR_0 (three declares uv, TEXCOORD_0). Declared here rather than by three,
 // which only does for its own materials; absent attributes read LitMaterial's
 // defaultAttributeValues (no tangent, white).
@@ -127,6 +191,13 @@ void main() {
     world.xyz = windDisplace(world.xyz, litObjectMatrix()[3].xyz, n, color);
 #endif
     vWorld = world.xyz;
+#ifdef LIT_MOTION
+    vec4 previous = litPreviousModelMatrix() * vec4(position, 1.0);
+#ifdef LIT_WIND
+    previous.xyz = windDisplaceAt(previous.xyz, litPreviousObjectMatrix()[3].xyz, n, color, taaFrame.x);
+#endif
+    vPreviousWorld = previous.xyz;
+#endif
 ${foliageVolumeVertexMain}
     vNormal = n;
     vTangent = tangent;
@@ -176,7 +247,7 @@ export const litPrelude: string = /* glsl */ `
 
 `;
 
-const litFragmentInputs = /* glsl */ `in vec3 vWorld;
+const litFragmentInputs = /* glsl */ `${litMotionDefine}in vec3 vWorld;
 in vec3 vNormal;
 in vec2 vUv;
 ${uv1Fragment}in vec4 vTangent;
@@ -185,6 +256,15 @@ flat in float vHasTangents;
 #ifdef LIT_OBJECT_NORMAL_MAP
 flat in mat3 vObjectNormal;
 #endif
+// The dither patterns' noise (interleaved gradient noise, Jimenez 2014) at a pixel; under temporal
+// anti-aliasing moved by the frame's offset (render-engine taa_noise), so the history averages them.
+float litDitherNoise(vec2 position) {
+#ifdef LIT_TAA
+    return fract(52.9829189 * fract(dot(floor(position) + taaFrame.y, vec2(0.06711056, 0.00583715))));
+#else
+    return fract(52.9829189 * fract(dot(floor(position), vec2(0.06711056, 0.00583715))));
+#endif
+}
 #ifdef LIT_INSTANCE_FADE
 // The instance's dither fade (#277, render-engine Appearance::fade).
 flat in float vFade;
@@ -193,12 +273,26 @@ flat in float vFade;
 bool fadedOut(float fade) {
     int v = int(floor(clamp(fade, -1.0, 1.0) * 32767.0));
     if (v == 32767) return false;
-    float noise = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+    float noise = litDitherNoise(gl_FragCoord.xy);
     int n = int(noise * 32767.0);
     return v >= 0 ? n >= v : n < 32767 + v;
 }
 #endif
 layout(location = 0) out highp vec4 fragColor;
+#ifdef LIT_MOTION
+// The frame before's world position, and this frame's and the frame before's unjittered views.
+in vec3 vPreviousWorld;
+uniform mat4 taaClipFromWorld;
+uniform mat4 taaPreviousClipFromWorld;
+// The second target of the main pass's opaque part (render-engine motion_between, Bevy's
+// calculate_motion_vector): (clip − previous clip) · (0.5, −0.5), in UV units.
+layout(location = 1) out highp vec4 litMotion;
+vec2 litMotionVector() {
+    vec4 clip = taaClipFromWorld * vec4(vWorld, 1.0);
+    vec4 previous = taaPreviousClipFromWorld * vec4(vPreviousWorld, 1.0);
+    return (clip.xy / clip.w - previous.xy / previous.w) * vec2(0.5, -0.5);
+}
+#endif
 // The pixel the local lights' soft shadows rotate their taps by.
 #define LIT_FRAG_COORD gl_FragCoord.xy
 
@@ -206,6 +300,13 @@ layout(location = 0) out highp vec4 fragColor;
 
 export const litMaterialUniforms: string = /* glsl */ `// Material (Bevy StandardMaterial, the glTF core subset). Each texture multiplies its factor and
 // samples TEXCOORD_0 or, with its LIT_*_UV1, TEXCOORD_1 (#337); LIT_* defines say which textures are bound and how alpha and faces are used.
+#ifdef LIT_TAA
+// The material textures at Bevy's MipBias under temporal anti-aliasing (#360): the jitter's
+// average sharpens what a lower level would blur.
+#define LIT_SAMPLE(t, uv) texture(t, uv, taaFrame.z)
+#else
+#define LIT_SAMPLE(t, uv) texture(t, uv)
+#endif
 uniform vec4 baseColor;
 uniform vec3 emissive;
 uniform float metallic;
@@ -987,19 +1088,19 @@ MaterialSample sampleMaterial() {
     // The maps on TEXCOORD_1 (#337) are baked onto unique UVs: read there as they are, outside
     // the sampling (render-engine sampling_uv1_maps).
 #ifdef LIT_BASE_COLOR_UV1
-    maps.base = texture(baseColorTexture, vUv1);
+    maps.base = LIT_SAMPLE(baseColorTexture, vUv1);
 #endif
 #ifdef LIT_EMISSIVE_UV1
-    maps.emissive = texture(emissiveTexture, vUv1).rgb;
+    maps.emissive = LIT_SAMPLE(emissiveTexture, vUv1).rgb;
 #endif
 #ifdef LIT_METALLIC_ROUGHNESS_UV1
-    maps.metallicRoughness = texture(metallicRoughnessTexture, vUv1).gb;
+    maps.metallicRoughness = LIT_SAMPLE(metallicRoughnessTexture, vUv1).gb;
 #endif
 #ifdef LIT_OCCLUSION_UV1
-    maps.occlusion = texture(occlusionTexture, vUv1).r;
+    maps.occlusion = LIT_SAMPLE(occlusionTexture, vUv1).r;
 #endif
 #ifdef LIT_NORMAL_MAP_UV1
-    maps.Nt = texture(normalMapTexture, vUv1).rgb * 2.0 - 1.0;
+    maps.Nt = LIT_SAMPLE(normalMapTexture, vUv1).rgb * 2.0 - 1.0;
     maps.Nw = vec3(0.0);
 #endif
     m.baseColor = vColor * baseColor * maps.base;
@@ -1029,26 +1130,26 @@ MaterialSample sampleMaterial() {
     // Bevy: vertex colour, times the material colour, times the texture.
     m.baseColor = vColor * baseColor;
 #ifdef LIT_BASE_COLOR_TEXTURE
-    m.baseColor *= texture(baseColorTexture, LIT_BASE_COLOR_UV);
+    m.baseColor *= LIT_SAMPLE(baseColorTexture, LIT_BASE_COLOR_UV);
 #endif
     m.emissive = emissive;
 #ifdef LIT_EMISSIVE_TEXTURE
-    m.emissive *= texture(emissiveTexture, LIT_EMISSIVE_UV).rgb;
+    m.emissive *= LIT_SAMPLE(emissiveTexture, LIT_EMISSIVE_UV).rgb;
 #endif
     m.metallic = metallic;
     m.perceptualRoughness = perceptualRoughness;
 #ifdef LIT_METALLIC_ROUGHNESS_TEXTURE
-    vec4 mr = texture(metallicRoughnessTexture, LIT_METALLIC_ROUGHNESS_UV);
+    vec4 mr = LIT_SAMPLE(metallicRoughnessTexture, LIT_METALLIC_ROUGHNESS_UV);
     m.perceptualRoughness *= mr.g;
     m.metallic *= mr.b;
 #endif
     m.diffuseOcclusion = 1.0;
 #ifdef LIT_OCCLUSION_TEXTURE
-    m.diffuseOcclusion = texture(occlusionTexture, LIT_OCCLUSION_UV).r;
+    m.diffuseOcclusion = LIT_SAMPLE(occlusionTexture, LIT_OCCLUSION_UV).r;
 #endif
     m.Nt = vec3(0.0, 0.0, 1.0);
 #ifdef LIT_NORMAL_MAP
-    m.Nt = texture(normalMapTexture, LIT_NORMAL_MAP_UV).rgb * 2.0 - 1.0;
+    m.Nt = LIT_SAMPLE(normalMapTexture, LIT_NORMAL_MAP_UV).rgb * 2.0 - 1.0;
 #endif
 #endif
 #ifdef LIT_WEAR
@@ -1471,10 +1572,20 @@ void main() {
     // An edge-on card covers fewer samples.
     m.baseColor.a = min(m.baseColor.a, 1.0) * fade;
 #endif
+#ifdef LIT_TAA
+    // Under temporal anti-aliasing the main pass is single-sampled (#360): the fragment stays with
+    // the probability its coverage would have had, against a noise that moves every frame, so the
+    // history averages its edges (render-engine taa_keeps).
+    if (!(m.baseColor.a > litDitherNoise(gl_FragCoord.xy))) {
+        discard;
+    }
+    m.baseColor.a = 1.0;
+#else
     // No coverage writes nothing: skip its shading.
     if (m.baseColor.a <= 0.0) {
         discard;
     }
+#endif
 #elif !defined(LIT_ALPHA_BLEND)
     m.baseColor.a = 1.0;
 #endif
@@ -1574,6 +1685,9 @@ void main() {
         color.rgb = applyFog(color.rgb, vWorld);
     }
     fragColor = color;
+#ifdef LIT_MOTION
+    litMotion = vec4(litMotionVector(), 0.0, 0.0);
+#endif
 }
 `;
 
