@@ -625,7 +625,39 @@ then a quarter of the frame at full resolution:
 ![woodland](vegetation/scatter-woodland.jpg)
 ![woodland, detail](vegetation/scatter-woodland-detail.jpg)
 
-COST_TABLE
+Cost (RTX 3060 Ti, Vulkan, 1920×1080, `GrassView::HIGH`, 2026-12-09, `--time`; fastest of three
+alternated rounds under the GPU lease, both runs clean, spreads within 0.03 ms). The budget is the
+meadow-kit card patches the scatter replaces: the before frame against the same frame without its
+patches (`--no-patches`), and the after frame against the same frame without the scatter
+(`--no-scatter`). Placement: the grass's compute pass, blades and plants. Prepass fragments: the
+masked depth prepass's per pixel, without → with the scatter.
+
+| Pose | patches ms (before) | scatter ms (after) | placement ms without → with | instances | prepass fragments/px |
+| --- | --- | --- | --- | --- | --- |
+| meadow | 2.59 → 3.01 (+0.42) | 3.65 → 3.92 (+0.27) | 0.364 → 0.398 | 934 | 3.36 → 6.14 |
+| close | 2.65 → 3.11 (+0.46) | 4.37 → 4.72 (+0.35) | 0.409 → 0.444 | 892 | 3.02 → 9.30 |
+| forest_edge | 3.12 → 3.70 (+0.58) | 5.54 → 6.00 (+0.46) | 0.478 → 0.532 | 1 224 | 7.13 → 15.14 |
+| woodland | 3.87 → 3.99 (+0.12) | 4.45 → 4.70 (+0.25) | 0.328 → 0.377 | 732 | 8.08 → 9.99 |
+| slope | 1.78 → 2.18 (+0.40) | 2.42 → 2.53 (+0.12) | 0.326 → 0.388 | 243 | 2.12 → 2.34 |
+| elevated | 2.38 → 2.52 (+0.14) | 3.08 → 3.13 (+0.05) | 0.166 → 0.209 | 48 | 3.76 → 3.78 |
+| far | 2.22 → 2.25 (+0.03) | 2.62 → 2.64 (+0.02) | 0.069 → 0.090 | 2 | 2.03 → 2.03 |
+| game | 2.48 → 2.87 (+0.39) | 3.55 → 3.93 (+0.38) | 0.384 → 0.432 | 878 | 1.30 → 4.03 |
+| canopy | 2.09 → 2.34 (+0.25) | 2.28 → 2.32 (+0.04) | 0.032 → 0.071 | 0 | 2.68 → 2.68 |
+| backlit | 2.58 → 2.98 (+0.40) | 4.24 → 4.67 (+0.44) | 0.434 → 0.487 | 1 310 | 4.61 → 9.22 |
+
+The scatter costs less than the patches it replaces on seven poses, the same at mmorpg's game
+camera and 0.04 ms more against the low sun. In the woodland it costs 0.13 ms more: there it draws
+the forest-floor kit (ferns, bracken, bluebells, litter), which the before mode never drew (its
+patches were grass where the grass grew). The placement takes 0.02–0.06 ms of it (the plants'
+candidates are a sixtieth of the blades'); the rest is drawing, most of it the cut-out cards' depth
+prepass (the flower patches and ferns are wide cards, mostly cut away: 3 to 8 more prepass
+fragments a pixel near the ground) and their lit fragments. The CPU's `prepare` and `encode` take
+0.13–0.18 ms more (listing the scatter's jobs for 15 species). The before frames draw 13 273
+patches as listed instances; the scatter places 0–1 310 instances a frame on the GPU.
+
+Memory: a viewport's scatter holds 4.2 MB of instance rows at `HIGH` (32 768 at 128 bytes; 2.1
+and 1.0 MB at `MEDIUM` and `LOW`), 128 KB of indices per draw list (here 30 lists: 3.9 MB), and
+under temporal anti-aliasing 2.1 MB of previous transforms; the world 2 KB of species.
 
 ## WebGL 2 (three-lighting, #304)
 
