@@ -13,7 +13,7 @@
 //!   crown hulls.
 //!
 //! ```text
-//! bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow surface-detail
+//! bash scripts/fetch-kits.sh greyhaven-trees greyhaven-pines greyhaven-nature greyhaven-meadow surface-detail greyhaven-forest-floor river-stones
 //! cargo run --release --example vegetation                       # stills, both modes
 //! cargo run --release --example vegetation -- --time             # + GPU and CPU timing per pose
 //! cargo run --release --example vegetation -- --record meadow    # wind frames (after)
@@ -22,17 +22,21 @@
 //! cargo run --release --example vegetation -- --quality medium   # a profile's grass view
 //! cargo run --release --example vegetation -- --max-blades 60000 # lists thinned over a cap (#365)
 //! cargo run --release --example vegetation -- --no-crown --no-proxies   # after, without #342
+//! cargo run --release --example vegetation -- --no-scatter         # after, without the scatter (#368)
+//! cargo run --release --example vegetation -- --no-patches         # before, without its meadow patches
 //! ```
 //!
 //! Writes `target/vegetation/<pose>.<mode>.png` and `target/vegetation/report.json`. Evidence,
 //! not a gate.
 
+#[path = "vegetation/scatter.rs"]
+mod scatter;
 #[path = "vegetation/valley.rs"]
 mod valley;
 
 use glam::{Mat4, Quat, Vec2, Vec3};
 use render_engine::{
-    grass::GrassView,
+    grass::{GrassView, ScatterSpecies},
     headless::Headless,
     material::{
         AlphaMode, Axis, FoliageVolume, HexTiling, MacroVariation, Mapping, Sampler, Sampling,
@@ -313,6 +317,9 @@ struct Bench {
     load_ms: f64,
     /// Whether the after mode's cards leave the far sun cascades to their hull (#342).
     proxies: bool,
+    /// The after mode's plants and stones through the grass (#368), set on the world unless
+    /// `--no-scatter`.
+    scatter: Vec<ScatterSpecies>,
 }
 
 /// The asset key worldgen names, as kit entries to pick from.
@@ -362,7 +369,7 @@ fn candidates(asset: &str) -> (&'static str, &'static [&'static str]) {
 impl Bench {
     /// `crown`: whether the after mode's plants take their crown volume (#342); `proxies`: whether
     /// their cards leave the far cascades to the hull.
-    fn build(gpu: &Headless, crown: bool, proxies: bool) -> Self {
+    fn build(gpu: &Headless, crown: bool, proxies: bool, scattered: bool) -> Self {
         let valley = Valley::build();
         let start = Instant::now();
         let mut world = World::new(gpu.renderer());
@@ -494,6 +501,11 @@ impl Bench {
                 tint: Vec3::new(v * (1.0 + 0.08 * warm), v, v * (1.0 - 0.1 * warm)),
             });
         }
+        // The after mode's flowers, ferns and stones through the grass (#368).
+        let scatter = scatter::species(&mut world, &mut loader, root);
+        if scattered {
+            world.set_grass_scatter(&scatter);
+        }
         // The before mode's grass: meadow-kit patches on a jittered 1.6 m lattice, kept by the
         // same coverage and picked by its dominant species.
         let meadow = open(&root.join("greyhaven-meadow"));
@@ -562,6 +574,7 @@ impl Bench {
             patches,
             load_ms: start.elapsed().as_secs_f64() * 1e3,
             proxies,
+            scatter,
         }
     }
 
@@ -569,6 +582,11 @@ impl Bench {
     /// for the distance (after: cross-faded over the last 8 % before a switch), and in the
     /// before mode the meadow patches (their last level cut off).
     fn instances(&self, mode: Mode, eye: Vec3) -> Vec<Instance> {
+        self.instances_with(mode, eye, true)
+    }
+
+    /// [`Self::instances`], the before mode's meadow patches left out without `patches`.
+    fn instances_with(&self, mode: Mode, eye: Vec3, patches: bool) -> Vec<Instance> {
         let mut out = self.ground.clone();
         let model = |p: &Placed| {
             if mode == Mode::After {
@@ -620,7 +638,7 @@ impl Bench {
                 _ => push(p, level, 1.0, &mut out),
             }
         }
-        if mode == Mode::Before {
+        if mode == Mode::Before && patches {
             for p in &self.patches {
                 let d = (p.origin - eye).length();
                 let m = &self.models[p.model];
@@ -1031,7 +1049,8 @@ fn main() {
     let only = value("--pose");
     let gpu = Headless::new().expect("a wgpu adapter");
     // The crown volume and the hull shadows (#342), on unless turned off to compare.
-    let mut bench = Bench::build(&gpu, !flag("--no-crown"), !flag("--no-proxies"));
+    let scattered = !flag("--no-scatter");
+    let mut bench = Bench::build(&gpu, !flag("--no-crown"), !flag("--no-proxies"), scattered);
     let out = Path::new("target/vegetation");
     std::fs::create_dir_all(out).unwrap();
     println!(
@@ -1044,12 +1063,34 @@ fn main() {
         bench.placed.len(),
         bench.patches.len()
     );
+    let means: Vec<String> = (0..3)
+        .map(|k| {
+            let v = &bench.valley.scatter;
+            format!(
+                "{:.3}",
+                v.iter().map(|c| f64::from(c[k])).sum::<f64>() / (255.0 * v.len() as f64)
+            )
+        })
+        .collect();
+    println!(
+        "scatter: {} species, coverage means (flowers, woodland floor, stones) {}",
+        bench.scatter.len(),
+        means.join(", ")
+    );
     let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
     let aa = Aa::parse(value("--aa").as_deref());
     aa.apply(&mut viewport, gpu.renderer());
     let mut suffix = aa.suffix();
     if let Some(n) = value("--max-blades") {
         suffix += &format!(".cap{n}");
+    }
+    if !scattered {
+        suffix += ".no-scatter";
+    }
+    // The before mode without its meadow patches, to time what the scatter replaces (#368).
+    let patches = !flag("--no-patches");
+    if !patches {
+        suffix += ".no-patches";
     }
     let mut report = Vec::new();
 
@@ -1130,7 +1171,7 @@ fn main() {
         }
         for &mode in &modes {
             configure(&mut viewport, mode, view, true);
-            let instances = bench.instances(mode, pose.eye);
+            let instances = bench.instances_with(mode, pose.eye, patches);
             let s = scene(&pose, 1.5);
             // A new pose is a camera cut; temporal anti-aliasing settles at it (#356).
             viewport.reset_temporal_history();
@@ -1146,6 +1187,7 @@ fn main() {
                 &out.join(format!("{}.{}{suffix}.png", pose.name, mode.name())),
             );
             let counts = pollster::block_on(gpu.renderer().read_grass_counts(&viewport));
+            let plants = pollster::block_on(gpu.renderer().read_grass_scatter(&viewport));
             let work = viewport.grass_work();
             let mut entry = json!({
                 "pose": pose.name,
@@ -1164,6 +1206,12 @@ fn main() {
                     "far_share": counts.map(|c| c.far_share),
                     "vertices": counts.map(|c| 15 * u64::from(c.near) + 7 * u64::from(c.far)),
                     "triangles": counts.map(|c| 13 * u64::from(c.near) + 5 * u64::from(c.far)),
+                },
+                // The plants and stones through the grass (#368).
+                "scatter": {
+                    "candidates": work.scatter_candidates,
+                    "instances": plants.as_ref().map(|p| p.rows),
+                    "share": plants.as_ref().map(|p| p.share),
                 },
                 "memory": {
                     "grass_world_bytes": if mode == Mode::After { bench.world.grass_memory() } else { 0 },
@@ -1225,6 +1273,62 @@ fn main() {
                     entry["fragments_per_pixel_without_grass"] =
                         json!(overdraw(&gpu, &mut viewport, &bench, &s, &instances).map(|f| f.0));
                     viewport.set_grass(Some(view));
+                    // The scatter's (#368): the same frame without its plants and stones.
+                    if scattered {
+                        bench.world.set_grass_scatter(&[]);
+                        if let Ok(t) = gpu.gpu_frame_times(
+                            &mut viewport,
+                            &mut bench.world,
+                            &s,
+                            &instances,
+                            frames,
+                            None,
+                        ) {
+                            let without = median(t.total.clone());
+                            entry["gpu_ms"]["without_scatter"] = json!(without);
+                            entry["gpu_ms"]["scatter"] =
+                                json!(entry["gpu_ms"]["frame"].as_f64().unwrap_or(0.0) - without);
+                            let labels = viewport.pass_labels();
+                            let per_pass = |label: &str| {
+                                median(
+                                    t.passes
+                                        .iter()
+                                        .map(|p| {
+                                            labels
+                                                .iter()
+                                                .zip(p)
+                                                .filter(|(l, _)| **l == label)
+                                                .map(|(_, v)| v)
+                                                .sum::<f64>()
+                                        })
+                                        .collect(),
+                                )
+                            };
+                            entry["gpu_ms"]["grass_place_without_scatter"] =
+                                json!(per_pass("grass"));
+                            entry["gpu_ms"]["lit_opaque_without_scatter"] =
+                                json!(per_pass("lit opaque"));
+                        }
+                        let scatter = bench.scatter.clone();
+                        bench.world.set_grass_scatter(&scatter);
+                    }
+                }
+                // The meadow-kit card patches the scatter replaces: the same frame without them.
+                if mode == Mode::Before {
+                    let without = bench.instances_with(mode, pose.eye, false);
+                    if let Ok(t) = gpu.gpu_frame_times(
+                        &mut viewport,
+                        &mut bench.world,
+                        &s,
+                        &without,
+                        frames,
+                        None,
+                    ) {
+                        let without = median(t.total.clone());
+                        entry["gpu_ms"]["without_patches"] = json!(without);
+                        entry["gpu_ms"]["patches"] =
+                            json!(entry["gpu_ms"]["frame"].as_f64().unwrap_or(0.0) - without);
+                    }
                 }
                 entry["cpu_ms"] = json!(cpu_ms(&gpu, &mut viewport, &bench, &s, &instances, 100));
                 if let Some((lit, prepass)) = overdraw(&gpu, &mut viewport, &bench, &s, &instances)

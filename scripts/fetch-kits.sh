@@ -3,7 +3,8 @@
 # Greyhaven terrain and nature, the crag kit, and the combat and zoo particle flipbooks; and the
 # procedural PBR materials `examples/material_bench.rs` measures (asset-tooling #866); and the
 # Outpost kit, whose roofs and wear masks `examples/outpost_wear.rs` draws (#215); and the shared
-# tiling detail normals (`surface-detail`) the vegetation benchmark puts on its bark (#325). They are
+# tiling detail normals (`surface-detail`) the vegetation benchmark puts on its bark (#325); and
+# the forest-floor and river-stones kits it scatters through the grass (#368). They are
 # asset-tooling's rolling releases (its Decision 7.1.5), so each tar is pinned here by SHA-256
 # and the script fails when a release has been replaced; update a pin deliberately.
 #
@@ -28,6 +29,8 @@ pins=(
   "greyhaven-pines greyhaven-pines.kit.tar 22ed57ce6fb9229e11250152c7282cee3eaccb5b019c95d1b681ac0f19f2dcf7"
   "greyhaven-meadow greyhaven-meadow.kit.tar 49e095850b62dcca55e2a63a04cb01b5814a025a7a122e6a7962ef27a5a1b4c5"
   "surface-detail surface-detail.tar bec5a320856fdfe494917c444eaaf91753900b35e850b8bb14d89198be39242c"
+  "greyhaven-forest-floor greyhaven-forest-floor.kit.tar 0ef55b832bcdc7de386c302d688e6aed5f3a1b9b9276095aad53a986f3bc9775"
+  "river-stones river-stones.kit.tar f7bc4c86617a4c63e6951f0efae81d12d2b0ec20c24d03b6eef27bc4a1c9a828"
 )
 
 for pin in "${pins[@]}"; do

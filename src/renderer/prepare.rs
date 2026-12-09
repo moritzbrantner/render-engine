@@ -378,6 +378,7 @@ impl Renderer {
             r.frame_groups.iter_mut().for_each(|g| *g = None);
         }
         if viewport.frame_group.is_none() {
+            viewport.frame_serial += 1;
             viewport.frame_group = Some(
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("frame"),

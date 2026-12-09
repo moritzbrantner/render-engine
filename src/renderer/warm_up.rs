@@ -64,7 +64,8 @@ pub struct Warmup {
     /// prepass are `masked`'s.
     pub alpha_to_coverage: bool,
     /// Procedural grass (`World::add_grass_tile`, #298): its placement and its near and far
-    /// blade draws.
+    /// blade draws, and the scatter's placement (#368; its plants draw with their materials'
+    /// variants, `masked`).
     pub grass: bool,
 }
 

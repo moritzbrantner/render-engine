@@ -144,23 +144,7 @@ impl<'a> SceneDraws<'a> {
                 material_bound = Some(d.material);
             }
             let at = world.mesh(d.mesh).at;
-            if slab_bound != Some((at.slab, true)) && slab_bound != Some((at.slab, surface)) {
-                let slab = world.mesh_pool.slab(at.slab);
-                pass.vertex_buffer(0, slab.positions.slice(..));
-                if surface {
-                    pass.vertex_buffer(1, slab.normals.slice(..));
-                    pass.vertex_buffer(2, slab.surface.slice(..));
-                }
-                if let Some(skin) = &slab.skin {
-                    pass.vertex_buffer(3, skin.slice(..));
-                }
-                // The second UV set (#337); opaque casters' shadows do not read it.
-                if let Some(uv1) = slab.uv1.as_ref().filter(|_| surface) {
-                    pass.vertex_buffer(4, uv1.slice(..));
-                }
-                pass.index_buffer(slab.indices.slice(..), slab.index_format);
-                slab_bound = Some((at.slab, surface));
-            }
+            bind_slab(pass, world, at.slab, surface, &mut slab_bound);
             match (d.cut, &self.viewport.gpu_cut, d.gpu, self.indirect) {
                 // A GPU-selected cut: the draws its compute pass counted.
                 (Some(cut), Some(gpu), ..) => pass.multi_draw_indexed_indirect_count(
@@ -218,6 +202,26 @@ impl<'a> SceneDraws<'a> {
             pass.left_out();
         }
         let both_ready = |i: usize| !compiling.get(i - draws.start).copied().unwrap_or(false);
+        // The grass scatter's lists (#368), masked alike.
+        let scatter = self
+            .viewport
+            .grass
+            .as_ref()
+            .and_then(|g| g.scatter.as_ref())
+            .filter(|s| s.active());
+        let scatter_ready: Vec<bool> = scatter.map_or_else(Vec::new, |s| {
+            s.draws
+                .iter()
+                .map(|d| {
+                    [Masked::Depth, Masked::Shade]
+                        .into_iter()
+                        .all(|part| pipelines.ready(index(d, part), self.asynchronous).is_some())
+                })
+                .collect()
+        });
+        for _ in scatter_ready.iter().filter(|r| !**r) {
+            pass.left_out();
+        }
         if let Some(q) = statistics {
             pass.raw().begin_pipeline_statistics_query(q, 2);
         }
@@ -229,6 +233,11 @@ impl<'a> SceneDraws<'a> {
             false,
             |d| index(d, Masked::Depth),
         );
+        if let Some(s) = scatter {
+            draw_scatter(pass, self.world, s, pipelines, &scatter_ready, |d| {
+                index(d, Masked::Depth)
+            });
+        }
         if let Some(q) = statistics {
             pass.raw().end_pipeline_statistics_query();
             pass.raw().begin_pipeline_statistics_query(q, 0);
@@ -241,6 +250,74 @@ impl<'a> SceneDraws<'a> {
             false,
             |d| index(d, Masked::Shade),
         );
+        if let Some(s) = scatter {
+            draw_scatter(pass, self.world, s, pipelines, &scatter_ready, |d| {
+                index(d, Masked::Shade)
+            });
+        }
+    }
+}
+
+/// Binds the vertex streams and indices of mesh slab `slab` unless they are bound (`bound`: the
+/// slab and whether all its streams are): positions, and with `surface` the normal, surface and
+/// second UV streams (#337) a shadow caster does not read; a skin's joints.
+fn bind_slab<'a>(
+    pass: &mut TrackedPass<'_, 'a, '_>,
+    world: &'a World,
+    slab: u32,
+    surface: bool,
+    bound: &mut Option<(u32, bool)>,
+) {
+    if *bound == Some((slab, true)) || *bound == Some((slab, surface)) {
+        return;
+    }
+    let s = world.mesh_pool.slab(slab);
+    pass.vertex_buffer(0, s.positions.slice(..));
+    if surface {
+        pass.vertex_buffer(1, s.normals.slice(..));
+        pass.vertex_buffer(2, s.surface.slice(..));
+    }
+    if let Some(skin) = &s.skin {
+        pass.vertex_buffer(3, skin.slice(..));
+    }
+    // The second UV set (#337); opaque casters' shadows do not read it.
+    if let Some(uv1) = s.uv1.as_ref().filter(|_| surface) {
+        pass.vertex_buffer(4, uv1.slice(..));
+    }
+    pass.index_buffer(s.indices.slice(..), s.index_format);
+    *bound = Some((slab, surface));
+}
+
+/// The grass scatter's lists (#368) whose pipelines are `ready`, each with `pipelines[index(d)]`
+/// and the frame group of its own (the scatter's rows, the list's indices), drawn indirectly.
+fn draw_scatter<'a>(
+    pass: &mut TrackedPass<'_, 'a, '_>,
+    world: &'a World,
+    scatter: &'a super::scatter::ScatterFrame,
+    pipelines: &'a LazyPipelines,
+    ready: &[bool],
+    index: impl Fn(&Draw) -> usize,
+) {
+    let (mut material_bound, mut slab_bound) = (None, None);
+    for (k, d) in scatter.draws.iter().enumerate() {
+        let Some(pipeline) = ready[k].then(|| pipelines.ready(index(d), true)).flatten() else {
+            continue;
+        };
+        pass.pipeline(pipeline);
+        pass.bind_group(0, Some(&scatter.draw_groups[k]), &[]);
+        if material_bound != Some(d.material) {
+            pass.bind_group(2, Some(&world.material(d.material).group), &[]);
+            material_bound = Some(d.material);
+        }
+        bind_slab(
+            pass,
+            world,
+            world.mesh(d.mesh).at.slab,
+            true,
+            &mut slab_bound,
+        );
+        let (buffer, offset) = scatter.args(k as u32);
+        pass.draw_indexed_indirect(buffer, offset);
     }
 }
 
@@ -287,10 +364,11 @@ impl Renderer {
             gpu.encode(encoder, &stamps);
         }
         // The grass placement (#298): this frame's blades into the near and far lists.
-        let grass = viewport.grass.as_ref().filter(|g| g.active());
-        if let Some(g) = grass {
+        // And the scatter's plants (#368).
+        if let Some(g) = viewport.grass.as_ref().filter(|g| g.places()) {
             g.encode_place(encoder, self, &stamps);
         }
+        let grass = viewport.grass.as_ref().filter(|g| g.active());
 
         for shadow in &viewport.shadow_passes {
             let maps = if shadow.point {

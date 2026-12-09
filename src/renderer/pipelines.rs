@@ -1102,6 +1102,7 @@ impl Renderer {
             underwater_pipelines: Default::default(),
             shafts_pipelines: Default::default(),
             grass_pipelines: std::sync::OnceLock::new(),
+            scatter_pipelines: std::sync::OnceLock::new(),
             mist_grid_pipeline: std::sync::OnceLock::new(),
             no_mist_grid: device
                 .create_texture(&wgpu::TextureDescriptor {

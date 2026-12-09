@@ -1457,6 +1457,65 @@ impl World {
         self.grass.set_species(&self.device, &self.queue, species);
     }
 
+    /// The small meshes scattered through the grass (#368, at most
+    /// [`MAX_SCATTER_SPECIES`](crate::grass::MAX_SCATTER_SPECIES)): species `k` grows where a
+    /// [`GrassTile`]'s scatter channel [`ScatterSpecies::channel`] is above zero, placed each
+    /// frame by the grass's compute pass and drawn as instances of its levels' meshes. Replaces
+    /// the previous set; every viewport draws them from its next frame. The meshes and materials
+    /// must stay in the world while they are set.
+    ///
+    /// # Panics
+    ///
+    /// On more than the maximum species, a species without levels or with more than
+    /// [`MAX_SCATTER_LEVELS`](crate::grass::MAX_SCATTER_LEVELS), a level without parts or with
+    /// more than [`MAX_SCATTER_PARTS`](crate::grass::MAX_SCATTER_PARTS), a skinned, compact or
+    /// cluster mesh, or a blended or water material.
+    pub fn set_grass_scatter(&mut self, species: &[crate::grass::ScatterSpecies]) {
+        use crate::grass::{MAX_SCATTER_LEVELS, MAX_SCATTER_PARTS, MAX_SCATTER_SPECIES};
+        assert!(
+            species.len() <= MAX_SCATTER_SPECIES,
+            "a world scatters at most {MAX_SCATTER_SPECIES} species"
+        );
+        let mut bounds = Vec::with_capacity(species.len());
+        let mut tangents = Vec::new();
+        for s in species {
+            assert!(
+                (1..=MAX_SCATTER_LEVELS).contains(&s.levels.len()),
+                "a scatter species has 1 to {MAX_SCATTER_LEVELS} levels"
+            );
+            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for level in &s.levels {
+                assert!(
+                    (1..=MAX_SCATTER_PARTS).contains(&level.parts.len()),
+                    "a scatter level has 1 to {MAX_SCATTER_PARTS} parts"
+                );
+                for &(mesh, material) in &level.parts {
+                    let m = self.mesh(mesh);
+                    assert!(
+                        !m.skinned && m.compact.is_none() && m.clusters.is_none(),
+                        "scatter meshes are full, unskinned meshes"
+                    );
+                    let mat = self.material(material);
+                    assert!(
+                        !mat.water && mat.material.alpha_mode != AlphaMode::Blend,
+                        "scatter materials are opaque, masked or alpha-to-coverage"
+                    );
+                    lo = lo.min(m.aabb.center - m.aabb.half_extents);
+                    hi = hi.max(m.aabb.center + m.aabb.half_extents);
+                    tangents.push(m.has_tangents);
+                }
+            }
+            bounds.push((0.5 * (lo + hi), 0.5 * (hi - lo).length()));
+        }
+        if self.grass.species_buffer.is_none() {
+            let grass = self.grass.species.clone();
+            self.grass.set_species(&self.device, &self.queue, &grass);
+        }
+        self.grass
+            .scatter
+            .set(&self.device, &self.queue, species, &bounds, &tangents);
+    }
+
     /// Adds a square of ground the grass grows on (#298); the engine generates its blades each
     /// frame (`grass`). Every tile of a world has the same [`GrassTile::samples`].
     pub fn add_grass_tile(&mut self, tile: &GrassTile) -> GrassTileId {

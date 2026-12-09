@@ -32,6 +32,17 @@
 //!
 //! [`place`] is the CPU reference of the placement (`grass_place.wgsl`), for tests and for
 //! consumers that need the blades (e.g. to keep them out of a footprint).
+//!
+//! Small meshes grow through the grass on the same lattice (#368, [`scatter()`]): flowers, ferns,
+//! stones, whatever the consumer's [`ScatterSpecies`] name, by the tiles' scatter coverage.
+
+mod scatter;
+
+pub use scatter::{
+    MAX_SCATTER_LEVELS, MAX_SCATTER_PARTS, MAX_SCATTER_SPECIES, Plant, SCATTER_CHANNELS,
+    ScatterLevel, ScatterSpecies, scatter,
+};
+pub(crate) use scatter::{ScatterStore, scatter_levels};
 
 use crate::material::sampling::hash3;
 use glam::{IVec2, Vec2, Vec3, Vec4};
@@ -55,6 +66,12 @@ pub(crate) mod salt {
     pub const DRY: u32 = 0x68e3_1da4;
     pub const PATCH: u32 = 0x1656_67b1;
     pub const FIELD: u32 = 0x27d4_eb2f;
+    /// Scatter species (#368): their own salt, the species index times this, plus a stream.
+    pub const SCATTER: u32 = 0x85eb_ca6b;
+    pub const DRIFT: u32 = 0xc2b2_ae35;
+    pub const DRIFT_TRAITS: u32 = 0x7feb_352d;
+    pub const PLANT: u32 = 0x846c_a68b;
+    pub const TILT: u32 = 0x9e37_79b1;
 }
 
 /// One kind of grass: blade shape, clumping and colours. Every length is in metres, colours are
@@ -193,7 +210,7 @@ impl GrassSpecies {
 ///
 /// Heights are interpolated over each lattice cell's two triangles, split as `split` says: give
 /// the split of the terrain mesh drawn under the grass, and every root lies on its surface.
-/// Coverage (0 none, 255 full density) is interpolated bilinearly.
+/// Coverage (0 none, 255 full density) is interpolated bilinearly, the scatter's too.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GrassTile {
     /// World x and z of the lattice's first sample (m).
@@ -206,6 +223,9 @@ pub struct GrassTile {
     pub heights: Vec<f32>,
     /// Coverage of species 0 to 3 at every sample.
     pub coverage: Vec<[u8; 4]>,
+    /// The coverage of scatter channels 0 to 3 at every sample (#368,
+    /// [`ScatterSpecies::channel`]), or empty where nothing is scattered.
+    pub scatter: Vec<[u8; 4]>,
     /// Which diagonal splits each lattice cell into the triangles its heights lie on.
     pub split: TileSplit,
 }
@@ -237,6 +257,10 @@ impl GrassTile {
         assert!(self.size > 0.0, "a grass tile needs a positive size");
         assert_eq!(self.heights.len(), n * n, "one height per sample");
         assert_eq!(self.coverage.len(), n * n, "one coverage per sample");
+        assert!(
+            self.scatter.is_empty() || self.scatter.len() == n * n,
+            "the scatter's coverage: none, or one per sample"
+        );
     }
 
     /// The lattice cell `p` (world x, z) falls in, clamped to the tile, and where in it.
@@ -278,10 +302,22 @@ impl GrassTile {
 
     /// The coverage of every species at `p`, 0 to 1.
     pub fn coverage_at(&self, p: Vec2) -> Vec4 {
+        self.bilinear(&self.coverage, p)
+    }
+
+    /// The coverage of every scatter channel at `p`, 0 to 1 (#368; 0 without scatter).
+    pub fn scatter_at(&self, p: Vec2) -> Vec4 {
+        if self.scatter.is_empty() {
+            return Vec4::ZERO;
+        }
+        self.bilinear(&self.scatter, p)
+    }
+
+    fn bilinear(&self, channels: &[[u8; 4]], p: Vec2) -> Vec4 {
         let (c, r, f) = self.locate(p);
         let n = self.samples as usize;
         let v = |dc: usize, dr: usize| {
-            let k = self.coverage[(r + dr) * n + c + dc];
+            let k = channels[(r + dr) * n + c + dc];
             Vec4::new(k[0] as f32, k[1] as f32, k[2] as f32, k[3] as f32) / 255.0
         };
         let bottom = v(0, 0).lerp(v(1, 0), f.x);
@@ -316,7 +352,8 @@ impl GrassTile {
         let mut parts = Vec::with_capacity((per_side * per_side) as usize);
         for j in 0..per_side {
             for i in 0..per_side {
-                let (mut lo, mut hi, mut cov) = (f32::MAX, f32::MIN, [0u8; 4]);
+                let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+                let (mut cov, mut scatter) = ([0u8; 4], [0u8; 4]);
                 for r in (j * step)..=((j + 1) * step) {
                     for c in (i * step)..=((i + 1) * step) {
                         let k = r as usize * n + c as usize;
@@ -324,6 +361,9 @@ impl GrassTile {
                         hi = hi.max(self.heights[k]);
                         for s in 0..4 {
                             cov[s] = cov[s].max(self.coverage[k][s]);
+                            if let Some(v) = self.scatter.get(k) {
+                                scatter[s] = scatter[s].max(v[s]);
+                            }
                         }
                     }
                 }
@@ -332,6 +372,7 @@ impl GrassTile {
                     max: self.origin + Vec2::new(edge(i + 1), edge(j + 1)),
                     heights: (lo, hi),
                     max_coverage: cov,
+                    max_scatter: scatter,
                 });
             }
         }
@@ -368,6 +409,16 @@ pub struct GrassView {
     /// [`Renderer::read_grass_counts`](crate::renderer::Renderer::read_grass_counts) reads the
     /// shares back.
     pub max_blades: u32,
+    /// The share of the scattered plants kept everywhere (#368, [`ScatterSpecies`]), 0 to 1: a
+    /// cheaper profile keeps fewer, as a lower [`ScatterSpecies::density`] would.
+    pub scatter_density: f32,
+    /// The most scattered plants' instances drawn per frame (#368): one per part of the level a
+    /// plant is drawn at, twice that while it cross-fades between levels (128 bytes each, and 4
+    /// per draw list). Over it the plants thin evenly, as the blades do over
+    /// [`max_blades`](Self::max_blades): every species keeps the same share, those of lowest rank
+    /// against their threshold, a share fit to the frame before's and placed again at once when
+    /// it still runs out of room.
+    pub max_scatter: u32,
 }
 
 impl GrassView {
@@ -377,6 +428,8 @@ impl GrassView {
         density: 1.0,
         lod_distance: 24.0,
         max_blades: 400_000,
+        scatter_density: 1.0,
+        max_scatter: 32_768,
     };
     pub const MEDIUM: Self = Self {
         distance: 90.0,
@@ -384,6 +437,8 @@ impl GrassView {
         density: 0.7,
         lod_distance: 16.0,
         max_blades: 250_000,
+        scatter_density: 0.7,
+        max_scatter: 16_384,
     };
     pub const LOW: Self = Self {
         distance: 60.0,
@@ -391,6 +446,8 @@ impl GrassView {
         density: 0.45,
         lod_distance: 10.0,
         max_blades: 120_000,
+        scatter_density: 0.45,
+        max_scatter: 8_192,
     };
 }
 
@@ -664,10 +721,16 @@ pub(crate) fn tile_levels(
     view: &GrassView,
     nearest: f32,
 ) -> Vec<LevelBlocks> {
-    let Some(first) = first_level(distance_density(view, nearest)) else {
-        return Vec::new();
-    };
-    let c = f64::from(s.cell());
+    match first_level(distance_density(view, nearest)) {
+        Some(first) => level_blocks(min, max, s.cell(), first),
+        None => Vec::new(),
+    }
+}
+
+/// The blocks of each level from `first` that touch a square `[min, max)` of a lattice of
+/// `cell`-metre cells.
+pub(crate) fn level_blocks(min: Vec2, max: Vec2, cell: f32, first: u32) -> Vec<LevelBlocks> {
+    let c = f64::from(cell);
     let cells = |a: f32| (f64::from(a) / c).floor() as i64;
     let (cx0, cz0) = (cells(min.x), cells(min.y));
     let (cx1, cz1) = (cells(max.x), cells(max.y));
@@ -768,6 +831,7 @@ mod tests {
             samples,
             heights,
             coverage,
+            scatter: Vec::new(),
             split: TileSplit::MainDiagonal,
         }
     }
@@ -857,6 +921,7 @@ mod tests {
                 [(coverage * 255.0).round() as u8, 0, 0, 0];
                 (samples * samples) as usize
             ],
+            scatter: Vec::new(),
             split: TileSplit::MainDiagonal,
         }
     }
@@ -1093,6 +1158,8 @@ impl SpeciesUniform {
 pub(crate) struct TileUniform {
     area: Vec4,
     data: [u32; 4],
+    /// x: the first word of its scatter coverage (#368), `u32::MAX` without.
+    scatter: [u32; 4],
 }
 
 /// What the CPU keeps of a tile: enough to cull it and to schedule its jobs.
@@ -1114,13 +1181,18 @@ pub(crate) struct TilePart {
     pub max: Vec2,
     pub heights: (f32, f32),
     pub max_coverage: [u8; 4],
+    /// Its highest scatter coverage per channel (#368).
+    pub max_scatter: [u8; 4],
 }
 
 /// A world's grass: its species and tiles on the GPU, every tile in a slot of the same size
-/// (`2 × samples²` words: heights, then the packed coverage).
+/// (`2 × samples²` words: heights, then the packed coverage; and as many again for a tile with
+/// scatter coverage, #368).
 pub(crate) struct GrassStore {
     pub species: Vec<GrassSpecies>,
     pub species_buffer: Option<wgpu::Buffer>,
+    /// The scatter species (#368).
+    pub scatter: ScatterStore,
     tiles: Vec<Option<TileMeta>>,
     free: Vec<u32>,
     /// Each slot's words in `data` (first, count), and the free runs between them, by start.
@@ -1139,6 +1211,7 @@ impl GrassStore {
         Self {
             species: Vec::new(),
             species_buffer: None,
+            scatter: ScatterStore::default(),
             tiles: Vec::new(),
             free: Vec::new(),
             ranges: Vec::new(),
@@ -1153,7 +1226,8 @@ impl GrassStore {
 
     /// Whether there is anything to draw.
     pub fn is_empty(&self) -> bool {
-        self.species.is_empty() || self.tiles.iter().all(Option::is_none)
+        (self.species.is_empty() && self.scatter.is_empty())
+            || self.tiles.iter().all(Option::is_none)
     }
 
     /// The live tiles and their slots.
@@ -1199,7 +1273,8 @@ impl GrassStore {
             self.ranges.push((0, 0));
             (self.tiles.len() - 1) as u32
         });
-        let words = 2 * (n * n) as usize;
+        let scattered = !tile.scatter.is_empty();
+        let words = (2 + usize::from(scattered)) * (n * n) as usize;
         let first = self.allocate(words);
         self.ranges[slot as usize] = (first, words);
         for (k, h) in tile.heights.iter().enumerate() {
@@ -1207,6 +1282,9 @@ impl GrassStore {
         }
         for (k, c) in tile.coverage.iter().enumerate() {
             self.data[first + (n * n) as usize + k] = u32::from_le_bytes(*c);
+        }
+        for (k, c) in tile.scatter.iter().enumerate() {
+            self.data[first + 2 * (n * n) as usize + k] = u32::from_le_bytes(*c);
         }
         if self.headers.len() <= slot as usize {
             self.headers
@@ -1219,6 +1297,16 @@ impl GrassStore {
                 first as u32,
                 (first + (n * n) as usize) as u32,
                 u32::from(tile.split == TileSplit::AntiDiagonal),
+            ],
+            scatter: [
+                if scattered {
+                    (first + 2 * (n * n) as usize) as u32
+                } else {
+                    u32::MAX
+                },
+                0,
+                0,
+                0,
             ],
         };
         self.tiles[slot as usize] = Some(TileMeta {
@@ -1349,7 +1437,8 @@ impl GrassStore {
         [&self.species_buffer, &self.header_buffer, &self.data_buffer]
             .iter()
             .filter_map(|b| b.as_ref().map(wgpu::Buffer::size))
-            .sum()
+            .sum::<u64>()
+            + self.scatter.memory()
     }
 
     /// The tallest blade of any species (m), for culling bounds.

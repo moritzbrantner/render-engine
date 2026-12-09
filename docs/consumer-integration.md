@@ -1835,6 +1835,7 @@ let tile = world.add_grass_tile(&GrassTile {
     samples: 33,                // per side; tiles may differ (each chunk LOD its own, #308)
     heights,                    // 33² world y (m), rows along +z
     coverage,                   // 33² × [u8; 4], one channel per species
+    scatter: Vec::new(),        // 33² × [u8; 4] scatter channels (#368), or empty
     split: TileSplit::MainDiagonal, // the terrain mesh's own
 });
 viewport.set_grass(Some(GrassView::HIGH)); // the default; MEDIUM and LOW for cheaper profiles
@@ -1850,6 +1851,56 @@ view that would place more thins that list evenly (#365), as a lower `density` w
 and wider blades covering the same ground, steady from frame to frame; so the cap is a budget, not
 a size to keep clear of: no headroom is needed. `Renderer::read_grass_counts` reads back each
 list's blades and the share it kept (`GrassCounts`, 1 within the cap).
+
+### Scatter through the grass (#368)
+
+Flowers, ferns, pebbles, mushrooms, litter: small kit meshes the grass field's compute pass
+places on the same nested lattice as the blades and the main pass draws as instances, in place
+of card patches the consumer lists every frame. Give the tiles up to four scatter coverage
+channels (`GrassTile::scatter`, UNORM8 like the grass's; empty where nothing grows) and the world
+up to 16 species, each a kit piece's levels as `(MeshId, MaterialId)` parts (a
+`render_engine_kits::Model`'s primitives) with how densely, where and how they grow:
+
+```rust
+use render_engine::grass::{ScatterLevel, ScatterSpecies};
+
+let level = |model: &Model, distance| ScatterLevel {
+    parts: model.parts.iter().map(|p| (p.mesh, p.material)).collect(),
+    distance, // drawn while nearer than this (m), cross-fading over its last tenth
+};
+world.set_grass_scatter(&[
+    ScatterSpecies {
+        coverage: 0.3, // its share of channel 0: three flowers, each in drifts of its own
+        ..ScatterSpecies::flowers(vec![level(&yellow[0], 22.0), level(&yellow[1], 60.0)], 1.6)
+    },
+    ScatterSpecies {
+        channel: 1, // the woodland floor
+        ..ScatterSpecies::ferns(vec![level(&fern[0], 22.0), level(&fern[1], 55.0)], 0.6)
+    },
+    ScatterSpecies {
+        channel: 2, // stony ground
+        ..ScatterSpecies::stones(vec![level(&bed[0], 25.0), level(&bed[1], 70.0)], 0.06)
+    },
+]);
+```
+
+Coverage picks drifts (`drift_size`, `drifting`), as low grass coverage picks clumps (#340); a
+species may gather in a grass species' lush clumps (`grass`, `lushness`; the `flowers` preset
+follows species 0). Each placement takes a turn, a lean (`tilt`), the ground's slope (`align`), a
+scale, a sink and a tint (`variation`) from its cell's hash; within `near` every plant grows,
+beyond it the distance thins them as it thins the blades, each plant dithering in and out
+(`Appearance::fade`, #277) rather than popping, and they are gone by `distance`. The materials
+draw as they are: opaque, masked or alpha-to-coverage, with translucency, card fade, wind
+(`FoliageWind`, the grass's gusts), through the masked depth prepass (#327) and, under temporal
+anti-aliasing, with their motion vectors (#356); the meshes must be full and unskinned. They cast
+no shadows. `grass::scatter` is the CPU reference of the placement.
+
+`GrassView::scatter_density` keeps a share of the plants everywhere (1, 0.7 and 0.45 in `HIGH`,
+`MEDIUM`, `LOW`) and `GrassView::max_scatter` caps the instances a frame (a placement's parts, 128
+bytes each): over it the plants thin evenly, as the blades do over `max_blades`, steady from frame
+to frame. `Renderer::read_grass_scatter` reads back the instances, the share kept and each draw
+list's count (`ScatterCounts`). No `INDIRECT_FIRST_INSTANCE` is needed: each list draws with a
+frame group of its own. WebGL 2 does not scatter yet (`grassScatterSupport`, #369).
 
 On WebGL 2 (#304), three-lighting's `GrassField` draws the same blades. It has no compute pass,
 so it places them on the CPU, per 8 m square, keeping each square's blades until the camera comes
