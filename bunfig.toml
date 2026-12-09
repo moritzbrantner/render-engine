@@ -1,0 +1,3 @@
+[test]
+# three-lighting's tests load its build (packages/three-lighting/dist): compile it first (#345).
+preload = ["./packages/three-lighting/test-build.mjs"]

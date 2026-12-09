@@ -5,7 +5,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { SPECULAR_AA_DEFAULTS, specularAntiAliasingRoughness } from './index.js';
+import { SPECULAR_AA_DEFAULTS, specularAntiAliasingRoughness } from './dist/index.js';
 
 test('the roughness never decreases and a constant normal keeps it', () => {
   for (let i = 0; i <= 100; i++) {
@@ -30,7 +30,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/index.js';
+  import { Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   const normalMap = (texel) => {

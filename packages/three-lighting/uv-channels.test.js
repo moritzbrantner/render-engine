@@ -7,7 +7,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { MeshStandardMaterial, Texture } from 'three';
-import { LitMaterial } from './index.js';
+import { LitMaterial } from './dist/index.js';
 
 test('channels are checked and define only for bound textures', () => {
   expect(() => new LitMaterial({ normalMapChannel: 'uv2' })).toThrow();
@@ -44,7 +44,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { DEFAULT_SUN_SHADOWS, Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/index.js';
+  import { DEFAULT_SUN_SHADOWS, Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   window.run = () => {

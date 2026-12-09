@@ -4,7 +4,7 @@ An opt-in material feature that ages a `StandardMaterial` from asset-tooling's O
 masks (asset-tooling `docs/outpost-kit.md#wear-masks`, its `outpost.kit.wear-masks` entry), drawn
 exactly as mmorpg's browser client draws them (`web/src/world/outpost-wear.ts`, the reference).
 Native wgpu and wasm/WebGPU share `lit.wgsl`; WebGL 2 is three-lighting's `LitMaterial({ wear })`
-(`packages/three-lighting/wear.js`). No Bevy counterpart (`StandardMaterial` has no such term),
+(`packages/three-lighting/src/wear.ts`). No Bevy counterpart (`StandardMaterial` has no such term),
 so it is checked against the reference and on the GPU instead of by the oracle, as water is.
 
 ## API

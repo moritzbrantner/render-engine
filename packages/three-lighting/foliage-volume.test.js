@@ -6,7 +6,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { CROWN_DEFAULTS, LitMaterial, crownDepth, crownFromBounds, crownGradient, crownLightPath, crownShare, crownVolume } from './index.js';
+import { CROWN_DEFAULTS, LitMaterial, crownDepth, crownFromBounds, crownGradient, crownLightPath, crownShare, crownVolume } from './dist/index.js';
 
 test('reference geometry', () => {
   const v = crownVolume([0, 5, 0], [4, 2, 4]);
@@ -45,7 +45,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/index.js';
+  import { Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   // A sphere crown of radius 2 at the object's origin, every term off.

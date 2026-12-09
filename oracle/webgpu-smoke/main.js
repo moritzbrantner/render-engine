@@ -12,10 +12,10 @@
 // replays Bevy's run, so the page fetches the oracle's `<scene>.bevy.json` from /out/.
 //
 // probe: wgpu's WebGL 2 backend under the engine (docs/webgl2-fallback.md), no WebGPU needed.
-// select: the browser backend selection of packages/three-lighting/backend.js: the engine on
+// select: the browser backend selection of packages/three-lighting/dist/backend.js: the engine on
 // WebGPU, else the three.js port on WebGL 2 (the oracle's own three.js scene, from the scenario's
 // export in /out/), else the error on the page.
-import { NoGraphicsBackendError, selectBackend } from '/packages/three-lighting/backend.js';
+import { NoGraphicsBackendError, selectBackend } from '/packages/three-lighting/dist/backend.js';
 
 // Loaded on first use: the WebGL 2 fallback and the error path never need the wasm build.
 const wasm = async () => {

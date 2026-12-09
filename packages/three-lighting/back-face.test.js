@@ -5,7 +5,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { LitMaterial } from './index.js';
+import { LitMaterial } from './dist/index.js';
 
 test('backFaceNormals is checked and only defines on double-sided materials', () => {
   expect(() => new LitMaterial({ backFaceNormals: 'bent' })).toThrow();
@@ -23,7 +23,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/index.js';
+  import { Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   window.run = () => {

@@ -9,7 +9,7 @@ the water surface mesh, and any game presets (mmorpg#1301, #1342, #1343). How to
 ## Shading contract
 
 Per fragment of the water surface (`src/shaders/water.wgsl`, ported term for term as
-`waterFragment` in `packages/three-lighting/shaders.js`):
+`waterFragment` in `packages/three-lighting/src/shaders.ts`):
 
 - **Ripples.** Two scales of 2D gradient noise (quintic fade, analytic gradient; an integer
   hash with the same bits in WGSL and GLSL ES 3.0) in the flow plane: world x/z

@@ -16,7 +16,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { DEFAULT_SUN_SHADOWS, Lighting, LitMaterial, WaterMaterial, loadToneMappingLuts } from '/packages/three-lighting/index.js';
+  import { DEFAULT_SUN_SHADOWS, Lighting, LitMaterial, WaterMaterial, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   const [W, H] = [96, 64];

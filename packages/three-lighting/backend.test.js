@@ -1,7 +1,7 @@
 // Browser backend selection (backend.js): WebGPU, then WebGL 2, then a clear error. Runs without
 // a GPU or a browser: stand-in navigators and canvases.
 import { describe, expect, test } from 'bun:test';
-import { NoGraphicsBackendError, ambientOcclusionSupport, bloomSupport, grassScatterSupport, probeWebGl2, probeWebGpu, selectBackend, temporalAntiAliasingSupport, underwaterSupport, waterReflectionSupport } from './backend.js';
+import { NoGraphicsBackendError, ambientOcclusionSupport, bloomSupport, grassScatterSupport, probeWebGl2, probeWebGpu, selectBackend, temporalAntiAliasingSupport, underwaterSupport, waterReflectionSupport } from './dist/backend.js';
 
 const webgpu = (requestAdapter = async () => ({})) => ({ gpu: { requestAdapter } });
 const noWebgpu = {};

@@ -3,7 +3,7 @@
 // keys. The shader is checked against Bevy and render-engine by the oracle's color_grading_*
 // scenarios on the three.js side.
 import { expect, test } from 'bun:test';
-import { DEFAULT_COLOR_GRADING, gradingFlags, lerpColorGrading, whiteBalance } from './index.js';
+import { DEFAULT_COLOR_GRADING, gradingFlags, lerpColorGrading, whiteBalance } from './dist/index.js';
 
 test('white balance, lerp and flags', () => {
   whiteBalance(DEFAULT_COLOR_GRADING).forEach((v, i) => expect(Math.abs(v - (i % 4 === 0 ? 1 : 0))).toBeLessThan(2e-3));

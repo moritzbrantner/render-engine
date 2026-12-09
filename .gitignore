@@ -2,3 +2,4 @@
 /oracle/target
 /pages-dist
 /node_modules
+/packages/three-lighting/dist

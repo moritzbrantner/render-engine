@@ -1390,12 +1390,25 @@ that differ from native render-engine on the same device:
 
 The web client gets the same lighting through `@moritzbrantner/three-lighting`
 (`packages/three-lighting`, technical decisions D8), a three.js 0.186 `WebGLRenderer` port of the
-shaders above, gated against Bevy by the oracle's three.js side. Pin it like the other
-`github:` dependencies:
+shaders above, gated against Bevy by the oracle's three.js side. It is strict TypeScript (#345):
+`packages/three-lighting/src` compiles with `tsc` into ES modules and their declarations, which CI
+publishes on the `dist/three-lighting` branch after every push to `main`
+(`scripts/publish-three-lighting.mjs`: the branch only fast-forwards, a commit only when the
+package changed, its `SOURCE_SHA` naming the commit it was built from). Follow that branch, as
+the owner's GitHub packages are followed by the branch they are published on; the lockfile pins
+the commit:
 
 ```json
-"@moritzbrantner/three-lighting": "github:moritzbrantner/render-engine#<commit>"
+"@moritzbrantner/three-lighting": "github:moritzbrantner/render-engine#dist/three-lighting"
 ```
+
+The import paths are the same as before the port (`@moritzbrantner/three-lighting`, `/backend`,
+`/quality`, `/kits`) and so are the exported names; the declarations are generated from the
+sources instead of written beside them. They import `three`'s types, so a TypeScript consumer has
+`@types/three` matching its `three`.
+`main` builds nothing on install: a dependency on `#main` or a commit of `main` after the port
+finds no `packages/three-lighting/dist` (one from before it still has the JavaScript sources).
+
 
 The consumer keeps its renderer, scene and camera; meshes use `LitMaterial`, and
 `Lighting.render` replaces `renderer.render`:

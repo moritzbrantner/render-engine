@@ -700,7 +700,7 @@ fn particle_scenarios(
     (report, failed)
 }
 
-/// The three.js side of a particle scenario (`packages/three-lighting/particles.js`, #126): the
+/// The three.js side of a particle scenario (`packages/three-lighting/src/particles.ts`, #126): the
 /// emitters render-engine ran, simulated and drawn on WebGL 2, judged against Bevy like
 /// render-engine (each capture by its tier, every frame by the spawn and alive counts). Prints a
 /// line per capture; `blocking` when it fails and is not a known gap (`three_side::GAPS`).

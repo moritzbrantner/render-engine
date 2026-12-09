@@ -1,7 +1,7 @@
 // Per-view culling of InstancedMesh and BatchedMesh casters (#149, #169). Runs without a GPU.
 import { expect, test } from 'bun:test';
 import { BatchedMesh, BoxGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, OrthographicCamera, Scene, ShaderMaterial } from 'three';
-import { ShadowCulling } from './culling.js';
+import { ShadowCulling } from './dist/culling.js';
 
 // A field of 100 unit boxes (radius about 0.87), the odd ones scaled to a tenth.
 function field() {

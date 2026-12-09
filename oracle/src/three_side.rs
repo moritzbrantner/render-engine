@@ -501,7 +501,7 @@ fn lavapipe_icd() -> Result<std::path::PathBuf, String> {
         .ok_or_else(|| format!("no lavapipe ICD in {}", dir.display()))
 }
 
-/// A [`particles::Value`] as `packages/three-lighting/particles.js` takes it: the constant, or
+/// A [`particles::Value`] as `packages/three-lighting/src/particles.ts` takes it: the constant, or
 /// `{min, max}`.
 fn value<T: Copy>(v: particles::Value<T>, f: impl Fn(T) -> Value) -> Value {
     match v {

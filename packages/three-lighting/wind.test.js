@@ -5,7 +5,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { LitMaterial, windDisplace, windGust } from './index.js';
+import { LitMaterial, windDisplace, windGust } from './dist/index.js';
 
 test('windDisplace matches render-engine’s reference', () => {
   const wind = { direction: [0.6, 0.8], strength: 0.9, gustStrength: 0.6, gustSpacing: 25, gustSpeed: 6 };
@@ -54,7 +54,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/index.js';
+  import { Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   window.run = () => {

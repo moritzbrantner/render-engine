@@ -8,7 +8,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { PerspectiveCamera } from 'three';
-import { GrassField, GrassSpecies, GrassView, grassDistanceDensity, grassGroundColor, grassSupport, hash3, placeGrass } from './index.js';
+import { GrassField, GrassSpecies, GrassView, grassDistanceDensity, grassGroundColor, grassSupport, hash3, placeGrass } from './dist/index.js';
 
 const root = resolve(import.meta.dir, '../..');
 const fixture = JSON.parse(await Bun.file(resolve(root, 'tests/fixtures/grass/place.json')).text());
@@ -339,7 +339,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { GrassField, GrassView, Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/index.js';
+  import { GrassField, GrassView, Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   const fixture = await (await fetch('/tests/fixtures/grass/place.json')).json();

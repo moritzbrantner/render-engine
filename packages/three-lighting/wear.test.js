@@ -5,7 +5,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { recessTone, roofPlacement, roofTile, roofUnitGone, roofUnitHash } from './wear.js';
+import { recessTone, roofPlacement, roofTile, roofUnitGone, roofUnitHash } from './dist/wear.js';
 
 // (unit, uv, seam, origin, wear) and what mmorpg's `web/src/world/outpost-wear.ts` computes for
 // them: placement, tile, hash, gone and the recess tone's byte.
@@ -40,7 +40,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { Lighting, LitMaterial, loadToneMappingLuts, roofPlacement, roofTile, roofUnitGone, roofUnitHash } from '/packages/three-lighting/index.js';
+  import { Lighting, LitMaterial, loadToneMappingLuts, roofPlacement, roofTile, roofUnitGone, roofUnitHash } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   // 8 x 8 tiles of 8 x 8 units of 8 x 8 texels, 64 pixels per metre: tests/wear.rs's roof.

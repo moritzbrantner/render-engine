@@ -14,7 +14,7 @@ below shows why. Native rendering is unchanged, and no engine code changed for t
 - **The fallback is `three-lighting`**, which already is the WebGL 2 port of `lit.wgsl`,
   `tonemap.wgsl` and the sky passes, gated against the same Bevy scenarios on CI (D8,
   `three_side::GAPS` is empty). No second renderer was written.
-- **Backend selection** is `selectBackend` in `packages/three-lighting/backend.js`
+- **Backend selection** is `selectBackend` in `packages/three-lighting/src/backend.ts`
   (`@moritzbrantner/three-lighting/backend`): WebGPU first, then WebGL 2, then
   `NoGraphicsBackendError`. A backend whose initialiser throws falls through to the next one.
 - In headless Chromium and Firefox, the WebGL 2 frames of `sun_shadows` and `textured_props`

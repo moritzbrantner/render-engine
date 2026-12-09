@@ -15,7 +15,7 @@
 import { BufferAttribute, BufferGeometry, Mesh, PerspectiveCamera, RGBAFormat, SRGBColorSpace, Scene, UnsignedByteType, WebGLRenderTarget, WebGLRenderer } from 'three';
 
 const params = new URLSearchParams(location.search);
-const pkg = params.get('pkg') ?? '/packages/three-lighting';
+const pkg = params.get('pkg') ?? '/packages/three-lighting/dist';
 const { DEFAULT_SKY, DEFAULT_SUN_SHADOWS, DEFAULT_WIND, GrassField, GrassView, Lighting, LitMaterial, loadToneMappingLuts } = await import(`${pkg}/index.js`);
 
 const VIEWS = [

@@ -18,7 +18,7 @@ const page = String.raw`<!doctype html>
   import {
     DEFAULT_SKY, DEFAULT_SUN_SHADOWS, FogFalloff, Lighting, LitMaterial, loadToneMappingLuts,
     POINT_LIGHT_SHADOWS, RAW_SUNLIGHT, SPOT_LIGHT_SHADOWS,
-  } from '/packages/three-lighting/index.js';
+  } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
 
