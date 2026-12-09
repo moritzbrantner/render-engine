@@ -10,7 +10,8 @@ use crate::{
     cull::Aabb,
     grass::{GrassSpecies, GrassTile},
     material::{
-        AlphaMode, FlowSpace, Sampler, StandardMaterial, TextureData, UvChannel, WaterMaterial,
+        AlphaMode, FlowSpace, ParallaxMappingMethod, Sampler, StandardMaterial, TextureData,
+        UvChannel, WaterMaterial,
     },
     mesh::MeshData,
     mesh_pool::{MeshPool, Placement, VertexBytes, VertexKind},
@@ -341,12 +342,14 @@ pub(crate) mod flags {
     /// A [`FoliageVolume`](crate::material::FoliageVolume) (#342): `MaterialUniform::volume_centre`
     /// to `volume_sheen`.
     pub const FOLIAGE_VOLUME: u32 = 1 << 26;
+    /// A [`StandardMaterial::depth_map`] (#362): `MaterialUniform::parallax`.
+    pub const DEPTH_MAP: u32 = 1 << 27;
 }
 
 /// Texture slots a lit material's bind group holds (base colour, emissive, metallic-roughness,
-/// occlusion, normal map, wear mask, detail normal and surface mask, #314), each with its
-/// sampler.
-pub(crate) const MATERIAL_TEXTURES: usize = 8;
+/// occlusion, normal map, wear mask, detail normal and surface mask, #314, and depth map, #362),
+/// each with its sampler.
+pub(crate) const MATERIAL_TEXTURES: usize = 9;
 /// The first slots, which a water material's group holds: the water part's lighting group
 /// already reads the scene's depth, colour and reflections, and a stage holds at most 16
 /// sampled textures.
@@ -354,9 +357,9 @@ pub(crate) const WATER_MATERIAL_TEXTURES: usize = 6;
 
 /// `MaterialUniform::uv_channels` (mirrored in `lit.wgsl`'s `uv_of`): bit `i` set when texture
 /// slot `i` (in [`MATERIAL_TEXTURES`]' order) holds a texture read at [`UvChannel::Uv1`] (#337).
-/// The first five bits are the texture flags' own. Unbound slots, the wear mask and the detail
-/// normal (which tile with `TEXCOORD_0`) and a water material's (`lit` false) stay clear, so a
-/// material without a texture on `Uv1` is byte-identical.
+/// The first five bits are the texture flags' own, bit 8 the depth map's (#362). Unbound slots, the
+/// wear mask and the detail normal (which tile with `TEXCOORD_0`) and a water material's (`lit`
+/// false) stay clear, so a material without a texture on `Uv1` is byte-identical.
 fn uv_channel_bits(m: &StandardMaterial, lit: bool) -> u32 {
     let bit = |texture: Option<TextureId>, channel: UvChannel, slot: u32| {
         u32::from(texture.is_some() && channel == UvChannel::Uv1) << slot
@@ -375,6 +378,7 @@ fn uv_channel_bits(m: &StandardMaterial, lit: bool) -> u32 {
             m.surface_mask_channel,
             7,
         )
+        | bit(m.depth_map.filter(|_| lit), m.depth_map_channel, 8)
 }
 
 /// `MaterialUniform::sampling_mode.x` (mirrored in `lit.wgsl`'s `SAMPLING_*`): the mapping in
@@ -527,6 +531,11 @@ struct MaterialUniform {
     volume_radii: Vec4,
     volume: Vec4,
     volume_sheen: Vec4,
+    /// The parallax mapping (#362; zero without a depth map): depth scale (UV units of the
+    /// depth map's set), most layers, relief mapping's binary steps and 1 for relief mapping;
+    /// the [`ParallaxFade`](crate::material::ParallaxFade)'s start and end (m; zero without).
+    parallax: Vec4,
+    parallax_fade: Vec4,
 }
 
 /// The reflectance that gives water's F0: (1.333 − 1)² / (1.333 + 1)² ≈ 0.02 = 0.16 · r².
@@ -1815,6 +1824,8 @@ impl World {
                 flags::DETAIL_NORMAL,
             ),
             slot(m.surface_mask_texture.filter(|_| water.is_none()), 0),
+            // Parallax mapping (#362): lit materials only.
+            slot(m.depth_map.filter(|_| water.is_none()), flags::DEPTH_MAP),
         ];
         if m.double_sided {
             f |= flags::DOUBLE_SIDED;
@@ -2038,6 +2049,27 @@ impl World {
                     .max(Vec3::ZERO)
                     .extend(v.sheen_roughness.clamp(0.0, 1.0))
             }),
+            parallax: if f & flags::DEPTH_MAP != 0 {
+                let (steps, relief) = match m.parallax_mapping_method {
+                    ParallaxMappingMethod::Occlusion => (0, 0.0),
+                    ParallaxMappingMethod::Relief { max_steps } => (max_steps.min(32), 1.0),
+                };
+                Vec4::new(
+                    m.parallax_depth_scale,
+                    m.max_parallax_layer_count.min(256.0),
+                    steps as f32,
+                    relief,
+                )
+            } else {
+                Vec4::ZERO
+            },
+            parallax_fade: m
+                .parallax_fade
+                .filter(|_| f & flags::DEPTH_MAP != 0)
+                .map_or(Vec4::ZERO, |p| {
+                    let start = p.start.max(0.0);
+                    Vec4::new(start, p.end.max(start + 1e-3), 0.0, 0.0)
+                }),
         };
         (uniform, textures)
     }

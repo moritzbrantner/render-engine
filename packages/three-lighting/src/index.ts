@@ -69,6 +69,7 @@ import { PassLists } from './pass-lists.js';
 import { WEAR_KINDS } from './wear.js';
 import { resolveSurfaceDetail } from './surface-detail.js';
 import { resolveFoliageVolume } from './foliage-volume.js';
+import { resolveParallax } from './parallax.js';
 import { DEFAULT_COLOR_GRADING, gradingFlags, resolveColorGrading, whiteBalance } from './grading.js';
 import { resolveWind, windFrameFields, windMaterialFields } from './wind.js';
 import { heightFogFrameFields } from './height-fog.js';
@@ -116,6 +117,7 @@ import type { ColorGrading, ColorGradingSection } from './grading.js';
 import type { FoliageWind, Wind } from './wind.js';
 import type { HeightFog } from './height-fog.js';
 import type { ResolvedSampling, Sampling } from './sampling.js';
+import type { ParallaxFade, ParallaxMappingMethod, ParallaxValues } from './parallax.js';
 import type { SkyLight, SkyReuse } from './sky.js';
 
 export {
@@ -134,6 +136,7 @@ export * from './particles.js';
 export * from './wear.js';
 export * from './surface-detail.js';
 export * from './foliage-volume.js';
+export * from './parallax.js';
 export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
@@ -324,7 +327,8 @@ export type LitTextureName =
   | 'metallicRoughnessTexture'
   | 'occlusionTexture'
   | 'normalMapTexture'
-  | 'surfaceMaskTexture';
+  | 'surfaceMaskTexture'
+  | 'depthMap';
 
 /** LitMaterial's edge-on card fade (render-engine `CardFade`, #299). */
 export interface CardFade {
@@ -367,6 +371,24 @@ export interface LitMaterialParameters {
   /** Linear; red darkens ambient and environment diffuse light. */
   occlusionTexture?: Texture | null;
   /**
+   * Parallax mapping's depth map (render-engine `StandardMaterial::depth_map`, #362; Bevy
+   * `depth_map`): linear, red the depth, white deepest. The UVs move along the view ray through it
+   * (in the tangent frame: needs the mesh's `tangent` attribute) before any texture is read; shadows
+   * keep the mesh's UVs, as Bevy's. Read and marched at `depthMapChannel`; the other set moves by
+   * the same shift on the surface. None by default.
+   */
+  depthMap?: Texture | null;
+  /** How deep the depth map's white lies, in UV units (Bevy `parallax_depth_scale`, default 0.1). */
+  parallaxDepthScale?: number;
+  /** 'occlusion' (default) or 'relief' (Bevy `ParallaxMappingMethod`). */
+  parallaxMappingMethod?: ParallaxMappingMethod;
+  /** Relief mapping's binary steps (Bevy `Relief { max_steps }`, default 5). */
+  maxReliefMappingSearchSteps?: number;
+  /** Layers seen edge-on, one head-on (Bevy `max_parallax_layer_count`, default 16). */
+  maxParallaxLayerCount?: number;
+  /** Fewer layers and less depth with distance, none past `end` (render-engine `ParallaxFade`); none by default. */
+  parallaxFade?: ParallaxFade | null;
+  /**
    * The UV set each texture reads (render-engine `UvChannel`, #337; Bevy's `*_channel`, glTF's
    * `texCoord`): 'uv0' (default, the mesh's `uv`) or 'uv1' (its `uv1`, TEXCOORD_1), so a map baked
    * onto unique UVs (normal, occlusion) sits beside colour textures that tile on the first set. A
@@ -379,6 +401,7 @@ export interface LitMaterialParameters {
   metallicRoughnessChannel?: UvChannel;
   normalMapChannel?: UvChannel;
   occlusionChannel?: UvChannel;
+  depthMapChannel?: UvChannel;
   /**
    * 'opaque' (default); 'mask': fragments and shadows cut out below `alphaCutoff`; 'blend':
    * straight alpha, drawn after opaque and masked meshes from back to front by object origin,
@@ -1228,6 +1251,8 @@ export class LitMaterial extends ShaderMaterial {
   declare readonly wetness: ResolvedSurfaceDetail['wetness'];
   /** The resolved crown volume (#342), or null without it. */
   declare readonly foliageVolume: ResolvedFoliageVolume['volume'];
+  /** The resolved parallax mapping (#362), or null without a depth map. */
+  declare readonly parallax: Readonly<ParallaxValues> | null;
 
   constructor({
     baseColor = [1, 1, 1],
@@ -1247,6 +1272,13 @@ export class LitMaterial extends ShaderMaterial {
     normalMapChannel = 'uv0',
     occlusionTexture = null,
     occlusionChannel = 'uv0',
+    depthMap = null,
+    depthMapChannel = 'uv0',
+    parallaxDepthScale = 0.1,
+    parallaxMappingMethod = 'occlusion',
+    maxReliefMappingSearchSteps = 5,
+    maxParallaxLayerCount = 16,
+    parallaxFade = null,
     alphaMode = 'opaque',
     alphaCutoff = 0.5,
     doubleSided = false,
@@ -1276,6 +1308,7 @@ export class LitMaterial extends ShaderMaterial {
       occlusionTexture: occlusionChannel,
       normalMapTexture: normalMapChannel,
       surfaceMaskTexture: surfaceMaskChannel,
+      depthMap: depthMapChannel,
     };
     for (const [name, channel] of Object.entries(channels) as [LitTextureName, UvChannel][]) {
       if (!UV_CHANNELS.includes(channel)) throw new Error(`unknown ${name.replace('Texture', 'Channel')} ${channel}`);
@@ -1330,6 +1363,10 @@ export class LitMaterial extends ShaderMaterial {
     const surface = resolveSurfaceDetail(unlit ? {} : { detailNormal, moss, wetness, surfaceMaskTexture });
     Object.assign(defines, surface.defines);
     if (surface.defines.LIT_SURFACE_MASK !== undefined && surfaceMaskChannel === 'uv1') defines.LIT_SURFACE_MASK_UV1 = '';
+    // Parallax mapping (#362), unlit materials too (Bevy parallaxes before it reads any texture).
+    const parallax = resolveParallax({ depthMap, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade });
+    Object.assign(defines, parallax.defines);
+    if (parallax.parallax && depthMapChannel === 'uv1') defines.LIT_DEPTH_MAP_UV1 = '';
     if (Object.keys(defines).some((d) => d.endsWith('_UV1'))) defines.LIT_UV1 = '';
     // The crown's volume (#342): { centre, radii } in the object's frame and any of CROWN_DEFAULTS'.
     const crown = resolveFoliageVolume(foliageVolume, unlit);
@@ -1379,6 +1416,7 @@ export class LitMaterial extends ShaderMaterial {
         ...(cardFaded ? { cardFade: { value: new Vector2(cardFaded.start, cardFaded.end) } } : {}),
         ...surface.uniforms,
         ...crown.uniforms,
+        ...parallax.uniforms,
         ...frameUniforms(),
       },
       defines,
@@ -1409,7 +1447,7 @@ export class LitMaterial extends ShaderMaterial {
     this.normalMapSpace = normalMapSpace;
     // Each bound texture's UV set (#337).
     this.uvChannels = Object.freeze(
-      Object.fromEntries((Object.entries(channels) as [LitTextureName, UvChannel][]).filter(([name]) => (name === 'surfaceMaskTexture' ? surface.defines.LIT_SURFACE_MASK !== undefined : textures[name]))),
+      Object.fromEntries((Object.entries(channels) as [LitTextureName, UvChannel][]).filter(([name]) => (name === 'surfaceMaskTexture' ? surface.defines.LIT_SURFACE_MASK !== undefined : name === 'depthMap' ? parallax.parallax : textures[name]))),
     );
     this.unlit = unlit;
     this.wearKind = wear ? wear.kind : null;
@@ -1422,6 +1460,7 @@ export class LitMaterial extends ShaderMaterial {
     this.moss = surface.moss;
     this.wetness = surface.wetness;
     this.foliageVolume = crown.volume;
+    this.parallax = parallax.parallax;
   }
 
   /**

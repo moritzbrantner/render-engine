@@ -18,6 +18,11 @@ pub fn find(name: &str) -> Option<Scenario> {
         "anisotropic_ground" => return Some(scenarios::anisotropic_ground()),
         "baked_maps_uv1" => return Some(scenarios::baked_maps_uv1()),
         "tangent_handedness" => return Some(scenarios::tangent_handedness()),
+        "parallax_mapping" | "parallax_occlusion" => {
+            return scenarios::parallax_mapping()
+                .into_iter()
+                .find(|s| s.name == name);
+        }
         "skinned_figure" => return Some(scenarios::skinned_figure()),
         "hud_overlay" => return Some(scenarios::hud_overlay()),
         "hud_overlay_shapes" => return Some(scenarios::hud_overlay_shapes()),
@@ -91,6 +96,14 @@ const MATERIALS: &[&str] = &[
     "materials/textures/wood.planks.oak.orm.png",
 ];
 
+/// The bricks of `parallax_mapping` and `parallax_occlusion` (`assets/parallax/`, #362).
+const PARALLAX: &[&str] = &[
+    "parallax/bricks.baseColor.png",
+    "parallax/bricks.orm.png",
+    "parallax/bricks.normal.png",
+    "parallax/bricks.depth.png",
+];
+
 /// The files under `assets/` a scenario reads (`content::asset`): the page fetches them and
 /// hands them to the wasm before building it, since the engine and the wasm read no files.
 pub fn files(name: &str) -> Vec<&'static str> {
@@ -107,6 +120,7 @@ pub fn files(name: &str) -> Vec<&'static str> {
             "materials/textures/stone.rock.baseColor.png",
             "materials/textures/stone.rock.orm.png",
         ],
+        "parallax_mapping" | "parallax_occlusion" => PARALLAX.to_vec(),
         _ => Vec::new(),
     }
 }

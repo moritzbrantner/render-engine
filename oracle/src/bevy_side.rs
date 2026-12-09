@@ -54,7 +54,10 @@ use bevy::{
 use bevy_hanabi as hanabi;
 use render_engine::particles::{Orient, ParticleBlend, TextureMapping};
 use render_engine::{
-    material::{AlphaMode as EngineAlphaMode, BackFaceNormals, TextureData},
+    material::{
+        AlphaMode as EngineAlphaMode, BackFaceNormals, ParallaxMappingMethod as EngineParallax,
+        TextureData,
+    },
     mesh::{MeshData, Shape},
     scene::{
         Cubemap, FogFalloff as EngineFogFalloff, LightShadows, ShadowFilter,
@@ -949,6 +952,16 @@ impl SceneSet<'_, '_> {
                             t.diffuse_transmission
                         }),
                         thickness: mat.translucency.map_or(0.0, |t| t.thickness),
+                        // Parallax mapping (#362).
+                        depth_map: texture(mat.depth_map),
+                        parallax_depth_scale: mat.parallax_depth_scale,
+                        parallax_mapping_method: match mat.parallax_mapping_method {
+                            EngineParallax::Occlusion => ParallaxMappingMethod::Occlusion,
+                            EngineParallax::Relief { max_steps } => {
+                                ParallaxMappingMethod::Relief { max_steps }
+                            }
+                        },
+                        max_parallax_layer_count: mat.max_parallax_layer_count,
                         ..default()
                     })
                 })

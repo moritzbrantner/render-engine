@@ -780,16 +780,16 @@ pub(crate) fn motion_source(source: &str) -> String {
             "fn lit_skinned_vs_current(in: SkinnedVertexIn) -> VertexOut {",
         ),
         (
-            "@fragment\nfn lit_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {",
-            "fn lit_fragment(in: VertexOut, is_front: bool) -> vec4<f32> {",
+            "@fragment\nfn lit_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {",
+            "fn lit_fragment(vertex: VertexOut, is_front: bool) -> vec4<f32> {",
         ),
         (
-            "@fragment\nfn lit_masked_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {",
-            "fn lit_masked_fragment(in: VertexOut, is_front: bool) -> vec4<f32> {",
+            "@fragment\nfn lit_masked_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {",
+            "fn lit_masked_fragment(vertex: VertexOut, is_front: bool) -> vec4<f32> {",
         ),
         (
-            "@fragment\nfn lit_coverage_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {",
-            "fn lit_coverage_fragment(in: VertexOut, is_front: bool) -> vec4<f32> {",
+            "@fragment\nfn lit_coverage_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {",
+            "fn lit_coverage_fragment(vertex: VertexOut, is_front: bool) -> vec4<f32> {",
         ),
         (
             "    @location(0) radiance: vec3<f32>,\n}",

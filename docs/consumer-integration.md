@@ -2149,6 +2149,90 @@ Parity: the oracle's `baked_maps_uv1` (masonry blocks with a tiling rock colour 
 `TEXCOORD_0` and a tangent-space normal map and occlusion baked onto a 3 × 2 atlas on
 `TEXCOORD_1`, Bevy's `UvChannel::Uv1`) passes against Bevy and on the three.js side.
 
+## Parallax mapping (#362)
+
+A normal map changes how a surface is lit, not where its texels appear: cobbles, bricks, bark and
+rock strata read flat at grazing angles. Parallax mapping moves the fragment's UVs along the view
+ray through a height field before any texture is read, so the relief occludes itself. It is
+Bevy's `StandardMaterial::depth_map` with its parameters and `parallax_mapping.wgsl`'s
+`parallaxed_uv`, line for line:
+
+```rust
+let bricks = world.add_material(&StandardMaterial {
+    base_color_texture: Some(color),
+    normal_map_texture: Some(normal),
+    depth_map: Some(depth),                // linear, red: white deepest, black the surface
+    parallax_depth_scale: 0.09,            // in UV units: 0.09 of one repeat (default 0.1)
+    parallax_mapping_method: ParallaxMappingMethod::Relief { max_steps: 4 }, // default Occlusion
+    max_parallax_layer_count: 32.0,        // edge-on; one layer head-on (default 16)
+    parallax_fade: Some(ParallaxFade { start: 8.0, end: 24.0 }), // beyond Bevy; default None
+    ..StandardMaterial::default()
+});
+```
+
+- **Depth map.** Bevy's convention: white is deepest. A displacement or height map (ambientCG's
+  `Displacement`, white highest) is inverted; `assets/parallax/` keeps one. Load it as data (not
+  sRGB). It is read at level 0 in the march, so a small, blurred map is cheap and steady.
+- **Tangents.** The march runs in the tangent frame, so the mesh needs tangents (glTF `TANGENT`
+  or `MeshData::generate_tangents`), as Bevy's does; without, the material draws unparallaxed.
+- **Methods.** Both start with steep parallax mapping through between one layer (seen head-on)
+  and `max_parallax_layer_count` (edge-on). `Occlusion` then interpolates between the last two
+  layers (one more read); `Relief { max_steps }` binary-searches them
+  (`ParallaxMappingMethod::DEFAULT_RELIEF_MAPPING`: 5 reads).
+- **UV sets (#337).** `depth_map_channel` says which set the depth map is read and marched at;
+  textures on the other set move by the same shift on the surface, carried over by the two sets'
+  screen-space gradients. A mesh without `uvs_1` reads the same UVs for both, as Bevy parallaxes
+  both alike (Bevy marches each set separately; with two distinct sets render-engine marches one).
+- **Distance fade (beyond Bevy).** `ParallaxFade { start, end }` lowers the depth and the layers
+  between `start` and `end` metres (a smoothstep, one layer kept until the end) and does not read
+  the depth map past `end`: far ground pays nothing. `None` marches as Bevy at every distance.
+- **Passes.** The main pass, the masked depth prepass and the shading over it
+  ([#327](#masked-depth-prepass-327): both cut out at the same parallaxed UVs), the SSAO prepass
+  (normals and cut-outs) and the water reflections (from their mirrored views) read the parallaxed
+  UVs. Shadows cut out at the mesh's own UVs, as Bevy's prepass does, and depth, fog, SSAO and
+  contact with other geometry see the mesh's flat surface (no pixel depth offset yet: #382).
+- **With `Sampling` (#263)** the depth map is marched as it is: world mapping reads no UVs, so
+  only textures on the other set move; hex tiling moves with the parallaxed UVs, but its copies'
+  relief is the depth map's untiled one. Keep parallax for UV-mapped materials.
+- **Without a depth map** a material takes a branch on its flags and draws byte-identically (every
+  oracle frame is unchanged); the march's code costs about 1 % of a fragment-bound frame
+  ([below](#parallax-cost)). No pipeline variants: the material's group holds a ninth texture
+  slot (16 sampled textures per fragment stage, WebGPU's limit, with the frame and lighting
+  groups).
+
+three-lighting: `new LitMaterial({ depthMap, depthMapChannel, parallaxDepthScale,
+parallaxMappingMethod: 'occlusion' | 'relief', maxReliefMappingSearchSteps,
+maxParallaxLayerCount, parallaxFade })`, the same march in GLSL (`parallaxedUv` is the CPU
+reference both ports are checked against). glTF has no depth map, so `fromGltf` sets none.
+
+Parity: the oracle's `parallax_mapping` (Bevy's example settings: relief, 4 steps, 32 layers,
+0.09) and `parallax_occlusion` (Bevy's defaults) draw ambientCG's bricks on a cube and the ground
+under a 16° sun, against Bevy and on the three.js side. `tests/parallax.rs` and
+`packages/three-lighting/parallax.test.js` check that a constant depth draws the texture where a
+plane that much lower shows it (the march's direction and distance in the tangent frame, either UV
+set, masked cut-outs through the prepass) and the fade. Cost: [below](#parallax-cost).
+
+### Parallax cost
+
+`examples/parallax` (`cargo run --release --example parallax`, under `scripts/gpu-timing.sh`)
+draws the bricks on an 80 m ground seen from eye height, most of it at the grazing angles where
+the march takes the most layers, and on 120 one-metre cubes under a 16° sun at 1920×1080. Median
+GPU ms over 300 frames, all passes, RTX 3060 Ti (2026-12-09, clean lease):
+
+| Profile | Normal map only | Occlusion, 16 layers | Relief, 32 layers, 4 steps | Occlusion, fade 8–24 m |
+| --- | ---: | ---: | ---: | ---: |
+| low | 0.397 | 0.567 (+0.170) | 0.700 (+0.303) | 0.524 (+0.127) |
+| medium | 0.490 | 0.646 (+0.156) | 0.785 (+0.295) | 0.605 (+0.115) |
+| high | 0.540 | 0.722 (+0.182) | 0.863 (+0.324) | 0.674 (+0.134) |
+
+The profiles change the shadows, not the march: its cost is about the same under each, and the
+fade takes a quarter of it off a view that reaches 40 m. Materials without a depth map draw the
+same frames, but the shader's march is not free for them: on `examples/translucency`'s 24 000
+leaf cards (high) the frame went from 0.644 to 0.651 ms (fastest of three alternated rounds each,
+spread 0.005), and a build with the march compiled out measured as before, so it is the code's
+presence (registers or instruction cache), about 1 %.
+
+
 ## asset-tooling's kits (#347)
 
 Every consumer read asset-tooling's kits on its own and rebuilt the foliage material by hand, so

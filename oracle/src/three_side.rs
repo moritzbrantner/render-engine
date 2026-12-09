@@ -13,7 +13,7 @@
 use crate::content::{Assets, Geometry, MeshInstance};
 use crate::particles::{Driver, ParticleScenario, Spawn};
 use crate::scenarios::Scenario;
-use render_engine::material::{AlphaMode, BackFaceNormals};
+use render_engine::material::{AlphaMode, BackFaceNormals, ParallaxMappingMethod};
 use render_engine::mesh::MeshData;
 use render_engine::particles;
 use render_engine::scene::{FogFalloff, LightShadows, Scene, ShadowFilter, Tonemapping};
@@ -274,6 +274,18 @@ fn scene_document(
                 "metallicRoughnessChannel": channel(m.metallic_roughness_channel),
                 "normalMapChannel": channel(m.normal_map_channel),
                 "occlusionChannel": channel(m.occlusion_channel),
+                // Parallax mapping (#362).
+                "depthMap": m.depth_map,
+                "parallaxDepthScale": m.parallax_depth_scale,
+                "parallaxMappingMethod": match m.parallax_mapping_method {
+                    ParallaxMappingMethod::Occlusion => "occlusion",
+                    ParallaxMappingMethod::Relief { .. } => "relief",
+                },
+                "maxReliefMappingSearchSteps": match m.parallax_mapping_method {
+                    ParallaxMappingMethod::Occlusion => 0,
+                    ParallaxMappingMethod::Relief { max_steps } => max_steps,
+                },
+                "maxParallaxLayerCount": m.max_parallax_layer_count,
                 "alphaMode": match m.alpha_mode {
                     AlphaMode::Opaque => "opaque",
                     AlphaMode::Mask(_) => "mask",
