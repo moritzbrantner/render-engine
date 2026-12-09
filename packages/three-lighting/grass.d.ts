@@ -14,8 +14,17 @@ export interface GrassSpeciesParams {
   lean: number;
   /** The size of a clump (the Voronoi cell); blades of a clump share height, colour and lean. */
   clumpSize: number;
-  /** How strongly blades follow their clump, 0 (independent) to 1. */
+  /**
+   * How strongly blades follow their clump, 0 (independent) to 1: the height, colour, lean and
+   * facing they share and the tuft. Where partial coverage grows is `coverClumping`'s.
+   */
   clumping: number;
+  /**
+   * How partial coverage is thinned, 0 to 1 (render-engine `GrassSpecies::cover_clumping`): 0 keeps
+   * the coverage's share of the blades evenly everywhere, 1 grows whole clumps at full density with
+   * bare ground between (#340); values between pick that share by clumps, the rest by blades.
+   */
+  coverClumping: number;
   rootColor: readonly [number, number, number];
   tipColor: readonly [number, number, number];
   /** The colour of dry blades, which `dryness` mixes in by patches. */

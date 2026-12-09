@@ -674,7 +674,7 @@ fn the_reference_fixture_matches_the_placement() {
         "species": species.iter().map(|s| json!({
             "density": s.density, "height": [r(s.height[0]), r(s.height[1])], "width": r(s.width),
             "curvature": r(s.curvature), "lean": r(s.lean), "clumpSize": r(s.clump_size),
-            "clumping": r(s.clumping), "rootColor": rgb(s.root_color), "tipColor": rgb(s.tip_color),
+            "clumping": r(s.clumping), "coverClumping": r(s.cover_clumping), "rootColor": rgb(s.root_color), "tipColor": rgb(s.tip_color),
             "dryColor": rgb(s.dry_color), "dryness": r(s.dryness), "variation": r(s.variation),
             "perceptualRoughness": r(s.perceptual_roughness), "translucency": r(s.translucency),
             "rootOcclusion": r(s.root_occlusion), "stiffness": r(s.stiffness),

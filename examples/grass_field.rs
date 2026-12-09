@@ -238,6 +238,7 @@ fn export(dir: &Path, tiles: &[GrassTile], ground: &MeshData) {
             json!({
                 "density": s.density, "height": s.height, "width": s.width, "curvature": s.curvature,
                 "lean": s.lean, "clumpSize": s.clump_size, "clumping": s.clumping,
+                "coverClumping": s.cover_clumping,
                 "rootColor": s.root_color.to_array(), "tipColor": s.tip_color.to_array(),
                 "dryColor": s.dry_color.to_array(), "dryness": s.dryness, "variation": s.variation,
                 "perceptualRoughness": s.perceptual_roughness, "translucency": s.translucency,

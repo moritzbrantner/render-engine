@@ -48,9 +48,13 @@ On WebGL 2, three-lighting's `GrassField` draws the same blades ([below](#webgl-
   and larger clumps until they close up. A point is kept where its clump's rank mixed with how far
   out in the clump it stands (55 : 45) is under the coverage's level, the inverse of that mix's
   distribution, with a soft edge (`grass::clump_cover`); so the kept share of the ground is the
-  coverage still (within 1 %), and the blade counts and cost hold. Species that clump little
-  (`clumping` under ½) keep some single blades between the clumps. The share depends only on
-  the ground, so the distance's thinning keeps its prefix rule and stays continuous.
+  coverage still (within 1 %), and the blade counts and cost hold. `cover_clumping` sets how
+  much of the coverage goes by clumps: 1 whole clumps, 0 single blades thinned evenly everywhere
+  (a thinner sward, as before #340), values between keep some single blades between the clumps.
+  It is separate from `clumping` (the blades' shared looks, below): a sward can keep clumped
+  blades and still thin evenly. The presets keep #340's look (`MEADOW` and `TALL_DRY` 1, `SHORT`
+  0.8). The share depends only on the ground, so the distance's thinning keeps its prefix rule
+  and stays continuous.
 - **Variation.** Voronoi clumps per species (`clump_size`, `clumping`) share height, tone and an
   outward lean and are taller and denser at their centre (tufts); a clump is taller or shorter as
   a whole (up to ±40 % of the height range for a fully clumping species, #341); patches of

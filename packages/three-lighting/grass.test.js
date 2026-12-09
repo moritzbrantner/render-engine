@@ -67,6 +67,45 @@ test('presets and helpers follow render-engine', () => {
   expect(() => mixed.addTile(coarse)).not.toThrow();
 });
 
+test('coverClumping 0 thins evenly however much blades clump; 1 grows whole clumps', () => {
+  // render-engine's `no_cover_clumping_thins_evenly_however_much_blades_clump`: each square metre
+  // keeps the coverage's share of the blades it holds at full coverage.
+  const size = 12;
+  const samples = 13;
+  const flat = (coverage) => ({
+    origin: [0, 0],
+    size,
+    samples,
+    heights: new Float32Array(samples * samples),
+    coverage: new Uint8Array(samples * samples * 4).map((_, i) => (i % 4 === 0 ? Math.round(coverage * 255) : 0)),
+  });
+  const view = { ...GrassView.HIGH, near: 60 };
+  const eye = [6, 1.7, 6];
+  const perMetre = (blades) => {
+    const n = new Array(size * size).fill(0);
+    for (const b of blades) n[Math.min(Math.floor(b.root[2]), size - 1) * size + Math.min(Math.floor(b.root[0]), size - 1)]++;
+    return n;
+  };
+  const thinning = (species) => {
+    const s = [{ ...species, edgeNoise: 0 }];
+    const full = perMetre(placeGrass(flat(1), s, view, eye));
+    const kept = perMetre(placeGrass(flat(0.3), s, view, eye));
+    const shares = kept.map((k, i) => k / full[i]);
+    const mean = shares.reduce((a, v) => a + v, 0) / shares.length;
+    const spread = Math.sqrt(shares.reduce((a, v) => a + (v - mean) ** 2, 0) / shares.length) / mean;
+    return { share: kept.reduce((a, v) => a + v, 0) / full.reduce((a, v) => a + v, 0), spread };
+  };
+  const coverage = Math.round(0.3 * 255) / 255;
+  for (const clumping of [0, 0.6, 1]) {
+    const { share, spread } = thinning({ ...GrassSpecies.MEADOW, clumping, coverClumping: 0 });
+    expect(Math.abs(share - coverage)).toBeLessThan(0.015);
+    expect(spread).toBeLessThan(0.1);
+  }
+  const clumps = thinning({ ...GrassSpecies.MEADOW, coverClumping: 1 });
+  expect(Math.abs(clumps.share - coverage)).toBeLessThan(0.03);
+  expect(clumps.spread).toBeGreaterThan(0.3);
+});
+
 /** The blades a field draws this frame, as its shader keeps them (`grassVertex`), by key. */
 function drawn(field, eye, view) {
   const blades = new Map();

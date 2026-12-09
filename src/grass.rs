@@ -91,8 +91,15 @@ pub struct GrassSpecies {
     pub lean: f32,
     /// The size of a clump (the Voronoi cell); blades of a clump share height, colour and lean.
     pub clump_size: f32,
-    /// How strongly blades follow their clump, 0 (independent) to 1.
+    /// How strongly blades follow their clump, 0 (independent) to 1: the height, colour, lean and
+    /// facing its blades share, and how much denser and taller its centre is (the tuft). Where
+    /// partial coverage grows is [`Self::cover_clumping`]'s.
     pub clumping: f32,
+    /// How partial coverage is thinned, 0 to 1: 0 keeps the coverage's share of the blades
+    /// evenly everywhere (a thinner sward, as before #340), 1 grows whole clumps at full density
+    /// with bare ground between (#340), and values between pick that share of the coverage by
+    /// clumps and the rest by single blades. Full and empty ground are the same either way.
+    pub cover_clumping: f32,
     /// The colour at the root and at the tip.
     pub root_color: Vec3,
     pub tip_color: Vec3,
@@ -131,6 +138,7 @@ impl GrassSpecies {
         lean: 0.3,
         clump_size: 0.45,
         clumping: 0.6,
+        cover_clumping: 1.0,
         root_color: Vec3::new(0.03, 0.065, 0.016),
         tip_color: Vec3::new(0.16, 0.32, 0.05),
         dry_color: Vec3::new(0.34, 0.28, 0.11),
@@ -153,6 +161,7 @@ impl GrassSpecies {
         lean: 0.35,
         clump_size: 0.3,
         clumping: 0.4,
+        cover_clumping: 0.8,
         root_color: Vec3::new(0.026, 0.058, 0.014),
         tip_color: Vec3::new(0.14, 0.28, 0.048),
         dry_color: Vec3::new(0.26, 0.22, 0.09),
@@ -175,6 +184,7 @@ impl GrassSpecies {
         lean: 0.35,
         clump_size: 0.6,
         clumping: 0.75,
+        cover_clumping: 1.0,
         root_color: Vec3::new(0.05, 0.06, 0.018),
         tip_color: Vec3::new(0.36, 0.33, 0.11),
         dry_color: Vec3::new(0.38, 0.30, 0.13),
@@ -539,17 +549,17 @@ fn clump_level(cov: f32) -> f32 {
 /// uniform); a point is kept where its clump's rank and its own [`clump_depth`] fall under the
 /// coverage's level, so low coverage grows a few clumps from their centres, at full density with
 /// bare ground between, and higher coverage more clumps, grown larger, until they close up. The
-/// edge is soft (a ramp `CLUMP_SOFT` wide), and the kept share of the ground stays `cov`. Species
-/// that clump little (`clumping` under ½) keep some single blades between the clumps: twice
-/// `clumping` of the share goes by clumps, the rest by blades, as before.
-pub(crate) fn clump_cover(cov: f32, clump_rank: f32, d2: f32, clumping: f32) -> f32 {
+/// edge is soft (a ramp `CLUMP_SOFT` wide), and the kept share of the ground stays `cov`.
+/// `by_clumps` ([`GrassSpecies::cover_clumping`]) of the share goes by clumps, the rest by single
+/// blades evenly: 0 keeps `cov` everywhere, as before #340.
+pub(crate) fn clump_cover(cov: f32, clump_rank: f32, d2: f32, by_clumps: f32) -> f32 {
     if cov <= 0.0 || cov >= 1.0 {
         return cov.clamp(0.0, 1.0);
     }
     let v = (1.0 - CLUMP_RADIAL) * clump_rank + CLUMP_RADIAL * clump_depth(d2);
     let soft = CLUMP_SOFT * 4.0 * cov * (1.0 - cov);
     let kept = ((clump_level(cov) - v) / soft.max(1e-6) + 0.5).clamp(0.0, 1.0);
-    cov + (kept - cov) * (2.0 * clumping).min(1.0)
+    cov + (kept - cov) * by_clumps
 }
 
 /// The level of the lattice cell `(i, j)`: how many times both indices halve, at most the top.
@@ -651,7 +661,7 @@ fn candidate(
     // 0 at the clump's centre, about 1 at its edge.
     let edge_share = d2.min(1.0);
     let t = hash3(clump, species_salt(species, salt::CLUMP_TRAITS));
-    let cover = clump_cover(cov, t.z, d2, s.clumping);
+    let cover = clump_cover(cov, t.z, d2, s.cover_clumping.clamp(0.0, 1.0));
     let tuft = 1.0 - 0.5 * s.clumping * edge_share;
     let eye_distance = (Vec3::new(p.x, tile.height_at(p), p.y) - eye).length();
     let threshold = cover * tuft * distance_density(view, eye_distance);
@@ -984,11 +994,74 @@ mod tests {
     }
 
     #[test]
+    fn no_cover_clumping_thins_evenly_however_much_blades_clump() {
+        // `cover_clumping` 0 thins as before #340: every square metre keeps the coverage's share
+        // of the blades it holds at full coverage, whatever `clumping` does to the blades; whole
+        // clumps (1) keep the same share overall, gathered over bare ground.
+        let view = GrassView {
+            near: 60.0,
+            ..GrassView::HIGH
+        };
+        let eye = Vec3::new(12.0, 1.7, 12.0);
+        let coverage = 0.3;
+        let per_metre = |blades: &[Blade]| {
+            let mut n = vec![0u32; 24 * 24];
+            for b in blades {
+                let (x, z) = (b.root.x.floor() as usize, b.root.z.floor() as usize);
+                n[z.min(23) * 24 + x.min(23)] += 1;
+            }
+            n
+        };
+        // The kept share over all squares, and its spread between them (the coefficient of
+        // variation of the squares' shares).
+        let thinning = |s: GrassSpecies| {
+            let species = [GrassSpecies {
+                edge_noise: 0.0,
+                ..s
+            }];
+            let full = per_metre(&place(&uniform(1.0), &species, &view, eye));
+            let kept = per_metre(&place(&uniform(coverage), &species, &view, eye));
+            let shares: Vec<f32> = kept
+                .iter()
+                .zip(&full)
+                .map(|(&k, &f)| k as f32 / f as f32)
+                .collect();
+            let mean = shares.iter().sum::<f32>() / shares.len() as f32;
+            let variance =
+                shares.iter().map(|s| (s - mean).powi(2)).sum::<f32>() / shares.len() as f32;
+            let share = kept.iter().sum::<u32>() as f32 / full.iter().sum::<u32>() as f32;
+            (share, variance.sqrt() / mean)
+        };
+        let coverage = (coverage * 255.0f32).round() / 255.0;
+        for clumping in [0.0, 0.6, 1.0] {
+            let (share, spread) = thinning(GrassSpecies {
+                clumping,
+                cover_clumping: 0.0,
+                ..GrassSpecies::MEADOW
+            });
+            assert!(
+                (share - coverage).abs() < 0.015,
+                "clumping {clumping}: share {share}"
+            );
+            assert!(spread < 0.1, "clumping {clumping}: spread {spread}");
+        }
+        let (share, spread) = thinning(GrassSpecies {
+            cover_clumping: 1.0,
+            ..GrassSpecies::MEADOW
+        });
+        assert!(
+            (share - coverage).abs() < 0.03,
+            "whole clumps: share {share}"
+        );
+        assert!(spread > 0.3, "whole clumps: spread {spread}");
+    }
+
+    #[test]
     fn clump_cover_keeps_the_coverage_share() {
         // Over clumps of uniform rank and points of uniform depth in them, the kept share is the
         // coverage, at every coverage and however much a species clumps.
         let n = 400;
-        for clumping in [0.0, 0.3, 0.6, 1.0] {
+        for by_clumps in [0.0, 0.3, 0.6, 1.0] {
             for coverage in [0.02, 0.1, 0.25, 0.5, 0.75, 0.9, 0.98, 1.0] {
                 let mut sum = 0.0;
                 for i in 0..n {
@@ -1004,13 +1077,13 @@ mod tests {
                                 hi = mid;
                             }
                         }
-                        sum += clump_cover(coverage, (i as f32 + 0.5) / n as f32, lo, clumping);
+                        sum += clump_cover(coverage, (i as f32 + 0.5) / n as f32, lo, by_clumps);
                     }
                 }
                 let share = sum / (n * n) as f32;
                 assert!(
                     (share - coverage).abs() < 0.01,
-                    "clumping {clumping}, coverage {coverage}: {share}"
+                    "by clumps {by_clumps}, coverage {coverage}: {share}"
                 );
             }
         }
@@ -1133,7 +1206,7 @@ impl SpeciesUniform {
                 s.clump_size.max(0.01),
                 s.clumping.clamp(0.0, 1.0),
             ),
-            root_color: s.root_color.extend(0.0),
+            root_color: s.root_color.extend(s.cover_clumping.clamp(0.0, 1.0)),
             tip_color: s.tip_color.extend(0.0),
             dry_color: s.dry_color.extend(0.0),
             surface: Vec4::new(

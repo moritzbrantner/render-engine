@@ -36,6 +36,7 @@ struct GrassSpecies {
     shape: vec4<f32>,
     // x, y: shortest and tallest blade (m), z: clump size (m), w: clumping.
     heights: vec4<f32>,
+    // rgb: root colour, w: cover clumping (`GrassSpecies::cover_clumping`).
     root_color: vec4<f32>,
     tip_color: vec4<f32>,
     dry_color: vec4<f32>,
@@ -195,14 +196,14 @@ fn clump_level(cov: f32) -> f32 {
     return 1.0 - sqrt(2.0 * a * b * max(1.0 - cov, 0.0));
 }
 
-fn clump_cover(cov: f32, clump_rank: f32, d2: f32, clumping: f32) -> f32 {
+fn clump_cover(cov: f32, clump_rank: f32, d2: f32, by_clumps: f32) -> f32 {
     if (cov <= 0.0 || cov >= 1.0) {
         return clamp(cov, 0.0, 1.0);
     }
     let v = (1.0 - CLUMP_RADIAL) * clump_rank + CLUMP_RADIAL * clump_depth(d2);
     let soft = CLUMP_SOFT * 4.0 * cov * (1.0 - cov);
     let kept = clamp((clump_level(cov) - v) / max(soft, 1e-6) + 0.5, 0.0, 1.0);
-    return cov + (kept - cov) * min(2.0 * clumping, 1.0);
+    return cov + (kept - cov) * by_clumps;
 }
 
 fn in_frustum(centre: vec3<f32>, radius: f32) -> bool {

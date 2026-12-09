@@ -38,6 +38,7 @@ export const GrassSpecies = Object.freeze({
     lean: 0.3,
     clumpSize: 0.45,
     clumping: 0.6,
+    coverClumping: 1,
     rootColor: Object.freeze([0.03, 0.065, 0.016]),
     tipColor: Object.freeze([0.16, 0.32, 0.05]),
     dryColor: Object.freeze([0.34, 0.28, 0.11]),
@@ -59,6 +60,7 @@ export const GrassSpecies = Object.freeze({
     lean: 0.35,
     clumpSize: 0.3,
     clumping: 0.4,
+    coverClumping: 0.8,
     rootColor: Object.freeze([0.026, 0.058, 0.014]),
     tipColor: Object.freeze([0.14, 0.28, 0.048]),
     dryColor: Object.freeze([0.26, 0.22, 0.09]),
@@ -80,6 +82,7 @@ export const GrassSpecies = Object.freeze({
     lean: 0.35,
     clumpSize: 0.6,
     clumping: 0.75,
+    coverClumping: 1,
     rootColor: Object.freeze([0.05, 0.06, 0.018]),
     tipColor: Object.freeze([0.36, 0.33, 0.11]),
     dryColor: Object.freeze([0.38, 0.3, 0.13]),
@@ -174,13 +177,16 @@ function clumpLevel(cov) {
   return 1 - Math.sqrt(2 * a * b * Math.max(1 - cov, 0));
 }
 
-/** The share of candidates a point keeps for its coverage, before the tuft and the distance. */
-export function clumpCover(cov, clumpRank, d2, clumping) {
+/**
+ * The share of candidates a point keeps for its coverage, before the tuft and the distance:
+ * `byClumps` (`coverClumping`) of it by clumps, the rest evenly by single blades.
+ */
+export function clumpCover(cov, clumpRank, d2, byClumps) {
   if (cov <= 0 || cov >= 1) return clamp(cov, 0, 1);
   const v = (1 - CLUMP_RADIAL) * clumpRank + CLUMP_RADIAL * clumpDepth(d2);
   const soft = CLUMP_SOFT * 4 * cov * (1 - cov);
   const kept = clamp((clumpLevel(cov) - v) / Math.max(soft, 1e-6) + 0.5, 0, 1);
-  return cov + (kept - cov) * Math.min(2 * clumping, 1);
+  return cov + (kept - cov) * byClumps;
 }
 
 const LEVEL_TOP = [1, 1 / 4, 1 / 16, 1 / 64, 1 / 256];
@@ -443,6 +449,7 @@ export function speciesParams(s, index) {
     lean: r.lean,
     clumpSize: Math.max(r.clumpSize, 0.01),
     clumping: clamp(r.clumping, 0, 1),
+    coverClumping: clamp(r.coverClumping, 0, 1),
     edgeNoise: clamp(r.edgeNoise, 0, 1),
     dryness: clamp(r.dryness, 0, 1),
     variation: clamp(r.variation, 0, 1),
@@ -529,7 +536,7 @@ export function placeSquare(t, square, sp, memo, tLo, tHi, out, at, deadline = I
   const h = t.heights;
   let tested = 0;
   const tuftLow = 1 - 0.5 * clumping;
-  const clumpShare = Math.min(2 * clumping, 1);
+  const clumpShare = sp.coverClumping;
   for (let level = at.level; level < GRASS_LEVELS; level++, at.row = null) {
     // A share of at most tHi needs a rank of at most tHi.
     if (!(levelFloor(level) < tHi)) continue;
@@ -596,7 +603,7 @@ export function placeSquare(t, square, sp, memo, tLo, tHi, out, at, deadline = I
           }
         }
         const edgeShare = Math.min(best, 1);
-        const cover = clumpCover(cov, centres[bestK + 4], best, clumping) * (1 - 0.5 * clumping * edgeShare);
+        const cover = clumpCover(cov, centres[bestK + 4], best, clumpShare) * (1 - 0.5 * clumping * edgeShare);
         // Its share: an eye keeps it where the distance keeps that share of the blades (the
         // threshold, coverage × tuft × share, is at least its rank). Over 1, none does.
         const share = g / cover;

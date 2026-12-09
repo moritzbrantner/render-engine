@@ -121,7 +121,7 @@ fn lushness(tile: GrassTile, at: Located, g: u32, p: vec2<f32>) -> f32 {
     let v = voronoi(p / gs.heights.z, species_salt(g, SALT_CLUMP));
     let t = sampling_hash3(v.cell, species_salt(g, SALT_CLUMP_TRAITS));
     let tuft = 1.0 - 0.5 * clumping * min(v.d2, 1.0);
-    return clump_cover(cov, t.z, v.d2, clumping) * tuft * 2.0 * smoothstep(0.2, 0.8, t.x);
+    return clump_cover(cov, t.z, v.d2, gs.root_color.w) * tuft * 2.0 * smoothstep(0.2, 0.8, t.x);
 }
 
 // `scatter::basis`: the rotation taking +y to the unit `up` the shortest way.
@@ -242,7 +242,7 @@ fn scatter(
     // Drifts: coverage picks whole drifts (#340's clumps).
     let v = voronoi(p / sp.placement.y, scatter_salt(si, SALT_DRIFT));
     let t = sampling_hash3(v.cell, scatter_salt(si, SALT_DRIFT_TRAITS));
-    var cover = clump_cover(cov, t.z, v.d2, sp.placement.z);
+    var cover = clump_cover(cov, t.z, v.d2, min(2.0 * sp.placement.z, 1.0));
     if (sp.ids.y < 4u) {
         cover *= 1.0 + sp.placement.w * (lushness(tile, at, sp.ids.y, p) - 1.0);
     }
