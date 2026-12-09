@@ -57,9 +57,9 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install lavapipe (software Vulkan)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 vulkan-tools
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        with:
+          packages: mesa-vulkan-drivers libvulkan1 vulkan-tools
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
@@ -116,9 +116,9 @@ jobs:
           components: clippy
 
       - name: Install lavapipe (software Vulkan)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        with:
+          packages: mesa-vulkan-drivers libvulkan1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -135,10 +135,15 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
-      - name: Install npm dependencies and headless Chromium
-        run: |
-          bun install --frozen-lockfile
-          bunx --no-install playwright install --with-deps chromium-headless-shell
+      - name: Install npm dependencies
+        run: bun install --frozen-lockfile
+      - name: Install Chromium system dependencies
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        with:
+          playwright_browsers: chromium
+          playwright_cli: bunx --no-install playwright
+      - name: Install headless Chromium
+        run: bunx --no-install playwright install chromium-headless-shell
 
       - name: three-lighting tests
         run: bun test packages
@@ -164,9 +169,9 @@ jobs:
           toolchain: stable
 
       - name: Install lavapipe (software Vulkan)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        with:
+          packages: mesa-vulkan-drivers libvulkan1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -176,10 +181,15 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
-      - name: Install npm dependencies and headless Chromium
-        run: |
-          bun install --frozen-lockfile
-          bunx --no-install playwright install --with-deps chromium-headless-shell
+      - name: Install npm dependencies
+        run: bun install --frozen-lockfile
+      - name: Install Chromium system dependencies
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        with:
+          playwright_browsers: chromium
+          playwright_cli: bunx --no-install playwright
+      - name: Install headless Chromium
+        run: bunx --no-install playwright install chromium-headless-shell
 
       - name: Bevy oracle (FLIP image gate on render-engine and three.js)
         run: cargo run --release --locked --manifest-path oracle/Cargo.toml -- --no-timing --shard ${{ matrix.shard }}/4 --out target/oracle
@@ -214,11 +224,10 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Install lavapipe (software Vulkan)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1
-          # Firefox offers WebGPU only with a display: Xvfb, with Mesa's GL for its driver probe.
-          sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri
+        # Firefox offers WebGPU only with a display: Xvfb, with Mesa's GL for its driver probe.
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        with:
+          packages: mesa-vulkan-drivers libvulkan1 xvfb xauth libgl1-mesa-dri
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -231,10 +240,15 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
-      - name: Install npm dependencies and Firefox
-        run: |
-          bun install --frozen-lockfile
-          bunx --no-install playwright install --with-deps firefox
+      - name: Install npm dependencies
+        run: bun install --frozen-lockfile
+      - name: Install Firefox system dependencies
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        with:
+          playwright_browsers: firefox
+          playwright_cli: bunx --no-install playwright
+      - name: Install Firefox
+        run: bunx --no-install playwright install firefox
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
