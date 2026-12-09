@@ -171,7 +171,7 @@ fn place(
     }
     let edge_share = min(best_d, 1.0);
     let tr = sampling_hash3(clump, species_salt(si, SALT_CLUMP_TRAITS));
-    let cover = clump_cover(cov, tr.z, best_d, clumping);
+    let cover = clump_cover(cov, tr.z, best_d, sp.root_color.w);
     let tuft = 1.0 - 0.5 * clumping * edge_share;
     let threshold = cover * tuft * falloff * fade * density;
     if (g > threshold) {

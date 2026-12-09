@@ -1846,6 +1846,14 @@ Every blade comes from a global lattice per species, so tiles never show seams a
 in any order; `grass::place` is the CPU reference of the placement. The wind (`set_wind`) bends
 the blades with the same gust field as `FoliageWind` materials. See [Vegetation](vegetation.md).
 
+Two species fields decide how clumped the grass reads. `clumping` (0 to 1) is how much a clump's
+blades share height, colour, lean and facing, and how tufted its centre is. `cover_clumping`
+(0 to 1) is how partial coverage thins: 0 keeps the coverage's share of the blades evenly
+everywhere, an even, thinner sward; 1 grows whole clumps at full density with bare ground
+between (#340), which shows the terrain under them, so colour it to suit; values between mix the
+two. Ground at full or no coverage looks the same either way. three-lighting's species take the
+same fields (`clumping`, `coverClumping`).
+
 `GrassView::max_blades` sizes the viewport's two blade lists (near and far, 32 bytes a blade). A
 view that would place more thins that list evenly (#365), as a lower `density` would, with fewer
 and wider blades covering the same ground, steady from frame to frame; so the cap is a budget, not

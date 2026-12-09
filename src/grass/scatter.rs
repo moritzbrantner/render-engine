@@ -79,7 +79,8 @@ pub struct ScatterSpecies {
     /// The size of its drifts: low coverage grows a few whole drifts at full density with bare
     /// ground between, higher coverage more and larger ones (as grass clumps grow, #340).
     pub drift_size: f32,
-    /// How strongly coverage picks drifts rather than single plants, 0 to 1.
+    /// How strongly coverage picks drifts rather than single plants, 0 to 1: twice it of the
+    /// share goes by drifts (whole drifts from ½), the rest by single plants.
     pub drifting: f32,
     /// The grass species (0 to 3) whose lush clumps it gathers in, if any: more plants in that
     /// grass's taller clumps, fewer in its short ones, none where it does not grow.
@@ -254,7 +255,10 @@ fn lushness(tile: &GrassTile, gs: &GrassSpecies, g: u32, p: Vec2) -> f32 {
     let (d2, clump, _) = voronoi(p / gs.clump_size, species_salt(g, salt::CLUMP));
     let t = hash3(clump, species_salt(g, salt::CLUMP_TRAITS));
     let tuft = 1.0 - 0.5 * gs.clumping * d2.min(1.0);
-    clump_cover(cov, t.z, d2, gs.clumping) * tuft * 2.0 * smoothstep(0.2, 0.8, t.x)
+    clump_cover(cov, t.z, d2, gs.cover_clumping.clamp(0.0, 1.0))
+        * tuft
+        * 2.0
+        * smoothstep(0.2, 0.8, t.x)
 }
 
 /// The share of candidates `view` keeps of a species at `d` metres for a coverage share `cover`:
@@ -311,7 +315,7 @@ fn candidate(
     // Drifts: coverage picks whole drifts, from their centres out (#340's clumps).
     let (d2, drift, _) = voronoi(p / s.drift_size.max(0.01), scatter_salt(k, salt::DRIFT));
     let t = hash3(drift, scatter_salt(k, salt::DRIFT_TRAITS));
-    let mut cover = clump_cover(cov, t.z, d2, s.drifting.clamp(0.0, 1.0));
+    let mut cover = clump_cover(cov, t.z, d2, (2.0 * s.drifting.clamp(0.0, 1.0)).min(1.0));
     if let Some(g) = s
         .grass
         .filter(|&g| (g as usize) < grass.len().min(MAX_GRASS_SPECIES))
