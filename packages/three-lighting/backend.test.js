@@ -140,11 +140,9 @@ describe('temporalAntiAliasingSupport', () => {
 });
 
 describe('grassScatterSupport', () => {
-  test('the grass scatter runs on WebGPU and is reported unsupported on WebGL 2', () => {
-    expect(grassScatterSupport('webgpu')).toEqual({ supported: true });
-    const webgl2 = grassScatterSupport('webgl2');
-    expect(webgl2.supported).toBe(false);
-    expect(webgl2.reason).toContain('WebGL 2');
+  test('the grass scatter runs on WebGPU (placed on the GPU) and on WebGL 2 (on the CPU, #369)', () => {
+    expect(grassScatterSupport('webgpu')).toEqual({ supported: true, placement: 'gpu' });
+    expect(grassScatterSupport('webgl2')).toEqual({ supported: true, placement: 'cpu' });
   });
 });
 

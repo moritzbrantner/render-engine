@@ -1,7 +1,8 @@
 //! The procedural grass field (#298) on a synthetic meadow, natively and as the scene
 //! three-lighting's WebGL 2 port draws (#304, `examples/grass_web/`): 8 × 8 tiles of 32 m of
-//! rolling ground with meadow, short and tall dry grass and a clearing, under Bevy's atmosphere,
-//! seen from three poses at each `GrassView`.
+//! rolling ground with meadow, short and tall dry grass and a clearing, with yellow and white
+//! flowers and stones scattered through it (#368, #369; `--no-scatter` leaves them out), under
+//! Bevy's atmosphere, seen from three poses at each `GrassView`.
 //!
 //! ```text
 //! cargo run --release --example grass_field            # stills, the scene for the web
@@ -15,13 +16,13 @@
 
 use glam::{Vec2, Vec3, Vec4};
 use render_engine::{
-    grass::{GrassSpecies, GrassTile, GrassView, TileSplit},
+    grass::{GrassSpecies, GrassTile, GrassView, ScatterLevel, ScatterSpecies, TileSplit},
     headless::Headless,
     material::StandardMaterial,
-    mesh::MeshData,
+    mesh::{MeshData, Shape},
     renderer::Viewport,
     scene::*,
-    wind::Wind,
+    wind::{FoliageWind, Wind},
     world::{Instance, World},
 };
 use serde_json::json;
@@ -65,16 +66,20 @@ fn coverage(p: Vec2) -> [u8; 4] {
     ]
 }
 
-fn tile(tx: i32, tz: i32) -> GrassTile {
+fn tile(tx: i32, tz: i32, scatter: bool) -> GrassTile {
     let origin = Vec2::new(tx as f32, tz as f32) * TILE;
     let spacing = TILE / (SAMPLES - 1) as f32;
     let mut heights = Vec::new();
     let mut cover = Vec::new();
+    let mut channels = Vec::new();
     for r in 0..SAMPLES {
         for c in 0..SAMPLES {
             let p = origin + Vec2::new(c as f32, r as f32) * spacing;
             heights.push(height(p));
             cover.push(coverage(p));
+            if scatter {
+                channels.push(scatter_channels(p));
+            }
         }
     }
     GrassTile {
@@ -83,9 +88,156 @@ fn tile(tx: i32, tz: i32) -> GrassTile {
         samples: SAMPLES,
         heights,
         coverage: cover,
-        scatter: Vec::new(),
+        scatter: channels,
         // As `ground` splits its cells.
         split: TileSplit::MainDiagonal,
+    }
+}
+
+/// The scatter's channels at `p` (#368, #369): flowers (channel 0) where the meadow grows,
+/// stones (channel 1) in a ring around the clearing and along the dry bands.
+fn scatter_channels(p: Vec2) -> [u8; 4] {
+    let k = coverage(p);
+    let d = (p - Vec2::new(20.0, 10.0)).length();
+    let ring = smoothstep(5.0, 8.0, d) * (1.0 - smoothstep(10.0, 18.0, d));
+    let stony = (ring + 0.5 * f32::from(k[2]) / 255.0).min(1.0);
+    [
+        (f32::from(k[0]) * 0.9).round() as u8,
+        (stony * 255.0).round() as u8,
+        0,
+        0,
+    ]
+}
+
+/// `mesh` moved by `offset` and scaled by `scale`, its normals renormalised, coloured `color`.
+fn placed(mut mesh: MeshData, offset: Vec3, scale: Vec3, color: Vec3) -> MeshData {
+    for p in &mut mesh.positions {
+        *p = *p * scale + offset;
+    }
+    for n in &mut mesh.normals {
+        *n = (*n / scale).normalize();
+    }
+    mesh.colors = vec![color.extend(1.0); mesh.positions.len()];
+    mesh.uvs.clear();
+    mesh.tangents.clear();
+    mesh
+}
+
+/// Two meshes as one.
+fn merged(mut a: MeshData, b: MeshData) -> MeshData {
+    let first = a.positions.len() as u32;
+    a.positions.extend(b.positions);
+    a.normals.extend(b.normals);
+    a.colors.extend(b.colors);
+    a.indices.extend(b.indices.iter().map(|i| i + first));
+    a
+}
+
+/// The scatter's species with their meshes and materials (#369): yellow and white flowers (a stem
+/// and a head as two parts near, one merged mesh beyond 12 m) sharing the meadow's channel, and
+/// stones (two levels) around the clearing.
+struct Scatter {
+    meshes: Vec<MeshData>,
+    /// Base colour, perceptual roughness and whether the material sways in the wind.
+    materials: Vec<(Vec3, f32, bool)>,
+    /// Per species, its parts per level as (mesh, material) indices.
+    parts: Vec<Vec<Vec<(usize, usize)>>>,
+    species: Vec<ScatterSpecies>,
+}
+
+fn scatter() -> Scatter {
+    const STEM: Vec3 = Vec3::new(0.05, 0.16, 0.03);
+    let stem = || {
+        placed(
+            MeshData::shape(Shape::Cuboid(Vec3::new(0.012, 0.56, 0.012))),
+            Vec3::new(0.0, 0.28, 0.0),
+            Vec3::ONE,
+            Vec3::ONE,
+        )
+    };
+    let head = |sectors, stacks| {
+        placed(
+            MeshData::shape(Shape::Sphere {
+                radius: 0.045,
+                sectors,
+                stacks,
+            }),
+            Vec3::new(0.0, 0.57, 0.0),
+            Vec3::new(1.0, 0.45, 1.0),
+            Vec3::ONE,
+        )
+    };
+    let coarse = |color: Vec3| {
+        merged(
+            placed(
+                MeshData::shape(Shape::Cuboid(Vec3::new(0.014, 0.56, 0.014))),
+                Vec3::new(0.0, 0.28, 0.0),
+                Vec3::ONE,
+                STEM,
+            ),
+            placed(head(5, 3), Vec3::ZERO, Vec3::ONE, color),
+        )
+    };
+    let stone = |sectors, stacks| {
+        placed(
+            MeshData::shape(Shape::Sphere {
+                radius: 0.14,
+                sectors,
+                stacks,
+            }),
+            Vec3::new(0.0, 0.035, 0.0),
+            Vec3::new(1.0, 0.55, 1.0),
+            Vec3::ONE,
+        )
+    };
+    let (yellow, white) = (Vec3::new(0.75, 0.55, 0.05), Vec3::new(0.8, 0.8, 0.75));
+    let meshes = vec![
+        stem(),
+        head(10, 6),
+        coarse(yellow),
+        coarse(white),
+        stone(10, 7),
+        stone(5, 3),
+    ];
+    let materials = vec![
+        (STEM, 0.6, true),
+        (yellow, 0.5, true),
+        (white, 0.5, true),
+        (Vec3::ONE, 0.6, true),
+        (Vec3::splat(0.32), 0.85, false),
+    ];
+    let level = |distance| ScatterLevel {
+        parts: Vec::new(),
+        distance,
+    };
+    let flowers = |head_material, coarse_mesh, density, coverage| {
+        (
+            vec![vec![(0, 0), (1, head_material)], vec![(coarse_mesh, 3)]],
+            ScatterSpecies {
+                coverage,
+                near: 16.0,
+                distance: 45.0,
+                ..ScatterSpecies::flowers(vec![level(12.0), level(45.0)], density)
+            },
+        )
+    };
+    let stones = (
+        vec![vec![(4, 4)], vec![(5, 4)]],
+        ScatterSpecies {
+            channel: 1,
+            near: 20.0,
+            distance: 55.0,
+            ..ScatterSpecies::stones(vec![level(15.0), level(55.0)], 0.8)
+        },
+    );
+    let (parts, species) = [flowers(1, 2, 2.5, 0.5), flowers(2, 3, 2.0, 0.5), stones]
+        .into_iter()
+        .unzip();
+    Scatter {
+        meshes,
+        materials,
+        parts,
+        species,
     }
 }
 
@@ -202,7 +354,7 @@ fn median(mut v: Vec<f64>) -> f64 {
 }
 
 /// The scene as `examples/grass_web/main.js` builds it: metadata in JSON, arrays in a binary file.
-fn export(dir: &Path, tiles: &[GrassTile], ground: &MeshData) {
+fn export(dir: &Path, tiles: &[GrassTile], ground: &MeshData, scatter: Option<&Scatter>) {
     let mut bin: Vec<u8> = Vec::new();
     let mut put = |bytes: &[u8]| {
         let offset = bin.len();
@@ -218,20 +370,44 @@ fn export(dir: &Path, tiles: &[GrassTile], ground: &MeshData) {
         .map(|t| {
             let heights = put(&f32s(&t.heights));
             let coverage = put(&t.coverage.concat());
+            let channels = (!t.scatter.is_empty()).then(|| put(&t.scatter.concat()));
             json!({ "origin": [t.origin.x, t.origin.y], "size": t.size, "samples": t.samples,
-                    "heights": heights, "coverage": coverage })
+                    "heights": heights, "coverage": coverage, "scatter": channels })
         })
         .collect();
     let flat3 = |v: &[Vec3]| f32s(&v.iter().flat_map(|p| p.to_array()).collect::<Vec<_>>());
     let flat4 = |v: &[Vec4]| f32s(&v.iter().flat_map(|p| p.to_array()).collect::<Vec<_>>());
-    let positions = put(&flat3(&ground.positions));
-    let normals = put(&flat3(&ground.normals));
-    let colors = put(&flat4(&ground.colors));
-    let indices = put(&ground
-        .indices
-        .iter()
-        .flat_map(|i| i.to_le_bytes())
-        .collect::<Vec<_>>());
+    let mut mesh = |m: &MeshData| {
+        json!({
+            "positions": put(&flat3(&m.positions)), "normals": put(&flat3(&m.normals)),
+            "colors": put(&flat4(&m.colors)),
+            "indices": put(&m.indices.iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<_>>()),
+            "vertices": m.positions.len(), "count": m.indices.len(),
+        })
+    };
+    let ground_json = mesh(ground);
+    // The scatter (#369): its meshes, materials and species, the parts as indices into them.
+    let wind = FoliageWind::grass(0.55);
+    let scatter_json = scatter.map(|s| {
+        json!({
+            "meshes": s.meshes.iter().map(&mut mesh).collect::<Vec<_>>(),
+            "materials": s.materials.iter().map(|(color, roughness, sways)| json!({
+                "baseColor": color.to_array(), "perceptualRoughness": roughness,
+                "wind": sways.then(|| json!({ "sway": wind.sway, "height": wind.height,
+                    "branch": wind.branch, "flutter": wind.flutter })),
+            })).collect::<Vec<_>>(),
+            "species": s.species.iter().zip(&s.parts).map(|(sp, parts)| json!({
+                "levels": sp.levels.iter().zip(parts).map(|(l, p)| json!({
+                    "distance": l.distance, "parts": p,
+                })).collect::<Vec<_>>(),
+                "density": sp.density, "channel": sp.channel, "coverage": sp.coverage,
+                "driftSize": sp.drift_size, "drifting": sp.drifting, "grass": sp.grass,
+                "lushness": sp.lushness, "scale": sp.scale, "sink": sp.sink, "align": sp.align,
+                "tilt": sp.tilt, "tint": sp.tint.to_array(), "variation": sp.variation,
+                "near": sp.near, "distance": sp.distance,
+            })).collect::<Vec<_>>(),
+        })
+    });
     let species: Vec<_> = SPECIES
         .iter()
         .map(|s| {
@@ -257,8 +433,8 @@ fn export(dir: &Path, tiles: &[GrassTile], ground: &MeshData) {
     let doc = json!({
         "width": WIDTH, "height": HEIGHT, "time": TIME, "fovY": 50f32.to_radians(), "near": 0.05,
         "ev100": 14.0, "illuminance": RAW_SUNLIGHT, "species": species, "tiles": tiles_json,
-        "ground": { "positions": positions, "normals": normals, "colors": colors, "indices": indices,
-                    "vertices": ground.positions.len(), "count": ground.indices.len() },
+        "ground": ground_json,
+        "scatter": scatter_json,
         "poses": poses,
     });
     std::fs::write(dir.join("scene.json"), serde_json::to_string(&doc).unwrap()).unwrap();
@@ -267,6 +443,8 @@ fn export(dir: &Path, tiles: &[GrassTile], ground: &MeshData) {
 
 fn main() {
     let time = std::env::args().any(|a| a == "--time");
+    // The scatter (#369) through the grass, unless `--no-scatter`.
+    let scattered = !std::env::args().any(|a| a == "--no-scatter");
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/grass_field");
     std::fs::create_dir_all(&dir).unwrap();
     let gpu = Headless::new().expect("a wgpu adapter");
@@ -274,13 +452,47 @@ fn main() {
     world.set_grass_species(&SPECIES);
     let half = TILES / 2;
     let tiles: Vec<GrassTile> = (-half..half)
-        .flat_map(|tz| (-half..half).map(move |tx| tile(tx, tz)))
+        .flat_map(|tz| (-half..half).map(move |tx| tile(tx, tz, scattered)))
         .collect();
     for t in &tiles {
         world.add_grass_tile(t);
     }
     let ground = ground();
-    export(&dir, &tiles, &ground);
+    let plants = scattered.then(scatter);
+    if let Some(s) = &plants {
+        let meshes: Vec<_> = s.meshes.iter().map(|m| world.add_mesh(m)).collect();
+        let wind = FoliageWind::grass(0.55);
+        let materials: Vec<_> = s
+            .materials
+            .iter()
+            .map(|&(color, roughness, sways)| {
+                world.add_material(&StandardMaterial {
+                    perceptual_roughness: roughness,
+                    wind: sways.then_some(wind),
+                    ..StandardMaterial::color(color)
+                })
+            })
+            .collect();
+        let species: Vec<_> = s
+            .species
+            .iter()
+            .zip(&s.parts)
+            .map(|(sp, parts)| ScatterSpecies {
+                levels: sp
+                    .levels
+                    .iter()
+                    .zip(parts)
+                    .map(|(l, p)| ScatterLevel {
+                        parts: p.iter().map(|&(m, k)| (meshes[m], materials[k])).collect(),
+                        distance: l.distance,
+                    })
+                    .collect(),
+                ..sp.clone()
+            })
+            .collect();
+        world.set_grass_scatter(&species);
+    }
+    export(&dir, &tiles, &ground, plants.as_ref());
     let mesh = world.add_mesh(&ground);
     let material = world.add_material(&StandardMaterial {
         perceptual_roughness: 0.9,
@@ -313,9 +525,12 @@ fn main() {
             )
             .unwrap();
             let counts = pollster::block_on(gpu.renderer().read_grass_counts(&viewport));
+            let rows = pollster::block_on(gpu.renderer().read_grass_scatter(&viewport));
             let mut entry = json!({
                 "pose": pose.name, "view": name,
                 "near_blades": counts.map(|c| c.near), "far_blades": counts.map(|c| c.far),
+                "scatter_instances": rows.as_ref().map(|r| r.rows),
+                "scatter_share": rows.as_ref().map(|r| r.share),
             });
             if time {
                 // With and without the grass in alternating rounds, so a busy machine slows both

@@ -81,6 +81,17 @@ export interface GrassViewParams {
   lodDistance: number;
   /** The most blades drawn per frame, near and far each; over it a list thins evenly (`GrassWork.thin`). */
   maxBlades: number;
+  /**
+   * The share of the scattered plants kept everywhere (#368, `ScatterSpecies`), 0 to 1 (1 when
+   * left out): a cheaper profile keeps fewer, as a lower `ScatterSpecies.density` would.
+   */
+  scatterDensity?: number;
+  /**
+   * The most scattered plants' instances drawn per frame (a plant's parts, twice while it
+   * cross-fades between levels; 32 768 when left out): over it the plants thin evenly
+   * (`GrassWork.scatter.thin`), as the blades do over `maxBlades`.
+   */
+  maxScatter?: number;
 }
 
 /**
@@ -100,6 +111,11 @@ export interface GrassTile {
    * 'antiDiagonal' from (x + 1, z) to (x, z + 1).
    */
   split?: 'mainDiagonal' | 'antiDiagonal';
+  /**
+   * The coverage of scatter channels 0 to 3 (#368, `ScatterSpecies.channel`; render-engine
+   * `GrassTile::scatter`), as `coverage`, or none where nothing is scattered.
+   */
+  scatter?: ArrayLike<number> | ArrayLike<readonly [number, number, number, number]> | null;
 }
 
 /** One blade the placement keeps (render-engine `grass::Blade`). */
@@ -136,6 +152,8 @@ export interface ResolvedTile {
   end: [number, number];
   heights: Float32Array;
   coverage: Uint8Array;
+  /** The scatter channels' coverage (samples² × 4 bytes), or null without scatter. */
+  scatter: Uint8Array | null;
   anti: boolean;
   lo: number;
   hi: number;
@@ -154,6 +172,8 @@ export interface TilePart extends GrassSquare {
   lo: number;
   hi: number;
   maxCoverage: number[];
+  /** The scatter channels' most (#368), 0 without scatter. */
+  maxScatter: number[];
 }
 
 /** Where a square's placement left off (`placeSquare`). */
@@ -244,17 +264,18 @@ export const GrassSpecies = Object.freeze({
 /**
  * How a field draws its grass (render-engine `GrassView::{HIGH, MEDIUM, LOW}`): `distance` (m)
  * beyond which nothing grows, `near` (m) within which every candidate grows, `density` (0 to 1)
- * of the blades kept everywhere, `lodDistance` (m) up to which blades have 7 segments (3 beyond)
- * and `maxBlades` drawn per frame, near and far each.
+ * of the blades kept everywhere, `lodDistance` (m) up to which blades have 7 segments (3 beyond),
+ * `maxBlades` drawn per frame, near and far each, and the scatter's (#368) `scatterDensity` and
+ * `maxScatter` instances.
  */
 export const GrassView: Readonly<{
   HIGH: Readonly<GrassViewParams>;
   MEDIUM: Readonly<GrassViewParams>;
   LOW: Readonly<GrassViewParams>;
 }> = Object.freeze({
-  HIGH: Object.freeze({ distance: 120, near: 12, density: 1, lodDistance: 24, maxBlades: 400_000 }),
-  MEDIUM: Object.freeze({ distance: 90, near: 9, density: 0.7, lodDistance: 16, maxBlades: 250_000 }),
-  LOW: Object.freeze({ distance: 60, near: 6, density: 0.45, lodDistance: 10, maxBlades: 120_000 }),
+  HIGH: Object.freeze({ distance: 120, near: 12, density: 1, lodDistance: 24, maxBlades: 400_000, scatterDensity: 1, maxScatter: 32_768 }),
+  MEDIUM: Object.freeze({ distance: 90, near: 9, density: 0.7, lodDistance: 16, maxBlades: 250_000, scatterDensity: 0.7, maxScatter: 16_384 }),
+  LOW: Object.freeze({ distance: 60, near: 6, density: 0.45, lodDistance: 10, maxBlades: 120_000, scatterDensity: 0.45, maxScatter: 8_192 }),
 });
 
 const lerp3 = (a: readonly number[], b: readonly number[], t: number) => a.map((v, i) => v + (b[i] - v) * t);
@@ -276,7 +297,7 @@ function resolveSpecies(s: Partial<GrassSpeciesParams>): GrassSpeciesParams {
 }
 
 export const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
-const smoothstep = (e0: number, e1: number, x: number) => {
+export const smoothstep = (e0: number, e1: number, x: number): number => {
   const t = clamp((x - e0) / (e1 - e0), 0, 1);
   return t * t * (3 - 2 * t);
 };
@@ -293,12 +314,12 @@ export function grassDistanceDensity(view: GrassViewParams, distance: number): n
 }
 
 /** 4^-(ℓ+1): the lowest rank of level ℓ (0 for the top level). */
-function levelFloor(level: number) {
+export function levelFloor(level: number): number {
   return level >= TOP ? 0 : 1 / 4 ** (level + 1);
 }
 
 /** The finest lattice level a threshold of at most `t` can keep, or -1 when nothing is kept. */
-function firstLevel(t: number) {
+export function firstLevel(t: number): number {
   if (!(t > 0)) return -1;
   for (let l = 0; l < TOP; l++) if (levelFloor(l) <= t) return l;
   return TOP;
@@ -341,7 +362,7 @@ const LEVEL_TOP = [1, 1 / 4, 1 / 16, 1 / 64, 1 / 256];
 const LEVEL_QUARTER = LEVEL_TOP.map((t) => fround(t * 0.25));
 
 /** A candidate's rank from its level and a uniform number, in f32 like render-engine. */
-function rank(level: number, u: number) {
+export function rank(level: number, u: number): number {
   if (level >= TOP) return fround(LEVEL_TOP[TOP] * u);
   return fround(LEVEL_QUARTER[level] * fround(1 + fround(3 * u)));
 }
@@ -371,7 +392,15 @@ function hash(cx: number, cy: number, salt: number) {
   H2 = (z >>> 8) / 16777216;
 }
 
-function hashX(cx: number, cy: number, salt: number) {
+/** A cell's three uniform numbers under `salt` (render-engine `sampling::hash3`), into `out`. */
+export function hashInto(out: Float64Array | number[], cx: number, cy: number, salt: number): void {
+  hash(cx, cy, salt);
+  out[0] = H0;
+  out[1] = H1;
+  out[2] = H2;
+}
+
+export function hashX(cx: number, cy: number, salt: number): number {
   let x = (Math.imul(cx | 0, 1664525) + 1013904223) | 0;
   let y = (Math.imul(cy | 0, 1664525) + 1013904223) | 0;
   let z = (Math.imul(salt | 0, 1664525) + 1013904223) | 0;
@@ -385,7 +414,7 @@ function hashX(cx: number, cy: number, salt: number) {
 }
 
 /** The species' salt for `stream` (render-engine `grass::species_salt`). */
-const speciesSalt = (species: number, stream: number) => Math.imul(species + 1, SALT_SPECIES) ^ stream;
+export const speciesSalt = (species: number, stream: number): number => Math.imul(species + 1, SALT_SPECIES) ^ stream;
 
 /**
  * Value noise over a lattice of `scale` metres (render-engine `wind::noise` at `p / scale`), its
@@ -489,6 +518,16 @@ class ClumpGrid {
  * 'antiDiagonal'.
  */
 const TILE_SPLITS: readonly string[] = ['mainDiagonal', 'antiDiagonal'];
+/** Four bytes a sample, flat (`samples² × 4`) or per sample, as a new Uint8Array. */
+function channelBytes(bytes: GrassTile['coverage'], n: number): Uint8Array {
+  if (bytes.length === n * n && typeof bytes[0] !== 'number') {
+    const flat = new Uint8Array(n * n * 4);
+    (bytes as unknown as readonly (readonly number[])[]).forEach((c, i) => flat.set(c, i * 4));
+    return flat;
+  }
+  return Uint8Array.from(bytes as ArrayLike<number>);
+}
+
 export function resolveTile(tile: GrassTile): ResolvedTile {
   const n = tile.samples;
   const split = tile.split ?? 'mainDiagonal';
@@ -496,13 +535,10 @@ export function resolveTile(tile: GrassTile): ResolvedTile {
   if (!(Number.isInteger(n) && n >= 2)) throw new Error('a grass tile needs at least 2 samples per side');
   if (!(tile.size > 0)) throw new Error('a grass tile needs a positive size');
   if (tile.heights.length !== n * n) throw new Error('a grass tile needs one height per sample');
-  let coverage = tile.coverage;
-  if (coverage.length === n * n && typeof coverage[0] !== 'number') {
-    const flat = new Uint8Array(n * n * 4);
-    (coverage as unknown as readonly (readonly number[])[]).forEach((c, i) => flat.set(c, i * 4));
-    coverage = flat;
-  }
+  const coverage = channelBytes(tile.coverage, n);
   if (coverage.length !== n * n * 4) throw new Error('a grass tile needs one coverage per sample');
+  const scatter = tile.scatter && tile.scatter.length > 0 ? channelBytes(tile.scatter, n) : null;
+  if (scatter && scatter.length !== n * n * 4) throw new Error('a grass tile needs no scatter coverage or one per sample');
   const heights = Float32Array.from(tile.heights);
   let [lo, hi] = [Infinity, -Infinity];
   for (const h of heights) [lo, hi] = [Math.min(lo, h), Math.max(hi, h)];
@@ -515,7 +551,8 @@ export function resolveTile(tile: GrassTile): ResolvedTile {
     spacing: fround(size / (n - 1)),
     end: [fround(origin[0] + size), fround(origin[1] + size)],
     heights,
-    coverage: Uint8Array.from(coverage as ArrayLike<number>),
+    coverage,
+    scatter,
     anti: split === 'antiDiagonal',
     lo,
     hi,
@@ -554,9 +591,12 @@ function locatedHeight(t: ResolvedTile) {
 }
 
 function locatedCoverage(t: ResolvedTile, channel: number) {
+  return locatedChannel(t, t.coverage, channel);
+}
+
+function locatedChannel(t: ResolvedTile, c: Uint8Array, channel: number) {
   const n = t.samples;
   const k = (LR * n + LC) * 4 + channel;
-  const c = t.coverage;
   const n4 = n * 4;
   const bottom = c[k] / 255 + (c[k + 4] / 255 - c[k] / 255) * LFX;
   const top = c[k + n4] / 255 + (c[k + n4 + 4] / 255 - c[k + n4] / 255) * LFX;
@@ -564,8 +604,34 @@ function locatedCoverage(t: ResolvedTile, channel: number) {
 }
 
 /**
+ * The ground and the scatter's coverage at (px, pz) of a tile (render-engine `GrassTile::{height_at,
+ * normal_at, scatter_at}`), into `out`: its height, its smooth normal (x, y, z) and scatter channels
+ * 0 to 3 (0 without scatter).
+ */
+export function groundAt(t: ResolvedTile, px: number, pz: number, out: Float64Array): void {
+  locate(t, px, pz);
+  out[0] = locatedHeight(t);
+  const n = t.samples;
+  const h = t.heights;
+  const k = LR * n + LC;
+  const dx = ((h[k + 1] - h[k]) * (1 - LFZ) + (h[k + n + 1] - h[k + n]) * LFZ) / t.spacing;
+  const dz = ((h[k + n] - h[k]) * (1 - LFX) + (h[k + n + 1] - h[k + 1]) * LFX) / t.spacing;
+  const l = Math.sqrt(dx * dx + 1 + dz * dz);
+  out[1] = -dx / l;
+  out[2] = 1 / l;
+  out[3] = -dz / l;
+  for (let c = 0; c < 4; c++) out[4 + c] = t.scatter ? locatedChannel(t, t.scatter, c) : 0;
+}
+
+/** A grass species' coverage (channel `species`) at (px, pz) of a tile (`GrassTile::coverage_at`). */
+export function coverageAt(t: ResolvedTile, px: number, pz: number, species: number): number {
+  locate(t, px, pz);
+  return locatedCoverage(t, species);
+}
+
+/**
  * The tile in up to 4 × 4 squares of whole lattice cells, partitioning it exactly, in f32 like
- * render-engine's `GrassTile::parts`: `{ min, max, lo, hi, maxCoverage }`.
+ * render-engine's `GrassTile::parts`: `{ min, max, lo, hi, maxCoverage, maxScatter }`.
  */
 export function tileParts(t: ResolvedTile): TilePart[] {
   const cells = t.samples - 1;
@@ -578,12 +644,14 @@ export function tileParts(t: ResolvedTile): TilePart[] {
     for (let i = 0; i < perSide; i++) {
       let [lo, hi] = [Infinity, -Infinity];
       const cov = [0, 0, 0, 0];
+      const scatter = [0, 0, 0, 0];
       for (let r = j * step; r <= (j + 1) * step; r++) {
         for (let c = i * step; c <= (i + 1) * step; c++) {
           const k = r * n + c;
           lo = Math.min(lo, t.heights[k]);
           hi = Math.max(hi, t.heights[k]);
           for (let s = 0; s < 4; s++) cov[s] = Math.max(cov[s], t.coverage[k * 4 + s]);
+          if (t.scatter) for (let s = 0; s < 4; s++) scatter[s] = Math.max(scatter[s], t.scatter[k * 4 + s]);
         }
       }
       parts.push({
@@ -592,6 +660,7 @@ export function tileParts(t: ResolvedTile): TilePart[] {
         lo,
         hi,
         maxCoverage: cov,
+        maxScatter: scatter,
       });
     }
   }

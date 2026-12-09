@@ -27,6 +27,8 @@ const VIEWS = [
 const MODES = (params.get('modes') ?? 'workers,main').split(',');
 const SHOTS = params.get('shots') !== '0';
 const TAA = params.get('aa') === 'taa';
+// The scatter (#369): flowers and stones through the grass, as natively; `?scatter=0` leaves them out.
+const SCATTER = params.get('scatter') !== '0';
 // Frames a still pose renders under TAA before its shot, so the history settles.
 const SETTLE = 64;
 const FRAMES = 30;
@@ -90,11 +92,30 @@ async function run() {
   scene.add(ground);
   const tiles = doc.tiles.map((t) => {
     const n = t.samples * t.samples;
-    return { ...t, heights: new Float32Array(bin, t.heights, n), coverage: new Uint8Array(bin, t.coverage, n * 4) };
+    const scatter = SCATTER && t.scatter !== null && t.scatter !== undefined ? new Uint8Array(bin, t.scatter, n * 4) : null;
+    return { ...t, heights: new Float32Array(bin, t.heights, n), coverage: new Uint8Array(bin, t.coverage, n * 4), scatter };
   });
+  // The scatter's species, their meshes and materials as the native example made them (#369).
+  const geometryOf = (m) => {
+    const g = new BufferGeometry();
+    g.setAttribute('position', new BufferAttribute(new Float32Array(bin, m.positions, m.vertices * 3), 3));
+    g.setAttribute('normal', new BufferAttribute(new Float32Array(bin, m.normals, m.vertices * 3), 3));
+    if (m.colors !== undefined) g.setAttribute('color', new BufferAttribute(new Float32Array(bin, m.colors, m.vertices * 4), 4));
+    g.setIndex(new BufferAttribute(new Uint32Array(bin, m.indices, m.count), 1));
+    return g;
+  };
+  const scatterSpecies = (() => {
+    if (!SCATTER || !doc.scatter) return [];
+    const meshes = doc.scatter.meshes.map(geometryOf);
+    const materials = doc.scatter.materials.map((m) => new LitMaterial({ baseColor: m.baseColor, perceptualRoughness: m.perceptualRoughness, wind: m.wind, instanceFade: true }));
+    return doc.scatter.species.map((s) => ({
+      ...s,
+      levels: s.levels.map((l) => ({ distance: l.distance, parts: l.parts.map(([mesh, material]) => ({ geometry: meshes[mesh], material: materials[material] })) })),
+    }));
+  })();
   /** A field placing in `mode`, with the scene's tiles. */
   const makeField = (mode, options = {}) => {
-    const field = new GrassField({ species: doc.species, ...(mode === 'main' ? { workers: 0 } : {}), ...options });
+    const field = new GrassField({ species: doc.species, scatter: scatterSpecies, ...(mode === 'main' ? { workers: 0 } : {}), ...options });
     for (const t of tiles) field.addTile(t);
     return field;
   };
@@ -176,7 +197,7 @@ async function run() {
         field.visible = true;
         // Everything in view placed (on the workers, then appended; or at once on the main thread).
         field.update(camera, height);
-        for (let k = 0; k < 100 && field.work.pending > 0; k++) {
+        for (let k = 0; k < 100 && (field.work.pending > 0 || field.work.scatter.pending > 0); k++) {
           await field.settled?.();
           field.update(camera, height);
         }
@@ -211,6 +232,7 @@ async function run() {
           blades: work.blades,
           squares: work.drawn,
           cached: work.cached,
+          scatter: { plants: work.scatter.plants, instances: work.scatter.instances, thin: work.scatter.thin },
           gpuMs: { frame: round(withGrass.gpu), withoutGrass: round(without.gpu), grass: round(grass) },
           cpuMs: { update: round(update.cpu), frame: round(withGrass.cpu) },
         });
@@ -227,7 +249,7 @@ async function run() {
     const t1 = performance.now();
     lighting.render(renderer, scene, camera, target);
     const t2 = performance.now();
-    return { update: t1 - t0, render: t2 - t1, place: field.work.placeMs, pending: field.work.pending, squares: field.work.squares };
+    return { update: t1 - t0, render: t2 - t1, place: field.work.placeMs, pending: field.work.pending + field.work.scatter.pending, squares: field.work.squares };
   };
   // Cold: every square freed, nothing in flight (the camera looks away while the workers finish).
   const cold = async (field) => {

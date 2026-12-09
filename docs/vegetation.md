@@ -121,7 +121,8 @@ On WebGL 2, three-lighting's `GrassField` draws the same blades ([below](#webgl-
 - **Scatter** (#368, [below](#scatter-through-the-grass-368)). Small kit meshes (flowers, ferns,
   pebbles, mushrooms, litter) placed by the same compute pass on the same kind of nested lattice,
   per `ScatterSpecies` by the tiles' scatter channels, and drawn as instances of their kit meshes
-  through their own materials.
+  through their own materials. On WebGL 2 three-lighting places the same plants in its workers
+  ([#369](#scatter-on-webgl-2-369)).
 
 Presets: `GrassSpecies::{MEADOW, SHORT, TALL_DRY}`; `GrassView::{HIGH, MEDIUM, LOW}` (120, 90 and
 60 m; full density within 12, 9 and 6 m; 100, 70 and 45 % of the blades). Like other vegetation
@@ -167,6 +168,17 @@ density, the view is the game's choice; the quality profiles leave it alone.
   more, letting go and freeing theirs), and in headless Chromium that the field draws, bends in
   the wind, stands still in still air, and that a scene with an empty or removed field renders
   byte-identically.
+- The scatter on WebGL 2 (#369): `tests/grass_scatter.rs` writes `grass::scatter`'s plants for a
+  24 m tile of three species (flowers following the meadow's lush clumps over two levels, stones
+  along the slope over two levels, ferns following the short grass), seen from beside it so the
+  falloff, the far fade and the level switches cross it, to `tests/fixtures/grass/scatter.json`
+  (`GRASS_FIXTURE=write`) and checks the committed file still holds them; `scatter.test.js` places
+  the same 396 plants in JavaScript (all of them, grounds, model matrices and tints within
+  1.5·10⁻⁶, ranks, thresholds, fades and blends within 10⁻⁵, every level), checks a `GrassField`
+  draws exactly the reference's instances (list, origin, fade and tint) inside the frustum as the
+  camera comes, goes and walks into the tile, on the main thread and in workers, that over a cap
+  of a third it draws the reference's plants at that share, that a still view writes nothing and
+  that a level's material without `instanceFade` is refused.
 - worldgen: tile invariance, defaults byte-identical, analytic sun, soil and canopy checks
   (worldgen#139, #140).
 
@@ -764,6 +776,70 @@ the GPU timing lease (clean), RTX 3060 Ti, Chromium 159 on ANGLE's Vulkan, grass
 
 The frame without the grass is 0.1–0.2 ms cheaper under TAA (the single-sampled main pass and the
 resolve against the 4× MSAA pass); the densest grass costs 0.4 ms more, its vertices shaped twice.
+
+### Scatter on WebGL 2 (#369)
+
+three-lighting's `GrassField` scatters the same plants as render-engine's compute pass
+([API](consumer-integration.md#procedural-grass-298)), split at the eye as the blades are:
+
+- **In the workers**, per 8 m square beside its blades (a second kind of square in the same
+  queue, nearest and ahead first, and the same jobs): what does not depend on the eye, the
+  candidate's cell on its species' nested lattice and rank, the channel's coverage, the drift
+  (`clump_cover` on the drift lattice), the grass species' lushness, the cover, the placement (turn,
+  slope `align`, lean, scale, sink) and tint (`scatter-place.js`, in f32 where it decides a
+  plant's cell; `placeScatter` is `grass::scatter` itself in JavaScript). A square keeps its
+  plants, 96 bytes each on the CPU, in the order of their share (rank over cover): a plant is kept
+  where the distance's share of the view (`scatterDensity`, falling with the distance squared
+  beyond `near`, faded over the last quarter of the species' reach) is at least its own. It places
+  more only as the camera comes closer and lets them go as it recedes, as the blades do.
+- **Each update**, on the main thread: every plant of a square in view up to its nearest point's
+  share, kept at its own distance (`plantDraws`: the threshold, its dither fade over the last
+  tenth, its level and cross-fade), its levels' sphere inside the frustum, writes an instance (its
+  model matrix, tint and fade) for each part of its level, and of the next while they cross-fade
+  at the complementary fade, into the list of its species and level, shared by an `InstancedMesh`
+  per part (three.js uploads only what the frame wrote). A still view writes nothing. Over
+  `GrassView.maxScatter` instances the plants thin evenly, as a lower `scatterDensity` would: a
+  histogram of the share at which each plant would go picks the largest that fits, every species
+  alike (`work.scatter.thin`).
+- **Drawing**: the kit's `LitMaterial`s as they are (opaque, masked or alpha-to-coverage, with
+  translucency, card fade and wind), made with `instanceFade` so each placement dithers in and out
+  (#277), the tint as the instance colour; no shadows, as natively. Under temporal anti-aliasing a
+  placement stands still (`userData.stillInstances`: the frame before's matrix is the instance's
+  own, though the lists are written again in another order as the eye moves), moving only in the
+  wind.
+
+`grass_field` scatters yellow and white flowers (a stem and a head near, one merged mesh beyond
+12 m, swaying) through the meadow's channel and stones (two levels) around the clearing. Natively
+against WebGL 2 (`node examples/grass_web/run.mjs`), RTX 3060 Ti, 2026-12-09, Vulkan natively and
+Chromium 159 on ANGLE's Vulkan, the runs with and without the scatter (`--no-scatter`,
+`GRASS_SCATTER=0`) one after the other under one GPU timing lease (clean); pixels the scatter
+changes: those more than 8 steps from the frame without it.
+
+| Pose | View | instances native / WebGL 2 | scatter GPU ms native / WebGL 2 | pixels the scatter changes native / WebGL 2 (overlap) | WebGL 2 against native there: mean steps, > 8 steps |
+| --- | --- | --- | --- | --- | --- |
+| meadow | high | 287 / 287 | +0.05 / +0.02 | 11 270 / 11 267 (97.3 %) | 1.19, 3.8 % |
+| meadow | medium | 202 / 202 | +0.04 / +0.03 | 8 701 / 8 684 (98.5 %) | 0.61, 1.7 % |
+| meadow | low | 117 / 117 | +0.03 / +0.03 | 5 682 / 5 678 (99.5 %) | 0.18, 0.5 % |
+| close | high | 1 213 / 1 213 | +0.09 / +0.03 | 102 639 / 102 704 (96.8 %) | 1.65, 6.8 % |
+| close | medium | 853 / 853 | +0.08 / +0.03 | 46 566 / 46 637 (95.1 %) | 2.41, 10.1 % |
+| close | low | 541 / 541 | +0.06 / +0.01 | 16 258 / 16 223 (94.1 %) | 3.05, 12.9 % |
+| elevated | high | 21 / 21 | +0.02 / +0.01 | 325 / 326 (99.1 %) | 0.14, 0.9 % |
+| elevated | medium | 18 / 18 | +0.02 / +0.00 | 269 / 268 (99.6 %) | 0.09, 0.7 % |
+| elevated | low | 13 / 13 | +0.02 / +0.01 | 198 / 197 (99.5 %) | 0.08, 0.5 % |
+
+Both draw the same instances in every frame, and the scatter's pixels agree as closely as the
+blades around them do (the differences are the blades in front of the plants and their sway
+phases, below); the whole frames stay within 0.0–1.9 steps of the native ones, as without the
+scatter. Native (left) and WebGL 2 (right), `close`, `HIGH`:
+
+![close, native and WebGL 2](vegetation/scatter-webgl2-close.jpg)
+
+The GPU cost is the medians' difference of two separate runs, so within their noise: a few
+hundredths of a millisecond either way. The main thread pays for the instances: steady, `update`
+takes 0.1–0.2 ms (0.0–0.1 without); moving, it writes them every frame, the walk's median 0.3 →
+1.0 ms at `HIGH`, 0.3 → 0.6 at `MEDIUM`, 0.2 → 0.4 at `LOW` and the flight's 0.5 → 0.9 at
+`HIGH` (Bun alone: 0.23 ms a frame writing about 1 000 plants of 3 700 kept, 0.04 culling the
+squares). A cold view fills as soon as before (0.62 against 0.59 s at `HIGH`).
 
 ### Placing off the main thread (#333)
 
