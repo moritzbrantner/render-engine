@@ -20,6 +20,7 @@
 //! cargo run --release --example vegetation -- --stability        # sub-pixel shimmer per pose
 //! cargo run --release --example vegetation -- --aa taa             # temporal anti-aliasing (#356)
 //! cargo run --release --example vegetation -- --quality medium   # a profile's grass view
+//! cargo run --release --example vegetation -- --max-blades 60000 # lists thinned over a cap (#365)
 //! cargo run --release --example vegetation -- --no-crown --no-proxies   # after, without #342
 //! ```
 //!
@@ -1013,11 +1014,15 @@ fn main() {
             .position(|a| a == name)
             .and_then(|i| args.get(i + 1).cloned())
     };
-    let view = match value("--quality").as_deref() {
+    let mut view = match value("--quality").as_deref() {
         Some("low") => GrassView::LOW,
         Some("medium") => GrassView::MEDIUM,
         _ => GrassView::HIGH,
     };
+    // A lower blade cap, to see and time lists thinning over it (#365).
+    if let Some(n) = value("--max-blades") {
+        view.max_blades = n.parse().expect("--max-blades <blades>");
+    }
     let modes: Vec<Mode> = match value("--mode").as_deref() {
         Some("before") => vec![Mode::Before],
         Some("after") => vec![Mode::After],
@@ -1042,7 +1047,10 @@ fn main() {
     let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
     let aa = Aa::parse(value("--aa").as_deref());
     aa.apply(&mut viewport, gpu.renderer());
-    let suffix = aa.suffix();
+    let mut suffix = aa.suffix();
+    if let Some(n) = value("--max-blades") {
+        suffix += &format!(".cap{n}");
+    }
     let mut report = Vec::new();
 
     if flag("--maps") {
@@ -1149,10 +1157,13 @@ fn main() {
                     "tiles": work.tiles,
                     "jobs": work.jobs,
                     "candidates": work.candidates,
-                    "near_blades": counts.map(|c| c.0),
-                    "far_blades": counts.map(|c| c.1),
-                    "vertices": counts.map(|c| 15 * u64::from(c.0) + 7 * u64::from(c.1)),
-                    "triangles": counts.map(|c| 13 * u64::from(c.0) + 5 * u64::from(c.1)),
+                    "near_blades": counts.map(|c| c.near),
+                    "far_blades": counts.map(|c| c.far),
+                    // The share each list kept under `--max-blades` (#365; 1 within it).
+                    "near_share": counts.map(|c| c.near_share),
+                    "far_share": counts.map(|c| c.far_share),
+                    "vertices": counts.map(|c| 15 * u64::from(c.near) + 7 * u64::from(c.far)),
+                    "triangles": counts.map(|c| 13 * u64::from(c.near) + 5 * u64::from(c.far)),
                 },
                 "memory": {
                     "grass_world_bytes": if mode == Mode::After { bench.world.grass_memory() } else { 0 },

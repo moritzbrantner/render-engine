@@ -2,8 +2,10 @@
 // job (a tile, a species and a lattice level), the GPU twin of `grass::place`. A kept blade
 // inside the frustum is shaped for this frame (grown in, widened as its neighbours thin out,
 // bent by the wind) and appended to the near or far list, whose instance counts are the grass
-// draws' indirect arguments. The module is this file after `lit.wgsl`'s `sampling-hash` and
-// `wind-gust` blocks.
+// draws' indirect arguments. A list over its capacity thins evenly (#365): `place` counts its
+// blades by the share of thinning that would still keep them, `resolve` picks the share that
+// fits, and the next frame keeps it (a list that ran out of room is placed again at once). The
+// module is this file after `lit.wgsl`'s `sampling-hash` and `wind-gust` blocks.
 
 struct GrassFrame {
     // Frustum planes, inside where dot(xyz, p) + w >= 0: left, right, bottom, top, near.
@@ -20,6 +22,8 @@ struct GrassFrame {
     // x: jobs, y: near capacity, z: far capacity (blades), w: under temporal anti-aliasing (#356)
     // where the far blades' previous tilts start in `previous_tilts` (0 without).
     counts: vec4<u32>,
+    // x, y: the placement's workgroups along x and y (the re-place's, #365).
+    groups: vec4<u32>,
 }
 
 struct GrassSpecies {
@@ -83,6 +87,36 @@ struct GrassBlade {
 // Under temporal anti-aliasing (#356): each kept blade's tilt at the frame before's time (f16
 // x, z), the near ones from 0, the far ones from `gf.counts.w`, for its motion vectors.
 @group(0) @binding(7) var<storage, read_write> previous_tilts: array<u32>;
+
+// Thinning over the capacity (#365), per list (0 near, 1 far). A list keeping the share
+// 2^(-c / THIN_PER_OCTAVE) of its blades, as that much lower a density would, keeps the blades
+// whose rank is at most that share of their threshold: those of bin c and up, a blade's bin being
+// floor(-log2(rank / threshold) · THIN_PER_OCTAVE) (a blade of rank 0 or under a 2^-12 share
+// in the last). The same ranks as the distance's thinning, so a list keeps the blades a lower
+// density keeps, and a cut kept from frame to frame keeps the same blades.
+const THIN_BINS: u32 = 768u;
+const THIN_PER_OCTAVE: f32 = 64.0;
+// The cut a list over its capacity keeps: this many bins (about 1 % of its blades each) past the
+// smallest that fits, so a moving view rarely outgrows the frame before's; and a cut that still
+// fits stays while it is within twice that, so a still view's blades stay put.
+const THIN_MARGIN: u32 = 2u;
+
+struct GrassThin {
+    // The lists the re-place places again (bit 0 near, bit 1 far); 0 in the first pass.
+    redo: u32,
+    // The lists the first pass ran out of room in.
+    overflow: atomic<u32>,
+    // Per list, the bin it keeps blades from (0: every blade), set by `resolve` for the re-place
+    // and the next frame.
+    cut: array<u32, 2>,
+    // Per list, the bin this frame's blades were kept from (read back for tools and tests).
+    applied: array<u32, 2>,
+    reserved: array<u32, 2>,
+    // Per list, this frame's blades per bin, near then far (2 × THIN_BINS).
+    hist: array<atomic<u32>, 1536>,
+}
+
+@group(0) @binding(8) var<storage, read_write> thin: GrassThin;
 
 // The wind's bend of a blade standing at `p` at `time` (#273: the gust field there and the
 // blade's own sway and flick, `bh` and `phase` its own), and the gust.
@@ -372,8 +406,39 @@ fn place(
 
     // This frame's shape: grown in as the rank nears the threshold, shrunk into the ground over
     // the far fade, widened as the neighbours thin out.
-    let grow = smoothstep(0.0, 1.0, (threshold - g) / max(0.25 * threshold, 1e-12));
-    height = height * grow * mix(0.35, 1.0, fade);
+    var grow = smoothstep(0.0, 1.0, (threshold - g) / max(0.25 * threshold, 1e-12));
+    let sink = mix(0.35, 1.0, fade);
+    if (height * grow * sink < 0.004) {
+        return;
+    }
+    let lod = gf.view.w;
+    let near = d < lod;
+    let list = select(1u, 0u, near);
+
+    // Over the capacity (#365): the first pass counts the blade in its list's bin; the re-place
+    // places only the lists that ran out of room. A list thinned to a share keeps the blades of
+    // its bins from the cut, shaped as that lower a density shapes them.
+    let bin = u32(clamp(
+        -log2(max(g / threshold, 1e-30)) * THIN_PER_OCTAVE,
+        0.0,
+        f32(THIN_BINS - 1u),
+    ));
+    if (thin.redo == 0u) {
+        atomicAdd(&thin.hist[list * THIN_BINS + bin], 1u);
+    } else if ((thin.redo & (1u << list)) == 0u) {
+        return;
+    }
+    let cut = thin.cut[list];
+    var share = 1.0;
+    if (cut != 0u) {
+        if (bin < cut) {
+            return;
+        }
+        share = exp2(-f32(cut) / THIN_PER_OCTAVE);
+        let kept = threshold * share;
+        grow = smoothstep(0.0, 1.0, (kept - g) / max(0.25 * kept, 1e-12));
+    }
+    height = height * grow * sink;
     if (height < 0.004) {
         return;
     }
@@ -382,7 +447,7 @@ fn place(
     // shimmer as the camera moves.
     let widen = 1.0 + 0.25 * (1.0 - smoothstep(0.25 * gf.view.x, gf.view.x, d));
     let width = max(
-        sp.shape.w * widen * min(inverseSqrt(max(falloff * density, 0.04)), 5.0),
+        sp.shape.w * widen * min(inverseSqrt(max(falloff * (density * share), 0.04)), 5.0),
         1.2 * gf.wind_gust.z * d,
     );
     let angle = bh.y * 6.283185307179586;
@@ -418,8 +483,6 @@ fn place(
     }
 
     let n = tile_normal(tile, at);
-    let lod = gf.view.w;
-    let near = d < lod;
     let morph = smoothstep(0.75 * lod, lod, d);
     var traits = si & 3u;
     traits |= (u32(tone * 127.0) & 127u) << 2u;
@@ -436,12 +499,13 @@ fn place(
     blade.traits = traits;
 
     // Append: an index past the capacity hands its increment back, so the count ends at the
-    // capacity.
+    // capacity, and has `resolve` thin the list and place it again (#365).
     let counter = select(11u, 10u, near);
     let capacity = select(gf.counts.z, gf.counts.y, near);
     let index = atomicAdd(&draws[counter], 1u);
     if (index >= capacity) {
         atomicSub(&draws[counter], 1u);
+        atomicOr(&thin.overflow, 1u << list);
         return;
     }
     // The first blade of a batch opens its instance.
@@ -452,5 +516,91 @@ fn place(
     blades[select(gf.counts.y + index, index, near)] = blade;
     if (gf.counts.w != 0u) {
         previous_tilts[select(gf.counts.w + index, index, near)] = pack2x16float(previous_tilt);
+    }
+}
+
+// `resolve` (#365): one workgroup after the first pass, an invocation per three bins of a list.
+const RESOLVE_GROUP: u32 = 256u;
+var<workgroup> suffix: array<u32, 256>;
+var<workgroup> smallest_fit: atomic<u32>;
+// The re-place's workgroups along x, y and z, its indirect dispatch: none unless a list ran out
+// of room. Its own group, so the re-place (which binds group 0 alone) may read it as arguments.
+@group(1) @binding(0) var<storage, read_write> replace_groups: array<u32, 3>;
+
+// Per list: the smallest bin whose blades, and those of every bin after it, fit the list's
+// capacity; the cut the list keeps (none when all of its blades fit); and, for a list the first
+// pass ran out of room in, the re-place at that cut.
+@compute @workgroup_size(256)
+fn resolve(@builtin(local_invocation_index) t: u32) {
+    var redo = 0u;
+    for (var list = 0u; list < 2u; list++) {
+        let first = list * THIN_BINS + 3u * t;
+        let h = vec3(
+            atomicLoad(&thin.hist[first]),
+            atomicLoad(&thin.hist[first + 1u]),
+            atomicLoad(&thin.hist[first + 2u]),
+        );
+        suffix[t] = h.x + h.y + h.z;
+        if (t == 0u) {
+            atomicStore(&smallest_fit, THIN_BINS);
+        }
+        workgroupBarrier();
+        // The blades of this invocation's bins and every one after them.
+        for (var o = 1u; o < RESOLVE_GROUP; o <<= 1u) {
+            var v = suffix[t];
+            if (t + o < RESOLVE_GROUP) {
+                v += suffix[t + o];
+            }
+            workgroupBarrier();
+            suffix[t] = v;
+            workgroupBarrier();
+        }
+        let capacity = select(gf.counts.z, gf.counts.y, list == 0u);
+        var after = 0u;
+        if (t + 1u < RESOLVE_GROUP) {
+            after = suffix[t + 1u];
+        }
+        var mine = THIN_BINS;
+        if (after + h.z <= capacity) {
+            mine = 3u * t + 2u;
+        }
+        if (after + h.z + h.y <= capacity) {
+            mine = 3u * t + 1u;
+        }
+        if (after + h.z + h.y + h.x <= capacity) {
+            mine = 3u * t;
+        }
+        atomicMin(&smallest_fit, mine);
+        workgroupBarrier();
+        if (t == 0u) {
+            let total = suffix[0];
+            let previous = thin.cut[list];
+            var cut = 0u;
+            if (total > capacity) {
+                // At least the last bin (a list still over keeps its first blades appended).
+                let fit = clamp(atomicLoad(&smallest_fit), 1u, THIN_BINS - 1u);
+                cut = min(fit + THIN_MARGIN, THIN_BINS - 1u);
+                if (previous > fit && previous < fit + 2u * THIN_MARGIN) {
+                    cut = previous;
+                }
+            }
+            thin.cut[list] = cut;
+            thin.applied[list] = previous;
+            if ((atomicLoad(&thin.overflow) & (1u << list)) != 0u && cut != previous) {
+                // Placed again at the cut: its counts start over.
+                redo |= 1u << list;
+                thin.applied[list] = cut;
+                atomicStore(&draws[select(6u, 1u, list == 0u)], 0u);
+                atomicStore(&draws[select(11u, 10u, list == 0u)], 0u);
+            }
+        }
+        workgroupBarrier();
+    }
+    if (t == 0u) {
+        thin.redo = redo;
+        let any = redo != 0u;
+        replace_groups[0] = select(0u, gf.groups.x, any);
+        replace_groups[1] = select(0u, gf.groups.y, any);
+        replace_groups[2] = select(0u, 1u, any);
     }
 }
