@@ -17,6 +17,7 @@ pub fn find(name: &str) -> Option<Scenario> {
         }
         "anisotropic_ground" => return Some(scenarios::anisotropic_ground()),
         "baked_maps_uv1" => return Some(scenarios::baked_maps_uv1()),
+        "tangent_handedness" => return Some(scenarios::tangent_handedness()),
         "skinned_figure" => return Some(scenarios::skinned_figure()),
         "hud_overlay" => return Some(scenarios::hud_overlay()),
         "hud_overlay_shapes" => return Some(scenarios::hud_overlay_shapes()),

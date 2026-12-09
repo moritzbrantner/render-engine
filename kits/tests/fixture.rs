@@ -310,3 +310,70 @@ fn the_kit_reads_from_fetched_bytes() {
         1
     );
 }
+
+/// Compare a real glTF TANGENT accessor with the missing-tangent fallback on the same quad.
+#[test]
+fn generated_tangents_match_imported_gltf_tangents() {
+    use render_engine::glam::{Vec3, Vec4};
+    use std::collections::HashMap;
+
+    let root = fixtures().join("kit");
+    let path = "scenes/fixture.kit.tree/lod2.gltf";
+    let buffer_path = "resources/quad.bin";
+    let mut document: Json =
+        serde_json::from_slice(&std::fs::read(root.join(path)).unwrap()).unwrap();
+    // The existing fixture faces +Z, with u along +X and v along −Y.
+    // A tangent-space map's +Y thus points along +Y in world space.
+    document["materials"][0]["normalTexture"] = json!({"index": 0});
+    let mut files = HashMap::from([
+        (
+            buffer_path.to_owned(),
+            std::fs::read(root.join(buffer_path)).unwrap(),
+        ),
+        (path.to_owned(), serde_json::to_vec(&document).unwrap()),
+    ]);
+    let generated = scene::read(&files, path).unwrap();
+    let generated = &generated.parts[0];
+    assert!(generated.material.normal_map_texture.is_some());
+
+    // Store the independent expected glTF tangent in a VEC4/FLOAT accessor.
+    let tangent = Vec4::new(1.0, 0.0, 0.0, 1.0);
+    let count = generated.mesh.positions.len();
+    let buffer = files.get_mut(buffer_path).unwrap();
+    let offset = buffer.len();
+    for _ in 0..count {
+        for component in tangent.to_array() {
+            buffer.extend_from_slice(&component.to_le_bytes());
+        }
+    }
+    document["buffers"][0]["byteLength"] = json!(buffer.len());
+    let views = document["bufferViews"].as_array_mut().unwrap();
+    let view = views.len();
+    views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": count * 16}));
+    let accessors = document["accessors"].as_array_mut().unwrap();
+    let accessor = accessors.len();
+    accessors.push(json!({
+        "bufferView": view, "componentType": 5126, "count": count, "type": "VEC4"
+    }));
+    document["meshes"][0]["primitives"][0]["attributes"]["TANGENT"] = json!(accessor);
+    files.insert(path.to_owned(), serde_json::to_vec(&document).unwrap());
+
+    let imported = scene::read(&files, path).unwrap();
+    let imported = &imported.parts[0];
+    assert!(imported.material.normal_map_texture.is_some());
+    assert_eq!(imported.mesh.tangents, vec![tangent; count]);
+    assert_eq!(generated.mesh.tangents.len(), count);
+    for ((actual, expected), normal) in generated
+        .mesh
+        .tangents
+        .iter()
+        .zip(&imported.mesh.tangents)
+        .zip(&generated.mesh.normals)
+    {
+        assert!(
+            (*actual - *expected).length() < 1e-5,
+            "{actual} != {expected}"
+        );
+        assert!((actual.w * normal.cross(actual.truncate()) - Vec3::Y).length() < 1e-5);
+    }
+}

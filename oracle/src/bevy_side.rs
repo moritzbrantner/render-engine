@@ -859,8 +859,20 @@ impl SceneSet<'_, '_> {
                 )),
             ));
         }
-        let mesh_handles: Vec<Handle<Mesh>> =
-            assets.meshes.iter().map(|m| meshes.add(mesh(m))).collect();
+        let mesh_handles: Vec<Handle<Mesh>> = assets
+            .meshes
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let mut reference = mesh(m);
+                if assets.generated_tangents.contains(&i) {
+                    reference
+                        .generate_tangents()
+                        .expect("Bevy reference tangents");
+                }
+                meshes.add(reference)
+            })
+            .collect();
         let image_handles: Vec<Handle<Image>> = assets
             .textures
             .iter()

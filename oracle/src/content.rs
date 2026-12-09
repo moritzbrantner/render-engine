@@ -169,6 +169,8 @@ impl Skin {
 #[derive(Default)]
 pub struct Assets {
     pub meshes: Vec<MeshData>,
+    /// Indices whose tangents were generated, not authored: Bevy regenerates these independently.
+    pub generated_tangents: Vec<usize>,
     pub textures: Vec<TextureData>,
     pub skins: Vec<Skin>,
     /// Images on the scene's overlay quads, by quad and texture index ([`engine_scene`]).
@@ -268,6 +270,16 @@ pub struct Primitive {
 }
 
 impl Assets {
+    /// Adds a mesh with generated tangents, recording their provenance for the Bevy translation.
+    pub fn add_generated_mesh(&mut self, mut mesh: MeshData) -> usize {
+        mesh.generate_tangents()
+            .expect("tangents for the normal map");
+        let i = self.meshes.len();
+        self.meshes.push(mesh);
+        self.generated_tangents.push(i);
+        i
+    }
+
     /// Reads every mesh primitive of a glTF file's default scene, its material and textures
     /// (with a box-filtered mip chain each), the way Bevy's glTF loader maps them. Tangents are
     /// generated with MikkTSpace where a normal map needs them and the file has none (as Bevy's
@@ -284,7 +296,7 @@ impl Assets {
             let Some(mesh) = node.mesh() else { continue };
             for prim in mesh.primitives() {
                 let r = prim.reader(|b| Some(&buffers[b.index()][..]));
-                let mut data = MeshData {
+                let data = MeshData {
                     positions: r
                         .read_positions()
                         .expect("POSITION")
@@ -378,13 +390,14 @@ impl Assets {
                         .map_or(UvChannel::Uv0, |i| channel(i.tex_coord())),
                     ..Material::default()
                 };
-                if material.normal_map_texture.is_some() && data.tangents.is_empty() {
-                    data.generate_tangents()
-                        .expect("tangents for the normal map");
-                }
-                self.meshes.push(data);
+                let mesh = if material.normal_map_texture.is_some() && data.tangents.is_empty() {
+                    self.add_generated_mesh(data)
+                } else {
+                    self.meshes.push(data);
+                    self.meshes.len() - 1
+                };
                 out.push(Primitive {
-                    mesh: self.meshes.len() - 1,
+                    mesh,
                     material,
                     node_transform: transform,
                 });
