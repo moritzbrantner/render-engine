@@ -24,6 +24,8 @@ export interface QualitySettings {
     waterEffects: WaterEffect[];
     /** Light shafts through the height fog's glow (render-engine#279): off on low, half on medium, full on high; WebGL 2 draws none (`noLightShafts`). */
     lightShafts: 'off' | 'half' | 'full';
+    /** Cloud shadows (render-engine#374, `Lighting.cloudShadows`): off on low, on on medium and high; set with `applyCloudShadowQuality`. */
+    cloudShadows: boolean;
     /** Texture anisotropy (render-engine#262): 4 on low, 8 on medium, 16 on high; set with `applyTextureQuality`. */
     textureAnisotropy: number;
 }
@@ -159,6 +161,14 @@ export declare function applyQuality(lighting: QualityTarget, resolved: Resolved
 export declare function applyParticleQuality(emitter: {
     cosmeticScale: number;
 }, resolved: ResolvedQuality): void;
+/**
+ * Sets `lighting.cloudShadows` to `clouds` where the profile draws them, else null (render-engine
+ * `ResolvedQuality::apply_cloud_shadows`, #374: off on low): once, or again after changing profile
+ * or clouds.
+ */
+export declare function applyCloudShadowQuality<C>(lighting: {
+    cloudShadows: C | null;
+}, resolved: ResolvedQuality, clouds: C | null): void;
 /**
  * Sets the profile's texture anisotropy (render-engine `ResolvedQuality::apply_textures`, #262:
  * 4 on low, 8 on medium, 16 on high, within the context's limit) on `textures` made by

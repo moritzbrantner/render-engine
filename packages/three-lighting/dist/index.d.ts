@@ -1,6 +1,7 @@
 import { BufferGeometry, CubeTexture, Data3DTexture, DataTexture, OrthographicCamera, PerspectiveCamera, Scene, ShaderMaterial, WebGLCubeRenderTarget, WebGLRenderTarget } from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { ShadowCulling } from './culling.js';
+import type { CloudShadows } from './cloud-shadows.js';
 import { SkyPasses } from './sky.js';
 import type { TemporalAntiAliasing } from './taa.js';
 import type { IUniform, Material, Object3D, Texture, WebGLRenderer } from 'three';
@@ -26,6 +27,7 @@ export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
 export * from './height-fog.js';
+export * from './cloud-shadows.js';
 export * from './grass.js';
 export { jitterProjection, resolveTemporalAntiAliasing, TAA_BEVY, TAA_DEFAULT, TAA_JITTER, taaDitherOffset, taaJitter } from './taa.js';
 export type { TemporalAntiAliasing } from './taa.js';
@@ -810,6 +812,13 @@ export declare class Lighting {
      * (the default) draws without.
      */
     heightFog: HeightFog | null;
+    /**
+     * Moving cloud shadows (render-engine `Viewport::set_cloud_shadows`, #374): the sun's direct
+     * light dimmed under a cloud layer the scene does not draw, drifting on `time`: `{ height, scale,
+     * coverage, softness, shade, velocity }` (missing fields take `DEFAULT_CLOUD_SHADOWS`'); null (the
+     * default) draws without. `applyCloudShadowQuality` turns them off on the low profile.
+     */
+    cloudShadows: CloudShadows | null;
     /**
      * The water effects (render-engine#229) `WaterMaterial`s draw, like render-engine's
      * `Viewport::set_water_effects`: any of `localFlow`, `waves`, `foam` and `caustics`; all of

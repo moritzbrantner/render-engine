@@ -12,6 +12,7 @@ import { surfaceDetailShading } from './surface-detail.js';
 import { parallaxShading } from './parallax.js';
 import { foliageVolumeShading, foliageVolumeUniforms, foliageVolumeVertexDeclarations, foliageVolumeVertexMain } from './foliage-volume.js';
 import { windVertex } from './wind.js';
+import { cloudShadowShading } from './cloud-shadows.js';
 export const MAX_CASCADES = 4;
 /** Shadow-casting point and spot lights per frame (each takes texture units). */
 export const MAX_POINT_SHADOWS = 4;
@@ -387,6 +388,11 @@ layout(std140) uniform LitFrame {
     vec4 heightFogGlow;
     vec4 mistCount;
     vec4 mist[24];
+    // Cloud shadows (render-engine cloud_shadows, #374): x the layer's height, y 1 / scale, z
+    // shade, w 1 when on; x the coverage's bias, y 1 / softness; each octave's drift.
+    vec4 cloudParams;
+    vec4 cloudCover;
+    vec4 cloudDrift[2];
 #if LIT_LOCAL_LIGHTS > 0
     vec4 localLights[LIT_LOCAL_LIGHTS * LIGHT_STRIDE];
 #endif
@@ -590,6 +596,8 @@ float sunShadow(vec3 world, vec3 normal) {
     return shadow;
 }
 
+// Cloud shadows (render-engine#374, cloud-shadows.js).
+${cloudShadowShading}
 // Bevy radiance_sample_direction ("Moving Frostbite to PBR 3.0", listing 22).
 vec3 radianceSampleDirection(vec3 N, vec3 R, float roughness) {
     float smoothness = clamp(1.0 - roughness, 0.0, 1.0);
@@ -1270,6 +1278,16 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
             shadow = sunShadow(vWorld, worldNormal);
 #endif
         }
+        // Cloud shadows (#374): once, on the direct sun and its transmitted lobe alike.
+        float clouds = 1.0;
+        if (cloudShadowsOn()) {
+#ifdef LIT_GIVEN_SUN_SHADOW
+            clouds = litSunClouds;
+#else
+            clouds = cloudShadow(vWorld);
+#endif
+            shadow *= clouds;
+        }
         vec3 sun = directionalLight(directionToLight, sunColor, disks.x, N, V, NdotV, roughness, diffuseColor, F0, fab);
 #ifdef LIT_MICRO_SHADOWING
         sun *= microShadowing(dot(N, directionToLight), microAperture);
@@ -1292,6 +1310,9 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
 #else
             tShadow = sunShadow(tP, -worldNormal);
 #endif
+        }
+        if (cloudShadowsOn()) {
+            tShadow *= clouds;
         }
         // The forward scatter (not Bevy's; 0 keeps its lobe).
         float scatter = 1.0;
@@ -2005,6 +2026,9 @@ void main() {
             float sun = smoothstep(0.02, 0.3, dot(L, worldNormal));
             if (sunShadows > 0.5) {
                 sun *= sunShadow(bedPoint, worldNormal);
+            }
+            if (cloudShadowsOn()) {
+                sun *= cloudShadow(bedPoint);
             }
             float fade = smoothstep(0.01, 0.08, depth) * (1.0 - smoothstep(4.0 * cell, 12.0 * cell, depth));
             bed *= max(1.0 + waterEffects.z * sun * fade * (lines / WATER_CAUSTIC_MEAN - 1.0), 0.0);

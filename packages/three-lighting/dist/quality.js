@@ -19,6 +19,7 @@ export const QUALITY_PROFILES = Object.freeze({
         cosmeticParticles: 0.25,
         waterEffects: Object.freeze([]),
         lightShafts: 'off',
+        cloudShadows: false,
         textureAnisotropy: 4,
     }),
     medium: Object.freeze({
@@ -33,6 +34,7 @@ export const QUALITY_PROFILES = Object.freeze({
         cosmeticParticles: 0.5,
         waterEffects: Object.freeze(['localFlow', 'waves', 'foam']),
         lightShafts: 'half',
+        cloudShadows: true,
         textureAnisotropy: 8,
     }),
     high: Object.freeze({
@@ -47,6 +49,7 @@ export const QUALITY_PROFILES = Object.freeze({
         cosmeticParticles: 1,
         waterEffects: Object.freeze(['localFlow', 'waves', 'foam', 'caustics']),
         lightShafts: 'full',
+        cloudShadows: true,
         textureAnisotropy: 16,
     }),
 });
@@ -194,6 +197,14 @@ export function applyQuality(lighting, resolved) {
  */
 export function applyParticleQuality(emitter, resolved) {
     emitter.cosmeticScale = resolved.settings.cosmeticParticles;
+}
+/**
+ * Sets `lighting.cloudShadows` to `clouds` where the profile draws them, else null (render-engine
+ * `ResolvedQuality::apply_cloud_shadows`, #374: off on low): once, or again after changing profile
+ * or clouds.
+ */
+export function applyCloudShadowQuality(lighting, resolved, clouds) {
+    lighting.cloudShadows = resolved.settings.cloudShadows ? clouds : null;
 }
 /**
  * Sets the profile's texture anisotropy (render-engine `ResolvedQuality::apply_textures`, #262:

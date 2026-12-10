@@ -87,6 +87,13 @@ export interface FrameValues {
             mist: ArrayLike<number>;
         };
     };
+    cloudShadows: {
+        value: {
+            params: ArrayLike<number>;
+            cover: ArrayLike<number>;
+            drift: ArrayLike<number>;
+        };
+    };
 }
 /** The block's size in bytes in a program compiled for `lights` floats of local lights. */
 export declare function frameBlockBytes(lights: number): number;

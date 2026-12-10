@@ -24,6 +24,7 @@ import { resolveParallax } from './parallax.js';
 import { DEFAULT_COLOR_GRADING, gradingFlags, resolveColorGrading, whiteBalance } from './grading.js';
 import { resolveWind, windFrameFields, windMaterialFields } from './wind.js';
 import { heightFogFrameFields } from './height-fog.js';
+import { cloudShadowFrameFields } from './cloud-shadows.js';
 import { resolveSampling, samplingDefines, samplingValues } from './sampling.js';
 import { shadowBudget } from './quality.js';
 import { ENVIRONMENT_MIPS, INNER_RADIUS, NO_SKY_REUSE, OUTER_RADIUS, SkyPasses, worldToAtmosphere } from './sky.js';
@@ -41,6 +42,7 @@ export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
 export * from './height-fog.js';
+export * from './cloud-shadows.js';
 export * from './grass.js';
 export { jitterProjection, resolveTemporalAntiAliasing, TAA_BEVY, TAA_DEFAULT, TAA_JITTER, taaDitherOffset, taaJitter } from './taa.js';
 /** Bevy `Exposure::exposure()` for an EV100. */
@@ -301,6 +303,8 @@ function frameValues() {
         waterEffectBits: { value: 15 },
         // The height fog (#279, Lighting.heightFog), as height-fog.js's heightFogFrameFields packs it.
         heightFog: { value: heightFogFrameFields(null) },
+        // The cloud shadows (#374, Lighting.cloudShadows), as cloud-shadows.js's cloudShadowFrameFields packs them.
+        cloudShadows: { value: cloudShadowFrameFields(null, 0) },
     };
 }
 /**
@@ -1099,6 +1103,7 @@ export class Lighting {
         this.debandDither = false;
         this.wind = null;
         this.heightFog = null;
+        this.cloudShadows = null;
         this.waterEffects = [...WATER_EFFECTS];
         this.temporalAntiAliasing = null;
         this.frameWork = { nodes: 0, passes: [] };
@@ -1307,6 +1312,7 @@ export class Lighting {
         u.windFrame.value.set(...windFrame);
         u.windGust.value.set(windGust[0], windGust[1], this.time, 0);
         u.heightFog.value = heightFogFrameFields(this.heightFog);
+        u.cloudShadows.value = cloudShadowFrameFields(this.cloudShadows, this.time);
         const projection = camera.projectionMatrix.elements;
         u.sceneDepthToDistance.value.set(projection[10], projection[14]);
         u.atmosphereTransmittance.value = sky ? this.skyPasses.transmittance.texture : null;
