@@ -5,6 +5,8 @@
 // are checked against `kits/tests/fixtures/expected.json`.
 import { FOLIAGE_CARD_FADE, FOLIAGE_TRANSLUCENCY } from './index.js';
 import { MOSS_FOREST, WETNESS_SOAKED } from './surface-detail.js';
+// Layered kits (render-engine #393): the descriptor's `surface` block and its library.
+export { kitLayeredSurface, LAYERED_CAVITY_COLOR, LAYERED_MOSS_AMOUNT, LAYERED_MOSS_WIDTH, surfaceBlock } from './layered.js';
 import { impostorLayout } from './impostor.js';
 export { impostorLayout };
 /** asset-tooling's hardware tiers (`LOD_TIERS`), finest first. */

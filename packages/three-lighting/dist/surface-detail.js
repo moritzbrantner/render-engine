@@ -174,6 +174,22 @@ vec3 detailSlope(vec3 N, vec3 worldNormal, bool flip, vec3 dwx, vec3 dwy, vec2 d
         slope += weight * (t.x * surfaceTangent(samplingAxisU(p), N) - t.y * surfaceTangent(samplingAxisV(p), N));
     }
     return slope;
+#elif defined(LIT_LAYERED)
+    // A layered surface (#393): world-mapped by the base layer's tile, triplanar as its layers.
+    float per = scale * layeredTiles.x;
+    vec3 n = vNormal * inversesqrt(max(dot(vNormal, vNormal), 1e-20));
+    vec3 projections = pow(abs(n), vec3(layeredProjection.x));
+    projections /= max(projections.x + projections.y + projections.z, 1e-20);
+    projections = mix(vec3(0.0), projections, greaterThanEqual(projections, vec3(layeredProjection.y)));
+    projections /= max(projections.x + projections.y + projections.z, 1e-20);
+    vec3 slope = vec3(0.0);
+    for (int p = 0; p < 3; p++) {
+        float weight = projections[p];
+        if (weight <= 0.0) continue;
+        vec2 t = textureGrad(detailNormalTexture, layerProject(vWorld, p) * per, layerProject(dwx, p) * per, layerProject(dwy, p) * per).xy * 2.0 - 1.0;
+        slope += weight * (t.x * surfaceTangent(layerAxisU(p), N) - t.y * surfaceTangent(layerAxisV(p), N));
+    }
+    return slope;
 #else
     vec2 t = textureGrad(detailNormalTexture, vUv * scale, duvx * scale, duvy * scale).xy * 2.0 - 1.0;
     if (flip) t = -t;

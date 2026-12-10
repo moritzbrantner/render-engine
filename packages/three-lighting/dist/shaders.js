@@ -12,6 +12,7 @@ import { surfaceDetailShading } from './surface-detail.js';
 import { parallaxShading } from './parallax.js';
 import { foliageVolumeShading, foliageVolumeUniforms, foliageVolumeVertexDeclarations, foliageVolumeVertexMain } from './foliage-volume.js';
 import { windVertex } from './wind.js';
+import { layeredShading, layeredVertexDeclarations, layeredVertexMain } from './layered.js';
 import { cloudShadowShading } from './cloud-shadows.js';
 import { impostorShading, impostorShadowFragment, impostorShadowVertex, impostorVertexDeclarations, impostorVertexMain } from './impostor.js';
 export const MAX_CASCADES = 4;
@@ -160,6 +161,7 @@ ${wearVertexDeclarations}
 ${windVertex}
 ${foliageVolumeVertexDeclarations}
 ${impostorVertexDeclarations}
+${layeredVertexDeclarations}
 
 // Bevy inverse_transpose_3x3m.
 mat3 inverseTranspose3x3(mat3 m) {
@@ -231,6 +233,7 @@ ${foliageVolumeVertexMain}
     // BatchedMesh.setColorAt: likewise, per instance.
     vColor.rgb *= getBatchingColor(getIndirectIndex(gl_DrawID)).rgb;
 #endif
+${layeredVertexMain}
 ${wearVertexMain}
     gl_Position = projectionMatrix * viewMatrix * world;
 }
@@ -1099,7 +1102,12 @@ struct MaterialSample {
 
 ${samplingShading}
 ${wearShading}
+${layeredShading}
 MaterialSample sampleMaterial() {
+#ifdef LIT_LAYERED
+    // A layered surface (#393) reads its layers instead of the material's maps.
+    return layeredSample();
+#endif
     MaterialSample m;
     m.Nw = vec3(0.0);
 #ifdef LIT_SAMPLING
@@ -1709,9 +1717,9 @@ void main() {
     }
 #elif defined(LIT_DOUBLE_SIDED) && defined(LIT_BACK_FACE_KEEP)
     // Kept back faces (#278): the authored normal and normal map as on the front.
-#elif defined(LIT_DOUBLE_SIDED) && defined(LIT_SAMPLING_WORLD) && !defined(LIT_NORMAL_MAP_UV1)
-    // A world-mapped material (#263) flips it too and keeps its tangential part; not one whose
-    // normal map is on TEXCOORD_1 (#337), which is the mesh's own.
+#elif defined(LIT_DOUBLE_SIDED) && ((defined(LIT_SAMPLING_WORLD) && !defined(LIT_NORMAL_MAP_UV1)) || defined(LIT_LAYERED))
+    // A world-mapped material (#263) or a layered surface (#393) flips it too and keeps its
+    // tangential part; not one whose normal map is on TEXCOORD_1 (#337), which is the mesh's own.
     if (!gl_FrontFacing) {
         worldNormal = -worldNormal;
     }
@@ -1728,7 +1736,8 @@ void main() {
     color = m.baseColor;
 #else
     vec3 N = normalize(worldNormal);
-#if defined(LIT_NORMAL_MAP) && defined(LIT_SAMPLING_WORLD) && !defined(LIT_NORMAL_MAP_UV1)
+#if (defined(LIT_NORMAL_MAP) && defined(LIT_SAMPLING_WORLD) && !defined(LIT_NORMAL_MAP_UV1)) || defined(LIT_LAYERED)
+    // A world-mapped normal map (#263) or a layered surface's layers (#393).
     N = normalize(m.Nw + m.Nt.z * worldNormal);
 #elif defined(LIT_OBJECT_NORMAL_MAP)
     // An object-space normal map (render-engine object_space_normal, #329): the map's local normal

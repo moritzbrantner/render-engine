@@ -1,6 +1,7 @@
 import { BufferGeometry, CubeTexture, Data3DTexture, DataTexture, OrthographicCamera, PerspectiveCamera, Scene, ShaderMaterial, WebGLCubeRenderTarget, WebGLRenderTarget } from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { ShadowCulling } from './culling.js';
+import type { LayeredSurface } from './layered.js';
 import type { CloudShadows } from './cloud-shadows.js';
 import { SkyPasses } from './sky.js';
 import type { TemporalAntiAliasing } from './taa.js';
@@ -25,6 +26,7 @@ export * from './surface-detail.js';
 export * from './foliage-volume.js';
 export * from './impostor.js';
 export * from './parallax.js';
+export * from './layered.js';
 export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
@@ -390,6 +392,14 @@ export interface LitMaterialParameters {
      * faces the light. None by default.
      */
     impostor?: OctahedralImpostor | null;
+    /**
+     * A layered surface (render-engine `LayeredSurface`, #393): a base layer and up to three overlays
+     * of tiling materials blended by masks (the geometry's `_surface_mask`, or `surfaceMaskTexture`),
+     * slope and aspect, read triplanar without UVs or tangents, darkened in the cavities. The
+     * material's own maps, sampling, wear and depth map are then not read; `baseColor` and the vertex
+     * colour tint it, its layers set the roughness. None by default.
+     */
+    layered?: LayeredSurface | null;
 }
 /** Which plane a WaterMaterial's ripples and current live in (render-engine `FlowSpace`). */
 export type FlowSpace = 'world' | 'uv';
@@ -630,7 +640,9 @@ export declare class LitMaterial extends ShaderMaterial {
     readonly parallax: Readonly<ParallaxValues> | null;
     /** The resolved impostor (#388), or null without one. */
     readonly impostor: ResolvedImpostor['impostor'];
-    constructor({ baseColor, alpha, metallic, perceptualRoughness, reflectance, emissive, baseColorTexture, baseColorChannel, emissiveTexture, emissiveChannel, metallicRoughnessTexture, metallicRoughnessChannel, normalMapTexture, normalMapSpace, normalMapChannel, occlusionTexture, occlusionChannel, depthMap, depthMapChannel, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset, alphaMode, alphaCutoff, doubleSided, backFaceNormals, unlit, wear, sampling, specularAntiAliasing, bakedOcclusion, instanceFade, wind, translucency, cardFade, detailNormal, moss, wetness, surfaceMaskTexture, surfaceMaskChannel, foliageVolume, impostor, }?: LitMaterialParameters);
+    /** The layered surface (#393), or null without one. */
+    readonly layered: Readonly<LayeredSurface> | null;
+    constructor({ baseColor, alpha, metallic, perceptualRoughness, reflectance, emissive, baseColorTexture, baseColorChannel, emissiveTexture, emissiveChannel, metallicRoughnessTexture, metallicRoughnessChannel, normalMapTexture, normalMapSpace, normalMapChannel, occlusionTexture, occlusionChannel, depthMap, depthMapChannel, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset, alphaMode, alphaCutoff, doubleSided, backFaceNormals, unlit, wear, sampling, specularAntiAliasing, bakedOcclusion, instanceFade, wind, translucency, cardFade, detailNormal, moss, wetness, surfaceMaskTexture, surfaceMaskChannel, foliageVolume, impostor, layered, }?: LitMaterialParameters);
     /**
      * The LitMaterial for a material three's GLTFLoader made: `MeshStandardMaterial` (or
      * `MeshPhysicalMaterial`, whose extensions are dropped) or, for `KHR_materials_unlit`,
