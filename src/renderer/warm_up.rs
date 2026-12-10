@@ -138,6 +138,10 @@ impl Warmup {
         self.wind |= material.wind.is_some();
         self.depth_offset |= material.writes_depth_offset();
         match material.alpha_mode {
+            // An impostor always cuts out (#388).
+            AlphaMode::Opaque | AlphaMode::Blend if material.impostor.is_some() => {
+                self.masked = true
+            }
             AlphaMode::Opaque => {}
             AlphaMode::Mask(_) => self.masked = true,
             AlphaMode::Blend => self.blended = true,

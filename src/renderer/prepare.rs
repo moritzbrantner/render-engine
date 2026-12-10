@@ -977,6 +977,8 @@ pub(super) fn derive_instance(
             // A fading opaque instance dithers (#277): the masked pipelines, so the opaque ones
             // keep their early depth test.
             AlphaMode::Opaque if instance.appearance.fades() => Phase::Mask,
+            // An impostor always cuts out (#388).
+            AlphaMode::Opaque | AlphaMode::Blend if material.impostor.is_some() => Phase::Mask,
             AlphaMode::Opaque => Phase::Opaque,
             AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage => Phase::Mask,
             AlphaMode::Blend => Phase::Blend,

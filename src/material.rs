@@ -244,6 +244,14 @@ pub struct StandardMaterial {
     /// sun and a rim that glows against a low sun, rather than as many separate sheets. Ignored
     /// on water materials.
     pub foliage_volume: Option<FoliageVolume>,
+    /// An octahedral impostor (#388; `None`, the default, draws the mesh as it is): the mesh is
+    /// [`OctahedralImpostor::card`](crate::impostor::OctahedralImpostor::card), drawn per instance
+    /// as a card facing the camera that shows the atlas's views blended (`base_color_texture`
+    /// the albedo and coverage, `normal_map_texture` the normals in the mesh's frame and the
+    /// depth, `metallic_roughness_texture` the translucency and roughness), cut out like a masked
+    /// material (an opaque or blended one at 0.5) and shaded at the surface the depth gives. See
+    /// [`crate::impostor`]. Not on water or skinned meshes.
+    pub impostor: Option<crate::impostor::OctahedralImpostor>,
 }
 
 /// The UV set a texture is read at (#337; Bevy `UvChannel`, glTF `textureInfo.texCoord`): so a
@@ -1384,6 +1392,7 @@ impl Default for StandardMaterial {
             surface_mask_texture: None,
             surface_mask_channel: UvChannel::Uv0,
             foliage_volume: None,
+            impostor: None,
         }
     }
 }

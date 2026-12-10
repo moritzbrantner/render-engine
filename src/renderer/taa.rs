@@ -826,6 +826,11 @@ pub(crate) fn motion_source(source: &str) -> String {
             "if (cutout_alpha(in) * fade < material.alpha_cutoff || faded_out(in.instance, in.clip.xy)) {",
             "if (!taa_keeps(cutout_alpha(in), fade, in.clip.xy) || faded_out(in.instance, in.clip.xy)) {",
         ),
+        // So do impostors' (#388).
+        (
+            "return alpha >= material.alpha_cutoff; // impostor-keeps",
+            "return taa_keeps(alpha, 1.0, position);",
+        ),
     ] {
         s = replace_once(&s, from, to);
     }

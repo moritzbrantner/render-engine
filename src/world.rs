@@ -9,6 +9,7 @@
 use crate::{
     cull::Aabb,
     grass::{GrassSpecies, GrassTile},
+    impostor::ImpostorLayout,
     material::{
         AlphaMode, FlowSpace, ParallaxMappingMethod, Sampler, StandardMaterial, TextureData,
         UvChannel, WaterMaterial,
@@ -21,7 +22,7 @@ use crate::{
     scene::MAX_CASCADES,
 };
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 
 /// A mesh in a [`World`]; valid until [`World::remove_mesh`].
@@ -350,6 +351,9 @@ pub(crate) mod flags {
     /// [`BakedOcclusion::specular_occlusion`](crate::material::BakedOcclusion) (#373), with
     /// `OCCLUSION_TEXTURE`.
     pub const BAKED_SPECULAR_OCCLUSION: u32 = 1 << 29;
+    /// An [`OctahedralImpostor`](crate::impostor::OctahedralImpostor) (#388):
+    /// `MaterialUniform::impostor`, `impostor_grid`.
+    pub const IMPOSTOR: u32 = 1 << 30;
 }
 
 /// Texture slots a lit material's bind group holds (base colour, emissive, metallic-roughness,
@@ -542,6 +546,11 @@ struct MaterialUniform {
     /// the [`ParallaxFade`](crate::material::ParallaxFade)'s start and end (m; zero without).
     parallax: Vec4,
     parallax_fade: Vec4,
+    /// The [`OctahedralImpostor`](crate::impostor::OctahedralImpostor) (#388; zero without): the
+    /// sphere's centre (mesh frame, m) and radius; frames per side, 1 for the whole-sphere
+    /// layout, the depth range (m; zero without a normal map, which holds the depth).
+    impostor: Vec4,
+    impostor_grid: Vec4,
 }
 
 /// The reflectance that gives water's F0: (1.333 − 1)² / (1.333 + 1)² ≈ 0.02 = 0.16 · r².
@@ -1878,7 +1887,17 @@ impl World {
             sampling[2].y = aa.variance.max(0.0);
             sampling[2].z = aa.threshold.clamp(0.0, 1.0);
         }
-        let alpha_cutoff = match m.alpha_mode {
+        // An impostor (#388): lit materials only, always cut out (at 0.5 unless masked or
+        // alpha-to-coverage), its normal map in the mesh's frame.
+        let impostor = m.impostor.filter(|_| water.is_none());
+        let alpha_mode = match m.alpha_mode {
+            AlphaMode::Opaque | AlphaMode::Blend if impostor.is_some() => AlphaMode::Mask(0.5),
+            mode => mode,
+        };
+        if impostor.is_some() {
+            f |= flags::IMPOSTOR;
+        }
+        let alpha_cutoff = match alpha_mode {
             AlphaMode::Opaque => 0.0,
             AlphaMode::Mask(cutoff) => {
                 f |= flags::ALPHA_MASK;
@@ -1931,7 +1950,7 @@ impl World {
             f |= flags::CARD_FADE;
         }
         if f & flags::NORMAL_MAP != 0
-            && m.normal_map_space == crate::material::NormalMapSpace::Object
+            && (m.normal_map_space == crate::material::NormalMapSpace::Object || impostor.is_some())
         {
             f |= flags::OBJECT_NORMAL_MAP;
         }
@@ -2088,6 +2107,20 @@ impl World {
                     let start = p.start.max(0.0);
                     Vec4::new(start, p.end.max(start + 1e-3), 0.0, 0.0)
                 }),
+            impostor: impostor.map_or(Vec4::ZERO, |i| i.center.extend(i.radius.max(1e-4))),
+            impostor_grid: impostor.map_or(Vec4::ZERO, |i| {
+                let depth = if f & flags::NORMAL_MAP != 0 {
+                    i.depth_range
+                } else {
+                    Vec2::ZERO
+                };
+                Vec4::new(
+                    i.frames.clamp(1, 64) as f32,
+                    f32::from(u8::from(i.layout == ImpostorLayout::Octahedral)),
+                    depth.x,
+                    depth.y,
+                )
+            }),
         };
         (uniform, textures)
     }
