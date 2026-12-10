@@ -85,8 +85,13 @@ The trees and bushes land on asset-tooling's Blender gate (trees 0.037, pines 0.
 mean). The pines do not, and neither does the hull: at 450 m the engine's full detail loses most
 of its needle cards to the 4× MSAA cut-out (sub-pixel sprigs cover no sample), where Cycles
 averages them into a soft crown, so the impostor, which keeps the crown, is compared with a
-thinner tree than the bake's reference. `--supersample 2` renders full detail as antialiased as an
-offline reference (16 coverage samples a pixel) for this comparison.
+thinner tree than the bake's reference. Rendered 2× larger each way and box-filtered down
+(`--supersample 2`, 16 coverage samples a pixel), full detail keeps more of its sprigs: on six
+conifers (spruce, spruce giant, silver fir giant, Scots pine, pole spruce, young spruce; alpha to
+coverage) the impostor's FLIP at the high switch falls from 0.083 to 0.051 (the hull's from 0.090
+to 0.062, the silhouettes' overlap from 0.05 to 0.24), and at `x4` from 0.078 to 0.074. The rest
+of the gap to Blender's 0.026 is the engine's own shading of full detail (translucent, self-shadowed
+sprigs) against the impostor's baked normals; Blender scores both with one flat shading.
 
 ![The oak, the spruce and the hazel at the switch](impostors/switch.jpg)
 
