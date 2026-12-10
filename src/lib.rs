@@ -59,6 +59,7 @@ pub mod headless;
 pub mod height_fog;
 pub mod impostor;
 pub mod ktx;
+pub mod layered;
 pub mod material;
 pub mod mesh;
 mod mesh_pool;

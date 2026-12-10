@@ -1,0 +1,68 @@
+{
+ "schema": "fixture-descriptor-v1",
+ "units": "metre",
+ "up": "+Y",
+ "assets": [
+  {
+   "key": "fixture.kit.stone",
+   "kind": "block",
+   "bounds": {
+    "min": [
+     -0.5,
+     0,
+     -0.5
+    ],
+    "max": [
+     0.5,
+     0,
+     0.5
+    ]
+   }
+  }
+ ],
+ "surface": {
+  "mode": "layered",
+  "material": "fixture-rock-layered",
+  "maskAttribute": "_SURFACE_MASK",
+  "channels": {
+   "r": "soil",
+   "g": "moss",
+   "b": "grass",
+   "a": "cavity"
+  },
+  "library": {
+   "key": "fixture.kit.surface-library",
+   "edge": 2,
+   "projection": "triplanar in object space, metres per repeat as tileMetres",
+   "layers": {
+    "limestone": {
+     "material": "surface.limestone",
+     "tileMetres": 2.7
+    },
+    "moss": {
+     "material": "surface.moss",
+     "tileMetres": 1.6
+    },
+    "soil": {
+     "material": "surface.soil",
+     "tileMetres": 2
+    }
+   }
+  },
+  "blend": "Start from limestone; mix in moss by the weathering's moss factor of G, soil by R and moss by B (grass), then darken toward (0.18, 0.17, 0.16) by the weathering's cavity factor times A, the order of the baked kit's bake source.",
+  "weathering": {
+   "heavy": {
+    "cavity": 1.4,
+    "moss": 0
+   },
+   "light": {
+    "cavity": 0.6,
+    "moss": 0.6
+   },
+   "medium": {
+    "cavity": 1,
+    "moss": 0.25
+   }
+  }
+ }
+}

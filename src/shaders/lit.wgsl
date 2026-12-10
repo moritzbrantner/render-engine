@@ -244,6 +244,21 @@ struct Material {
     // radius; frames per side, 1 for the whole-sphere layout, the depth range (m).
     impostor: vec4<f32>,
     impostor_grid: vec4<f32>,
+    // `MATERIAL_LAYERED` (#393, `layered::uniform`, `sample_material_layered`): the `LAYERED_*` bits
+    // and the mask channels (3 bits per overlay, 0 none, 1–4 R–A; the cavity's at bit 9); per
+    // layer (base first) 1 / metres per tile, roughness and normal strength; per overlay its
+    // threshold start and width and amount, its slope facing and softness and aspect facing and
+    // softness, its aspect direction (world xz); the cavity colour and strength; the triplanar
+    // sharpness and skip.
+    layered_mode: vec4<u32>,
+    layered_tiles: vec4<f32>,
+    layered_roughness: vec4<f32>,
+    layered_normal: vec4<f32>,
+    layered_cover: array<vec4<f32>, 3>,
+    layered_terms: array<vec4<f32>, 3>,
+    layered_aspect: array<vec4<f32>, 3>,
+    layered_cavity: vec4<f32>,
+    layered_projection: vec4<f32>,
 }
 
 const MATERIAL_BASE_COLOR_TEXTURE: u32 = 1u;
@@ -687,6 +702,8 @@ struct VertexOut {
     @location(5) color: vec4<f32>,
     // TEXCOORD_1 (#337).
     @location(6) uv1: vec2<f32>,
+    // A layered surface's masks (#393, `_SURFACE_MASK`): the bytes `wind` reads.
+    @location(7) surface_mask: vec4<f32>,
 }
 
 // Bevy `mesh_normal_local_to_world` and `mesh_tangent_local_to_world`: normalised per vertex
@@ -722,6 +739,7 @@ fn lit_vertex(
     out.instance = index;
     out.uv = in.uv;
     out.uv1 = in.uv1;
+    out.surface_mask = in.wind;
     // The instance's tint (#277) multiplies the vertex colour, as three's `instanceColor`.
     out.color = vec4(in.color.rgb * instance_tint(index), in.color.a);
     if ((material.flags & MATERIAL_WIND_VERTEX_COLOR) != 0u) {
@@ -1354,6 +1372,9 @@ fn sample_material(in: VertexOut) -> MaterialSample {
     if ((material.flags & MATERIAL_SAMPLING) != 0u) {
         return sample_material_sampled(in);
     }
+    if ((material.flags & MATERIAL_LAYERED) != 0u) {
+        return sample_material_layered(in);
+    }
     var m: MaterialSample;
     // Bevy: vertex colour, times the material colour, times the texture, each texture at its UV
     // set (#337).
@@ -1782,6 +1803,266 @@ fn sample_material_sampled(in: VertexOut) -> MaterialSample {
     }
     m.translucency = material.translucency;
     return m;
+}
+
+// ---------------------------------------------------------------- layered surfaces (#393)
+
+// `layered::LayeredSurface`: a base layer and up to three overlays of tiling materials, each laid
+// over the ones before it by its cover (a mask channel through a threshold, times slope and aspect
+// terms), read triplanar in the instance's frame or the world along the projections of #263's
+// world mapping (no UVs, no tangents), then darkened in the cavities. `layered::LayeredSurface::
+// shares` is the CPU reference of the weights; three-lighting's `LIT_LAYERED` computes the same.
+// The layers' textures sit in the material's slots (`world.rs` `material_uniform`): the base
+// layer's colour and normal map in the base colour's and the normal map's, the first overlay's in
+// the emissive's and the metallic-roughness', the second's in the occlusion's and the wear
+// mask's, the third's in the depth map's and the detail normal's. None of the texture flags is
+// set, so no other path reads them.
+const MATERIAL_LAYERED: u32 = 2147483648u;
+const LAYERED_WORLD: u32 = 1u;
+const LAYERED_MASK_TEXTURE: u32 = 2u;
+const LAYERED_OVERLAY: u32 = 4u;
+const LAYERED_NORMAL: u32 = 32u;
+const LAYERED_SLOPE: u32 = 512u;
+const LAYERED_ASPECT: u32 = 4096u;
+const LAYERED_THRESHOLD: u32 = 32768u;
+const LAYERED_CAVITY: u32 = 262144u;
+// Layers with a smaller share are not read.
+const LAYER_SKIP: f32 = 0.002;
+// `layered_mode.z` when every layer is read as itself: 0, 1, 2, 3 in 2 bits each.
+const LAYERS_UNALIASED: u32 = 228u;
+
+// A mask channel (`layered_mode.y`'s 3-bit codes): 1 for none, else R–A.
+fn layer_channel(mask: vec4<f32>, code: u32) -> f32 {
+    if (code == 0u) {
+        return 1.0;
+    }
+    return mask[(code - 1u) & 3u];
+}
+
+// Overlay `k`'s cover at the masks `mask` and the unit world vertex normal `n`
+// (`layered::Cover::weight`).
+fn layer_cover(k: u32, mask: vec4<f32>, n: vec3<f32>) -> f32 {
+    let bits = material.layered_mode.x;
+    var w = layer_channel(mask, (material.layered_mode.y >> (3u * k)) & 7u);
+    let cover = material.layered_cover[k];
+    if ((bits & (LAYERED_THRESHOLD << k)) != 0u) {
+        w = smoothstep(cover.x, cover.x + cover.y, w);
+    }
+    let terms = material.layered_terms[k];
+    if ((bits & (LAYERED_SLOPE << k)) != 0u) {
+        w *= smoothstep(terms.x - terms.y, terms.x + terms.y, n.y);
+    }
+    if ((bits & (LAYERED_ASPECT << k)) != 0u) {
+        let d = material.layered_aspect[k].xy;
+        w *= smoothstep(terms.z - terms.w, terms.z + terms.w, n.x * d.x + n.z * d.y);
+    }
+    return saturate(w * cover.z);
+}
+
+// Each layer's share, base first (`layered::LayeredSurface::shares`): an overlay takes its cover
+// of everything below it.
+fn layer_shares(mask: vec4<f32>, n: vec3<f32>) -> vec4<f32> {
+    let bits = material.layered_mode.x;
+    var shares = vec4(1.0, 0.0, 0.0, 0.0);
+    if ((bits & LAYERED_OVERLAY) != 0u) {
+        let w = layer_cover(0u, mask, n);
+        shares = vec4(shares.x * (1.0 - w), w, 0.0, 0.0);
+    }
+    if ((bits & (LAYERED_OVERLAY << 1u)) != 0u) {
+        let w = layer_cover(1u, mask, n);
+        shares = vec4(shares.xy * (1.0 - w), w, 0.0);
+    }
+    if ((bits & (LAYERED_OVERLAY << 2u)) != 0u) {
+        let w = layer_cover(2u, mask, n);
+        shares = vec4(shares.xyz * (1.0 - w), w);
+    }
+    return shares;
+}
+
+// Where the layers are projected: the fragment in the projection frame (the instance's, through
+// the inverse of its linear part, the normal matrix's transpose; or the world) with its screen
+// derivatives, each projection's weight by the normal in that frame, and the world directions in
+// which each projection's u and v run along the surface.
+struct LayerFrame {
+    p: vec3<f32>,
+    dx: vec3<f32>,
+    dy: vec3<f32>,
+    weights: vec3<f32>,
+    u: array<vec3<f32>, 3>,
+    v: array<vec3<f32>, 3>,
+}
+
+// Called in uniform control flow: it takes screen derivatives.
+fn layer_frame(in: VertexOut, world_normal: vec3<f32>) -> LayerFrame {
+    var f: LayerFrame;
+    var linear = mat3x3<f32>(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
+    var n = world_normal;
+    f.p = in.world;
+    if ((material.layered_mode.x & LAYERED_WORLD) == 0u) {
+        let model = instances[in.instance].world_from_local;
+        linear = linear_part(model);
+        f.p = transpose(instance_normal_matrix(in.instance)) * (in.world - model[3].xyz);
+        n = transpose(linear) * world_normal;
+        n *= inverseSqrt(max(dot(n, n), 1e-20));
+    }
+    f.dx = dpdx(f.p);
+    f.dy = dpdy(f.p);
+    var w = pow(abs(n), vec3(material.layered_projection.x));
+    w /= max(w.x + w.y + w.z, 1e-20);
+    w = select(vec3(0.0), w, w >= vec3(material.layered_projection.y));
+    f.weights = w / max(w.x + w.y + w.z, 1e-20);
+    for (var k = 0u; k < 3u; k++) {
+        let axes = sampling_axes(k);
+        f.u[k] = surface_tangent(linear * axes[0], world_normal);
+        f.v[k] = surface_tangent(linear * axes[1], world_normal);
+    }
+    return f;
+}
+
+// A layer's colour, triplanar at `per_metre` repeats a metre.
+fn layer_color(t: texture_2d<f32>, s: sampler, f: LayerFrame, per_metre: f32) -> vec3<f32> {
+    var c = vec3(0.0);
+    for (var p = 0u; p < 3u; p++) {
+        let w = f.weights[p];
+        if (w <= 0.0) {
+            continue;
+        }
+        c += w * textureSampleGrad(
+            t,
+            s,
+            sampling_project(f.p, p) * per_metre,
+            sampling_project(f.dx, p) * per_metre,
+            sampling_project(f.dy, p) * per_metre,
+        ).rgb;
+    }
+    return c;
+}
+
+// A layer's normal map, triplanar: xyz its slopes in the world along the surface (each
+// projection's u and v; the map's +Y towards decreasing v, glTF's frame, #355), w its normal part.
+// Flat (0, 0, 0, 1) without a map.
+fn layer_normal(
+    t: texture_2d<f32>,
+    s: sampler,
+    f_in: LayerFrame,
+    per_metre: f32,
+    strength: f32,
+    mapped: bool,
+) -> vec4<f32> {
+    if (!mapped) {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    var f = f_in;
+    var acc = vec4(0.0);
+    for (var p = 0u; p < 3u; p++) {
+        let w = f.weights[p];
+        if (w <= 0.0) {
+            continue;
+        }
+        let n = textureSampleGrad(
+            t,
+            s,
+            sampling_project(f.p, p) * per_metre,
+            sampling_project(f.dx, p) * per_metre,
+            sampling_project(f.dy, p) * per_metre,
+        ).rgb * 2.0 - 1.0;
+        acc += w * vec4(strength * (n.x * f.u[p] - n.y * f.v[p]), n.z);
+    }
+    return acc;
+}
+
+// The masks at the fragment: the mesh's `_SURFACE_MASK` or the surface mask texture.
+fn layered_masks(in: VertexOut) -> vec4<f32> {
+    if ((material.layered_mode.x & LAYERED_MASK_TEXTURE) != 0u) {
+        let uv = uv_of(MATERIAL_UV1_SURFACE_MASK, in.uv, in.uv1);
+        return textureSample(surface_mask_texture, surface_mask_sampler, uv);
+    }
+    return in.surface_mask;
+}
+
+// `sample_material` for a layered surface: the layers' colours, roughness and normals blended by
+// their shares, the colour darkened in the cavities, tinted by the vertex colour and the
+// material's base colour. Its normal is world-mapped (`world_mapped_normal`): `Nw` the slopes,
+// `Nt.z` the normal part. Called in uniform control flow.
+fn sample_material_layered(in: VertexOut) -> MaterialSample {
+    let bits = material.layered_mode.x;
+    let n = in.normal * inverseSqrt(max(dot(in.normal, in.normal), 1e-20));
+    let lf = layer_frame(in, n);
+    let mask = layered_masks(in);
+    var shares = layer_shares(mask, n);
+    // A layer the same as an earlier one (the grass overlay that is the moss) is read once:
+    // `layered_mode.z` names, in 2 bits per layer, the layer each is read as.
+    let read_as = material.layered_mode.z;
+    if (read_as != LAYERS_UNALIASED) {
+        for (var k = 1u; k < 4u; k++) {
+            let to = (read_as >> (2u * k)) & 3u;
+            if (to != k) {
+                shares[to] += shares[k];
+                shares[k] = 0.0;
+            }
+        }
+    }
+    let tiles = material.layered_tiles;
+    let strength = material.layered_normal;
+    var color = vec3(0.0);
+    var normal = vec4(0.0);
+    var used = 0.0;
+    if (shares.x > LAYER_SKIP) {
+        color += shares.x * layer_color(base_color_texture, base_color_sampler, lf, tiles.x);
+        normal += shares.x * layer_normal(
+            normal_map_texture, normal_map_sampler, lf, tiles.x, strength.x,
+            (bits & LAYERED_NORMAL) != 0u);
+        used += shares.x;
+    }
+    if (shares.y > LAYER_SKIP) {
+        color += shares.y * layer_color(emissive_texture, emissive_sampler, lf, tiles.y);
+        normal += shares.y * layer_normal(
+            metallic_roughness_texture, metallic_roughness_sampler, lf, tiles.y, strength.y,
+            (bits & (LAYERED_NORMAL << 1u)) != 0u);
+        used += shares.y;
+    }
+    if (shares.z > LAYER_SKIP) {
+        color += shares.z * layer_color(occlusion_texture, occlusion_sampler, lf, tiles.z);
+        normal += shares.z * layer_normal(
+            wear_mask, wear_mask_sampler, lf, tiles.z, strength.z,
+            (bits & (LAYERED_NORMAL << 2u)) != 0u);
+        used += shares.z;
+    }
+    if (shares.w > LAYER_SKIP) {
+        color += shares.w * layer_color(depth_map_texture, depth_map_sampler, lf, tiles.w);
+        normal += shares.w * layer_normal(
+            detail_normal_texture, detail_normal_sampler, lf, tiles.w, strength.w,
+            (bits & (LAYERED_NORMAL << 3u)) != 0u);
+        used += shares.w;
+    }
+    // The skipped layers' shares go to the others.
+    let k = 1.0 / max(used, 1e-6);
+    color *= k;
+    normal *= k;
+    if ((bits & LAYERED_CAVITY) != 0u) {
+        let cavity = saturate(
+            material.layered_cavity.w * layer_channel(mask, (material.layered_mode.y >> 9u) & 7u));
+        color *= mix(vec3(1.0), material.layered_cavity.rgb, cavity);
+    }
+    var m: MaterialSample;
+    m.base_color = in.color * material.base_color * vec4(color, 1.0);
+    m.emissive = material.emissive.rgb;
+    m.metallic = material.metallic;
+    m.perceptual_roughness = dot(shares, material.layered_roughness);
+    m.reflectance = material.reflectance;
+    m.diffuse_occlusion = 1.0;
+    m.world_mapped = true;
+    m.Nw = normal.xyz;
+    m.Nt = vec3(0.0, 0.0, normal.w);
+    m.translucency = material.translucency;
+    return m;
+}
+
+// A layered surface's shading normal (the SSAO prepass's, without surface detail), as `shade`.
+fn layered_normal(in: VertexOut, is_front: bool) -> vec3<f32> {
+    let m = sample_material_layered(in);
+    let facing = facing_normal(in, is_front, true);
+    return normalize(m.Nw + m.Nt.z * facing.normal);
 }
 
 // ---------------------------------------------------------------- wear (#215)
@@ -2866,6 +3147,9 @@ fn cutout_alpha(in: VertexOut) -> f32 {
 // materials flip it on back faces and apply their normal map like `shade`, but do not
 // renormalise an unmapped one; unlit ones write the vertex normal.
 fn prepass_normal(in: VertexOut, is_front: bool) -> vec4<f32> {
+    if ((material.flags & (MATERIAL_LAYERED | MATERIAL_UNLIT)) == MATERIAL_LAYERED) {
+        return vec4(layered_normal(in, is_front) * 0.5 + vec3(0.5), 1.0);
+    }
     if ((material.flags & (MATERIAL_SAMPLING | MATERIAL_UNLIT)) == MATERIAL_SAMPLING) {
         return vec4(sampled_normal(in, is_front) * 0.5 + vec3(0.5), 1.0);
     }
@@ -3054,7 +3338,8 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
         color = m.base_color;
     } else {
         var N = normalize(world_normal);
-        if (world_mapped_normal(m) && (material.flags & MATERIAL_NORMAL_MAP) != 0u) {
+        if (world_mapped_normal(m) && (material.flags & (MATERIAL_NORMAL_MAP | MATERIAL_LAYERED)) != 0u) {
+            // A world-mapped normal map (#263) or a layered surface's layers (#393).
             N = normalize(m.Nw + m.Nt.z * world_normal);
         } else if (object_mapped) {
             N = object_space_normal(in, facing, m.Nt);

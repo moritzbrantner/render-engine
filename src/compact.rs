@@ -22,8 +22,8 @@ use glam::{DVec3, Mat4, Vec3};
 pub enum CompactError {
     /// The quantum is not positive and finite.
     Quantum,
-    /// The mesh has UVs (either set), tangents, wind weights or a skin, which compact vertices
-    /// drop; or its normals or colours are not one per position.
+    /// The mesh has UVs (either set), tangents, wind weights, surface masks or a skin, which
+    /// compact vertices drop; or its normals or colours are not one per position.
     Attributes,
     /// The mesh spans more than 65 535 quanta along `axis` (0 x, 1 y, 2 z).
     Extent { axis: usize },
@@ -36,7 +36,7 @@ impl std::fmt::Display for CompactError {
             Self::Attributes => write!(
                 f,
                 "compact vertices hold positions, normals and colours only: no UVs, tangents, wind \
-                 weights or skin"
+                 weights, surface masks or skin"
             ),
             Self::Extent { axis } => write!(
                 f,
@@ -76,6 +76,7 @@ pub(crate) fn encode(mesh: &MeshData, quantum: f32) -> Result<Encoded, CompactEr
         || !mesh.uvs_1.is_empty()
         || !mesh.tangents.is_empty()
         || !mesh.wind.is_empty()
+        || !mesh.surface_mask.is_empty()
         || !mesh.joints.is_empty()
         || !mesh.weights.is_empty()
         || mesh.normals.len() != n

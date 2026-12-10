@@ -768,8 +768,8 @@ pub(crate) fn motion_source(source: &str) -> String {
     let mut s = source.to_owned();
     for (from, to) in [
         (
-            "    // TEXCOORD_1 (#337).\n    @location(6) uv1: vec2<f32>,\n}",
-            "    // TEXCOORD_1 (#337).\n    @location(6) uv1: vec2<f32>,\n    // The frame before's (#356).\n    @location(7) previous_world: vec3<f32>,\n}",
+            "    @location(7) surface_mask: vec4<f32>,\n}",
+            "    @location(7) surface_mask: vec4<f32>,\n    // The frame before's (#356).\n    @location(8) previous_world: vec3<f32>,\n}",
         ),
         (
             "@vertex\nfn lit_vs(in: VertexIn) -> VertexOut {",
