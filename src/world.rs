@@ -1014,10 +1014,13 @@ impl World {
         self.work.instance_edits += 1;
     }
 
-    /// Every retained-instance slot (`None` where removed) with the tick of its last edit.
-    pub(crate) fn instance_slots(&self) -> impl Iterator<Item = (Option<&Instance>, u64)> {
+    /// Every retained-instance slot (`None` where removed) with its instance's generation (a
+    /// reused slot's next occupant has another, #398) and the tick of the slot's last edit.
+    pub(crate) fn instance_slots(&self) -> impl Iterator<Item = (Option<(&Instance, u32)>, u64)> {
         self.instances
-            .slots()
+            .slots
+            .iter()
+            .map(|(generation, t)| t.as_ref().map(|t| (t, *generation)))
             .zip(self.instance_ticks.iter().copied())
     }
 

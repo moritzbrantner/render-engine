@@ -12,6 +12,7 @@ use super::{
 use crate::world::SkinId;
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The motion vectors' format (Bevy's `MOTION_VECTOR_PREPASS_FORMAT`).
 pub(crate) const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
@@ -219,6 +220,13 @@ pub(super) struct TemporalState {
     moved: Vec<u32>,
     /// Each skin's palette as the frame before drew it.
     palettes: HashMap<SkinId, Vec<Mat4>>,
+    /// The listed rows written last frame (first and end).
+    listed_rows: (u32, u32),
+    /// The world (its id) the frame before drew (#398).
+    world: Option<u64>,
+    /// Whether the frame last prepared was encoded (#398; set by `encode`, which reads the
+    /// viewport shared).
+    encoded: AtomicBool,
     uniform: wgpu::Buffer,
     sharpen_uniform: wgpu::Buffer,
     /// The resolve's groups by parity and the sharpening's, built with the targets.
@@ -254,6 +262,9 @@ impl TemporalState {
             previous_rows: Growable::new(device, "previous instances", wgpu::BufferUsages::STORAGE),
             moved: Vec::new(),
             palettes: HashMap::new(),
+            listed_rows: (0, 0),
+            world: None,
+            encoded: AtomicBool::new(false),
             uniform: uniform("taa", std::mem::size_of::<TaaUniform>() as u64),
             sharpen_uniform: uniform("taa sharpening", 16),
             groups: None,
@@ -278,18 +289,33 @@ impl TemporalState {
         jitter(self.frame)
     }
 
-    /// Fills the frame uniform's temporal fields for this frame, seen through
-    /// `unjittered_clip_from_world` from `eye` at `time`.
+    /// Fills the frame uniform's temporal fields for this frame of `world` (its id), seen
+    /// through `unjittered_clip_from_world` from `eye` at `time`.
+    ///
+    /// The frame before is the one last prepared and encoded (#398): the history starts over,
+    /// as at a camera cut, on the first frame, after a reset, on another world (whose
+    /// instances and skins have nothing to do with this one's), and after a frame prepared but
+    /// never encoded (the history holds an older frame than the one the motion would be
+    /// measured from). A frame that starts over has no motion of its own: the camera, the
+    /// instances, the skins and the wind stand still in it.
     pub(super) fn begin_frame(
         &mut self,
         frame: &mut super::gpu::FrameUniform,
+        world: u64,
         unjittered_clip_from_world: Mat4,
         eye: Vec3,
         time: f32,
     ) {
-        self.reset = self.reset_next || self.previous.is_none();
+        let skipped = !self.encoded.swap(false, Ordering::Relaxed);
+        self.reset =
+            self.reset_next || self.previous.is_none() || self.world != Some(world) || skipped;
         self.reset_next = false;
+        self.world = Some(world);
         self.parity = (self.frame % 2) as usize;
+        if self.reset {
+            self.previous = None;
+            self.palettes.clear();
+        }
         let (previous_clip, previous_eye, previous_time) =
             self.previous
                 .unwrap_or((unjittered_clip_from_world, eye, time));
@@ -312,8 +338,12 @@ impl TemporalState {
     /// `first_listed` on (`listed`, each its matrix the frame before or `None` where it stood
     /// still); and appends to `joints`, this frame's joint buffer, the frame before's palettes
     /// of its skins at their `offsets` from its end (`motion.wgsl` reads them from the frame
-    /// uniform's `previous_eye.w` on), `palette` giving a skin's matrices now. Returns whether
-    /// the rows' buffer was replaced (the frame group binds it).
+    /// uniform's `previous_eye.w` on), `palette` giving a skin's matrices now. A skin is known
+    /// by its generational handle, so a new skin in a removed one's slot starts still (#398).
+    /// Rows written last frame that are retained rows now and did not move (a moved row's
+    /// next frame, the listed rows the retained ones grew over) are zeroed; on a frame that
+    /// starts over nothing moves. Returns whether the rows' buffer was replaced (the frame
+    /// group binds it).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn write_previous(
         &mut self,
@@ -333,33 +363,49 @@ impl TemporalState {
             .reserve(device, u64::from(rows.max(1)) * ROW);
         let buffer = &self.previous_rows.buffer;
         let zero = [0u8; ROW as usize];
+        let still = self.reset;
         if !replaced {
-            // Rows written last frame stood still since, unless they moved again.
+            // Rows written last frame stood still since; those that moved again are written
+            // over below (the queue keeps the writes' order).
             for &slot in &self.moved {
-                if slot < first_listed && !moved.iter().any(|(s, _)| *s == slot) {
+                if slot < first_listed {
                     queue.write_buffer(buffer, u64::from(slot) * ROW, &zero);
                 }
             }
+            // Listed rows last frame that the retained rows grew over.
+            let (start, end) = self.listed_rows;
+            let end = end.min(first_listed);
+            if start < end {
+                let bytes = vec![0u8; ((end - start) as u64 * ROW) as usize];
+                queue.write_buffer(buffer, u64::from(start) * ROW, &bytes);
+            }
         }
         self.moved.clear();
-        for &(slot, before) in moved {
-            queue.write_buffer(buffer, u64::from(slot) * ROW, bytemuck::bytes_of(&before));
-            self.moved.push(slot);
+        if !still {
+            for &(slot, before) in moved {
+                queue.write_buffer(buffer, u64::from(slot) * ROW, bytemuck::bytes_of(&before));
+                self.moved.push(slot);
+            }
         }
         if !listed.is_empty() {
-            let data: Vec<Mat4> = listed.iter().map(|m| m.unwrap_or(Mat4::ZERO)).collect();
+            let data: Vec<Mat4> = listed
+                .iter()
+                .map(|m| m.filter(|_| !still).unwrap_or(Mat4::ZERO))
+                .collect();
             queue.write_buffer(
                 buffer,
                 u64::from(first_listed) * ROW,
                 bytemuck::cast_slice(&data),
             );
         }
+        self.listed_rows = (first_listed, first_listed + listed.len() as u32);
 
         let base = joints.len();
         joints.extend_from_within(..);
         let mut palettes = HashMap::with_capacity(offsets.len());
         for (&skin, &offset) in offsets {
             let now = palette(skin);
+            // Cleared when the frame starts over (`begin_frame`).
             let before = self.palettes.get(&skin).unwrap_or(&now);
             let at = base + offset as usize;
             if before.len() == now.len() {
@@ -485,6 +531,7 @@ impl TemporalState {
         work: &mut super::EncodeWork,
     ) {
         let t = targets.taa.as_ref().expect("temporal targets with TAA");
+        self.encoded.store(true, Ordering::Relaxed);
         if !self.resolving {
             // Its pipelines still compiling in the background (#371): the main pass's frame as
             // it is, and empty passes for the timestamps a timer expects of the resolve's.
@@ -879,9 +926,9 @@ mod gpu_tests {
     };
     use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 
-    const SIZE: (u32, u32) = (64, 48);
+    pub(super) const SIZE: (u32, u32) = (64, 48);
 
-    fn scene(eye: Vec3, time: f32) -> Scene {
+    pub(super) fn scene(eye: Vec3, time: f32) -> Scene {
         Scene {
             camera: Camera {
                 eye,
@@ -910,7 +957,7 @@ mod gpu_tests {
         }
     }
 
-    fn instance(mesh: MeshId, material: MaterialId, world_from_local: Mat4) -> Instance {
+    pub(super) fn instance(mesh: MeshId, material: MaterialId, world_from_local: Mat4) -> Instance {
         Instance {
             mesh,
             material,
@@ -923,12 +970,12 @@ mod gpu_tests {
     }
 
     /// A quad facing the camera (+z), `size` metres square, its bottom edge at `y`.
-    fn facing(at: Vec3) -> Mat4 {
+    pub(super) fn facing(at: Vec3) -> Mat4 {
         Mat4::from_rotation_translation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2), at)
     }
 
     /// The motion vector at the centre pixel of the last frame `viewport` drew.
-    fn centre_motion(gpu: &Headless, viewport: &Viewport) -> Vec2 {
+    pub(super) fn centre_motion(gpu: &Headless, viewport: &Viewport) -> Vec2 {
         let t = viewport.targets.taa.as_ref().expect("TAA on");
         let texture = t.motion_view.texture();
         let (width, height) = (texture.width(), texture.height());
@@ -972,7 +1019,7 @@ mod gpu_tests {
 
     /// Bevy's motion vector of a point moving from `before` to `now` (world) seen from `eye`
     /// then and `eye_now` now (looking down −z), in UV units.
-    fn expected(before: Vec3, now: Vec3, eye_before: Vec3, eye_now: Vec3) -> Vec2 {
+    pub(super) fn expected(before: Vec3, now: Vec3, eye_before: Vec3, eye_now: Vec3) -> Vec2 {
         let ndc = |p: Vec3, eye: Vec3| {
             let clip = super::super::projection::perspective_infinite_reverse(
                 50f32.to_radians(),
@@ -1234,5 +1281,231 @@ mod gpu_tests {
             close(got, want, 0.03) && !close(got, flat, 0.1),
             "{got} against the relief's {want}, the surface's {flat}"
         );
+    }
+}
+
+/// Temporal identity (#398): motion only where the same instance or skin moved within one
+/// world between two frames prepared and encoded in turn; read from the motion vectors.
+#[cfg(test)]
+mod identity_tests {
+    use super::super::{Msaa, TemporalAntiAliasing, Viewport};
+    use crate::{
+        headless::Headless,
+        material::StandardMaterial,
+        mesh::{MeshData, Shape},
+        world::{Instance, MaterialId, MeshId, World},
+    };
+    use glam::{Mat4, Vec2, Vec3, Vec4};
+
+    use super::gpu_tests::{SIZE, centre_motion, expected, facing, instance, scene};
+
+    struct Content {
+        quad: MeshId,
+        skinned: MeshId,
+        material: MaterialId,
+    }
+
+    fn content(world: &mut World) -> Content {
+        let quad = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(2.0))));
+        let mut skinned = MeshData::shape(Shape::Plane(Vec2::splat(2.0)));
+        skinned.joints = vec![[1, 0, 0, 0]; skinned.positions.len()];
+        skinned.weights = vec![Vec4::X; skinned.positions.len()];
+        let skinned = world.add_mesh(&skinned);
+        let material = world.add_material(&StandardMaterial::default());
+        Content {
+            quad,
+            skinned,
+            material,
+        }
+    }
+
+    /// A skin moving its quad `x` metres sideways.
+    fn pose(x: f32) -> [Mat4; 2] {
+        [Mat4::IDENTITY, Mat4::from_translation(Vec3::X * x)]
+    }
+
+    const EYE: Vec3 = Vec3::new(0.0, 0.0, 5.0);
+    const A: Vec3 = Vec3::new(-0.05, 0.0, 0.0);
+    const B: Vec3 = Vec3::new(0.1, 0.03, 0.0);
+
+    fn still(gpu: &Headless, v: &Viewport, what: &str) {
+        let got = centre_motion(gpu, v);
+        assert!(got.length() < 1e-4, "{what}: {got}, not still");
+    }
+
+    fn moved(gpu: &Headless, v: &Viewport, want: Vec2, what: &str) {
+        let got = centre_motion(gpu, v);
+        assert!(
+            (got - want).length() <= 0.05 * want.length(),
+            "{what}: {got} against {want}"
+        );
+    }
+
+    fn setup() -> Option<(Headless, World, Content)> {
+        let Ok(gpu) = Headless::new() else {
+            eprintln!("skipped: no wgpu adapter");
+            return None;
+        };
+        let mut world = World::new(gpu.renderer());
+        let c = content(&mut world);
+        Some((gpu, world, c))
+    }
+
+    fn viewport(gpu: &Headless) -> Viewport {
+        let renderer = gpu.renderer();
+        let mut v = Viewport::new(renderer, SIZE.0, SIZE.1);
+        v.set_msaa(renderer, Msaa::Off);
+        v.set_temporal_anti_aliasing(renderer, Some(TemporalAntiAliasing::DEFAULT));
+        v
+    }
+
+    /// A retained instance removed and another added in its slot before the next frame is born
+    /// still; ordinary moves after it follow the instance, frame after frame.
+    #[test]
+    fn a_reused_instance_slot_is_born_still() {
+        let Some((gpu, mut world, c)) = setup() else {
+            return;
+        };
+        let s = scene(EYE, 0.0);
+        let mut v = viewport(&gpu);
+        let old = world.add_instance(instance(c.quad, c.material, facing(A)));
+        gpu.render(&mut v, &world, &s, &[]).unwrap();
+        world.remove_instance(old);
+        let new = world.add_instance(instance(c.quad, c.material, facing(B)));
+        gpu.render(&mut v, &world, &s, &[]).unwrap();
+        still(&gpu, &v, "a new instance in a reused slot");
+        world.set_instance(new, instance(c.quad, c.material, facing(A)));
+        gpu.render(&mut v, &world, &s, &[]).unwrap();
+        moved(&gpu, &v, expected(B, A, EYE, EYE), "its first move");
+        world.set_instance(new, instance(c.quad, c.material, facing(B)));
+        gpu.render(&mut v, &world, &s, &[]).unwrap();
+        moved(&gpu, &v, expected(A, B, EYE, EYE), "its next move");
+        gpu.render(&mut v, &world, &s, &[]).unwrap();
+        still(&gpu, &v, "at rest");
+    }
+
+    /// A skin added in a removed skin's slot with as many joints does not take its pose.
+    #[test]
+    fn a_reused_skin_slot_is_born_still() {
+        let Some((gpu, mut world, c)) = setup() else {
+            return;
+        };
+        let s = scene(EYE, 0.0);
+        let mut v = viewport(&gpu);
+        let old = world.add_skin(&pose(-0.1));
+        let posed = |skin| Instance {
+            skin: Some(skin),
+            ..instance(c.skinned, c.material, facing(Vec3::ZERO))
+        };
+        gpu.render(&mut v, &world, &s, &[posed(old)]).unwrap();
+        world.remove_skin(old);
+        let new = world.add_skin(&pose(0.1));
+        gpu.render(&mut v, &world, &s, &[posed(new)]).unwrap();
+        still(&gpu, &v, "a new skin in a reused slot");
+        world.set_skin(new, &pose(-0.1));
+        gpu.render(&mut v, &world, &s, &[posed(new)]).unwrap();
+        let want = expected(Vec3::X * 0.1, Vec3::X * -0.1, EYE, EYE);
+        moved(&gpu, &v, want, "the same skin posed again");
+    }
+
+    /// Another world's instances and skins, in the same slots, share nothing with the first's,
+    /// and the camera's move between them is a cut.
+    #[test]
+    fn another_world_starts_over() {
+        let Some((gpu, mut first, c)) = setup() else {
+            return;
+        };
+        let mut second = World::new(gpu.renderer());
+        let d = content(&mut second);
+        let mut v = viewport(&gpu);
+        first.add_instance(instance(c.quad, c.material, facing(A)));
+        let skin = first.add_skin(&pose(-0.1));
+        let skinned = Instance {
+            skin: Some(skin),
+            ..instance(c.skinned, c.material, facing(Vec3::ZERO))
+        };
+        gpu.render(&mut v, &first, &scene(EYE, 0.0), &[skinned])
+            .unwrap();
+        // Colliding handles: slot 0 of each.
+        second.add_instance(instance(d.quad, d.material, facing(B)));
+        let skin = second.add_skin(&pose(0.1));
+        let eye = EYE + Vec3::new(0.08, -0.04, 0.0);
+        gpu.render(&mut v, &second, &scene(eye, 0.0), &[]).unwrap();
+        still(&gpu, &v, "a retained instance of another world");
+        let skinned = Instance {
+            skin: Some(skin),
+            ..instance(d.skinned, d.material, facing(Vec3::ZERO))
+        };
+        gpu.render(&mut v, &first, &scene(EYE, 0.0), &[]).unwrap();
+        gpu.render(&mut v, &second, &scene(EYE, 0.0), &[skinned])
+            .unwrap();
+        still(&gpu, &v, "a skin of another world");
+    }
+
+    /// A camera cut draws no motion, and the history then follows the camera again.
+    #[test]
+    fn a_cut_draws_no_motion() {
+        let Some((gpu, mut world, c)) = setup() else {
+            return;
+        };
+        world.add_instance(instance(c.quad, c.material, facing(Vec3::ZERO)));
+        let mut v = viewport(&gpu);
+        let eye = EYE + Vec3::new(0.08, -0.04, 0.0);
+        gpu.render(&mut v, &world, &scene(EYE, 0.0), &[]).unwrap();
+        v.reset_temporal_history();
+        gpu.render(&mut v, &world, &scene(eye, 0.0), &[]).unwrap();
+        still(&gpu, &v, "the frame after a cut");
+        gpu.render(&mut v, &world, &scene(EYE, 0.0), &[]).unwrap();
+        moved(
+            &gpu,
+            &v,
+            expected(Vec3::ZERO, Vec3::ZERO, eye, EYE),
+            "the frame after that",
+        );
+    }
+
+    /// A frame prepared but not encoded is not the frame before the next one: the history
+    /// starts over.
+    #[test]
+    fn a_frame_not_encoded_starts_over() {
+        let Some((gpu, mut world, c)) = setup() else {
+            return;
+        };
+        world.add_instance(instance(c.quad, c.material, facing(Vec3::ZERO)));
+        let mut v = viewport(&gpu);
+        let eye = EYE + Vec3::new(0.08, -0.04, 0.0);
+        gpu.render(&mut v, &world, &scene(EYE, 0.0), &[]).unwrap();
+        gpu.renderer()
+            .prepare(&mut v, &world, &scene(eye, 0.0), &[]);
+        gpu.render(&mut v, &world, &scene(EYE, 0.0), &[]).unwrap();
+        still(&gpu, &v, "after a frame not encoded");
+    }
+
+    /// The listed rows of the frame before that retained rows now take hold no history for
+    /// the retained instances.
+    #[test]
+    fn retained_rows_over_listed_ones_start_still() {
+        let Some((gpu, mut world, c)) = setup() else {
+            return;
+        };
+        let s = scene(EYE, 0.0);
+        let mut v = viewport(&gpu);
+        let listed = Instance {
+            previous_world_from_local: Some(facing(A)),
+            ..instance(c.quad, c.material, facing(B))
+        };
+        // The first frame starts the history: nothing moves in it.
+        gpu.render(
+            &mut v,
+            &world,
+            &s,
+            &[instance(c.quad, c.material, facing(A))],
+        )
+        .unwrap();
+        gpu.render(&mut v, &world, &s, &[listed]).unwrap();
+        moved(&gpu, &v, expected(A, B, EYE, EYE), "the listed instance");
+        world.add_instance(instance(c.quad, c.material, facing(B)));
+        gpu.render(&mut v, &world, &s, &[]).unwrap();
+        still(&gpu, &v, "a retained instance in a listed row");
     }
 }

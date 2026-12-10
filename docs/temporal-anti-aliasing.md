@@ -74,6 +74,15 @@ resolve, so it averages their per-pixel offsets too.
 `Viewport::reset_temporal_history()` starts the history over at a camera cut (Bevy's
 `TemporalAntiAliasing::reset`); turning TAA on, a resize, a render scale or MSAA change do it too.
 
+Temporal identity (#398): the frame before is the one last prepared *and encoded*. The history
+also starts over when the viewport is given another world (its handles may collide with the
+last one's) and after a frame prepared but not encoded. A frame that starts over draws no motion:
+the camera, instances, skins and wind stand still in it. A retained instance moves only when its
+own transform is edited; a new instance in a removed one's slot, or a new skin in a removed
+skin's, has another generation (#397) and starts still, and an edit of a mesh or material alone
+moves nothing. Listed rows of the frame before that retained rows grow over are cleared. The
+work stays proportional to the rows that changed.
+
 ## How it fits with the rest
 
 - **MSAA.** `Viewport::set_msaa` (Bevy's `Msaa`) is per viewport: `Sample4` (the default) or
@@ -116,7 +125,10 @@ resolve, so it averages their per-pixel offsets too.
 - `renderer::taa`'s GPU test reads the motion vectors back: a listed instance from its previous
   matrix, a retained one after `World::set_instance`, a skinned one after `World::set_skin`, the
   camera's own motion and the wind between two times each match Bevy's formula, and each is 0 the
-  frame it stands still.
+  frame it stands still. `renderer::taa::identity_tests` read them for a retained slot reused
+  before the next frame, a skin slot reused with as many joints, another world with colliding
+  handles, a camera cut, a frame not encoded and retained rows over the frame before's listed
+  ones: each starts still, and moves after it follow the instance frame after frame.
 - The grass's placement keeps the CPU reference's blades with the bend refactored for the previous
   tilt (`tests/grass.rs`).
 

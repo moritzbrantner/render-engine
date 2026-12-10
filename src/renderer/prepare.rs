@@ -116,6 +116,7 @@ impl Renderer {
         if let Some(t) = &mut viewport.taa {
             t.begin_frame(
                 &mut frame,
+                world.id(),
                 unjittered_clip_from_view * view_from_world,
                 cam.eye,
                 scene.time,
