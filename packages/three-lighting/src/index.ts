@@ -311,6 +311,16 @@ export interface SpecularAntiAliasing {
 }
 
 /**
+ * More use of a material's baked occlusion map (render-engine `BakedOcclusion`, #373): direct
+ * light darkened in its cavities by the light's angle (micro-shadowing), and the environment's
+ * specular light occluded by it too. Both by default.
+ */
+export interface BakedOcclusion {
+  microShadowing: boolean;
+  specularOcclusion: boolean;
+}
+
+/**
  * Bevy `AlphaMode`. 'alphaToCoverage' (#276): the alpha, sharpened around 0.5, sets the coverage
  * of the multisampled main pass (`Lighting`'s target has 4 samples); shadows cut out at 0.05.
  */
@@ -436,6 +446,12 @@ export interface LitMaterialParameters {
    * default.
    */
   specularAntiAliasing?: boolean | Partial<SpecularAntiAliasing> | null;
+  /**
+   * More use of `occlusionTexture` (render-engine `BakedOcclusion`, #373): micro-shadowing of
+   * direct light and occlusion of the environment's specular light by the map, for opaque stone,
+   * timber and ground. `true` for both; none by default, and none without an occlusion map.
+   */
+  bakedOcclusion?: boolean | Partial<BakedOcclusion> | null;
   /**
    * Per-instance dither fade (render-engine `Appearance::fade`, #277): reads the geometry's
    * `instanceFade` attribute (an `InstancedBufferAttribute` of one float per instance, −1..=1; 1
@@ -1140,6 +1156,29 @@ export function textureFromData({ width, height, srgb, levels, sampler = DEFAULT
 /** Geometric specular anti-aliasing's defaults (render-engine `SpecularAntiAliasing::default`, #264). */
 export const SPECULAR_AA_DEFAULTS: Readonly<SpecularAntiAliasing> = Object.freeze({ variance: 0.03, threshold: 0.05 });
 
+/** Baked occlusion's defaults (render-engine `BakedOcclusion::default`, #373): both terms. */
+export const BAKED_OCCLUSION_DEFAULTS: Readonly<BakedOcclusion> = Object.freeze({ microShadowing: true, specularOcclusion: true });
+
+/**
+ * The share of a direct light that reaches a fragment whose occlusion map reads `occlusion`, lit
+ * at `nDotL` (render-engine `BakedOcclusion::micro_shadowing`, #373): 1 where the map reads 1
+ * or the light falls along the normal, `nDotL²` in a fully occluded cavity.
+ */
+export function microShadowing(nDotL: number, occlusion: number): number {
+  if (!(occlusion < 1)) return 1;
+  const m = Math.min(Math.max(nDotL / Math.sqrt(1 - Math.max(occlusion, 0)), 0), 1);
+  return m * m;
+}
+
+/**
+ * The share of the environment's specular light that reaches a fragment with ambient `visibility`,
+ * viewed at `nDotV`, at GGX `roughness` (render-engine `BakedOcclusion::specular_occlusion`,
+ * #373; Lagarde and de Rousiers 2014): in [0, 1], 1 where `visibility` is 1.
+ */
+export function bakedSpecularOcclusion(nDotV: number, visibility: number, roughness: number): number {
+  return Math.min(Math.max((nDotV + visibility) ** 2 ** (-16 * roughness - 1) - 1 + visibility, 0), 1);
+}
+
 /** LitMaterial translucency's defaults (render-engine `Translucency::default`, #274). */
 export const TRANSLUCENCY_DEFAULTS: Readonly<Translucency> = Object.freeze({ diffuseTransmission: 0.4, thickness: 0.005, forwardScatter: 0, forwardScatterExponent: 8 });
 /** Foliage under a low sun (render-engine `Translucency::FOLIAGE`). */
@@ -1235,6 +1274,8 @@ export class LitMaterial extends ShaderMaterial {
   declare readonly sampling: ResolvedSampling | null;
   /** The specular anti-aliasing parameters, or null without it. */
   declare readonly specularAntiAliasing: SpecularAntiAliasing | null;
+  /** The resolved baked occlusion (#373), or null without it (or without an occlusion map). */
+  declare readonly bakedOcclusion: Readonly<BakedOcclusion> | null;
   /** Whether it reads the per-instance `instanceFade` attribute. */
   declare readonly instanceFade: boolean;
   /** The resolved wind response, or null. */
@@ -1287,6 +1328,7 @@ export class LitMaterial extends ShaderMaterial {
     wear = null,
     sampling = null,
     specularAntiAliasing = null,
+    bakedOcclusion = null,
     instanceFade = false,
     wind = null,
     translucency = null,
@@ -1347,6 +1389,11 @@ export class LitMaterial extends ShaderMaterial {
     // Geometric specular anti-aliasing (#264): `true` for the defaults, or { variance, threshold }.
     const specularAa = specularAntiAliasing ? { ...SPECULAR_AA_DEFAULTS, ...(specularAntiAliasing === true ? {} : specularAntiAliasing) } : null;
     if (specularAa) defines.LIT_SPECULAR_AA = '';
+    // Baked occlusion (#373): `true` for both terms, or { microShadowing, specularOcclusion };
+    // lit materials with an occlusion map only.
+    const baked = bakedOcclusion && occlusionTexture && !unlit ? Object.freeze({ ...BAKED_OCCLUSION_DEFAULTS, ...(bakedOcclusion === true ? {} : bakedOcclusion) }) : null;
+    if (baked?.microShadowing) defines.LIT_MICRO_SHADOWING = '';
+    if (baked?.specularOcclusion) defines.LIT_BAKED_SPECULAR_OCCLUSION = '';
     // Per-instance dither fade (#277): the geometry's `instanceFade` attribute.
     if (instanceFade) defines.LIT_INSTANCE_FADE = '';
     // Foliage translucency (#274): `true` for the defaults, or { diffuseTransmission, thickness,
@@ -1453,6 +1500,7 @@ export class LitMaterial extends ShaderMaterial {
     this.wearKind = wear ? wear.kind : null;
     this.sampling = sampled;
     this.specularAntiAliasing = specularAa;
+    this.bakedOcclusion = baked && (baked.microShadowing || baked.specularOcclusion) ? baked : null;
     this.wind = plant;
     this.translucency = translucent;
     this.cardFade = cardFaded;

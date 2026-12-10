@@ -267,6 +267,10 @@ fn uv_of(slot: u32, uv: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
 }
 // `material::FoliageVolume` (#342): leaves shade as their crown's volume.
 const MATERIAL_FOLIAGE_VOLUME: u32 = 67108864u;
+// `material::BakedOcclusion` (#373, `baked_occlusion`): micro-shadowing and specular occlusion from
+// the occlusion map (with `MATERIAL_OCCLUSION_TEXTURE`).
+const MATERIAL_MICRO_SHADOWING: u32 = 268435456u;
+const MATERIAL_BAKED_SPECULAR_OCCLUSION: u32 = 536870912u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
@@ -924,6 +928,9 @@ struct Surface {
     diffuse_color: vec3<f32>,
     F0: vec3<f32>,
     f_ab: vec2<f32>,
+    // The cavity's aperture for micro-shadowing (#373, `micro_shadowing`): 0, as zero-initialised,
+    // for none.
+    micro_aperture: f32,
 }
 
 // Bevy `point_light` (no clearcoat, anisotropy or light textures): Karis's representative-point
@@ -974,6 +981,15 @@ fn point_light(light: Light, s: Surface) -> vec3<f32> {
 
     let color_times_NdotL = diffuse * NdotL + specular_light * NdotL_spec;
     return color_times_NdotL * light.color_inverse_square_range.rgb * range_attenuation;
+}
+
+// Micro-shadowing of a point or spot light (#373, `micro_shadowing`) towards its centre; 1 without
+// it. Applied with the light's shadow, outside `point_light`, which stays Bevy's as it was.
+fn local_micro_shadowing(light: Light, s: Surface) -> f32 {
+    if (s.micro_aperture <= 0.0) {
+        return 1.0;
+    }
+    return micro_shadowing(dot(s.N, normalize(light.position_radius.xyz - s.P)), s.micro_aperture);
 }
 
 // The spot axis, rebuilt from x, z and the sign of y like Bevy.
@@ -1239,6 +1255,11 @@ struct MaterialSample {
     volume: vec4<f32>,
     volume_normal: vec3<f32>,
     volume_sheen: vec4<f32>,
+    // Baked occlusion (#373, `baked_occlusion`): the cavity's aperture for micro-shadowing (0 for
+    // none), and whether the occlusion map occludes the environment's specular light too.
+    // Zero-initialised: neither.
+    micro_aperture: f32,
+    baked_specular_occlusion: bool,
 }
 
 // How far, relative to its depth, a reprojected fragment may lie from the depth the occlusion was
@@ -1266,6 +1287,25 @@ fn screen_space_occlusion(m: ptr<function, MaterialSample>, in: VertexOut) {
             }
         }
     }
+}
+
+// Baked occlusion (#373, `material::BakedOcclusion`): what the occlusion map does beyond Bevy's.
+// Called before `lit_radiance` for lit materials with an occlusion map.
+fn baked_occlusion(m: ptr<function, MaterialSample>) {
+    let ao = (*m).diffuse_occlusion;
+    if ((material.flags & MATERIAL_MICRO_SHADOWING) != 0u && ao < 1.0) {
+        (*m).micro_aperture = inverseSqrt(1.0 - max(ao, 0.0));
+    }
+    (*m).baked_specular_occlusion = (material.flags & MATERIAL_BAKED_SPECULAR_OCCLUSION) != 0u;
+}
+
+// Micro-shadowing (#373; Chan 2018, "Material Advances in Call of Duty: WWII", Filament's
+// `computeMicroShadowing`): a cavity of the occlusion map is a cone open to the sky with
+// `aperture` = 1 / √(1 − occlusion); a direct light at `NdotL` outside it is shadowed. 1 along
+// the normal, `NdotL`² in a fully occluded cavity.
+fn micro_shadowing(NdotL: f32, aperture: f32) -> f32 {
+    let m = saturate(NdotL * aperture);
+    return m * m;
 }
 
 // Bevy `ssao_multibounce`: single-bounce visibility to multi-bounce occlusion of the base colour
@@ -2556,6 +2596,9 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
         if ((material.flags & MATERIAL_SPECULAR_AA) != 0u) {
             shaded.perceptual_roughness = specular_anti_aliasing_roughness(m.perceptual_roughness, N);
         }
+        if ((material.flags & (MATERIAL_MICRO_SHADOWING | MATERIAL_BAKED_SPECULAR_OCCLUSION)) != 0u) {
+            baked_occlusion(&shaded);
+        }
         // Emissive light is scaled by alpha and exposed like the rest (Bevy, `emissive.a` = 1).
         let emissive = m.emissive * m.base_color.a * mix(1.0, frame.flags.x, material.emissive.a);
         color = vec4(lit_radiance(in, world_normal, N, shaded) + emissive, m.base_color.a);
@@ -2724,6 +2767,7 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
     surface.diffuse_color = diffuse_color;
     surface.F0 = F0;
     surface.f_ab = f_ab;
+    surface.micro_aperture = m.micro_aperture;
     // Bevy's diffuse transmission (#274): a second Lambertian lobe facing away, `thickness`
     // behind the surface, lit by every light (shadowed from there, Bevy's
     // `TransmittedShadowReceiver`), the ambient and the environment light.
@@ -2750,7 +2794,7 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
         if ((light.flags & LIGHT_SHADOWS) != 0u) {
             shadow = fetch_point_shadow(light, in.world, world_normal, in.clip.xy);
         }
-        direct += point_light(light, surface) * shadow;
+        direct += point_light(light, surface) * (shadow * local_micro_shadowing(light, surface));
         if (transmission.enabled) {
             var transmitted_shadow = 1.0;
             if ((light.flags & LIGHT_SHADOWS) != 0u) {
@@ -2765,7 +2809,7 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
         if ((light.flags & LIGHT_SHADOWS) != 0u) {
             shadow = fetch_spot_shadow(light, in.world, world_normal, in.clip.xy);
         }
-        direct += spot_light(light, surface) * shadow;
+        direct += spot_light(light, surface) * (shadow * local_micro_shadowing(light, surface));
         if (transmission.enabled) {
             var transmitted_shadow = 1.0;
             if ((light.flags & LIGHT_SHADOWS) != 0u) {
@@ -2868,11 +2912,22 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
     // Rousiers 2014) against the unmapped normal.
     var diffuse_occlusion = vec3(m.diffuse_occlusion);
     var environment_specular_occlusion = 1.0;
-    if (m.ssao_applies) {
+    if (m.ssao_applies && !m.baked_specular_occlusion) {
         diffuse_occlusion = min(diffuse_occlusion, ssao_multibounce(m.ssao, base));
         let geometric_NdotV = max(dot(normalize(world_normal), V), 0.0001);
         environment_specular_occlusion = saturate(
             pow(geometric_NdotV + m.ssao, exp2(-16.0 * roughness - 1.0)) - 1.0 + m.ssao);
+    } else if (m.baked_specular_occlusion) {
+        // Baked occlusion (#373): the occlusion map occludes the specular environment light too,
+        // by the same term; with the screen-space occlusion, the darker of the two, never both.
+        var visibility = m.diffuse_occlusion;
+        if (m.ssao_applies) {
+            diffuse_occlusion = min(diffuse_occlusion, ssao_multibounce(m.ssao, base));
+            visibility = min(visibility, m.ssao);
+        }
+        let geometric_NdotV = max(dot(normalize(world_normal), V), 0.0001);
+        environment_specular_occlusion = saturate(
+            pow(geometric_NdotV + visibility, exp2(-16.0 * roughness - 1.0)) - 1.0 + visibility);
     }
     // Bevy's order: environment diffuse, environment specular, then the uniform ambient light.
     // The occlusion darkens the diffuse environment light and all of the ambient light, and the
@@ -2933,6 +2988,9 @@ fn directional_light(L: vec3<f32>, light_color: vec3<f32>, disk_size: f32, s: Su
         let transmittance = sample_atmosphere_transmittance(r, mu_light);
         let sun_visibility = calculate_visible_sun_ratio(r, mu_light, disk_size);
         color *= transmittance * sun_visibility;
+    }
+    if (s.micro_aperture > 0.0) {
+        color *= micro_shadowing(NdotL, s.micro_aperture);
     }
     return color;
 }

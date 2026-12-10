@@ -344,6 +344,12 @@ pub(crate) mod flags {
     pub const FOLIAGE_VOLUME: u32 = 1 << 26;
     /// A [`StandardMaterial::depth_map`] (#362): `MaterialUniform::parallax`.
     pub const DEPTH_MAP: u32 = 1 << 27;
+    /// [`BakedOcclusion::micro_shadowing`](crate::material::BakedOcclusion) (#373), with
+    /// `OCCLUSION_TEXTURE`.
+    pub const MICRO_SHADOWING: u32 = 1 << 28;
+    /// [`BakedOcclusion::specular_occlusion`](crate::material::BakedOcclusion) (#373), with
+    /// `OCCLUSION_TEXTURE`.
+    pub const BAKED_SPECULAR_OCCLUSION: u32 = 1 << 29;
 }
 
 /// Texture slots a lit material's bind group holds (base colour, emissive, metallic-roughness,
@@ -1854,6 +1860,18 @@ impl World {
                 crate::wind::WindWeights::VertexColor => flags::WIND_VERTEX_COLOR,
                 crate::wind::WindWeights::Attribute => flags::WIND_ATTRIBUTE,
             };
+        }
+        // Baked occlusion (#373): lit materials with an occlusion map only.
+        if let Some(b) = m
+            .baked_occlusion
+            .filter(|_| water.is_none() && !m.unlit && f & flags::OCCLUSION_TEXTURE != 0)
+        {
+            if b.micro_shadowing {
+                f |= flags::MICRO_SHADOWING;
+            }
+            if b.specular_occlusion {
+                f |= flags::BAKED_SPECULAR_OCCLUSION;
+            }
         }
         if let Some(aa) = m.specular_anti_aliasing.filter(|_| water.is_none()) {
             f |= flags::SPECULAR_AA;

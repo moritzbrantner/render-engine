@@ -2265,6 +2265,18 @@ leaf cards (high) the frame went from 0.644 to 0.651 ms (fastest of three altern
 spread 0.005), and a build with the march compiled out measured as before, so it is the code's
 presence (registers or instruction cache), about 1 %.
 
+## Baked occlusion (#373)
+
+Bevy darkens only ambient and diffuse environment light by a material's occlusion map, so the
+joints of baked cobbles, bricks and rock still catch the full grazing sun and sky reflection.
+`baked_occlusion: Some(BakedOcclusion::default())` on a material with an `occlusion_texture` adds
+micro-shadowing of direct light (sun, moon, point and spot lights) and occlusion of the
+environment's specular light by the map (with SSAO, the darker of the two), each on its own
+switch, from the texel the fragment already reads; `None`, or no map, draws as Bevy. For opaque
+stone, timber and ground with cavity occlusion baked from detailed geometry; three-lighting:
+`LitMaterial({ bakedOcclusion: true })`. Evidence against detailed geometry and its cost (about
++1 % on a frame of nothing else) are in [baked occlusion](baked-occlusion.md).
+
 
 ## asset-tooling's kits (#347)
 

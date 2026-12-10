@@ -154,6 +154,10 @@ pub struct StandardMaterial {
     pub occlusion_texture: Option<TextureId>,
     /// The UV set `occlusion_texture` is read at (#337).
     pub occlusion_channel: UvChannel,
+    /// More use of `occlusion_texture` (#373; `None`, the default, shades as Bevy): direct light
+    /// darkened in its cavities by the light's angle, and environment reflections occluded by it
+    /// too. For opaque stone, timber and ground with a baked occlusion map.
+    pub baked_occlusion: Option<BakedOcclusion>,
     /// Parallax mapping's depth map (#362, Bevy `depth_map`): a linear greyscale height field
     /// in its red channel, white deepest and black the surface, as data. The fragment's UVs move
     /// along the view ray through it (in the mesh's tangent frame, so the mesh needs tangents) so
@@ -813,6 +817,80 @@ impl BackFaceNormals {
     }
 }
 
+/// More use of a material's baked occlusion map (#373; Filament's micro-shadowing and specular
+/// ambient occlusion): two separable terms from the `occlusion_texture` the fragment already
+/// samples, with no further textures, passes or rays. Without an occlusion texture, or where it
+/// reads 1, the material shades exactly as without.
+///
+/// Bevy darkens only the ambient and the environment's diffuse light by the occlusion map; a
+/// crevice in it still catches the full grazing sun and the full sky reflection. For opaque
+/// stone, timber and ground baked from detailed geometry, not foliage or translucent materials
+/// (their maps are no cavity occlusion). See `docs/baked-occlusion.md`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BakedOcclusion {
+    /// Direct light (the sun, the moon, point and spot lights) darkened in the map's cavities by
+    /// the light's angle: a cavity is a cone open to the sky whose aperture the occlusion
+    /// implies, and light from outside it is shadowed ([`Self::micro_shadowing`]; Chan 2018, as
+    /// Filament's `computeMicroShadowing`). Light along the normal is never darkened.
+    pub micro_shadowing: bool,
+    /// The environment's specular light occluded by the map as well, by the view angle and the
+    /// roughness ([`Self::specular_occlusion`]; Lagarde and de Rousiers 2014, as Filament's
+    /// `computeSpecularAO`). With screen-space ambient occlusion it takes the darker of the two,
+    /// as the diffuse light does: the two never multiply.
+    pub specular_occlusion: bool,
+}
+
+impl Default for BakedOcclusion {
+    /// Both terms.
+    fn default() -> Self {
+        Self {
+            micro_shadowing: true,
+            specular_occlusion: true,
+        }
+    }
+}
+
+impl BakedOcclusion {
+    /// The share of a direct light that reaches a fragment whose occlusion map reads `occlusion`,
+    /// lit at `n_dot_l` (the cosine between the shading normal and the light): 1 where the map
+    /// reads 1 or the light falls along the normal, `n_dot_l²` in a fully occluded one. The
+    /// reference for `lit.wgsl`'s `micro_shadowing`.
+    pub fn micro_shadowing(n_dot_l: f32, occlusion: f32) -> f32 {
+        let aperture = micro_shadowing_aperture(occlusion);
+        if aperture <= 0.0 {
+            return 1.0;
+        }
+        let m = (n_dot_l * aperture).clamp(0.0, 1.0);
+        m * m
+    }
+
+    /// The share of the environment's specular light that reaches a fragment with ambient
+    /// `visibility` (the occlusion map, or the darker of it and the screen-space occlusion),
+    /// viewed at `n_dot_v` (against the geometric normal), at GGX `roughness` (α, perceptual
+    /// roughness squared). In [0, 1]; 1 where `visibility` is 1. The reference for `lit.wgsl`'s
+    /// specular occlusion, Bevy's own for screen-space ambient occlusion.
+    pub fn specular_occlusion(n_dot_v: f32, visibility: f32, roughness: f32) -> f32 {
+        ((n_dot_v + visibility).powf((-16.0 * roughness - 1.0).exp2()) - 1.0 + visibility)
+            .clamp(0.0, 1.0)
+    }
+
+    /// The ambient visibility the specular occlusion reads: the occlusion map's, or the darker
+    /// of it and the screen-space occlusion where that applies; never their product.
+    pub fn visibility(occlusion: f32, screen_space: Option<f32>) -> f32 {
+        screen_space.map_or(occlusion, |s| occlusion.min(s))
+    }
+}
+
+/// `1 / √(1 − occlusion)`, the cavity's aperture `micro_shadowing` scales `n·l` by; 0 (no
+/// micro-shadowing) where the map reads 1 or more.
+fn micro_shadowing_aperture(occlusion: f32) -> f32 {
+    if occlusion < 1.0 {
+        (1.0 - occlusion.max(0.0)).sqrt().recip()
+    } else {
+        0.0
+    }
+}
+
 /// Geometric specular anti-aliasing (#264; Kaplanyan et al. 2016, "Stable Specular Highlights",
 /// as Filament filters normals): the variance of the shading normal across the pixel, from its
 /// screen-space derivatives, is added to the GGX roughness squared,
@@ -1253,6 +1331,7 @@ impl Default for StandardMaterial {
             normal_map_channel: UvChannel::Uv0,
             occlusion_texture: None,
             occlusion_channel: UvChannel::Uv0,
+            baked_occlusion: None,
             depth_map: None,
             depth_map_channel: UvChannel::Uv0,
             parallax_depth_scale: 0.1,
