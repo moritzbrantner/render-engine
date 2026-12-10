@@ -147,7 +147,7 @@ impl Renderer {
 }
 
 impl GpuCulling {
-    pub(super) fn new(device: &wgpu::Device) -> Self {
+    pub(super) fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("../shaders/gpu_cull.wgsl"));
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
@@ -190,7 +190,7 @@ impl GpuCulling {
             module: &shader,
             entry_point: Some("cull"),
             compilation_options: Default::default(),
-            cache: None,
+            cache,
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gpu culling params"),

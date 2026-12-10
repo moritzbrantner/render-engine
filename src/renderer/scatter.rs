@@ -71,7 +71,7 @@ fn scatter_source() -> String {
 }
 
 impl ScatterPipelines {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let compute = wgpu::ShaderStages::COMPUTE;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -127,7 +127,7 @@ impl ScatterPipelines {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         };
         let place = pipeline("scatter", &[Some(&frame_layout), Some(&layout)]);
@@ -148,7 +148,7 @@ impl ScatterPipelines {
 impl Renderer {
     fn scatter_pipelines(&self) -> &ScatterPipelines {
         self.scatter_pipelines
-            .get_or_init(|| ScatterPipelines::new(&self.device))
+            .get_or_init(|| ScatterPipelines::new(&self.device, self.pipeline_cache()))
     }
 
     /// Compiles the scatter's placement and resolve if they are not yet; whether it did.

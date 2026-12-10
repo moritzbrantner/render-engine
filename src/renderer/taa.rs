@@ -595,7 +595,7 @@ pub(super) struct TaaPipelines {
 }
 
 impl TaaPipelines {
-    fn new(device: &wgpu::Device, samples: u32) -> Self {
+    fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, samples: u32) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("taa"),
             source: wgpu::ShaderSource::Wgsl(
@@ -659,6 +659,7 @@ impl TaaPipelines {
         };
         let pipelines = LazyPipelines::new(
             device,
+            cache,
             &module,
             Family::Taa {
                 resolve: pipeline_layout("taa", &layout),
@@ -687,6 +688,7 @@ impl TaaPipelines {
 /// [`Family::Taa`].
 pub(super) fn pipeline(
     device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
     module: &wgpu::ShaderModule,
     resolve_layout: &wgpu::PipelineLayout,
     sharpen_layout: &wgpu::PipelineLayout,
@@ -737,7 +739,7 @@ pub(super) fn pipeline(
             targets: &targets,
         }),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 
@@ -747,7 +749,7 @@ impl Renderer {
     /// its pipelines compile on first use (#371).
     pub(super) fn taa_pipelines(&self, samples: u32) -> &TaaPipelines {
         self.taa_pipelines[usize::from(samples == 1)]
-            .get_or_init(|| TaaPipelines::new(&self.device, samples))
+            .get_or_init(|| TaaPipelines::new(&self.device, self.pipeline_cache(), samples))
     }
 }
 

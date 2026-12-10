@@ -331,7 +331,7 @@ mod tests {
                         })],
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache: gpu.renderer().pipeline_cache(),
                 })
             };
             let pipelines = [

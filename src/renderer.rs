@@ -28,6 +28,7 @@ mod grid;
 mod lights;
 mod mist_grid;
 mod msaa;
+mod pipeline_cache;
 #[cfg(not(target_arch = "wasm32"))]
 mod pipeline_workers;
 mod pipelines;
@@ -55,6 +56,7 @@ pub use gpu_cut::{GpuCutUnsupported, GpuCutView};
 pub use grass::{GrassCounts, GrassWork};
 pub use msaa::Msaa;
 pub(crate) use msaa::{MainTargets, source_for};
+pub use pipeline_cache::create_pipeline_cache;
 pub(crate) use pipelines::WATER_VOLUME_SOURCE;
 #[cfg(test)]
 pub(crate) use projection::perspective_infinite_reverse;
@@ -184,6 +186,9 @@ pub struct Renderer {
     no_previous: wgpu::Buffer,
     /// [`Renderer::set_async_pipelines`] (#322).
     async_pipelines: std::sync::atomic::AtomicBool,
+    /// The consumer's pipeline cache, passed to every pipeline (#391,
+    /// [`Renderer::with_pipeline_cache`]).
+    pipeline_cache: Option<wgpu::PipelineCache>,
 }
 
 impl Renderer {
@@ -193,6 +198,12 @@ impl Renderer {
 
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
+    }
+
+    /// The pipeline cache every pipeline is created with ([`Renderer::with_pipeline_cache`]):
+    /// store its [`get_data`](wgpu::PipelineCache::get_data) after the warm-up and on exit.
+    pub fn pipeline_cache(&self) -> Option<&wgpu::PipelineCache> {
+        self.pipeline_cache.as_ref()
     }
 
     pub(crate) fn material_layout(&self) -> &wgpu::BindGroupLayout {
@@ -214,6 +225,6 @@ impl Renderer {
     /// The sky's pipelines, compiled on first use.
     pub(crate) fn sky(&self) -> &SkyPipelines {
         self.sky
-            .get_or_init(|| SkyPipelines::new(&self.device, &self.queue))
+            .get_or_init(|| SkyPipelines::new(&self.device, &self.queue, self.pipeline_cache()))
     }
 }

@@ -138,6 +138,8 @@ pub(crate) struct ParticlePipelines {
 /// What the particle pipelines compile from.
 struct ParticleVariants {
     device: wgpu::Device,
+    /// The renderer's pipeline cache (#391).
+    cache: Option<wgpu::PipelineCache>,
     /// The lit pass's groups 0 and 1, which shaded particles bind too.
     frame_layout: wgpu::BindGroupLayout,
     lighting_layout: wgpu::BindGroupLayout,
@@ -193,6 +195,7 @@ impl ParticlePipelines {
     /// particles bind too. Compiles nothing: see [`ParticlePipelines::pipeline`].
     pub fn new(
         device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
         frame_layout: &wgpu::BindGroupLayout,
         lighting_layout: &wgpu::BindGroupLayout,
     ) -> Self {
@@ -257,6 +260,7 @@ impl ParticlePipelines {
         Self {
             variants: Lazy::of(ParticleVariants {
                 device: device.clone(),
+                cache: cache.cloned(),
                 frame_layout: frame_layout.clone(),
                 lighting_layout: lighting_layout.clone(),
                 layout: layout.clone(),
@@ -447,7 +451,7 @@ impl Variants for ParticleVariants {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: self.cache.as_ref(),
         })
     }
 }

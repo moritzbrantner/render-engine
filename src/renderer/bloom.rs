@@ -155,7 +155,7 @@ pub(super) struct BloomPipelines {
 }
 
 impl BloomPipelines {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let format = bloom_format(device.features());
         let shader = device.create_shader_module(wgpu::include_wgsl!("../shaders/bloom.wgsl"));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -222,7 +222,7 @@ impl BloomPipelines {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         // Bevy's upsampling blend: the constant weighs the glow; alpha keeps the target's.
@@ -279,7 +279,7 @@ impl BloomPipelines {
 impl Renderer {
     fn bloom_pipelines(&self) -> &BloomPipelines {
         self.bloom_pipelines
-            .get_or_init(|| BloomPipelines::new(&self.device))
+            .get_or_init(|| BloomPipelines::new(&self.device, self.pipeline_cache()))
     }
 }
 

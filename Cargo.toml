@@ -34,7 +34,10 @@ js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
 
 [lints.rust]
-unsafe_code = "forbid"
+# Denied, not forbidden: `wgpu::Device::create_pipeline_cache` is the one unsafe call, allowed
+# where it is made (`renderer::create_pipeline_cache`, its callers in `Headless` and the
+# examples and tests that pass stored bytes; #391).
+unsafe_code = "deny"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
