@@ -646,8 +646,8 @@ fn shadow_opaque_emulated_skinned_vs(in: SkinnedShadowVertexIn) -> ShadowOut {
 
 fn shadow_alpha_discard(in: ShadowOut) {
     if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
-        let s = impostor_sample(in.instance, in.normal, projection_viewer(cascade_clip_from_world), false);
-        if (s.color.a < prepass_alpha_cutoff() || faded_out(in.instance, in.clip.xy)) {
+        let a = impostor_shadow_coverage(in.instance, in.normal, projection_viewer(cascade_clip_from_world));
+        if (a < prepass_alpha_cutoff() || faded_out(in.instance, in.clip.xy)) {
             discard;
         }
         return;
@@ -2570,6 +2570,36 @@ fn impostor_sample(index: u32, point: vec3<f32>, viewer: vec4<f32>, full: bool) 
         }
     }
     return out;
+}
+
+// The coverage a shadow view sees at `point` on the card (unbent): the frame nearest its view,
+// where the ray meets its middle plane, one sample. Cheaper than `impostor_sample`; a shadow's
+// shape needs no blend or parallax.
+fn impostor_shadow_coverage(index: u32, point: vec3<f32>, viewer: vec4<f32>) -> f32 {
+    let model = instances[index].world_from_local;
+    let local_from_world = transpose(instance_normal_matrix(index));
+    let origin = local_from_world * (point - model[3].xyz);
+    var view: vec3<f32>;
+    var ray: vec3<f32>;
+    if (viewer.w == 0.0) {
+        view = normalize(local_from_world * viewer.xyz);
+        ray = -view;
+    } else {
+        let eye = local_from_world * (viewer.xyz - model[3].xyz);
+        view = normalize(eye - material.impostor.xyz);
+        ray = normalize(origin - eye);
+    }
+    let cell = round(impostor_grid(view));
+    let f = impostor_frame_direction(cell);
+    let right = normalize(cross(vec3(0.0, 1.0, 0.0), f));
+    let up = cross(f, right);
+    var denom = dot(ray, f);
+    denom = select(denom, -1e-4, abs(denom) < 1e-4);
+    let centre = material.impostor.xyz;
+    let p = origin + ray * (-dot(origin - centre, f) / denom);
+    let inset = 0.5 * material.impostor_grid.x / f32(textureDimensions(base_color_texture).x);
+    let uv = impostor_uv(cell, p - centre, right, up, material.impostor.w, inset);
+    return textureSample(base_color_texture, base_color_sampler, uv).a;
 }
 
 // Whether an impostor's fragment of coverage `alpha` stays (`renderer/taa.rs` cuts out

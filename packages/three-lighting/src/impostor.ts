@@ -432,8 +432,31 @@ ${impostorSampling}
 in vec3 vImpostorPoint;
 flat in vec3 vImpostorOrigin;
 flat in mat3 vImpostorNormal;
+// The coverage the shadow view sees: the frame nearest its view, where the ray meets its middle
+// plane, one sample (render-engine impostor_shadow_coverage).
 float impostorCoverage(mat4 clip) {
-    return impostorSample(vImpostorPoint, vImpostorOrigin, vImpostorNormal, impostorViewer(clip), false).color.a;
+    vec4 viewer = impostorViewer(clip);
+    mat3 localFromWorld = transpose(vImpostorNormal);
+    vec3 o = localFromWorld * (vImpostorPoint - vImpostorOrigin);
+    vec3 view;
+    vec3 ray;
+    if (viewer.w == 0.0) {
+        view = normalize(localFromWorld * viewer.xyz);
+        ray = -view;
+    } else {
+        vec3 eye = localFromWorld * (viewer.xyz - vImpostorOrigin);
+        view = normalize(eye - impostor.xyz);
+        ray = normalize(o - eye);
+    }
+    vec2 cell = floor(impostorGridOf(view) + 0.5);
+    vec3 fd = impostorFrameDirection(cell);
+    vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), fd));
+    vec3 up = cross(fd, right);
+    float denom = dot(ray, fd);
+    denom = abs(denom) < 1e-4 ? -1e-4 : denom;
+    vec3 p = o + ray * (-dot(o - impostor.xyz, fd) / denom);
+    float inset = 0.5 * impostorGrid.x / float(textureSize(baseColorTexture, 0).x);
+    return texture(baseColorTexture, impostorUv(cell, p - impostor.xyz, right, up, impostor.w, inset)).a;
 }
 #endif
 `;

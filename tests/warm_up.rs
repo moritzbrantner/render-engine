@@ -56,6 +56,22 @@ fn scene() -> Scene {
     }
 }
 
+/// The variants these tests warm up: several kinds of draw crossed with each other (masked,
+/// double-sided, blended, skinned, the local lights' shadows, the sky), not `Warmup::ALL`: every
+/// variant crossed with every other (vertex kinds, faces, alpha modes, depth offsets, water,
+/// particles, grass) took lavapipe past 5 GB a test (#388).
+fn some_variants() -> Warmup {
+    Warmup {
+        skinned: true,
+        double_sided: true,
+        masked: true,
+        blended: true,
+        local_shadows: true,
+        sky: true,
+        ..Warmup::default()
+    }
+}
+
 #[test]
 fn pipelines_compile_on_first_use_and_warm_up_ahead() {
     let Ok(gpu) = Headless::new() else {
@@ -98,10 +114,10 @@ fn pipelines_compile_on_first_use_and_warm_up_ahead() {
     // Rigid, single-sided and opaque: one lit, one sun shadow and one tone-mapping variant.
     assert_eq!(renderer.compiled_pipelines(), 3);
 
-    // Every variant this viewport can draw with, then none again.
-    let compiled = renderer.warm_up(&viewport, &Warmup::ALL);
-    assert!(compiled > 30, "warm-up compiled {compiled}");
-    assert_eq!(renderer.warm_up(&viewport, &Warmup::ALL), 0);
+    // The variants of several kinds of draw this viewport can draw with, then none again.
+    let compiled = renderer.warm_up(&viewport, &some_variants());
+    assert!(compiled > 15, "warm-up compiled {compiled}");
+    assert_eq!(renderer.warm_up(&viewport, &some_variants()), 0);
     let warmed = gpu
         .render(&mut viewport, &world, &scene, &instances)
         .expect("frame");
@@ -538,14 +554,17 @@ fn background_compilation_leaves_out_draws_until_their_variants_are_ready() {
     );
 
     // A warm-up starts the rest and returns; they finish in the background.
-    let started = background.renderer().warm_up(&viewport, &Warmup::ALL);
+    let started = background.renderer().warm_up(&viewport, &some_variants());
     assert!(started > 0);
     let start = std::time::Instant::now();
     while background.renderer().pipelines_compiling() > 0 {
         assert!(start.elapsed().as_secs() < 300, "warm-up still compiling");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert_eq!(background.renderer().warm_up(&viewport, &Warmup::ALL), 0);
+    assert_eq!(
+        background.renderer().warm_up(&viewport, &some_variants()),
+        0
+    );
 }
 
 /// A patch of meadow under the mixed world (#298): its blades draw with the grass's own

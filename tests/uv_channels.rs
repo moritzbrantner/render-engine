@@ -416,14 +416,16 @@ fn the_second_set_adds_pipelines_only_where_it_is_drawn() {
     assert!(!Warmup::of(&world).uv1);
     world.add_mesh(&plane(tiling, Some(&once), false));
     assert!(Warmup::of(&world).uv1);
-    let without = renderer.warm_up(
-        &viewport,
-        &Warmup {
-            uv1: false,
-            ..Warmup::ALL
-        },
-    );
-    let with = renderer.warm_up(&viewport, &Warmup::ALL);
-    println!("Warmup::ALL: {without} pipelines without the second set, {with} more with it");
+    // Skinned and masked meshes, not `Warmup::ALL`: every variant crossed with every other grew
+    // lavapipe past several GB (#388).
+    let some = Warmup {
+        skinned: true,
+        masked: true,
+        double_sided: true,
+        ..Warmup::default()
+    };
+    let without = renderer.warm_up(&viewport, &some);
+    let with = renderer.warm_up(&viewport, &Warmup { uv1: true, ..some });
+    println!("{without} pipelines without the second set, {with} more with it");
     assert!(with > 0 && with < without, "{with} of {without}");
 }
