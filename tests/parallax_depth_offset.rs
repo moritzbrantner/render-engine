@@ -322,20 +322,28 @@ fn every_depth_offset_variant_compiles() {
     viewport
         .set_ambient_occlusion(renderer, Some(AmbientOcclusion::default()))
         .expect("SSAO");
-    let without = renderer.warm_up(
-        &viewport,
-        &Warmup {
-            depth_offset: false,
-            ..Warmup::ALL
-        },
-    );
-    let with = renderer.warm_up(&viewport, &Warmup::ALL);
+    // Masked, alpha-to-coverage and water (the reflections' variants) on plain meshes: what the
+    // offset adds to them (the main pass's three slots, the SSAO prepass's two, the
+    // reflections' two).
+    let base = Warmup {
+        masked: true,
+        alpha_to_coverage: true,
+        water: true,
+        ..Warmup::default()
+    };
+    let without = renderer.warm_up(&viewport, &base);
+    let offset = Warmup {
+        depth_offset: true,
+        ..base
+    };
+    let with = renderer.warm_up(&viewport, &offset);
     eprintln!("{without} variants without the offset, {with} more with it");
-    assert!(with > 0, "the depth-offset variants compiled");
+    assert_eq!(with, 7, "the depth-offset variants compiled");
+    // And with motion vectors.
     let mut taa = Viewport::new(renderer, SIZE, SIZE);
     taa.set_msaa(renderer, Msaa::Off);
     taa.set_temporal_anti_aliasing(renderer, Some(TemporalAntiAliasing::DEFAULT));
-    assert!(renderer.warm_up(&taa, &Warmup::ALL) > 0);
+    assert!(renderer.warm_up(&taa, &offset) > 0);
     // A material with the offset asks for its variants; without a depth map it has none.
     let map = World::new(renderer).add_texture(&texture(4, |_, _| [128, 128, 128, 255]));
     let with_map = StandardMaterial {

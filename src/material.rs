@@ -161,7 +161,8 @@ pub struct StandardMaterial {
     /// Parallax mapping's depth map (#362, Bevy `depth_map`): a linear greyscale height field
     /// in its red channel, white deepest and black the surface, as data. The fragment's UVs move
     /// along the view ray through it (in the mesh's tangent frame, so the mesh needs tangents) so
-    /// the relief occludes itself; silhouettes and depth stay the mesh's. See [`ParallaxMappingMethod`].
+    /// the relief occludes itself; silhouettes and depth stay the mesh's (the depth moves with
+    /// [`parallax_depth_offset`](Self::parallax_depth_offset)). See [`ParallaxMappingMethod`].
     pub depth_map: Option<TextureId>,
     /// The UV set `depth_map` is read and marched at (#337). The other set's textures move by the
     /// same shift on the surface, through the two sets' screen-space gradients.
@@ -684,7 +685,8 @@ pub enum NormalMapSpace {
 /// step. Every pass that shades or cuts out the material from the camera reads the parallaxed
 /// UVs: the main pass, the masked depth prepass, the SSAO prepass and the water reflections (from
 /// their mirrored views). Shadows cut out at the mesh's own UVs, as Bevy's prepass does, and
-/// depth, fog and ambient occlusion see the mesh's surface. The depth map is marched as it is: a
+/// depth, fog and ambient occlusion see the mesh's surface (the depth and ambient occlusion the
+/// relief, with [`StandardMaterial::parallax_depth_offset`]). The depth map is marched as it is: a
 /// [`Sampling`]'s hex tiling and world mapping do not apply to it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ParallaxMappingMethod {
