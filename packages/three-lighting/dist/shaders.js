@@ -279,10 +279,13 @@ uniform mat4 taaPreviousClipFromWorld;
 // The second target of the main pass's opaque part (render-engine motion_between, Bevy's
 // calculate_motion_vector): (clip − previous clip) · (0.5, −0.5), in UV units.
 layout(location = 1) out highp vec4 litMotion;
-vec2 litMotionVector() {
-    vec4 clip = taaClipFromWorld * vec4(vWorld, 1.0);
-    vec4 previous = taaPreviousClipFromWorld * vec4(vPreviousWorld, 1.0);
+vec2 litMotionBetween(vec3 world, vec3 previousWorld) {
+    vec4 clip = taaClipFromWorld * vec4(world, 1.0);
+    vec4 previous = taaPreviousClipFromWorld * vec4(previousWorld, 1.0);
     return (clip.xy / clip.w - previous.xy / previous.w) * vec2(0.5, -0.5);
+}
+vec2 litMotionVector() {
+    return litMotionBetween(vWorld, vPreviousWorld);
 }
 #endif
 // The pixel the local lights' soft shadows rotate their taps by.
@@ -1604,6 +1607,10 @@ void main() {
 #ifdef LIT_DEPTH_MAP
     // Parallax mapping (render-engine parallaxed, #362): the UVs every texture below reads.
     litParallax();
+#ifdef LIT_PARALLAX_DEPTH_OFFSET
+    // Its pixel depth offset (#382): the depth where the view ray met the depth map.
+    gl_FragDepth = litOffsetDepth();
+#endif
 #endif
 #ifdef LIT_CARD_FADE
     // The edge-on card fade (#299, render-engine card_fade): 1 while the card's face (the
@@ -1743,7 +1750,12 @@ void main() {
     }
     fragColor = color;
 #ifdef LIT_MOTION
+#ifdef LIT_PARALLAX_DEPTH_OFFSET
+    // The relief's point moves with the mesh (render-engine shifted_motion, #382).
+    litMotion = vec4(litMotionBetween(vWorld + litParallaxShift, vPreviousWorld + litParallaxShift), 0.0, 0.0);
+#else
     litMotion = vec4(litMotionVector(), 0.0, 0.0);
+#endif
 #endif
 }
 `;

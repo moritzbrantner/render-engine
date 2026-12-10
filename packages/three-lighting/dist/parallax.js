@@ -8,14 +8,15 @@ export const PARALLAX_DEFAULTS = Object.freeze({
     method: 'occlusion',
     maxSteps: 5,
     maxLayerCount: 16,
+    depthOffset: false,
 });
 const METHODS = ['occlusion', 'relief'];
 /**
  * A LitMaterial's parallax mapping as render-engine's `world.rs` fills `Material::parallax`: none
  * without a depth map; its depth scale, layers (at most 256), relief
- * steps (at most 32) and fade.
+ * steps (at most 32), fade and pixel depth offset (LIT_PARALLAX_DEPTH_OFFSET).
  */
-export function resolveParallax({ depthMap = null, parallaxDepthScale = 0.1, parallaxMappingMethod = 'occlusion', maxReliefMappingSearchSteps = 5, maxParallaxLayerCount = 16, parallaxFade = null } = {}) {
+export function resolveParallax({ depthMap = null, parallaxDepthScale = 0.1, parallaxMappingMethod = 'occlusion', maxReliefMappingSearchSteps = 5, maxParallaxLayerCount = 16, parallaxFade = null, parallaxDepthOffset = false } = {}) {
     if (!METHODS.includes(parallaxMappingMethod))
         throw new Error(`unknown parallaxMappingMethod ${parallaxMappingMethod}`);
     if (!depthMap)
@@ -33,8 +34,10 @@ export function resolveParallax({ depthMap = null, parallaxDepthScale = 0.1, par
         defines.LIT_RELIEF_MAPPING = '';
     if (fade)
         defines.LIT_PARALLAX_FADE = '';
+    if (parallaxDepthOffset)
+        defines.LIT_PARALLAX_DEPTH_OFFSET = '';
     return {
-        parallax: Object.freeze({ depthScale: parallaxDepthScale, method: parallaxMappingMethod, maxSteps, maxLayerCount, fade }),
+        parallax: Object.freeze({ depthScale: parallaxDepthScale, method: parallaxMappingMethod, maxSteps, maxLayerCount, fade, depthOffset: parallaxDepthOffset }),
         defines,
         uniforms: {
             depthMap: { value: depthMap },
@@ -56,8 +59,17 @@ export function parallaxFadeShare(distance, fade) {
  * `depth` (the depth map's red channel at a UV, white deepest), from `uv`.
  */
 export function parallaxedUv(depth, depthScale, maxLayerCount, method, maxSteps, uv, vt) {
+    const [u, v] = parallaxHit(depth, depthScale, maxLayerCount, method, maxSteps, uv, vt);
+    return [u, v];
+}
+/**
+ * `parallaxedUv` with the depth the ray met the field at (render-engine `material::parallax_hit`,
+ * #382): 0 the surface, 1 `depthScale` UV units below it; `depth × depthScale / |vt.z|` UV units
+ * along the ray, which a pixel depth offset moves the fragment's depth by.
+ */
+export function parallaxHit(depth, depthScale, maxLayerCount, method, maxSteps, uv, vt) {
     if (maxLayerCount < 1)
-        return [uv[0], uv[1]];
+        return [uv[0], uv[1], 0];
     let [u, v] = uv;
     const steepness = Math.abs(vt[2]);
     const layerCount = maxLayerCount + (1 - maxLayerCount) * steepness;
@@ -89,21 +101,23 @@ export function parallaxedUv(depth, depthScale, maxLayerCount, method, maxSteps,
             v += sign * dv;
             current += sign * dd;
         }
-        return [u, v];
+        return [u, v, current];
     }
     const pu = u - du;
     const pv = v - dv;
     const next = texture - current;
     const previous = depth([pu, pv]) - current + layerDepth;
     const weight = next / (next - previous);
-    return [u + (pu - u) * weight, v + (pv - v) * weight];
+    return [u + (pu - u) * weight, v + (pv - v) * weight, current - weight * layerDepth];
 }
 /**
  * The fragment shader's parallax (render-engine `parallaxed`), after the inputs and before any
  * texture is read: under LIT_DEPTH_MAP `vUv` and `vUv1` name the parallaxed UVs, which
  * `litParallax()` fills first thing in `main`. The depth map's set (LIT_DEPTH_MAP_UV1) is
  * marched; the other moves by the same shift on the surface through the two sets' screen-space
- * gradients (the same UVs on a geometry without `uv1`).
+ * gradients (the same UVs on a geometry without `uv1`). Under LIT_PARALLAX_DEPTH_OFFSET (#382)
+ * `litParallaxShift` is the world-space step from the mesh's surface to where the ray met the depth
+ * map, and `litOffsetDepth()` the depth `main` writes for it.
  */
 export const parallaxShading = /* glsl */ `
 #ifdef LIT_DEPTH_MAP
@@ -121,6 +135,7 @@ vec2 litVertexUv1() { return vUv; }
 #endif
 vec2 litParallaxUv;
 vec2 litParallaxUv1;
+vec3 litParallaxShift;
 #define vUv litParallaxUv
 #define vUv1 litParallaxUv1
 
@@ -128,10 +143,11 @@ float sampleDepthMap(vec2 uv) {
     return textureLod(depthMap, uv, 0.0).r;
 }
 
-// Bevy parallaxed_uv; Vt from the camera towards the fragment, in the tangent frame.
-vec2 parallaxedUv(float depthScale, float maxLayerCount, vec2 originalUv, vec3 Vt) {
+// Bevy parallaxed_uv; Vt from the camera towards the fragment, in the tangent frame. Beyond Bevy,
+// z is the depth the ray met the depth map at (#382).
+vec3 parallaxedUv(float depthScale, float maxLayerCount, vec2 originalUv, vec3 Vt) {
     if (maxLayerCount < 1.0) {
-        return originalUv;
+        return vec3(originalUv, 0.0);
     }
     vec2 uv = originalUv;
     float viewSteepness = abs(Vt.z);
@@ -163,13 +179,13 @@ vec2 parallaxedUv(float depthScale, float maxLayerCount, vec2 originalUv, vec3 V
             currentLayerDepth -= deltaDepth;
         }
     }
-    return uv;
+    return vec3(uv, currentLayerDepth);
 #else
     vec2 previousUv = uv - deltaUv;
     float nextDepth = textureDepth - currentLayerDepth;
     float previousDepth = sampleDepthMap(previousUv) - currentLayerDepth + layerDepth;
     float weight = nextDepth / (nextDepth - previousDepth);
-    return mix(uv, previousUv, weight);
+    return vec3(mix(uv, previousUv, weight), currentLayerDepth - weight * layerDepth);
 #endif
 }
 
@@ -178,8 +194,12 @@ void litParallax() {
     vec2 uv1 = litVertexUv1();
     litParallaxUv = uv0;
     litParallaxUv1 = uv1;
+    litParallaxShift = vec3(0.0);
     mat2 duv0 = mat2(dFdx(uv0), dFdy(uv0));
     mat2 duv1 = mat2(dFdx(uv1), dFdy(uv1));
+#ifdef LIT_PARALLAX_DEPTH_OFFSET
+    float worldArea = length(cross(dFdx(vWorld), dFdy(vWorld)));
+#endif
     float depthScale = parallax.x;
     float layers = parallax.y;
 #ifdef LIT_PARALLAX_FADE
@@ -207,9 +227,18 @@ void litParallax() {
     mat2 otherDuv = duv1;
 #endif
     // Bevy flips Vt to point from the camera towards the surface.
-    vec2 shifted = parallaxedUv(depthScale, layers, marched, -Vt);
+    vec3 hit = parallaxedUv(depthScale, layers, marched, -Vt);
+    vec2 shifted = hit.xy;
     litParallaxUv = shifted;
     litParallaxUv1 = shifted;
+#ifdef LIT_PARALLAX_DEPTH_OFFSET
+    // The hit's depth in UV units into metres through the marched set's scale on the surface,
+    // along the view ray (render-engine parallax_march).
+    float uvArea = abs(determinant(marchedDuv));
+    if (uvArea > 1e-20) {
+        litParallaxShift = -V * (hit.z * depthScale * sqrt(worldArea / uvArea) / max(abs(Vt.z), 1e-4));
+    }
+#endif
     if (any(notEqual(uv0, uv1))) {
         // The shift in screen pixels through the marched set's gradients, then into the other's.
         float det = determinant(marchedDuv);
@@ -224,5 +253,22 @@ void litParallax() {
 #endif
     }
 }
+
+#ifdef LIT_PARALLAX_DEPTH_OFFSET
+uniform mat4 projectionMatrix;
+// render-engine offset_depth (#382): the fragment's own depth plus the shift's through the camera,
+// never nearer (window depth: NDC z halved, or as it is under a reversed depth buffer's clip
+// control).
+float litOffsetDepth() {
+    vec4 surface = projectionMatrix * (viewMatrix * vec4(vWorld, 1.0));
+    vec4 moved = projectionMatrix * (viewMatrix * vec4(vWorld + litParallaxShift, 1.0));
+    float delta = moved.z / moved.w - surface.z / surface.w;
+#ifdef USE_REVERSED_DEPTH_BUFFER
+    return clamp(gl_FragCoord.z + delta, 0.0, gl_FragCoord.z);
+#else
+    return clamp(gl_FragCoord.z + 0.5 * delta, gl_FragCoord.z, 1.0);
+#endif
+}
+#endif
 #endif
 `;

@@ -606,7 +606,7 @@ const TEXTURE_DEFINES = {
  * The parameters are fixed at construction.
  */
 export class LitMaterial extends ShaderMaterial {
-    constructor({ baseColor = [1, 1, 1], alpha = 1, metallic = 0, perceptualRoughness = 0.5, reflectance = 0.5, emissive = [0, 0, 0], baseColorTexture = null, baseColorChannel = 'uv0', emissiveTexture = null, emissiveChannel = 'uv0', metallicRoughnessTexture = null, metallicRoughnessChannel = 'uv0', normalMapTexture = null, normalMapSpace = 'tangent', normalMapChannel = 'uv0', occlusionTexture = null, occlusionChannel = 'uv0', depthMap = null, depthMapChannel = 'uv0', parallaxDepthScale = 0.1, parallaxMappingMethod = 'occlusion', maxReliefMappingSearchSteps = 5, maxParallaxLayerCount = 16, parallaxFade = null, alphaMode = 'opaque', alphaCutoff = 0.5, doubleSided = false, backFaceNormals = 'flip', unlit = false, wear = null, sampling = null, specularAntiAliasing = null, bakedOcclusion = null, instanceFade = false, wind = null, translucency = null, cardFade = null, detailNormal = null, moss = null, wetness = null, surfaceMaskTexture = null, surfaceMaskChannel = 'uv0', foliageVolume = null, } = {}) {
+    constructor({ baseColor = [1, 1, 1], alpha = 1, metallic = 0, perceptualRoughness = 0.5, reflectance = 0.5, emissive = [0, 0, 0], baseColorTexture = null, baseColorChannel = 'uv0', emissiveTexture = null, emissiveChannel = 'uv0', metallicRoughnessTexture = null, metallicRoughnessChannel = 'uv0', normalMapTexture = null, normalMapSpace = 'tangent', normalMapChannel = 'uv0', occlusionTexture = null, occlusionChannel = 'uv0', depthMap = null, depthMapChannel = 'uv0', parallaxDepthScale = 0.1, parallaxMappingMethod = 'occlusion', maxReliefMappingSearchSteps = 5, maxParallaxLayerCount = 16, parallaxFade = null, parallaxDepthOffset = false, alphaMode = 'opaque', alphaCutoff = 0.5, doubleSided = false, backFaceNormals = 'flip', unlit = false, wear = null, sampling = null, specularAntiAliasing = null, bakedOcclusion = null, instanceFade = false, wind = null, translucency = null, cardFade = null, detailNormal = null, moss = null, wetness = null, surfaceMaskTexture = null, surfaceMaskChannel = 'uv0', foliageVolume = null, } = {}) {
         if (!ALPHA_MODES.includes(alphaMode))
             throw new Error(`unknown alphaMode ${alphaMode}`);
         if (!BACK_FACE_NORMALS.includes(backFaceNormals))
@@ -704,7 +704,9 @@ export class LitMaterial extends ShaderMaterial {
         if (surface.defines.LIT_SURFACE_MASK !== undefined && surfaceMaskChannel === 'uv1')
             defines.LIT_SURFACE_MASK_UV1 = '';
         // Parallax mapping (#362), unlit materials too (Bevy parallaxes before it reads any texture).
-        const parallax = resolveParallax({ depthMap, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade });
+        // Its pixel depth offset (#382) where the material writes depth.
+        const depthOffset = parallaxDepthOffset && alphaMode !== 'blend';
+        const parallax = resolveParallax({ depthMap, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset: depthOffset });
         Object.assign(defines, parallax.defines);
         if (parallax.parallax && depthMapChannel === 'uv1')
             defines.LIT_DEPTH_MAP_UV1 = '';

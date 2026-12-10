@@ -271,6 +271,14 @@ export interface LitMaterialParameters {
     /** Fewer layers and less depth with distance, none past `end` (render-engine `ParallaxFade`); none by default. */
     parallaxFade?: ParallaxFade | null;
     /**
+     * Pixel depth offset (render-engine `parallax_depth_offset`, #382; beyond Bevy): the depth
+     * written (`gl_FragDepth`) moves along the view ray to where it met the depth map, so where
+     * other geometry meets the surface the intersection follows the relief; shading, shadows and
+     * silhouettes stay the mesh's. Opaque and masked materials with a depth map; costs early depth
+     * testing. Off by default.
+     */
+    parallaxDepthOffset?: boolean;
+    /**
      * The UV set each texture reads (render-engine `UvChannel`, #337; Bevy's `*_channel`, glTF's
      * `texCoord`): 'uv0' (default, the mesh's `uv`) or 'uv1' (its `uv1`, TEXCOORD_1), so a map baked
      * onto unique UVs (normal, occlusion) sits beside colour textures that tile on the first set. A
@@ -609,7 +617,7 @@ export declare class LitMaterial extends ShaderMaterial {
     readonly foliageVolume: ResolvedFoliageVolume['volume'];
     /** The resolved parallax mapping (#362), or null without a depth map. */
     readonly parallax: Readonly<ParallaxValues> | null;
-    constructor({ baseColor, alpha, metallic, perceptualRoughness, reflectance, emissive, baseColorTexture, baseColorChannel, emissiveTexture, emissiveChannel, metallicRoughnessTexture, metallicRoughnessChannel, normalMapTexture, normalMapSpace, normalMapChannel, occlusionTexture, occlusionChannel, depthMap, depthMapChannel, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, alphaMode, alphaCutoff, doubleSided, backFaceNormals, unlit, wear, sampling, specularAntiAliasing, bakedOcclusion, instanceFade, wind, translucency, cardFade, detailNormal, moss, wetness, surfaceMaskTexture, surfaceMaskChannel, foliageVolume, }?: LitMaterialParameters);
+    constructor({ baseColor, alpha, metallic, perceptualRoughness, reflectance, emissive, baseColorTexture, baseColorChannel, emissiveTexture, emissiveChannel, metallicRoughnessTexture, metallicRoughnessChannel, normalMapTexture, normalMapSpace, normalMapChannel, occlusionTexture, occlusionChannel, depthMap, depthMapChannel, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset, alphaMode, alphaCutoff, doubleSided, backFaceNormals, unlit, wear, sampling, specularAntiAliasing, bakedOcclusion, instanceFade, wind, translucency, cardFade, detailNormal, moss, wetness, surfaceMaskTexture, surfaceMaskChannel, foliageVolume, }?: LitMaterialParameters);
     /**
      * The LitMaterial for a material three's GLTFLoader made: `MeshStandardMaterial` (or
      * `MeshPhysicalMaterial`, whose extensions are dropped) or, for `KHR_materials_unlit`,
