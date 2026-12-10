@@ -910,8 +910,12 @@ impl Viewport {
     /// stays unjittered. Bevy runs it without MSAA ([`Viewport::set_msaa`]). Listed instances
     /// move as [`Instance::previous_world_from_local`](crate::world::Instance) says; retained
     /// ones, skins, the wind and the grass as the viewport saw them the frame before. Turning it
-    /// on or off recreates the scene's targets; the history starts over then, after a resize and
-    /// at [`Viewport::reset_temporal_history`]. Off, frames are unchanged.
+    /// on or off recreates the scene's targets; the history starts over then, after a resize, at
+    /// [`Viewport::reset_temporal_history`], when the viewport is given another world, and after
+    /// a frame prepared but not encoded (#398: the frame before is the one last prepared and
+    /// encoded). A frame that starts over draws no motion. A retained instance moves only when
+    /// its own transform is edited: one added in a removed one's slot, or a skin in a removed
+    /// skin's, starts still. Off, frames are unchanged.
     pub fn set_temporal_anti_aliasing(
         &mut self,
         renderer: &Renderer,

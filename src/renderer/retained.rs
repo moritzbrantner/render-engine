@@ -70,11 +70,15 @@ pub(super) struct RetainedDraw {
 pub(super) struct RetainedInstances {
     /// The world (its id) and its tick this copy was derived at; `None` before the first sync.
     synced: Option<(u64, u64)>,
-    /// Under temporal anti-aliasing (#356): the slots whose model matrix changed since the
-    /// moves were last taken, each with the matrix it had (as its row held it).
+    /// Under temporal anti-aliasing (#356): the slots whose instance moved since the moves were
+    /// last taken, each with the matrix it had (as its row held it). Only the same instance
+    /// moves (#398): a slot's new occupant (another generation) is born where it stands, and
+    /// an edit of its mesh or material alone moves nothing.
     moves: Option<Vec<(u32, glam::Mat4)>>,
     /// Per slot: the instance's key (`view_z` unset), `None` for an empty slot.
     keys: Vec<Option<DrawKey>>,
+    /// Per slot: the generation of the instance its row was derived from (#398).
+    generations: Vec<u32>,
     /// Per slot: the instance's row as written to the GPU (zeroed for an empty slot, so the
     /// GPU culling pass skips it).
     pub(super) data: Vec<InstanceData>,
@@ -170,6 +174,7 @@ impl RetainedInstances {
         };
         let slots = world.instance_slot_count();
         self.keys.resize(slots, None);
+        self.generations.resize(slots, 0);
         self.data.resize(slots, InstanceData::zeroed());
         self.obbs.resize(slots, Obb::default());
         self.radii.resize(slots, 0.0);
@@ -179,8 +184,9 @@ impl RetainedInstances {
         self.slot_draws.resize(slots, 0);
         let content = world.content_tick() > since;
         for (slot, (instance, tick)) in world.instance_slots().enumerate() {
-            let stale = tick > since
-                || instance.is_some_and(|i| {
+            let edited = tick > since;
+            let stale = edited
+                || instance.is_some_and(|(i, _)| {
                     content
                         && (world.mesh(i.mesh).changed > since
                             || world.material(i.material).changed > since)
@@ -196,7 +202,7 @@ impl RetainedInstances {
                     self.keys[slot as usize] = None;
                     self.data[slot as usize] = InstanceData::zeroed();
                 }
-                Some(i) => {
+                Some((i, generation)) => {
                     // Skinned instances get their joints and box each frame.
                     let (key, obb, data) = derive_instance(world, i, slot, None);
                     let radius = obb.radius();
@@ -206,14 +212,17 @@ impl RetainedInstances {
                     } else {
                         NO_CELL
                     };
-                    // An instance that was there before and moved (#356).
+                    // The same instance (#398), edited, that moved (#356).
+                    let same = old.is_some() && self.generations[slot as usize] == generation;
                     let before = self.data[slot as usize].world_from_local;
                     if let Some(moves) = &mut self.moves
-                        && old.is_some()
+                        && same
+                        && edited
                         && before != data.world_from_local
                     {
                         moves.push((slot, before));
                     }
+                    self.generations[slot as usize] = generation;
                     let stays =
                         old.is_some_and(|a| a.same_draw(&key)) && cell == self.cells[slot as usize];
                     if !stays {
