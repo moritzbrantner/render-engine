@@ -177,6 +177,15 @@ pub struct StandardMaterial {
     /// Fewer layers and less depth with distance from the camera, none past a distance (#362;
     /// `None`, the default, marches as Bevy at every distance).
     pub parallax_fade: Option<ParallaxFade>,
+    /// Pixel depth offset (#382; beyond Bevy, `false` by default): the fragment's depth moves
+    /// along the view ray to where it met the depth map, so where other geometry meets the
+    /// surface, the intersection, the SSAO and the depth the water, light shafts and temporal
+    /// anti-aliasing read follow the relief, not the mesh. Shading, shadows (cast and received)
+    /// and silhouettes stay the mesh's. With a `depth_map`, on opaque and masked materials
+    /// (blended ones write no depth); writing the depth costs those draws early depth testing,
+    /// and masked ones the masked depth prepass (#327): they are cut out and shaded at once, in
+    /// its shading part.
+    pub parallax_depth_offset: bool,
     pub alpha_mode: AlphaMode,
     /// Shadow-only discard threshold for [`AlphaMode::Blend`]. Defaults to Bevy's 0.05.
     /// Set to 1.0 for translucent water that receives light/shadows without casting an
@@ -726,8 +735,22 @@ pub fn parallaxed_uv(
     uv: Vec2,
     vt: Vec3,
 ) -> Vec2 {
+    parallax_hit(depth, depth_scale, max_layer_count, method, uv, vt).0
+}
+
+/// [`parallaxed_uv`] with the depth the ray met the field at (0 the surface, 1
+/// `depth_scale` below it), which a [`StandardMaterial::parallax_depth_offset`] writes (#382):
+/// `depth × depth_scale` UV units below the surface, `/ |vt.z|` of them along the ray.
+pub fn parallax_hit(
+    depth: impl Fn(Vec2) -> f32,
+    depth_scale: f32,
+    max_layer_count: f32,
+    method: ParallaxMappingMethod,
+    uv: Vec2,
+    vt: Vec3,
+) -> (Vec2, f32) {
     if max_layer_count < 1.0 {
-        return uv;
+        return (uv, 0.0);
     }
     let mut uv = uv;
     let view_steepness = vt.z.abs();
@@ -762,14 +785,17 @@ pub fn parallaxed_uv(
                     current_layer_depth -= delta_depth;
                 }
             }
-            uv
+            (uv, current_layer_depth)
         }
         ParallaxMappingMethod::Occlusion => {
             let previous_uv = uv - delta_uv;
             let next_depth = texture_depth - current_layer_depth;
             let previous_depth = depth(previous_uv) - current_layer_depth + layer_depth;
             let weight = next_depth / (next_depth - previous_depth);
-            uv + (previous_uv - uv) * weight
+            (
+                uv + (previous_uv - uv) * weight,
+                current_layer_depth - weight * layer_depth,
+            )
         }
     }
 }
@@ -1338,6 +1364,7 @@ impl Default for StandardMaterial {
             parallax_mapping_method: ParallaxMappingMethod::Occlusion,
             max_parallax_layer_count: 16.0,
             parallax_fade: None,
+            parallax_depth_offset: false,
             alpha_mode: AlphaMode::Opaque,
             blend_shadow_alpha_cutoff: 0.05,
             double_sided: false,
@@ -1366,6 +1393,14 @@ impl StandardMaterial {
             base_color: base_color.extend(1.0),
             ..Self::default()
         }
+    }
+
+    /// Whether its draws write a pixel depth offset (#382): asked for, with a depth map to march,
+    /// on a material that writes depth (not blended).
+    pub(crate) fn writes_depth_offset(&self) -> bool {
+        self.parallax_depth_offset
+            && self.depth_map.is_some()
+            && !matches!(self.alpha_mode, AlphaMode::Blend)
     }
 
     // Presets (#347): what the consumers do to asset-tooling's kit materials, in one place.

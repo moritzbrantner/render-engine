@@ -791,6 +791,15 @@ pub(crate) fn motion_source(source: &str) -> String {
             "@fragment\nfn lit_coverage_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {",
             "fn lit_coverage_fragment(vertex: VertexOut, is_front: bool) -> vec4<f32> {",
         ),
+        // A pixel depth offset's masked draws (#382): `motion.wgsl` writes their motion too.
+        (
+            "@fragment\nfn lit_masked_depth_offset_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> DepthOffsetOut {",
+            "fn lit_masked_depth_offset_fragment(vertex: VertexOut, is_front: bool) -> DepthOffsetOut {",
+        ),
+        (
+            "@fragment\nfn lit_coverage_depth_offset_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> DepthOffsetOut {",
+            "fn lit_coverage_depth_offset_fragment(vertex: VertexOut, is_front: bool) -> DepthOffsetOut {",
+        ),
         (
             "    @location(0) radiance: vec3<f32>,\n}",
             "    @location(0) radiance: vec3<f32>,\n    // This frame's and the frame before's world position (#356).\n    @location(1) world: vec3<f32>,\n    @location(2) previous_world: vec3<f32>,\n}",
@@ -1166,5 +1175,57 @@ mod gpu_tests {
         )
         .unwrap();
         assert!(centre_motion(&gpu, &v).length() < 1e-4, "the wind at rest");
+    }
+
+    /// A pixel depth offset (#382) moves as the relief it writes: a resting quad with a constant
+    /// depth a metre deep, seen as the camera moves sideways, writes the motion of the point a
+    /// metre behind it, not of the quad's surface.
+    #[test]
+    fn depth_offset_moves_with_the_relief() {
+        let Ok(gpu) = Headless::new() else {
+            eprintln!("skipped: no wgpu adapter");
+            return;
+        };
+        let renderer = gpu.renderer();
+        let mut world = World::new(renderer);
+        // Two metres a UV repeat: a depth scale of 0.5 at depth 1 lies a metre deep.
+        let mut plane = MeshData::shape(Shape::Plane(Vec2::splat(2.0)));
+        plane.uvs = plane
+            .positions
+            .iter()
+            .map(|p| Vec2::new(p.x, p.z) / 2.0)
+            .collect();
+        plane.generate_tangents().expect("tangents");
+        let quad = world.add_mesh(&plane);
+        let depth = world.add_texture(&crate::material::TextureData {
+            width: 1,
+            height: 1,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            levels: vec![vec![255; 4]],
+            sampler: Default::default(),
+        });
+        let material = world.add_material(&StandardMaterial {
+            depth_map: Some(depth),
+            parallax_depth_scale: 0.5,
+            parallax_depth_offset: true,
+            ..StandardMaterial::default()
+        });
+        let mut v = Viewport::new(renderer, SIZE.0, SIZE.1);
+        v.set_msaa(renderer, Msaa::Off);
+        v.set_temporal_anti_aliasing(renderer, Some(TemporalAntiAliasing::DEFAULT));
+        let (before, now) = (Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.25, 0.1, 5.0));
+        let at = [instance(quad, material, facing(Vec3::ZERO))];
+        gpu.render(&mut v, &world, &scene(before, 0.0), &at)
+            .unwrap();
+        gpu.render(&mut v, &world, &scene(now, 0.0), &at).unwrap();
+        let got = centre_motion(&gpu, &v);
+        let relief = Vec3::new(now.x, now.y, -1.0);
+        let surface = Vec3::new(now.x, now.y, 0.0);
+        let want = expected(relief, relief, before, now);
+        let flat = expected(surface, surface, before, now);
+        assert!(
+            close(got, want, 0.03) && !close(got, flat, 0.1),
+            "{got} against the relief's {want}, the surface's {flat}"
+        );
     }
 }

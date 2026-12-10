@@ -125,3 +125,34 @@ fn lit_coverage_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> Moti
 fn grass_fs(in: GrassOut) -> MotionOut {
     return MotionOut(grass_color(in), motion_between(in.world, in.previous_world));
 }
+
+// A pixel depth offset's draws (#382): the motion of the point the view ray met the depth map
+// at, `shift` from the mesh's surface, carried with it from the frame before (exact for resting
+// and moving instances, close for turning ones).
+struct MotionDepthOffsetOut {
+    @location(0) color: vec4<f32>,
+    @location(1) motion: vec2<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+
+fn shifted_motion(in: VertexOut, shift: vec3<f32>) -> vec2<f32> {
+    return motion_between(in.world + shift, in.previous_world + shift);
+}
+
+@fragment
+fn lit_motion_depth_offset_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> MotionDepthOffsetOut {
+    let p = parallax_march(in);
+    return MotionDepthOffsetOut(lit_shaded(p.surface, is_front), shifted_motion(in, p.shift), offset_depth(in, p.shift));
+}
+
+@fragment
+fn lit_masked_depth_offset_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> MotionDepthOffsetOut {
+    let p = parallax_march(in);
+    return MotionDepthOffsetOut(lit_masked_shaded(p.surface, is_front), shifted_motion(in, p.shift), offset_depth(in, p.shift));
+}
+
+@fragment
+fn lit_coverage_depth_offset_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> MotionDepthOffsetOut {
+    let p = parallax_march(in);
+    return MotionDepthOffsetOut(lit_coverage_shaded(p.surface, is_front), shifted_motion(in, p.shift), offset_depth(in, p.shift));
+}
