@@ -30,10 +30,16 @@ fn levels_share_textures_and_cast_through_the_hull() {
     let tree = loader
         .lods(&mut world, &kit, "fixture.kit.tree", false)
         .unwrap();
-    assert_eq!(tree.variants, ["default", "lod1", "lod2"]);
+    assert_eq!(tree.variants, ["default", "lod1", "lod2", "impostor"]);
     assert!(tree.chain.is_some());
-    // Bark and leaves name the same image as colour: one texture for every level.
-    assert_eq!(loader.texture_count(), 1);
+    // Bark and leaves name the same image as colour: one texture for every level; the impostor's
+    // normal and data maps (#388) the same image as data.
+    assert_eq!(loader.texture_count(), 2);
+    // The impostor is its card, after the mesh levels: the hull stays the far cascades' proxy.
+    assert!(tree.levels[3].impostor() && !tree.levels[2].impostor());
+    assert_eq!(tree.mesh_levels(), 3);
+    assert_eq!(tree.levels[3].triangles, 2);
+    assert_eq!(tree.shadow(3, 0, 2), Default::default());
     let names = |level: usize| -> Vec<&str> {
         tree.levels[level]
             .parts
@@ -92,6 +98,12 @@ fn levels_share_textures_and_cast_through_the_hull() {
     );
     let hull = presets::foliage(&tree.levels[2].parts[0].standard, &plant, None);
     assert!(hull.detail_normal.is_none() && hull.moss.is_none());
+    // The impostor: alpha to coverage, swaying whole.
+    let impostor = presets::foliage(&tree.levels[3].parts[0].standard, &plant, None);
+    assert!(impostor.impostor.is_some());
+    assert_eq!(impostor.alpha_mode, AlphaMode::AlphaToCoverage);
+    let wind = impostor.wind.unwrap();
+    assert_eq!((wind.branch, wind.flutter), (0.0, 0.0));
 
     // The crown the descriptor declares (#342): all of it on the cards, its shade alone on the
     // bark inside.

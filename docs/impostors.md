@@ -1,0 +1,119 @@
+# Octahedral impostors (#388)
+
+Slice 1 of #319: render-engine draws the octahedral impostors asset-tooling bakes as the last level
+of its tree, pine and bush kits (asset-tooling#1060, its `docs/impostors.md`; Ryan Brucks,
+*Octahedral Impostors*, 2018). How a consumer drives it: [consumer
+integration](consumer-integration.md#octahedral-impostors-388).
+
+## The atlas
+
+`octahedral-impostor-v1`: `frames × frames` orthographic views of the piece over its bounding
+sphere, frame `(col, row)` (row 0 at the top) seen along a direction on the upper hemisphere
+(`hemi-octahedral`, trees and bushes) or the whole sphere (`octahedral`), the frame's right
+`normalize(+Y × view)` and up `view × right`. Three maps: the albedo with the coverage in alpha
+(`baseColorTexture`), the normal in the piece's frame with the depth in alpha (`normalTexture`,
+`0.5 + dot(p − centre, view) / (2 · radius)`) and the translucency in red with the roughness in
+green (`metallicRoughnessTexture`, half size). The layout is in the material's
+`extras.octahedralImpostor` and the descriptor's `impostor`; the kit reader reads either
+(`scene::impostor`, `Piece::impostor`; three-lighting's `impostorLayout`, `Kit.impostor`) and
+replaces the glTF's four fallback quads by the card (`OctahedralImpostor::card`).
+
+## Drawing it
+
+`src/impostor.rs` is the CPU reference; `lit.wgsl`'s octahedral impostors section and
+three-lighting's `impostor.ts` follow it, and `tests/impostor.rs` and
+`packages/three-lighting/impostor.test.js` hold the GPU to it.
+
+- **The card.** Per instance, a quad through the sphere's centre facing the camera, as large as
+  the sphere's silhouette there (the tangent cone's radius). The card mesh's four corners sit on
+  the sphere's box, so culling, the GPU-driven path and the shadow cascades' culling see the whole
+  sphere; the vertex shader places them from their UVs. A mirroring instance winds it the other
+  way, as its pipelines expect.
+- **The frames.** The view from the camera to the sphere's centre, in the instance's frame, has a
+  place on the grid (the inverse of the bake's rule; a view from below a hemi-octahedral atlas
+  takes its horizon). The three frames of the grid triangle it lies in are blended by their
+  barycentric weights (Brucks), so the weights move continuously as the camera moves.
+- **Parallax.** Each frame is sampled where the fragment's ray meets the plane through the centre
+  across that frame's view, then twice more where it meets the plane its depth there gives. The
+  three are blended by their coverage (premultiplied): albedo, normal, translucency, roughness
+  and the surface point.
+- **Cut-out.** Masked at the material's cutoff or alpha to coverage (opaque and blended impostors
+  cut out at 0.5), in the masked depth prepass (#327) and its shading alike; under TAA
+  alpha-to-coverage impostors keep a fragment with the probability of its coverage (#356).
+- **Shading.** At the surface point the blend found, with the blended normal through the
+  instance's normal matrix, through `shade` and `lit_radiance` like any lit material: sun, sky,
+  point and spot lights, fog and height fog, cloud shadows (#374), translucency scaled per texel
+  by the map's red (#274, bark stays dark), a crown volume (#342) on the surface point, SSAO.
+- **Shadows.** In the shadow maps the card faces the light (its viewer recovered from the shadow
+  view's projection, a point light's or the sun's direction) and cuts out by the coverage seen
+  from there. The lit pass looks the sun's shadow up no deeper than that card: a light-facing
+  disc would otherwise shadow the far half of its own crown as no crown with gaps does; other
+  casters still shadow it and the crown volume shades its far side.
+- **Wind and fades.** The wind's main bend sways the card from the instance's origin and the
+  fragments sample the card unbent, so the picture sways with it; the kits' impostors carry no
+  branch or leaf motion (`presets::foliage`). `Appearance::fade` dithers it like any level (#277),
+  so it cross-fades from the last mesh level.
+- **Motion.** Under TAA the card's corner goes through the frame before's model.
+
+Without an impostor the frames are byte-identical: the branches are on the material's flag, in the
+lit, masked depth, SSAO prepass and shadow entry points, and `cargo run --release --manifest-path
+oracle/Cargo.toml -- --no-timing --no-three` writes every deterministic engine image of the oracle
+byte for byte as `main` does (64 of 74; the 10 particle captures differ run to run on `main` too).
+
+## How close to full detail
+
+### At the kits' switch (`kit_review`)
+
+`cargo run --release --example kit_review -- target/kits/<kit> --level impostor [--coverage]
+[--supersample 2]` draws each piece's impostor where the high and low tiers switch to it (450 m for
+the trees and pines, 240 m for the bushes, 1080p and 720p at the descriptor's 60°, 15° up, three
+sides) and a quarter of that (`x4`), against full detail drawn by the engine, beside the `lod2` hull
+it replaces at the same views. FLIP mean over the pieces (range), the hull's, and how many pieces
+the impostor is the nearer:
+
+IMPOSTOR_KIT_TABLE
+
+The trees and bushes land on asset-tooling's Blender gate (trees 0.037, pines 0.026, bushes 0.032
+mean). The pines do not, and neither does the hull: at 450 m the engine's full detail loses most
+of its needle cards to the 4× MSAA cut-out (sub-pixel sprigs cover no sample), where Cycles
+averages them into a soft crown, so the impostor, which keeps the crown, is compared with a
+thinner tree than the bake's reference. Supersampled 2× each way (`--supersample 2`, 16 coverage
+samples a pixel), full detail keeps more of them: SUPERSAMPLED_NOTE
+
+![The oak, the spruce and the hazel at the switch](impostors/switch.jpg)
+
+*Full detail, the impostor and the `lod2` hull at the high tier's switch, three sides, pixel for
+pixel enlarged (`kit_review --coverage --supersample 2`).*
+
+### In the vegetation benchmark
+
+The benchmark's valley ends 330 m from its far pose, short of the kits' 450 m. `vegetation
+--impostor-gate 220` draws every tree from 220 m on (where the benchmark switches to `lod2`) at
+full detail, as today and as its impostor, and measures FLIP against full detail over the pixels
+those trees cover:
+
+| Pose | Trees from 220 m | Pixels | Today (`lod2`) | Impostor |
+| --- | ---: | ---: | ---: | ---: |
+| far | 232 | 102 791 | 0.288 | 0.239 |
+| elevated | 34 | 5 582 | 0.374 | 0.320 |
+
+Over the whole frame: far 0.0224 → 0.0170, elevated 0.0033 → 0.0022. At 220 m a 20 m tree is
+about 100 px high at the benchmark's 50° on 1080p, three times its 32 px frames, so the impostor is
+magnified and its crowns read as soft masses without the leaf clumps of full detail; the conifers
+keep their tiers. Nearer than the kits' switch the impostor is still closer to full detail than the
+hull (the `x4` row above).
+
+![Far pose from 220 m: full detail, today's hull, the impostor](impostors/far.jpg)
+
+### Cost
+
+FRAME_TIME_TABLE
+
+## Not yet
+
+- `greyhaven-nature` and `greyhaven-old-growth` still ship the crossed planes; their bake swaps
+  to `buildKitImpostor` now that the engine draws impostors (asset-tooling).
+- No pixel depth offset: the card writes the depth of its plane through the centre, so a crown
+  can cut into terrain rising behind it. #382's depth offset would carry over.
+- The vegetation benchmark switches to impostors only under `--impostors <m>`; the kits' own
+  switch (450 m) lies beyond its valley.

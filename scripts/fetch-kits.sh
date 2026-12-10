@@ -4,9 +4,10 @@
 # procedural PBR materials `examples/material_bench.rs` measures (asset-tooling #866); and the
 # Outpost kit, whose roofs and wear masks `examples/outpost_wear.rs` draws (#215); and the shared
 # tiling detail normals (`surface-detail`) the vegetation benchmark puts on its bark (#325); and
-# the forest-floor and river-stones kits it scatters through the grass (#368). They are
-# asset-tooling's rolling releases (its Decision 7.1.5), so each tar is pinned here by SHA-256
-# and the script fails when a release has been replaced; update a pin deliberately.
+# the forest-floor and river-stones kits it scatters through the grass (#368); and the woodland
+# bushes, whose octahedral impostors `examples/kit_review` measures beside the trees' and pines'
+# (#388). They are asset-tooling's rolling releases (its Decision 7.1.5), so each tar is pinned
+# here by SHA-256 and the script fails when a release has been replaced; update a pin deliberately.
 #
 #   bash scripts/fetch-kits.sh                        # needs gh (authenticated) and sha256sum
 #   bash scripts/fetch-kits.sh procedural-materials   # only the named releases
