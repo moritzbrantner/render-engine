@@ -311,6 +311,12 @@ impl<'a> Piece<'a> {
         })
     }
 
+    /// Its octahedral impostor's layout (`impostor`, asset-tooling#1060), as its last level's
+    /// material states it too.
+    pub fn impostor(&self) -> Option<render_engine::impostor::OctahedralImpostor> {
+        crate::scene::impostor(&self.json["impostor"], render_engine::glam::Mat4::IDENTITY)
+    }
+
     /// The distance (m) beyond which the kit wants it not drawn at all, whatever its scale or
     /// the field of view (the scatter rule: grass, flowers, litter).
     pub fn max_distance(&self) -> Option<f32> {

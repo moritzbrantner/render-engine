@@ -55,6 +55,12 @@ impl Model {
         self.parts.iter().any(|p| p.wind_weights)
     }
 
+    /// Whether it is an octahedral impostor's card (render-engine #388): every part's material
+    /// has [`StandardMaterial::impostor`].
+    pub fn impostor(&self) -> bool {
+        !self.parts.is_empty() && self.parts.iter().all(|p| p.standard.impostor.is_some())
+    }
+
     /// An instance of each part at `world_from_local`, with its kit material.
     pub fn instances(&self, world_from_local: Mat4) -> impl Iterator<Item = Instance> + '_ {
         self.parts.iter().map(move |p| Instance {
@@ -80,11 +86,21 @@ pub struct LodModel {
 }
 
 impl LodModel {
-    /// Links each part to the part of the next level with the same material name
+    /// The mesh levels: all but a last impostor level (render-engine #388).
+    pub fn mesh_levels(&self) -> usize {
+        let n = self.levels.len();
+        if n > 1 && self.levels[n - 1].impostor() {
+            n - 1
+        } else {
+            n
+        }
+    }
+
+    /// Links each part to the part of the next mesh level with the same material name
     /// ([`World::set_coarser_level`], #294: water reflections draw a level coarser); a part the
-    /// next level lacks is dropped there.
+    /// next level lacks is dropped there. The last mesh level keeps itself (not the impostor).
     pub fn link_levels(&self, world: &mut World) {
-        for pair in self.levels.windows(2) {
+        for pair in self.levels[..self.mesh_levels()].windows(2) {
             for part in &pair[0].parts {
                 let coarser = pair[1]
                     .parts
@@ -97,14 +113,14 @@ impl LodModel {
     }
 
     /// How part `part` of `level` casts: into the sun cascades before `far_cascade` itself,
-    /// into the rest through the part of the last level with its material name, the piece's
-    /// hull (`ShadowCasting::proxies`), or not at all where the hull has no such part (the leaf
-    /// cards a crown shell replaces). The last level casts itself everywhere. Fewer, smoother
-    /// far shadows, and cheaper.
+    /// into the rest through the part of the last mesh level with its material name, the
+    /// piece's hull (`ShadowCasting::proxies`), or not at all where the hull has no such part
+    /// (the leaf cards a crown shell replaces). The last mesh level and an impostor (#388) cast
+    /// themselves everywhere. Fewer, smoother far shadows, and cheaper.
     pub fn shadow(&self, level: usize, part: usize, far_cascade: usize) -> ShadowCasting {
         let mut shadow = ShadowCasting::ALL;
-        let last = self.levels.len() - 1;
-        if level == last || far_cascade >= MAX_CASCADES {
+        let last = self.mesh_levels() - 1;
+        if level >= last || far_cascade >= MAX_CASCADES {
             return shadow;
         }
         let name = &self.levels[level].parts[part].name;

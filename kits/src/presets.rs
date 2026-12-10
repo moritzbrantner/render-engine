@@ -5,7 +5,7 @@
 use crate::{Files, Kit, Model};
 use render_engine::{
     glam::Vec3,
-    material::{AlphaMode, DetailNormal, FoliageVolume, StandardMaterial},
+    material::{AlphaMode, DetailNormal, FoliageVolume, StandardMaterial, Translucency},
     wind::{FoliageWind, WindWeights},
     world::TextureId,
 };
@@ -79,13 +79,30 @@ impl Plant {
 /// [`StandardMaterial::bark`] with `bark`, the `surface-detail` set's bark map (at
 /// [`BARK_DETAIL_REPEATS`]), up close; `None` on a far level beyond the detail's fade. With the
 /// plant's crown (#342) the cards and the far levels' hulls take its normals, shade, sheen and
-/// rim, the bark inside (`bark` given) its shade alone.
+/// rim, the bark inside (`bark` given) its shade alone. An octahedral impostor (render-engine #388) takes
+/// the crown and the cards' translucency and alpha to coverage, and sways whole.
 pub fn foliage(
     material: &StandardMaterial,
     plant: &Plant,
     bark: Option<TextureId>,
 ) -> StandardMaterial {
     let wind = FoliageWind::plant(plant.height, plant.weights);
+    if material.impostor.is_some() {
+        // An octahedral impostor (render-engine #388): the plant's crown and translucency (per
+        // texel from its map), cut out with alpha to coverage like the cards it stands in for,
+        // swaying whole on the wind's main bend.
+        return StandardMaterial {
+            alpha_mode: AlphaMode::AlphaToCoverage,
+            translucency: Some(Translucency::FOLIAGE),
+            foliage_volume: plant.crown,
+            wind: Some(FoliageWind {
+                branch: 0.0,
+                flutter: 0.0,
+                ..wind
+            }),
+            ..*material
+        };
+    }
     if card(material) {
         return StandardMaterial {
             foliage_volume: plant.crown,

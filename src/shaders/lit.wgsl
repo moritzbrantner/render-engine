@@ -240,6 +240,10 @@ struct Material {
     // mapping's binary steps and 1 for relief mapping; the fade's start and end (m; zero without).
     parallax: vec4<f32>,
     parallax_fade: vec4<f32>,
+    // `MATERIAL_IMPOSTOR` (#388, `impostor_sample`): the sphere's centre (mesh frame, m) and
+    // radius; frames per side, 1 for the whole-sphere layout, the depth range (m).
+    impostor: vec4<f32>,
+    impostor_grid: vec4<f32>,
 }
 
 const MATERIAL_BASE_COLOR_TEXTURE: u32 = 1u;
@@ -538,6 +542,14 @@ fn shadow_vertex(
 
 fn shadow_unskinned(in: VertexIn) -> ShadowOut {
     let index = visible[in.instance];
+    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+        // The card faces the light (#388), bent by the wind as the lit pass bends it.
+        let corner = impostor_corner(index, in.uv, projection_viewer(cascade_clip_from_world));
+        let origin = instances[index].world_from_local[3].xyz;
+        let world = wind_displace(corner, origin, vec3(0.0), vec4(1.0), in.wind);
+        // The card unbent (`normal`): what the cut-out samples, so the picture sways with it.
+        return shadow_out(index, world, in.uv, corner);
+    }
     let model = instances[index].world_from_local;
     let uv = uv_of(MATERIAL_BASE_COLOR_TEXTURE, in.uv, in.uv1);
     return shadow_vertex(index, model, model, in.position, uv, in.normal, in.color, in.wind);
@@ -633,6 +645,13 @@ fn shadow_opaque_emulated_skinned_vs(in: SkinnedShadowVertexIn) -> ShadowOut {
 }
 
 fn shadow_alpha_discard(in: ShadowOut) {
+    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+        let a = impostor_shadow_coverage(in.instance, in.normal, projection_viewer(cascade_clip_from_world));
+        if (a < prepass_alpha_cutoff() || faded_out(in.instance, in.clip.xy)) {
+            discard;
+        }
+        return;
+    }
     if (coverage_base_color(in.uv, in.world, in.normal).a < prepass_alpha_cutoff()
         || faded_out(in.instance, in.clip.xy)) {
         discard;
@@ -715,6 +734,9 @@ fn lit_vertex(
 @vertex
 fn lit_vs(in: VertexIn) -> VertexOut {
     let index = visible[in.instance];
+    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+        return impostor_vertex(in, index);
+    }
     let inst = instances[index];
     var normal = in.normal;
     if (any(in.normal != vec3(0.0))) {
@@ -2324,6 +2346,339 @@ fn leaf_sheen(L: vec3<f32>, light_color: vec3<f32>, disk_size: f32, m: MaterialS
     return directional_light(L, light_color, disk_size, s) * (m.volume_sheen.rgb * hue);
 }
 
+// ---------------------------------------------------------------- octahedral impostors (#388)
+
+// `impostor::OctahedralImpostor` (the CPU reference; three-lighting's `impostor.ts` computes the
+// same): the card mesh's four corners face the viewer over the atlas's bounding sphere, and each
+// fragment blends the three frames around the view, each where its ray meets the surface the
+// frame's depth gives, then shades at that surface point.
+const MATERIAL_IMPOSTOR: u32 = 1073741824u;
+// Parallax steps per frame (`impostor::OctahedralImpostor::parallax_uv`).
+const IMPOSTOR_STEPS: u32 = 2u;
+
+// The viewer of a projection `m` (clip from world): xyz / w its position, or w 0 and xyz the
+// unit direction towards it (an orthographic one, the sun's cascades). The point every clip row
+// but depth vanishes at: the null vector of rows 0, 1 and 3.
+fn projection_viewer(m: mat4x4<f32>) -> vec4<f32> {
+    let a = vec4(m[0].x, m[1].x, m[2].x, m[3].x);
+    let b = vec4(m[0].y, m[1].y, m[2].y, m[3].y);
+    let c = vec4(m[0].w, m[1].w, m[2].w, m[3].w);
+    let x = dot(a.yzw, cross(b.yzw, c.yzw));
+    let y = -dot(a.xzw, cross(b.xzw, c.xzw));
+    let z = dot(a.xyw, cross(b.xyw, c.xyw));
+    let w = -dot(a.xyz, cross(b.xyz, c.xyz));
+    let p = vec3(x, y, z);
+    if (abs(w) <= 1e-6 * length(p)) {
+        // Towards the viewer: where reverse-Z depth grows.
+        let depth = vec3(m[0].z, m[1].z, m[2].z);
+        return vec4(normalize(p) * select(-1.0, 1.0, dot(depth, p) >= 0.0), 0.0);
+    }
+    return vec4(p / w, 1.0);
+}
+
+// The direction from `point` (world) towards `viewer` (`projection_viewer`'s form).
+fn towards_viewer(viewer: vec4<f32>, point: vec3<f32>) -> vec3<f32> {
+    if (viewer.w == 0.0) {
+        return viewer.xyz;
+    }
+    return normalize(viewer.xyz - point);
+}
+
+// Frame `frame`'s view direction (`OctahedralImpostor::frame_direction`).
+fn impostor_frame_direction(frame: vec2<f32>) -> vec3<f32> {
+    let n = material.impostor_grid.x;
+    let u = 2.0 * (frame.x + 0.5) / n - 1.0;
+    let v = 2.0 * (frame.y + 0.5) / n - 1.0;
+    var d: vec3<f32>;
+    if (material.impostor_grid.y == 0.0) {
+        let x = (u + v) * 0.5;
+        let z = (u - v) * 0.5;
+        d = vec3(x, 1.0 - abs(x) - abs(z), z);
+    } else {
+        let y = 1.0 - abs(u) - abs(v);
+        d = select(vec3(u, y, v), vec3((1.0 - abs(v)) * sign(u), y, (1.0 - abs(u)) * sign(v)), y < 0.0);
+    }
+    return normalize(d);
+}
+
+// Where `view` lies on the grid of frames (`OctahedralImpostor::grid`).
+fn impostor_grid(view: vec3<f32>) -> vec2<f32> {
+    var d = view;
+    if (material.impostor_grid.y == 0.0) {
+        d.y = max(d.y, 0.0);
+    }
+    let p = d / max(abs(d.x) + abs(d.y) + abs(d.z), 1e-12);
+    var uv: vec2<f32>;
+    if (material.impostor_grid.y == 0.0) {
+        uv = vec2(p.x + p.z, p.x - p.z);
+    } else if (p.y < 0.0) {
+        uv = vec2(
+            (1.0 - abs(p.z)) * select(1.0, -1.0, p.x < 0.0),
+            (1.0 - abs(p.x)) * select(1.0, -1.0, p.z < 0.0),
+        );
+    } else {
+        uv = p.xz;
+    }
+    let n = material.impostor_grid.x;
+    return clamp((uv + 1.0) * 0.5 * n - 0.5, vec2(0.0), vec2(n - 1.0));
+}
+
+// The three frames a view blends and their weights (`OctahedralImpostor::blend`).
+struct ImpostorBlend {
+    frames: array<vec2<f32>, 3>,
+    weights: vec3<f32>,
+}
+
+fn impostor_blend(view: vec3<f32>) -> ImpostorBlend {
+    let g = impostor_grid(view);
+    let base = min(floor(g), vec2(max(material.impostor_grid.x, 2.0) - 2.0));
+    let f = g - base;
+    var out: ImpostorBlend;
+    out.frames[1] = base + vec2(1.0, 0.0);
+    out.frames[2] = base + vec2(0.0, 1.0);
+    if (f.x + f.y <= 1.0) {
+        out.frames[0] = base;
+        out.weights = vec3(1.0 - f.x - f.y, f.x, f.y);
+    } else {
+        out.frames[0] = base + vec2(1.0);
+        out.weights = vec3(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x);
+    }
+    return out;
+}
+
+// The impostor's sphere in the world for instance `index`: centre and radius (its largest
+// scale).
+fn impostor_sphere(index: u32) -> vec4<f32> {
+    let model = instances[index].world_from_local;
+    let linear = linear_part(model);
+    let scale = max(length(linear[0]), max(length(linear[1]), length(linear[2])));
+    return vec4((model * vec4(material.impostor.xyz, 1.0)).xyz, material.impostor.w * scale);
+}
+
+// The card's corner `uv` (its TEXCOORD_0) in the world, facing `viewer` over the sphere: as large
+// as the sphere's silhouette on the plane through its centre, wound counter-clockwise towards
+// the viewer (clockwise for a mirroring instance, as its pipelines expect).
+fn impostor_corner(index: u32, uv: vec2<f32>, viewer: vec4<f32>) -> vec3<f32> {
+    let sphere = impostor_sphere(index);
+    let r = sphere.w;
+    var f = viewer.xyz;
+    var half = r;
+    if (viewer.w != 0.0) {
+        let to_viewer = viewer.xyz - sphere.xyz;
+        let d = max(length(to_viewer), 1e-4);
+        f = to_viewer / d;
+        // The tangent cone's radius at the centre, at most four radii close up.
+        half = r * min(d * inverseSqrt(max(d * d - r * r, 0.0625 * d * d)), 4.0);
+    }
+    let up_hint = select(vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0), abs(f.y) > 0.999);
+    var right = normalize(cross(up_hint, f));
+    let up = cross(f, right);
+    if ((instances[index].flags.y & 1u) != 0u) {
+        right = -right;
+    }
+    let corner = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    return sphere.xyz + (right * corner.x + up * corner.y) * half;
+}
+
+// The card's vertex in the main pass, bent by the wind's main bend from the instance's origin.
+fn impostor_vertex(in: VertexIn, index: u32) -> VertexOut {
+    let corner = impostor_corner(index, in.uv, vec4(frame.eye.xyz, 1.0));
+    let normal = normalize(frame.eye.xyz - corner);
+    let origin = instances[index].world_from_local[3].xyz;
+    let world = wind_displace(corner, origin, normal, vec4(1.0), in.wind);
+    var out: VertexOut;
+    out.clip = frame.clip_from_world * vec4(world, 1.0);
+    out.world = world;
+    out.normal = normal;
+    // The card unbent: where the fragments sample the atlas, so the picture sways with the card.
+    out.tangent = vec4(corner, 1.0);
+    out.instance = index;
+    out.uv = in.uv;
+    out.uv1 = in.uv;
+    out.color = vec4(instance_tint(index), 1.0);
+    return out;
+}
+
+// Where `q` (from the centre, mesh frame) lies in frame `cell` of the atlas, half a texel (`inset`
+// of a frame) inside it (`OctahedralImpostor::frame_uv`).
+fn impostor_uv(cell: vec2<f32>, q: vec3<f32>, right: vec3<f32>, up: vec3<f32>, radius: f32, inset: f32) -> vec2<f32> {
+    let st = vec2(0.5 + dot(q, right) / (2.0 * radius), 0.5 - dot(q, up) / (2.0 * radius));
+    return (cell + clamp(st, vec2(inset), vec2(1.0 - inset))) / material.impostor_grid.x;
+}
+
+// The blended frames at a fragment: the albedo times the coverage (rgb) and the coverage (a),
+// the normal (mesh frame, not unit), the translucency and roughness, and the surface point
+// (mesh frame), each times the coverage.
+struct ImpostorSample {
+    color: vec4<f32>,
+    normal: vec3<f32>,
+    data: vec2<f32>,
+    point: vec3<f32>,
+}
+
+// The fragment at `point` (world) on instance `index`'s card, unbent by the wind, seen from `viewer`;
+// `full` samples the normal and data maps too, else only the coverage. Called in uniform control
+// flow.
+fn impostor_sample(index: u32, point: vec3<f32>, viewer: vec4<f32>, full: bool) -> ImpostorSample {
+    let model = instances[index].world_from_local;
+    let local_from_world = transpose(instance_normal_matrix(index));
+    let origin = local_from_world * (point - model[3].xyz);
+    var view: vec3<f32>;
+    var ray: vec3<f32>;
+    if (viewer.w == 0.0) {
+        view = normalize(local_from_world * viewer.xyz);
+        ray = -view;
+    } else {
+        let eye = local_from_world * (viewer.xyz - model[3].xyz);
+        view = normalize(eye - material.impostor.xyz);
+        ray = normalize(origin - eye);
+    }
+    let blend = impostor_blend(view);
+    let n = material.impostor_grid.x;
+    let texels = f32(textureDimensions(base_color_texture).x) / n;
+    let inset = 0.5 / max(texels, 1.0);
+    let centre = material.impostor.xyz;
+    let radius = material.impostor.w;
+    let depth_range = material.impostor_grid.zw;
+    var out: ImpostorSample;
+    for (var k = 0u; k < 3u; k++) {
+        let cell = blend.frames[k];
+        let f = impostor_frame_direction(cell);
+        let right = normalize(cross(vec3(0.0, 1.0, 0.0), f));
+        let up = cross(f, right);
+        var denom = dot(ray, f);
+        denom = select(denom, -1e-4, abs(denom) < 1e-4);
+        let plane = dot(origin - centre, f);
+        var offset = 0.0;
+        var point = origin + ray * ((offset - plane) / denom);
+        var uv = impostor_uv(cell, point - centre, right, up, radius, inset);
+        for (var s = 0u; s < IMPOSTOR_STEPS; s++) {
+            let depth = textureSample(normal_map_texture, normal_map_sampler, uv).a;
+            offset = depth_range.x + depth * (depth_range.y - depth_range.x);
+            point = origin + ray * ((offset - plane) / denom);
+            uv = impostor_uv(cell, point - centre, right, up, radius, inset);
+        }
+        let albedo = textureSample(base_color_texture, base_color_sampler, uv);
+        let w = blend.weights[k] * albedo.a;
+        out.color += vec4(albedo.rgb * w, w);
+        out.point += point * w;
+        if (full) {
+            let normal = textureSample(normal_map_texture, normal_map_sampler, uv).rgb * 2.0 - 1.0;
+            let data = textureSample(metallic_roughness_texture, metallic_roughness_sampler, uv);
+            out.normal += normal * w;
+            out.data += data.rg * w;
+        }
+    }
+    return out;
+}
+
+// The coverage a shadow view sees at `point` on the card (unbent): the frame nearest its view,
+// where the ray meets its middle plane, one sample. Cheaper than `impostor_sample`; a shadow's
+// shape needs no blend or parallax.
+fn impostor_shadow_coverage(index: u32, point: vec3<f32>, viewer: vec4<f32>) -> f32 {
+    let model = instances[index].world_from_local;
+    let local_from_world = transpose(instance_normal_matrix(index));
+    let origin = local_from_world * (point - model[3].xyz);
+    var view: vec3<f32>;
+    var ray: vec3<f32>;
+    if (viewer.w == 0.0) {
+        view = normalize(local_from_world * viewer.xyz);
+        ray = -view;
+    } else {
+        let eye = local_from_world * (viewer.xyz - model[3].xyz);
+        view = normalize(eye - material.impostor.xyz);
+        ray = normalize(origin - eye);
+    }
+    let cell = round(impostor_grid(view));
+    let f = impostor_frame_direction(cell);
+    let right = normalize(cross(vec3(0.0, 1.0, 0.0), f));
+    let up = cross(f, right);
+    var denom = dot(ray, f);
+    denom = select(denom, -1e-4, abs(denom) < 1e-4);
+    let centre = material.impostor.xyz;
+    let p = origin + ray * (-dot(origin - centre, f) / denom);
+    let inset = 0.5 * material.impostor_grid.x / f32(textureDimensions(base_color_texture).x);
+    let uv = impostor_uv(cell, p - centre, right, up, material.impostor.w, inset);
+    return textureSample(base_color_texture, base_color_sampler, uv).a;
+}
+
+// Whether an impostor's fragment of coverage `alpha` stays (`renderer/taa.rs` cuts out
+// alpha-to-coverage ones stochastically).
+fn impostor_keeps(alpha: f32, position: vec2<f32>) -> bool {
+    return alpha >= material.alpha_cutoff; // impostor-keeps
+}
+
+// The fragment the blended frames make, at the surface point they found: its world position and
+// normal (`VertexOut`), and the material sample `shade` lights.
+struct ImpostorFragment {
+    in: VertexOut,
+    m: MaterialSample,
+}
+
+fn impostor_fragment(vertex: VertexOut, s: ImpostorSample) -> ImpostorFragment {
+    let a = max(s.color.a, 1e-6);
+    let model = instances[vertex.instance].world_from_local;
+    var out: ImpostorFragment;
+    out.in = vertex;
+    out.in.world = (model * vec4(s.point / a, 1.0)).xyz;
+    var m: MaterialSample;
+    m.base_color = vec4(vertex.color.rgb * material.base_color.rgb * (s.color.rgb / a), s.color.a);
+    m.emissive = material.emissive.rgb;
+    m.metallic = 0.0;
+    m.perceptual_roughness = material.perceptual_roughness;
+    m.reflectance = material.reflectance;
+    m.diffuse_occlusion = 1.0;
+    m.translucency = material.translucency;
+    if ((material.flags & MATERIAL_NORMAL_MAP) != 0u) {
+        let local = s.normal / a;
+        m.Nt = select(vec3(0.0, 1.0, 0.0), normalize(local), dot(local, local) > 1e-12);
+        // The texel's own normal is the one the crown volume (#342) and the facing work from.
+        out.in.normal = normalize(instance_normal_matrix(vertex.instance) * m.Nt);
+    }
+    if ((material.flags & MATERIAL_METALLIC_ROUGHNESS_TEXTURE) != 0u) {
+        let data = s.data / a;
+        // Translucency in red (0 on bark), roughness in green.
+        m.translucency = vec4(m.translucency.x * data.x, m.translucency.y, m.translucency.z * data.x, m.translucency.w);
+        m.perceptual_roughness *= data.y;
+    }
+    out.m = m;
+    return out;
+}
+
+// An impostor in the main pass: cut out at the material's cutoff (`coverage` false) or by its
+// alpha-to-coverage, then shaded at its surface point.
+fn impostor_shade(vertex: VertexOut, coverage: bool) -> vec4<f32> {
+    let s = impostor_sample(vertex.instance, vertex.tangent.xyz, vec4(frame.eye.xyz, 1.0), true);
+    var f = impostor_fragment(vertex, s);
+    if (coverage) {
+        f.m.base_color.a = coverage_alpha(f.m.base_color.a, 1.0);
+        if (f.m.base_color.a <= 0.0 || faded_out(vertex.instance, vertex.clip.xy)) {
+            discard;
+        }
+    } else {
+        if (!impostor_keeps(f.m.base_color.a, vertex.clip.xy) || faded_out(vertex.instance, vertex.clip.xy)) {
+            discard;
+        }
+        f.m.base_color.a = 1.0;
+    }
+    let in = f.in;
+    var m = f.m;
+    if (frame.flags.y > 0.5 && frame.flags.z > 0.5) {
+        // In the shadow maps the card faces the sun through the sphere's centre, so it would
+        // shadow every point behind that plane, as no crown with gaps does: the shadow is looked
+        // up no deeper than the plane (other casters still shadow the impostor; the crown's
+        // volume, #342, shades its far side).
+        let sphere = impostor_sphere(in.instance);
+        let L = frame.direction_to_light.xyz;
+        let behind = dot(in.world - sphere.xyz, L);
+        let at = in.world + L * (max(-behind, 0.0) + 0.02 * sphere.w);
+        m.sun_shadow = vec2(sun_shadow(at, in.normal), 1.0);
+    }
+    screen_space_occlusion(&m, in);
+    // water-reflection-clip (`renderer/reflection.rs` discards what is under a reflection's plane)
+    return shade(in, true, m);
+}
+
 // Opaque and blended materials.
 @fragment
 fn lit_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
@@ -2357,6 +2712,9 @@ fn lit_shaded(in: VertexOut, is_front: bool) -> vec4<f32> {
 // the sharpened alpha, as Bevy's.
 @fragment
 fn lit_coverage_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+        return impostor_shade(vertex, true);
+    }
     return lit_coverage_shaded(parallaxed(vertex), is_front);
 }
 
@@ -2411,6 +2769,9 @@ fn prepass_alpha_cutoff() -> f32 {
 // Alpha-masked materials (Bevy `alpha_discard`).
 @fragment
 fn lit_masked_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+        return impostor_shade(vertex, false);
+    }
     return lit_masked_shaded(parallaxed(vertex), is_front);
 }
 
@@ -2446,6 +2807,13 @@ fn lit_masked_shaded(in: VertexOut, is_front: bool) -> vec4<f32> {
 // (complementary fades, #277) each keeps its own samples.
 @fragment
 fn masked_depth_fs(vertex: VertexOut) -> @location(0) vec4<f32> {
+    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+        let s = impostor_sample(vertex.instance, vertex.tangent.xyz, vec4(frame.eye.xyz, 1.0), false);
+        if (!impostor_keeps(s.color.a, vertex.clip.xy) || faded_out(vertex.instance, vertex.clip.xy)) {
+            discard;
+        }
+        return vec4(0.0);
+    }
     let in = parallaxed(vertex);
     let fade = card_fade(in.world);
     if (cutout_alpha(in) * fade < material.alpha_cutoff || faded_out(in.instance, in.clip.xy)) {
@@ -2458,6 +2826,14 @@ fn masked_depth_fs(vertex: VertexOut) -> @location(0) vec4<f32> {
 // is not written.
 @fragment
 fn coverage_depth_fs(vertex: VertexOut) -> @location(0) vec4<f32> {
+    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+        let s = impostor_sample(vertex.instance, vertex.tangent.xyz, vec4(frame.eye.xyz, 1.0), false);
+        let alpha = coverage_alpha(s.color.a, 1.0);
+        if (alpha <= 0.0 || faded_out(vertex.instance, vertex.clip.xy)) {
+            discard;
+        }
+        return vec4(0.0, 0.0, 0.0, alpha);
+    }
     let in = parallaxed(vertex);
     let fade = card_fade(in.world);
     let alpha = coverage_alpha(cutout_alpha(in), fade);
@@ -2560,6 +2936,18 @@ fn prepass_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @loca
 // Alpha-masked materials cut out like the main pass (vertex colour × material × texture).
 @fragment
 fn prepass_masked_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+        let f = impostor_fragment(vertex, impostor_sample(vertex.instance, vertex.tangent.xyz, vec4(frame.eye.xyz, 1.0), true));
+        if (f.m.base_color.a < prepass_alpha_cutoff() || faded_out(vertex.instance, vertex.clip.xy)) {
+            discard;
+        }
+        var N = normalize(f.in.normal);
+        if ((material.flags & MATERIAL_FOLIAGE_VOLUME) != 0u) {
+            // As `shade` leans it under a crown's volume (#342).
+            N = foliage_volume_normal(f.in, crown_point(f.in, N), N, N);
+        }
+        return vec4(N * 0.5 + vec3(0.5), 1.0);
+    }
     return prepass_masked(parallaxed(vertex), is_front);
 }
 

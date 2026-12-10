@@ -675,6 +675,15 @@ Memory: a viewport's scatter holds 4.2 MB of instance rows at `HIGH` (32 768 at 
 and 1.0 MB at `MEDIUM` and `LOW`), 128 KB of indices per draw list (here 30 lists: 3.9 MB), and
 under temporal anti-aliasing 2.1 MB of previous transforms; the world 2 KB of species.
 
+### Impostors (#388)
+
+`--impostors <m>` draws the tree, pine and bush kits' octahedral impostors from that distance on
+in the after mode, in place of the mesh levels that would start there, cross-faded from the level
+before; `--impostor-gate <m>` renders the far and elevated poses with every tree from there on at
+full detail, as today and as its impostor, and measures FLIP against full detail. The kits switch
+at 450 m, beyond the valley; at the benchmark's own 220 m the impostor is nearer full detail than
+today's hull. Numbers, stills and cost: [impostors](impostors.md#in-the-vegetation-benchmark).
+
 ## WebGL 2 (three-lighting, #304)
 
 WebGL 2 has no compute shaders, so three-lighting's `GrassField` splits the placement in two

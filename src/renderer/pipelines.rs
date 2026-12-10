@@ -811,12 +811,13 @@ impl Renderer {
                 entries: &material_entries[..1 + 2 * crate::world::WATER_MATERIAL_TEXTURES],
             });
         // A shadow pass picks its view's matrix through a dynamic offset.
+        // Impostors (#388) find their viewer from it in the fragment stage too.
         let shadow_view_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("shadow view"),
                 entries: &[wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: true,

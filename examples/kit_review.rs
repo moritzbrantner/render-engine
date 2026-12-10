@@ -6,6 +6,7 @@
 //! ```text
 //! cargo run --release --example kit_review -- <kit dir> [<key> …] [--out <dir>]
 //! cargo run --release --example kit_review -- target/kits/crag-kit crag.kit.face-climb-2
+//! cargo run --release --example kit_review -- target/kits/greyhaven-trees --level impostor --coverage --supersample 2
 //! ```
 //!
 //! Without keys it reviews every piece whose chain ships a baked level (asset-tooling#1024),
@@ -25,6 +26,13 @@
 //!   its maps' texel density shows). Each view gives FLIP (the oracle's), the mean 8-bit
 //!   difference over the pixels either covers, and the silhouettes' overlap (IoU).
 //!
+//! An octahedral impostor level (#388) is drawn on its card and measured beside the level it
+//! replaces, at the same views; `report.json`'s `impostors` sums them up per view (FLIP mean and
+//! range, the replaced level's, how often the impostor is the nearer). `--level <level>` reviews one
+//! level alone, `--coverage` draws cut-outs with alpha to coverage as the games draw foliage, and
+//! `--supersample <n>` renders every frame `n` times larger each way and box-filters it down in
+//! linear light, for a full detail as antialiased as asset-tooling's Cycles reference.
+//!
 //! Writes `<out>/<key>.png` (per level: the game and eye triptychs, then the switch views
 //! enlarged pixel for pixel, each side a row), the same parts as
 //! `<out>/<key>/<level>.{game,eye,switch}.png`, `<out>/sheet.png` (one row per piece: the game
@@ -38,6 +46,7 @@ use glam::{Mat4, Vec2, Vec3};
 use image::{Rgba, RgbaImage, imageops};
 use render_engine::{
     headless::Headless,
+    material::AlphaMode,
     renderer::Viewport,
     scene::*,
     world::{Instance, World},
@@ -70,6 +79,23 @@ fn arg(args: &mut Vec<String>, name: &str) -> Option<String> {
     let at = args.iter().position(|a| a == name)?;
     args.remove(at);
     Some(args.remove(at))
+}
+
+fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
+    let at = args.iter().position(|a| a == name);
+    at.map(|at| args.remove(at)).is_some()
+}
+
+/// `model` with every cut-out part drawn with alpha to coverage (`--coverage`): new materials,
+/// the kit's own left as they are.
+fn with_coverage(world: &mut World, mut model: Model) -> Model {
+    for part in &mut model.parts {
+        if matches!(part.standard.alpha_mode, AlphaMode::Mask(_)) {
+            part.standard.alpha_mode = AlphaMode::AlphaToCoverage;
+            part.material = world.add_material(&part.standard);
+        }
+    }
+    model
 }
 
 /// A camera and the frame it renders.
@@ -194,6 +220,9 @@ struct Renderer<'a> {
     gpu: &'a Headless,
     world: &'a World,
     viewports: HashMap<(u32, u32), Viewport>,
+    /// Frames rendered this many times larger each way and box-filtered down (`--supersample`),
+    /// for a reference as antialiased as an offline render.
+    supersample: u32,
 }
 
 impl Renderer<'_> {
@@ -204,6 +233,11 @@ impl Renderer<'_> {
         model: &Model,
         background: Option<Vec3>,
     ) -> RgbaImage {
+        let k = self.supersample.max(1);
+        let cam = &Cam {
+            size: (cam.size.0 * k, cam.size.1 * k),
+            ..*cam
+        };
         let viewport = self
             .viewports
             .entry(cam.size)
@@ -218,7 +252,45 @@ impl Renderer<'_> {
                 &instances,
             )
             .expect("render");
-        RgbaImage::from_raw(frame.width, frame.height, frame.rgba).expect("frame")
+        let full = RgbaImage::from_raw(frame.width, frame.height, frame.rgba).expect("frame");
+        if k == 1 {
+            return full;
+        }
+        // Box-filtered in linear light.
+        let linear = |c: u8| {
+            let c = f32::from(c) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let encode = |c: f32| {
+            let c = if c <= 0.003_130_8 {
+                c * 12.92
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            };
+            (c.clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        RgbaImage::from_fn(full.width() / k, full.height() / k, |x, y| {
+            let mut sum = [0.0f32; 3];
+            for j in 0..k {
+                for i in 0..k {
+                    let p = full.get_pixel(x * k + i, y * k + j);
+                    for c in 0..3 {
+                        sum[c] += linear(p[c]);
+                    }
+                }
+            }
+            let n = (k * k) as f32;
+            Rgba([
+                encode(sum[0] / n),
+                encode(sum[1] / n),
+                encode(sum[2] / n),
+                255,
+            ])
+        })
     }
 
     /// `model` from `cam`, cropped to `crop`: its colour under the sky, and where it covers the
@@ -421,8 +493,16 @@ fn blank(like: &RgbaImage) -> RgbaImage {
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let out = arg(&mut args, "--out");
+    // One level alone (`--level impostor`), and cut-outs drawn with alpha to coverage, as the
+    // games draw foliage (`--coverage`).
+    let only_level = arg(&mut args, "--level");
+    let coverage = take_flag(&mut args, "--coverage");
+    let supersample: Option<u32> =
+        arg(&mut args, "--supersample").map(|n| n.parse().expect("--supersample <n>"));
     let Some(dir) = (!args.is_empty()).then(|| PathBuf::from(args.remove(0))) else {
-        eprintln!("usage: kit_review <kit dir> [<key> …] [--out <dir>]");
+        eprintln!(
+            "usage: kit_review <kit dir> [<key> …] [--out <dir>] [--level <level>] [--coverage] [--supersample <n>]"
+        );
         std::process::exit(2);
     };
     let name = dir
@@ -467,6 +547,9 @@ fn main() {
     let mut sheet_rows = Vec::new();
     // (level, view, the level as shipped, its baked variant), each against full detail.
     let mut pairs: Vec<(String, String, Measure, Measure)> = Vec::new();
+    // (piece, the level an impostor replaces, view, the impostor, that level), each against full
+    // detail (#388).
+    let mut impostors: Vec<(String, String, String, Measure, Measure)> = Vec::new();
     // Every piece's models first: the world is only read while rendering.
     struct Piece {
         key: String,
@@ -485,6 +568,14 @@ fn main() {
             loader
                 .model(world, &kit, key, variant)
                 .unwrap_or_else(|e| panic!("{e}"))
+        };
+        let load = |world: &mut World, loader: &mut Loader, variant: &str| {
+            let model = load(world, loader, variant);
+            if coverage {
+                with_coverage(world, model)
+            } else {
+                model
+            }
         };
         let lod0 = load(&mut world, &mut loader, &chain.levels[0].variant);
         let levels = (1..chain.levels.len())
@@ -509,6 +600,7 @@ fn main() {
         gpu: &gpu,
         world: &world,
         viewports: HashMap::new(),
+        supersample: supersample.unwrap_or(1),
     };
     for p in &loaded {
         let (min, max) = (p.lod0.min, p.lod0.max);
@@ -526,8 +618,17 @@ fn main() {
         let mut sheet_baked = Vec::new();
         for (i, model, baked) in &p.levels {
             let level = &p.chain.levels[*i];
+            if only_level.as_deref().is_some_and(|l| l != level.level) {
+                continue;
+            }
+            // An impostor (#388) beside the level it replaces, at the same views.
+            let replaced = (model.impostor() && *i > 1)
+                .then(|| p.levels.iter().find(|l| l.0 + 1 == *i))
+                .flatten()
+                .map(|(j, m, _)| (p.chain.levels[*j].variant.as_str(), m));
             let subjects: Vec<(&str, &Model)> = std::iter::once((level.variant.as_str(), model))
                 .chain(baked.as_ref().map(|b| (level.baked.as_deref().unwrap(), b)))
+                .chain(replaced)
                 .collect();
             let high = LodView::reference(&policy, Tier::High);
             let low = LodView::reference(&policy, Tier::Low);
@@ -608,12 +709,22 @@ fn main() {
                     sheet_baked.push(triptych_game.last().unwrap().clone());
                 }
             }
-            if let [shipped, baked] = &raw[..] {
+            if let (Some((variant, _)), [impostor, .., before]) = (replaced, &raw[..]) {
+                for ((view, a), (_, b)) in impostor.iter().zip(before) {
+                    impostors.push((
+                        p.key.clone(),
+                        variant.to_owned(),
+                        (*view).to_owned(),
+                        *a,
+                        *b,
+                    ));
+                }
+            } else if let [shipped, baked] = &raw[..] {
                 for ((view, a), (_, b)) in shipped.iter().zip(baked) {
                     pairs.push((level.level.clone(), (*view).to_owned(), *a, *b));
                 }
             }
-            if baked.is_none() {
+            if baked.is_none() && replaced.is_none() {
                 triptych_game.push(blank(&lod0_game.rgba));
                 triptych_eye.push(blank(&lod0_eye.rgba));
             }
@@ -695,6 +806,9 @@ fn main() {
             "measures": "flip: the oracle's FLIP mean; diff: mean 8-bit difference over the pixels either covers; iou: the silhouettes' intersection over union",
         },
         "summary": summary(&pairs),
+        "impostors": impostor_summary(&impostors),
+        "coverage": coverage,
+        "supersample": supersample.unwrap_or(1),
         "pieces": pieces,
     });
     std::fs::write(
@@ -745,4 +859,33 @@ fn summary(pairs: &[(String, String, Measure, Measure)]) -> Json {
         })
         .collect();
     json!({ "all": group(pairs.iter().collect()), "byLevel": by_level })
+}
+
+/// The impostors (#388) per view over every piece: their FLIP against full detail (mean, the
+/// lowest and highest piece), the level they replace at the same views, and how many pieces the
+/// impostor is the nearer.
+fn impostor_summary(rows: &[(String, String, String, Measure, Measure)]) -> Json {
+    let mut views: Vec<&str> = rows.iter().map(|r| r.2.as_str()).collect();
+    views.sort_unstable();
+    views.dedup();
+    let mut out = serde_json::Map::new();
+    for view in views {
+        let these: Vec<_> = rows.iter().filter(|r| r.2 == view).collect();
+        let flips: Vec<f64> = these.iter().map(|r| r.3.flip).collect();
+        let lo = flips.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = flips.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        out.insert(
+            view.to_owned(),
+            json!({
+                "pieces": these.len(),
+                "impostor": measure_json(mean(&these.iter().map(|r| r.3).collect::<Vec<_>>())),
+                "flipRange": [round(lo, 1e4), round(hi, 1e4)],
+                "replaced": measure_json(mean(&these.iter().map(|r| r.4).collect::<Vec<_>>())),
+                "replacedLevels": these.iter().map(|r| r.1.as_str()).collect::<std::collections::BTreeSet<_>>(),
+                "impostorNearerByFlip": these.iter().filter(|r| r.3.flip < r.4.flip).count(),
+                "perPiece": these.iter().map(|r| json!({ "key": r.0, "flip": round(r.3.flip, 1e4), "replacedFlip": round(r.4.flip, 1e4) })).collect::<Vec<_>>(),
+            }),
+        );
+    }
+    out.into()
 }

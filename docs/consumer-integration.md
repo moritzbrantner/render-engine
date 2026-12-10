@@ -2439,6 +2439,49 @@ one.
   maps' relief turns the right way up. With tangents regenerated as before, the migrated
   examples' stills are identical but for single pixels one level apart.
 
+## Octahedral impostors (#388)
+
+asset-tooling's tree, pine and bush kits end in an octahedral impostor (asset-tooling#1060): one
+atlas of `frames × frames` orthographic views of the piece over its bounding sphere, with the
+albedo and coverage, the normal in the piece's frame and the depth, and the translucency and
+roughness. A material draws it with `StandardMaterial::impostor` on the card it makes:
+
+```rust
+use render_engine::impostor::{ImpostorLayout, OctahedralImpostor};
+
+let atlas = OctahedralImpostor::new(ImpostorLayout::HemiOctahedral, 16, centre, radius);
+let card = world.add_mesh(&atlas.card());                  // four corners; the shader places them
+let material = world.add_material(&StandardMaterial {
+    base_color_texture: Some(albedo),                      // sRGB albedo, coverage in alpha
+    normal_map_texture: Some(normals),                     // mesh-frame normal, depth in alpha (linear)
+    metallic_roughness_texture: Some(data),                // translucency in red, roughness in green
+    alpha_mode: AlphaMode::AlphaToCoverage,                // or Mask; Opaque and Blend cut at 0.5
+    translucency: Some(Translucency::FOLIAGE),             // scaled per texel by the red channel
+    impostor: Some(atlas),
+    ..StandardMaterial::default()
+});
+```
+
+Each instance of the card faces the camera over the sphere (the light in the shadow maps); each
+fragment blends the three frames around the view (Brucks' triangle), each where its ray meets the
+surface its depth gives, and shades at that point with the blended normal through the instance's
+normal matrix, so the sun, fog, cloud shadows, a crown volume (#342) and translucency light it as
+they light the mesh. The wind (a `FoliageWind`) sways it whole on its main bend. Cross-fade it from
+the last mesh level with `Appearance::fade` (#277) like any level. Under TAA it writes the card's
+motion; alpha-to-coverage impostors cut out stochastically there. Not on skinned meshes or water
+materials; `Sampling`, parallax mapping and detail normals do not apply to it.
+
+The kit reader does all of it: a level whose material carries `extras.octahedralImpostor` reads as
+that material's `impostor` on its card (`Loader::lods` gives it as the last level,
+`Model::impostor` says which), `Piece::impostor` repeats the layout from the descriptor,
+`presets::foliage` gives it the plant's crown, the cards' translucency and alpha to coverage and a
+wind without branch or leaf motion, and `LodModel::shadow` and `link_levels` keep the hull, not the
+impostor, as the far cascades' proxy and the reflections' coarsest level. three-lighting:
+`new LitMaterial({ impostor, baseColorTexture, normalMapTexture, metallicRoughnessTexture })` on
+`impostorCard(impostor)` (`LitMaterial.fromGltf` reads `userData.octahedralImpostor`; replace the
+glTF's fallback quads with the card), `kits.impostorLayout`, `Kit.impostor(key)`. What it looks
+like and costs, and how close it comes to full detail: [impostors](impostors.md).
+
 ## Cloud shadows (#374)
 
 A cloud layer the scene does not draw can dim the sun's direct light in broad patches drifting

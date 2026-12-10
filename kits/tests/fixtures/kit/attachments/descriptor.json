@@ -129,10 +129,33 @@
      },
      {
       "variant": "lod2",
+      "minScreenSize": 0.0513,
+      "referenceMaxDistance": 270,
+      "triangles": 2
+     },
+     {
+      "variant": "impostor",
       "minScreenSize": 0,
       "referenceMaxDistance": null,
       "triangles": 2
      }
+    ]
+   },
+   "impostor": {
+    "schema": "octahedral-impostor-v1",
+    "layout": "hemi-octahedral",
+    "frames": 4,
+    "frameSize": 16,
+    "atlasSize": 64,
+    "center": [
+     0,
+     5.5,
+     0.25
+    ],
+    "radius": 6.5,
+    "depthRange": [
+     -6.5,
+     6.5
     ]
    }
   },

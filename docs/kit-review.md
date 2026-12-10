@@ -53,6 +53,13 @@ lights are fixed: a sun 40° up from the camera's upper left, and Bevy's sky.
 The materials are drawn as the glTF states them. The descriptor's surface detail (moss, detail
 normals) and the crag's macro texture are not applied. Evidence, not a gate.
 
+An octahedral impostor level (#388) is drawn on its card and measured beside the level it
+replaces at the same views; `report.json`'s `impostors` sums them up per view. `--level <level>`
+reviews one level alone, `--coverage` draws cut-outs with alpha to coverage (as the games draw
+foliage) and `--supersample <n>` renders every frame `n` times larger each way and box-filters it
+down in linear light, so full detail is as antialiased as an offline reference. The impostors'
+review: [impostors](impostors.md#at-the-kits-switch-kit_review).
+
 ## asset-tooling#1034's baked far levels
 
 The monuments and the crag kit, built locally from the PR's head (`343a39e7`, managed Blender

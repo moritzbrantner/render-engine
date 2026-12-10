@@ -445,7 +445,7 @@
         {
           "baked": null,
           "level": "lod2",
-          "minScreenSize": 0.0,
+          "minScreenSize": 0.05130000039935112,
           "silhouetteIoU": null,
           "tiers": [
             "high",
@@ -454,6 +454,19 @@
           ],
           "triangles": 2,
           "variant": "lod2"
+        },
+        {
+          "baked": null,
+          "level": "impostor",
+          "minScreenSize": 0.0,
+          "silhouetteIoU": null,
+          "tiers": [
+            "high",
+            "mid",
+            "low"
+          ],
+          "triangles": 2,
+          "variant": "impostor"
         }
       ],
       "maxDistance": null,
@@ -467,7 +480,7 @@
             1,
             1,
             2,
-            2
+            3
           ],
           "switches": [
             [
@@ -480,6 +493,10 @@
             ],
             [
               2,
+              270.10540771484375
+            ],
+            [
+              3,
               null
             ]
           ]
@@ -491,8 +508,8 @@
             1,
             1,
             2,
-            2,
-            2
+            3,
+            3
           ],
           "switches": [
             [
@@ -505,6 +522,10 @@
             ],
             [
               2,
+              135.05270385742188
+            ],
+            [
+              3,
               null
             ]
           ]
@@ -516,8 +537,8 @@
             1,
             1,
             1,
-            2,
-            2
+            3,
+            3
           ],
           "switches": [
             [
@@ -530,6 +551,10 @@
             ],
             [
               2,
+              180.0702667236328
+            ],
+            [
+              3,
               null
             ]
           ]
@@ -557,6 +582,10 @@
             ],
             [
               2,
+              501.6390380859375
+            ],
+            [
+              3,
               null
             ]
           ]
@@ -569,7 +598,7 @@
             1,
             1,
             2,
-            2
+            3
           ],
           "switches": [
             [
@@ -582,6 +611,10 @@
             ],
             [
               2,
+              250.81951904296875
+            ],
+            [
+              3,
               null
             ]
           ]
@@ -594,7 +627,7 @@
             0,
             1,
             2,
-            2
+            3
           ],
           "switches": [
             [
@@ -607,6 +640,10 @@
             ],
             [
               2,
+              334.426025390625
+            ],
+            [
+              3,
               null
             ]
           ]
@@ -636,6 +673,22 @@
     "resources/quad.bin",
     "resources/white.png"
   ],
+  "impostors": {
+    "fixture.kit.tree": {
+      "center": [
+        0.0,
+        5.5,
+        0.25
+      ],
+      "depthRange": [
+        -6.5,
+        6.5
+      ],
+      "frames": 4,
+      "layout": "hemi-octahedral",
+      "radius": 6.5
+    }
+  },
   "individuals": {
     "fixture.kit.rock": [
       "fixture.kit.rock"
@@ -673,7 +726,8 @@
     "fixture.kit.tree": [
       "default",
       "lod1",
-      "lod2"
+      "lod2",
+      "impostor"
     ],
     "fixture.kit.tree-2": [
       "default"
@@ -703,11 +757,52 @@
           2.0,
           0.0
         ],
+        "impostor": null,
         "name": "fixture-baked",
         "normalMapSpace": "object",
         "textures": [
           "resources/white.png",
           "resources/white.png",
+          "resources/white.png",
+          "resources/white.png",
+          "resources/white.png"
+        ]
+      }
+    ],
+    "impostor": [
+      {
+        "alphaCutoff": 0.5,
+        "alphaMode": "mask",
+        "channels": {
+          "baseColor": "uv0",
+          "emissive": "uv0",
+          "metallicRoughness": "uv0",
+          "normal": "uv0",
+          "occlusion": "uv0"
+        },
+        "doubleSided": false,
+        "emissive": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "impostor": {
+          "center": [
+            0.0,
+            5.5,
+            0.25
+          ],
+          "depthRange": [
+            -6.5,
+            6.5
+          ],
+          "frames": 4,
+          "layout": "hemi-octahedral",
+          "radius": 6.5
+        },
+        "name": "fixture-impostor",
+        "normalMapSpace": "object",
+        "textures": [
           "resources/white.png",
           "resources/white.png",
           "resources/white.png"
@@ -731,6 +826,7 @@
           0.0,
           0.0
         ],
+        "impostor": null,
         "name": "fixture-bark",
         "normalMapSpace": "tangent",
         "textures": [
@@ -753,6 +849,7 @@
           0.0,
           0.0
         ],
+        "impostor": null,
         "name": "fixture-leaves",
         "normalMapSpace": "tangent",
         "textures": [

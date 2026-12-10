@@ -8,6 +8,9 @@ import { FOLIAGE_CARD_FADE, FOLIAGE_TRANSLUCENCY } from './index.js';
 import { MOSS_FOREST, WETNESS_SOAKED } from './surface-detail.js';
 import type { Texture } from 'three';
 import type { FoliageWind, WindWeights } from './wind.js';
+import { impostorLayout } from './impostor.js';
+import type { OctahedralImpostor } from './impostor.js';
+export { impostorLayout };
 
 type Vec3 = [number, number, number];
 
@@ -144,13 +147,15 @@ export interface KitMaterialConventions {
   normalMapChannel: UvChannelName;
   occlusionChannel: UvChannelName;
   emissiveChannel: UvChannelName;
+  /** Its octahedral impostor's layout (`extras.octahedralImpostor`, asset-tooling#1060), or null. */
+  impostor: OctahedralImpostor | null;
 }
 
 /** The parts of a parsed kit glTF `kitMaterialConventions` reads. */
 export interface KitGltf {
   materials?: {
     name?: string;
-    extras?: { normalMapSpace?: unknown };
+    extras?: { normalMapSpace?: unknown; octahedralImpostor?: unknown };
     pbrMetallicRoughness?: { baseColorTexture?: { texCoord?: number }; metallicRoughnessTexture?: { texCoord?: number } };
     normalTexture?: { texCoord?: number };
     occlusionTexture?: { texCoord?: number };
@@ -285,6 +290,11 @@ export class Kit {
     return Array.isArray(c?.center) && Array.isArray(c?.radii) ? { center: c!.center as Vec3, radii: c!.radii as Vec3 } : null;
   }
 
+  /** `key`'s octahedral impostor's layout (its descriptor entry's `impostor`, #388), or null. */
+  impostor(key: string): OctahedralImpostor | null {
+    return impostorLayout(this.piece(key)?.impostor);
+  }
+
   /** `key`'s mesh levels as the manifest ships them: default, lod1, …, impostor. */
   lodVariants(key: string): string[] {
     const rank = (v: string): number | null => (v === 'default' ? 0 : v === 'impostor' ? Infinity : /^lod\d+$/.test(v) ? Number(v.slice(3)) : null);
@@ -390,8 +400,10 @@ export function kitMaterialConventions(gltf: KitGltf, index: number): KitMateria
     normalMapChannel: channel(m.normalTexture),
     occlusionChannel: channel(m.occlusionTexture),
     emissiveChannel: channel(m.emissiveTexture),
+    impostor: impostorLayout(m.extras?.octahedralImpostor),
   };
 }
+
 
 // Presets (render-engine `StandardMaterial::{foliage_card, bark, baked_level}`, `FoliageWind::plant`):
 // LitMaterial options in, LitMaterial options out.
@@ -456,6 +468,11 @@ export function foliage<T extends { alphaMode?: string }, X = Texture>(
   barkTexture: X | null = null,
 ) {
   const wind = plantWind(height, weights);
+  if ((options as { impostor?: unknown }).impostor) {
+    // An octahedral impostor (#388): the crown, the cards' translucency and alpha to coverage,
+    // swaying whole on the main bend.
+    return { ...options, alphaMode: 'alphaToCoverage' as const, translucency: FOLIAGE_TRANSLUCENCY, foliageVolume: crown, wind: { ...wind, branch: 0, flutter: 0 } };
+  }
   if (options.alphaMode === 'mask' || options.alphaMode === 'alphaToCoverage') {
     return { ...foliageCard(options, leafWind(wind)), foliageVolume: crown };
   }

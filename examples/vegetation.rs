@@ -24,7 +24,15 @@
 //! cargo run --release --example vegetation -- --no-crown --no-proxies   # after, without #342
 //! cargo run --release --example vegetation -- --no-scatter         # after, without the scatter (#368)
 //! cargo run --release --example vegetation -- --no-patches         # before, without its meadow patches
+//! cargo run --release --example vegetation -- --impostors 220       # after, the kits' impostors from 220 m (#388)
+//! cargo run --release --example vegetation -- --impostor-gate 220   # far, elevated: mesh, hull, impostor and FLIP
 //! ```
+//!
+//! `--impostors <m>` draws the kits' octahedral impostors (#388) from that distance on in the after
+//! mode, in place of the mesh levels that would start there, cross-faded from the level before;
+//! `--impostor-gate <m>` renders the far and elevated poses (or `--pose`) with every tree from that
+//! distance on at full detail, as today, as its impostor and left out, and reports FLIP against
+//! full detail over the pixels those trees cover (`target/vegetation/impostor-gate/`).
 //!
 //! Writes `target/vegetation/<pose>.<mode>.png` and `target/vegetation/report.json`. Evidence,
 //! not a gate.
@@ -154,6 +162,8 @@ struct Level {
 struct Model {
     levels: Vec<Level>,
     switch: Vec<f32>,
+    /// Its kit's octahedral impostor (#388), drawn after its mesh levels under `--impostors`.
+    impostor: Option<Level>,
 }
 
 /// A placed model: the one the before mode draws and the after mode's (one of the kit's individuals of
@@ -184,8 +194,8 @@ fn open(dir: &Path) -> Kit<Dir> {
         .unwrap_or_else(|e| panic!("{e} (run `bash scripts/fetch-kits.sh` first)"))
 }
 
-/// `key`'s mesh levels in `kit`, finest first (`default`, `lod1`, …; the bench draws no
-/// impostors, and its last mesh level is the crown hull the far cascades cast).
+/// `key`'s mesh levels in `kit`, finest first (`default`, `lod1`, …; its last mesh level is the
+/// crown hull the far cascades cast; the impostor, #388, is loaded on its own).
 fn load_levels(world: &mut World, loader: &mut Loader, kit: &Kit<Dir>, key: &str) -> Vec<KitModel> {
     kit.lod_variants(key)
         .into_iter()
@@ -208,6 +218,8 @@ fn load_levels(world: &mut World, loader: &mut Loader, kit: &Kit<Dir>, key: &str
 /// less: in the last the trunk casts the coarsest level (the kit's crown hull) in the cards'
 /// place, solid and cheap where its texels are coarse; in the one before it the full detail casts
 /// the next level's cards and bark, which keep the dappled shadows the game camera sees.
+/// The kit's `impostor` level (#388) takes the same treatment and casts itself everywhere.
+#[allow(clippy::too_many_arguments)]
 fn model(
     world: &mut World,
     levels: Vec<KitModel>,
@@ -216,6 +228,7 @@ fn model(
     bark: Option<TextureId>,
     crown: bool,
     declared: Option<(Vec3, Vec3)>,
+    impostor: Option<KitModel>,
 ) -> Model {
     let count = levels.len();
     let cards = |m: &StandardMaterial| matches!(m.alpha_mode, AlphaMode::Mask(_));
@@ -243,7 +256,23 @@ fn model(
             .map(|p| p.mesh)
     };
     let (coarser_cards, coarser_bark) = (coarser(true), coarser(false));
+    // The impostor (#388) with the plant's crown, casting itself everywhere.
+    let impostor = impostor.filter(|_| wind).map(|imp| Level {
+        parts: imp
+            .parts
+            .iter()
+            .map(|part| {
+                let plant = Plant {
+                    crown,
+                    ..Plant::of(&levels[0], &imp)
+                };
+                let after = world.add_material(&presets::foliage(&part.standard, &plant, None));
+                (part.mesh, part.material, after, ShadowCasting::ALL)
+            })
+            .collect(),
+    });
     Model {
+        impostor,
         levels: levels
             .iter()
             .enumerate()
@@ -317,6 +346,8 @@ struct Bench {
     load_ms: f64,
     /// Whether the after mode's cards leave the far sun cascades to their hull (#342).
     proxies: bool,
+    /// From how far (m) the after mode draws the kits' impostors (#388, `--impostors`).
+    impostors: Option<f32>,
     /// The after mode's plants and stones through the grass (#368), set on the world unless
     /// `--no-scatter`.
     scatter: Vec<ScatterSpecies>,
@@ -453,6 +484,11 @@ impl Bench {
             let mut model_of = |key: &str| {
                 *index.entry(key.to_owned()).or_insert_with(|| {
                     let levels = load_levels(&mut world, &mut loader, kit, key);
+                    let impostor = kit.has(key, "impostor").then(|| {
+                        loader
+                            .model(&mut world, kit, key, "impostor")
+                            .unwrap_or_else(|e| panic!("{e}"))
+                    });
                     // The kits' screen-size LOD at about these distances (greyhaven-trees.md).
                     let switch: &[f32] = if kit_name == "greyhaven-nature" {
                         &[40.0, 120.0]
@@ -474,6 +510,7 @@ impl Bench {
                         kit.piece(key)
                             .and_then(|p| p.crown())
                             .map(|c| (c.center, c.radii)),
+                        impostor,
                     ));
                     models.len() - 1
                 })
@@ -548,6 +585,7 @@ impl Bench {
                         None,
                         false,
                         None,
+                        None,
                     ));
                     models.len() - 1
                 });
@@ -574,6 +612,7 @@ impl Bench {
             patches,
             load_ms: start.elapsed().as_secs_f64() * 1e3,
             proxies,
+            impostors: None,
             scatter,
         }
     }
@@ -587,6 +626,18 @@ impl Bench {
 
     /// [`Self::instances`], the before mode's meadow patches left out without `patches`.
     fn instances_with(&self, mode: Mode, eye: Vec3, patches: bool) -> Vec<Instance> {
+        self.instances_far(mode, eye, patches, None)
+    }
+
+    /// [`Self::instances_with`], the placed models from `gate.0` metres on drawn as `gate.1`
+    /// says (`--impostor-gate`, #388).
+    fn instances_far(
+        &self,
+        mode: Mode,
+        eye: Vec3,
+        patches: bool,
+        gate: Option<(f32, Far)>,
+    ) -> Vec<Instance> {
         let mut out = self.ground.clone();
         let model = |p: &Placed| {
             if mode == Mode::After {
@@ -595,8 +646,8 @@ impl Bench {
                 p.model
             }
         };
-        let push = |p: &Placed, level: usize, fade: f32, out: &mut Vec<Instance>| {
-            for &(mesh, before, after, shadow) in &self.models[model(p)].levels[level].parts {
+        let push = |p: &Placed, level: &Level, fade: f32, out: &mut Vec<Instance>| {
+            for &(mesh, before, after, shadow) in &level.parts {
                 out.push(Instance {
                     mesh,
                     material: if mode == Mode::After { after } else { before },
@@ -622,20 +673,44 @@ impl Bench {
         for p in &self.placed {
             let m = &self.models[model(p)];
             let d = (p.origin - eye).length();
-            let level = m
-                .switch
+            match gate.filter(|g| d >= g.0).map(|g| g.1) {
+                Some(Far::Mesh) => {
+                    push(p, &m.levels[0], 1.0, &mut out);
+                    continue;
+                }
+                Some(Far::Impostor) if m.impostor.is_some() => {
+                    push(p, m.impostor.as_ref().unwrap(), 1.0, &mut out);
+                    continue;
+                }
+                Some(Far::Without) => continue,
+                _ => {}
+            }
+            // Its mesh levels, then (after mode, `--impostors`) its impostor from that distance
+            // on, in place of the mesh levels that would start there.
+            let mut levels: Vec<&Level> = m.levels.iter().collect();
+            let mut switch = m.switch.clone();
+            if let (Mode::After, Some(from), Some(impostor)) =
+                (mode, self.impostors, m.impostor.as_ref())
+            {
+                let keep = switch.iter().filter(|&&s| s < from).count();
+                switch.truncate(keep);
+                levels.truncate(keep + 1);
+                switch.push(from);
+                levels.push(impostor);
+            }
+            let level = switch
                 .iter()
                 .filter(|&&s| d >= s)
                 .count()
-                .min(m.levels.len() - 1);
-            let next = m.switch.get(level).copied();
+                .min(levels.len() - 1);
+            let next = switch.get(level).copied();
             match (mode, next) {
-                (Mode::After, Some(s)) if level + 1 < m.levels.len() && d > 0.92 * s => {
+                (Mode::After, Some(s)) if level + 1 < levels.len() && d > 0.92 * s => {
                     let t = ((d - 0.92 * s) / (0.08 * s)).clamp(0.0, 1.0);
-                    push(p, level, 1.0 - t, &mut out);
-                    push(p, level + 1, -t, &mut out);
+                    push(p, levels[level], 1.0 - t, &mut out);
+                    push(p, levels[level + 1], -t, &mut out);
                 }
-                _ => push(p, level, 1.0, &mut out),
+                _ => push(p, levels[level], 1.0, &mut out),
             }
         }
         if mode == Mode::Before && patches {
@@ -644,12 +719,23 @@ impl Bench {
                 let m = &self.models[p.model];
                 if d < m.switch[1] {
                     let level = usize::from(d >= m.switch[0]).min(m.levels.len() - 1);
-                    push(p, level, 1.0, &mut out);
+                    push(p, &m.levels[level], 1.0, &mut out);
                 }
             }
         }
         out
     }
+}
+
+/// How `--impostor-gate` (#388) draws the placed models beyond the impostors' distance: at full
+/// detail, as today (their last mesh level, the crown hull), as their impostor, or not at all
+/// (the mask of where they are).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Far {
+    Mesh,
+    Today,
+    Impostor,
+    Without,
 }
 
 /// A named camera.
@@ -1024,6 +1110,93 @@ fn shimmer(
         / PAN as f64
 }
 
+/// The impostor gate (#388, `--impostor-gate <m>`): the pose with every placed model from
+/// `from` metres on at full detail (the mesh), as today (its last mesh level, the crown hull),
+/// as its impostor, and left out. FLIP (the oracle's) of today's and the impostor's frame
+/// against the mesh's, over the pixels those models cover (where the mesh's frame differs from
+/// the frame without them) and over the whole frame; the frames and the impostor's FLIP map
+/// under `target/vegetation/impostor-gate/`.
+fn impostor_gate(
+    gpu: &Headless,
+    viewport: &mut Viewport,
+    bench: &mut Bench,
+    pose: &Pose,
+    from: f32,
+    aa: Aa,
+    view: GrassView,
+) -> Json {
+    let impostors = bench.impostors.take();
+    configure(viewport, Mode::After, view, true);
+    let s = scene(pose, 1.5);
+    let dir = Path::new("target/vegetation/impostor-gate");
+    let mut frames = Vec::new();
+    for far in [Far::Mesh, Far::Today, Far::Impostor, Far::Without] {
+        let instances = bench.instances_far(Mode::After, pose.eye, true, Some((from, far)));
+        viewport.reset_temporal_history();
+        for _ in 0..aa.settle() {
+            gpu.render(viewport, &bench.world, &s, &instances).unwrap();
+        }
+        let frame = gpu.render(viewport, &bench.world, &s, &instances).unwrap();
+        let name = format!("{far:?}").to_lowercase();
+        save(&frame, &dir.join(format!("{}.{name}.png", pose.name)));
+        frames.push(frame);
+    }
+    bench.impostors = impostors;
+    let (w, h) = (frames[0].width, frames[0].height);
+    let rgb = |f: &render_engine::headless::Frame| -> Vec<u8> {
+        f.rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect()
+    };
+    let mask: Vec<bool> = frames[0]
+        .rgba
+        .chunks(4)
+        .zip(frames[3].rgba.chunks(4))
+        .map(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 2))
+        .collect();
+    let covered = mask.iter().filter(|m| **m).count();
+    let flip = |test: &render_engine::headless::Frame, map: Option<&str>| {
+        let error = nv_flip::flip(
+            nv_flip::FlipImageRgb8::with_data(w, h, &rgb(&frames[0])),
+            nv_flip::FlipImageRgb8::with_data(w, h, &rgb(test)),
+            nv_flip::DEFAULT_PIXELS_PER_DEGREE,
+        );
+        if let Some(name) = map {
+            let heat = error.apply_color_lut(&nv_flip::magma_lut());
+            image::save_buffer(
+                dir.join(format!("{}.{name}.png", pose.name)),
+                &heat.to_vec(),
+                w,
+                h,
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        }
+        let values = error.to_vec();
+        let masked: f64 = values
+            .iter()
+            .zip(&mask)
+            .filter(|(_, m)| **m)
+            .map(|(v, _)| f64::from(*v))
+            .sum();
+        json!({
+            "covered": if covered > 0 { masked / covered as f64 } else { f64::NAN },
+            "frame": f64::from(nv_flip::FlipPool::from_image(&error).mean()),
+        })
+    };
+    let models = bench
+        .placed
+        .iter()
+        .filter(|p| (p.origin - pose.eye).length() >= from)
+        .count();
+    json!({
+        "pose": pose.name,
+        "from": from,
+        "models": models,
+        "covered_pixels": covered,
+        "today_flip": flip(&frames[1], Some("today.flip")),
+        "impostor_flip": flip(&frames[2], Some("impostor.flip")),
+    })
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag = |name: &str| args.iter().any(|a| a == name);
@@ -1051,6 +1224,8 @@ fn main() {
     // The crown volume and the hull shadows (#342), on unless turned off to compare.
     let scattered = !flag("--no-scatter");
     let mut bench = Bench::build(&gpu, !flag("--no-crown"), !flag("--no-proxies"), scattered);
+    // The kits' impostors (#388) from this distance on, in the after mode.
+    bench.impostors = value("--impostors").map(|m| m.parse().expect("--impostors <metres>"));
     let out = Path::new("target/vegetation");
     std::fs::create_dir_all(out).unwrap();
     println!(
@@ -1091,6 +1266,9 @@ fn main() {
     let patches = !flag("--no-patches");
     if !patches {
         suffix += ".no-patches";
+    }
+    if let Some(m) = value("--impostors") {
+        suffix += &format!(".impostors{m}");
     }
     let mut report = Vec::new();
 
@@ -1133,6 +1311,29 @@ fn main() {
             .filter(|c| c[0] as u32 + c[1] as u32 + c[2] as u32 > 128)
             .count();
         println!("covered over half: {:.0} %", 100.0 * covered as f32 / n);
+        return;
+    }
+
+    if let Some(m) = value("--impostor-gate") {
+        let from: f32 = m.parse().expect("--impostor-gate <metres>");
+        let mut gate = Vec::new();
+        for pose in poses(&bench.valley) {
+            let wanted = only
+                .as_deref()
+                .map_or(pose.name == "far" || pose.name == "elevated", |o| {
+                    o == pose.name
+                });
+            if wanted {
+                let entry = impostor_gate(&gpu, &mut viewport, &mut bench, &pose, from, aa, view);
+                println!("{entry}");
+                gate.push(entry);
+            }
+        }
+        std::fs::write(
+            out.join(format!("impostor-gate{suffix}.json")),
+            serde_json::to_string_pretty(&Json::Array(gate)).unwrap(),
+        )
+        .unwrap();
         return;
     }
 

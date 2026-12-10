@@ -69,6 +69,7 @@ import { PassLists } from './pass-lists.js';
 import { WEAR_KINDS } from './wear.js';
 import { resolveSurfaceDetail } from './surface-detail.js';
 import { resolveFoliageVolume } from './foliage-volume.js';
+import { impostorLayout, resolveImpostor } from './impostor.js';
 import { resolveParallax } from './parallax.js';
 import { DEFAULT_COLOR_GRADING, gradingFlags, resolveColorGrading, whiteBalance } from './grading.js';
 import { resolveWind, windFrameFields, windMaterialFields } from './wind.js';
@@ -115,6 +116,7 @@ import type { FrameValues } from './frame-block.js';
 import type { Wear, WearKind } from './wear.js';
 import type { DetailNormal, Moss, ResolvedSurfaceDetail, Wetness } from './surface-detail.js';
 import type { FoliageVolume, ResolvedFoliageVolume } from './foliage-volume.js';
+import type { OctahedralImpostor, ResolvedImpostor } from './impostor.js';
 import type { ColorGrading, ColorGradingSection } from './grading.js';
 import type { FoliageWind, Wind } from './wind.js';
 import type { HeightFog } from './height-fog.js';
@@ -138,6 +140,7 @@ export * from './particles.js';
 export * from './wear.js';
 export * from './surface-detail.js';
 export * from './foliage-volume.js';
+export * from './impostor.js';
 export * from './parallax.js';
 export * from './sampling.js';
 export * from './grading.js';
@@ -510,6 +513,15 @@ export interface LitMaterialParameters {
    * none by default.
    */
   foliageVolume?: (Partial<FoliageVolume> & Pick<FoliageVolume, 'centre' | 'radii'>) | null;
+  /**
+   * An octahedral impostor (render-engine `OctahedralImpostor`, #388): the mesh is its card
+   * (`impostorCard`), drawn per object or instance facing the camera, showing the atlas's views
+   * blended (`baseColorTexture` the albedo and coverage, `normalMapTexture` the normals in the
+   * mesh's frame and the depth, `metallicRoughnessTexture` the translucency and roughness), cut out
+   * (an opaque or blended material at 0.5) and shaded at the surface the depth gives; its shadow
+   * faces the light. None by default.
+   */
+  impostor?: OctahedralImpostor | null;
 }
 
 /** Which plane a WaterMaterial's ripples and current live in (render-engine `FlowSpace`). */
@@ -1307,6 +1319,8 @@ export class LitMaterial extends ShaderMaterial {
   declare readonly foliageVolume: ResolvedFoliageVolume['volume'];
   /** The resolved parallax mapping (#362), or null without a depth map. */
   declare readonly parallax: Readonly<ParallaxValues> | null;
+  /** The resolved impostor (#388), or null without one. */
+  declare readonly impostor: ResolvedImpostor['impostor'];
 
   constructor({
     baseColor = [1, 1, 1],
@@ -1353,7 +1367,15 @@ export class LitMaterial extends ShaderMaterial {
     surfaceMaskTexture = null,
     surfaceMaskChannel = 'uv0',
     foliageVolume = null,
+    impostor = null,
   }: LitMaterialParameters = {}) {
+    // An impostor always cuts out (#388).
+    if (impostor && (alphaMode === 'opaque' || alphaMode === 'blend')) {
+      alphaMode = 'mask';
+      alphaCutoff = 0.5;
+    }
+    // Its normal map is in the mesh's frame.
+    if (impostor) normalMapSpace = 'object';
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     if (!BACK_FACE_NORMALS.includes(backFaceNormals)) throw new Error(`unknown backFaceNormals ${backFaceNormals}`);
     if (!NORMAL_MAP_SPACES.includes(normalMapSpace)) throw new Error(`unknown normalMapSpace ${normalMapSpace}`);
@@ -1418,7 +1440,7 @@ export class LitMaterial extends ShaderMaterial {
     // Edge-on card fade (#299): `true` for FOLIAGE_CARD_FADE, or { start, end }; cut-out cards
     // only, the camera's pass only (shadows keep the whole card).
     const cutOut = alphaMode === 'mask' || alphaMode === 'alphaToCoverage';
-    const cardFaded = cardFade && cutOut ? Object.freeze(clampCardFade({ ...FOLIAGE_CARD_FADE, ...(cardFade === true ? {} : cardFade) })) : null;
+    const cardFaded = cardFade && cutOut && !impostor ? Object.freeze(clampCardFade({ ...FOLIAGE_CARD_FADE, ...(cardFade === true ? {} : cardFade) })) : null;
     if (cardFaded) defines.LIT_CARD_FADE = '';
     // Detail normals, moss and wetness (#314); lit materials only.
     const surface = resolveSurfaceDetail(unlit ? {} : { detailNormal, moss, wetness, surfaceMaskTexture });
@@ -1434,6 +1456,9 @@ export class LitMaterial extends ShaderMaterial {
     // The crown's volume (#342): { centre, radii } in the object's frame and any of CROWN_DEFAULTS'.
     const crown = resolveFoliageVolume(foliageVolume, unlit);
     Object.assign(defines, crown.defines);
+    // An octahedral impostor (#388): its card faces the camera and samples the atlas.
+    const impostorAtlas = resolveImpostor(impostor, Boolean(normalMapTexture));
+    Object.assign(defines, impostorAtlas.defines);
     const sampled = resolveSampling(sampling);
     if (sampled) Object.assign(defines, samplingDefines(sampled));
     const samplingUniforms = sampled
@@ -1480,6 +1505,7 @@ export class LitMaterial extends ShaderMaterial {
         ...surface.uniforms,
         ...crown.uniforms,
         ...parallax.uniforms,
+        ...impostorAtlas.uniforms,
         ...frameUniforms(),
       },
       defines,
@@ -1525,6 +1551,7 @@ export class LitMaterial extends ShaderMaterial {
     this.wetness = surface.wetness;
     this.foliageVolume = crown.volume;
     this.parallax = parallax.parallax;
+    this.impostor = impostorAtlas.impostor;
   }
 
   /**
@@ -1566,6 +1593,8 @@ export class LitMaterial extends ShaderMaterial {
       emissive: e ? [e.r * strength, e.g * strength, e.b * strength] : [0, 0, 0],
       emissiveTexture: material.emissiveMap ?? null,
       emissiveChannel: channel(material.emissiveMap),
+      // An octahedral impostor's atlas (asset-tooling#1060, #388): drawn on its card (`impostorCard`).
+      impostor: impostorLayout(material.userData?.octahedralImpostor),
     });
   }
 }
@@ -2485,6 +2514,14 @@ export class Lighting {
           m.uniforms.windMaterial = material.uniforms.windMaterial;
           m.uniforms.windFrame = this.uniforms.windFrame;
           m.uniforms.windGust = this.uniforms.windGust;
+        }
+        if (material.impostor) {
+          // An impostor's card faces the light and cuts out by the atlas's coverage (#388).
+          Object.assign(m.defines, { LIT_IMPOSTOR: '' }, material.defines.LIT_IMPOSTOR_OCTAHEDRAL === undefined ? {} : { LIT_IMPOSTOR_OCTAHEDRAL: '' });
+          if (material.uniforms.normalMapTexture?.value) m.defines.LIT_NORMAL_MAP = '';
+          m.uniforms.impostor = material.uniforms.impostor;
+          m.uniforms.impostorGrid = material.uniforms.impostorGrid;
+          m.uniforms.normalMapTexture = material.uniforms.normalMapTexture;
         }
         if (discard && material.sampling) {
           // The cut-out reads through the material's sampling (#263).

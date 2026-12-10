@@ -85,6 +85,7 @@ test('manifest and descriptor read as the Rust reader reads them', () => {
   });
   same(expected.species, kit.species(), 'species');
   same(expected.crowns, Object.fromEntries(kit.keys().flatMap((k) => (kit.crown(k) ? [[k, kit.crown(k)]] : []))), 'crowns');
+  same(expected.impostors, Object.fromEntries(kit.keys().flatMap((k) => (kit.impostor(k) ? [[k, kit.impostor(k)]] : []))), 'impostors');
   same(expected.pieces, {
     outcrop: kit.piece('fixture.kit.outcrop')?.kind ?? null,
     grassMaxDistance: kit.piece('fixture.kit.grass')?.maxDistance ?? null,
@@ -107,15 +108,17 @@ test('surface detail fields and material conventions', () => {
   for (const [name, path] of [
     ['tree', 'kit/scenes/fixture.kit.tree/default.gltf'],
     ['baked', 'kit/scenes/fixture.kit.rock/lod2.baked.gltf'],
+    ['impostor', 'kit/scenes/fixture.kit.tree/impostor.gltf'],
   ]) {
     const gltf = json(path);
     expected.materials[name].forEach((m, i) => {
       const c = kitMaterialConventions(gltf, i);
       same(
-        { name: m.name, normalMapSpace: m.normalMapSpace, channels: m.channels },
+        { name: m.name, normalMapSpace: m.normalMapSpace, channels: m.channels, impostor: m.impostor },
         {
           name: c.name,
           normalMapSpace: c.normalMapSpace,
+          impostor: c.impostor,
           channels: {
             baseColor: c.baseColorChannel,
             metallicRoughness: c.metallicRoughnessChannel,
@@ -146,6 +149,10 @@ test('presets make render-engine’s materials', () => {
   expect(trunk.detailNormal).toMatchObject({ texture: 'bark-texture', strength: 2.5, fadeStart: 15, fadeEnd: 40 });
   expect(trunk.moss.amount).toBe(0.7);
   expect(foliage({ alphaMode: 'opaque' }, { height: 10 }).moss).toBeNull();
+  const impostor = foliage({ alphaMode: 'mask', impostor: { layout: 'hemi-octahedral', frames: 16, center: [0, 6, 0], radius: 7 } }, { height: 10, weights: 'height' });
+  expect(impostor.alphaMode).toBe('alphaToCoverage');
+  expect(impostor.wind).toMatchObject({ branch: 0, flutter: 0 });
+  expect(impostor.translucency).toBeTruthy();
   expect(bakedLevel({}, 'uv1')).toEqual({ normalMapSpace: 'object', normalMapChannel: 'uv1', occlusionChannel: 'uv1' });
 });
 
