@@ -109,6 +109,8 @@ pub struct Viewport {
     pub(super) grass: Option<super::grass::GrassFrame>,
     /// The height fog and mist volumes (#279, `set_height_fog`).
     pub(super) height_fog: Option<crate::height_fog::HeightFog>,
+    /// The cloud shadows (#374, `set_cloud_shadows`).
+    pub(super) cloud_shadows: Option<crate::cloud_shadows::CloudShadows>,
     /// The light shafts (#279, `set_light_shafts`), and their target while they draw.
     pub(super) light_shafts: crate::height_fog::LightShafts,
     pub(super) shafts: Option<super::shafts::ShaftsPart>,
@@ -684,6 +686,7 @@ impl Viewport {
             grass_view: Some(crate::grass::GrassView::HIGH),
             grass: None,
             height_fog: None,
+            cloud_shadows: None,
             light_shafts: crate::height_fog::LightShafts::Off,
             shafts: None,
             mist_evaluation: crate::height_fog::MistEvaluation::Grid,
@@ -1050,6 +1053,22 @@ impl Viewport {
     /// The fog [`Viewport::set_height_fog`] set.
     pub fn height_fog(&self) -> Option<&crate::height_fog::HeightFog> {
         self.height_fog.as_ref()
+    }
+
+    /// Moving cloud shadows (#374, [`CloudShadows`](crate::cloud_shadows::CloudShadows)): the
+    /// sun's direct light dimmed under a cloud layer the scene does not draw, on every lit
+    /// fragment, grass blade, translucent leaf, water surface, caustic and reflection, drifting on
+    /// [`Scene::time`](crate::scene::Scene::time). The sky, ambient and environment light, the
+    /// moon and local lights keep theirs. `None` (the default) draws frames exactly as without;
+    /// [`QualitySettings::cloud_shadows`](crate::quality::QualitySettings::cloud_shadows) turns
+    /// them off on the low profile. Takes effect at the next [`Renderer::prepare`].
+    pub fn set_cloud_shadows(&mut self, clouds: Option<crate::cloud_shadows::CloudShadows>) {
+        self.cloud_shadows = clouds;
+    }
+
+    /// The cloud shadows [`Viewport::set_cloud_shadows`] set.
+    pub fn cloud_shadows(&self) -> Option<crate::cloud_shadows::CloudShadows> {
+        self.cloud_shadows
     }
 
     /// Volumetric light shafts through the height fog's sun glow (#279,

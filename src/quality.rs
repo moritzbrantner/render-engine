@@ -21,6 +21,7 @@
 //! quality.apply_particles(world); // once: the cosmetic particle budget
 //! quality.apply_water(viewport); // once: the water effects
 //! quality.apply_light_shafts(viewport); // once: the light shafts
+//! quality.apply_cloud_shadows(viewport, None); // once: the cloud shadows, if any
 //! quality.apply(scene); // each frame, after building the scene
 //! # }
 //! ```
@@ -82,6 +83,7 @@ impl QualityProfile {
                 cosmetic_particles: 0.25,
                 water: WaterEffects::NONE,
                 light_shafts: LightShafts::Off,
+                cloud_shadows: false,
                 texture_anisotropy: 4,
             },
             Self::Medium => QualitySettings {
@@ -99,6 +101,7 @@ impl QualityProfile {
                     ..WaterEffects::ALL
                 },
                 light_shafts: LightShafts::Half,
+                cloud_shadows: true,
                 texture_anisotropy: 8,
             },
             Self::High => QualitySettings::default(),
@@ -219,6 +222,10 @@ pub struct QualitySettings {
     /// marched at half resolution on medium, at full resolution on high. Applied with
     /// [`ResolvedQuality::apply_light_shafts`].
     pub light_shafts: LightShafts,
+    /// Whether the viewport's cloud shadows (#374,
+    /// [`Viewport::set_cloud_shadows`](crate::renderer::Viewport::set_cloud_shadows)) draw: off on
+    /// low, on on medium and high. Applied with [`ResolvedQuality::apply_cloud_shadows`].
+    pub cloud_shadows: bool,
     /// The anisotropic filtering level of material textures (#262,
     /// [`World::set_texture_anisotropy`]): 4 on low, 8 on medium, 16 on high. Unlike the other
     /// settings it changes nothing until the consumer applies it
@@ -244,6 +251,7 @@ impl Default for QualitySettings {
             cosmetic_particles: 1.0,
             water: WaterEffects::ALL,
             light_shafts: LightShafts::Full,
+            cloud_shadows: true,
             texture_anisotropy: 16,
         }
     }
@@ -322,6 +330,18 @@ impl ResolvedQuality {
     /// [`Viewport::set_light_shafts`]: crate::renderer::Viewport::set_light_shafts
     pub fn apply_light_shafts(&self, viewport: &mut crate::renderer::Viewport) {
         viewport.set_light_shafts(self.settings.light_shafts);
+    }
+
+    /// Sets the viewport's cloud shadows to `clouds` where the profile draws them, else none
+    /// ([`Viewport::set_cloud_shadows`]): once, or again after changing profile or clouds.
+    ///
+    /// [`Viewport::set_cloud_shadows`]: crate::renderer::Viewport::set_cloud_shadows
+    pub fn apply_cloud_shadows(
+        &self,
+        viewport: &mut crate::renderer::Viewport,
+        clouds: Option<crate::cloud_shadows::CloudShadows>,
+    ) {
+        viewport.set_cloud_shadows(clouds.filter(|_| self.settings.cloud_shadows));
     }
 
     /// Sets the world's texture anisotropy to the profile's ([`World::set_texture_anisotropy`]):
@@ -879,6 +899,7 @@ mod tests {
                 "cosmeticParticles": s.cosmetic_particles,
                 "waterEffects": water_effects(s.water),
                 "lightShafts": s.light_shafts.name(),
+                "cloudShadows": s.cloud_shadows,
                 "textureAnisotropy": s.texture_anisotropy,
             });
             assert_eq!(json[p.name()], expected, "{}", p.name());

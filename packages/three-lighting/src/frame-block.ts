@@ -33,8 +33,11 @@ const DISKS = MOON_COLOR + 4; // a vec2 + time + the water effect bits
 // The height fog (#279): colour, params, glow, the volume count and 24 vec4s of mist volumes.
 const HEIGHT_FOG = DISKS + 4;
 const HEIGHT_FOG_FLOATS = 4 * (4 + 24);
+// Cloud shadows (#374): params, cover and the octaves' drift (two vec4s).
+const CLOUDS = HEIGHT_FOG + HEIGHT_FOG_FLOATS;
+const CLOUD_FLOATS = 4 * 4;
 /** Where the local lights' vec4s start, in floats. */
-export const LOCAL_LIGHTS = DISKS + 4 + HEIGHT_FOG_FLOATS;
+export const LOCAL_LIGHTS = CLOUDS + CLOUD_FLOATS;
 /** The block's name in GLSL. */
 export const FRAME_BLOCK = 'LitFrame';
 
@@ -74,6 +77,7 @@ export interface FrameValues {
   heightFog: {
     value: { color: ArrayLike<number>; params: ArrayLike<number>; glow: ArrayLike<number>; count: number; mist: ArrayLike<number> };
   };
+  cloudShadows: { value: { params: ArrayLike<number>; cover: ArrayLike<number>; drift: ArrayLike<number> } };
 }
 
 /** The block's size in bytes in a program compiled for `lights` floats of local lights. */
@@ -131,6 +135,10 @@ export class FrameBlock {
     f.set(h.glow, HEIGHT_FOG + 8);
     f.set([h.count, 0, 0, 0], HEIGHT_FOG + 12);
     f.set(h.mist, HEIGHT_FOG + 16);
+    const c = v.cloudShadows.value;
+    f.set(c.params, CLOUDS);
+    f.set(c.cover, CLOUDS + 4);
+    f.set(c.drift, CLOUDS + 8);
     f.set(lights, LOCAL_LIGHTS);
   }
 

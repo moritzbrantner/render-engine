@@ -49,6 +49,7 @@ pub use glam;
 pub use wgpu;
 
 pub mod calibration;
+pub mod cloud_shadows;
 pub mod compact;
 mod cull;
 mod cut_tables;

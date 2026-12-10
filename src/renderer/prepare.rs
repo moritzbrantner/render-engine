@@ -128,6 +128,12 @@ impl Renderer {
         frame.height_fog_glow = fog.glow;
         frame.mist_count = UVec4::new(fog.count, 0, 0, 0);
         frame.mist = fog.volumes;
+        // Cloud shadows (#374) on the scene's clock.
+        let clouds =
+            crate::cloud_shadows::frame_fields(viewport.cloud_shadows.as_ref(), scene.time);
+        frame.clouds = clouds.params;
+        frame.cloud_cover = clouds.cover;
+        frame.cloud_drift = clouds.drift;
         // The mist grid (#301): the volumes once per tile, for every fogged fragment.
         if let Some(grid) = self.prepare_mist_grid(viewport, cam.eye) {
             frame.mist_count.y = 1;
@@ -895,6 +901,9 @@ fn frame_uniform(
         previous_clip_from_world: clip_from_world,
         temporal: Vec4::new(scene.time, 0.0, 0.0, 0.0),
         previous_eye: scene.camera.eye.extend(1.0),
+        clouds: Vec4::ZERO,
+        cloud_cover: Vec4::ZERO,
+        cloud_drift: [Vec4::ZERO; 2],
     }
 }
 

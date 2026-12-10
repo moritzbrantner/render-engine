@@ -35,6 +35,8 @@ export interface QualitySettings {
   waterEffects: WaterEffect[];
   /** Light shafts through the height fog's glow (render-engine#279): off on low, half on medium, full on high; WebGL 2 draws none (`noLightShafts`). */
   lightShafts: 'off' | 'half' | 'full';
+  /** Cloud shadows (render-engine#374, `Lighting.cloudShadows`): off on low, on on medium and high; set with `applyCloudShadowQuality`. */
+  cloudShadows: boolean;
   /** Texture anisotropy (render-engine#262): 4 on low, 8 on medium, 16 on high; set with `applyTextureQuality`. */
   textureAnisotropy: number;
 }
@@ -112,6 +114,7 @@ export const QUALITY_PROFILES: Readonly<Record<QualityProfile, ProfileSettings>>
     cosmeticParticles: 0.25,
     waterEffects: Object.freeze([]),
     lightShafts: 'off',
+    cloudShadows: false,
     textureAnisotropy: 4,
   }),
   medium: Object.freeze({
@@ -126,6 +129,7 @@ export const QUALITY_PROFILES: Readonly<Record<QualityProfile, ProfileSettings>>
     cosmeticParticles: 0.5,
     waterEffects: Object.freeze<WaterEffect[]>(['localFlow', 'waves', 'foam']),
     lightShafts: 'half',
+    cloudShadows: true,
     textureAnisotropy: 8,
   }),
   high: Object.freeze({
@@ -140,6 +144,7 @@ export const QUALITY_PROFILES: Readonly<Record<QualityProfile, ProfileSettings>>
     cosmeticParticles: 1,
     waterEffects: Object.freeze<WaterEffect[]>(['localFlow', 'waves', 'foam', 'caustics']),
     lightShafts: 'full',
+    cloudShadows: true,
     textureAnisotropy: 16,
   }),
 });
@@ -294,6 +299,15 @@ export function applyQuality(lighting: QualityTarget, resolved: ResolvedQuality)
  */
 export function applyParticleQuality(emitter: { cosmeticScale: number }, resolved: ResolvedQuality): void {
   emitter.cosmeticScale = resolved.settings.cosmeticParticles;
+}
+
+/**
+ * Sets `lighting.cloudShadows` to `clouds` where the profile draws them, else null (render-engine
+ * `ResolvedQuality::apply_cloud_shadows`, #374: off on low): once, or again after changing profile
+ * or clouds.
+ */
+export function applyCloudShadowQuality<C>(lighting: { cloudShadows: C | null }, resolved: ResolvedQuality, clouds: C | null): void {
+  lighting.cloudShadows = resolved.settings.cloudShadows ? clouds : null;
 }
 
 /**
