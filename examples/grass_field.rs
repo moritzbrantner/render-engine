@@ -8,6 +8,7 @@
 //! cargo run --release --example grass_field            # stills, the scene for the web
 //! cargo run --release --example grass_field -- --time  # + GPU time with and without grass
 //! node examples/grass_web/run.mjs                      # the same frames on WebGL 2
+//! cargo run --release --example grass_field -- --clouds # under cloud shadows (#374), for run.mjs too
 //! ```
 //!
 //! Writes `target/grass_field/<pose>.<view>.native.png`, `target/grass_field/scene.{json,bin}`
@@ -16,6 +17,7 @@
 
 use glam::{Vec2, Vec3, Vec4};
 use render_engine::{
+    cloud_shadows::CloudShadows,
     grass::{GrassSpecies, GrassTile, GrassView, ScatterLevel, ScatterSpecies, TileSplit},
     headless::Headless,
     material::StandardMaterial,
@@ -41,6 +43,15 @@ const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
 /// The wind's clock for every frame.
 const TIME: f32 = 2.0;
+/// `--clouds` (#374): smaller, lower clouds than the default, so their edges cross the meadow.
+const MEADOW_CLOUDS: CloudShadows = CloudShadows {
+    height: 400.0,
+    scale: 110.0,
+    coverage: 0.45,
+    softness: 0.25,
+    shade: 0.7,
+    velocity: Vec2::new(4.0, 1.5),
+};
 
 fn height(p: Vec2) -> f32 {
     1.2 * (p.x * 0.035).sin() + 0.9 * (p.y * 0.03).cos() + 0.3 * ((p.x + p.y) * 0.11).sin()
@@ -354,7 +365,13 @@ fn median(mut v: Vec<f64>) -> f64 {
 }
 
 /// The scene as `examples/grass_web/main.js` builds it: metadata in JSON, arrays in a binary file.
-fn export(dir: &Path, tiles: &[GrassTile], ground: &MeshData, scatter: Option<&Scatter>) {
+fn export(
+    dir: &Path,
+    tiles: &[GrassTile],
+    ground: &MeshData,
+    scatter: Option<&Scatter>,
+    clouds: Option<CloudShadows>,
+) {
     let mut bin: Vec<u8> = Vec::new();
     let mut put = |bytes: &[u8]| {
         let offset = bin.len();
@@ -436,6 +453,8 @@ fn export(dir: &Path, tiles: &[GrassTile], ground: &MeshData, scatter: Option<&S
         "ground": ground_json,
         "scatter": scatter_json,
         "poses": poses,
+        "clouds": clouds.map(|c| json!({ "height": c.height, "scale": c.scale, "coverage": c.coverage,
+            "softness": c.softness, "shade": c.shade, "velocity": c.velocity.to_array() })),
     });
     std::fs::write(dir.join("scene.json"), serde_json::to_string(&doc).unwrap()).unwrap();
     std::fs::write(dir.join("scene.bin"), bin).unwrap();
@@ -445,6 +464,11 @@ fn main() {
     let time = std::env::args().any(|a| a == "--time");
     // The scatter (#369) through the grass, unless `--no-scatter`.
     let scattered = !std::env::args().any(|a| a == "--no-scatter");
+    // Cloud shadows (#374) over the meadow with `--clouds`; their frames and report are `.clouds`.
+    let clouds = std::env::args()
+        .any(|a| a == "--clouds")
+        .then_some(MEADOW_CLOUDS);
+    let suffix = if clouds.is_some() { ".clouds" } else { "" };
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/grass_field");
     std::fs::create_dir_all(&dir).unwrap();
     let gpu = Headless::new().expect("a wgpu adapter");
@@ -492,7 +516,7 @@ fn main() {
             .collect();
         world.set_grass_scatter(&species);
     }
-    export(&dir, &tiles, &ground, plants.as_ref());
+    export(&dir, &tiles, &ground, plants.as_ref(), clouds);
     let mesh = world.add_mesh(&ground);
     let material = world.add_material(&StandardMaterial {
         perceptual_roughness: 0.9,
@@ -509,13 +533,14 @@ fn main() {
     }];
     let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
     viewport.set_wind(Some(Wind::default()));
+    viewport.set_cloud_shadows(clouds);
     let mut report = Vec::new();
     for pose in poses() {
         let s = scene(&pose);
         for (name, view) in views() {
             viewport.set_grass(Some(view));
             let frame = gpu.render(&mut viewport, &world, &s, &instances).unwrap();
-            let file = dir.join(format!("{}.{name}.native.png", pose.name));
+            let file = dir.join(format!("{}.{name}{suffix}.native.png", pose.name));
             image::save_buffer(
                 &file,
                 &frame.rgba,
@@ -562,7 +587,7 @@ fn main() {
         }
     }
     std::fs::write(
-        dir.join("native.json"),
+        dir.join(format!("native{suffix}.json")),
         serde_json::to_string_pretty(&report).unwrap(),
     )
     .unwrap();

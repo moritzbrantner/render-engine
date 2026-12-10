@@ -2377,9 +2377,29 @@ one.
   maps' relief turns the right way up. With tangents regenerated as before, the migrated
   examples' stills are identical but for single pixels one level apart.
 
+## Cloud shadows (#374)
+
+A cloud layer the scene does not draw can dim the sun's direct light in broad patches drifting
+on `Scene::time` ([cloud shadows](cloud-shadows.md)):
+
+```rust
+let clouds = CloudShadows { coverage: weather.cloud_cover, velocity: wind_at_cloud_height, ..CloudShadows::default() };
+quality.apply_cloud_shadows(&mut viewport, Some(clouds)); // off on the low profile
+```
+
+Every lit surface, grass blade, translucent leaf, water surface, caustic and reflection takes
+the same shade, once; the sky, ambient and environment light, the moon and local lights keep
+theirs. The engine owns no weather: `coverage`, `shade` and `velocity` are the game's, set as
+its weather changes (`None` draws exactly as without). About 150 ALU per shaded fragment, no
+pass, draw or texture. three-lighting: `lighting.cloudShadows = { coverage, velocity }` (the
+other fields default as natively) and `applyCloudShadowQuality(lighting, resolved, clouds)`.
+Shadow-only: the sky stays clear.
+
 ## Not covered yet
 
-- Stars, clouds and moon phases: the sky is Bevy's clear atmosphere; the moon is a full disc.
+- Stars, drawn clouds and moon phases: the sky is Bevy's clear atmosphere; the moon is a full
+  disc. Clouds cast shade without being drawn ([cloud shadows](#cloud-shadows-374)).
+
 - Morph targets, and more than four joint influences per vertex (`JOINTS_1`).
 - Clustered lights in the three.js port: it keeps its own per-fragment loop (WebGL 2 has no
   fragment storage buffers); assignment changes no shading term, so the ports still match.
