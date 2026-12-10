@@ -212,6 +212,9 @@ struct Renderer<'a> {
     gpu: &'a Headless,
     world: &'a World,
     viewports: HashMap<(u32, u32), Viewport>,
+    /// Frames rendered this many times larger each way and box-filtered down (`--supersample`),
+    /// for a reference as antialiased as an offline render.
+    supersample: u32,
 }
 
 impl Renderer<'_> {
@@ -222,6 +225,11 @@ impl Renderer<'_> {
         model: &Model,
         background: Option<Vec3>,
     ) -> RgbaImage {
+        let k = self.supersample.max(1);
+        let cam = &Cam {
+            size: (cam.size.0 * k, cam.size.1 * k),
+            ..*cam
+        };
         let viewport = self
             .viewports
             .entry(cam.size)
@@ -236,7 +244,45 @@ impl Renderer<'_> {
                 &instances,
             )
             .expect("render");
-        RgbaImage::from_raw(frame.width, frame.height, frame.rgba).expect("frame")
+        let full = RgbaImage::from_raw(frame.width, frame.height, frame.rgba).expect("frame");
+        if k == 1 {
+            return full;
+        }
+        // Box-filtered in linear light.
+        let linear = |c: u8| {
+            let c = f32::from(c) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let encode = |c: f32| {
+            let c = if c <= 0.003_130_8 {
+                c * 12.92
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            };
+            (c.clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        RgbaImage::from_fn(full.width() / k, full.height() / k, |x, y| {
+            let mut sum = [0.0f32; 3];
+            for j in 0..k {
+                for i in 0..k {
+                    let p = full.get_pixel(x * k + i, y * k + j);
+                    for c in 0..3 {
+                        sum[c] += linear(p[c]);
+                    }
+                }
+            }
+            let n = (k * k) as f32;
+            Rgba([
+                encode(sum[0] / n),
+                encode(sum[1] / n),
+                encode(sum[2] / n),
+                255,
+            ])
+        })
     }
 
     /// `model` from `cam`, cropped to `crop`: its colour under the sky, and where it covers the
@@ -443,9 +489,11 @@ fn main() {
     // games draw foliage (`--coverage`).
     let only_level = arg(&mut args, "--level");
     let coverage = take_flag(&mut args, "--coverage");
+    let supersample: Option<u32> =
+        arg(&mut args, "--supersample").map(|n| n.parse().expect("--supersample <n>"));
     let Some(dir) = (!args.is_empty()).then(|| PathBuf::from(args.remove(0))) else {
         eprintln!(
-            "usage: kit_review <kit dir> [<key> …] [--out <dir>] [--level <level>] [--coverage]"
+            "usage: kit_review <kit dir> [<key> …] [--out <dir>] [--level <level>] [--coverage] [--supersample <n>]"
         );
         std::process::exit(2);
     };
@@ -544,6 +592,7 @@ fn main() {
         gpu: &gpu,
         world: &world,
         viewports: HashMap::new(),
+        supersample: supersample.unwrap_or(1),
     };
     for p in &loaded {
         let (min, max) = (p.lod0.min, p.lod0.max);
@@ -751,6 +800,7 @@ fn main() {
         "summary": summary(&pairs),
         "impostors": impostor_summary(&impostors),
         "coverage": coverage,
+        "supersample": supersample.unwrap_or(1),
         "pieces": pieces,
     });
     std::fs::write(
