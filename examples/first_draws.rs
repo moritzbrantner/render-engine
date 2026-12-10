@@ -10,6 +10,11 @@
 //! `--aa taa` draws under temporal anti-aliasing over a single-sampled main pass (#356, #371)
 //! instead of 4× MSAA (`--aa msaa`, the default).
 //!
+//! `--pipeline-cache <file>` gives the renderer a persistent pipeline cache (#391, Vulkan): read
+//! from `<file>` when it exists (else empty), written back after the last frame; the first run
+//! writes it, the next ones build their pipelines from it. Measure with the driver's own disk
+//! cache off (`__GL_SHADER_DISK_CACHE=0` on NVIDIA, `MESA_SHADER_CACHE_DISABLE=1` on Mesa).
+//!
 //! Each frame is timed by the wall clock from `prepare` to the GPU having finished it. Prints
 //! one JSON object: startup, the warm-up, the first frame, the longest frame from the reveal
 //! on, the frames that left draws out. For a cold start run each mode in a fresh process with an
@@ -18,6 +23,7 @@
 //!
 //! ```sh
 //! cargo run --release --example first_draws -- --mode async [--aa taa]
+//! cargo run --release --example first_draws -- --mode warm-up --pipeline-cache target/first_draws.cache
 //! ```
 
 #[path = "first_draws/scene.rs"]
@@ -52,7 +58,15 @@ fn main() {
     };
     let ms = |since: Instant| since.elapsed().as_secs_f64() * 1e3;
 
-    let gpu = Headless::new().expect("a wgpu adapter");
+    let cache_file = value("--pipeline-cache");
+    let cache_in = cache_file.as_ref().and_then(|f| std::fs::read(f).ok());
+    let gpu = match &cache_file {
+        // SAFETY: the bytes are this example's own, from an earlier run's `get_data`.
+        #[allow(unsafe_code)]
+        Some(_) => unsafe { Headless::with_pipeline_cache(cache_in.as_deref()) },
+        None => Headless::new(),
+    }
+    .expect("a wgpu adapter");
     let renderer = gpu.renderer();
     let mut world = World::new(renderer);
     let built = scene::build(&mut world);
@@ -114,6 +128,22 @@ fn main() {
         ends.push(Instant::now());
     }
     let frames = frame_ms.len();
+    // Written to a temporary file and renamed over the old one, as wgpu advises.
+    let cache_out = cache_file.as_ref().map_or(0, |file| {
+        let Some(data) = renderer.pipeline_cache().and_then(|c| c.get_data()) else {
+            return 0;
+        };
+        let temporary = format!("{file}.tmp");
+        std::fs::write(&temporary, &data).expect("the pipeline cache file is writable");
+        std::fs::rename(&temporary, file).expect("the pipeline cache file is writable");
+        data.len()
+    });
+    let cache = match (&cache_file, renderer.pipeline_cache()) {
+        (None, _) => "off",
+        (Some(_), None) => "unsupported",
+        (Some(_), Some(_)) if cache_in.is_some() => "warm",
+        (Some(_), Some(_)) => "cold",
+    };
 
     let reveal = scene::REVEAL as usize;
     let longest = |frames: &[f64]| frames.iter().copied().fold(0.0, f64::max);
@@ -133,7 +163,7 @@ fn main() {
         });
     let info = &gpu.adapter;
     println!(
-        "{{\"mode\":{mode:?},\"aa\":{aa:?},\"adapter\":{:?},\"frames\":{frames},\"startupMs\":{startup_ms:.1},\"warmUpMs\":{:.1},\"warmed\":{},\"firstFrameMs\":{:.1},\"longestBeforeRevealMs\":{:.1},\"revealFrameMs\":{:.1},\"longestFromRevealMs\":{:.1},\"medianMs\":{:.2},\"framesLeavingOut\":{},\"firstCompleteFrame\":{},\"firstCompleteFromReveal\":{},\"kitDrawnAfterMs\":{kit_ms},\"compiled\":{}}}",
+        "{{\"mode\":{mode:?},\"aa\":{aa:?},\"adapter\":{:?},\"frames\":{frames},\"startupMs\":{startup_ms:.1},\"warmUpMs\":{:.1},\"warmed\":{},\"firstFrameMs\":{:.1},\"longestBeforeRevealMs\":{:.1},\"revealFrameMs\":{:.1},\"longestFromRevealMs\":{:.1},\"medianMs\":{:.2},\"framesLeavingOut\":{},\"firstCompleteFrame\":{},\"firstCompleteFromReveal\":{},\"kitDrawnAfterMs\":{kit_ms},\"compiled\":{},\"pipelineCache\":{cache:?},\"pipelineCacheBytesIn\":{},\"pipelineCacheBytesOut\":{cache_out}}}",
         format!("{} {}", info.name, info.driver).trim(),
         if warm { warm_up_ms } else { 0.0 },
         warmed.unwrap_or(0),
@@ -146,5 +176,6 @@ fn main() {
         ready(0),
         ready(reveal),
         renderer.compiled_pipelines(),
+        cache_in.as_ref().map_or(0, Vec::len),
     );
 }

@@ -272,7 +272,7 @@ impl Renderer {
 }
 
 impl GpuCut {
-    pub(super) fn new(device: &wgpu::Device) -> Self {
+    pub(super) fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("../shaders/gpu_cut.wgsl"));
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -311,7 +311,7 @@ impl GpuCut {
                 module: &shader,
                 entry_point: Some(entry_point),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         };
         let storage = wgpu::BufferUsages::STORAGE;

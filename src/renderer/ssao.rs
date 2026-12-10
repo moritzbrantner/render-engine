@@ -243,6 +243,8 @@ struct ViewUniform {
 /// noise table. Compiled by the first viewport that turns it on.
 pub(super) struct SsaoPipelines {
     format: wgpu::TextureFormat,
+    /// The renderer's pipeline cache (#391), for the variants compiled later.
+    cache: Option<wgpu::PipelineCache>,
     /// Indexed by [`prepass_index`].
     pub(super) prepass: super::warm_up::LazyPipelines,
     /// Bound as the prepass's group 1, which its shaders do not read.
@@ -366,6 +368,7 @@ const MAIN_PASS_AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Floa
 impl SsaoPipelines {
     fn new(renderer: &Renderer, format: wgpu::TextureFormat) -> Self {
         let device = &renderer.device;
+        let cache = renderer.pipeline_cache();
         let compute = wgpu::ShaderStages::COMPUTE;
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -460,7 +463,7 @@ impl SsaoPipelines {
                 module,
                 entry_point: Some(entry_point),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         };
         let preprocess_module = module(
@@ -549,6 +552,7 @@ impl SsaoPipelines {
             point_sampler: sampler(wgpu::FilterMode::Nearest),
             linear_sampler: sampler(wgpu::FilterMode::Linear),
             hilbert_lut,
+            cache: cache.cloned(),
         }
     }
 
@@ -588,7 +592,7 @@ impl SsaoPipelines {
                 },
                 ..Default::default()
             },
-            cache: None,
+            cache: self.cache.as_ref(),
         });
         compiled.push((key, pipeline.clone()));
         pipeline
@@ -654,7 +658,7 @@ impl SsaoPipelines {
                     module: &module,
                     entry_point: Some(entry_point),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: self.cache.as_ref(),
                 })
             };
             let input = super::msaa::source_for(MAIN_PASS_INPUT, samples);

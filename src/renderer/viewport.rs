@@ -819,7 +819,7 @@ impl Viewport {
             if !renderer.supports_gpu_cut() {
                 return Err(GpuCutUnsupported);
             }
-            self.gpu_cut = Some(GpuCut::new(&renderer.device));
+            self.gpu_cut = Some(GpuCut::new(&renderer.device, renderer.pipeline_cache()));
         }
         Ok(())
     }
@@ -846,7 +846,7 @@ impl Viewport {
             if !renderer.supports_gpu_culling() {
                 return Err(GpuCullingUnsupported);
             }
-            self.gpu_culling = Some(GpuCulling::new(&renderer.device));
+            self.gpu_culling = Some(GpuCulling::new(&renderer.device, renderer.pipeline_cache()));
         }
         Ok(())
     }

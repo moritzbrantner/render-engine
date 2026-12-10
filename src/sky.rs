@@ -351,6 +351,7 @@ fn module(device: &wgpu::Device, label: &str, source: String) -> wgpu::ShaderMod
 
 fn compute(
     device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
     label: &str,
     layout: &wgpu::BindGroupLayout,
     module: &wgpu::ShaderModule,
@@ -368,7 +369,7 @@ fn compute(
         module,
         entry_point: Some(entry_point),
         compilation_options: Default::default(),
-        cache: None,
+        cache,
     })
 }
 
@@ -377,6 +378,7 @@ fn compute(
 /// or a water reflection layer's (single-sampled, the aerial perspective alone; #272).
 fn render_pipeline(
     device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
     label: &str,
     layout: &wgpu::BindGroupLayout,
     multisampled: bool,
@@ -459,7 +461,7 @@ fn render_pipeline(
             })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 
@@ -495,6 +497,8 @@ pub(crate) struct SkyPipelines {
     filter_sampler: wgpu::Sampler,
     /// `Rgba32Float` density and scattering LUTs; `None` without `FLOAT32_FILTERABLE`.
     medium: Option<(wgpu::TextureView, wgpu::TextureView)>,
+    /// The renderer's pipeline cache (#391), for `render_single`.
+    cache: Option<wgpu::PipelineCache>,
 }
 
 impl SkyPipelines {
@@ -509,7 +513,11 @@ impl SkyPipelines {
         })
     }
 
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         use Entry::*;
         let compute_stage = wgpu::ShaderStages::COMPUTE;
         let medium_entries = [(5, Texture2d), (6, Texture2d), (7, Sampler)];
@@ -625,6 +633,7 @@ impl SkyPipelines {
         let pass = |name: &str, source: &str| module(device, name, format!("{COMMON}\n{source}"));
         let transmittance = compute(
             device,
+            cache,
             "transmittance lut",
             &transmittance_layout,
             &pass(
@@ -635,6 +644,7 @@ impl SkyPipelines {
         );
         let multiscattering = compute(
             device,
+            cache,
             "multiscattering lut",
             &multiscattering_layout,
             &pass(
@@ -645,6 +655,7 @@ impl SkyPipelines {
         );
         let sky_view = compute(
             device,
+            cache,
             "sky view lut",
             &sky_view_layout,
             &pass("sky view lut", include_str!("shaders/sky/sky_view.wgsl")),
@@ -652,6 +663,7 @@ impl SkyPipelines {
         );
         let aerial_view = compute(
             device,
+            cache,
             "aerial view lut",
             &aerial_view_layout,
             &pass(
@@ -662,6 +674,7 @@ impl SkyPipelines {
         );
         let environment = compute(
             device,
+            cache,
             "sky environment",
             &environment_layout,
             &pass(
@@ -677,6 +690,7 @@ impl SkyPipelines {
         );
         let downsample = compute(
             device,
+            cache,
             "environment downsample",
             &filter_layout,
             &filter,
@@ -684,6 +698,7 @@ impl SkyPipelines {
         );
         let radiance = compute(
             device,
+            cache,
             "environment radiance",
             &filter_layout,
             &filter,
@@ -691,15 +706,17 @@ impl SkyPipelines {
         );
         let irradiance = compute(
             device,
+            cache,
             "environment irradiance",
             &filter_layout,
             &filter,
             "generate_irradiance_map",
         );
 
-        let render = render_pipeline(device, "render sky", &render_layout, true, true);
+        let render = render_pipeline(device, cache, "render sky", &render_layout, true, true);
         let reflection_haze = render_pipeline(
             device,
+            cache,
             "water reflection haze",
             &reflection_layout,
             false,
@@ -780,6 +797,7 @@ impl SkyPipelines {
             medium_sampler,
             filter_sampler,
             medium,
+            cache: cache.cloned(),
         }
     }
 }
@@ -1285,7 +1303,14 @@ impl SkyTargets {
                 &p.render_layout
             } else {
                 p.render_single.get_or_init(|| {
-                    render_pipeline(device, "render sky", &p.reflection_layout, false, true)
+                    render_pipeline(
+                        device,
+                        p.cache.as_ref(),
+                        "render sky",
+                        &p.reflection_layout,
+                        false,
+                        true,
+                    )
                 });
                 &p.reflection_layout
             };

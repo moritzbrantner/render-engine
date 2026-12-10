@@ -300,6 +300,7 @@ impl ClusteredPipelines {
         });
         let main = Arc::new(MainPipelines::new(
             device,
+            renderer.pipeline_cache(),
             lit,
             "lit clustered",
             pipeline_layout,

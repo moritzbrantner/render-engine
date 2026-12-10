@@ -33,6 +33,7 @@ pub(super) struct MistGridPipeline {
 impl MistGridPipeline {
     fn new(renderer: &Renderer) -> Self {
         let device = &renderer.device;
+        let cache = renderer.pipeline_cache();
         let source = format!(
             "{}\n{}",
             lit_source(include_str!("../shaders/lit.wgsl")),
@@ -80,7 +81,7 @@ impl MistGridPipeline {
             module: &module,
             entry_point: Some("mist_grid_main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache,
         });
         Self {
             pipeline,

@@ -73,10 +73,13 @@ neither is the default.
 // shadows use unclipped depth natively (otherwise a fragment-shader fallback is used), and
 // DUAL_SOURCE_BLENDING (the sky's per-channel transmittance, else its mean). A `Scene::sky`
 // needs FLOAT32_FILTERABLE (Bevy's Rgba32Float medium LUTs); `prepare` panics without it.
+// PIPELINE_CACHE (Vulkan) lets a game keep its compiled pipelines between launches
+// ([persistent pipeline cache](#persistent-pipeline-cache-391)).
 let features = adapter.features()
     & (wgpu::Features::DEPTH_CLIP_CONTROL
         | wgpu::Features::DUAL_SOURCE_BLENDING
-        | wgpu::Features::FLOAT32_FILTERABLE);
+        | wgpu::Features::FLOAT32_FILTERABLE
+        | wgpu::Features::PIPELINE_CACHE);
 let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
     required_features: features,
     ..Default::default()
@@ -296,10 +299,68 @@ works there too: the longest frame from the kit on was 7.5 s against 16.9 s comp
 frame. Firefox's `createRenderPipelineAsync` seems to hold up its GPU process while it compiles,
 so there the background shortens the stalls rather than removing them.
 
-The engine creates no `wgpu::PipelineCache`. NVIDIA's and Mesa's Vulkan drivers keep their own
-disk caches, which is what a cold start misses; a wgpu pipeline cache would only repeat them,
-and the consumer would have to store and validate the blob itself. The cold start is the cost
-of compiling, and the remedy is to compile less and earlier.
+### Persistent pipeline cache (#391)
+
+A warm-up moves compiles ahead; a persistent pipeline cache makes a second launch's compiles
+cheap. On Vulkan (`wgpu::Features::PIPELINE_CACHE`), `Renderer::with_pipeline_cache` takes a
+`wgpu::PipelineCache` that the renderer passes to every render and compute pipeline it creates:
+`Renderer::new`'s, the variants compiled on the frame, in `warm_up` and on the pipeline workers,
+and the sky, grass, ambient occlusion, bloom, TAA, culling and particle passes created later
+(a unit test in `src/renderer/pipeline_cache.rs` fails on any descriptor in `src/` that
+leaves it out).
+The game creates it from the bytes it stored last time, or empty, and stores
+`PipelineCache::get_data()` after the warm-up and on exit:
+
+```rust
+use render_engine::renderer::{Renderer, create_pipeline_cache};
+
+// With PIPELINE_CACHE requested where the adapter has it ([Setup](#setup)).
+// One file per adapter, driver and backend; `None` off Vulkan.
+let path = wgpu::util::pipeline_cache_key(&adapter.get_info())
+    .map(|key| cache_dir.join(key));
+let bytes = path.as_ref().and_then(|p| std::fs::read(p).ok());
+// SAFETY: the bytes are the game's own, written below into its own cache directory.
+let cache = unsafe { create_pipeline_cache(&device, bytes.as_deref()) };
+let renderer = Renderer::with_pipeline_cache(&device, &queue, format, cache);
+
+renderer.warm_up(&viewport, &warmup);
+// After the warm-up, and again on exit: to a temporary file renamed over the old one.
+if let (Some(path), Some(data)) = (&path, renderer.pipeline_cache().and_then(|c| c.get_data())) {
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, data)?;
+    std::fs::rename(&temporary, path)?;
+}
+```
+
+`create_pipeline_cache` returns `None` on a device without the feature (WebGPU, WebGL 2, Metal,
+DX12, or a Vulkan device that did not ask for it), and `with_pipeline_cache(…, None)` is
+`Renderer::new`. It is `unsafe` because wgpu cannot prove where the bytes came from: it checks
+their header (format, wgpu's ABI, backend, adapter, the driver's cache UUID, length) and falls back
+to an empty cache on a truncated, foreign or outdated file (`fallback: true`), but not crafted
+bytes past that header. `Headless::with_pipeline_cache(bytes)` does the same for tools and tests.
+Frames are the same with or without the cache, from stored bytes or rejected ones
+(`tests/pipeline_cache.rs`, on lavapipe, whose driver keeps nothing in the cache, and natively on
+NVIDIA).
+
+`cargo run --release --example first_draws -- --mode warm-up --pipeline-cache <file>` reads the
+file when it exists and writes it after the last frame. On the RTX 3060 Ti (NVIDIA 595.99.02,
+Vulkan), with the driver's own disk cache off (`__GL_SHADER_DISK_CACHE=0`), each line three runs
+alternated under one GPU lease (another agent's headless Chromium shared the GPU), milliseconds:
+
+| `--aa` | | warm-up | startup to the first frame | cache file |
+| --- | --- | ---: | ---: | ---: |
+| `msaa` (100 pipelines) | no cache | 5 606–6 313 | 5 968–6 690 | – |
+| | first run (writes) | 5 710–5 802 | 6 097–6 252 | 2.4 MB |
+| | second run (reads) | 139–140 | 414–461 | |
+| | driver cache on, no `--pipeline-cache` | 5 542–8 583 | 5 781–8 860 | – |
+| `taa` (101 pipelines) | no cache | 5 665–7 658 | 6 042–8 045 | – |
+| | first run (writes) | 5 786–8 876 | 6 178–9 615 | 2.2 MB |
+| | second run (reads) | 176–204 | 459–573 | |
+| | driver cache on, no `--pipeline-cache` | 5 601–7 525 | 5 862–7 924 | – |
+
+The driver's own cache did not help here: this machine's `~/.cache/nvidia/GLCache` sits at its
+1 GB limit, shared by every Vulkan and OpenGL program that runs on it, and missed every run. A
+game's own cache does not depend on what else the player runs.
 
 ## Uploading content once
 

@@ -204,6 +204,7 @@ pub(super) fn depth(write: bool) -> wgpu::DepthStencilState {
 /// (#356). Each compiles on first use (#245).
 pub(super) fn lit_pipelines(
     device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     samples: u32,
@@ -211,6 +212,7 @@ pub(super) fn lit_pipelines(
 ) -> LazyPipelines {
     LazyPipelines::new(
         device,
+        cache,
         shader,
         Family::Lit {
             layout: layout.clone(),
@@ -228,6 +230,8 @@ pub(super) struct MainPipelines {
     /// The light assignment's lit source (`lit.wgsl` or its clustered variant).
     lit: String,
     label: &'static str,
+    /// The renderer's pipeline cache (#391).
+    cache: Option<wgpu::PipelineCache>,
     lit_layout: wgpu::PipelineLayout,
     /// The water part's layouts over the multisampled and the single-sampled scene depth.
     water_layouts: [wgpu::PipelineLayout; 2],
@@ -245,6 +249,7 @@ impl MainPipelines {
     /// whose set is created now.
     pub(super) fn new(
         device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
         lit: String,
         label: &'static str,
         lit_layout: wgpu::PipelineLayout,
@@ -254,6 +259,7 @@ impl MainPipelines {
         let pipelines = Self {
             lit,
             label,
+            cache: cache.cloned(),
             lit_layout,
             water_layouts,
             sets: Default::default(),
@@ -273,6 +279,7 @@ impl MainPipelines {
         MainSet {
             lit: lit_pipelines(
                 device,
+                self.cache.as_ref(),
                 &self.lit_layout,
                 shader,
                 targets.samples,
@@ -280,6 +287,7 @@ impl MainPipelines {
             ),
             water: water_pipelines(
                 device,
+                self.cache.as_ref(),
                 &self.water_layouts[usize::from(!targets.multisampled())],
                 shader,
                 targets.samples,
@@ -336,7 +344,12 @@ pub(super) fn prepass_pipelines(
         ],
         immediate_size: 0,
     });
-    LazyPipelines::new(device, &shader, Family::Prepass { layout })
+    LazyPipelines::new(
+        device,
+        renderer.pipeline_cache(),
+        &shader,
+        Family::Prepass { layout },
+    )
 }
 
 /// The main pass's module: `lit` (`lit.wgsl`, or its clustered variant) followed by the water
@@ -368,12 +381,14 @@ pub(crate) const WATER_VOLUME_SOURCE: &str = include_str!("../shaders/water_volu
 /// it itself). Each compiles on first use (#245).
 pub(super) fn water_pipelines(
     device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     samples: u32,
 ) -> LazyPipelines {
     LazyPipelines::new(
         device,
+        cache,
         shader,
         Family::Water {
             layout: layout.clone(),
@@ -396,6 +411,7 @@ impl UnderwaterPipelines {
     /// viewports use them too. With `samples` per pixel (#356): single-sampled, one draw.
     fn new(renderer: &Renderer, samples: u32) -> Self {
         let device = &renderer.device;
+        let cache = renderer.pipeline_cache();
         let dual = device
             .features()
             .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
@@ -462,7 +478,7 @@ impl UnderwaterPipelines {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         use wgpu::BlendFactor::{One, Src, Src1, Zero};
@@ -574,6 +590,20 @@ impl Renderer {
         queue: &wgpu::Queue,
         color_format: wgpu::TextureFormat,
     ) -> Self {
+        Self::with_pipeline_cache(device, queue, color_format, None)
+    }
+
+    /// [`Renderer::new`] passing `pipeline_cache` to every render and compute pipeline it
+    /// creates, now and later, on the frame, in [`Renderer::warm_up`] and on the pipeline
+    /// workers (#391): from [`create_pipeline_cache`](super::create_pipeline_cache), `None` where
+    /// the device has no `Features::PIPELINE_CACHE` (then exactly [`Renderer::new`]).
+    pub fn with_pipeline_cache(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        color_format: wgpu::TextureFormat,
+        pipeline_cache: Option<wgpu::PipelineCache>,
+    ) -> Self {
+        let cache = pipeline_cache.as_ref();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lit"),
             source: wgpu::ShaderSource::Wgsl(
@@ -847,6 +877,7 @@ impl Renderer {
         // `DEPTH_CLIP_CONTROL`, else clamped in a fragment shader (see `lit.wgsl`).
         let shadow_pipelines = LazyPipelines::new(
             device,
+            cache,
             &shader,
             Family::Shadow {
                 masked: shadow_pipeline_layout,
@@ -879,6 +910,7 @@ impl Renderer {
         });
         let main = MainPipelines::new(
             device,
+            cache,
             include_str!("../shaders/lit.wgsl").to_owned(),
             "lit",
             lit_pipeline_layout,
@@ -940,6 +972,7 @@ impl Renderer {
         // on first use (#245).
         let tonemap_pipelines = LazyPipelines::new(
             device,
+            cache,
             &tonemap_shader,
             Family::Tonemap {
                 layout: tonemap_pipeline_layout,
@@ -983,11 +1016,11 @@ impl Renderer {
                 targets: &[Some(color_format.into())],
             }),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         // The particle pass's texture layout doubles as the overlay image's: the world builds one
         // bind group per texture for both.
-        let particles = ParticlePipelines::new(device, &frame_layout, &lighting_layout);
+        let particles = ParticlePipelines::new(device, cache, &frame_layout, &lighting_layout);
         let overlay_shader =
             device.create_shader_module(wgpu::include_wgsl!("../shaders/overlay.wgsl"));
         let overlay_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1026,7 +1059,7 @@ impl Renderer {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         // Bevy's tone-mapping LUT sampler: trilinear, clamped.
         let lut_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1101,7 +1134,7 @@ impl Renderer {
             sky: std::sync::OnceLock::new(),
             atmosphere_lut_sampler: SkyPipelines::lut_sampler(device),
             particles,
-            sim: SimPipelines::new(device),
+            sim: SimPipelines::new(device, cache),
             clustered_pipelines: std::sync::OnceLock::new(),
             bloom_pipelines: std::sync::OnceLock::new(),
             ssao_format: std::sync::OnceLock::new(),
@@ -1132,6 +1165,7 @@ impl Renderer {
                 ..Default::default()
             }),
             async_pipelines: Default::default(),
+            pipeline_cache,
             taa_pipelines: Default::default(),
             no_previous: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("no previous frame"),

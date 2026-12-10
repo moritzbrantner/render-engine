@@ -117,6 +117,29 @@ impl Headless {
     /// for the fallbacks of the opt-in paths.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn without(features: wgpu::Features) -> Result<Self, Error> {
+        Self::create(features, None)
+    }
+
+    /// [`Headless::new`] with a persistent pipeline cache (#391): the renderer passes it to
+    /// every pipeline it creates ([`Renderer::with_pipeline_cache`]), filled from `data` (bytes
+    /// an earlier run stored from the cache's `get_data`, keyed by
+    /// [`wgpu::util::pipeline_cache_key`] of [`Headless::adapter`]) or empty. Without
+    /// `Features::PIPELINE_CACHE` (every backend but Vulkan) there is none, as with
+    /// [`Headless::new`].
+    ///
+    /// # Safety
+    ///
+    /// As [`create_pipeline_cache`](crate::renderer::create_pipeline_cache).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(unsafe_code)]
+    pub unsafe fn with_pipeline_cache(data: Option<&[u8]>) -> Result<Self, Error> {
+        Self::create(wgpu::Features::empty(), Some(data))
+    }
+
+    /// A device without `features`, its renderer with a pipeline cache from `cache`'s bytes
+    /// when it is `Some`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn create(features: wgpu::Features, cache: Option<Option<&[u8]>>) -> Result<Self, Error> {
         let instance = instance();
         let force_fallback_adapter = std::env::var("WGPU_FORCE_FALLBACK_ADAPTER")
             .is_ok_and(|v| !(v.is_empty() || v == "0" || v == "false"));
@@ -145,7 +168,7 @@ impl Headless {
             // what the opt-in `Culling::GpuIndirect` and `CutSelection::Gpu` paths need, and
             // Bevy's Rg11b10Ufloat bloom chain (`renderer::bloom_format`), and the adapter's own
             // format features for the ambient occlusion's R16Float storage textures, as Bevy
-            // (#232).
+            // (#232), and a pipeline cache where the backend has one (#391).
             required_features: offered
                 & (wgpu::Features::TIMESTAMP_QUERY
                     | wgpu::Features::DEPTH_CLIP_CONTROL
@@ -156,14 +179,19 @@ impl Headless {
                     | wgpu::Features::PIPELINE_STATISTICS_QUERY
                     | wgpu::Features::SHADER_EARLY_DEPTH_TEST
                     | wgpu::Features::RG11B10UFLOAT_RENDERABLE
-                    | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
+                    | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+                    | wgpu::Features::PIPELINE_CACHE),
             required_limits: crate::renderer::renderer_limits(&adapter.limits()),
             ..Default::default()
         }))
         .map_err(Error::Device)?;
         drop(instance);
         let started = std::time::Instant::now();
-        let renderer = Renderer::new(&device, &queue, COLOR_FORMAT);
+        // SAFETY: `with_pipeline_cache`'s caller's contract on the bytes.
+        #[allow(unsafe_code)]
+        let cache =
+            cache.and_then(|data| unsafe { crate::renderer::create_pipeline_cache(&device, data) });
+        let renderer = Renderer::with_pipeline_cache(&device, &queue, COLOR_FORMAT, cache);
         let renderer_creation = started.elapsed();
         Ok(Self {
             renderer_creation,

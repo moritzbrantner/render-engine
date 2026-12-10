@@ -61,7 +61,14 @@ impl ReflectionPipelines {
             immediate_size: 0,
         });
         Self {
-            lit: lit_pipelines(device, &layout, &shader, 1, false),
+            lit: lit_pipelines(
+                device,
+                renderer.pipeline_cache(),
+                &layout,
+                &shader,
+                1,
+                false,
+            ),
         }
     }
 }

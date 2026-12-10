@@ -25,6 +25,7 @@ impl ShaftsPipelines {
     /// Over a main pass of `samples` per pixel (#356), whose depth they read.
     fn new(renderer: &Renderer, samples: u32) -> Self {
         let device = &renderer.device;
+        let cache = renderer.pipeline_cache();
         let source = super::msaa::source_for(
             &format!(
                 "{}\n{}",
@@ -69,7 +70,7 @@ impl ShaftsPipelines {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         let add = wgpu::BlendState {

@@ -251,7 +251,7 @@ pub(crate) struct SimPipelines {
 }
 
 impl SimPipelines {
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/particle_sim.wgsl"));
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
@@ -294,7 +294,7 @@ impl SimPipelines {
                 module: &shader,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         };
         Self {

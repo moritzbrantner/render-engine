@@ -282,8 +282,9 @@ impl GrassPipelines {
     }
 
     /// The placement and its resolve, compiled now if this is their first use.
-    fn compute(&self, device: &wgpu::Device) -> &GrassCompute {
+    fn compute(&self, renderer: &Renderer) -> &GrassCompute {
         self.compute.get_or_init(|| {
+            let (device, cache) = (&renderer.device, renderer.pipeline_cache());
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("grass place"),
                 source: wgpu::ShaderSource::Wgsl(place_source().into()),
@@ -299,7 +300,7 @@ impl GrassPipelines {
                 module: &module,
                 entry_point: Some("place"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             });
             let resolve = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("grass resolve"),
@@ -313,7 +314,7 @@ impl GrassPipelines {
                 module: &module,
                 entry_point: Some("resolve"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             });
             GrassCompute { place, resolve }
         })
@@ -322,8 +323,9 @@ impl GrassPipelines {
     /// The near and far draws into the main pass's `targets` (#356): their module is created
     /// now if this is the first use of `targets`, and each pipeline compiles on its own first
     /// use (#371).
-    fn draws(&self, device: &wgpu::Device, targets: MainTargets) -> &LazyPipelines {
+    fn draws(&self, renderer: &Renderer, targets: MainTargets) -> &LazyPipelines {
         self.draws.get(targets, || {
+            let device = &renderer.device;
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("grass"),
                 source: wgpu::ShaderSource::Wgsl(
@@ -332,6 +334,7 @@ impl GrassPipelines {
             });
             LazyPipelines::new(
                 device,
+                renderer.pipeline_cache(),
                 &module,
                 Family::Grass {
                     layout: self.draw_pipeline_layout.clone(),
@@ -347,6 +350,7 @@ impl GrassPipelines {
 /// (#356).
 pub(super) fn draw_pipeline(
     device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
     module: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     targets: MainTargets,
@@ -401,7 +405,7 @@ pub(super) fn draw_pipeline(
             targets: &color_targets,
         }),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 
@@ -413,7 +417,7 @@ impl Renderer {
 
     /// The grass's near and far draws into `targets`, for `Renderer::warm_up` (#371).
     pub(super) fn grass_draws(&self, targets: MainTargets) -> &LazyPipelines {
-        self.grass_pipelines().draws(&self.device, targets)
+        self.grass_pipelines().draws(self, targets)
     }
 
     /// The grass draws' families created so far.
@@ -579,7 +583,7 @@ impl GrassFrame {
             timestamp_writes: stamps.compute(),
         });
         if self.active() {
-            let p = renderer.grass_pipelines().compute(&renderer.device);
+            let p = renderer.grass_pipelines().compute(renderer);
             pass.set_pipeline(&p.place);
             pass.set_bind_group(0, self.place_group.as_ref(), &[]);
             pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
@@ -611,7 +615,7 @@ impl GrassFrame {
         targets: MainTargets,
     ) {
         let p = renderer.grass_pipelines();
-        let pipelines = p.draws(&renderer.device, targets);
+        let pipelines = p.draws(renderer, targets);
         let groups = self.draw_groups.as_ref().expect("prepared");
         for (k, indices) in [NEAR, FAR]
             .into_iter()
@@ -1044,7 +1048,7 @@ impl Renderer {
     pub(super) fn warm_up_grass(&self) -> usize {
         let p = self.grass_pipelines();
         let fresh = p.compute.get().is_none();
-        p.compute(&self.device);
+        p.compute(self);
         let scattered = self.warm_up_scatter();
         2 * usize::from(fresh) + 2 * usize::from(scattered)
     }

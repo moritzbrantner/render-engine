@@ -476,6 +476,8 @@ impl<V: Variants> Lazy<V> {
 /// One family's variants over one shader module ([`Family`]).
 pub(super) struct FamilyPipelines {
     device: wgpu::Device,
+    /// The renderer's pipeline cache (#391).
+    cache: Option<wgpu::PipelineCache>,
     shader: wgpu::ShaderModule,
     family: Family,
 }
@@ -484,9 +486,15 @@ pub(super) struct FamilyPipelines {
 pub(super) type LazyPipelines = Lazy<FamilyPipelines>;
 
 impl LazyPipelines {
-    pub(super) fn new(device: &wgpu::Device, shader: &wgpu::ShaderModule, family: Family) -> Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+        shader: &wgpu::ShaderModule,
+        family: Family,
+    ) -> Self {
         Lazy::of(FamilyPipelines {
             device: device.clone(),
+            cache: cache.cloned(),
             shader: shader.clone(),
             family,
         })
@@ -508,6 +516,7 @@ impl Variants for FamilyPipelines {
             depth, opaque_shadow_streams, primitive, streams_of, unskinned_streams,
         };
         let device = &self.device;
+        let cache = self.cache.as_ref();
         let shader = &self.shader;
         match &self.family {
             Family::Lit {
@@ -574,7 +583,7 @@ impl Variants for FamilyPipelines {
                         targets: &lit_targets(blend, prepass, *motion),
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache,
                 })
             }
             Family::Water { layout, samples } => {
@@ -610,7 +619,7 @@ impl Variants for FamilyPipelines {
                         })],
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache,
                 })
             }
             Family::Shadow {
@@ -666,7 +675,7 @@ impl Variants for FamilyPipelines {
                         targets: &[],
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache,
                 })
             }
             Family::Prepass { layout } => {
@@ -704,7 +713,7 @@ impl Variants for FamilyPipelines {
                         })],
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache,
                 })
             }
             Family::Tonemap { layout } => {
@@ -736,14 +745,14 @@ impl Variants for FamilyPipelines {
                         targets: &[Some(HDR_FORMAT.into())],
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache,
                 })
             }
             Family::Taa { resolve, sharpen } => {
-                super::taa::pipeline(device, shader, resolve, sharpen, index)
+                super::taa::pipeline(device, cache, shader, resolve, sharpen, index)
             }
             Family::Grass { layout, targets } => {
-                super::grass::draw_pipeline(device, shader, layout, *targets, index)
+                super::grass::draw_pipeline(device, cache, shader, layout, *targets, index)
             }
         }
     }
