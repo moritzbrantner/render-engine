@@ -192,6 +192,15 @@ export interface SpecularAntiAliasing {
     threshold: number;
 }
 /**
+ * More use of a material's baked occlusion map (render-engine `BakedOcclusion`, #373): direct
+ * light darkened in its cavities by the light's angle (micro-shadowing), and the environment's
+ * specular light occluded by it too. Both by default.
+ */
+export interface BakedOcclusion {
+    microShadowing: boolean;
+    specularOcclusion: boolean;
+}
+/**
  * Bevy `AlphaMode`. 'alphaToCoverage' (#276): the alpha, sharpened around 0.5, sets the coverage
  * of the multisampled main pass (`Lighting`'s target has 4 samples); shadows cut out at 0.05.
  */
@@ -307,6 +316,12 @@ export interface LitMaterialParameters {
      * default.
      */
     specularAntiAliasing?: boolean | Partial<SpecularAntiAliasing> | null;
+    /**
+     * More use of `occlusionTexture` (render-engine `BakedOcclusion`, #373): micro-shadowing of
+     * direct light and occlusion of the environment's specular light by the map, for opaque stone,
+     * timber and ground. `true` for both; none by default, and none without an occlusion map.
+     */
+    bakedOcclusion?: boolean | Partial<BakedOcclusion> | null;
     /**
      * Per-instance dither fade (render-engine `Appearance::fade`, #277): reads the geometry's
      * `instanceFade` attribute (an `InstancedBufferAttribute` of one float per instance, −1..=1; 1
@@ -513,6 +528,20 @@ export declare function samplerAnisotropy(sampler: Readonly<Sampler>, level?: nu
 export declare function textureFromData({ width, height, srgb, levels, sampler, anisotropy }: TextureData): DataTexture;
 /** Geometric specular anti-aliasing's defaults (render-engine `SpecularAntiAliasing::default`, #264). */
 export declare const SPECULAR_AA_DEFAULTS: Readonly<SpecularAntiAliasing>;
+/** Baked occlusion's defaults (render-engine `BakedOcclusion::default`, #373): both terms. */
+export declare const BAKED_OCCLUSION_DEFAULTS: Readonly<BakedOcclusion>;
+/**
+ * The share of a direct light that reaches a fragment whose occlusion map reads `occlusion`, lit
+ * at `nDotL` (render-engine `BakedOcclusion::micro_shadowing`, #373): 1 where the map reads 1
+ * or the light falls along the normal, `nDotL²` in a fully occluded cavity.
+ */
+export declare function microShadowing(nDotL: number, occlusion: number): number;
+/**
+ * The share of the environment's specular light that reaches a fragment with ambient `visibility`,
+ * viewed at `nDotV`, at GGX `roughness` (render-engine `BakedOcclusion::specular_occlusion`,
+ * #373; Lagarde and de Rousiers 2014): in [0, 1], 1 where `visibility` is 1.
+ */
+export declare function bakedSpecularOcclusion(nDotV: number, visibility: number, roughness: number): number;
 /** LitMaterial translucency's defaults (render-engine `Translucency::default`, #274). */
 export declare const TRANSLUCENCY_DEFAULTS: Readonly<Translucency>;
 /** Foliage under a low sun (render-engine `Translucency::FOLIAGE`). */
@@ -558,6 +587,8 @@ export declare class LitMaterial extends ShaderMaterial {
     readonly sampling: ResolvedSampling | null;
     /** The specular anti-aliasing parameters, or null without it. */
     readonly specularAntiAliasing: SpecularAntiAliasing | null;
+    /** The resolved baked occlusion (#373), or null without it (or without an occlusion map). */
+    readonly bakedOcclusion: Readonly<BakedOcclusion> | null;
     /** Whether it reads the per-instance `instanceFade` attribute. */
     readonly instanceFade: boolean;
     /** The resolved wind response, or null. */
@@ -576,7 +607,7 @@ export declare class LitMaterial extends ShaderMaterial {
     readonly foliageVolume: ResolvedFoliageVolume['volume'];
     /** The resolved parallax mapping (#362), or null without a depth map. */
     readonly parallax: Readonly<ParallaxValues> | null;
-    constructor({ baseColor, alpha, metallic, perceptualRoughness, reflectance, emissive, baseColorTexture, baseColorChannel, emissiveTexture, emissiveChannel, metallicRoughnessTexture, metallicRoughnessChannel, normalMapTexture, normalMapSpace, normalMapChannel, occlusionTexture, occlusionChannel, depthMap, depthMapChannel, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, alphaMode, alphaCutoff, doubleSided, backFaceNormals, unlit, wear, sampling, specularAntiAliasing, instanceFade, wind, translucency, cardFade, detailNormal, moss, wetness, surfaceMaskTexture, surfaceMaskChannel, foliageVolume, }?: LitMaterialParameters);
+    constructor({ baseColor, alpha, metallic, perceptualRoughness, reflectance, emissive, baseColorTexture, baseColorChannel, emissiveTexture, emissiveChannel, metallicRoughnessTexture, metallicRoughnessChannel, normalMapTexture, normalMapSpace, normalMapChannel, occlusionTexture, occlusionChannel, depthMap, depthMapChannel, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, alphaMode, alphaCutoff, doubleSided, backFaceNormals, unlit, wear, sampling, specularAntiAliasing, bakedOcclusion, instanceFade, wind, translucency, cardFade, detailNormal, moss, wetness, surfaceMaskTexture, surfaceMaskChannel, foliageVolume, }?: LitMaterialParameters);
     /**
      * The LitMaterial for a material three's GLTFLoader made: `MeshStandardMaterial` (or
      * `MeshPhysicalMaterial`, whose extensions are dropped) or, for `KHR_materials_unlit`,

@@ -1148,6 +1148,20 @@ MaterialSample sampleMaterial() {
     return m;
 }
 
+#ifdef LIT_MICRO_SHADOWING
+// Micro-shadowing (render-engine BakedOcclusion::micro_shadowing, #373; Chan 2018, Filament's
+// computeMicroShadowing): a cavity of the occlusion map is a cone open to the sky with
+// aperture = 1 / sqrt(1 - occlusion); a direct light at NdotL outside it is shadowed. 1 along the
+// normal and where the map reads 1 (aperture 0).
+float microShadowing(float NdotL, float aperture) {
+    if (aperture <= 0.0) {
+        return 1.0;
+    }
+    float s = clamp(NdotL * aperture, 0.0, 1.0);
+    return s * s;
+}
+#endif
+
 // Exposed radiance of a lit fragment with shading normal N; shadows are looked up with the
 // interpolated vertex normal, as in Bevy.
 vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
@@ -1157,6 +1171,9 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
     float roughness = perceptualRoughnessToRoughness(pr);
     vec3 V = normalize(cameraPosition - vWorld);
     float NdotV = max(dot(N, V), 0.0001);
+#ifdef LIT_MICRO_SHADOWING
+    float microAperture = m.diffuseOcclusion < 1.0 ? inversesqrt(1.0 - max(m.diffuseOcclusion, 0.0)) : 0.0;
+#endif
 
 #ifdef LIT_TRANSLUCENCY
     // Bevy's diffuse transmission (#274): a second Lambertian lobe facing away, thickness behind
@@ -1188,7 +1205,11 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
             shadow = fetchPointShadow(i, vWorld, worldNormal, fragCoord);
         }
 #endif
-        direct += pointLight(i, vWorld, N, V, R, NdotV, roughness, diffuseColor, F0, fab) * shadow;
+        float pointShadow = shadow;
+#ifdef LIT_MICRO_SHADOWING
+        pointShadow *= microShadowing(dot(N, normalize(lightData(i, 2).xyz - vWorld)), microAperture);
+#endif
+        direct += pointLight(i, vWorld, N, V, R, NdotV, roughness, diffuseColor, F0, fab) * pointShadow;
 #ifdef LIT_TRANSLUCENCY
         float tShadow = 1.0;
 #if LIT_POINT_SHADOWS > 0
@@ -1208,8 +1229,12 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
             shadow = fetchSpotShadow(i, vWorld, worldNormal, fragCoord);
         }
 #endif
+        float spotShadow = shadow;
+#ifdef LIT_MICRO_SHADOWING
+        spotShadow *= microShadowing(dot(N, normalize(lightData(i, 2).xyz - vWorld)), microAperture);
+#endif
         direct += pointLight(i, vWorld, N, V, R, NdotV, roughness, diffuseColor, F0, fab)
-            * spotAttenuation(i, vWorld) * shadow;
+            * spotAttenuation(i, vWorld) * spotShadow;
 #ifdef LIT_TRANSLUCENCY
         float tShadow = 1.0;
 #if LIT_SPOT_SHADOWS > 0
@@ -1226,7 +1251,11 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
     bool hasMoon = moonDirectionToLight.w > 0.5;
     bool moonFirst = atmosphere.w > 0.5;
     if (hasMoon && moonFirst) {
-        direct += directionalLight(moonDirectionToLight.xyz, moonColor, disks.y, N, V, NdotV, roughness, diffuseColor, F0, fab);
+        direct += directionalLight(moonDirectionToLight.xyz, moonColor, disks.y, N, V, NdotV, roughness, diffuseColor, F0, fab)
+#ifdef LIT_MICRO_SHADOWING
+            * microShadowing(dot(N, moonDirectionToLight.xyz), microAperture)
+#endif
+            ;
 #ifdef LIT_TRANSLUCENCY
         transmitted += directionalLight(moonDirectionToLight.xyz, moonColor, disks.y, -N, -V, 1.0, 1.0, tColor, vec3(0.0), vec2(0.1));
 #endif
@@ -1242,6 +1271,9 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
 #endif
         }
         vec3 sun = directionalLight(directionToLight, sunColor, disks.x, N, V, NdotV, roughness, diffuseColor, F0, fab);
+#ifdef LIT_MICRO_SHADOWING
+        sun *= microShadowing(dot(N, directionToLight), microAperture);
+#endif
 #ifdef LIT_FOLIAGE_VOLUME
         // In a crown (#342): the sun softened by its way through the crown, and the leaves' sheen
         // on the crown's normal (a GGX lobe without Fresnel or multiscatter), tinted by the
@@ -1274,7 +1306,11 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
 #endif
     }
     if (hasMoon && !moonFirst) {
-        direct += directionalLight(moonDirectionToLight.xyz, moonColor, disks.y, N, V, NdotV, roughness, diffuseColor, F0, fab);
+        direct += directionalLight(moonDirectionToLight.xyz, moonColor, disks.y, N, V, NdotV, roughness, diffuseColor, F0, fab)
+#ifdef LIT_MICRO_SHADOWING
+            * microShadowing(dot(N, moonDirectionToLight.xyz), microAperture)
+#endif
+            ;
 #ifdef LIT_TRANSLUCENCY
         transmitted += directionalLight(moonDirectionToLight.xyz, moonColor, disks.y, -N, -V, 1.0, 1.0, tColor, vec3(0.0), vec2(0.1));
 #endif
@@ -1311,6 +1347,14 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
         vec3 envDiffuse, envSpecular;
         environmentMapLight(N, V, pr, roughness, diffuseColor, metal, f0Dielectric, base, fab, envDiffuse, envSpecular);
         indirect += envDiffuse * m.diffuseOcclusion;
+#ifdef LIT_BAKED_SPECULAR_OCCLUSION
+        // Baked occlusion (render-engine BakedOcclusion::specular_occlusion, #373): the occlusion
+        // map occludes the specular environment light too (Lagarde and de Rousiers 2014, Bevy's
+        // term for screen-space occlusion), against the unmapped normal.
+        float geometricNdotV = max(dot(normalize(worldNormal), V), 0.0001);
+        float visibility = m.diffuseOcclusion;
+        envSpecular *= clamp(pow(geometricNdotV + visibility, exp2(-16.0 * roughness - 1.0)) - 1.0 + visibility, 0.0, 1.0);
+#endif
         indirect += envSpecular;
     }
     indirect += (diffuseAmbient + specularAmbient * specularOcclusion) * ambientColor * m.diffuseOcclusion;

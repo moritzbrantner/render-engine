@@ -510,6 +510,27 @@ export function textureFromData({ width, height, srgb, levels, sampler = DEFAULT
 }
 /** Geometric specular anti-aliasing's defaults (render-engine `SpecularAntiAliasing::default`, #264). */
 export const SPECULAR_AA_DEFAULTS = Object.freeze({ variance: 0.03, threshold: 0.05 });
+/** Baked occlusion's defaults (render-engine `BakedOcclusion::default`, #373): both terms. */
+export const BAKED_OCCLUSION_DEFAULTS = Object.freeze({ microShadowing: true, specularOcclusion: true });
+/**
+ * The share of a direct light that reaches a fragment whose occlusion map reads `occlusion`, lit
+ * at `nDotL` (render-engine `BakedOcclusion::micro_shadowing`, #373): 1 where the map reads 1
+ * or the light falls along the normal, `nDotL²` in a fully occluded cavity.
+ */
+export function microShadowing(nDotL, occlusion) {
+    if (!(occlusion < 1))
+        return 1;
+    const m = Math.min(Math.max(nDotL / Math.sqrt(1 - Math.max(occlusion, 0)), 0), 1);
+    return m * m;
+}
+/**
+ * The share of the environment's specular light that reaches a fragment with ambient `visibility`,
+ * viewed at `nDotV`, at GGX `roughness` (render-engine `BakedOcclusion::specular_occlusion`,
+ * #373; Lagarde and de Rousiers 2014): in [0, 1], 1 where `visibility` is 1.
+ */
+export function bakedSpecularOcclusion(nDotV, visibility, roughness) {
+    return Math.min(Math.max((nDotV + visibility) ** 2 ** (-16 * roughness - 1) - 1 + visibility, 0), 1);
+}
 /** LitMaterial translucency's defaults (render-engine `Translucency::default`, #274). */
 export const TRANSLUCENCY_DEFAULTS = Object.freeze({ diffuseTransmission: 0.4, thickness: 0.005, forwardScatter: 0, forwardScatterExponent: 8 });
 /** Foliage under a low sun (render-engine `Translucency::FOLIAGE`). */
@@ -581,7 +602,7 @@ const TEXTURE_DEFINES = {
  * The parameters are fixed at construction.
  */
 export class LitMaterial extends ShaderMaterial {
-    constructor({ baseColor = [1, 1, 1], alpha = 1, metallic = 0, perceptualRoughness = 0.5, reflectance = 0.5, emissive = [0, 0, 0], baseColorTexture = null, baseColorChannel = 'uv0', emissiveTexture = null, emissiveChannel = 'uv0', metallicRoughnessTexture = null, metallicRoughnessChannel = 'uv0', normalMapTexture = null, normalMapSpace = 'tangent', normalMapChannel = 'uv0', occlusionTexture = null, occlusionChannel = 'uv0', depthMap = null, depthMapChannel = 'uv0', parallaxDepthScale = 0.1, parallaxMappingMethod = 'occlusion', maxReliefMappingSearchSteps = 5, maxParallaxLayerCount = 16, parallaxFade = null, alphaMode = 'opaque', alphaCutoff = 0.5, doubleSided = false, backFaceNormals = 'flip', unlit = false, wear = null, sampling = null, specularAntiAliasing = null, instanceFade = false, wind = null, translucency = null, cardFade = null, detailNormal = null, moss = null, wetness = null, surfaceMaskTexture = null, surfaceMaskChannel = 'uv0', foliageVolume = null, } = {}) {
+    constructor({ baseColor = [1, 1, 1], alpha = 1, metallic = 0, perceptualRoughness = 0.5, reflectance = 0.5, emissive = [0, 0, 0], baseColorTexture = null, baseColorChannel = 'uv0', emissiveTexture = null, emissiveChannel = 'uv0', metallicRoughnessTexture = null, metallicRoughnessChannel = 'uv0', normalMapTexture = null, normalMapSpace = 'tangent', normalMapChannel = 'uv0', occlusionTexture = null, occlusionChannel = 'uv0', depthMap = null, depthMapChannel = 'uv0', parallaxDepthScale = 0.1, parallaxMappingMethod = 'occlusion', maxReliefMappingSearchSteps = 5, maxParallaxLayerCount = 16, parallaxFade = null, alphaMode = 'opaque', alphaCutoff = 0.5, doubleSided = false, backFaceNormals = 'flip', unlit = false, wear = null, sampling = null, specularAntiAliasing = null, bakedOcclusion = null, instanceFade = false, wind = null, translucency = null, cardFade = null, detailNormal = null, moss = null, wetness = null, surfaceMaskTexture = null, surfaceMaskChannel = 'uv0', foliageVolume = null, } = {}) {
         if (!ALPHA_MODES.includes(alphaMode))
             throw new Error(`unknown alphaMode ${alphaMode}`);
         if (!BACK_FACE_NORMALS.includes(backFaceNormals))
@@ -651,6 +672,13 @@ export class LitMaterial extends ShaderMaterial {
         const specularAa = specularAntiAliasing ? { ...SPECULAR_AA_DEFAULTS, ...(specularAntiAliasing === true ? {} : specularAntiAliasing) } : null;
         if (specularAa)
             defines.LIT_SPECULAR_AA = '';
+        // Baked occlusion (#373): `true` for both terms, or { microShadowing, specularOcclusion };
+        // lit materials with an occlusion map only.
+        const baked = bakedOcclusion && occlusionTexture && !unlit ? Object.freeze({ ...BAKED_OCCLUSION_DEFAULTS, ...(bakedOcclusion === true ? {} : bakedOcclusion) }) : null;
+        if (baked?.microShadowing)
+            defines.LIT_MICRO_SHADOWING = '';
+        if (baked?.specularOcclusion)
+            defines.LIT_BAKED_SPECULAR_OCCLUSION = '';
         // Per-instance dither fade (#277): the geometry's `instanceFade` attribute.
         if (instanceFade)
             defines.LIT_INSTANCE_FADE = '';
@@ -757,6 +785,7 @@ export class LitMaterial extends ShaderMaterial {
         this.wearKind = wear ? wear.kind : null;
         this.sampling = sampled;
         this.specularAntiAliasing = specularAa;
+        this.bakedOcclusion = baked && (baked.microShadowing || baked.specularOcclusion) ? baked : null;
         this.wind = plant;
         this.translucency = translucent;
         this.cardFade = cardFaded;
