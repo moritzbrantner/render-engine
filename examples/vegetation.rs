@@ -24,7 +24,15 @@
 //! cargo run --release --example vegetation -- --no-crown --no-proxies   # after, without #342
 //! cargo run --release --example vegetation -- --no-scatter         # after, without the scatter (#368)
 //! cargo run --release --example vegetation -- --no-patches         # before, without its meadow patches
+//! cargo run --release --example vegetation -- --impostors 220       # after, the kits' impostors from 220 m (#388)
+//! cargo run --release --example vegetation -- --impostor-gate 220   # far, elevated: mesh, hull, impostor and FLIP
 //! ```
+//!
+//! `--impostors <m>` draws the kits' octahedral impostors (#388) from that distance on in the after
+//! mode, in place of the mesh levels that would start there, cross-faded from the level before;
+//! `--impostor-gate <m>` renders the far and elevated poses (or `--pose`) with every tree from that
+//! distance on at full detail, as today, as its impostor and left out, and reports FLIP against
+//! full detail over the pixels those trees cover (`target/vegetation/impostor-gate/`).
 //!
 //! Writes `target/vegetation/<pose>.<mode>.png` and `target/vegetation/report.json`. Evidence,
 //! not a gate.
@@ -210,6 +218,8 @@ fn load_levels(world: &mut World, loader: &mut Loader, kit: &Kit<Dir>, key: &str
 /// less: in the last the trunk casts the coarsest level (the kit's crown hull) in the cards'
 /// place, solid and cheap where its texels are coarse; in the one before it the full detail casts
 /// the next level's cards and bark, which keep the dappled shadows the game camera sees.
+/// The kit's `impostor` level (#388) takes the same treatment and casts itself everywhere.
+#[allow(clippy::too_many_arguments)]
 fn model(
     world: &mut World,
     levels: Vec<KitModel>,

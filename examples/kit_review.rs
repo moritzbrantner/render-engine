@@ -6,6 +6,7 @@
 //! ```text
 //! cargo run --release --example kit_review -- <kit dir> [<key> …] [--out <dir>]
 //! cargo run --release --example kit_review -- target/kits/crag-kit crag.kit.face-climb-2
+//! cargo run --release --example kit_review -- target/kits/greyhaven-trees --level impostor --coverage --supersample 2
 //! ```
 //!
 //! Without keys it reviews every piece whose chain ships a baked level (asset-tooling#1024),
@@ -24,6 +25,13 @@
 //!   and a quarter of the high tier's distance (`x4`: nearer than any tier draws the level, where
 //!   its maps' texel density shows). Each view gives FLIP (the oracle's), the mean 8-bit
 //!   difference over the pixels either covers, and the silhouettes' overlap (IoU).
+//!
+//! An octahedral impostor level (#388) is drawn on its card and measured beside the level it
+//! replaces, at the same views; `report.json`'s `impostors` sums them up per view (FLIP mean and
+//! range, the replaced level's, how often the impostor is the nearer). `--level <level>` reviews one
+//! level alone, `--coverage` draws cut-outs with alpha to coverage as the games draw foliage, and
+//! `--supersample <n>` renders every frame `n` times larger each way and box-filters it down in
+//! linear light, for a full detail as antialiased as asset-tooling's Cycles reference.
 //!
 //! Writes `<out>/<key>.png` (per level: the game and eye triptychs, then the switch views
 //! enlarged pixel for pixel, each side a row), the same parts as
