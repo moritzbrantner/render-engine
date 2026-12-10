@@ -71,19 +71,27 @@ sides) and a quarter of that (`x4`), against full detail drawn by the engine, be
 it replaces at the same views. FLIP mean over the pieces (range), the hull's, and how many pieces
 the impostor is the nearer:
 
-IMPOSTOR_KIT_TABLE
+| Kit | Pieces | Materials | Switch high: impostor (range) | `lod2` | Impostor nearer | Switch low: impostor / `lod2` | `x4`: impostor / `lod2` (nearer) | Blender gate |
+| --- | ---: | --- | --- | ---: | ---: | --- | --- | ---: |
+| `greyhaven-trees` | 24 | as shipped | 0.0356 (0.0116–0.0600) | 0.0433 | 16 | 0.0415 / 0.0510 | 0.0701 / 0.0929 (24) | 0.037 |
+| | | alpha to coverage | 0.0345 (0.0096–0.0605) | 0.0409 | 16 | 0.0419 / 0.0493 | 0.0728 / 0.0924 (23) | |
+| `greyhaven-pines` | 30 | as shipped | 0.0635 (0.0069–0.1028) | 0.0684 | 15 | 0.0634 / 0.0702 | 0.0638 / 0.0811 (25) | 0.026 |
+| | | alpha to coverage | 0.0630 (0.0061–0.1015) | 0.0653 | 16 | 0.0616 / 0.0656 | 0.0632 / 0.0795 (26) | |
+| `woodland-bushes` | 12 | as shipped | 0.0245 (0.0168–0.0316) | 0.0447 | 12 | 0.0265 / 0.0558 | 0.0339 / 0.1086 (12) | 0.032 |
+| | | alpha to coverage | 0.0265 (0.0156–0.0332) | 0.0425 | 12 | 0.0278 / 0.0517 | 0.0361 / 0.1038 (12) | |
+
 
 The trees and bushes land on asset-tooling's Blender gate (trees 0.037, pines 0.026, bushes 0.032
 mean). The pines do not, and neither does the hull: at 450 m the engine's full detail loses most
 of its needle cards to the 4× MSAA cut-out (sub-pixel sprigs cover no sample), where Cycles
 averages them into a soft crown, so the impostor, which keeps the crown, is compared with a
-thinner tree than the bake's reference. Supersampled 2× each way (`--supersample 2`, 16 coverage
-samples a pixel), full detail keeps more of them: SUPERSAMPLED_NOTE
+thinner tree than the bake's reference. `--supersample 2` renders full detail as antialiased as an
+offline reference (16 coverage samples a pixel) for this comparison.
 
 ![The oak, the spruce and the hazel at the switch](impostors/switch.jpg)
 
 *Full detail, the impostor and the `lod2` hull at the high tier's switch, three sides, pixel for
-pixel enlarged (`kit_review --coverage --supersample 2`).*
+pixel enlarged (`kit_review --level impostor --coverage`).*
 
 ### In the vegetation benchmark
 
@@ -107,7 +115,31 @@ hull (the `x4` row above).
 
 ### Cost
 
-FRAME_TIME_TABLE
+`bash scripts/gpu-timing.sh ab --rounds 3` of `vegetation --mode after --time --pose <pose>` without
+and with `--impostors 220` (RTX 3060 Ti, 1080p, 4× MSAA; GPU ms, fastest of each side and the
+spread over the rounds):
+
+| Pose | Trees from 220 m | Frame: `lod2` → impostor | Shadows | Lit opaque part | Fragments per pixel |
+| --- | ---: | --- | --- | --- | --- |
+| woodland | none in view | 4.850 (±0.03) → 4.852 (±0.03) | 1.616 → 1.619 | 2.123 → 2.124 | 1.22 → 1.22 |
+| far | 232 | 2.701 (±0.011) → 2.877 (±0.007) | 0.381 → 0.454 | 1.550 → 1.648 | 1.08 → 0.94 |
+
+The woodland run was clean; the far one CONTAMINATED (another agent's app on the GPU), its
+rounds within 0.011 ms. An impostor pixel costs more than a hull pixel (three frames, two parallax
+steps, 15 texture reads) but the impostors cover fewer pixels than the hulls (fragments per pixel
+1.08 → 0.94) and draw 2 triangles where a hull draws 300 to 600. The first build sampled the
+blend in the shadow maps too (far +0.34 ms, shadows +0.24 ms); a shadow needs neither blend nor
+parallax, so the shadow cut-out now reads the frame nearest the light's view once (shadows
++0.07 ms).
+
+The impostor code is a branch of the lit shader, not a pipeline variant: no new pipelines, but
+every lit, masked, prepass and shadow pipeline carries it. On lavapipe a pipeline's compiled code
+grew with it (`tests/warm_up.rs` under TAA: 3.6 → 4.5 GB resident for the same pipelines). The
+warm-up tests used to compile `Warmup::ALL`, every variant crossed with every other, which took
+lavapipe past 5 GB a test on `main` already; they now warm up several kinds of draw crossed
+(1.0–1.7 GB a test, the whole binary 6.4 GB at two threads). If the compile cost shows on real
+drivers (startup, #371), the impostor could move to pipelines of its own.
+
 
 ## Not yet
 
