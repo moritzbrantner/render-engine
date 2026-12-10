@@ -105,11 +105,35 @@ No Bevy counterpart (Bevy has no cloud shadows); evidence, not a gate.
 
 - **WebGL 2 against native:** `cargo run --release --example grass_field -- --clouds`, then
   `node examples/grass_web/run.mjs`, renders the grass field's meadow under smaller, lower
-  clouds on both and compares them (`<pose>.<view>.clouds.{native,web}.png`).
+  clouds (110 m apart, 400 m up) on both and compares them
+  (`<pose>.<view>.clouds.{native,web}.png`): WebGL 2 is within 0.00–1.48 mean 8-bit steps of
+  native, 0.0–5.2 % of pixels more than 8 steps apart, as without clouds (0.00–1.41, 0.0–4.6 %,
+  [vegetation](vegetation.md)). The elevated pose, clear native, clouds native and clouds on
+  WebGL 2 (Chromium, ANGLE on Vulkan):
+
+  ![elevated, native and WebGL 2](cloud-shadows/webgl2-elevated.jpg)
 
 ## Cost
 
-COST_TABLE
+`examples/cloud_shadows` at 1920×1080 on the RTX 3060 Ti (MSAA ×4, Bevy's atmosphere, four sun
+cascades, the meadow's grass at `GrassView::HIGH`, 3 124 trees), median GPU ms of 30 frames.
+`--time` alternates with and without in seven rounds in one process; `scripts/gpu-timing.sh ab
+--rounds 3` alternates `--time-only off` (a) and `--time-only on` (b) processes, fastest of each
+side quoted, spread across rounds at most 0.012 ms; both runs clean (no other compute apps):
+
+| Pose | Without | With | Clouds (`--time`) | `ab`: a → b |
+| --- | ---: | ---: | ---: | --- |
+| noon (from 160 m up) | 1.552 | 1.663 | +0.112 | 1.561 → 1.677 (+0.116) |
+| meadow (in the grass) | 3.657 | 3.815 | +0.156 | 3.669 → 3.834 (+0.165) |
+| forest edge | 3.465 | 3.608 | +0.140 | 3.479 → 3.623 (+0.144) |
+| evening (low sun) | 3.509 | 3.646 | +0.137 | 3.513 → 3.649 (+0.136) |
+
+Within the proposed 0.2 ms at 1080p in every pose, at most 0.165 ms (4.5 % of the frame) in the
+meadow, where every grass vertex and every lit fragment behind and between the blades looks the
+field up. No pass, draw, texture or binding is added; the lookup is about 150 ALU (12 integer
+hashes and three bilinear blends). Still off by default; consumers adopt it on their own
+evidence.
+
 
 ## Limits and next steps
 
