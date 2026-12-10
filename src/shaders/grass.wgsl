@@ -280,6 +280,13 @@ fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
         }
         m.sun_shadow = vec2(sun_light, 1.0);
     }
+    // Cloud shadows (#374): looked up once per vertex, for the lit blade and its sheen.
+    var sheen_light = sun_light;
+    if (cloud_shadows_on() && frame.flags.z > 0.5) {
+        let clouds = cloud_shadow(world);
+        m.clouds = vec2(clouds, 1.0);
+        sheen_light *= clouds;
+    }
     var out: GrassOut;
     out.clip = frame.clip_from_world * vec4(world, 1.0);
     var v: VertexOut;
@@ -306,7 +313,7 @@ fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
         let lit_face = mix(saturate(0.5 + 0.5 * dot(blade_normal, to_sun)), 1.0, far_sheen);
         let upper = mix(smoothstep(0.35, 1.0, t), 0.5, far_sheen);
         let sheen = GRASS_SHEEN * (1.0 - sp.tone.z) * lobe * lit_face * upper
-            * (1.0 + 1.5 * gusting) * sun_light;
+            * (1.0 + 1.5 * gusting) * sheen_light;
         let tint = mix(vec3(1.0), sp.tip_color.rgb / max(max(sp.tip_color.g, sp.tip_color.r), 1e-3), 0.7);
         radiance += frame.flags.x * grass_sun_at(world, to_sun) * tint * (sheen / PI);
     }

@@ -363,6 +363,9 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
             if (frame.flags.y > 0.5) {
                 sun *= sun_shadow(bed_point, world_normal);
             }
+            if (cloud_shadows_on()) {
+                sun *= cloud_shadow(bed_point);
+            }
             let fade = smoothstep(0.01, 0.08, depth) * (1.0 - smoothstep(4.0 * cell, 12.0 * cell, depth));
             bed *= max(1.0 + material.water_effects.z * sun * fade * (lines / WATER_CAUSTIC_MEAN - 1.0), 0.0);
         }

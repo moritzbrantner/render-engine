@@ -93,6 +93,11 @@ pub(super) struct FrameUniform {
     pub(super) temporal: Vec4,
     /// xyz the previous frame's eye.
     pub(super) previous_eye: Vec4,
+    /// Cloud shadows (#374, `cloud_shadows::frame_fields`): x the layer's height, y 1 / scale, z
+    /// shade, w 1 when on; x the coverage's bias, y 1 / softness; the octaves' drift.
+    pub(super) clouds: Vec4,
+    pub(super) cloud_cover: Vec4,
+    pub(super) cloud_drift: [Vec4; 2],
 }
 
 /// One point or spot light, laid out like Bevy's `GpuClusteredLight`.

@@ -17,6 +17,8 @@
 // frames; GRASS_LABEL names the report (`web.<label>.json`). GRASS_AA=taa renders under temporal
 // anti-aliasing (#360), the frames written as `<pose>.<view>.taa.web.png`. GRASS_SCATTER=0 leaves
 // out the flowers and stones scattered through the grass (#369; `grass_field -- --no-scatter`).
+// After `grass_field -- --clouds` the scene has cloud shadows (#374) and the frames, native and
+// web, and the native report are named `.clouds`.
 
 import { createServer } from 'node:http';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -119,6 +121,8 @@ if (process.env.GRASS_SHOTS === '0') query.set('shots', '0');
 if (process.env.GRASS_AA) query.set('aa', process.env.GRASS_AA);
 if (process.env.GRASS_SCATTER === '0') query.set('scatter', '0');
 const aa = process.env.GRASS_AA === 'taa' ? '.taa' : '';
+// Cloud shadows (#374): frames of a scene `grass_field -- --clouds` exported are named `.clouds`.
+const clouds = JSON.parse(await readFile(join(out, 'scene.json'), 'utf8')).clouds ? '.clouds' : '';
 await page.goto(`http://127.0.0.1:${server.address().port}/examples/grass_web/index.html?${query}`);
 const result = await (await page.waitForFunction(() => window.grassResult, null, { timeout: 1_800_000, polling: 1000 })).jsonValue();
 const version = browser.version();
@@ -130,18 +134,18 @@ if (result.error) {
 }
 const errors = logs.filter((l) => l.startsWith('error') || l.startsWith('pageerror'));
 if (errors.length) console.error(errors.join('\n'));
-const native = JSON.parse(await readFile(join(out, 'native.json'), 'utf8').catch(() => '[]'));
+const native = JSON.parse(await readFile(join(out, `native${clouds}.json`), 'utf8').catch(() => '[]'));
 console.log(`renderer: ${result.renderer} (Chromium ${version}), timer: ${result.timer}`);
 console.log('| pose | view | blades near / far (WebGL 2) | blades near / far (native) | grass GPU ms WebGL 2 (frame) | grass GPU ms native (frame) | scatter instances WebGL 2 / native | update ms | frame vs native: mean steps, > 8 steps |');
 console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
 const shots = [];
 for (const { png, ...shot } of result.shots) {
   const web = Buffer.from(png, 'base64');
-  await writeFile(join(out, `${shot.pose}.${shot.view}${aa}.web.png`), web);
+  await writeFile(join(out, `${shot.pose}.${shot.view}${clouds}${aa}.web.png`), web);
   const n = native.find((e) => e.pose === shot.pose && e.view === shot.view);
   let diff = null;
   try {
-    diff = compare(pixels(await readFile(join(out, `${shot.pose}.${shot.view}.native.png`))), pixels(web));
+    diff = compare(pixels(await readFile(join(out, `${shot.pose}.${shot.view}${clouds}.native.png`))), pixels(web));
   } catch {}
   shots.push({ ...shot, native: n ?? null, diff });
   const f = (v) => (v === null || v === undefined ? '–' : v.toFixed(2));

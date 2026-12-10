@@ -127,6 +127,8 @@ async function run() {
   lighting.ambient = { color: [1, 1, 1], brightness: 0 };
   lighting.wind = { ...DEFAULT_WIND };
   lighting.time = doc.time;
+  // Cloud shadows (#374), when `grass_field -- --clouds` exported them.
+  lighting.cloudShadows = doc.clouds ?? null;
   if (TAA) lighting.temporalAntiAliasing = true;
   const target = new WebGLRenderTarget(width, height, { type: UnsignedByteType, format: RGBAFormat, colorSpace: SRGBColorSpace, depthBuffer: false });
   const camera = new PerspectiveCamera((doc.fovY * 180) / Math.PI, width / height, doc.near, 10_000);

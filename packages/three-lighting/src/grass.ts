@@ -269,6 +269,8 @@ ${litMaterialUniforms}
 #define LIT_GIVEN_SUN_SHADOW
 vec4 translucency;
 float litSunShadow;
+// The cloud shadows' share of the sun (#374), looked up once per vertex for the sheen too.
+float litSunClouds;
 ${litLighting}
 ${windGustShader}
 
@@ -583,6 +585,12 @@ void main() {
     if (hasSun > 0.5 && sunShadows > 0.5) {
         litSunShadow *= sunShadow(world, ground);
     }
+    litSunClouds = 1.0;
+    float sheenLight = litSunShadow;
+    if (hasSun > 0.5 && cloudShadowsOn()) {
+        litSunClouds = cloudShadow(world);
+        sheenLight *= litSunClouds;
+    }
     vec4 clip = projectionMatrix * viewMatrix * vec4(world, 1.0);
     grassClip = clip;
     vWorld = world;
@@ -601,7 +609,7 @@ void main() {
         float lobe = pow(clamp(1.0 - along * along, 0.0, 1.0), 0.5 * sharp);
         float litFace = mix(clamp(0.5 + 0.5 * dot(bladeNormal, toSun), 0.0, 1.0), 1.0, farSheen);
         float upper = mix(smoothstep(0.35, 1.0, t), 0.5, farSheen);
-        float sheen = GRASS_SHEEN * (1.0 - sp3.w) * lobe * litFace * upper * (1.0 + 1.5 * gusting) * litSunShadow;
+        float sheen = GRASS_SHEEN * (1.0 - sp3.w) * lobe * litFace * upper * (1.0 + 1.5 * gusting) * sheenLight;
         vec3 tint = mix(vec3(1.0), sp2.rgb / max(max(sp2.g, sp2.r), 1e-3), 0.7);
         radiance += exposure * grassSunAt(world, toSun) * tint * (sheen / PI);
     }

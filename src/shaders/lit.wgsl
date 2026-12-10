@@ -100,6 +100,12 @@ struct Frame {
     previous_clip_from_world: mat4x4<f32>,
     temporal: vec4<f32>,
     previous_eye: vec4<f32>,
+    // Cloud shadows (#374, `cloud_shadows.rs`): x the layer's height (m), y 1 / scale, z shade,
+    // w 1 when on; x the coverage's bias, y 1 / softness; each octave's drift (coarsest-octave
+    // cells): octaves 0 and 1, then 2.
+    clouds: vec4<f32>,
+    cloud_cover: vec4<f32>,
+    cloud_drift: array<vec4<f32>, 2>,
 }
 
 // A point or spot light, laid out like Bevy's `ClusteredLight`.
@@ -1248,6 +1254,10 @@ struct MaterialSample {
     // vertex, and their transmitted lobe takes it too. Zero-initialised, `lit_radiance`
     // filters the shadow maps itself.
     sun_shadow: vec2<f32>,
+    // The cloud shadows' share of the sun (#374) the caller already has (x), when y is 1: grass
+    // blades look it up once per vertex for their sheen too. Zero-initialised, `lit_radiance`
+    // looks it up itself.
+    clouds: vec2<f32>,
     // A crown's volume (#342, `foliage_volume_light`), when `volume.w` is 1: x the share of the
     // indirect light the crown's interior takes, y the sun's optical depth on the sunlit front, z
     // on the transmitted light; the crown's normal and the leaf sheen (rgb, w perceptual
@@ -2685,6 +2695,9 @@ fn water_inscattering(at: vec3<f32>) -> vec3<f32> {
         if (frame.flags.y > 0.5) {
             shadow = water_sun_shadow(at);
         }
+        if (cloud_shadows_on()) {
+            shadow *= cloud_shadow(at);
+        }
         direct += directional_light(
             frame.direction_to_light.xyz, frame.sun_color.rgb, frame.disks.x, s)
             * shadow * water_light_down(frame.direction_to_light.xyz, a, depth);
@@ -2840,6 +2853,16 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
                 shadow = sun_shadow(in.world, world_normal);
             }
         }
+        // Cloud shadows (#374): once, on the direct sun and its transmitted lobe alike.
+        var clouds = 1.0;
+        if (cloud_shadows_on()) {
+            if (m.clouds.y > 0.5) {
+                clouds = m.clouds.x;
+            } else {
+                clouds = cloud_shadow(in.world);
+            }
+            shadow *= clouds;
+        }
         var sun = directional_light(
             frame.direction_to_light.xyz, frame.sun_color.rgb, frame.disks.x, surface);
         if (volume) {
@@ -2857,6 +2880,9 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
                 } else {
                     transmitted_shadow = sun_shadow(transmission.P, -world_normal);
                 }
+            }
+            if (cloud_shadows_on()) {
+                transmitted_shadow *= clouds;
             }
             // The forward scatter (not Bevy's; 0 keeps its lobe): leaves glow towards a sun
             // behind them, `1 + scatter · max(−V·L, 0)^exponent` on the transmitted light.
@@ -3049,6 +3075,61 @@ fn sample_atmosphere_transmittance(r: f32, mu: f32) -> vec3<f32> {
     let uv = vec2((d - d_min) / (d_max - d_min), rho / H);
     return textureSampleLevel(
         atmosphere_transmittance_texture, atmosphere_transmittance_sampler, uv, 0.0).rgb;
+}
+
+// ---------------------------------------------------------------- cloud shadows (#374)
+
+// A cloud layer the scene does not draw dims the sun's direct light (`cloud_shadows.rs`, its
+// reference `cloud_shadows::visibility`; three-lighting's `cloudShadowVisibility`): three octaves
+// of value noise over lattices repeating every `CLOUD_PERIOD` cells, drifting on the frame's
+// clock (the drift wrapped into the period on the CPU), looked up where the line towards the sun
+// crosses the layer. About 150 ALU per lookup, no texture.
+const CLOUD_PERIOD: u32 = 32u;
+const CLOUD_MIN_SUN_HEIGHT: f32 = 0.2;
+const CLOUD_FADE_BELOW: f32 = 100.0;
+const CLOUD_CONTRAST: f32 = 1.8;
+
+fn cloud_shadows_on() -> bool {
+    return frame.clouds.w > 0.5;
+}
+
+// A lattice cell's number in [0, 1), the lattice repeating every `mask + 1` cells.
+fn cloud_hash(c: vec2<i32>, mask: u32, salt: u32) -> f32 {
+    let id = (bitcast<u32>(c.y) & mask) * (mask + 1u) + (bitcast<u32>(c.x) & mask);
+    return f32(lowbias32(id ^ salt) >> 8u) * (1.0 / 16777216.0);
+}
+
+fn cloud_noise(q: vec2<f32>, mask: u32, salt: u32) -> f32 {
+    let i = floor(q);
+    let c = vec2<i32>(i);
+    let f = q - i;
+    let w = f * f * (vec2(3.0) - 2.0 * f);
+    let a = cloud_hash(c, mask, salt);
+    let b = cloud_hash(c + vec2<i32>(1, 0), mask, salt);
+    let d0 = cloud_hash(c + vec2<i32>(0, 1), mask, salt);
+    let d1 = cloud_hash(c + vec2<i32>(1, 1), mask, salt);
+    let bottom = a + (b - a) * w.x;
+    let top = d0 + (d1 - d0) * w.x;
+    return bottom + (top - bottom) * w.y;
+}
+
+// How thick the cloud is over the layer point `q` (coarsest-octave cells), 0 to 1.
+fn cloud_cover_at(q: vec2<f32>) -> f32 {
+    var n = 0.55 * cloud_noise(q + frame.cloud_drift[0].xy, CLOUD_PERIOD - 1u, 0x2c1b3c6du);
+    n += 0.3 * cloud_noise((q + frame.cloud_drift[0].zw) * 2.0, 2u * CLOUD_PERIOD - 1u, 0x297a2d39u);
+    n += 0.15 * cloud_noise((q + frame.cloud_drift[1].xy) * 4.0, 4u * CLOUD_PERIOD - 1u, 0x632be5abu);
+    n = saturate(0.5 + CLOUD_CONTRAST * (n - 0.5));
+    return smoothstep(0.0, 1.0, (n + frame.cloud_cover.x) * frame.cloud_cover.y);
+}
+
+// The share of the sun's direct light reaching `p` through the clouds (while `cloud_shadows_on`):
+// the layer point on the line towards the sun, taken no lower than `CLOUD_MIN_SUN_HEIGHT`, and
+// none in the last `CLOUD_FADE_BELOW` metres below the layer and above it.
+fn cloud_shadow(p: vec3<f32>) -> f32 {
+    let L = frame.direction_to_light.xyz;
+    let rise = frame.clouds.x - p.y;
+    let q = (p.xz + L.xz * (rise / max(L.y, CLOUD_MIN_SUN_HEIGHT))) * frame.clouds.y;
+    return 1.0 - frame.clouds.z * cloud_cover_at(q) * saturate(rise / CLOUD_FADE_BELOW);
 }
 
 // ---------------------------------------------------------------- distance fog
