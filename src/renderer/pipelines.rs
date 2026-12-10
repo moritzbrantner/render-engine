@@ -43,8 +43,10 @@ pub(super) fn shadow_pipeline_index(
 
 /// The main pass's pipelines per vertex kind and face variant: opaque, masked, blended and
 /// alpha-to-coverage (#276), then the masked and alpha-to-coverage ones' depth prepass and
-/// shading over it (#327, [`Masked`]).
-pub(super) const LIT_SLOTS: usize = 8;
+/// shading over it (#327, [`Masked`]), then opaque, masked and alpha-to-coverage with a pixel
+/// depth offset (#382: writing their depth, so without early depth testing; masked ones cut out
+/// and shaded at once, depth written, in every part they draw in).
+pub(super) const LIT_SLOTS: usize = 11;
 
 /// How the main pass draws an alpha-masked draw (#327).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,15 +62,19 @@ pub(super) enum Masked {
 
 /// Index into `Renderer::lit_pipelines`, in the order `Renderer::new` creates them; `coverage`
 /// picks the alpha-to-coverage pipeline for a masked draw whose material asks for it, `masked`
-/// its part (other phases ignore both).
+/// its part (other phases ignore both), `depth_offset` the pixel depth offset's (#382,
+/// `StandardMaterial::writes_depth_offset`; blended draws ignore it, masked ones their part).
 pub(super) fn lit_pipeline_index(
     vertex: VertexKind,
     face: usize,
     phase: Phase,
     coverage: bool,
     masked: Masked,
+    depth_offset: bool,
 ) -> usize {
     let slot = match phase {
+        Phase::Opaque if depth_offset => 8,
+        Phase::Mask if depth_offset => 9 + usize::from(coverage),
         Phase::Opaque => 0,
         Phase::Mask => {
             usize::from(coverage) * 2

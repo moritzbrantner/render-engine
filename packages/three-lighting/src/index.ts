@@ -402,6 +402,14 @@ export interface LitMaterialParameters {
   /** Fewer layers and less depth with distance, none past `end` (render-engine `ParallaxFade`); none by default. */
   parallaxFade?: ParallaxFade | null;
   /**
+   * Pixel depth offset (render-engine `parallax_depth_offset`, #382; beyond Bevy): the depth
+   * written (`gl_FragDepth`) moves along the view ray to where it met the depth map, so where
+   * other geometry meets the surface the intersection follows the relief; shading, shadows and
+   * silhouettes stay the mesh's. Opaque and masked materials with a depth map; costs early depth
+   * testing. Off by default.
+   */
+  parallaxDepthOffset?: boolean;
+  /**
    * The UV set each texture reads (render-engine `UvChannel`, #337; Bevy's `*_channel`, glTF's
    * `texCoord`): 'uv0' (default, the mesh's `uv`) or 'uv1' (its `uv1`, TEXCOORD_1), so a map baked
    * onto unique UVs (normal, occlusion) sits beside colour textures that tile on the first set. A
@@ -1325,6 +1333,7 @@ export class LitMaterial extends ShaderMaterial {
     maxReliefMappingSearchSteps = 5,
     maxParallaxLayerCount = 16,
     parallaxFade = null,
+    parallaxDepthOffset = false,
     alphaMode = 'opaque',
     alphaCutoff = 0.5,
     doubleSided = false,
@@ -1416,7 +1425,9 @@ export class LitMaterial extends ShaderMaterial {
     Object.assign(defines, surface.defines);
     if (surface.defines.LIT_SURFACE_MASK !== undefined && surfaceMaskChannel === 'uv1') defines.LIT_SURFACE_MASK_UV1 = '';
     // Parallax mapping (#362), unlit materials too (Bevy parallaxes before it reads any texture).
-    const parallax = resolveParallax({ depthMap, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade });
+    // Its pixel depth offset (#382) where the material writes depth.
+    const depthOffset = parallaxDepthOffset && alphaMode !== 'blend';
+    const parallax = resolveParallax({ depthMap, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset: depthOffset });
     Object.assign(defines, parallax.defines);
     if (parallax.parallax && depthMapChannel === 'uv1') defines.LIT_DEPTH_MAP_UV1 = '';
     if (Object.keys(defines).some((d) => d.endsWith('_UV1'))) defines.LIT_UV1 = '';

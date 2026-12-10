@@ -2199,6 +2199,7 @@ let bricks = world.add_material(&StandardMaterial {
     parallax_mapping_method: ParallaxMappingMethod::Relief { max_steps: 4 }, // default Occlusion
     max_parallax_layer_count: 32.0,        // edge-on; one layer head-on (default 16)
     parallax_fade: Some(ParallaxFade { start: 8.0, end: 24.0 }), // beyond Bevy; default None
+    parallax_depth_offset: true,           // beyond Bevy (#382); default false
     ..StandardMaterial::default()
 });
 ```
@@ -2223,7 +2224,8 @@ let bricks = world.add_material(&StandardMaterial {
   ([#327](#masked-depth-prepass-327): both cut out at the same parallaxed UVs), the SSAO prepass
   (normals and cut-outs) and the water reflections (from their mirrored views) read the parallaxed
   UVs. Shadows cut out at the mesh's own UVs, as Bevy's prepass does, and depth, fog, SSAO and
-  contact with other geometry see the mesh's flat surface (no pixel depth offset yet: #382).
+  contact with other geometry see the mesh's flat surface unless the material asks for a
+  [pixel depth offset](#pixel-depth-offset-382).
 - **With `Sampling` (#263)** the depth map is marched as it is: world mapping reads no UVs, so
   only textures on the other set move; hex tiling moves with the parallaxed UVs, but its copies'
   relief is the depth map's untiled one. Keep parallax for UV-mapped materials.
@@ -2235,7 +2237,7 @@ let bricks = world.add_material(&StandardMaterial {
 
 three-lighting: `new LitMaterial({ depthMap, depthMapChannel, parallaxDepthScale,
 parallaxMappingMethod: 'occlusion' | 'relief', maxReliefMappingSearchSteps,
-maxParallaxLayerCount, parallaxFade })`, the same march in GLSL (`parallaxedUv` is the CPU
+maxParallaxLayerCount, parallaxFade, parallaxDepthOffset })`, the same march in GLSL (`parallaxedUv` is the CPU
 reference both ports are checked against). glTF has no depth map, so `fromGltf` sets none.
 
 Parity: the oracle's `parallax_mapping` (Bevy's example settings: relief, 4 steps, 32 layers,
@@ -2244,6 +2246,66 @@ under a 16° sun, against Bevy and on the three.js side. `tests/parallax.rs` and
 `packages/three-lighting/parallax.test.js` check that a constant depth draws the texture where a
 plane that much lower shows it (the march's direction and distance in the tangent frame, either UV
 set, masked cut-outs through the prepass) and the fade. Cost: [below](#parallax-cost).
+
+### Pixel depth offset (#382)
+
+Parallax moves the texels, not the depth: where a cube stands on parallaxed cobbles or a rock
+sits in a parallaxed wall, the intersection, the SSAO and what reads the depth afterwards follow
+the mesh's flat surface. `parallax_depth_offset: true` (beyond Bevy, which has none; off by
+default) writes the depth where the view ray met the depth map instead: the march's hit depth
+(0 the surface, 1 `parallax_depth_scale` UV units below it; `material::parallax_hit` on the CPU)
+into metres through the marched UV set's scale on the surface (the screen-space gradients of the
+position and the set, exact over a triangle), along the view ray, through the camera
+(`lit.wgsl`'s `parallax_march` and `offset_depth`). The written depth is the fragment's own plus
+the shift's, so a fragment that does not march (no tangents, past a `ParallaxFade`'s end, depth 0)
+writes the rasterised depth exactly, and it never moves nearer.
+
+- **What follows the relief.** Every pass that tests or writes the camera's depth: the main pass
+  (intersections with other geometry), the SSAO prepass (contact occlusion; with
+  `AmbientOcclusionDepth::MainPass` the main pass's depth carries it), the water reflections'
+  views, and what reads the main pass's depth after it (the water's depth fade, light shafts,
+  soft particles, temporal anti-aliasing's resolve). Under TAA the motion vector is the relief
+  point's, carried with the mesh from the frame before (exact for resting and moving instances,
+  close for turning ones).
+- **What stays the mesh's.** Shading (lights, fog and shadow lookups at the mesh's position, so
+  the frame of a material alone is byte-identical with the offset and without), silhouettes and
+  shadows: casters write the mesh's depth and receivers look up at the mesh's surface. A receiver
+  looked up at the relief against flat casters would shadow itself (the offset is centimetres to
+  decimetres, the shadow bias millimetres), and offsetting casters along the light's ray needs the
+  march in the shadow pass; both are left out.
+- **Pipelines.** Writing the depth turns early depth testing off, so depth-offset materials draw
+  with variants of their own (`pipelines.rs`' slots 8–10: opaque, masked, alpha-to-coverage, and
+  the SSAO prepass's and the reflections' alike) and every other material keeps early depth
+  testing and its frames unchanged. Blended materials write no depth and ignore it. Masked ones
+  skip the masked depth prepass's depth part ([#327](#masked-depth-prepass-327)): its `Equal`
+  test would compare two separately compiled computations of the offset, so they are cut out
+  and shaded at once, writing their depth, in its shading part (what lies behind them is shaded
+  too, as without the prepass). Under MSAA the depth is written per pixel, not per sample:
+  the intersection line is resolved at pixel resolution. `Warmup::depth_offset` (set by
+  `Warmup::material`) warms the variants.
+
+three-lighting: `LitMaterial({ depthMap, parallaxDepthOffset: true })` writes `gl_FragDepth`
+alike (with three's ordinary or reversed depth buffer) and the relief's motion under its TAA.
+`tests/parallax_depth_offset.rs` and `packages/three-lighting/parallax-depth-offset.test.js`
+check it on the GPU: over a ground with a constant depth, a quad at 95 % of the depth shows
+through and one at 105 % does not (occlusion and relief, masked, alpha-to-coverage, TAA, with
+the SSAO prepass), and none does without the offset; over grooves the quad shows in the grooves
+alone; a material alone draws the same frame with and without; and the TAA motion vector is the
+relief's (`renderer::taa`'s `depth_offset_moves_with_the_relief`).
+
+Cost, on `examples/parallax`'s ground and cubes (below; `--case <name>`), fastest of three
+alternated rounds each (`scripts/gpu-timing.sh ab`, spread at most 0.0012 ms, clean lease,
+2026-12-10), median GPU ms, all passes:
+
+| Profile | Occlusion | with the offset | Relief | with the offset |
+| --- | ---: | ---: | ---: | ---: |
+| low | 0.567 | 0.610 (+0.043) | 0.701 | 0.757 (+0.055) |
+| medium | 0.643 | 0.690 (+0.047) | 0.781 | 0.840 (+0.058) |
+| high | 0.717 | 0.765 (+0.048) | 0.858 | 0.918 (+0.060) |
+
+About 7 % of the frame: the parallaxed ground and cubes lose early depth testing (and pay the
+offset's few instructions). The frames differ on 0.1 % of their pixels, along the lines where the
+cubes meet the ground.
 
 ### Parallax cost
 

@@ -280,13 +280,16 @@ struct MainPassPipelines {
     denoise: wgpu::ComputePipeline,
 }
 
-/// Index into [`SsaoPipelines::prepass`].
+/// Index into [`SsaoPipelines::prepass`]; `depth_offset` writes the main pass's pixel depth
+/// offset (#382).
 pub(super) fn prepass_index(
     vertex: crate::mesh_pool::VertexKind,
     face: usize,
     masked: bool,
+    depth_offset: bool,
 ) -> usize {
-    (vertex as usize * FACE_VARIANTS + face) * 2 + usize::from(masked)
+    ((vertex as usize * FACE_VARIANTS + face) * 2 + usize::from(depth_offset)) * 2
+        + usize::from(masked)
 }
 
 /// A storage format's WGSL name.

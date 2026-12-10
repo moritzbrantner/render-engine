@@ -4,10 +4,12 @@
 //! the profile's cascades and a sky-blue ambient light, at 1920×1080. Timed per quality
 //! profile (median GPU ms over 300 frames, all passes) without a depth map (the normal map
 //! alone), with Bevy's parallax occlusion mapping (16 layers), with the example's relief mapping
-//! (32 layers, 4 steps), and with parallax occlusion mapping fading out between 8 and 24 m
-//! (`ParallaxFade`). Renders `target/parallax/<profile>-<case>.png`. Evidence, not a gate.
+//! (32 layers, 4 steps), with parallax occlusion mapping fading out between 8 and 24 m
+//! (`ParallaxFade`), and with occlusion and relief mapping writing their pixel depth offset (#382:
+//! the cubes meet the ground along its relief, at the cost of early depth testing). Renders
+//! `target/parallax/<profile>-<case>.png`. Evidence, not a gate.
 //!
-//! `cargo run --release --example parallax [-- --quality low|medium|high]`
+//! `cargo run --release --example parallax [-- --quality low|medium|high] [--case <name>]`
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
@@ -126,7 +128,8 @@ fn main() {
     let renderer = gpu.renderer();
     let out = std::path::Path::new("target/parallax");
     std::fs::create_dir_all(out).expect("target/parallax");
-    let cases: [Case; 4] = [
+    let only = args.iter().skip_while(|a| *a != "--case").nth(1).cloned();
+    let cases: [Case; 6] = [
         ("normal_map", |m| StandardMaterial {
             depth_map: None,
             ..m
@@ -145,7 +148,23 @@ fn main() {
             }),
             ..m
         }),
+        ("occlusion_offset", |m| StandardMaterial {
+            parallax_depth_offset: true,
+            ..m
+        }),
+        ("relief_offset", |m| StandardMaterial {
+            parallax_depth_scale: 0.09,
+            parallax_mapping_method: ParallaxMappingMethod::Relief { max_steps: 4 },
+            max_parallax_layer_count: 32.0,
+            parallax_depth_offset: true,
+            ..m
+        }),
     ];
+    let cases: Vec<Case> = cases
+        .into_iter()
+        .filter(|(name, _)| only.as_deref().is_none_or(|o| o == *name))
+        .collect();
+    assert!(!cases.is_empty(), "--case: no case {only:?}");
     for profile in profiles {
         let mut scene = Scene {
             camera: Camera {
@@ -181,7 +200,7 @@ fn main() {
         let resolved = profile.resolve(&renderer.capabilities());
         resolved.apply(&mut scene);
         let mut result = serde_json::json!({ "profile": profile.name() });
-        for (name, parallax) in cases {
+        for &(name, parallax) in &cases {
             let mut world = World::new(renderer);
             build(&mut world, parallax);
             resolved.apply_textures(&mut world);

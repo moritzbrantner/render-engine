@@ -74,6 +74,15 @@ impl<'a> SceneDraws<'a> {
         d.phase != Phase::Opaque || self.world.material(d.material).material.wind.is_some()
     }
 
+    /// Whether a draw writes a pixel depth offset (#382): its masked draws skip the masked depth
+    /// prepass's depth part and are cut out and shaded at once in its shading part.
+    fn depth_offset(&self, d: &Draw) -> bool {
+        self.world
+            .material(d.material)
+            .material
+            .writes_depth_offset()
+    }
+
     /// Records `draws` of `phases` with `pipelines[index(d)]`. Each draw sets what its pipeline
     /// reads (#174): an opaque caster's shadow pipeline (`shadow`) takes neither the material
     /// nor the normal and surface streams. A draw of the same material and mesh slab as the
@@ -243,13 +252,18 @@ impl<'a> SceneDraws<'a> {
             pass,
             pipelines,
             draws.clone(),
-            |i, d| d.phase == Phase::Mask && both_ready(i),
+            |i, d| d.phase == Phase::Mask && both_ready(i) && !self.depth_offset(d),
             false,
             |d| index(d, Masked::Depth),
             |_| None,
         );
         if let Some(s) = scatter {
-            draw_scatter(pass, self.world, s, pipelines, &scatter_ready, |d| {
+            let depth_part: Vec<bool> = scatter_ready
+                .iter()
+                .zip(&s.draws)
+                .map(|(ready, d)| *ready && !self.depth_offset(d))
+                .collect();
+            draw_scatter(pass, self.world, s, pipelines, &depth_part, |d| {
                 index(d, Masked::Depth)
             });
         }
@@ -445,7 +459,14 @@ impl Renderer {
                     viewport.main_draws.clone(),
                     Phase::Opaque..Phase::Water,
                     false,
-                    |d: &Draw| prepass_index(d.vertex, d.face, d.phase == Phase::Mask),
+                    |d: &Draw| {
+                        prepass_index(
+                            d.vertex,
+                            d.face,
+                            d.phase == Phase::Mask,
+                            scene.depth_offset(d),
+                        )
+                    },
                 );
             }
             ssao.encode_compute(encoder, self, &stamps);
@@ -479,7 +500,14 @@ impl Renderer {
                     false,
                     // Single-sampled: alpha-to-coverage materials cut out like masked ones.
                     |d: &Draw| {
-                        lit_pipeline_index(d.vertex, d.face ^ 1, d.phase, false, Masked::Whole)
+                        lit_pipeline_index(
+                            d.vertex,
+                            d.face ^ 1,
+                            d.phase,
+                            false,
+                            Masked::Whole,
+                            scene.depth_offset(d),
+                        )
                     },
                 );
                 drop(pass);
@@ -529,7 +557,14 @@ impl Renderer {
         let lit_index = |d: &Draw, masked: Masked| {
             let coverage = d.phase == Phase::Mask
                 && world.material(d.material).material.alpha_mode == AlphaMode::AlphaToCoverage;
-            lit_pipeline_index(d.vertex, d.face, d.phase, coverage, masked)
+            lit_pipeline_index(
+                d.vertex,
+                d.face,
+                d.phase,
+                coverage,
+                masked,
+                scene.depth_offset(d),
+            )
         };
         // Blended draws are never masked.
         let blended_index = |d: &Draw| lit_index(d, Masked::Whole);

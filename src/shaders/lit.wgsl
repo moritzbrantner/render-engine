@@ -1904,19 +1904,21 @@ fn sample_depth_map(uv: vec2<f32>) -> f32 {
     return textureSampleLevel(depth_map_texture, depth_map_sampler, uv, 0.0).r;
 }
 
-// Bevy `parallaxed_uv`, line for line (`material::parallaxed_uv` on the CPU): steep parallax
+// Bevy `parallaxed_uv`, line for line (`material::parallax_hit` on the CPU): steep parallax
 // mapping through `layer_count` layers (from `max_layer_count` edge-on to one head-on), then
 // relief mapping's binary search (`parallax.w` 1) or parallax occlusion mapping's interpolation.
-// `Vt`: from the camera towards the fragment, in the tangent frame.
+// `Vt`: from the camera towards the fragment, in the tangent frame. Beyond Bevy, z is the depth
+// the ray met the depth map at (0 the surface, 1 `depth_scale` below it), for the pixel depth
+// offset (#382).
 fn parallaxed_uv(
     depth_scale: f32,
     max_layer_count: f32,
     max_steps: u32,
     original_uv: vec2<f32>,
     Vt: vec3<f32>,
-) -> vec2<f32> {
+) -> vec3<f32> {
     if (max_layer_count < 1.0) {
-        return original_uv;
+        return vec3(original_uv, 0.0);
     }
     var uv = original_uv;
     let view_steepness = abs(Vt.z);
@@ -1947,13 +1949,13 @@ fn parallaxed_uv(
                 current_layer_depth -= delta_depth;
             }
         }
-        return uv;
+        return vec3(uv, current_layer_depth);
     }
     let previous_uv = uv - delta_uv;
     let next_depth = texture_depth - current_layer_depth;
     let previous_depth = sample_depth_map(previous_uv) - current_layer_depth + layer_depth;
     let weight = next_depth / (next_depth - previous_depth);
-    return mix(uv, previous_uv, weight);
+    return vec3(mix(uv, previous_uv, weight), current_layer_depth - weight * layer_depth);
 }
 
 // The fragment as the material's textures see it: with a depth map (Bevy, where the mesh has
@@ -1965,24 +1967,40 @@ fn parallaxed_uv(
 // pass that shades or cuts out a lit material from the camera calls it first, in uniform control
 // flow (it takes screen derivatives); shadows keep the mesh's UVs, as Bevy's prepass does.
 fn parallaxed(in: VertexOut) -> VertexOut {
+    return parallax_march(in).surface;
+}
+
+// `parallaxed`'s fragment, and the pixel depth offset's (#382) `shift`: from the mesh's surface to
+// where the view ray met the depth map (world, m; zero where it did not march).
+struct Parallaxed {
+    surface: VertexOut,
+    shift: vec3<f32>,
+}
+
+// `parallaxed`, with its shift: the depth the ray met the depth map at, in UV units of the marched
+// set, into metres through the set's scale on the surface (the screen-space gradients of the
+// position and the set: their areas' ratio, exact over a triangle), along the view ray.
+fn parallax_march(in: VertexOut) -> Parallaxed {
+    var out = Parallaxed(in, vec3(0.0));
     if ((material.flags & MATERIAL_DEPTH_MAP) == 0u) {
-        return in;
+        return out;
     }
     let duv0 = mat2x2(dpdx(in.uv), dpdy(in.uv));
     let duv1 = mat2x2(dpdx(in.uv1), dpdy(in.uv1));
+    let world_area = length(cross(dpdx(in.world), dpdy(in.world)));
     var depth_scale = material.parallax.x;
     var layers = material.parallax.y;
     if (material.parallax_fade.y > 0.0) {
         let share = 1.0 - smoothstep(
             material.parallax_fade.x, material.parallax_fade.y, distance(frame.eye.xyz, in.world));
         if (share <= 0.0) {
-            return in;
+            return out;
         }
         depth_scale *= share;
         layers = max(layers * share, 1.0);
     }
     if (instances[in.instance].flags.x == 0u) {
-        return in;
+        return out;
     }
     let V = normalize(frame.eye.xyz - in.world);
     let T = in.tangent.xyz;
@@ -1991,19 +2009,19 @@ fn parallaxed(in: VertexOut) -> VertexOut {
     let on_uv1 = (material.uv_channels & MATERIAL_UV1_DEPTH_MAP) != 0u;
     let marched = select(in.uv, in.uv1, on_uv1);
     // Bevy flips Vt to point from the camera towards the surface.
-    let shifted = parallaxed_uv(depth_scale, layers, u32(material.parallax.z), marched, -Vt);
-    var out = in;
-    out.uv = shifted;
-    out.uv1 = shifted;
+    let hit = parallaxed_uv(depth_scale, layers, u32(material.parallax.z), marched, -Vt);
+    let shifted = hit.xy;
+    out.surface.uv = shifted;
+    out.surface.uv1 = shifted;
+    var marched_duv = duv0;
+    var other_duv = duv1;
+    if (on_uv1) {
+        marched_duv = duv1;
+        other_duv = duv0;
+    }
+    let det = determinant(marched_duv);
     if (any(in.uv != in.uv1)) {
         // The shift in screen pixels through the marched set's gradients, then into the other's.
-        var marched_duv = duv0;
-        var other_duv = duv1;
-        if (on_uv1) {
-            marched_duv = duv1;
-            other_duv = duv0;
-        }
-        let det = determinant(marched_duv);
         var other = shifted - marched;
         if (abs(det) > 1e-20) {
             let pixels = mat2x2(
@@ -2013,12 +2031,34 @@ fn parallaxed(in: VertexOut) -> VertexOut {
             other = other_duv * pixels;
         }
         if (on_uv1) {
-            out.uv = in.uv + other;
+            out.surface.uv = in.uv + other;
         } else {
-            out.uv1 = in.uv1 + other;
+            out.surface.uv1 = in.uv1 + other;
         }
     }
+    if (abs(det) > 1e-20) {
+        let metres_per_uv = sqrt(world_area / abs(det));
+        out.shift = -V * (hit.z * depth_scale * metres_per_uv / max(abs(Vt.z), 1e-4));
+    }
     return out;
+}
+
+// ---------------------------------------------------------------- pixel depth offset (#382)
+
+// `material::StandardMaterial::parallax_depth_offset`: the depth a fragment `shift`ed along the
+// view ray (`parallax_march`) writes, by the fragment's own depth plus the shift's through the
+// camera, so that no shift keeps it exactly; never nearer. Reverse Z: deeper is smaller.
+fn offset_depth(in: VertexOut, shift: vec3<f32>) -> f32 {
+    let flat = frame.clip_from_world * vec4(in.world, 1.0);
+    let moved = frame.clip_from_world * vec4(in.world + shift, 1.0);
+    return clamp(in.clip.z + moved.z / moved.w - flat.z / flat.w, 0.0, in.clip.z);
+}
+
+// A depth-offset draw's colour (or the SSAO prepass's normal) and depth. Writing the depth turns
+// early depth testing off for these pipelines alone (`pipelines.rs`' depth-offset slots).
+struct DepthOffsetOut {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
 }
 
 // ---------------------------------------------------------------- surface detail (#314)
@@ -2287,7 +2327,17 @@ fn leaf_sheen(L: vec3<f32>, light_color: vec3<f32>, disk_size: f32, m: MaterialS
 // Opaque and blended materials.
 @fragment
 fn lit_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    let in = parallaxed(vertex);
+    return lit_shaded(parallaxed(vertex), is_front);
+}
+
+// Opaque materials with a pixel depth offset (#382; blended ones draw with `lit_fs`).
+@fragment
+fn lit_depth_offset_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> DepthOffsetOut {
+    let p = parallax_march(vertex);
+    return DepthOffsetOut(lit_shaded(p.surface, is_front), offset_depth(vertex, p.shift));
+}
+
+fn lit_shaded(in: VertexOut, is_front: bool) -> vec4<f32> {
     var m = sample_material(in);
     if ((material.flags & MATERIAL_ALPHA_BLEND) == 0u) {
         m.base_color.a = 1.0;
@@ -2307,7 +2357,16 @@ fn lit_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location
 // the sharpened alpha, as Bevy's.
 @fragment
 fn lit_coverage_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    let in = parallaxed(vertex);
+    return lit_coverage_shaded(parallaxed(vertex), is_front);
+}
+
+@fragment
+fn lit_coverage_depth_offset_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> DepthOffsetOut {
+    let p = parallax_march(vertex);
+    return DepthOffsetOut(lit_coverage_shaded(p.surface, is_front), offset_depth(vertex, p.shift));
+}
+
+fn lit_coverage_shaded(in: VertexOut, is_front: bool) -> vec4<f32> {
     let fade = card_fade(in.world);
     var m = sample_material(in);
     m.base_color.a = coverage_alpha(m.base_color.a, fade);
@@ -2352,7 +2411,19 @@ fn prepass_alpha_cutoff() -> f32 {
 // Alpha-masked materials (Bevy `alpha_discard`).
 @fragment
 fn lit_masked_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    let in = parallaxed(vertex);
+    return lit_masked_shaded(parallaxed(vertex), is_front);
+}
+
+// With a pixel depth offset (#382): cut out and shaded at once, writing their depth, in the
+// masked depth prepass's shading part, never in its depth part (`Renderer::encode`): the
+// shading's `Equal` test would compare two computations of the offset.
+@fragment
+fn lit_masked_depth_offset_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> DepthOffsetOut {
+    let p = parallax_march(vertex);
+    return DepthOffsetOut(lit_masked_shaded(p.surface, is_front), offset_depth(vertex, p.shift));
+}
+
+fn lit_masked_shaded(in: VertexOut, is_front: bool) -> vec4<f32> {
     let fade = card_fade(in.world);
     var m = sample_material(in);
     // An edge-on card erodes (#299).
@@ -2489,7 +2560,23 @@ fn prepass_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @loca
 // Alpha-masked materials cut out like the main pass (vertex colour × material × texture).
 @fragment
 fn prepass_masked_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    let in = parallaxed(vertex);
+    return prepass_masked(parallaxed(vertex), is_front);
+}
+
+// With a pixel depth offset (#382): the main pass's depth.
+@fragment
+fn prepass_depth_offset_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> DepthOffsetOut {
+    let p = parallax_march(vertex);
+    return DepthOffsetOut(prepass_normal(p.surface, is_front), offset_depth(vertex, p.shift));
+}
+
+@fragment
+fn prepass_masked_depth_offset_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> DepthOffsetOut {
+    let p = parallax_march(vertex);
+    return DepthOffsetOut(prepass_masked(p.surface, is_front), offset_depth(vertex, p.shift));
+}
+
+fn prepass_masked(in: VertexOut, is_front: bool) -> vec4<f32> {
     let fade = card_fade(in.world);
     let uv = uv_of(MATERIAL_BASE_COLOR_TEXTURE, in.uv, in.uv1);
     let alpha = in.color.a * coverage_base_color(uv, in.world, in.normal).a * fade;

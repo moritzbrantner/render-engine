@@ -67,6 +67,10 @@ pub struct Warmup {
     /// blade draws, and the scatter's placement (#368; its plants draw with their materials'
     /// variants, `masked`).
     pub grass: bool,
+    /// Materials with a pixel depth offset (`StandardMaterial::parallax_depth_offset` with a
+    /// depth map, #382): their opaque, masked and alpha-to-coverage draws (as `masked` and
+    /// `alpha_to_coverage` say) in the main pass, the SSAO prepass and the water reflections.
+    pub depth_offset: bool,
 }
 
 impl Warmup {
@@ -87,6 +91,7 @@ impl Warmup {
         wind: true,
         alpha_to_coverage: true,
         grass: true,
+        depth_offset: true,
     };
 
     /// The variants `world`'s meshes, materials, emitters, grass and retained instances can
@@ -122,14 +127,16 @@ impl Warmup {
 
     /// Adds the variants `material` draws with, for a material the game will add or switch to
     /// later (a kit still loading, detail maps arriving mid-flight, #322): its alpha mode,
-    /// double-sidedness and wind. Its surface features (detail normal, moss, wetness, wear,
-    /// non-repetitive sampling, specular anti-aliasing, card fade, …) are branches of the same
-    /// lit shader on its uniforms, not variants of their own, so the variants this adds cover
-    /// every combination of them. Water materials are [`Warmup::water`].
+    /// double-sidedness, wind and pixel depth offset (#382). Its surface features (detail normal,
+    /// moss, wetness, wear, non-repetitive sampling, specular anti-aliasing, card fade, parallax
+    /// mapping, …) are branches of the same lit shader on its uniforms, not variants of their
+    /// own, so the variants this adds cover every combination of them. Water materials are
+    /// [`Warmup::water`].
     #[must_use]
     pub fn material(mut self, material: &StandardMaterial) -> Self {
         self.double_sided |= material.double_sided;
         self.wind |= material.wind.is_some();
+        self.depth_offset |= material.writes_depth_offset();
         match material.alpha_mode {
             AlphaMode::Opaque => {}
             AlphaMode::Mask(_) => self.masked = true,
@@ -197,7 +204,7 @@ impl Family {
             Family::Lit { .. } => VertexKind::COUNT * FACE_VARIANTS * LIT_SLOTS,
             Family::Water { .. } => FACE_VARIANTS,
             Family::Shadow { .. } => VertexKind::COUNT * 2 * FACE_VARIANTS * 2,
-            Family::Prepass { .. } => VertexKind::COUNT * FACE_VARIANTS * 2,
+            Family::Prepass { .. } => VertexKind::COUNT * FACE_VARIANTS * 4,
             Family::Tonemap { .. } => 6,
             Family::Taa { .. } | Family::Grass { .. } => 2,
         }
@@ -508,7 +515,7 @@ impl Variants for FamilyPipelines {
                 let (face, slot) = (index / LIT_SLOTS % FACE_VARIANTS, index % LIT_SLOTS);
                 // Alpha-to-coverage (#276) needs samples to cover; single-sampled passes cut out
                 // at the cutoff instead, as Bevy does without MSAA.
-                let coverage = matches!(slot, 3 | 6 | 7) && *samples > 1;
+                let coverage = matches!(slot, 3 | 6 | 7 | 10) && *samples > 1;
                 // The masked depth prepass and the shading over it (#327, `Masked`).
                 let (prepass, over_prepass) = (matches!(slot, 4 | 6), matches!(slot, 5 | 7));
                 let (skinned, blend) = (vertex.skinned(), slot == 2);
@@ -516,6 +523,11 @@ impl Variants for FamilyPipelines {
                     // Under temporal anti-aliasing opaque draws write their motion (#356).
                     0 if *motion => "lit_motion_fs",
                     0 | 2 => "lit_fs",
+                    // A pixel depth offset (#382).
+                    8 if *motion => "lit_motion_depth_offset_fs",
+                    8 => "lit_depth_offset_fs",
+                    9 | 10 if coverage => "lit_coverage_depth_offset_fs",
+                    9 | 10 => "lit_masked_depth_offset_fs",
                     4 | 6 if coverage => "coverage_depth_fs",
                     4 | 6 => "masked_depth_fs",
                     _ if coverage => "lit_coverage_fs",
@@ -523,7 +535,11 @@ impl Variants for FamilyPipelines {
                 };
                 let streams = streams_of(vertex);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(if prepass { "lit masked depth" } else { "lit" }),
+                    label: Some(match slot {
+                        4 | 6 => "lit masked depth",
+                        8.. => "lit depth offset",
+                        _ => "lit",
+                    }),
                     layout: Some(layout),
                     vertex: wgpu::VertexState {
                         module: shader,
@@ -651,8 +667,9 @@ impl Variants for FamilyPipelines {
             }
             Family::Prepass { layout } => {
                 let masked = index % 2 == 1;
-                let face = index / 2 % FACE_VARIANTS;
-                let vertex = VertexKind::from_index(index / (2 * FACE_VARIANTS));
+                let depth_offset = index / 2 % 2 == 1;
+                let face = index / 4 % FACE_VARIANTS;
+                let vertex = VertexKind::from_index(index / (4 * FACE_VARIANTS));
                 let skinned = vertex.skinned();
                 let streams = streams_of(vertex);
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -669,10 +686,11 @@ impl Variants for FamilyPipelines {
                     multisample: wgpu::MultisampleState::default(),
                     fragment: Some(wgpu::FragmentState {
                         module: shader,
-                        entry_point: Some(if masked {
-                            "prepass_masked_fs"
-                        } else {
-                            "prepass_fs"
+                        entry_point: Some(match (masked, depth_offset) {
+                            (false, false) => "prepass_fs",
+                            (true, false) => "prepass_masked_fs",
+                            (false, true) => "prepass_depth_offset_fs",
+                            (true, true) => "prepass_masked_depth_offset_fs",
                         }),
                         compilation_options: Default::default(),
                         targets: &[Some(wgpu::ColorTargetState {
@@ -870,14 +888,44 @@ impl Renderer {
                 // Masked draws into the depth, then shaded over it (#327).
                 for &phase in &phases {
                     for part in [Masked::Depth, Masked::Shade] {
-                        warm(lit, lit_pipeline_index(vertex, face, phase, false, part));
+                        warm(
+                            lit,
+                            lit_pipeline_index(vertex, face, phase, false, part, false),
+                        );
                     }
                 }
                 if warmup.alpha_to_coverage {
                     for part in [Masked::Depth, Masked::Shade] {
                         warm(
                             lit,
-                            lit_pipeline_index(vertex, face, Phase::Mask, true, part),
+                            lit_pipeline_index(vertex, face, Phase::Mask, true, part, false),
+                        );
+                    }
+                }
+                // A pixel depth offset's (#382): opaque, masked and alpha-to-coverage.
+                let offsets: &[bool] = if warmup.depth_offset {
+                    &[false, true]
+                } else {
+                    &[false]
+                };
+                if warmup.depth_offset {
+                    for &phase in phases.iter().filter(|p| **p != Phase::Blend) {
+                        warm(
+                            lit,
+                            lit_pipeline_index(vertex, face, phase, false, Masked::Shade, true),
+                        );
+                    }
+                    if warmup.alpha_to_coverage {
+                        warm(
+                            lit,
+                            lit_pipeline_index(
+                                vertex,
+                                face,
+                                Phase::Mask,
+                                true,
+                                Masked::Shade,
+                                true,
+                            ),
                         );
                     }
                 }
@@ -895,20 +943,31 @@ impl Renderer {
                     .is_some_and(|s| !s.reads_main_depth())
                 {
                     for masked in [false, warmup.masked] {
-                        warm(
-                            &self.ssao_pipelines().prepass,
-                            prepass_index(vertex, face, masked),
-                        );
+                        for &offset in offsets {
+                            warm(
+                                &self.ssao_pipelines().prepass,
+                                prepass_index(vertex, face, masked, offset),
+                            );
+                        }
                     }
                 }
                 if warmup.water && viewport.reflections.is_some() {
                     // The mirrored views draw the opaque and masked phases with the winding
                     // flipped (`Renderer::encode`).
                     for &phase in phases.iter().filter(|p| **p != Phase::Blend) {
-                        warm(
-                            &self.reflection_pipelines().lit,
-                            lit_pipeline_index(vertex, face ^ 1, phase, false, Masked::Whole),
-                        );
+                        for &offset in offsets {
+                            warm(
+                                &self.reflection_pipelines().lit,
+                                lit_pipeline_index(
+                                    vertex,
+                                    face ^ 1,
+                                    phase,
+                                    false,
+                                    Masked::Whole,
+                                    offset,
+                                ),
+                            );
+                        }
                     }
                 }
             }
