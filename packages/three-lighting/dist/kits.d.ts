@@ -1,6 +1,9 @@
 import { MOSS_FOREST, WETNESS_SOAKED } from './surface-detail.js';
 import type { Texture } from 'three';
 import type { FoliageWind, WindWeights } from './wind.js';
+import { impostorLayout } from './impostor.js';
+import type { OctahedralImpostor } from './impostor.js';
+export { impostorLayout };
 type Vec3 = [number, number, number];
 /** asset-tooling's hardware tiers. */
 export type LodTier = 'high' | 'mid' | 'low';
@@ -165,6 +168,8 @@ export interface KitMaterialConventions {
     normalMapChannel: UvChannelName;
     occlusionChannel: UvChannelName;
     emissiveChannel: UvChannelName;
+    /** Its octahedral impostor's layout (`extras.octahedralImpostor`, asset-tooling#1060), or null. */
+    impostor: OctahedralImpostor | null;
 }
 /** The parts of a parsed kit glTF `kitMaterialConventions` reads. */
 export interface KitGltf {
@@ -172,6 +177,7 @@ export interface KitGltf {
         name?: string;
         extras?: {
             normalMapSpace?: unknown;
+            octahedralImpostor?: unknown;
         };
         pbrMetallicRoughness?: {
             baseColorTexture?: {
@@ -228,6 +234,8 @@ export declare class Kit {
         center: Vec3;
         radii: Vec3;
     } | null;
+    /** `key`'s octahedral impostor's layout (its descriptor entry's `impostor`, #388), or null. */
+    impostor(key: string): OctahedralImpostor | null;
     /** `key`'s mesh levels as the manifest ships them: default, lod1, …, impostor. */
     lodVariants(key: string): string[];
     /**
@@ -332,6 +340,17 @@ export declare function foliage<T extends {
     crown?: object | null;
 }, barkTexture?: X | null): (T & {
     alphaMode: 'alphaToCoverage';
+    translucency: Readonly<import("./index.js").Translucency>;
+    foliageVolume: object | null;
+    wind: {
+        sway: number;
+        height: number;
+        weights: WindWeights;
+        branch: number;
+        flutter: number;
+    };
+}) | (T & {
+    alphaMode: 'alphaToCoverage';
     doubleSided: boolean;
     backFaceNormals: 'keep';
     translucency: Readonly<import("./index.js").Translucency>;
@@ -352,4 +371,3 @@ export declare function foliage<T extends {
     }> | null;
     foliageVolume: object | null;
 });
-export {};

@@ -13,6 +13,7 @@ import { parallaxShading } from './parallax.js';
 import { foliageVolumeShading, foliageVolumeUniforms, foliageVolumeVertexDeclarations, foliageVolumeVertexMain } from './foliage-volume.js';
 import { windVertex } from './wind.js';
 import { cloudShadowShading } from './cloud-shadows.js';
+import { impostorShading, impostorShadowFragment, impostorShadowVertex, impostorVertexDeclarations, impostorVertexMain } from './impostor.js';
 export const MAX_CASCADES = 4;
 /** Shadow-casting point and spot lights per frame (each takes texture units). */
 export const MAX_POINT_SHADOWS = 4;
@@ -146,7 +147,7 @@ ${uv1Vertex}out vec4 vTangent;
 out vec4 vColor;
 // 1 when the mesh has tangents (render-engine's per-instance flag).
 flat out float vHasTangents;
-#ifdef LIT_OBJECT_NORMAL_MAP
+#if defined(LIT_OBJECT_NORMAL_MAP) || defined(LIT_IMPOSTOR)
 // The object's normal matrix, for an object-space normal map (#329).
 flat out mat3 vObjectNormal;
 #endif
@@ -158,6 +159,7 @@ flat out float vFade;
 ${wearVertexDeclarations}
 ${windVertex}
 ${foliageVolumeVertexDeclarations}
+${impostorVertexDeclarations}
 
 // Bevy inverse_transpose_3x3m.
 mat3 inverseTranspose3x3(mat3 m) {
@@ -179,14 +181,19 @@ void main() {
     if (any(notEqual(n, vec3(0.0)))) {
         n = normalize(inverseTranspose3x3(mat3(model)) * n);
     }
-#ifdef LIT_WIND
+${impostorVertexMain}#ifdef LIT_WIND
     // Foliage wind (#273), from the object's (or instance's) origin; under LIT_WIND_ATTRIBUTE its
     // weights come from _wind (#312) and the colour keeps tinting.
     world.xyz = windDisplace(world.xyz, litObjectMatrix()[3].xyz, n, color);
 #endif
     vWorld = world.xyz;
 #ifdef LIT_MOTION
+#ifdef LIT_IMPOSTOR
+    // An impostor's card (#388): its corner in the object's frame, through the frame before's model.
+    vec4 previous = litPreviousModelMatrix() * (inverse(model) * vec4(litCard, 1.0));
+#else
     vec4 previous = litPreviousModelMatrix() * vec4(position, 1.0);
+#endif
 #ifdef LIT_WIND
     previous.xyz = windDisplaceAt(previous.xyz, litPreviousObjectMatrix()[3].xyz, n, color, taaFrame.x);
 #endif
@@ -195,7 +202,7 @@ void main() {
 ${foliageVolumeVertexMain}
     vNormal = n;
     vTangent = tangent;
-#ifdef LIT_OBJECT_NORMAL_MAP
+#if defined(LIT_OBJECT_NORMAL_MAP) || defined(LIT_IMPOSTOR)
     vObjectNormal = inverseTranspose3x3(mat3(model));
 #endif
     vHasTangents = 0.0;
@@ -239,13 +246,25 @@ export const litPrelude = /* glsl */ `
 #define MAX_CASCADES ${MAX_CASCADES}
 
 `;
-const litFragmentInputs = /* glsl */ `${litMotionDefine}in vec3 vWorld;
+const litFragmentInputs = /* glsl */ `${litMotionDefine}#ifdef LIT_IMPOSTOR
+// An octahedral impostor (#388) shades at the surface its atlas's depth gives
+// (impostorMaterial), not at its card: its world position, normal, sun shadow and texel's share of
+// the translucency.
+vec3 litWorld;
+#define vWorld litWorld
+vec3 litImpostorNormal;
+float litSunShadow;
+float litSunClouds;
+float litImpostorTranslucency = 1.0;
+#else
+in vec3 vWorld;
+#endif
 in vec3 vNormal;
 in vec2 vUv;
 ${uv1Fragment}in vec4 vTangent;
 in vec4 vColor;
 flat in float vHasTangents;
-#ifdef LIT_OBJECT_NORMAL_MAP
+#if defined(LIT_OBJECT_NORMAL_MAP) || defined(LIT_IMPOSTOR)
 flat in mat3 vObjectNormal;
 #endif
 // The dither patterns' noise (interleaved gradient noise, Jimenez 2014) at a pixel; under temporal
@@ -1190,6 +1209,10 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
     // Bevy's diffuse transmission (#274): a second Lambertian lobe facing away, thickness behind
     // the surface, lit by every light (shadowed from there), the ambient and the environment.
     float dt = translucency.x;
+#ifdef LIT_IMPOSTOR
+    // An impostor's texel (#388): the leaves' translucency, none on bark.
+    dt *= litImpostorTranslucency;
+#endif
     vec3 diffuseColor = base * (1.0 - metal) * (1.0 - dt);
     vec3 tColor = base * (1.0 - metal) * dt;
     vec3 tP = vWorld - worldNormal * translucency.y;
@@ -1320,7 +1343,11 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
         // The forward scatter (not Bevy's; 0 keeps its lobe).
         float scatter = 1.0;
         if (translucency.z > 0.0) {
-            scatter += translucency.z * pow(clamp(dot(-V, directionToLight), 0.0, 1.0), max(translucency.w, 1.0));
+            scatter += translucency.z
+#ifdef LIT_IMPOSTOR
+                * litImpostorTranslucency
+#endif
+                * pow(clamp(dot(-V, directionToLight), 0.0, 1.0), max(translucency.w, 1.0));
         }
 #ifdef LIT_FOLIAGE_VOLUME
         // Through the crown (#342): the rim seen against the sun glows, the core does not.
@@ -1585,6 +1612,7 @@ export const litShading = litPrelude + litFragmentInputs + litMaterialUniforms +
 export const litFragment = /* glsl */ `${litShading}
 ${surfaceDetailShading}
 ${foliageVolumeShading}
+${impostorShading}
 #ifdef LIT_SPECULAR_AA
 // render-engine specular_anti_aliasing_roughness (#264, Kaplanyan et al. 2016 as Filament filters
 // normals): the shading normal's variance across the pixel widens the GGX lobe; never lowers the
@@ -1618,7 +1646,12 @@ void main() {
     // crown) turns to the camera by more than cardFade.x, 0 below cardFade.y.
     float fade = smoothstep(cardFade.y, cardFade.x, abs(dot(normalize(cross(dFdx(vWorld), dFdy(vWorld))), normalize(cameraPosition - vWorld))));
 #endif
+#ifdef LIT_IMPOSTOR
+    // An octahedral impostor (#388): its atlas's frames blended at the surface they find.
+    MaterialSample m = impostorMaterial();
+#else
     MaterialSample m = sampleMaterial();
+#endif
 #if defined(LIT_ALPHA_MASK)
 #ifdef LIT_CARD_FADE
     // An edge-on card erodes.
@@ -1663,6 +1696,9 @@ void main() {
 #endif
     bool hasTangents = vHasTangents > 0.5;
     vec3 worldNormal = vNormal;
+#ifdef LIT_IMPOSTOR
+    worldNormal = litImpostorNormal;
+#endif
 #if defined(LIT_DOUBLE_SIDED) && defined(LIT_BACK_FACE_MIRROR)
     // Mirrored back faces (#278): the vertex normal reflected through the face's plane, its
     // geometric normal from the position's screen derivatives; a normal map applies unchanged.
@@ -2096,7 +2132,15 @@ in vec3 vWorld;
 in vec3 vNormal;
 ${samplingShading}
 #endif
+${impostorShadowFragment}
 void alphaDiscard() {
+#ifdef LIT_IMPOSTOR
+    // An impostor's coverage seen from the shadow view (#388).
+    if (impostorCoverage(LIT_SHADOW_CLIP) < alphaCutoff) {
+        discard;
+    }
+    return;
+#endif
     vec4 color = baseColor;
 #if defined(LIT_SAMPLING) && !defined(LIT_BASE_COLOR_UV1)
     // Through the material's sampling (#263), as the main pass reads it; at TEXCOORD_1 (#337)
@@ -2157,11 +2201,17 @@ out float vDepth;
 ${shadowUv}
 ${skinnedModel}
 ${shadowWorld}
+${impostorShadowVertex}
 ${samplingShadowVertex}
 void main() {
     LIT_PASS_UV
     LIT_PASS_SAMPLING
+#ifdef LIT_IMPOSTOR
+    // An impostor's card faces the sun (#388).
+    vec4 clip = cascadeClip * impostorShadowWorld(litModelMatrix(), cascadeClip);
+#else
     vec4 clip = cascadeClip * litShadowWorld();
+#endif
     vDepth = clip.z;
 #ifdef NATIVE_DEPTH
     gl_Position = clip;
@@ -2174,6 +2224,10 @@ void main() {
 export const shadowFragment = /* glsl */ `
 in float vDepth;
 layout(location = 0) out highp vec4 fragColor;
+#ifdef LIT_IMPOSTOR
+uniform mat4 cascadeClip;
+#define LIT_SHADOW_CLIP cascadeClip
+#endif
 ${shadowAlphaDiscard}
 void main() {
     alphaDiscard();
@@ -2194,11 +2248,16 @@ uniform float flipY;
 ${shadowUv}
 ${skinnedModel}
 ${shadowWorld}
+${impostorShadowVertex}
 ${samplingShadowVertex}
 void main() {
     LIT_PASS_UV
     LIT_PASS_SAMPLING
+#ifdef LIT_IMPOSTOR
+    vec4 clip = lightClip * impostorShadowWorld(litModelMatrix(), lightClip);
+#else
     vec4 clip = lightClip * litShadowWorld();
+#endif
     clip.y *= flipY;
 #ifdef NATIVE_DEPTH
     gl_Position = clip;
@@ -2209,6 +2268,10 @@ void main() {
 `;
 export const localShadowFragment = /* glsl */ `
 layout(location = 0) out highp vec4 fragColor;
+#ifdef LIT_IMPOSTOR
+uniform mat4 lightClip;
+#define LIT_SHADOW_CLIP lightClip
+#endif
 ${shadowAlphaDiscard}
 void main() {
     alphaDiscard();

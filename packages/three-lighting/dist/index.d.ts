@@ -9,6 +9,7 @@ import type { Cascade, SunShadows, Vec3, Vec4 } from './cascades.js';
 import type { Wear, WearKind } from './wear.js';
 import type { DetailNormal, Moss, ResolvedSurfaceDetail, Wetness } from './surface-detail.js';
 import type { FoliageVolume, ResolvedFoliageVolume } from './foliage-volume.js';
+import type { OctahedralImpostor, ResolvedImpostor } from './impostor.js';
 import type { ColorGrading } from './grading.js';
 import type { FoliageWind, Wind } from './wind.js';
 import type { HeightFog } from './height-fog.js';
@@ -22,6 +23,7 @@ export * from './particles.js';
 export * from './wear.js';
 export * from './surface-detail.js';
 export * from './foliage-volume.js';
+export * from './impostor.js';
 export * from './parallax.js';
 export * from './sampling.js';
 export * from './grading.js';
@@ -379,6 +381,15 @@ export interface LitMaterialParameters {
      * none by default.
      */
     foliageVolume?: (Partial<FoliageVolume> & Pick<FoliageVolume, 'centre' | 'radii'>) | null;
+    /**
+     * An octahedral impostor (render-engine `OctahedralImpostor`, #388): the mesh is its card
+     * (`impostorCard`), drawn per object or instance facing the camera, showing the atlas's views
+     * blended (`baseColorTexture` the albedo and coverage, `normalMapTexture` the normals in the
+     * mesh's frame and the depth, `metallicRoughnessTexture` the translucency and roughness), cut out
+     * (an opaque or blended material at 0.5) and shaded at the surface the depth gives; its shadow
+     * faces the light. None by default.
+     */
+    impostor?: OctahedralImpostor | null;
 }
 /** Which plane a WaterMaterial's ripples and current live in (render-engine `FlowSpace`). */
 export type FlowSpace = 'world' | 'uv';
@@ -617,7 +628,9 @@ export declare class LitMaterial extends ShaderMaterial {
     readonly foliageVolume: ResolvedFoliageVolume['volume'];
     /** The resolved parallax mapping (#362), or null without a depth map. */
     readonly parallax: Readonly<ParallaxValues> | null;
-    constructor({ baseColor, alpha, metallic, perceptualRoughness, reflectance, emissive, baseColorTexture, baseColorChannel, emissiveTexture, emissiveChannel, metallicRoughnessTexture, metallicRoughnessChannel, normalMapTexture, normalMapSpace, normalMapChannel, occlusionTexture, occlusionChannel, depthMap, depthMapChannel, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset, alphaMode, alphaCutoff, doubleSided, backFaceNormals, unlit, wear, sampling, specularAntiAliasing, bakedOcclusion, instanceFade, wind, translucency, cardFade, detailNormal, moss, wetness, surfaceMaskTexture, surfaceMaskChannel, foliageVolume, }?: LitMaterialParameters);
+    /** The resolved impostor (#388), or null without one. */
+    readonly impostor: ResolvedImpostor['impostor'];
+    constructor({ baseColor, alpha, metallic, perceptualRoughness, reflectance, emissive, baseColorTexture, baseColorChannel, emissiveTexture, emissiveChannel, metallicRoughnessTexture, metallicRoughnessChannel, normalMapTexture, normalMapSpace, normalMapChannel, occlusionTexture, occlusionChannel, depthMap, depthMapChannel, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset, alphaMode, alphaCutoff, doubleSided, backFaceNormals, unlit, wear, sampling, specularAntiAliasing, bakedOcclusion, instanceFade, wind, translucency, cardFade, detailNormal, moss, wetness, surfaceMaskTexture, surfaceMaskChannel, foliageVolume, impostor, }?: LitMaterialParameters);
     /**
      * The LitMaterial for a material three's GLTFLoader made: `MeshStandardMaterial` (or
      * `MeshPhysicalMaterial`, whose extensions are dropped) or, for `KHR_materials_unlit`,

@@ -5,6 +5,8 @@
 // are checked against `kits/tests/fixtures/expected.json`.
 import { FOLIAGE_CARD_FADE, FOLIAGE_TRANSLUCENCY } from './index.js';
 import { MOSS_FOREST, WETNESS_SOAKED } from './surface-detail.js';
+import { impostorLayout } from './impostor.js';
+export { impostorLayout };
 /** asset-tooling's hardware tiers (`LOD_TIERS`), finest first. */
 export const LOD_TIERS = Object.freeze(['high', 'mid', 'low']);
 /** The LOD policy where a descriptor states none: `LOD_TIERS` at the 60° reference. */
@@ -117,6 +119,10 @@ export class Kit {
         const c = this.piece(key)?.crown;
         return Array.isArray(c?.center) && Array.isArray(c?.radii) ? { center: c.center, radii: c.radii } : null;
     }
+    /** `key`'s octahedral impostor's layout (its descriptor entry's `impostor`, #388), or null. */
+    impostor(key) {
+        return impostorLayout(this.piece(key)?.impostor);
+    }
     /** `key`'s mesh levels as the manifest ships them: default, lod1, …, impostor. */
     lodVariants(key) {
         const rank = (v) => (v === 'default' ? 0 : v === 'impostor' ? Infinity : /^lod\d+$/.test(v) ? Number(v.slice(3)) : null);
@@ -217,6 +223,7 @@ export function kitMaterialConventions(gltf, index) {
         normalMapChannel: channel(m.normalTexture),
         occlusionChannel: channel(m.occlusionTexture),
         emissiveChannel: channel(m.emissiveTexture),
+        impostor: impostorLayout(m.extras?.octahedralImpostor),
     };
 }
 // Presets (render-engine `StandardMaterial::{foliage_card, bark, baked_level}`, `FoliageWind::plant`):
@@ -268,6 +275,11 @@ export function bakedLevel(options, channel = 'uv0') {
  */
 export function foliage(options, { height, weights = 'attribute', crown = null }, barkTexture = null) {
     const wind = plantWind(height, weights);
+    if (options.impostor) {
+        // An octahedral impostor (#388): the crown, the cards' translucency and alpha to coverage,
+        // swaying whole on the main bend.
+        return { ...options, alphaMode: 'alphaToCoverage', translucency: FOLIAGE_TRANSLUCENCY, foliageVolume: crown, wind: { ...wind, branch: 0, flutter: 0 } };
+    }
     if (options.alphaMode === 'mask' || options.alphaMode === 'alphaToCoverage') {
         return { ...foliageCard(options, leafWind(wind)), foliageVolume: crown };
     }
