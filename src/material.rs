@@ -252,6 +252,17 @@ pub struct StandardMaterial {
     /// material (an opaque or blended one at 0.5) and shaded at the surface the depth gives. See
     /// [`crate::impostor`]. Not on water or skinned meshes.
     pub impostor: Option<crate::impostor::OctahedralImpostor>,
+    /// Blends a library of tiling layers by masks instead of reading the material's own maps (#393;
+    /// `None`, the default, shades as without): scatter-scale rock and ground from asset-tooling's
+    /// layered kits, without UVs or tangents. See [`crate::layered`]. The layers' textures take
+    /// the material's texture slots, so a layered material reads none of its own maps (base colour,
+    /// emissive, metallic-roughness, occlusion, normal map, wear, depth map) and no
+    /// [`Sampling`]; `base_color` and the vertex colour still tint it, `metallic` and
+    /// `reflectance` hold, its layers set the roughness. Detail normals (world-mapped by the base
+    /// layer's tile), moss and wetness (#314) apply on top; a `detail_normal` takes the slot of
+    /// the third overlay's normal map, which is then not read. Ignored on water materials and
+    /// impostors (#388).
+    pub layered: Option<crate::layered::LayeredSurface>,
 }
 
 /// The UV set a texture is read at (#337; Bevy `UvChannel`, glTF `textureInfo.texCoord`): so a
@@ -1393,6 +1404,7 @@ impl Default for StandardMaterial {
             surface_mask_channel: UvChannel::Uv0,
             foliage_volume: None,
             impostor: None,
+            layered: None,
         }
     }
 }
@@ -1411,6 +1423,7 @@ impl StandardMaterial {
     pub(crate) fn writes_depth_offset(&self) -> bool {
         self.parallax_depth_offset
             && self.depth_map.is_some()
+            && (self.layered.is_none() || self.impostor.is_some())
             && !matches!(self.alpha_mode, AlphaMode::Blend)
     }
 

@@ -23,6 +23,9 @@
 //!   distance and baked variants.
 //! - [`Loader`]: all of it in a [`World`](render_engine::world::World): textures uploaded once,
 //!   models, LOD models linked level to level, with shadow proxies from the hull.
+//! - [`layered`]: a layered kit's `surface` block and shared library into a
+//!   [`LayeredSurface`](render_engine::layered::LayeredSurface) (#393), `_SURFACE_MASK` into
+//!   [`MeshData::surface_mask`](render_engine::mesh::MeshData::surface_mask).
 //! - [`presets`] and [`surface`]: the treatments that need kit data (the trees' foliage and bark,
 //!   the descriptor's surface detail, the `surface-detail` set). Those that need none are plain
 //!   `StandardMaterial` constructors in the engine (`foliage_card`, `bark`, `baked_level`).
@@ -33,6 +36,7 @@
 mod error;
 mod files;
 mod kit;
+pub mod layered;
 mod load;
 pub mod lod;
 pub mod presets;

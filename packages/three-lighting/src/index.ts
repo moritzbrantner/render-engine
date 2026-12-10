@@ -71,6 +71,8 @@ import { resolveSurfaceDetail } from './surface-detail.js';
 import { resolveFoliageVolume } from './foliage-volume.js';
 import { impostorLayout, resolveImpostor } from './impostor.js';
 import { resolveParallax } from './parallax.js';
+import { resolveLayered } from './layered.js';
+import type { LayeredSurface, ResolvedLayered } from './layered.js';
 import { DEFAULT_COLOR_GRADING, gradingFlags, resolveColorGrading, whiteBalance } from './grading.js';
 import { resolveWind, windFrameFields, windMaterialFields } from './wind.js';
 import { heightFogFrameFields } from './height-fog.js';
@@ -142,6 +144,7 @@ export * from './surface-detail.js';
 export * from './foliage-volume.js';
 export * from './impostor.js';
 export * from './parallax.js';
+export * from './layered.js';
 export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
@@ -522,6 +525,14 @@ export interface LitMaterialParameters {
    * faces the light. None by default.
    */
   impostor?: OctahedralImpostor | null;
+  /**
+   * A layered surface (render-engine `LayeredSurface`, #393): a base layer and up to three overlays
+   * of tiling materials blended by masks (the geometry's `_surface_mask`, or `surfaceMaskTexture`),
+   * slope and aspect, read triplanar without UVs or tangents, darkened in the cavities. The
+   * material's own maps, sampling, wear and depth map are then not read; `baseColor` and the vertex
+   * colour tint it, its layers set the roughness. None by default.
+   */
+  layered?: LayeredSurface | null;
 }
 
 /** Which plane a WaterMaterial's ripples and current live in (render-engine `FlowSpace`). */
@@ -1321,6 +1332,8 @@ export class LitMaterial extends ShaderMaterial {
   declare readonly parallax: Readonly<ParallaxValues> | null;
   /** The resolved impostor (#388), or null without one. */
   declare readonly impostor: ResolvedImpostor['impostor'];
+  /** The layered surface (#393), or null without one. */
+  declare readonly layered: Readonly<LayeredSurface> | null;
 
   constructor({
     baseColor = [1, 1, 1],
@@ -1368,6 +1381,7 @@ export class LitMaterial extends ShaderMaterial {
     surfaceMaskChannel = 'uv0',
     foliageVolume = null,
     impostor = null,
+    layered = null,
   }: LitMaterialParameters = {}) {
     // An impostor always cuts out (#388).
     if (impostor && (alphaMode === 'opaque' || alphaMode === 'blend')) {
@@ -1376,6 +1390,8 @@ export class LitMaterial extends ShaderMaterial {
     }
     // Its normal map is in the mesh's frame.
     if (impostor) normalMapSpace = 'object';
+    // Its atlas takes the maps: no layered surface (#393) on an impostor, as render-engine.
+    if (impostor) layered = null;
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     if (!BACK_FACE_NORMALS.includes(backFaceNormals)) throw new Error(`unknown backFaceNormals ${backFaceNormals}`);
     if (!NORMAL_MAP_SPACES.includes(normalMapSpace)) throw new Error(`unknown normalMapSpace ${normalMapSpace}`);
@@ -1392,7 +1408,8 @@ export class LitMaterial extends ShaderMaterial {
       if (!UV_CHANNELS.includes(channel)) throw new Error(`unknown ${name.replace('Texture', 'Channel')} ${channel}`);
     }
     const plant = resolveWind(wind);
-    const textures: Partial<Record<LitTextureName, Texture | null>> = { baseColorTexture, emissiveTexture, metallicRoughnessTexture, normalMapTexture, occlusionTexture };
+    // A layered surface (#393) reads its layers in place of the material's own maps.
+    const textures: Partial<Record<LitTextureName, Texture | null>> = layered ? {} : { baseColorTexture, emissiveTexture, metallicRoughnessTexture, normalMapTexture, occlusionTexture };
     const defines: Record<string, unknown> = { ...NO_LOCAL_LIGHTS };
     for (const [name, define] of Object.entries(TEXTURE_DEFINES) as [LitTextureName, string][]) {
       if (textures[name]) defines[define] = '';
@@ -1409,14 +1426,14 @@ export class LitMaterial extends ShaderMaterial {
     if (doubleSided && backFaceNormals === 'keep') defines.LIT_BACK_FACE_KEEP = '';
     if (doubleSided && backFaceNormals === 'mirror') defines.LIT_BACK_FACE_MIRROR = '';
     // Object-space normal maps (render-engine `NormalMapSpace::Object`, #329).
-    if (normalMapTexture && normalMapSpace === 'object') defines.LIT_OBJECT_NORMAL_MAP = '';
+    if (textures.normalMapTexture && normalMapSpace === 'object') defines.LIT_OBJECT_NORMAL_MAP = '';
     if (unlit) defines.LIT_UNLIT = '';
     // Foliage wind (#273): the vertices move in Lighting.wind.
     if (plant) defines.LIT_WIND = '';
     if (plant?.weights === 'vertexColor') defines.LIT_WIND_VERTEX_COLOR = '';
     // From the geometry's `_wind` attribute (#312): the colour keeps tinting.
     if (plant?.weights === 'attribute') defines.LIT_WIND_ATTRIBUTE = '';
-    if (wear) {
+    if (wear && !layered) {
       if (!(wear.kind in WEAR_KINDS)) throw new Error(`unknown wear kind ${wear.kind}`);
       if (!wear.mask) throw new Error('wear needs its mask');
       defines.LIT_WEAR = '';
@@ -1445,11 +1462,15 @@ export class LitMaterial extends ShaderMaterial {
     // Detail normals, moss and wetness (#314); lit materials only.
     const surface = resolveSurfaceDetail(unlit ? {} : { detailNormal, moss, wetness, surfaceMaskTexture });
     Object.assign(defines, surface.defines);
-    if (surface.defines.LIT_SURFACE_MASK !== undefined && surfaceMaskChannel === 'uv1') defines.LIT_SURFACE_MASK_UV1 = '';
+    // A layered surface (#393), its layers and masks.
+    const layers: ResolvedLayered | null = layered ? resolveLayered(layered, surfaceMaskTexture) : null;
+    if (layers) Object.assign(defines, layers.defines);
+    const maskTexture = surface.defines.LIT_SURFACE_MASK !== undefined || layers?.defines.LIT_LAYERED_MASK_TEXTURE !== undefined;
+    if (maskTexture && surfaceMaskChannel === 'uv1') defines.LIT_SURFACE_MASK_UV1 = '';
     // Parallax mapping (#362), unlit materials too (Bevy parallaxes before it reads any texture).
     // Its pixel depth offset (#382) where the material writes depth.
     const depthOffset = parallaxDepthOffset && alphaMode !== 'blend';
-    const parallax = resolveParallax({ depthMap, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset: depthOffset });
+    const parallax = resolveParallax({ depthMap: layered ? null : depthMap, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset: depthOffset });
     Object.assign(defines, parallax.defines);
     if (parallax.parallax && depthMapChannel === 'uv1') defines.LIT_DEPTH_MAP_UV1 = '';
     if (Object.keys(defines).some((d) => d.endsWith('_UV1'))) defines.LIT_UV1 = '';
@@ -1459,7 +1480,7 @@ export class LitMaterial extends ShaderMaterial {
     // An octahedral impostor (#388): its card faces the camera and samples the atlas.
     const impostorAtlas = resolveImpostor(impostor, Boolean(normalMapTexture));
     Object.assign(defines, impostorAtlas.defines);
-    const sampled = resolveSampling(sampling);
+    const sampled = layered ? null : resolveSampling(sampling);
     if (sampled) Object.assign(defines, samplingDefines(sampled));
     const samplingUniforms = sampled
       ? (({ params, seed }: { params: number[][]; seed: number }) => ({
@@ -1506,6 +1527,7 @@ export class LitMaterial extends ShaderMaterial {
         ...crown.uniforms,
         ...parallax.uniforms,
         ...impostorAtlas.uniforms,
+        ...(layers?.uniforms ?? {}),
         ...frameUniforms(),
       },
       defines,
@@ -1525,6 +1547,7 @@ export class LitMaterial extends ShaderMaterial {
       color: [1, 1, 1, 1],
       instanceFade: [1],
       _wind: [0, 0, 0, 0],
+      _surface_mask: [0, 0, 0, 0],
       uv1: [UV1_ABSENT, 0],
     } as unknown as AttributeDefaults;
     this.isLitMaterial = true;
@@ -1536,10 +1559,10 @@ export class LitMaterial extends ShaderMaterial {
     this.normalMapSpace = normalMapSpace;
     // Each bound texture's UV set (#337).
     this.uvChannels = Object.freeze(
-      Object.fromEntries((Object.entries(channels) as [LitTextureName, UvChannel][]).filter(([name]) => (name === 'surfaceMaskTexture' ? surface.defines.LIT_SURFACE_MASK !== undefined : name === 'depthMap' ? parallax.parallax : textures[name]))),
+      Object.fromEntries((Object.entries(channels) as [LitTextureName, UvChannel][]).filter(([name]) => (name === 'surfaceMaskTexture' ? maskTexture : name === 'depthMap' ? parallax.parallax : textures[name]))),
     );
     this.unlit = unlit;
-    this.wearKind = wear ? wear.kind : null;
+    this.wearKind = wear && !layered ? wear.kind : null;
     this.sampling = sampled;
     this.specularAntiAliasing = specularAa;
     this.bakedOcclusion = baked && (baked.microShadowing || baked.specularOcclusion) ? baked : null;
@@ -1552,6 +1575,7 @@ export class LitMaterial extends ShaderMaterial {
     this.foliageVolume = crown.volume;
     this.parallax = parallax.parallax;
     this.impostor = impostorAtlas.impostor;
+    this.layered = layers?.surface ?? null;
   }
 
   /**

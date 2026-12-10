@@ -1,0 +1,46 @@
+{
+ "schemaVersion": 1,
+ "profile": "gltf-resources-v1",
+ "assets": [
+  {
+   "key": "fixture.kit.stone",
+   "variant": "default",
+   "path": "scenes/fixture.kit.stone/default.gltf",
+   "attachments": [
+    {
+     "name": "fixture-descriptor",
+     "mediaType": "application/json",
+     "path": "attachments/descriptor.json"
+    }
+   ],
+   "resources": [
+    {
+     "path": "resources/stone.bin"
+    }
+   ]
+  },
+  {
+   "key": "fixture.kit.surface-library",
+   "variant": "default",
+   "path": "scenes/fixture.kit.surface-library/default.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/library.bin"
+    },
+    {
+     "path": "resources/limestone.png"
+    },
+    {
+     "path": "resources/limestone-normal.png"
+    },
+    {
+     "path": "resources/moss.png"
+    },
+    {
+     "path": "resources/soil.png"
+    }
+   ]
+  }
+ ]
+}

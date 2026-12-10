@@ -5,6 +5,8 @@
 //! The kits' conventions, as asset-tooling writes them:
 //! - `_WIND` (VEC4, normalized `UNSIGNED_BYTE`, floats and shorts converted): the foliage wind's
 //!   branch weight, leaf flutter weight and phase ([`MeshData::wind`], render-engine #312);
+//! - `_SURFACE_MASK` (the same encoding): a layered piece's masks ([`MeshData::surface_mask`],
+//!   render-engine #393; see [`crate::layered`]);
 //! - `TEXCOORD_1` ([`MeshData::uvs_1`]) and each texture's `texCoord` (its `*_channel`, #337);
 //! - a material's `extras.normalMapSpace: "object"`: a normal map baked in object space, which
 //!   needs no tangents ([`StandardMaterial::baked_level`], #329, asset-tooling#1024);
@@ -220,7 +222,11 @@ fn read_primitive(
             .collect();
     }
     if let Some(wind) = primitive.get(&gltf::Semantic::Extras("WIND".into())) {
-        mesh.wind = read_wind(wind, buffers).map_err(|e| Error::new(path, e))?;
+        mesh.wind = read_unorm4("_WIND", wind, buffers).map_err(|e| Error::new(path, e))?;
+    }
+    if let Some(mask) = primitive.get(&gltf::Semantic::Extras("SURFACE_MASK".into())) {
+        mesh.surface_mask =
+            read_unorm4("_SURFACE_MASK", mask, buffers).map_err(|e| Error::new(path, e))?;
     }
     mesh.indices = reader.read_indices().map_or_else(
         || (0..mesh.positions.len() as u32).collect(),
@@ -285,16 +291,20 @@ pub fn impostor(layout: &Json, local: Mat4) -> Option<OctahedralImpostor> {
     Some(out)
 }
 
-/// glTF `_WIND`: the branch weight, the leaf flutter weight, a phase and a spare value per
-/// vertex, as asset-tooling's tree kits write them (VEC4 of normalized `UNSIGNED_BYTE`); floats
-/// and normalized shorts are converted.
-fn read_wind(accessor: gltf::Accessor, buffers: &[Vec<u8>]) -> Result<Vec<[u8; 4]>, String> {
+/// A VEC4 of normalized `UNSIGNED_BYTE` per vertex, as asset-tooling writes `_WIND` (the branch
+/// weight, the leaf flutter weight, a phase and a spare value) and `_SURFACE_MASK` (a layered
+/// piece's masks); floats and normalized shorts are converted.
+fn read_unorm4(
+    name: &str,
+    accessor: gltf::Accessor,
+    buffers: &[Vec<u8>],
+) -> Result<Vec<[u8; 4]>, String> {
     use gltf::accessor::{DataType, Dimensions, Iter};
     if accessor.dimensions() != Dimensions::Vec4 {
-        return Err("_WIND is not a VEC4".into());
+        return Err(format!("{name} is not a VEC4"));
     }
     let data = |b: gltf::Buffer| buffers.get(b.index()).map(Vec::as_slice);
-    let missing = || "_WIND has no data".to_owned();
+    let missing = || format!("{name} has no data");
     Ok(match accessor.data_type() {
         DataType::U8 => Iter::<[u8; 4]>::new(accessor, data)
             .ok_or_else(missing)?
@@ -307,7 +317,7 @@ fn read_wind(accessor: gltf::Accessor, buffers: &[Vec<u8>]) -> Result<Vec<[u8; 4
             .ok_or_else(missing)?
             .map(|w| w.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8))
             .collect(),
-        other => return Err(format!("_WIND as {other:?}")),
+        other => return Err(format!("{name} as {other:?}")),
     })
 }
 

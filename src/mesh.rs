@@ -41,6 +41,11 @@ pub struct MeshData {
     /// leaf flutter weight and a phase (0 to 1, as 0 to 255), and a spare byte. Empty reads as
     /// zeros: the plant moves on its main bend alone.
     pub wind: Vec<[u8; 4]>,
+    /// `_SURFACE_MASK` (#393; VEC4, UNSIGNED_BYTE, normalized): a layered surface's masks
+    /// ([`LayerMasks::Attribute`](crate::layered::LayerMasks::Attribute)), asset-tooling's R soil,
+    /// G moss, B grass, A cavity. It takes the bytes `wind` takes on the GPU, so a mesh has one or
+    /// the other, never both. Empty reads as zeros: the base layer alone.
+    pub surface_mask: Vec<[u8; 4]>,
     pub indices: Vec<u32>,
 }
 

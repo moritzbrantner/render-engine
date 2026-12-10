@@ -343,6 +343,7 @@ impl Assets {
                         .unwrap_or_default(),
                     // The props carry no foliage wind weights (`_WIND`, #312).
                     wind: Vec::new(),
+                    surface_mask: Vec::new(),
                     indices: r.read_indices().expect("indexed").into_u32().collect(),
                 };
                 let m = prim.material();

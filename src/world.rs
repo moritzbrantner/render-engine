@@ -354,6 +354,9 @@ pub(crate) mod flags {
     /// An [`OctahedralImpostor`](crate::impostor::OctahedralImpostor) (#388):
     /// `MaterialUniform::impostor`, `impostor_grid`.
     pub const IMPOSTOR: u32 = 1 << 30;
+    /// A [`LayeredSurface`](crate::layered::LayeredSurface) (#393): `MaterialUniform::layered_*`;
+    /// its layers' textures in the texture slots, none of the texture flags set.
+    pub const LAYERED: u32 = 1 << 31;
 }
 
 /// Texture slots a lit material's bind group holds (base colour, emissive, metallic-roughness,
@@ -374,6 +377,11 @@ fn uv_channel_bits(m: &StandardMaterial, lit: bool) -> u32 {
     let bit = |texture: Option<TextureId>, channel: UvChannel, slot: u32| {
         u32::from(texture.is_some() && channel == UvChannel::Uv1) << slot
     };
+    if lit && m.layered.is_some() && m.impostor.is_none() {
+        // A layered surface's (#393) slots hold its layers, which are projected: only the mask
+        // texture is read at a UV set.
+        return bit(m.surface_mask_texture, m.surface_mask_channel, 7);
+    }
     bit(m.base_color_texture, m.base_color_channel, 0)
         | bit(m.emissive_texture, m.emissive_channel, 1)
         | bit(
@@ -551,6 +559,20 @@ struct MaterialUniform {
     /// layout, the depth range (m; zero without a normal map, which holds the depth).
     impostor: Vec4,
     impostor_grid: Vec4,
+    /// The [`LayeredSurface`](crate::layered::LayeredSurface) (#393; zero without,
+    /// `crate::layered::uniform`): the mode bits and mask channels; per layer 1 / metres per
+    /// tile, roughness and normal strength; per overlay its cover (threshold start and width,
+    /// amount), its slope and aspect terms and its aspect direction; the cavity colour and
+    /// strength; the triplanar sharpness and skip.
+    layered_mode: [u32; 4],
+    layered_tiles: Vec4,
+    layered_roughness: Vec4,
+    layered_normal: Vec4,
+    layered_cover: [Vec4; 3],
+    layered_terms: [Vec4; 3],
+    layered_aspect: [Vec4; 3],
+    layered_cavity: Vec4,
+    layered_projection: Vec4,
 }
 
 /// The reflectance that gives water's F0: (1.333 − 1)² / (1.333 + 1)² ≈ 0.02 = 0.16 · r².
@@ -1812,53 +1834,96 @@ impl World {
         water: Option<&WaterMaterial>,
     ) -> (MaterialUniform, [&GpuTexture; MATERIAL_TEXTURES]) {
         let mut f = 0;
-        let mut slot = |texture: Option<TextureId>, flag: u32| match texture {
-            Some(id) => {
-                f |= flag;
-                self.textures
-                    .get(id.0)
-                    .expect("material uses a removed texture")
-            }
+        let gpu_texture = |texture: Option<TextureId>| match texture {
+            Some(id) => self
+                .textures
+                .get(id.0)
+                .expect("material uses a removed texture"),
             None => &self.white,
         };
-        let textures = [
-            slot(m.base_color_texture, flags::BASE_COLOR_TEXTURE),
-            slot(m.emissive_texture, flags::EMISSIVE_TEXTURE),
-            slot(
-                m.metallic_roughness_texture,
-                flags::METALLIC_ROUGHNESS_TEXTURE,
-            ),
-            slot(m.occlusion_texture, flags::OCCLUSION_TEXTURE),
-            slot(m.normal_map_texture, flags::NORMAL_MAP),
-            slot(m.wear.map(|w| w.mask), flags::WEAR),
-            // Lit materials only (#314): a water material's group holds the slots before these.
-            slot(
-                m.detail_normal
-                    .filter(|d| water.is_none() && d.strength > 0.0)
-                    .map(|d| d.texture),
-                flags::DETAIL_NORMAL,
-            ),
-            slot(m.surface_mask_texture.filter(|_| water.is_none()), 0),
-            // Parallax mapping (#362): lit materials only.
-            slot(m.depth_map.filter(|_| water.is_none()), flags::DEPTH_MAP),
-        ];
+        // A layered surface (#393): its layers' textures take the slots, the detail normal the
+        // third overlay's normal map's. Not on an impostor (#388), whose atlas needs them.
+        let layered = m
+            .layered
+            .filter(|_| water.is_none() && m.impostor.is_none());
+        let layered_detail = m.detail_normal.filter(|d| d.strength > 0.0);
+        let textures = if let Some(l) = layered {
+            f |= flags::LAYERED;
+            let [_, o1, o2, o3] = l.layers();
+            let third_normal = match layered_detail {
+                Some(d) => {
+                    f |= flags::DETAIL_NORMAL;
+                    Some(d.texture)
+                }
+                None => o3.and_then(|l| l.normal),
+            };
+            [
+                gpu_texture(Some(l.base.color)),
+                gpu_texture(o1.map(|l| l.color)),
+                gpu_texture(o1.and_then(|l| l.normal)),
+                gpu_texture(o2.map(|l| l.color)),
+                gpu_texture(l.base.normal),
+                gpu_texture(o2.and_then(|l| l.normal)),
+                gpu_texture(third_normal),
+                gpu_texture(m.surface_mask_texture),
+                gpu_texture(o3.map(|l| l.color)),
+            ]
+        } else {
+            let mut slot = |texture: Option<TextureId>, flag: u32| {
+                if texture.is_some() {
+                    f |= flag;
+                }
+                gpu_texture(texture)
+            };
+            [
+                slot(m.base_color_texture, flags::BASE_COLOR_TEXTURE),
+                slot(m.emissive_texture, flags::EMISSIVE_TEXTURE),
+                slot(
+                    m.metallic_roughness_texture,
+                    flags::METALLIC_ROUGHNESS_TEXTURE,
+                ),
+                slot(m.occlusion_texture, flags::OCCLUSION_TEXTURE),
+                slot(m.normal_map_texture, flags::NORMAL_MAP),
+                slot(m.wear.map(|w| w.mask), flags::WEAR),
+                // Lit materials only (#314): a water material's group holds the slots before these.
+                slot(
+                    m.detail_normal
+                        .filter(|d| water.is_none() && d.strength > 0.0)
+                        .map(|d| d.texture),
+                    flags::DETAIL_NORMAL,
+                ),
+                slot(m.surface_mask_texture.filter(|_| water.is_none()), 0),
+                // Parallax mapping (#362): lit materials only.
+                slot(m.depth_map.filter(|_| water.is_none()), flags::DEPTH_MAP),
+            ]
+        };
         if m.double_sided {
             f |= flags::DOUBLE_SIDED;
             if water.is_none() {
                 f |= m.back_face_normals.index() << flags::BACK_FACE_SHIFT;
             }
         }
-        if let Some(w) = m.wear {
+        if let Some(w) = m.wear.filter(|_| layered.is_none()) {
             f |= w.kind.index() << flags::WEAR_KIND_SHIFT;
         }
         if m.unlit {
             f |= flags::UNLIT;
         }
-        let (sampling_mode, mut sampling) = match m.sampling.filter(|s| !s.is_plain()) {
-            Some(s) if water.is_none() => {
+        let (sampling_mode, mut sampling) = match (m.sampling.filter(|s| !s.is_plain()), layered) {
+            (Some(s), None) if water.is_none() => {
                 f |= flags::SAMPLING;
                 sampling_uniform(&s)
             }
+            // A layered surface's detail normal (#314) is world-mapped by the base layer's tile
+            // through the layers' projections (`detail_slope`), without the sampling flag.
+            (_, Some(l)) => sampling_uniform(&crate::material::Sampling {
+                mapping: crate::material::Mapping::Triplanar {
+                    metres_per_tile: l.base.metres_per_tile,
+                    sharpness: l.sharpness,
+                    skip_below: l.skip_below,
+                },
+                ..Default::default()
+            }),
             _ => ([0; 4], [Vec4::ZERO; 3]),
         };
         let wind = m.wind.filter(|_| water.is_none());
@@ -1959,6 +2024,9 @@ impl World {
         if volume.is_some() {
             f |= flags::FOLIAGE_VOLUME;
         }
+        let layered_uniform = layered.map_or_else(Default::default, |l| {
+            crate::layered::uniform(&l, layered_detail.is_none())
+        });
         let uniform = MaterialUniform {
             base_color: m.base_color,
             emissive: m.emissive.extend(1.0),
@@ -2121,6 +2189,15 @@ impl World {
                     depth.y,
                 )
             }),
+            layered_mode: layered_uniform.mode,
+            layered_tiles: layered_uniform.tiles,
+            layered_roughness: layered_uniform.roughness,
+            layered_normal: layered_uniform.normal_strength,
+            layered_cover: layered_uniform.cover,
+            layered_terms: layered_uniform.terms,
+            layered_aspect: layered_uniform.aspect,
+            layered_cavity: layered_uniform.cavity,
+            layered_projection: layered_uniform.projection,
         };
         (uniform, textures)
     }
@@ -2232,6 +2309,7 @@ impl Streams {
             ("tangents", mesh.tangents.len()),
             ("colors", mesh.colors.len()),
             ("wind", mesh.wind.len()),
+            ("surface_mask", mesh.surface_mask.len()),
             ("joints", mesh.joints.len()),
         ] {
             assert!(
@@ -2239,6 +2317,11 @@ impl Streams {
                 "mesh {name}: {len} values for {n} positions"
             );
         }
+        // The surface masks (#393) take the wind weights' bytes.
+        assert!(
+            mesh.wind.is_empty() || mesh.surface_mask.is_empty(),
+            "mesh has both wind weights and surface masks: they share a stream"
+        );
         let skinned = !mesh.joints.is_empty();
         assert_eq!(
             mesh.weights.len(),
@@ -2251,7 +2334,12 @@ impl Streams {
                     uv: mesh.uvs.get(i).map_or([0.0; 2], |v| v.to_array()),
                     tangent: mesh.tangents.get(i).map_or([0.0; 4], |v| v.to_array()),
                     color: mesh.colors.get(i).map_or([1.0; 4], |v| v.to_array()),
-                    wind: mesh.wind.get(i).copied().unwrap_or_default(),
+                    wind: mesh
+                        .wind
+                        .get(i)
+                        .or(mesh.surface_mask.get(i))
+                        .copied()
+                        .unwrap_or_default(),
                 })
                 .collect(),
             skin: skinned.then(|| {
