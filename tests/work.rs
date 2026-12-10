@@ -505,8 +505,8 @@ fn retained_culling_grows_with_cells_and_edges_not_instances_times_views() {
     }
 }
 
-/// `set_material` rebuilds a material only when its textures change, including a texture
-/// handle that was removed and reused by a new upload; otherwise it writes the uniform alone.
+/// `set_material` rebuilds a material only when its textures change, never for a removed
+/// texture's old handle whose slot a new upload took; otherwise it writes the uniform alone.
 #[test]
 fn set_material_rebuilds_only_for_new_textures() {
     let mut f = Fixture::new();
@@ -533,14 +533,18 @@ fn set_material_rebuilds_only_for_new_textures() {
     assert_eq!(set(&mut f, &material), (0, 1), "a texture added");
     material.emissive = Vec3::ONE;
     assert_eq!(set(&mut f, &material), (1, 0), "same texture");
+    // A removed texture's slot is reused under a new handle (#397): the material keeps the
+    // texture it binds through the old one, and only the new handle rebinds it.
     f.world.remove_texture(first);
     let second = f.world.add_texture(&texel);
-    assert_eq!(second, first, "the handle is reused");
+    assert_ne!(second, first, "a removed handle is never handed out again");
     assert_eq!(
         set(&mut f, &material),
-        (0, 1),
-        "a new texture behind the handle"
+        (1, 0),
+        "the old handle still names the texture the material keeps"
     );
+    material.base_color_texture = Some(second);
+    assert_eq!(set(&mut f, &material), (0, 1), "the new texture");
 }
 
 /// What `Renderer::encode` records (#221), counted by the `EncodeWork` it returns: draws of

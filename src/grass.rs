@@ -1267,6 +1267,8 @@ pub(crate) struct GrassStore {
     /// The scatter species (#368).
     pub scatter: ScatterStore,
     tiles: Vec<Option<TileMeta>>,
+    /// Per tile slot, the generation of its current (or next) tile: its handle's (#397).
+    generations: Vec<u32>,
     free: Vec<u32>,
     /// Each slot's words in `data` (first, count), and the free runs between them, by start.
     ranges: Vec<(usize, usize)>,
@@ -1286,6 +1288,7 @@ impl GrassStore {
             species_buffer: None,
             scatter: ScatterStore::default(),
             tiles: Vec::new(),
+            generations: Vec::new(),
             free: Vec::new(),
             ranges: Vec::new(),
             free_ranges: Vec::new(),
@@ -1338,11 +1341,12 @@ impl GrassStore {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         tile: &GrassTile,
-    ) -> u32 {
+    ) -> (u32, u32) {
         tile.validate();
         let n = tile.samples;
         let slot = self.free.pop().unwrap_or_else(|| {
             self.tiles.push(None);
+            self.generations.push(0);
             self.ranges.push((0, 0));
             (self.tiles.len() - 1) as u32
         });
@@ -1389,14 +1393,19 @@ impl GrassStore {
             parts: tile.parts(),
         });
         self.upload(device, queue, slot, first, words);
-        slot
+        (slot, self.generations[slot as usize])
     }
 
-    pub fn remove_tile(&mut self, slot: u32) {
+    /// Removes the tile in `slot` if it is still the one of `generation`.
+    pub fn remove_tile(&mut self, slot: u32, generation: u32) {
+        if self.generations.get(slot as usize) != Some(&generation) {
+            return;
+        }
         if let Some(t) = self.tiles.get_mut(slot as usize)
             && t.take().is_some()
         {
             self.free.push(slot);
+            self.generations[slot as usize] = generation.wrapping_add(1);
             let range = std::mem::take(&mut self.ranges[slot as usize]);
             self.release(range);
         }
