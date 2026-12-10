@@ -420,6 +420,32 @@ nothing is uploaded again unless the consumer asks for it:
 - `remove_mesh`, `remove_texture` and `remove_material` free a handle. A removed texture stays
   alive for as long as a material still uses it.
 
+### Handles and texture ownership (#397)
+
+Every handle (`MeshId`, `TextureId`, `MaterialId`, `SkinId`, `EmitterId`, `InstanceId`,
+`GrassTileId`) holds a slot and the generation that filled it. A removed slot is reused under the
+next generation, so a removed handle is never handed out again and never names a newer item:
+using it panics like any removed handle, and removing it again does nothing. Handles are opaque;
+compare them for equality only.
+
+A material binds its textures when it is added or set and keeps them, with their samplers,
+whatever happens to their handles afterwards:
+
+- `remove_texture` frees the handle; the GPU texture lives on in the materials that bind it and
+  goes with the last of them (removed, or set to other textures).
+- `set_texture_anisotropy` rebinds every material whose bound textures change sampler, removed
+  textures included; the others are not touched.
+- `set_material` with the removed texture's old handle keeps what the material already binds
+  through it (a tint every frame stays a uniform write). A removed handle the material does not
+  bind, in `add_material` or `set_material`, panics; nothing is ever rebound to whatever took
+  the slot.
+- Emitters and overlay images name their texture per frame: `add_emitter` and `set_emitter`
+  panic on a removed texture, and a frame that draws one panics. Stop using a texture there
+  before removing it.
+
+Before #397 a removed handle was handed out again by the next upload, and a material edited
+with it rebound to the new texture. Consumers that relied on that pass the new handle instead.
+
 The `Material` fields used today map as follows:
 
 | Today | `StandardMaterial` |
@@ -701,7 +727,7 @@ every frame.
   slot. `tests/retained_instances.rs` checks the image is the one of listing them first,
   bit for bit, also under `Culling::GpuIndirect`.
 - **Lifetimes.** A retained instance's mesh, material and skin must outlive it; `prepare` panics
-  on a removed one, as for a listed instance. A removed instance's handle may be reused.
+  on a removed one, as for a listed instance. A removed instance's slot may be reused, never its handle ([Handles and texture ownership](#handles-and-texture-ownership-397)).
 - **Cost.** On Greyhaven Vale in the mmorpg native client (`outpost_frame_time`, its scenery
   batches and trees retained in a local trial, about 616 units and props still listed; RTX 3060 Ti,
   Ryzen 7 5700X, three runs), `prepare` falls from 2.98–3.28 to 1.29–1.54 ms on the four views,

@@ -23,35 +23,45 @@ use crate::{
 };
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3, Vec4};
+use std::sync::Arc;
 use wgpu::util::DeviceExt;
+
+/// A slot of a [`World`]'s storage and the generation that filled it: what every handle holds
+/// (#397). Removing an item frees its slot for the next one, which gets the next generation, so
+/// an old handle never names the newer item: using it panics like any removed handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Key {
+    index: u32,
+    generation: u32,
+}
 
 /// A mesh in a [`World`]; valid until [`World::remove_mesh`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct MeshId(u32);
+pub struct MeshId(Key);
 
 /// A texture in a [`World`]; valid until [`World::remove_texture`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TextureId(u32);
+pub struct TextureId(Key);
 
 /// A material in a [`World`]; valid until [`World::remove_material`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct MaterialId(u32);
+pub struct MaterialId(Key);
 
 /// A particle emitter in a [`World`]; valid until [`World::remove_emitter`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct EmitterId(u32);
+pub struct EmitterId(Key);
 
 /// A joint palette in a [`World`]; valid until [`World::remove_skin`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SkinId(u32);
+pub struct SkinId(Key);
 
 /// A grass tile in a [`World`] (#298); its blades grow until [`World::remove_grass_tile`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct GrassTileId(u32);
+pub struct GrassTileId(Key);
 
 /// A retained instance in a [`World`]; drawn every frame until [`World::remove_instance`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct InstanceId(u32);
+pub struct InstanceId(Key);
 
 /// One drawn copy of a mesh: listed for one frame, or retained in a [`World`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -637,17 +647,38 @@ pub(crate) struct GpuMesh {
     pub changed: u64,
 }
 
-struct GpuTexture {
-    /// Unique per upload (a [`World`] tick; 0 for the white fallback), so a material can tell
-    /// whether a reused [`TextureId`] still names the texture its bind group holds.
+/// An uploaded texture's image, shared by the world's entry for it and every material binding
+/// it: removing the texture's handle leaves the materials still using it their image (#397).
+struct TextureImage {
+    /// Unique per upload (a [`World`] tick; 0 for the white fallback).
     serial: u64,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     /// What it was uploaded with, for [`World::set_texture_anisotropy`].
     desc: Sampler,
+}
+
+/// A texture as a bind group holds it: its image and a sampler at an anisotropy level. A
+/// material keeps its own copies, so it never resolves a handle again after it was built or
+/// edited.
+#[derive(Clone)]
+struct BoundTexture {
+    /// The handle it was bound through; `None` for the white fallback.
+    id: Option<TextureId>,
+    image: Arc<TextureImage>,
     /// The anisotropy `sampler` was created with.
     anisotropy: u16,
     sampler: wgpu::Sampler,
+}
+
+impl BoundTexture {
+    fn serial(&self) -> u64 {
+        self.image.serial
+    }
+}
+
+struct GpuTexture {
+    bound: BoundTexture,
     /// The texture and its sampler for the particle pass, built once with the texture rather
     /// than per emitter and frame (#85).
     particle: wgpu::BindGroup,
@@ -662,51 +693,123 @@ pub(crate) struct GpuMaterial {
     /// The uniform the bind group holds; `set_material` writes it in place while the
     /// textures stay the same.
     uniform: wgpu::Buffer,
-    /// [`GpuTexture::serial`] of each texture slot the bind group holds.
-    textures: [u64; MATERIAL_TEXTURES],
+    /// The textures the bind group holds, in binding order: removed textures stay alive here
+    /// for as long as the material binds them.
+    textures: [BoundTexture; MATERIAL_TEXTURES],
     /// The [`World`] tick of its last build or rewrite, like [`GpuMesh::changed`].
     pub changed: u64,
 }
 
-/// Slot storage with stable indices; removed slots are reused.
+/// Slot storage with stable, dense indices; removed slots are reused under a new generation
+/// ([`Key`]), so lookups by an old key find nothing.
 struct Slots<T> {
-    items: Vec<Option<T>>,
+    /// Per slot, the generation of its current (or next) item, and the item.
+    slots: Vec<(u32, Option<T>)>,
     free: Vec<u32>,
 }
 
 impl<T> Slots<T> {
     fn new() -> Self {
         Self {
-            items: Vec::new(),
+            slots: Vec::new(),
             free: Vec::new(),
         }
     }
 
-    fn insert(&mut self, item: T) -> u32 {
-        if let Some(i) = self.free.pop() {
-            self.items[i as usize] = Some(item);
+    fn insert(&mut self, item: T) -> Key {
+        let index = if let Some(i) = self.free.pop() {
+            self.slots[i as usize].1 = Some(item);
             i
         } else {
-            self.items.push(Some(item));
-            (self.items.len() - 1) as u32
+            self.slots.push((0, Some(item)));
+            (self.slots.len() - 1) as u32
+        };
+        Key {
+            index,
+            generation: self.slots[index as usize].0,
         }
     }
 
-    fn remove(&mut self, i: u32) -> Option<T> {
-        let item = self.items.get_mut(i as usize)?.take();
-        if item.is_some() {
-            self.free.push(i);
+    fn remove(&mut self, key: Key) -> Option<T> {
+        let (generation, item) = self.slots.get_mut(key.index as usize)?;
+        if *generation != key.generation || item.is_none() {
+            return None;
         }
-        item
+        *generation = generation.wrapping_add(1);
+        self.free.push(key.index);
+        item.take()
     }
 
-    fn get(&self, i: u32) -> Option<&T> {
-        self.items.get(i as usize)?.as_ref()
+    fn get(&self, key: Key) -> Option<&T> {
+        match self.slots.get(key.index as usize)? {
+            (generation, Some(item)) if *generation == key.generation => Some(item),
+            _ => None,
+        }
+    }
+
+    fn get_mut(&mut self, key: Key) -> Option<&mut T> {
+        match self.slots.get_mut(key.index as usize)? {
+            (generation, Some(item)) if *generation == key.generation => Some(item),
+            _ => None,
+        }
+    }
+
+    /// The item in slot `index`, whatever its generation.
+    fn at(&self, index: u32) -> Option<&T> {
+        self.slots.get(index as usize)?.1.as_ref()
+    }
+
+    /// Slots, the empty ones included.
+    fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Every slot's item, `None` where removed.
+    fn slots(&self) -> impl Iterator<Item = Option<&T>> {
+        self.slots.iter().map(|(_, t)| t.as_ref())
+    }
+
+    /// Every item.
+    fn values(&self) -> impl Iterator<Item = &T> {
+        self.slots().flatten()
+    }
+
+    fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.slots.iter_mut().filter_map(|(_, t)| t.as_mut())
+    }
+
+    /// `(key, item)` of every item.
+    fn iter(&self) -> impl Iterator<Item = (Key, &T)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (generation, t))| {
+                let key = Key {
+                    index: i as u32,
+                    generation: *generation,
+                };
+                Some((key, t.as_ref()?))
+            })
+    }
+
+    /// `(key, item)` of every item, mutably.
+    fn iter_mut(&mut self) -> impl Iterator<Item = (Key, &mut T)> {
+        self.slots
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(i, (generation, t))| {
+                let key = Key {
+                    index: i as u32,
+                    generation: *generation,
+                };
+                Some((key, t.as_mut()?))
+            })
     }
 }
 
-/// Meshes, textures and materials on one device. Handles stay valid until removed; removing a
-/// texture that a material still uses keeps it alive for that material.
+/// Meshes, textures and materials on one device. Handles stay valid until removed and are never
+/// handed out again; removing a texture that a material still binds keeps it alive, and
+/// bound, for that material (#397).
 pub struct World {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -815,6 +918,7 @@ impl World {
                 sampler: Default::default(),
             },
             1,
+            0,
         );
         Self {
             material_layout: renderer.material_layout().clone(),
@@ -867,7 +971,7 @@ impl World {
     /// costs no instance upload per frame. Its mesh, material and skin must outlive it.
     pub fn add_instance(&mut self, instance: Instance) -> InstanceId {
         let slot = self.instances.insert(instance);
-        self.stamp_instance(slot);
+        self.stamp_instance(slot.index);
         InstanceId(slot)
     }
 
@@ -875,12 +979,13 @@ impl World {
     /// [`Renderer::prepare`] draws the new value. Setting the value it already has costs
     /// nothing.
     pub fn set_instance(&mut self, id: InstanceId, instance: Instance) {
-        let slot = self.instances.items[id.0 as usize]
-            .as_mut()
+        let slot = self
+            .instances
+            .get_mut(id.0)
             .expect("set_instance on a removed instance");
         if *slot != instance {
             *slot = instance;
-            self.stamp_instance(id.0);
+            self.stamp_instance(id.0.index);
         }
     }
 
@@ -892,10 +997,10 @@ impl World {
             .expect("instance() of a removed instance")
     }
 
-    /// Stops drawing a retained instance; its handle may be reused.
+    /// Stops drawing a retained instance; its slot may be reused, never its handle.
     pub fn remove_instance(&mut self, id: InstanceId) {
         if self.instances.remove(id.0).is_some() {
-            self.stamp_instance(id.0);
+            self.stamp_instance(id.0.index);
         }
     }
 
@@ -912,20 +1017,18 @@ impl World {
     /// Every retained-instance slot (`None` where removed) with the tick of its last edit.
     pub(crate) fn instance_slots(&self) -> impl Iterator<Item = (Option<&Instance>, u64)> {
         self.instances
-            .items
-            .iter()
-            .map(Option::as_ref)
+            .slots()
             .zip(self.instance_ticks.iter().copied())
     }
 
     /// The retained instance in `slot`.
     pub(crate) fn instance_at(&self, slot: u32) -> Option<&Instance> {
-        self.instances.get(slot)
+        self.instances.at(slot)
     }
 
     /// Retained-instance slots, the removed ones included.
     pub(crate) fn instance_slot_count(&self) -> usize {
-        self.instances.items.len()
+        self.instances.len()
     }
 
     /// Tells this world apart from every other one.
@@ -977,13 +1080,11 @@ impl World {
             }
             self.mesh_pool.free(at, vertices, indices);
             let gpu = self.gpu_mesh(mesh);
-            self.meshes.items[id.0 as usize] = Some(gpu);
+            *self.meshes.get_mut(id.0).expect("checked above") = gpu;
             return;
         }
         let changed = self.touch_content();
-        let slot = self.meshes.items[id.0 as usize]
-            .as_mut()
-            .expect("checked above");
+        let slot = self.meshes.get_mut(id.0).expect("checked above");
         slot.changed = changed;
         if let Some(table) = slot.clusters.take() {
             self.cut_tables.remove(&table.rows);
@@ -1004,8 +1105,9 @@ impl World {
     /// first upload).
     pub fn set_mesh_positions_normals(&mut self, id: MeshId, positions: &[Vec3], normals: &[Vec3]) {
         let changed = self.touch_content();
-        let slot = self.meshes.items[id.0 as usize]
-            .as_mut()
+        let slot = self
+            .meshes
+            .get_mut(id.0)
             .expect("set_mesh_positions_normals on a removed mesh");
         assert!(
             slot.compact.is_none(),
@@ -1170,8 +1272,12 @@ impl World {
     }
 
     pub fn remove_mesh(&mut self, mesh: MeshId) {
+        // An old handle removes nothing, least of all the links of the slot's newer mesh.
+        if self.meshes.get(mesh.0).is_none() {
+            return;
+        }
         // Its links go with it, from it and to it, so a reused slot starts without any.
-        if let Some(link) = self.coarser.get_mut(mesh.0 as usize) {
+        if let Some(link) = self.coarser.get_mut(mesh.0.index as usize) {
             *link = None;
         }
         for link in &mut self.coarser {
@@ -1204,7 +1310,7 @@ impl World {
             assert!(self.meshes.get(c.0).is_some(), "a removed coarser level");
             assert_ne!(c, mesh, "a mesh is not its own coarser level");
         }
-        let i = mesh.0 as usize;
+        let i = mesh.0.index as usize;
         if self.coarser.len() <= i {
             self.coarser.resize(i + 1, None);
         }
@@ -1217,7 +1323,7 @@ impl World {
     pub(crate) fn coarser_level(&self, mesh: MeshId, levels: u32) -> Option<MeshId> {
         let mut at = mesh;
         for _ in 0..levels {
-            match self.coarser.get(at.0 as usize).copied().flatten() {
+            match self.coarser.get(at.0.index as usize).copied().flatten() {
                 None => break,
                 Some(CoarserLevel::Dropped) => return None,
                 Some(CoarserLevel::Mesh(next)) => {
@@ -1256,8 +1362,9 @@ impl World {
     /// A skin's next pose: the whole palette, uploaded by the next [`Renderer::prepare`] that
     /// draws it.
     pub fn set_skin(&mut self, id: SkinId, joints: &[Mat4]) {
-        let palette = self.skins.items[id.0 as usize]
-            .as_mut()
+        let palette = self
+            .skins
+            .get_mut(id.0)
             .expect("set_skin on a removed skin");
         palette.clear();
         palette.extend_from_slice(joints);
@@ -1275,15 +1382,18 @@ impl World {
     pub fn add_texture(&mut self, texture: &TextureData) -> TextureId {
         self.work.texture_uploads += 1;
         self.work.upload_bytes += texture.levels.iter().map(|l| l.len() as u64).sum::<u64>();
-        let mut gpu = upload_texture(
+        let serial = self.next_tick();
+        let gpu = upload_texture(
             &self.device,
             &self.queue,
             &self.particle_layout,
             texture,
             self.texture_anisotropy,
+            serial,
         );
-        gpu.serial = self.next_tick();
-        TextureId(self.textures.insert(gpu))
+        let id = TextureId(self.textures.insert(gpu));
+        self.textures.get_mut(id.0).expect("just added").bound.id = Some(id);
+        id
     }
 
     /// The anisotropic filtering level (#262) of every texture whose
@@ -1292,40 +1402,56 @@ impl World {
     /// from the next frame, those added later at once; samplers whose level changes are created
     /// again and the materials using them bind them again (no texel uploads). A quality profile
     /// sets it ([`ResolvedQuality::apply_textures`](crate::quality::ResolvedQuality::apply_textures)).
+    /// Removed textures a material still binds follow it too: the material rebinds its own
+    /// copies of them, never what their old handles name now (#397).
     pub fn set_texture_anisotropy(&mut self, level: u16) {
         let level = level.clamp(1, 16);
         if level == self.texture_anisotropy {
             return;
         }
         self.texture_anisotropy = level;
-        let mut changed = Vec::new();
-        for t in self.textures.items.iter_mut().flatten() {
-            let anisotropy = t.desc.anisotropy(level);
-            if anisotropy != t.anisotropy {
-                t.anisotropy = anisotropy;
-                t.sampler = self.device.create_sampler(&t.desc.descriptor(level));
-                t.particle =
-                    particle_group(&self.device, &self.particle_layout, &t.view, &t.sampler);
-                changed.push(t.serial);
+        // The new samplers by texture serial, shared by the texture and its materials.
+        let mut samplers = std::collections::HashMap::new();
+        for t in self.textures.values_mut() {
+            let b = &mut t.bound;
+            let anisotropy = b.image.desc.anisotropy(level);
+            if anisotropy != b.anisotropy {
+                b.anisotropy = anisotropy;
+                b.sampler = self.device.create_sampler(&b.image.desc.descriptor(level));
+                t.particle = particle_group(
+                    &self.device,
+                    &self.particle_layout,
+                    &b.image.view,
+                    &b.sampler,
+                );
+                samplers.insert(b.image.serial, b.sampler.clone());
             }
         }
-        if changed.is_empty() {
-            return;
-        }
-        let tick = self.touch_content();
-        for i in 0..self.materials.items.len() {
-            let Some(gpu) = &self.materials.items[i] else {
+        // Materials, removed textures included (never the white fallback, serial 0).
+        let stale =
+            |b: &BoundTexture| b.serial() != 0 && b.image.desc.anisotropy(level) != b.anisotropy;
+        let mut tick = None;
+        for i in 0..self.materials.len() {
+            let Some(gpu) = self.materials.slots[i].1.as_mut() else {
                 continue;
             };
-            if !gpu.textures.iter().any(|s| changed.contains(s)) {
+            if !gpu.textures.iter().any(stale) {
                 continue;
             }
-            let (_, textures) = self.material_uniform(&gpu.material, None);
-            let group = self.material_group(&gpu.uniform, &textures, gpu.water);
+            for b in gpu.textures.iter_mut().filter(|b| stale(b)) {
+                b.anisotropy = b.image.desc.anisotropy(level);
+                b.sampler = samplers
+                    .entry(b.image.serial)
+                    .or_insert_with(|| self.device.create_sampler(&b.image.desc.descriptor(level)))
+                    .clone();
+            }
+            let gpu = self.materials.slots[i].1.as_ref().expect("checked above");
+            let group = self.material_group(&gpu.uniform, &gpu.textures, gpu.water);
+            let changed = *tick.get_or_insert_with(|| self.touch_content());
             self.work.material_builds += 1;
-            let gpu = self.materials.items[i].as_mut().unwrap();
+            let gpu = self.materials.slots[i].1.as_mut().expect("checked above");
             gpu.group = group;
-            gpu.changed = tick;
+            gpu.changed = changed;
         }
     }
 
@@ -1333,6 +1459,10 @@ impl World {
     pub fn texture_anisotropy(&self) -> u16 {
         self.texture_anisotropy
     }
+
+    /// Frees a texture's handle: from now on it names nothing, and a texture added later never
+    /// takes it over. Materials that bind the texture keep it alive, unchanged, until they are
+    /// removed or set to other textures; emitters and overlay images must stop using it first.
     pub fn remove_texture(&mut self, texture: TextureId) {
         self.textures.remove(texture.0);
     }
@@ -1357,11 +1487,11 @@ impl World {
             .textures
             .get(texture.0)
             .expect("write to a removed texture");
-        let format = gpu.texture.format();
+        let format = gpu.bound.image.texture.format();
         let block = format
             .block_copy_size(None)
             .expect("a texture format with a copy size");
-        let extent = gpu.texture.size();
+        let extent = gpu.bound.image.texture.size();
         assert!(
             origin.0 + size.0 <= extent.width && origin.1 + size.1 <= extent.height,
             "texture region {origin:?}+{size:?} outside {}×{}",
@@ -1379,7 +1509,7 @@ impl World {
         self.work.upload_bytes += pixels.len() as u64;
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &gpu.texture,
+                texture: &gpu.bound.image.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d {
                     x: origin.0,
@@ -1437,16 +1567,21 @@ impl World {
         material: &StandardMaterial,
         water: Option<&WaterMaterial>,
     ) {
-        let (uniform, textures) = self.material_uniform(material, water);
-        let textures = textures.map(|t| t.serial);
         let gpu = self
             .materials
-            .items
-            .get(id.0 as usize)
-            .and_then(Option::as_ref)
+            .get(id.0)
             .expect("set_material on a removed material");
-        if gpu.textures != textures || gpu.water != water.is_some() {
-            self.materials.items[id.0 as usize] = Some(self.gpu_material(material, water));
+        // A removed texture's old handle still names what this material binds through it.
+        let (uniform, textures) = self.material_uniform(material, water, &gpu.textures);
+        if gpu.water != water.is_some()
+            || textures
+                .iter()
+                .zip(&gpu.textures)
+                .any(|(t, b)| t.serial() != b.serial())
+        {
+            let textures = textures.map(BoundTexture::clone);
+            let built = self.build_material(material, water, &uniform, textures);
+            *self.materials.get_mut(id.0).expect("checked above") = built;
             return;
         }
         self.queue
@@ -1454,19 +1589,31 @@ impl World {
         self.work.material_rewrites += 1;
         self.work.upload_bytes += size_of::<MaterialUniform>() as u64;
         let changed = self.touch_content();
-        let gpu = self.materials.items[id.0 as usize].as_mut().unwrap();
+        let gpu = self.materials.get_mut(id.0).expect("checked above");
         gpu.material = *material;
         gpu.changed = changed;
     }
 
+    /// Frees a material's handle, and the removed textures only it still bound.
     pub fn remove_material(&mut self, material: MaterialId) {
         self.materials.remove(material.0);
+    }
+
+    /// Emitters draw their texture by handle every frame, so it must be live.
+    fn check_emitter_texture(&self, emitter: &Emitter) {
+        if let Some(t) = &emitter.texture {
+            assert!(
+                self.textures.get(t.texture.0).is_some(),
+                "an emitter uses a removed texture"
+            );
+        }
     }
 
     /// Adds a particle emitter with no particles yet. Its seed chain starts with the next
     /// [`World::step_particles`].
     pub fn add_emitter(&mut self, emitter: &Emitter) -> EmitterId {
         emitter.validate();
+        self.check_emitter_texture(emitter);
         EmitterId(self.emitters.insert(EmitterState::new(emitter)))
     }
 
@@ -1475,6 +1622,7 @@ impl World {
     /// apply to them. A different capacity drops them.
     pub fn set_emitter(&mut self, id: EmitterId, emitter: &Emitter) {
         emitter.validate();
+        self.check_emitter_texture(emitter);
         let e = self.emitters_mut(id);
         if emitter.capacity != e.desc.capacity
             && let Some(base) = e.base.take()
@@ -1565,12 +1713,14 @@ impl World {
     /// Adds a square of ground the grass grows on (#298); the engine generates its blades each
     /// frame (`grass`). Every tile of a world has the same [`GrassTile::samples`].
     pub fn add_grass_tile(&mut self, tile: &GrassTile) -> GrassTileId {
-        GrassTileId(self.grass.add_tile(&self.device, &self.queue, tile))
+        let (index, generation) = self.grass.add_tile(&self.device, &self.queue, tile);
+        GrassTileId(Key { index, generation })
     }
 
-    /// Removes a grass tile: its blades are gone from the next frame.
+    /// Removes a grass tile: its blades are gone from the next frame. A removed tile's handle
+    /// removes nothing, even once a newer tile took its slot.
     pub fn remove_grass_tile(&mut self, id: GrassTileId) {
-        self.grass.remove_tile(id.0);
+        self.grass.remove_tile(id.0.index, id.0.generation);
     }
 
     pub(crate) fn grass(&self) -> &crate::grass::GrassStore {
@@ -1608,13 +1758,9 @@ impl World {
         id: EmitterId,
         particles: &[ParticleState],
     ) {
-        let e = self
-            .emitters
-            .items
-            .get_mut(id.0 as usize)
-            .and_then(Option::as_mut)
-            .expect("emitter is removed");
-        self.particles.set_particles(encoder, id.0, e, particles);
+        let e = self.emitters.get_mut(id.0).expect("emitter is removed");
+        self.particles
+            .set_particles(encoder, id.0.index, e, particles);
     }
 
     /// The cosmetic particle budget (#204): from the next [`World::step_particles`], emitters
@@ -1650,10 +1796,11 @@ impl World {
     /// (`pollster::block_on`); in the browser, once the GPU has written the counters.
     pub async fn read_alive_particles(&self) -> Vec<(EmitterId, u32)> {
         let counts = self.particles.read_alive(&self.queue).await;
-        self.emitter_ids()
-            .map(|(id, e)| {
-                let n = e.base.and_then(|_| counts.get(id as usize).copied());
-                (EmitterId(id), n.unwrap_or(0))
+        self.emitters
+            .iter()
+            .map(|(key, e)| {
+                let n = e.base.and_then(|_| counts.get(key.index as usize).copied());
+                (EmitterId(key), n.unwrap_or(0))
             })
             .collect()
     }
@@ -1670,12 +1817,7 @@ impl World {
         dt: f32,
         timestamps: Option<FrameTimestamps<'_>>,
     ) {
-        let emitters = self
-            .emitters
-            .items
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(i, e)| Some((i as u32, e.as_mut()?)));
+        let emitters = self.emitters.iter_mut().map(|(key, e)| (key.index, e));
         self.particles.step(
             encoder,
             emitters,
@@ -1686,20 +1828,12 @@ impl World {
     }
 
     fn emitters_mut(&mut self, id: EmitterId) -> &mut EmitterState {
-        self.emitters
-            .items
-            .get_mut(id.0 as usize)
-            .and_then(Option::as_mut)
-            .expect("emitter is removed")
+        self.emitters.get_mut(id.0).expect("emitter is removed")
     }
 
-    /// `(id, emitter)` of every emitter.
+    /// `(slot, emitter)` of every emitter; the slot indexes the particle pool.
     pub(crate) fn emitter_ids(&self) -> impl Iterator<Item = (u32, &EmitterState)> {
-        self.emitters
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, e)| Some((i as u32, e.as_ref()?)))
+        self.emitters.iter().map(|(key, e)| (key.index, e))
     }
 
     pub(crate) fn particle_pool(&self) -> &ParticlePool {
@@ -1707,7 +1841,8 @@ impl World {
     }
 
     /// A texture's bind group (texture and sampler) for the particle pass and the overlay; white
-    /// for none.
+    /// for none. Emitters and overlay images name textures by handle, resolved per draw: a
+    /// removed texture's handle panics, never naming a texture added later.
     pub(crate) fn particle_texture(&self, id: Option<TextureId>) -> &wgpu::BindGroup {
         let t = match id {
             Some(id) => self
@@ -1731,33 +1866,29 @@ impl World {
 
     /// Every material, for `Warmup::of`.
     pub(crate) fn materials(&self) -> impl Iterator<Item = &GpuMaterial> {
-        self.materials.items.iter().flatten()
+        self.materials.values()
     }
 
     /// Whether the world has particle emitters, for `Warmup::of`.
     pub(crate) fn has_emitters(&self) -> bool {
-        self.emitters.items.iter().any(Option::is_some)
+        self.emitters.values().next().is_some()
     }
 
     /// Whether any mesh is in compact vertices, for `Warmup::of`.
     pub(crate) fn has_compact(&self) -> bool {
-        self.meshes
-            .items
-            .iter()
-            .flatten()
-            .any(|m| m.compact.is_some())
+        self.meshes.values().any(|m| m.compact.is_some())
     }
 
     /// Whether any mesh has a second UV set (#337).
     pub(crate) fn has_uv1(&self) -> bool {
-        self.meshes.items.iter().flatten().any(|m| m.uv1)
+        self.meshes.values().any(|m| m.uv1)
     }
 
     /// Whether any mesh is skinned, whether any retained instance mirrors it (a negative
     /// determinant), and whether any retained instance fades (#277), for `Warmup::of`.
     pub(crate) fn skinned_mirrored_and_fading(&self) -> (bool, bool, bool) {
-        let skinned = self.meshes.items.iter().flatten().any(|m| m.skinned);
-        let instances = || self.instances.items.iter().flatten();
+        let skinned = self.meshes.values().any(|m| m.skinned);
+        let instances = || self.instances.values();
         let mirrored =
             instances().any(|i| glam::Mat3::from_mat4(i.world_from_local).determinant() < 0.0);
         let fading = instances().any(|i| i.appearance.fades());
@@ -1768,7 +1899,7 @@ impl World {
     fn material_group(
         &self,
         uniform: &wgpu::Buffer,
-        textures: &[&GpuTexture; MATERIAL_TEXTURES],
+        textures: &[BoundTexture; MATERIAL_TEXTURES],
         water: bool,
     ) -> wgpu::BindGroup {
         let mut entries = vec![wgpu::BindGroupEntry {
@@ -1785,7 +1916,7 @@ impl World {
         for (i, t) in textures[..slots].iter().enumerate() {
             entries.push(wgpu::BindGroupEntry {
                 binding: 1 + 2 * i as u32,
-                resource: wgpu::BindingResource::TextureView(&t.view),
+                resource: wgpu::BindingResource::TextureView(&t.image.view),
             });
             entries.push(wgpu::BindGroupEntry {
                 binding: 2 + 2 * i as u32,
@@ -1803,17 +1934,30 @@ impl World {
         })
     }
 
-    /// Builds a material, counting it and stamping it with a new content tick.
+    /// Builds a new material from live texture handles.
     fn gpu_material(&mut self, m: &StandardMaterial, water: Option<&WaterMaterial>) -> GpuMaterial {
+        let (uniform, textures) = self.material_uniform(m, water, &[]);
+        let textures = textures.map(BoundTexture::clone);
+        self.build_material(m, water, &uniform, textures)
+    }
+
+    /// Builds a material's buffer and bind group, counting it and stamping it with a new
+    /// content tick.
+    fn build_material(
+        &mut self,
+        m: &StandardMaterial,
+        water: Option<&WaterMaterial>,
+        uniform: &MaterialUniform,
+        textures: [BoundTexture; MATERIAL_TEXTURES],
+    ) -> GpuMaterial {
         self.work.material_builds += 1;
         self.work.upload_bytes += size_of::<MaterialUniform>() as u64;
         let changed = self.touch_content();
-        let (uniform, textures) = self.material_uniform(m, water);
         let uniform = crate::upload::buffer(
             &self.device,
             &self.queue,
             "material",
-            bytemuck::bytes_of(&uniform),
+            bytemuck::bytes_of(uniform),
             wgpu::BufferUsages::UNIFORM,
         );
         let group = self.material_group(&uniform, &textures, water.is_some());
@@ -1821,25 +1965,34 @@ impl World {
             material: *m,
             water: water.is_some(),
             group,
-            textures: textures.map(|t| t.serial),
+            textures,
             uniform,
             changed,
         }
     }
 
-    /// A material's uniform and the textures its bind group holds, in binding order.
-    fn material_uniform(
-        &self,
+    /// A material's uniform and the textures its bind group holds, in binding order. A handle
+    /// resolves to the live texture it names, else to the texture `retained` (the material's
+    /// current bindings) holds through it: a removed texture the material keeps.
+    ///
+    /// # Panics
+    ///
+    /// On a removed texture's handle that `retained` does not hold.
+    fn material_uniform<'a>(
+        &'a self,
         m: &StandardMaterial,
         water: Option<&WaterMaterial>,
-    ) -> (MaterialUniform, [&GpuTexture; MATERIAL_TEXTURES]) {
+        retained: &'a [BoundTexture],
+    ) -> (MaterialUniform, [&'a BoundTexture; MATERIAL_TEXTURES]) {
         let mut f = 0;
         let gpu_texture = |texture: Option<TextureId>| match texture {
             Some(id) => self
                 .textures
                 .get(id.0)
+                .map(|t| &t.bound)
+                .or_else(|| retained.iter().find(|b| b.id == Some(id)))
                 .expect("material uses a removed texture"),
-            None => &self.white,
+            None => &self.white.bound,
         };
         // A layered surface (#393): its layers' textures take the slots, the detail normal the
         // third overlay's normal map's. Not on an impostor (#388), whose atlas needs them.
@@ -2209,6 +2362,7 @@ fn upload_texture(
     particle_layout: &wgpu::BindGroupLayout,
     t: &TextureData,
     level: u16,
+    serial: u64,
 ) -> GpuTexture {
     let texture = device.create_texture_with_data(
         queue,
@@ -2234,12 +2388,17 @@ fn upload_texture(
     let sampler = device.create_sampler(&t.sampler.descriptor(level));
     let particle = particle_group(device, particle_layout, &view, &sampler);
     GpuTexture {
-        serial: 0,
-        texture,
-        view,
-        desc: t.sampler,
-        anisotropy,
-        sampler,
+        bound: BoundTexture {
+            id: None,
+            image: Arc::new(TextureImage {
+                serial,
+                texture,
+                view,
+                desc: t.sampler,
+            }),
+            anisotropy,
+            sampler,
+        },
         particle,
     }
 }
@@ -2371,4 +2530,48 @@ fn joint_bounds(mesh: &MeshData) -> Vec<(u16, Aabb)> {
         .into_iter()
         .map(|(j, p)| (j, Aabb::from_points(&p)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texel() -> TextureData {
+        TextureData {
+            width: 1,
+            height: 1,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            levels: vec![vec![255; 4]],
+            sampler: Sampler::default(),
+        }
+    }
+
+    /// A removed texture lives exactly as long as a material binds it (#397).
+    #[test]
+    fn the_last_material_binding_a_removed_texture_releases_it() {
+        let gpu = crate::headless::Headless::new().expect("a wgpu adapter");
+        let mut world = World::new(gpu.renderer());
+        let texture = world.add_texture(&texel());
+        let image =
+            |world: &World| Arc::downgrade(&world.textures.get(texture.0).unwrap().bound.image);
+        let weak = image(&world);
+        let material = StandardMaterial {
+            base_color_texture: Some(texture),
+            ..StandardMaterial::default()
+        };
+        let (a, b) = (world.add_material(&material), world.add_material(&material));
+        world.remove_texture(texture);
+        assert!(weak.upgrade().is_some(), "two materials bind it");
+        world.set_texture_anisotropy(8);
+        world.remove_material(a);
+        assert!(weak.upgrade().is_some(), "one material binds it");
+        world.set_material(b, &StandardMaterial::default());
+        assert!(weak.upgrade().is_none(), "released with its last owner");
+
+        // Without materials, removing the handle releases it at once.
+        let texture = world.add_texture(&texel());
+        let weak = Arc::downgrade(&world.textures.get(texture.0).unwrap().bound.image);
+        world.remove_texture(texture);
+        assert!(weak.upgrade().is_none());
+    }
 }
