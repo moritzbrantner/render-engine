@@ -8,6 +8,9 @@
 //! - `TEXCOORD_1` ([`MeshData::uvs_1`]) and each texture's `texCoord` (its `*_channel`, #337);
 //! - a material's `extras.normalMapSpace: "object"`: a normal map baked in object space, which
 //!   needs no tangents ([`StandardMaterial::baked_level`], #329, asset-tooling#1024);
+//! - a material's `extras.octahedralImpostor` (`octahedral-impostor-v1`, asset-tooling#1060): an
+//!   octahedral impostor's atlas, read as [`StandardMaterial::impostor`] on its card
+//!   ([`OctahedralImpostor::card`], render-engine #388) in place of the fallback quads;
 //! - `KHR_texture_basisu` (KTX2 sources), `KHR_materials_emissive_strength`,
 //!   `KHR_materials_unlit`;
 //! - tangents from `TANGENT` where the file has them, else MikkTSpace for a tangent-space normal
@@ -18,6 +21,7 @@
 use crate::{Error, Files, files::resolve};
 use render_engine::{
     glam::{Mat3, Mat4, Vec2, Vec3, Vec4},
+    impostor::{ImpostorLayout, OctahedralImpostor},
     material::{AlphaMode, NormalMapSpace, Sampler, StandardMaterial, UvChannel},
     mesh::MeshData,
     wgpu,
@@ -223,6 +227,14 @@ fn read_primitive(
         |i| i.into_u32().collect(),
     );
     let mut material = read_material(json, path, primitive.material().index())?;
+    // An octahedral impostor (asset-tooling#1060): its card instead of the fallback quads.
+    if let Some(impostor) = impostor(&material.extras["octahedralImpostor"], local) {
+        material.material.impostor = Some(impostor);
+        return Ok(Some(Part {
+            mesh: impostor.card(),
+            material,
+        }));
+    }
     if material.normal_map_texture.is_some()
         && material.material.normal_map_space == NormalMapSpace::Tangent
         && mesh.tangents.len() != mesh.positions.len()
@@ -233,6 +245,44 @@ fn read_primitive(
         material.normal_map_texture = None;
     }
     Ok(Some(Part { mesh, material }))
+}
+
+/// An `octahedral-impostor-v1` layout (a material's `extras.octahedralImpostor`, a descriptor
+/// piece's `impostor`) in the frame of a node placed by `local`: `None` for anything else.
+pub fn impostor(layout: &Json, local: Mat4) -> Option<OctahedralImpostor> {
+    if layout["schema"] != "octahedral-impostor-v1" {
+        return None;
+    }
+    let kind = match layout["layout"].as_str()? {
+        "hemi-octahedral" => ImpostorLayout::HemiOctahedral,
+        "octahedral" => ImpostorLayout::Octahedral,
+        _ => return None,
+    };
+    let center = Vec3::new(
+        layout["center"][0].as_f64()? as f32,
+        layout["center"][1].as_f64()? as f32,
+        layout["center"][2].as_f64()? as f32,
+    );
+    let radius = layout["radius"].as_f64()? as f32;
+    let frames = layout["frames"].as_u64().filter(|f| (1..=64).contains(f))? as u32;
+    let mut out = OctahedralImpostor::new(kind, frames, center, radius);
+    if let (Some(lo), Some(hi)) = (
+        layout["depthRange"][0].as_f64(),
+        layout["depthRange"][1].as_f64(),
+    ) {
+        out.depth_range = Vec2::new(lo as f32, hi as f32);
+    }
+    // A node's own placement (the kits leave it at the identity): its scale scales the sphere.
+    if local != Mat4::IDENTITY {
+        let scale = Mat3::from_mat4(local)
+            .to_cols_array_2d()
+            .map(|c| Vec3::from(c).length());
+        let scale = scale.into_iter().fold(0.0f32, f32::max);
+        out.center = local.transform_point3(out.center);
+        out.radius *= scale;
+        out.depth_range *= scale;
+    }
+    Some(out)
 }
 
 /// glTF `_WIND`: the branch weight, the leaf flutter weight, a phase and a spare value per
@@ -348,6 +398,8 @@ pub(crate) fn read_material(
         ..StandardMaterial::default()
     };
     let extras = m["extras"].clone();
+    // An octahedral impostor (asset-tooling#1060) in the node's frame; `read_primitive` places it.
+    material.impostor = impostor(&extras["octahedralImpostor"], Mat4::IDENTITY);
     if extras["normalMapSpace"] == "object" {
         material = material.baked_level(normal_map_channel);
         // The preset reads occlusion where the normal map is; the file says where it is.

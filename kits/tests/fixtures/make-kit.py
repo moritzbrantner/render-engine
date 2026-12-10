@@ -66,6 +66,15 @@ baked = {"name": "fixture-baked", "extras": {"normalMapSpace": "object"},
          "emissiveFactor": [1, 0.5, 0], "emissiveTexture": {"index": 0},
          "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4}}}
 write('scenes/fixture.kit.rock/lod2.baked.gltf', dump(gltf([prim(0, {"TEXCOORD_1": 3})], [baked])))
+# An octahedral impostor (asset-tooling#1060): the layout in the material's extras, repeated as the
+# piece's `impostor` in the descriptor; its quad stands in for the fallback quads.
+impostor_layout = {"schema": "octahedral-impostor-v1", "layout": "hemi-octahedral", "frames": 4, "frameSize": 16,
+                   "atlasSize": 64, "center": [0, 5.5, 0.25], "radius": 6.5, "depthRange": [-6.5, 6.5]}
+impostor = {"name": "fixture-impostor", "alphaMode": "MASK", "alphaCutoff": 0.5,
+            "extras": {"normalMapSpace": "object", "octahedralImpostor": impostor_layout},
+            "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicRoughnessTexture": {"index": 0}, "roughnessFactor": 0.9},
+            "normalTexture": {"index": 0}}
+write('scenes/fixture.kit.tree/impostor.gltf', dump(gltf([prim(0, {})], [impostor])))
 
 def asset(key, variant, scene=None, attachments=()):
     scene = scene or f"scenes/{key}/{variant}.gltf"
@@ -76,6 +85,7 @@ manifest = {"schemaVersion": 1, "profile": "gltf-resources-v1", "assets": [
     asset("fixture.kit.tree", "default", attachments=[descriptor_attachment]),
     asset("fixture.kit.tree", "lod1", "scenes/fixture.kit.tree/default.gltf"),
     asset("fixture.kit.tree", "lod2"),
+    asset("fixture.kit.tree", "impostor"),
     asset("fixture.kit.tree-2", "default", "scenes/fixture.kit.tree/default.gltf"),
     asset("fixture.kit.tree-3", "default", "scenes/fixture.kit.tree/default.gltf"),
     asset("fixture.kit.tree-young", "default", "scenes/fixture.kit.tree/default.gltf"),
@@ -112,7 +122,9 @@ descriptor = {
          "lods": {"boundingSphere": {"center": [0, 5, 0], "radius": 8},
                   "levels": [{"variant": "default", "minScreenSize": 0.2309, "referenceMaxDistance": 60, "triangles": 4},
                              {"variant": "lod1", "minScreenSize": 0.0770, "referenceMaxDistance": 180, "triangles": 4},
-                             {"variant": "lod2", "minScreenSize": 0, "referenceMaxDistance": None, "triangles": 2}]}},
+                             {"variant": "lod2", "minScreenSize": 0.0513, "referenceMaxDistance": 270, "triangles": 2},
+                             {"variant": "impostor", "minScreenSize": 0, "referenceMaxDistance": None, "triangles": 2}]},
+         "impostor": impostor_layout},
         {"key": "fixture.kit.tree-2", "kind": "oak", "individual": 2},
         {"key": "fixture.kit.tree-3", "kind": "oak", "individual": 3},
         {"key": "fixture.kit.tree-young", "kind": "oak-young", "individual": 1},

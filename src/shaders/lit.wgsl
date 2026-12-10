@@ -547,7 +547,8 @@ fn shadow_unskinned(in: VertexIn) -> ShadowOut {
         let corner = impostor_corner(index, in.uv, projection_viewer(cascade_clip_from_world));
         let origin = instances[index].world_from_local[3].xyz;
         let world = wind_displace(corner, origin, vec3(0.0), vec4(1.0), in.wind);
-        return shadow_out(index, world, in.uv, vec3(0.0));
+        // The card unbent (`normal`): what the cut-out samples, so the picture sways with it.
+        return shadow_out(index, world, in.uv, corner);
     }
     let model = instances[index].world_from_local;
     let uv = uv_of(MATERIAL_BASE_COLOR_TEXTURE, in.uv, in.uv1);
@@ -645,7 +646,7 @@ fn shadow_opaque_emulated_skinned_vs(in: SkinnedShadowVertexIn) -> ShadowOut {
 
 fn shadow_alpha_discard(in: ShadowOut) {
     if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
-        let s = impostor_sample(in.instance, in.world, projection_viewer(cascade_clip_from_world), false);
+        let s = impostor_sample(in.instance, in.normal, projection_viewer(cascade_clip_from_world), false);
         if (s.color.a < prepass_alpha_cutoff() || faded_out(in.instance, in.clip.xy)) {
             discard;
         }
@@ -2489,7 +2490,8 @@ fn impostor_vertex(in: VertexIn, index: u32) -> VertexOut {
     out.clip = frame.clip_from_world * vec4(world, 1.0);
     out.world = world;
     out.normal = normal;
-    out.tangent = vec4(0.0);
+    // The card unbent: where the fragments sample the atlas, so the picture sways with the card.
+    out.tangent = vec4(corner, 1.0);
     out.instance = index;
     out.uv = in.uv;
     out.uv1 = in.uv;
@@ -2514,12 +2516,13 @@ struct ImpostorSample {
     point: vec3<f32>,
 }
 
-// The fragment at `world` on instance `index`'s card, seen from `viewer`; `full` samples the
-// normal and data maps too, else only the coverage. Called in uniform control flow.
-fn impostor_sample(index: u32, world: vec3<f32>, viewer: vec4<f32>, full: bool) -> ImpostorSample {
+// The fragment at `point` (world) on instance `index`'s card, unbent by the wind, seen from `viewer`;
+// `full` samples the normal and data maps too, else only the coverage. Called in uniform control
+// flow.
+fn impostor_sample(index: u32, point: vec3<f32>, viewer: vec4<f32>, full: bool) -> ImpostorSample {
     let model = instances[index].world_from_local;
     let local_from_world = transpose(instance_normal_matrix(index));
-    let origin = local_from_world * (world - model[3].xyz);
+    let origin = local_from_world * (point - model[3].xyz);
     var view: vec3<f32>;
     var ray: vec3<f32>;
     if (viewer.w == 0.0) {
@@ -2615,7 +2618,7 @@ fn impostor_fragment(vertex: VertexOut, s: ImpostorSample) -> ImpostorFragment {
 // An impostor in the main pass: cut out at the material's cutoff (`coverage` false) or by its
 // alpha-to-coverage, then shaded at its surface point.
 fn impostor_shade(vertex: VertexOut, coverage: bool) -> vec4<f32> {
-    let s = impostor_sample(vertex.instance, vertex.world, vec4(frame.eye.xyz, 1.0), true);
+    let s = impostor_sample(vertex.instance, vertex.tangent.xyz, vec4(frame.eye.xyz, 1.0), true);
     var f = impostor_fragment(vertex, s);
     if (coverage) {
         f.m.base_color.a = coverage_alpha(f.m.base_color.a, 1.0);
@@ -2630,6 +2633,17 @@ fn impostor_shade(vertex: VertexOut, coverage: bool) -> vec4<f32> {
     }
     let in = f.in;
     var m = f.m;
+    if (frame.flags.y > 0.5 && frame.flags.z > 0.5) {
+        // In the shadow maps the card faces the sun through the sphere's centre, so it would
+        // shadow every point behind that plane, as no crown with gaps does: the shadow is looked
+        // up no deeper than the plane (other casters still shadow the impostor; the crown's
+        // volume, #342, shades its far side).
+        let sphere = impostor_sphere(in.instance);
+        let L = frame.direction_to_light.xyz;
+        let behind = dot(in.world - sphere.xyz, L);
+        let at = in.world + L * (max(-behind, 0.0) + 0.02 * sphere.w);
+        m.sun_shadow = vec2(sun_shadow(at, in.normal), 1.0);
+    }
     screen_space_occlusion(&m, in);
     // water-reflection-clip (`renderer/reflection.rs` discards what is under a reflection's plane)
     return shade(in, true, m);
@@ -2764,7 +2778,7 @@ fn lit_masked_shaded(in: VertexOut, is_front: bool) -> vec4<f32> {
 @fragment
 fn masked_depth_fs(vertex: VertexOut) -> @location(0) vec4<f32> {
     if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
-        let s = impostor_sample(vertex.instance, vertex.world, vec4(frame.eye.xyz, 1.0), false);
+        let s = impostor_sample(vertex.instance, vertex.tangent.xyz, vec4(frame.eye.xyz, 1.0), false);
         if (!impostor_keeps(s.color.a, vertex.clip.xy) || faded_out(vertex.instance, vertex.clip.xy)) {
             discard;
         }
@@ -2783,7 +2797,7 @@ fn masked_depth_fs(vertex: VertexOut) -> @location(0) vec4<f32> {
 @fragment
 fn coverage_depth_fs(vertex: VertexOut) -> @location(0) vec4<f32> {
     if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
-        let s = impostor_sample(vertex.instance, vertex.world, vec4(frame.eye.xyz, 1.0), false);
+        let s = impostor_sample(vertex.instance, vertex.tangent.xyz, vec4(frame.eye.xyz, 1.0), false);
         let alpha = coverage_alpha(s.color.a, 1.0);
         if (alpha <= 0.0 || faded_out(vertex.instance, vertex.clip.xy)) {
             discard;
@@ -2893,7 +2907,7 @@ fn prepass_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @loca
 @fragment
 fn prepass_masked_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
-        let f = impostor_fragment(vertex, impostor_sample(vertex.instance, vertex.world, vec4(frame.eye.xyz, 1.0), true));
+        let f = impostor_fragment(vertex, impostor_sample(vertex.instance, vertex.tangent.xyz, vec4(frame.eye.xyz, 1.0), true));
         if (f.m.base_color.a < prepass_alpha_cutoff() || faded_out(vertex.instance, vertex.clip.xy)) {
             discard;
         }

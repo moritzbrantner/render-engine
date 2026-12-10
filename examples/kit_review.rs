@@ -38,6 +38,7 @@ use glam::{Mat4, Vec2, Vec3};
 use image::{Rgba, RgbaImage, imageops};
 use render_engine::{
     headless::Headless,
+    material::AlphaMode,
     renderer::Viewport,
     scene::*,
     world::{Instance, World},
@@ -70,6 +71,23 @@ fn arg(args: &mut Vec<String>, name: &str) -> Option<String> {
     let at = args.iter().position(|a| a == name)?;
     args.remove(at);
     Some(args.remove(at))
+}
+
+fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
+    let at = args.iter().position(|a| a == name);
+    at.map(|at| args.remove(at)).is_some()
+}
+
+/// `model` with every cut-out part drawn with alpha to coverage (`--coverage`): new materials,
+/// the kit's own left as they are.
+fn with_coverage(world: &mut World, mut model: Model) -> Model {
+    for part in &mut model.parts {
+        if matches!(part.standard.alpha_mode, AlphaMode::Mask(_)) {
+            part.standard.alpha_mode = AlphaMode::AlphaToCoverage;
+            part.material = world.add_material(&part.standard);
+        }
+    }
+    model
 }
 
 /// A camera and the frame it renders.
@@ -421,8 +439,14 @@ fn blank(like: &RgbaImage) -> RgbaImage {
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let out = arg(&mut args, "--out");
+    // One level alone (`--level impostor`), and cut-outs drawn with alpha to coverage, as the
+    // games draw foliage (`--coverage`).
+    let only_level = arg(&mut args, "--level");
+    let coverage = take_flag(&mut args, "--coverage");
     let Some(dir) = (!args.is_empty()).then(|| PathBuf::from(args.remove(0))) else {
-        eprintln!("usage: kit_review <kit dir> [<key> …] [--out <dir>]");
+        eprintln!(
+            "usage: kit_review <kit dir> [<key> …] [--out <dir>] [--level <level>] [--coverage]"
+        );
         std::process::exit(2);
     };
     let name = dir
@@ -467,6 +491,9 @@ fn main() {
     let mut sheet_rows = Vec::new();
     // (level, view, the level as shipped, its baked variant), each against full detail.
     let mut pairs: Vec<(String, String, Measure, Measure)> = Vec::new();
+    // (piece, the level an impostor replaces, view, the impostor, that level), each against full
+    // detail (#388).
+    let mut impostors: Vec<(String, String, String, Measure, Measure)> = Vec::new();
     // Every piece's models first: the world is only read while rendering.
     struct Piece {
         key: String,
@@ -485,6 +512,14 @@ fn main() {
             loader
                 .model(world, &kit, key, variant)
                 .unwrap_or_else(|e| panic!("{e}"))
+        };
+        let load = |world: &mut World, loader: &mut Loader, variant: &str| {
+            let model = load(world, loader, variant);
+            if coverage {
+                with_coverage(world, model)
+            } else {
+                model
+            }
         };
         let lod0 = load(&mut world, &mut loader, &chain.levels[0].variant);
         let levels = (1..chain.levels.len())
@@ -526,8 +561,17 @@ fn main() {
         let mut sheet_baked = Vec::new();
         for (i, model, baked) in &p.levels {
             let level = &p.chain.levels[*i];
+            if only_level.as_deref().is_some_and(|l| l != level.level) {
+                continue;
+            }
+            // An impostor (#388) beside the level it replaces, at the same views.
+            let replaced = (model.impostor() && *i > 1)
+                .then(|| p.levels.iter().find(|l| l.0 + 1 == *i))
+                .flatten()
+                .map(|(j, m, _)| (p.chain.levels[*j].variant.as_str(), m));
             let subjects: Vec<(&str, &Model)> = std::iter::once((level.variant.as_str(), model))
                 .chain(baked.as_ref().map(|b| (level.baked.as_deref().unwrap(), b)))
+                .chain(replaced)
                 .collect();
             let high = LodView::reference(&policy, Tier::High);
             let low = LodView::reference(&policy, Tier::Low);
@@ -608,12 +652,22 @@ fn main() {
                     sheet_baked.push(triptych_game.last().unwrap().clone());
                 }
             }
-            if let [shipped, baked] = &raw[..] {
+            if let (Some((variant, _)), [impostor, .., before]) = (replaced, &raw[..]) {
+                for ((view, a), (_, b)) in impostor.iter().zip(before) {
+                    impostors.push((
+                        p.key.clone(),
+                        variant.to_owned(),
+                        (*view).to_owned(),
+                        *a,
+                        *b,
+                    ));
+                }
+            } else if let [shipped, baked] = &raw[..] {
                 for ((view, a), (_, b)) in shipped.iter().zip(baked) {
                     pairs.push((level.level.clone(), (*view).to_owned(), *a, *b));
                 }
             }
-            if baked.is_none() {
+            if baked.is_none() && replaced.is_none() {
                 triptych_game.push(blank(&lod0_game.rgba));
                 triptych_eye.push(blank(&lod0_eye.rgba));
             }
@@ -695,6 +749,8 @@ fn main() {
             "measures": "flip: the oracle's FLIP mean; diff: mean 8-bit difference over the pixels either covers; iou: the silhouettes' intersection over union",
         },
         "summary": summary(&pairs),
+        "impostors": impostor_summary(&impostors),
+        "coverage": coverage,
         "pieces": pieces,
     });
     std::fs::write(
@@ -745,4 +801,33 @@ fn summary(pairs: &[(String, String, Measure, Measure)]) -> Json {
         })
         .collect();
     json!({ "all": group(pairs.iter().collect()), "byLevel": by_level })
+}
+
+/// The impostors (#388) per view over every piece: their FLIP against full detail (mean, the
+/// lowest and highest piece), the level they replace at the same views, and how many pieces the
+/// impostor is the nearer.
+fn impostor_summary(rows: &[(String, String, String, Measure, Measure)]) -> Json {
+    let mut views: Vec<&str> = rows.iter().map(|r| r.2.as_str()).collect();
+    views.sort_unstable();
+    views.dedup();
+    let mut out = serde_json::Map::new();
+    for view in views {
+        let these: Vec<_> = rows.iter().filter(|r| r.2 == view).collect();
+        let flips: Vec<f64> = these.iter().map(|r| r.3.flip).collect();
+        let lo = flips.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = flips.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        out.insert(
+            view.to_owned(),
+            json!({
+                "pieces": these.len(),
+                "impostor": measure_json(mean(&these.iter().map(|r| r.3).collect::<Vec<_>>())),
+                "flipRange": [round(lo, 1e4), round(hi, 1e4)],
+                "replaced": measure_json(mean(&these.iter().map(|r| r.4).collect::<Vec<_>>())),
+                "replacedLevels": these.iter().map(|r| r.1.as_str()).collect::<std::collections::BTreeSet<_>>(),
+                "impostorNearerByFlip": these.iter().filter(|r| r.3.flip < r.4.flip).count(),
+                "perPiece": these.iter().map(|r| json!({ "key": r.0, "flip": round(r.3.flip, 1e4), "replacedFlip": round(r.4.flip, 1e4) })).collect::<Vec<_>>(),
+            }),
+        );
+    }
+    out.into()
 }

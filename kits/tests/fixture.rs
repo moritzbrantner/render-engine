@@ -5,6 +5,7 @@
 //! render-engine-kits --test fixture` rewrites it after a deliberate change.
 
 use render_engine::{
+    impostor::{ImpostorLayout, OctahedralImpostor},
     material::{AlphaMode, Channel, NormalMapSpace, SurfaceMask, UvChannel},
     wind::{FoliageWind, WindWeights},
 };
@@ -106,9 +107,23 @@ fn material_json(m: &KitMaterial) -> Json {
             AlphaMode::AlphaToCoverage => "alphaToCoverage",
         },
         "alphaCutoff": match s.alpha_mode { AlphaMode::Mask(c) => Some(c), _ => None },
+        "impostor": s.impostor.map(|i| impostor_json(&i)),
         "doubleSided": s.double_sided,
         "emissive": s.emissive.to_array(),
         "textures": m.textures().map(|t| &t.path).collect::<Vec<_>>(),
+    })
+}
+
+fn impostor_json(i: &OctahedralImpostor) -> Json {
+    json!({
+        "layout": match i.layout {
+            ImpostorLayout::HemiOctahedral => "hemi-octahedral",
+            ImpostorLayout::Octahedral => "octahedral",
+        },
+        "frames": i.frames,
+        "center": i.center.to_array(),
+        "radius": i.radius,
+        "depthRange": i.depth_range.to_array(),
     })
 }
 
@@ -184,6 +199,9 @@ fn reading() -> Json {
             let c = kit.piece(k)?.crown()?;
             Some((k.to_string(), json!({ "center": c.center.to_array(), "radii": c.radii.to_array() })))
         }).collect::<serde_json::Map<_, _>>(),
+        "impostors": keys.iter().filter_map(|k| {
+            Some((k.to_string(), impostor_json(&kit.piece(k)?.impostor()?)))
+        }).collect::<serde_json::Map<_, _>>(),
         "pieces": {
             "outcrop": kit.piece("fixture.kit.outcrop").map(|p| p.kind()),
             "grassMaxDistance": kit.piece("fixture.kit.grass").and_then(|p| p.max_distance()),
@@ -196,6 +214,7 @@ fn reading() -> Json {
         "materials": {
             "tree": materials("scenes/fixture.kit.tree/default.gltf"),
             "baked": materials("scenes/fixture.kit.rock/lod2.baked.gltf"),
+            "impostor": materials("scenes/fixture.kit.tree/impostor.gltf"),
         },
         "presets": {
             "plantAttribute": wind_json(plant),
@@ -376,4 +395,31 @@ fn generated_tangents_match_imported_gltf_tangents() {
         );
         assert!((actual.w * normal.cross(actual.truncate()) - Vec3::Y).length() < 1e-5);
     }
+}
+
+/// An octahedral impostor's level (asset-tooling#1060) reads as its card with the layout on its
+/// material (render-engine #388), the fallback quads left out.
+#[test]
+fn an_impostor_reads_as_its_card() {
+    let kit = kit();
+    let scene = kit.scene("fixture.kit.tree", "impostor").unwrap();
+    assert_eq!(scene.parts.len(), 1);
+    let part = &scene.parts[0];
+    let impostor = part.material.material.impostor.expect("the layout");
+    assert_eq!(
+        Some(impostor),
+        kit.piece("fixture.kit.tree").unwrap().impostor()
+    );
+    assert_eq!(impostor.layout, ImpostorLayout::HemiOctahedral);
+    assert_eq!((impostor.frames, impostor.radius), (4, 6.5));
+    assert_eq!(part.mesh.positions, impostor.card().positions);
+    assert_eq!(part.mesh.indices, impostor.card().indices);
+    assert_eq!(
+        part.material.material.normal_map_space,
+        NormalMapSpace::Object
+    );
+    assert_eq!(
+        kit.lod_variants("fixture.kit.tree").last(),
+        Some(&"impostor")
+    );
 }

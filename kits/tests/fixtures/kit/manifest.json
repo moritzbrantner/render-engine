@@ -51,6 +51,20 @@
    ]
   },
   {
+   "key": "fixture.kit.tree",
+   "variant": "impostor",
+   "path": "scenes/fixture.kit.tree/impostor.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/quad.bin"
+    },
+    {
+     "path": "resources/white.png"
+    }
+   ]
+  },
+  {
    "key": "fixture.kit.tree-2",
    "variant": "default",
    "path": "scenes/fixture.kit.tree/default.gltf",
