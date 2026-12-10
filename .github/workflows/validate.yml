@@ -57,7 +57,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install lavapipe (software Vulkan)
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@09bfba7d12616a02c02069e0ca2ff5eca0e7f918 # main
         with:
           packages: mesa-vulkan-drivers libvulkan1 vulkan-tools
 
@@ -116,7 +116,7 @@ jobs:
           components: clippy
 
       - name: Install lavapipe (software Vulkan)
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@09bfba7d12616a02c02069e0ca2ff5eca0e7f918 # main
         with:
           packages: mesa-vulkan-drivers libvulkan1
 
@@ -138,7 +138,7 @@ jobs:
       - name: Install npm dependencies
         run: bun install --frozen-lockfile
       - name: Install Chromium system dependencies
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@09bfba7d12616a02c02069e0ca2ff5eca0e7f918 # main
         with:
           playwright_browsers: chromium
           playwright_cli: bunx --no-install playwright
@@ -174,7 +174,7 @@ jobs:
           toolchain: stable
 
       - name: Install lavapipe (software Vulkan)
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@09bfba7d12616a02c02069e0ca2ff5eca0e7f918 # main
         with:
           packages: mesa-vulkan-drivers libvulkan1
 
@@ -189,7 +189,7 @@ jobs:
       - name: Install npm dependencies
         run: bun install --frozen-lockfile
       - name: Install Chromium system dependencies
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@09bfba7d12616a02c02069e0ca2ff5eca0e7f918 # main
         with:
           playwright_browsers: chromium
           playwright_cli: bunx --no-install playwright
@@ -233,7 +233,7 @@ jobs:
 
       - name: Install lavapipe (software Vulkan)
         # Firefox offers WebGPU only with a display: Xvfb, with Mesa's GL for its driver probe.
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@09bfba7d12616a02c02069e0ca2ff5eca0e7f918 # main
         with:
           packages: mesa-vulkan-drivers libvulkan1 xvfb xauth libgl1-mesa-dri
 
@@ -251,7 +251,7 @@ jobs:
       - name: Install npm dependencies
         run: bun install --frozen-lockfile
       - name: Install Firefox system dependencies
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@48ad5f0c0884dde96c65dea269c487c85fc04bda # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@09bfba7d12616a02c02069e0ca2ff5eca0e7f918 # main
         with:
           playwright_browsers: firefox
           playwright_cli: bunx --no-install playwright
