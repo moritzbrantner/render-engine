@@ -1,0 +1,282 @@
+{
+  "schemaVersion": 2,
+  "suite": "render-engine/frame-work",
+  "scenarios": [
+    {
+      "id": "retained-edit",
+      "kind": "common",
+      "description": "Update a moving unit among static instances.",
+      "dimensions": {"instances": 22400},
+      "correctnessEvidence": ["tests/retained_instances.rs", "tests/work.rs"],
+      "metrics": [{"name": "slots_examined", "unit": "slots", "direction": "lower", "signal": "operation-count", "blocking": true}]
+    }
+  ],
+  "operations": [
+    {
+      "id": "listed-sparse",
+      "description": "Prepare two materials with eight visible instances.",
+      "dimensions": {"instances": {}},
+      "scalePoints": [{"instances": 64}, {"instances": 1024}, {"instances": 22400}],
+      "metrics": [
+        {"name": "bounds_tests", "unit": "tests", "signal": "operation-count", "growth": [{"dimension": "instances", "bound": "linear"}]},
+        {"name": "visible", "unit": "instances", "signal": "operation-count", "growth": [{"dimension": "instances", "bound": "constant"}]},
+        {
+          "name": "draws",
+          "unit": "draws",
+          "signal": "operation-count",
+          "growth": [{"dimension": "instances", "bound": "constant"}],
+          "budget": {"max": 2}
+        },
+        {"name": "upload_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "instances", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "listed-dense",
+      "description": "Prepare two materials with every instance visible.",
+      "dimensions": {"instances": {}},
+      "scalePoints": [{"instances": 64}, {"instances": 1024}, {"instances": 22400}],
+      "metrics": [
+        {"name": "bounds_tests", "unit": "tests", "signal": "operation-count", "growth": [{"dimension": "instances", "bound": "linear"}]},
+        {"name": "visible", "unit": "instances", "signal": "operation-count", "growth": [{"dimension": "instances", "bound": "linear"}]},
+        {
+          "name": "draws",
+          "unit": "draws",
+          "signal": "operation-count",
+          "growth": [{"dimension": "instances", "bound": "constant"}],
+          "budget": {"max": 2}
+        },
+        {"name": "upload_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "instances", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "retained-edit",
+      "description": "Move one retained instance inside its cell.",
+      "dimensions": {"instances": {}},
+      "scalePoints": [{"instances": 64}, {"instances": 1024}, {"instances": 22400}],
+      "metrics": [
+        {
+          "name": "slots_examined",
+          "unit": "slots",
+          "signal": "operation-count",
+          "growth": [{"dimension": "instances", "bound": "constant"}],
+          "budget": {"max": 1}
+        },
+        {
+          "name": "instance_writes",
+          "unit": "rows",
+          "signal": "operation-count",
+          "growth": [{"dimension": "instances", "bound": "constant"}],
+          "budget": {"max": 1}
+        }
+      ]
+    },
+    {
+      "id": "retained-idle",
+      "description": "Prepare an unchanged retained world.",
+      "dimensions": {"instances": {}},
+      "scalePoints": [{"instances": 64}, {"instances": 1024}, {"instances": 22400}],
+      "metrics": [
+        {
+          "name": "slots_examined",
+          "unit": "slots",
+          "signal": "operation-count",
+          "growth": [{"dimension": "instances", "bound": "constant"}],
+          "budget": {"max": 0}
+        },
+        {
+          "name": "instance_writes",
+          "unit": "rows",
+          "signal": "operation-count",
+          "growth": [{"dimension": "instances", "bound": "constant"}],
+          "budget": {"max": 0}
+        }
+      ]
+    },
+    {
+      "id": "edit-resources",
+      "description": "Rewrite one mesh, one pose and one material uniform in an otherwise unchanged world.",
+      "dimensions": {"resources_per_kind": {}},
+      "scalePoints": [{"resources_per_kind": 4}, {"resources_per_kind": 256}],
+      "metrics": [
+        {
+          "name": "mesh_bytes",
+          "unit": "bytes",
+          "signal": "operation-count",
+          "growth": [{"dimension": "resources_per_kind", "bound": "constant"}]
+        },
+        {
+          "name": "pose_bytes",
+          "unit": "bytes",
+          "signal": "operation-count",
+          "growth": [{"dimension": "resources_per_kind", "bound": "constant"}]
+        },
+        {
+          "name": "material_bytes",
+          "unit": "bytes",
+          "signal": "operation-count",
+          "growth": [{"dimension": "resources_per_kind", "bound": "constant"}]
+        }
+      ]
+    },
+    {
+      "id": "fragment-overdraw",
+      "description": "Draw a masked surface behind overlapping translucent layers of constant pixel coverage.",
+      "dimensions": {"layers": {}},
+      "scalePoints": [{"layers": 1}, {"layers": 4}, {"layers": 16}],
+      "metrics": [
+        {"name": "opaque", "unit": "invocations", "signal": "operation-count", "growth": [{"dimension": "layers", "bound": "constant"}]},
+        {"name": "blended", "unit": "invocations", "signal": "operation-count", "growth": [{"dimension": "layers", "bound": "linear"}]},
+        {"name": "depth", "unit": "invocations", "signal": "operation-count", "growth": [{"dimension": "layers", "bound": "constant"}]}
+      ]
+    },
+    {
+      "id": "cluster-lights",
+      "description": "Assign co-located point lights to a fixed cluster grid.",
+      "dimensions": {"lights": {}},
+      "scalePoints": [{"lights": 1}, {"lights": 8}, {"lights": 64}],
+      "metrics": [
+        {"name": "cluster_tests", "unit": "tests", "signal": "operation-count", "growth": [{"dimension": "lights", "bound": "linear"}]},
+        {"name": "cluster_entries", "unit": "entries", "signal": "operation-count", "growth": [{"dimension": "lights", "bound": "linear"}]},
+        {"name": "fragments", "unit": "fragments", "signal": "operation-count", "growth": [{"dimension": "lights", "bound": "constant"}]},
+        {"name": "light_visits", "unit": "iterations", "signal": "operation-count", "growth": [{"dimension": "lights", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "encode-plain",
+      "description": "Encode 64 visible instances sharing plain vertex slabs.",
+      "dimensions": {"meshes": {}},
+      "scalePoints": [{"meshes": 1}, {"meshes": 32}],
+      "metrics": [
+        {"name": "state_calls", "unit": "calls", "signal": "operation-count", "growth": [{"dimension": "meshes", "bound": "constant"}]},
+        {"name": "passes", "unit": "passes", "signal": "operation-count", "growth": [{"dimension": "meshes", "bound": "constant"}]},
+        {"name": "draws", "unit": "draws", "signal": "operation-count", "growth": [{"dimension": "meshes", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "encode-skinned",
+      "description": "Encode 64 visible instances sharing skinned vertex slabs.",
+      "dimensions": {"meshes": {}},
+      "scalePoints": [{"meshes": 1}, {"meshes": 32}],
+      "metrics": [
+        {"name": "state_calls", "unit": "calls", "signal": "operation-count", "growth": [{"dimension": "meshes", "bound": "constant"}]},
+        {"name": "passes", "unit": "passes", "signal": "operation-count", "growth": [{"dimension": "meshes", "bound": "constant"}]},
+        {"name": "draws", "unit": "draws", "signal": "operation-count", "growth": [{"dimension": "meshes", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "webgl-frame-walk",
+      "description": "Render a skinned mesh and thirteen camera and shadow passes while the empty scene graph grows.",
+      "dimensions": {"extra_nodes": {}},
+      "scalePoints": [{"extra_nodes": 1}, {"extra_nodes": 32}, {"extra_nodes": 1024}],
+      "metrics": [
+        {"name": "frame_visits", "unit": "nodes", "signal": "operation-count", "growth": [{"dimension": "extra_nodes", "bound": "linear"}]},
+        {"name": "pass_visits", "unit": "visits", "signal": "operation-count", "growth": [{"dimension": "extra_nodes", "bound": "constant"}]},
+        {
+          "name": "skeleton_updates",
+          "unit": "updates",
+          "signal": "operation-count",
+          "growth": [{"dimension": "extra_nodes", "bound": "constant"}],
+          "budget": {"max": 1}
+        }
+      ]
+    },
+    {
+      "id": "particle-bursts",
+      "description": "Step one emitter at capacity 20 after each queued burst requested 20 particles.",
+      "dimensions": {"bursts": {}},
+      "scalePoints": [{"bursts": 1}, {"bursts": 16}, {"bursts": 256}],
+      "metrics": [
+        {
+          "name": "step_rows",
+          "unit": "rows",
+          "signal": "operation-count",
+          "growth": [{"dimension": "bursts", "bound": "constant"}],
+          "budget": {"max": 2}
+        }
+      ]
+    },
+    {
+      "id": "grass-placement",
+      "description": "Prepare one visible meadow tile while offscreen resident tiles grow.",
+      "dimensions": {"resident_tiles": {}},
+      "scalePoints": [{"resident_tiles": 1}, {"resident_tiles": 16}, {"resident_tiles": 128}],
+      "metrics": [
+        {"name": "jobs", "unit": "jobs", "signal": "operation-count", "growth": [{"dimension": "resident_tiles", "bound": "constant"}]},
+        {"name": "candidates", "unit": "blades", "signal": "operation-count", "growth": [{"dimension": "resident_tiles", "bound": "constant"}]}
+      ]
+    },
+    {
+      "id": "viewport-targets",
+      "description": "Resize a square viewport using TAA, SSAO, bloom and planar reflection targets.",
+      "dimensions": {"pixels": {}},
+      "scalePoints": [{"pixels": 4096}, {"pixels": 16384}, {"pixels": 65536}],
+      "metrics": [
+        {"name": "bloom_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "pixels", "bound": "constant"}]},
+        {"name": "ao_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "pixels", "bound": "linear"}]},
+        {"name": "taa_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "pixels", "bound": "linear"}]},
+        {"name": "reflection_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "pixels", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "indirect-cull",
+      "description": "Prepare opaque indirect culling for a camera and zero, one or four shadow cascades.",
+      "dimensions": {"instances": {}, "views": {}},
+      "scalePoints": [
+        {"instances": 64, "views": 1},
+        {"instances": 64, "views": 2},
+        {"instances": 64, "views": 5},
+        {"instances": 256, "views": 1},
+        {"instances": 256, "views": 2},
+        {"instances": 256, "views": 5},
+        {"instances": 1024, "views": 1},
+        {"instances": 1024, "views": 2},
+        {"instances": 1024, "views": 5}
+      ],
+      "metrics": [
+        {
+          "name": "gpu_tests",
+          "unit": "boxes",
+          "signal": "operation-count",
+          "growth": [
+            {"dimension": "instances", "bound": "linear"},
+            {"dimension": "views", "bound": "linear"},
+            {"product": [{"dimension": "instances", "bound": "linear"}, {"dimension": "views", "bound": "linear"}]}
+          ]
+        },
+        {"name": "cpu_tests", "unit": "boxes", "signal": "operation-count", "budget": {"max": 0}}
+      ]
+    },
+    {
+      "id": "stream-resources",
+      "description": "Upload a new mesh and a new material while an unchanged world remains visible.",
+      "dimensions": {"instances": {}},
+      "scalePoints": [{"instances": 64}, {"instances": 1024}, {"instances": 22400}],
+      "metrics": [
+        {
+          "name": "slots_examined",
+          "unit": "slots",
+          "signal": "operation-count",
+          "growth": [{"dimension": "instances", "bound": "constant"}],
+          "budget": {"max": 0}
+        },
+        {
+          "name": "instance_writes",
+          "unit": "rows",
+          "signal": "operation-count",
+          "growth": [{"dimension": "instances", "bound": "constant"}],
+          "budget": {"max": 0}
+        }
+      ]
+    },
+    {
+      "id": "kit-textures",
+      "description": "Load repeated colour and data references to one image through the kit loader.",
+      "dimensions": {"references": {}},
+      "scalePoints": [{"references": 2}, {"references": 32}, {"references": 1024}],
+      "metrics": [
+        {"name": "file_reads", "unit": "reads", "signal": "operation-count", "growth": [{"dimension": "references", "bound": "constant"}], "budget": {"max": 2}},
+        {"name": "texture_uploads", "unit": "uploads", "signal": "operation-count", "growth": [{"dimension": "references", "bound": "constant"}], "budget": {"max": 2}}
+      ]
+    }
+  ]
+}

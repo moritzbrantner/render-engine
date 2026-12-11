@@ -1,0 +1,79 @@
+# Render coverage
+
+Run `cargo test --workspace --locked` for the native renderer and kit reader, and
+`bun install --frozen-lockfile` followed by `bun test packages` for three-lighting.
+The Bevy oracle compares final images and measures GPU time. The table lists the
+workload that exercises each stage through the public renderer or kit reader.
+
+| Render stage | Correctness evidence | Benchmark and scaling evidence |
+| --- | --- | --- |
+| Mesh, texture, material and skin uploads, pool growth and binding lifetime | `tests/texture_ownership.rs`, `compact_vertices.rs`, `anisotropy.rs`, `work.rs`, mesh and pool unit tests | `examples/mesh_upload.rs`, material benchmark, `edit-resources` and `stream-resources` |
+| Listed and retained preparation, grid maintenance, bounds, cascade fitting, draw grouping and encoding | `tests/work.rs`, `retained_instances.rs`, `shadow_controls.rs`, `renderer::projection`, `renderer::encode` | `examples/retained_instances.rs`, `scale_frame.rs`, `listed-sparse`, `listed-dense`, `retained-edit`, `retained-idle`, `encode-plain` and `encode-skinned` |
+| CPU and GPU culling, cluster hierarchies, LOD cuts and compact geometry | `tests/gpu_culling.rs`, `virtual_geometry.rs`, `compact_vertices.rs`, GPU/CPU cut and image comparisons | `scripts/bench-gpu-driven.sh`, `examples/virtual_geometry.rs`, `terrain_lod.rs`, `indirect-cull` with independently varied instances and views |
+| Local lights, shadow maps, sky LUTs, environment and PBR | `tests/clustered_lighting.rs`, `shadow_controls.rs`, `shooter_frame.rs`, sky unit tests and Bevy scenarios | `scripts/bench-forward-plus.sh`, oracle GPU timestamps, `examples/shooter_frame`, `cluster-lights` for CPU cluster assignment and per-fragment light visits |
+| Material features, texture mapping, foliage, layered surfaces and reflections | Material-specific image and CPU reference tests under `tests/` and `packages/three-lighting/`, with named variants in [AGENTS.md](../AGENTS.md) | `scripts/material-bench.sh`, feature examples (including parallax, sampling, vegetation and water), and the [material benchmark](material-bench.md) |
+| Grass, scatter, impostors and wind | `tests/grass.rs`, `grass_scatter.rs`, `impostor.rs`, `wind.rs`, shared placement fixtures and WebGL counterparts | `examples/grass_field.rs --time`, `vegetation --time`, WebGL grass runner, `grass-placement` |
+| Emitter allocation, simulation, quads and particle lighting | `tests/particle_emitters.rs`, `headless.rs`, `underwater.rs`, three-lighting particle tests and the Hanabi oracle captures | `examples/emitter_cost.rs`, including `--saturated`, particle oracle timings and `particle-bursts` |
+| Fog, shafts, water, planar reflections and underwater passes | `tests/height_fog.rs`, `light_shafts.rs`, `water.rs`, `underwater.rs` and `reflections.rs` | `examples/foliage.rs --shafts`, `water --time`, `water --time-hidden` and `viewport-targets` for reflection texture bytes |
+| Bloom, SSAO, TAA, grading, tone mapping, MSAA, resizing and overlay | `tests/bloom.rs`, `ssao.rs`, `temporal_aa.rs`, `color_grading.rs`, `render_scale.rs` and overlay oracle frames | Shooter bloom/SSAO runs, `examples/temporal_aa.rs`, `scale_frame --render-scale`, `viewport-targets` |
+| Pipeline construction, warm-up, quality selection, hardware calibration, GPU timing and readback | `tests/warm_up.rs`, `pipeline_cache.rs`, `render_scale.rs`, quality/calibration unit tests, headless readbacks | `examples/first_draws.rs`, `calibrate.rs`, `budget_frame.rs` and `scripts/web-first-draws.sh` |
+| Kit decoding and LOD selection | `kits/tests/`, three-lighting kit tests and shared fixture | `kit-textures`, `examples/kit_review.rs`, `kit_showcase.rs` and the vegetation workload |
+| WebGL traversal, shadow caster lists, skeletons and material programs | `packages/three-lighting/frame-work.test.js`, `culling.test.js`, `shadow-casters.test.js`, `prepare.test.js` and WebGL oracle frames | `webgl-frame-walk` counts actual scene and pass traversal and skeleton updates, plus [browser hardware workloads](../scripts/browser-hardware.sh) |
+| Production WebGPU adapter, canvas, frame loop, resize and device recovery | `scripts/web-showcase.sh` on the production `web/` crate and the Firefox browser oracle exercises the core wasm renderer | `web/examples/scale_bench`, `budget_bench`, `first_draws` and the shooter showcase timing task |
+
+The shared checker consumes the observed counters in the [work contract](../.performance/contract.json).
+For example, the indirect-cull fixture varies the number of views independently of scene
+size. The grass fixture holds the visible tiles fixed while resident tiles grow. Its counters
+measure dispatched jobs and candidates. CPU preparation still checks each resident tile.
+The viewport fixture measures allocated target bytes at a fixed aspect ratio. Shader cost
+is measured by rendering the relevant material/pass on the GPU.
+
+For local native function coverage, run
+`cargo llvm-cov --workspace --locked --lib --tests --example kit_review --json --output-path target/native-function-coverage.json`.
+Native coverage excludes wasm-only adapter code. For timings, build release binaries before
+taking the shared [GPU timing lease](../scripts/gpu-timing.sh). Use the same binary arguments,
+adapter and driver for each side of an A/B comparison.
+
+The runtime checker evaluates 58 bounds at 51 scale points across 16 operations. For
+example, `cluster-lights` counts both the fragments shaded and their light-loop
+iterations using the GPU diagnostic buffer. With 1, 4 and 16 translucent layers,
+`fragment-overdraw` checks that blended fragment invocations grow with coverage while
+the opaque shading and masked depth counters stay fixed. `kit-textures` counts reads at the kit file
+provider and uploads in the renderer while the number of references increases.
+A deliberate replay with the largest sparse edit examining all 22,400 slots fails both
+the constant-growth check and the one-slot budget.
+
+The native tests and timing workloads exercise shaders through their render passes.
+WebGPU adapter creation, canvas resizing and device recovery require a browser.
+Use `bash scripts/web-showcase.sh chromium` to exercise those paths and time the
+production WASM frame loop. Function entry counts alone cannot establish branch
+coverage or a time bound for a shader helper.
+
+## Release measurements
+
+Compared with `213fd97` on an RTX 3060 Ti using Vulkan driver 595.112.07. The
+shared engineering conventions resolved at `d3f519264c4de4f086d19a1c704de47fba37c5a4`. Each
+binary used the same benchmark harness. The table gives the fastest and slowest of
+three per-run medians from alternating release binaries under the GPU timing lease.
+Other desktop processes, including Blender, shared the GPU.
+
+| Workload | Original | With these changes |
+| --- | ---: | ---: |
+| Prepare 26,000 retained static instances and edit 16 retained units | 0.477–0.498 ms | 0.422–0.424 ms |
+| Same scene, list the moving units and retain only static instances | 0.418–0.422 ms | 0.421–0.424 ms |
+| Same scene, list all instances | 6.590–6.679 ms | 6.593–6.725 ms |
+| Particle step, 1 burst requesting all 20 slots | 6.62–6.93 µs | 7.02–7.06 µs |
+| Same emitter, 16 bursts | 8.69–8.80 µs | 6.91–7.06 µs |
+| Same emitter, 256 bursts | 42.85–47.39 µs | 6.94–7.18 µs |
+
+A separate run during a concurrent build and test sweep had much wider retained-edit
+medians (0.488–0.588 ms before, 0.490–0.903 ms after). The reproducible regression
+signals are slots examined and simulation rows uploaded. One retained edit examines one
+slot at all three scene sizes. Streaming a new mesh and material examines zero.
+A burst that fills the emitter leaves one burst row and one update row at every tested
+queue length. Submitting the requests and counting the requested particles still take
+work proportional to the queue length.
+
+Run `cargo run --release --example retained_instances` and
+`cargo run --release --example emitter_cost -- --saturated` to repeat the workloads. The corresponding Bevy/Hanabi oracle workloads
+are `many_instances`, `particles_fountain` and `particles_100k`.

@@ -136,6 +136,8 @@ fn render_on_gpu(
         .gpu
         .render(&mut viewport, &f.world, scene, instances)
         .unwrap();
+    assert_eq!(viewport.virtual_geometry(), mode);
+    assert!(viewport.memory().gpu_cut_bytes > 0);
     let views = pollster::block_on(renderer.read_gpu_cut(&viewport)).expect("a readback");
     Some((frame, viewport.work(), views))
 }

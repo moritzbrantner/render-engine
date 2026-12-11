@@ -3,6 +3,12 @@
 //! `World::work`, over a small matrix of instance counts and sparse or dense visibility.
 //! Exact counts, not timings: a change that adds hidden, repeated or unrelated work fails here.
 
+#[path = "work/evidence.rs"]
+mod evidence;
+#[path = "work/scaling.rs"]
+mod scaling;
+
+use evidence::record;
 use glam::{Mat4, Vec3};
 use render_engine::{
     headless::Headless,
@@ -12,6 +18,7 @@ use render_engine::{
     scene::*,
     world::{Instance, MaterialId, MeshId, World},
 };
+use serde_json::json;
 
 /// Instance counts: small, medium and the size of the oracle's `many_instances` (about
 /// 22 400 instances) as the large control.
@@ -163,6 +170,16 @@ fn culling_is_linear_in_instances_and_views_and_uploads_follow_visibility() {
             // One draw per material, however many instances share it.
             assert_eq!(w.draws, 2, "{at}");
             assert_eq!((w.shadow_visible, w.shadow_draws), (0, 0), "{at}");
+            record(
+                if j == 0 {
+                    "listed-sparse"
+                } else {
+                    "listed-dense"
+                },
+                json!({ "instances": n }),
+                json!({ "bounds_tests": w.bounds_tests, "visible": w.visible,
+                    "draws": w.draws, "upload_bytes": w.upload_bytes }),
+            );
             per_size[j] = w.upload_bytes;
         }
         // Dense uploads one more visible index (4 bytes) per extra visible instance.
@@ -275,6 +292,12 @@ fn one_mesh_material_or_transform_edit_costs_that_edit_alone() {
             (1, 0),
             "a uniform-only edit writes the material's buffer in place"
         );
+        record(
+            "edit-resources",
+            json!({ "resources_per_kind": meshes }),
+            json!({ "mesh_bytes": mesh.upload_bytes, "pose_bytes": pose.upload_bytes,
+                "material_bytes": material.upload_bytes }),
+        );
         deltas.push((mesh, pose, material));
 
         // A moved instance: the same prepare work as the unchanged frame.
@@ -347,7 +370,7 @@ fn retained_instances_are_written_once_and_again_only_when_edited() {
     let scene = scene(Lights::SunShadows);
     let stride = 128;
     let mut edits = Vec::new();
-    for n in [SIZES[0], SIZES[1]] {
+    for n in SIZES {
         let mut f = Fixture::new();
         let all = f.instances(n, SPARSE);
         let mut listed_viewport = f.viewport();
@@ -365,6 +388,13 @@ fn retained_instances_are_written_once_and_again_only_when_edited() {
         assert_eq!(first.regrouped, n, "N = {n}: and places them all");
         let steady = f.prepare(&mut viewport, &scene, &[]);
         assert_eq!(steady.instance_writes, 0, "N = {n}");
+        assert_eq!(steady.retained_slots_examined, 0);
+        record(
+            "retained-idle",
+            json!({ "instances": n }),
+            json!({ "slots_examined": steady.retained_slots_examined,
+                "instance_writes": steady.instance_writes }),
+        );
         assert_eq!((steady.allocations, steady.regrouped), (0, 0), "N = {n}");
         // The same culling and draws as listing them, without the instance upload, through
         // whole grid cells instead of a test per instance and view.
@@ -383,6 +413,20 @@ fn retained_instances_are_written_once_and_again_only_when_edited() {
         );
         assert!(steady.bounds_tests < listed.bounds_tests, "N = {n}");
 
+        // A newly streamed mesh or material cannot invalidate an existing handle.
+        let shape = MeshData::shape(Shape::Cuboid(Vec3::ONE));
+        let extra = f.world.add_mesh(&shape);
+        let material = f.world.add_material(&StandardMaterial::default());
+        let added = f.prepare(&mut viewport, &scene, &[]);
+        assert_eq!(added, steady);
+        record(
+            "stream-resources",
+            json!({ "instances": n }),
+            json!({ "slots_examined": added.retained_slots_examined, "instance_writes": added.instance_writes }),
+        );
+        f.world.remove_mesh(extra);
+        f.world.remove_material(material);
+
         // Setting an unchanged value is no edit.
         let before = f.world.work();
         f.world.set_instance(ids[1], all[1]);
@@ -400,6 +444,13 @@ fn retained_instances_are_written_once_and_again_only_when_edited() {
             "N = {n}: it stays in its cell"
         );
         assert_eq!(w.upload_bytes, steady.upload_bytes + stride, "N = {n}");
+        assert_eq!(w.retained_slots_examined, 1, "N = {n}");
+        record(
+            "retained-edit",
+            json!({ "instances": n }),
+            json!({ "slots_examined": w.retained_slots_examined,
+                "instance_writes": w.instance_writes }),
+        );
 
         // A removed instance: its row is cleared, and it is no longer drawn or tested.
         f.world.remove_instance(ids[0]);
@@ -444,7 +495,10 @@ fn retained_instances_are_written_once_and_again_only_when_edited() {
             (2, 1)
         );
     }
-    assert_eq!(edits[0], edits[1], "edits cost the same in a larger world");
+    assert!(
+        edits.windows(2).all(|pair| pair[0] == pair[1]),
+        "edits cost the same in a larger world"
+    );
 }
 
 /// Retained static instances are culled by grid cell (#183): a view tests each cell once and
@@ -608,6 +662,16 @@ fn encode_binds_shared_mesh_buffers_once_per_pass_however_many_meshes() {
                 .collect();
             let work = encode(&f, &instances);
             assert_eq!(encode(&f, &instances), work, "an unchanged frame");
+            record(
+                if skin.is_some() {
+                    "encode-skinned"
+                } else {
+                    "encode-plain"
+                },
+                json!({ "meshes": meshes }),
+                json!({ "state_calls": work.set.total(),
+                    "passes": work.passes, "draws": work.draws }),
+            );
             by_meshes.push(work);
             for id in ids {
                 f.world.remove_mesh(id);
@@ -646,4 +710,91 @@ fn encode_binds_shared_mesh_buffers_once_per_pass_however_many_meshes() {
         assert!(many.set.bind_groups >= many.passes, "{kind}: {many:?}");
         assert_eq!(many.skipped.pipelines, 0, "{kind}: {many:?}");
     }
+}
+
+#[test]
+fn clustered_assignment_scales_with_the_lights_reaching_each_cluster() {
+    let f = Fixture::new();
+    if !f.gpu.renderer().supports_clustered_lighting() {
+        return;
+    }
+    let mut v = f.viewport();
+    let r = f.gpu.renderer();
+    v.set_light_assignment(
+        r,
+        render_engine::renderer::LightAssignment::Clustered(
+            render_engine::renderer::ClusterConfig {
+                diagnostic: true,
+                ..Default::default()
+            },
+        ),
+    )
+    .unwrap();
+    let cube = f.at(0, Vec3::new(0.0, 0.0, -8.0));
+    let mut s = scene(Lights::None);
+    let mut per_light = None;
+    for n in [1, 8, 64] {
+        s.point_lights.resize(
+            n,
+            PointLight {
+                position: Vec3::new(0.0, 0.0, -8.0),
+                range: 2.0,
+                ..Default::default()
+            },
+        );
+        f.gpu.render(&mut v, &f.world, &s, &[cube]).unwrap();
+        let w = v.work();
+        let (fragments, light_visits) = pollster::block_on(r.read_cluster_diagnostic(&v)).unwrap();
+        assert!(fragments > 0);
+        assert_eq!(light_visits, fragments * n as u64);
+        let &(tests, entries) =
+            &*per_light.get_or_insert((w.light_cluster_tests, w.light_cluster_entries));
+        assert!(entries > 0 && tests >= entries);
+        assert_eq!(
+            (w.light_cluster_tests, w.light_cluster_entries),
+            (tests * n as u64, entries * n as u64)
+        );
+        record(
+            "cluster-lights",
+            json!({ "lights": n }),
+            json!({ "cluster_tests": w.light_cluster_tests, "cluster_entries": w.light_cluster_entries, "fragments": fragments, "light_visits": light_visits }),
+        );
+    }
+}
+
+#[test]
+fn delayed_viewports_recover_every_retained_edit_after_history_wraps() {
+    let mut f = Fixture::new();
+    let s = scene(Lights::None);
+    let mut all = f.instances(1024, 0);
+    let ids: Vec<_> = all.iter().map(|&i| f.world.add_instance(i)).collect();
+    let mut delayed = f.viewport();
+    let mut current = f.viewport();
+    f.prepare(&mut delayed, &s, &[]);
+    f.prepare(&mut current, &s, &[]);
+    // The older viewport misses a move, a removal and reuse, and repeated edits of one slot.
+    all[0] = f.at(0, Vec3::NEG_Z * 8.0);
+    f.world.set_instance(ids[0], all[0]);
+    f.world.remove_instance(ids[1]);
+    all[1] = f.at(1, Vec3::NEG_Z * 9.0);
+    f.world.add_instance(all[1]);
+    for step in 0..300 {
+        all[2] = f.at(2, Vec3::NEG_Z * (8.0 + (step % 2) as f32));
+        f.world.set_instance(ids[2], all[2]);
+    }
+    let catchup = f.prepare(&mut current, &s, &[]);
+    assert_eq!(catchup.retained_slots_examined, 1024);
+    assert_eq!((catchup.visible, catchup.instance_writes), (3, 3));
+    f.world.remove_instance(ids[0]);
+    let caught = f.prepare(&mut current, &s, &[]);
+    let behind = f.prepare(&mut delayed, &s, &[]);
+    assert_eq!(
+        (
+            caught.retained_slots_examined,
+            behind.retained_slots_examined
+        ),
+        (1, 1024)
+    );
+    assert_eq!((caught.visible, behind.visible), (2, 2));
+    assert_eq!((caught.instance_writes, behind.instance_writes), (1, 3));
 }

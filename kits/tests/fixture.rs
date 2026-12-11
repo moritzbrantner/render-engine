@@ -271,6 +271,13 @@ fn the_fixture_reads_as_committed() {
 fn direct_selection_includes_each_switch_endpoint() {
     let mut chain = kit().lod_chain("fixture.kit.rock").unwrap();
     let view = LodView::reference(&chain.policy, Tier::Mid);
+    assert_eq!(Tier::from_name("mid"), Some(view.tier));
+    assert_eq!(chain.policy.resolution(Tier::Low), [1280, 720]);
+    assert_eq!(chain.tier_levels(view.tier), [0, 1, 2]);
+    assert_eq!(
+        chain.screen_size(40.0, view),
+        chain.screen_size(20.0, view) * 0.5
+    );
     chain.max_distance = Some(1000.0);
     for scale in [1.0, 1e-9] {
         let view = LodView { scale, ..view };
@@ -349,7 +356,8 @@ fn the_kit_reads_from_fetched_bytes() {
     for path in kit.files_of("fixture.kit.tree", "lod2") {
         fetched.insert(path.clone(), std::fs::read(dir.join(&path)).unwrap());
     }
-    let kit = Kit::open(fetched).unwrap();
+    let ordered: std::collections::BTreeMap<_, _> = fetched.into_iter().collect();
+    let kit = Kit::open(&ordered).unwrap();
     assert_eq!(
         kit.scene("fixture.kit.tree", "lod2").unwrap().parts.len(),
         1

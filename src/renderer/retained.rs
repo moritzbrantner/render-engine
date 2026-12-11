@@ -153,7 +153,7 @@ impl RetainedInstances {
         self.moves.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
-    pub(super) fn sync(&mut self, world: &World) {
+    pub(super) fn sync(&mut self, world: &World, work: &mut PrepareWork) {
         let since = match self.synced {
             Some((id, tick)) if id == world.id() => {
                 if tick == world.tick() {
@@ -182,19 +182,37 @@ impl RetainedInstances {
         self.cells.resize(slots, NO_CELL);
         self.positions.resize(slots, 0);
         self.slot_draws.resize(slots, 0);
-        let content = world.content_tick() > since;
-        for (slot, (instance, tick)) in world.instance_slots().enumerate() {
-            let edited = tick > since;
-            let stale = edited
-                || instance.is_some_and(|(i, _)| {
-                    content
-                        && (world.mesh(i.mesh).changed > since
-                            || world.material(i.material).changed > since)
-                });
-            if !stale {
+        let start = self.dirty.len();
+        if let Some(recent) = world.recent_instance_slots(since) {
+            self.dirty.extend(recent);
+            // Match a full scan's slot order even after removal, reuse or repeated edits.
+            self.dirty[start..].sort_unstable();
+            work.retained_slots_examined += (self.dirty.len() - start) as u32;
+        } else {
+            // First sync, a mesh/material edit, or a viewport behind the journal.
+            let content = world.content_tick() > since;
+            for slot in 0..slots as u32 {
+                let (instance, tick) = world.instance_slot(slot);
+                let edited = tick > since;
+                let stale = edited
+                    || instance.is_some_and(|(i, _)| {
+                        content
+                            && (world.mesh(i.mesh).changed > since
+                                || world.material(i.material).changed > since)
+                    });
+                if stale {
+                    self.dirty.push(slot);
+                }
+            }
+            work.retained_slots_examined += slots as u32;
+        }
+        for i in start..self.dirty.len() {
+            let slot = self.dirty[i];
+            if i > start && slot == self.dirty[i - 1] {
                 continue;
             }
-            let slot = slot as u32;
+            let (instance, tick) = world.instance_slot(slot);
+            let edited = tick > since;
             let old = self.keys[slot as usize];
             match instance {
                 None => {
@@ -241,7 +259,6 @@ impl RetainedInstances {
                     }
                 }
             }
-            self.dirty.push(slot);
         }
         self.synced = Some((world.id(), world.tick()));
         if self.churn > self.grid.len() / 2 + CHURN_SLACK {

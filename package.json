@@ -31,7 +31,8 @@
   },
   "scripts": {
     "build": "node packages/three-lighting/build.mjs",
-    "test": "bun test packages"
+    "test": "bun test packages",
+    "performance:work": "python3 scripts/render-work.py"
   },
   "peerDependencies": {
     "three": ">=0.186.0 <0.188.0"

@@ -256,6 +256,14 @@ fn masked_cut_outs_follow_the_relief() {
 
 #[test]
 fn fade_marches_as_without_before_and_not_past() {
+    let fade = ParallaxFade {
+        start: 5.0,
+        end: 15.0,
+    };
+    assert_eq!(
+        [0.0, 5.0, 10.0, 15.0, 20.0].map(|d| fade.share(d)),
+        [1.0, 1.0, 0.5, 0.0, 0.0]
+    );
     let mut s = setup();
     let field = s.world.add_texture(&depth(128));
     let mapped = StandardMaterial {

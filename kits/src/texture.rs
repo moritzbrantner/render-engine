@@ -158,6 +158,29 @@ pub fn box_mips(rgba: Vec<u8>, width: u32, height: u32, srgb: bool) -> Vec<Vec<u
 mod tests {
     use super::*;
 
+    // Generated from the fixture kit's 2×2 white.png with toktx --t2 --genmipmap --encode uastc.
+    #[test]
+    fn basis_maps_keep_their_mips_in_each_encoding() {
+        let bytes = include_bytes!("../tests/fixtures/white.ktx2");
+        for encoding in Encoding::ALL {
+            for srgb in [false, true] {
+                let texture = decode(bytes, srgb, Sampler::default(), encoding).unwrap();
+                assert_eq!((texture.width, texture.height), (2, 2));
+                assert_eq!(texture.format, encoding.format(srgb));
+                let sizes: Vec<_> = texture.levels.iter().map(Vec::len).collect();
+                match encoding {
+                    Encoding::Rgba8 => {
+                        assert_eq!(sizes, [16, 4]);
+                        assert!(texture.levels.iter().flatten().all(|&b| b == 255));
+                    }
+                    // Both levels fit in one 4×4 block.
+                    Encoding::Bc7 => assert_eq!(sizes, [16, 16]),
+                }
+            }
+        }
+        assert!(decode(&bytes[..16], false, Sampler::default(), Encoding::Bc7).is_err());
+    }
+
     /// Colour mips hold the mean light of the texels they cover; alpha and data their mean
     /// value; a flat colour stays the colour it is at every level.
     #[test]

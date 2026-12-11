@@ -31,6 +31,8 @@ fn reference_geometry() {
     assert_eq!(v.depth(Vec3::new(0.0, 5.0, 0.0)), 1.0);
     assert!((v.depth(Vec3::new(2.0, 5.0, 0.0)) - 0.5).abs() < 1e-6);
     assert_eq!(v.depth(Vec3::new(0.0, 8.0, 0.0)), 0.0);
+    assert_eq!(v.interior(v.centre), v.interior_shade);
+    assert_eq!(v.interior(Vec3::new(0.0, 8.0, 0.0)), 0.0);
     // From the centre straight up: one radius; from the bottom of the shell, two.
     let up = Vec3::Y;
     assert!((v.light_path(Vec3::new(0.0, 5.0, 0.0), up) - 1.0).abs() < 1e-5);

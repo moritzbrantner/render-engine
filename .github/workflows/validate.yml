@@ -76,11 +76,21 @@ jobs:
         id: tests
         env:
           CORE_DIR: ${{ runner.temp }}/cores
+          RENDER_WORK_DIR: ${{ runner.temp }}/render-work
         run: |
           sudo --preserve-env=CORE_DIR bash scripts/crash-stacks.sh enable
           bash scripts/crash-stacks.sh env
           ulimit -c unlimited
+          mkdir -p "$RENDER_WORK_DIR"
           cargo test --locked
+
+      - name: Upload native work counters
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: work-native
+          path: ${{ runner.temp }}/render-work/*.jsonl
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Crash stacks
         if: failure() && steps.tests.outcome == 'failure'
@@ -149,7 +159,18 @@ jobs:
       - name: three-lighting type check and build
         run: bun run build
       - name: three-lighting tests
-        run: bun test packages
+        env:
+          RENDER_WORK_DIR: ${{ runner.temp }}/render-work
+        run: |
+          mkdir -p "$RENDER_WORK_DIR"
+          bun test packages
+      - name: Upload WebGL work counters
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: work-webgl
+          path: ${{ runner.temp }}/render-work/*.jsonl
+          if-no-files-found: error
+          retention-days: 1
       - name: three-lighting package (assembled as dist/three-lighting publishes it)
         run: node scripts/publish-three-lighting.mjs --assemble-only
 
@@ -347,6 +368,30 @@ jobs:
           echo "oracle-checks: ${{ needs.oracle-checks.result }}, oracle-shard: ${{ needs.oracle-shard.result }}"
           [[ "${{ needs.oracle-checks.result }}" == success && "${{ needs.oracle-shard.result }}" == success ]]
 
+  work-contracts:
+    needs: [tests, oracle-checks]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: work-*
+          path: samples
+          merge-multiple: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: moritzbrantner/coding-tooling
+          ref: 4754e14bce0ab4324e01e0024fe5c211cfe4a573
+          path: .coding-tooling-src
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: latest
+      - name: Check runtime work bounds
+        run: |
+          (cd .coding-tooling-src && bun install --frozen-lockfile)
+          python3 scripts/render-work.py --samples samples > evidence.json
+          bun .coding-tooling-src/src/router.ts performance work --root . --evidence evidence.json
+
   # The oracle report site (site/ + this run's oracle output), published from main.
   pages:
     needs: oracle
@@ -369,11 +414,11 @@ jobs:
   merge-ready:
     name: merge-ready
     if: ${{ always() }}
-    needs: [docs-scope, tests, oracle, browser]
+    needs: [docs-scope, tests, oracle, browser, work-contracts]
     runs-on: ubuntu-latest
     steps:
       - uses: moritzbrantner/reusable-workflows/.github/actions/merge-ready@b0f25f241d76af2584dfc9e375084ff5c5cb97da
         with:
           needs: ${{ toJSON(needs) }}
-          required: '["docs-scope", "tests", "oracle", "browser"]'
-          allow-skipped: ${{ needs.docs-scope.outputs.docs-only == 'true' && '["tests", "oracle", "browser"]' || '[]' }}
+          required: '["docs-scope", "tests", "oracle", "browser", "work-contracts"]'
+          allow-skipped: ${{ needs.docs-scope.outputs.docs-only == 'true' && '["tests", "oracle", "browser", "work-contracts"]' || '[]' }}

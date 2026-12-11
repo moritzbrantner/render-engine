@@ -212,3 +212,104 @@ fn spawns_beyond_the_capacity_are_not_dispatched() {
         .collect();
     assert!(frames[0] == frames[1] && frames[1] == frames[2]);
 }
+
+#[path = "work/evidence.rs"]
+mod evidence;
+
+/// Once a burst occupies every possible spawn row, later bursts still count as requests.
+/// They neither replace the first burst's transform nor add parameters to the compute pass.
+#[test]
+fn queued_bursts_over_capacity_do_not_grow_the_gpu_step() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut reference = None;
+    for bursts in [1, 16, 256] {
+        let mut world = World::new(gpu.renderer());
+        let id = world.add_emitter(&puffs(Spawner::once(0.0), 10.0, 20, Vec3::ZERO));
+        world.burst(id, 20, Mat4::IDENTITY);
+        for _ in 1..bursts {
+            world.burst(id, 20, Mat4::from_translation(Vec3::X * 100.0));
+        }
+        let before = world.work();
+        step(&gpu, &mut world);
+        assert_eq!(world.spawn_count(id), bursts * 20);
+        assert_eq!(pollster::block_on(world.read_alive_particles()), [(id, 20)]);
+        let rows = (world.work() - before).particle_step_rows;
+        assert_eq!(rows, 2);
+        evidence::record(
+            "particle-bursts",
+            serde_json::json!({ "bursts": bursts }),
+            serde_json::json!({ "step_rows": rows }),
+        );
+        let frame = render(&gpu, &world);
+        assert_eq!(
+            &frame.rgba,
+            reference.get_or_insert_with(|| frame.rgba.clone())
+        );
+    }
+}
+
+#[test]
+fn replacing_an_emitters_capacity_resets_only_its_particles() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let mut cloud = puffs(Spawner::rate(0.0), 100.0, 8, Vec3::ZERO);
+    let first = world.add_emitter(&cloud);
+    let other = world.add_emitter(&cloud);
+    world.burst(first, 8, Mat4::IDENTITY);
+    world.burst(other, 3, Mat4::IDENTITY);
+    step(&gpu, &mut world);
+
+    // Updating a modifier at the same capacity keeps the particles already alive.
+    cloud.accel = Vec3::Y;
+    world.set_emitter(first, &cloud);
+    step(&gpu, &mut world);
+    let counts = |world: &World| pollster::block_on(world.read_alive_particles());
+    assert_eq!(counts(&world), [(first, 8), (other, 3)]);
+
+    cloud.capacity = 2;
+    world.set_emitter(first, &cloud);
+    world.burst(first, 5, Mat4::IDENTITY);
+    step(&gpu, &mut world);
+    assert_eq!(counts(&world), [(first, 2), (other, 3)]);
+    world.remove_emitter(first);
+    step(&gpu, &mut world);
+    assert_eq!(counts(&world), [(other, 3)]);
+}
+
+#[test]
+fn moving_an_emitter_moves_future_spawns_and_keeps_live_particles_in_place() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let mut cloud = puffs(Spawner::rate(1.0 / DT), 100.0, 4, Vec3::ZERO);
+    cloud.init[0] = InitModifier::PositionSphere {
+        center: Vec3::Y,
+        radius: 0.0,
+        dimension: ShapeDimension::Volume,
+    };
+    let emitter = world.add_emitter(&cloud);
+    let bare = render(&gpu, &world);
+    let mut previous = bare.rgba;
+    for x in [-1.0, 1.0] {
+        world.set_emitter_transform(emitter, Mat4::from_translation(Vec3::X * x));
+        step(&gpu, &mut world);
+        let frame = render(&gpu, &world);
+        let halves = frame
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(previous.as_chunks::<4>().0.iter())
+            .enumerate()
+            .fold([0, 0], |mut counts, (i, (a, b))| {
+                let right = i % frame.width as usize >= frame.width as usize / 2;
+                counts[usize::from(right)] += usize::from(a != b);
+                counts
+            });
+        if x < 0.0 {
+            assert!(halves[0] > 0 && halves[1] == 0);
+        } else {
+            assert!(halves[1] > 0 && halves[0] == 0);
+        }
+        previous = frame.rgba;
+    }
+}

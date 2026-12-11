@@ -23,7 +23,7 @@ use crate::{
 };
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3, Vec4};
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc};
 use wgpu::util::DeviceExt;
 
 /// A slot of a [`World`]'s storage and the generation that filled it: what every handle holds
@@ -807,6 +807,9 @@ impl<T> Slots<T> {
     }
 }
 
+// Keep sparse frame-to-frame edits cheap without accumulating history for dormant viewports.
+const RECENT_INSTANCE_EDITS: usize = 256;
+
 /// Meshes, textures and materials on one device. Handles stay valid until removed and are never
 /// handed out again; removing a texture that a material still binds keeps it alive, and
 /// bound, for that material (#397).
@@ -838,6 +841,8 @@ pub struct World {
     instances: Slots<Instance>,
     /// Per instance slot, the tick of its last add, set or removal.
     instance_ticks: Vec<u64>,
+    /// Recent edits in tick order, shared by viewports preparing at different rates.
+    recent_instances: VecDeque<(u64, u32)>,
     /// Counts the edits retained instances depend on (instances, meshes, materials); every
     /// such edit stamps what it changed with the new value.
     tick: u64,
@@ -879,7 +884,9 @@ pub struct WorldWork {
     /// a kind whose buffers are full opens new ones, and only a mesh too large for them gets
     /// buffers of its own.
     pub mesh_buffer_growths: u64,
-    /// Bytes written to the GPU by all of the above.
+    /// Emitter and burst rows uploaded by particle simulation steps.
+    pub particle_step_rows: u64,
+    /// Content upload bytes, excluding the particle simulation.
     pub upload_bytes: u64,
 }
 
@@ -888,6 +895,7 @@ impl std::ops::Sub for WorldWork {
 
     fn sub(self, earlier: Self) -> Self {
         Self {
+            particle_step_rows: self.particle_step_rows - earlier.particle_step_rows,
             mesh_builds: self.mesh_builds - earlier.mesh_builds,
             mesh_rewrites: self.mesh_rewrites - earlier.mesh_rewrites,
             texture_uploads: self.texture_uploads - earlier.texture_uploads,
@@ -944,6 +952,7 @@ impl World {
             texture_anisotropy: 1,
             instances: Slots::new(),
             instance_ticks: Vec::new(),
+            recent_instances: VecDeque::new(),
             tick: 0,
             content_tick: 0,
             id: {
@@ -1006,6 +1015,10 @@ impl World {
 
     fn stamp_instance(&mut self, slot: u32) {
         let tick = self.next_tick();
+        if self.recent_instances.len() == RECENT_INSTANCE_EDITS {
+            self.recent_instances.pop_front();
+        }
+        self.recent_instances.push_back((tick, slot));
         let slot = slot as usize;
         if self.instance_ticks.len() <= slot {
             self.instance_ticks.resize(slot + 1, 0);
@@ -1014,14 +1027,34 @@ impl World {
         self.work.instance_edits += 1;
     }
 
-    /// Every retained-instance slot (`None` where removed) with its instance's generation (a
-    /// reused slot's next occupant has another, #398) and the tick of the slot's last edit.
-    pub(crate) fn instance_slots(&self) -> impl Iterator<Item = (Option<(&Instance, u32)>, u64)> {
-        self.instances
-            .slots
-            .iter()
-            .map(|(generation, t)| t.as_ref().map(|t| (t, *generation)))
-            .zip(self.instance_ticks.iter().copied())
+    /// Slots to check when this viewport has seen every edit before the journal starts.
+    /// A content edit can invalidate any instance referring to that mesh or material.
+    pub(crate) fn recent_instance_slots(
+        &self,
+        since: u64,
+    ) -> Option<impl Iterator<Item = u32> + '_> {
+        if since == 0
+            || since < self.content_tick
+            || (self.recent_instances.len() == RECENT_INSTANCE_EDITS
+                && since + 1 < self.recent_instances.front()?.0)
+        {
+            return None;
+        }
+        Some(
+            self.recent_instances
+                .iter()
+                .rev()
+                .take_while(move |&&(tick, _)| tick > since)
+                .map(|&(_, slot)| slot),
+        )
+    }
+
+    pub(crate) fn instance_slot(&self, slot: u32) -> (Option<(&Instance, u32)>, u64) {
+        let (generation, instance) = &self.instances.slots[slot as usize];
+        (
+            instance.as_ref().map(|i| (i, *generation)),
+            self.instance_ticks[slot as usize],
+        )
     }
 
     /// The retained instance in `slot`.
@@ -1082,7 +1115,8 @@ impl World {
                 self.cut_tables.remove(&table.rows);
             }
             self.mesh_pool.free(at, vertices, indices);
-            let gpu = self.gpu_mesh(mesh);
+            let mut gpu = self.gpu_mesh(mesh);
+            gpu.changed = self.touch_content();
             *self.meshes.get_mut(id.0).expect("checked above") = gpu;
             return;
         }
@@ -1139,7 +1173,6 @@ impl World {
     }
 
     fn gpu_mesh(&mut self, mesh: &MeshData) -> GpuMesh {
-        let changed = self.touch_content();
         let streams = Streams::new(mesh);
         self.work.mesh_builds += 1;
         self.work.upload_bytes += streams.bytes(mesh);
@@ -1166,7 +1199,7 @@ impl World {
             joint_bounds: joint_bounds(mesh),
             clusters: None,
             compact: None,
-            changed,
+            changed: 0,
         }
     }
 
@@ -1177,7 +1210,6 @@ impl World {
         quantum: f32,
     ) -> Result<GpuMesh, crate::compact::CompactError> {
         let encoded = crate::compact::encode(mesh, quantum)?;
-        let changed = self.touch_content();
         self.work.mesh_builds += 1;
         let (vertices, indices) = (mesh.positions.len() as u32, mesh.indices.len() as u32);
         // 16-bit indices where every vertex is within reach of one (#165).
@@ -1214,7 +1246,7 @@ impl World {
             joint_bounds: Vec::new(),
             clusters: None,
             compact: Some(encoded.local_from_quantized),
-            changed,
+            changed: 0,
         })
     }
 
@@ -1583,7 +1615,8 @@ impl World {
                 .any(|(t, b)| t.serial() != b.serial())
         {
             let textures = textures.map(BoundTexture::clone);
-            let built = self.build_material(material, water, &uniform, textures);
+            let mut built = self.build_material(material, water, &uniform, textures);
+            built.changed = self.touch_content();
             *self.materials.get_mut(id.0).expect("checked above") = built;
             return;
         }
@@ -1821,13 +1854,13 @@ impl World {
         timestamps: Option<FrameTimestamps<'_>>,
     ) {
         let emitters = self.emitters.iter_mut().map(|(key, e)| (key.index, e));
-        self.particles.step(
+        self.work.particle_step_rows += u64::from(self.particles.step(
             encoder,
             emitters,
             dt,
             self.cosmetic_particle_scale,
             timestamps,
-        );
+        ));
     }
 
     fn emitters_mut(&mut self, id: EmitterId) -> &mut EmitterState {
@@ -1944,8 +1977,8 @@ impl World {
         self.build_material(m, water, &uniform, textures)
     }
 
-    /// Builds a material's buffer and bind group, counting it and stamping it with a new
-    /// content tick.
+    /// Builds a material's buffer and bind group. Only replacing an existing resource can
+    /// invalidate retained instances; a new handle has no users yet.
     fn build_material(
         &mut self,
         m: &StandardMaterial,
@@ -1955,7 +1988,6 @@ impl World {
     ) -> GpuMaterial {
         self.work.material_builds += 1;
         self.work.upload_bytes += size_of::<MaterialUniform>() as u64;
-        let changed = self.touch_content();
         let uniform = crate::upload::buffer(
             &self.device,
             &self.queue,
@@ -1970,7 +2002,7 @@ impl World {
             group,
             textures,
             uniform,
-            changed,
+            changed: 0,
         }
     }
 

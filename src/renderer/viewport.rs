@@ -299,6 +299,8 @@ pub struct ViewportMemory {
 pub struct PrepareWork {
     /// Instances drawn: the world's retained instances plus the listed ones (`N`).
     pub instances: u32,
+    /// Retained slots checked for edits or content invalidation during synchronization.
+    pub retained_slots_examined: u32,
     /// Changed instance rows included in the upload: every listed one, plus the retained ones
     /// added, changed or removed since this viewport's last `prepare` (all of them after the
     /// buffer grows or the viewport is given another world) and skinned ones, posed each frame.
