@@ -162,6 +162,7 @@ export declare class ParticleEmitter extends Mesh<InstancedBufferGeometry, Emitt
     private frames;
     private state;
     private dead;
+    private recycled;
     private current;
     private next;
     private alive;

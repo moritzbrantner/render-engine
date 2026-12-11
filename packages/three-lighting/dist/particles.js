@@ -563,7 +563,8 @@ export class ParticleEmitter extends Mesh {
     }
     #allocate(capacity) {
         this.state = new Float32Array(capacity * STRIDE);
-        this.dead = Uint32Array.from({ length: capacity }, (_, i) => i);
+        this.dead = new Uint32Array(capacity);
+        this.recycled = 0;
         this.current = new Uint32Array(capacity);
         this.next = new Uint32Array(capacity);
         this.alive = 0;
@@ -595,9 +596,8 @@ export class ParticleEmitter extends Mesh {
      */
     setParticles(states) {
         const cap = this.desc.capacity;
-        // The identity stack again, in place: an emitter fed every frame allocates nothing for it.
-        for (let i = 0; i < cap; i++)
-            this.dead[i] = i;
+        // Replacement occupies slots 0..n in order and discards all previously recycled slots.
+        this.recycled = 0;
         let n = 0;
         for (const p of states) {
             if (n >= cap)
@@ -647,7 +647,8 @@ export class ParticleEmitter extends Mesh {
                 const row = this.alive + rowOffset + i;
                 if (row >= d.capacity)
                     break;
-                const slot = this.dead[row];
+                // Reuse the most recently reaped slot first. Once all are live, row is the next fresh slot.
+                const slot = this.recycled > 0 ? this.dead[--this.recycled] : row;
                 // Seeded by the row, not the slot (render-engine#289).
                 this.#init(slot, new Stream(pcgHash((row ^ seed) >>> 0)), transform);
                 this.current[row] = slot;
@@ -672,7 +673,7 @@ export class ParticleEmitter extends Mesh {
                 s[o + POS + k] = s[o + POS + k] + f32(s[o + VEL + k] * dt);
             if (s[o + AGE] >= s[o + LIFE]) {
                 alive--;
-                this.dead[alive] = slot;
+                this.dead[this.recycled++] = slot;
                 continue;
             }
             this.next[drawn] = slot;
@@ -783,11 +784,13 @@ export class ParticleEmitter extends Mesh {
     #upload(count) {
         const g = this.geometry;
         g.instanceCount = count;
+        // In three.js marking an attribute dirty with no update range uploads the whole array.
+        if (count === 0)
+            return;
         for (const name of ['particlePosition', 'particleSprite', 'particleVelocity', 'particleSize', 'particleColor']) {
             const a = g.attributes[name];
             a.clearUpdateRanges();
-            if (count > 0)
-                a.addUpdateRange(0, count * a.itemSize);
+            a.addUpdateRange(0, count * a.itemSize);
             a.needsUpdate = true;
         }
     }
