@@ -1,0 +1,21 @@
+{
+  "keys": ["oak-b", "missing", "oak-a", "hidden", "special", "oak-first", ""],
+  "descriptor": {
+    "assets": [
+      { "key": "hidden" },
+      { "key": "oak-a", "kind": "oak", "individual": 2 },
+      null,
+      { "kind": "unkeyed" },
+      { "key": "special", "kind": "__proto__" }
+    ],
+    "models": { "entries": [
+      { "key": "absent", "kind": "orphan" },
+      { "key": "hidden", "kind": "ignored" },
+      { "key": "oak-b", "kind": "oak", "individual": 2 },
+      { "key": "oak-a", "kind": "ignored" },
+      { "key": "oak-first", "kind": "oak" },
+      { "key": "", "kind": "constructor" }
+    ] }
+  },
+  "expected": { "__proto__": ["special"], "constructor": [""], "oak": ["oak-first", "oak-a", "oak-b"] }
+}

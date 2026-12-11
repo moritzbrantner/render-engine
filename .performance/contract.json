@@ -311,6 +311,32 @@
       ]
     },
     {
+      "id": "kit-species-native",
+      "description": "Group the kit manifest's models by species through the native kit reader.",
+      "dimensions": {"models": {}, "entries": {}},
+      "scalePoints": [
+        {"models": 16, "entries": 32}, {"models": 16, "entries": 128}, {"models": 16, "entries": 512},
+        {"models": 64, "entries": 32}, {"models": 64, "entries": 128}, {"models": 64, "entries": 512},
+        {"models": 256, "entries": 32}, {"models": 256, "entries": 128}, {"models": 256, "entries": 512}
+      ],
+      "metrics": [
+        {"name": "descriptor_reads", "unit": "entries", "signal": "operation-count", "growth": [{"dimension": "models", "bound": "constant"}, {"dimension": "entries", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "kit-species-js",
+      "description": "Group the kit manifest's models by species through the js kit reader.",
+      "dimensions": {"models": {}, "entries": {}},
+      "scalePoints": [
+        {"models": 16, "entries": 32}, {"models": 16, "entries": 128}, {"models": 16, "entries": 512},
+        {"models": 64, "entries": 32}, {"models": 64, "entries": 128}, {"models": 64, "entries": 512},
+        {"models": 256, "entries": 32}, {"models": 256, "entries": 128}, {"models": 256, "entries": 512}
+      ],
+      "metrics": [
+        {"name": "descriptor_reads", "unit": "entries", "signal": "operation-count", "growth": [{"dimension": "models", "bound": "constant"}, {"dimension": "entries", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "kit-textures",
       "description": "Load repeated colour and data references to one image through the kit loader.",
       "dimensions": {"references": {}},

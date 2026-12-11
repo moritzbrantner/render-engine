@@ -182,3 +182,33 @@ test('the crown volume: all of it on cards and hulls, its shade alone on the bar
   expect(inside).toMatchObject({ nearShare: 0, farShare: 0, sheen: [0, 0, 0], radii: [3, 3, 3] });
   expect(foliage({ alphaMode: 'opaque' }, { height: 10, crown }).foliageVolume).toEqual(crown);
 });
+
+test('species groups the first descriptor match for each shipped key', () => {
+  const { keys, descriptor, expected } = json('species.json');
+  const assets = keys.map((key) => ({ key, variant: 'default', path: 'model.gltf' }));
+  const kit = new Kit({ assets }, descriptor);
+  expect(kit.species()).toEqual(expected);
+  descriptor.assets[1].kind = 'changed';
+  expect(kit.species().changed).toEqual(['oak-a']);
+});
+
+test('species visits each descriptor entry at most once as the manifest grows', async () => {
+  const samples = [];
+  for (const models of [16, 64, 256]) {
+    for (const entries of [32, 128, 512]) {
+      const assets = Array.from({ length: models }, (_, i) => ({ key: 'model-' + i, variant: 'default', path: 'model.gltf' }));
+      let keyReads = 0;
+      const descriptor = { models: Array.from({ length: entries }, (_, i) => ({
+        get key() { keyReads++; return 'model-' + (entries - 1 - i); }, kind: 'oak',
+      })) };
+      const kit = new Kit({ assets }, descriptor);
+      const grouped = kit.species();
+      expect(grouped.oak.length).toBe(Math.min(models, entries));
+      samples.push({ dimensions: { models, entries }, metrics: { descriptor_reads: keyReads } });
+    }
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'kit-species-js.jsonl'), samples.map((s) => JSON.stringify(s)).join('\n'));
+  }
+  for (const { dimensions: { entries }, metrics } of samples) expect(metrics.descriptor_reads).toBe(entries);
+});

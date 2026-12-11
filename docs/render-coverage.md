@@ -53,6 +53,29 @@ Use `bash scripts/web-showcase.sh chromium` to exercise those paths and time the
 production WASM frame loop. Function entry counts alone cannot establish branch
 coverage or a time bound for a shader helper.
 
+### Kit species discovery
+
+Both kit readers group the manifest’s models by the species in their descriptor. The
+`kit-species-native` and `kit-species-js` operations count descriptor entries visited as
+the manifest grows from 16 to 256 models and the descriptor grows from 32 to 512 entries.
+With 256 models and 512 entries, both readers visit 512 entries, down from 98,432 at
+`41a57ea`. The counters cover lookup. Ordering the models within each species still
+requires sorting.
+
+Build with `bun run build` and `cargo build --locked --release -p render-engine-kits --example kit_species`,
+then run `node scripts/bench-kit-species.mjs`. An optional kit directory measures the
+same operation on its manifest and descriptor. The generated kit places its models in
+reverse order in a nested descriptor list. File I/O and parsing finish before timing.
+
+| Models | Native before (ms) | Native after (ms) | Node before (ms) | Node after (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 512 | 1.74–1.80 | 0.070–0.072 | 0.327–0.333 | 0.093–0.178 |
+| 2,048 | 37.10–37.65 | 0.355–0.379 | 8.26–9.04 | 0.509–0.517 |
+
+These are the ranges of three alternating runs on a Ryzen 7 5700X with Node 24.16.0.
+Each run reports the median of 25 calls after warm-up. At eight models the ranges overlap
+on both ports.
+
 ## Release measurements
 
 Compared with `213fd97` on an RTX 3060 Ti using Vulkan driver 595.112.07. The
