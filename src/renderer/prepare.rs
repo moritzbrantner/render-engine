@@ -205,7 +205,7 @@ impl Renderer {
                 r.read.clear();
             } else {
                 // The retained water too (#271): the copy is synced here, before its rows.
-                viewport.retained.sync(world);
+                viewport.retained.sync(world, &mut viewport.work);
                 let clip_from_world = clip_from_view * view_from_world;
                 // Hidden water and slivers of it draw no plane (#301, #357): the counts read
                 // back so far, then this frame's planes to count.
@@ -1050,7 +1050,7 @@ fn write_instances(
     let mut grouped = std::mem::take(&mut viewport.grouped);
     let cut = cut_frame.view;
     let retained = &mut viewport.retained;
-    retained.sync(world);
+    retained.sync(world, &mut viewport.work);
     let first_listed = retained.rows();
 
     // Each skin's palette once, in order of first use (Bevy `prepare_skins`): retained

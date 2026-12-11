@@ -89,7 +89,9 @@ fn identity_changes_nothing_and_a_grade_and_dither_do() {
             .rgba
     };
     let plain = frame(&mut viewport);
-    viewport.set_color_grading(ColorGrading::default());
+    let identity = ColorGrading::with_identical_sections(Default::default(), Default::default());
+    viewport.set_color_grading(identity);
+    assert_eq!(viewport.color_grading(), ColorGrading::default());
     assert_eq!(frame(&mut viewport), plain);
     viewport.set_color_grading(ColorGrading {
         global: ColorGradingGlobal {
@@ -107,6 +109,7 @@ fn identity_changes_nothing_and_a_grade_and_dither_do() {
     let graded = frame(&mut viewport);
     assert_ne!(graded, plain);
     viewport.set_deband_dither(true);
+    assert!(viewport.deband_dither());
     let dithered = frame(&mut viewport);
     // ±½ of an 8-bit step: a few levels at most, on many pixels.
     let changed = dithered.iter().zip(&graded).filter(|(a, b)| a != b).count();

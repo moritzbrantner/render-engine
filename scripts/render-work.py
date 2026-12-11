@@ -1,0 +1,41 @@
+"""Collect observed counters from the renderer's integration tests for coding-tooling."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def evidence(directory, contract):
+    operations = [
+        {"id": path.stem, "samples": [json.loads(row) for row in path.read_text().splitlines()]}
+        for path in sorted(directory.glob("*.jsonl"))
+    ]
+    return {
+        "schemaVersion": "coding-tooling/work-evidence/v1",
+        "suite": json.loads(contract)["suite"],
+        "contractSha256": hashlib.sha256(contract).hexdigest(),
+        "operations": operations,
+    }
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--samples", type=Path, help="use observations from this run's test jobs")
+args = parser.parse_args()
+root = Path(__file__).resolve().parents[1]
+contract = (root / ".performance/contract.json").read_bytes()
+if args.samples:
+    print(json.dumps(evidence(args.samples, contract)))
+else:
+    with tempfile.TemporaryDirectory() as output:
+        for command in [
+            ["cargo", "test", "--locked", "--test", "work", "--test", "particle_emitters", "--", "--test-threads=1"],
+            ["bun", "test", "packages/three-lighting/frame-work.test.js"],
+        ]:
+            subprocess.run(command, cwd=root, env={**os.environ, "RENDER_WORK_DIR": output},
+                           stdout=sys.stderr, check=True)
+        print(json.dumps(evidence(Path(output), contract)))

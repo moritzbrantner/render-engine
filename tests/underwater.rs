@@ -161,6 +161,9 @@ fn a_volume_the_camera_is_outside_changes_nothing() {
         Vec3::new(20.0, 0.0, 20.0),
         &material,
     )));
+    let volume = with.water_volume().unwrap();
+    assert!(volume.contains(volume.min) && volume.contains(volume.max));
+    assert!(!volume.contains(lit.camera.eye));
     let b = gpu.render(&mut with, &world, &lit, &instances).unwrap();
     assert!(!with.pass_labels().contains(&"underwater"));
     assert_eq!(

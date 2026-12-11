@@ -121,3 +121,48 @@ fn levels_share_textures_and_cast_through_the_hull() {
     let fitted = plant.with_crown(&kit, "fixture.kit.tree-2", &tree.levels[0]);
     assert!(fitted.crown.is_some());
 }
+
+#[test]
+fn a_surface_detail_set_resolves_its_swatch_and_applies_the_kit_fields() {
+    use render_engine::material::StandardMaterial;
+    use render_engine_kits::{Files, FromFn, surface::SurfaceDetailSet};
+    let kit = kit();
+    let swatch = kit.scene_path("fixture.kit.rock", "lod2.baked").unwrap();
+    // Read the fixture's baked normal as a surface-detail swatch.
+    let set = Kit::open(FromFn(|path: &str| match path {
+        "manifest.json" => Some(serde_json::to_vec(&serde_json::json!({ "assets": [{
+            "key": "swatch", "variant": "default", "path": swatch,
+            "attachments": [{"name": "surface-detail-descriptor", "mediaType": "application/json",
+                             "path": "descriptor.json"}]
+        }]})).unwrap()),
+        "descriptor.json" => Some(br#"{"maps":[{"map":"stone","key":"swatch","tileMetres":2,"strength":1.5}],"fade":{"start":4,"end":16}}"#.to_vec()),
+        other => kit.files().read(other).ok().map(|bytes| bytes.into_owned()),
+    })).unwrap();
+    let set = SurfaceDetailSet::read(&set).unwrap();
+    assert_eq!(set.fade, (4.0, 16.0));
+    let map = &set.maps["stone"];
+    assert_eq!((map.tile_metres, map.strength), (2.0, 1.5));
+    assert!(!map.texture.srgb);
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let texture = Loader::default()
+        .texture(&mut world, &kit, &map.texture)
+        .unwrap();
+    let fields = kit
+        .surface_detail("fixture-rock", Some("fixture.kit.rock"))
+        .unwrap();
+    let material = fields.apply(StandardMaterial::default(), texture);
+    let detail = material.detail_normal.unwrap();
+    assert_eq!(
+        (detail.texture, detail.uv_scale, detail.strength),
+        (texture, fields.uv_scale, fields.strength)
+    );
+    assert_eq!(
+        (detail.fade_start, detail.fade_end),
+        (fields.fade_start, fields.fade_end)
+    );
+    assert_eq!(
+        (material.wetness, material.moss),
+        (fields.wetness, fields.moss)
+    );
+}

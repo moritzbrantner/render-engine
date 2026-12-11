@@ -720,7 +720,7 @@ impl ParticlePool {
         dt: f32,
         cosmetic_scale: f32,
         timestamps: Option<FrameTimestamps<'_>>,
-    ) {
+    ) -> u32 {
         let mut emitters: Vec<(u32, &mut EmitterState)> = emitters.collect();
         let mut fresh = Vec::new();
         for (id, e) in &mut emitters {
@@ -730,18 +730,9 @@ impl ParticlePool {
             }
         }
         let ids = emitters.iter().map(|(id, _)| id + 1).max().unwrap_or(0);
-        let entries = emitters
-            .iter()
-            .map(|(_, e)| 1 + e.bursts.len())
-            .sum::<usize>();
-        self.reserve_for(encoder, ids, entries as u32);
-        for &(id, base, capacity) in &fresh {
-            self.reset(encoder, id, base, capacity);
-        }
-
         // Per emitter, an entry per triggered burst (spawning at its transform), then the
         // spawner's entry, which also ages and moves every particle of the emitter.
-        let mut steps = Vec::with_capacity(entries);
+        let mut steps = Vec::with_capacity(emitters.len());
         let mut total_spawn = 0;
         for (id, e) in &mut emitters {
             let (spawn, seed) = e.tick(dt, cosmetic_scale);
@@ -750,6 +741,12 @@ impl ParticlePool {
             let capacity = e.desc.capacity;
             let mut row_offset = 0;
             for (count, transform) in std::mem::take(&mut e.bursts) {
+                if row_offset == capacity {
+                    break;
+                }
+                if count == 0 {
+                    continue; // Thinned away by the cosmetic budget.
+                }
                 let count = count.min(capacity - row_offset);
                 let mut s = emitter_step(*id, e, count, total_spawn, seed);
                 s.world_from_emitter = transform;
@@ -763,6 +760,10 @@ impl ParticlePool {
             s.row_offset = row_offset;
             steps.push(s);
             total_spawn += spawn;
+        }
+        self.reserve_for(encoder, ids, steps.len() as u32);
+        for (id, base, capacity) in fresh {
+            self.reset(encoder, id, base, capacity);
         }
         let b = &self.buffers;
         let header = StepHeader {
@@ -801,6 +802,7 @@ impl ParticlePool {
             pass.dispatch_workgroups_indirect(&b.update, 0);
             self.current = 1 - self.current;
         }
+        header.count
     }
 
     /// Every emitter id's alive count after the last submitted step (a readback); empty if the

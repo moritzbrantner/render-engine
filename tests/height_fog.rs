@@ -76,6 +76,7 @@ fn centre_by(
     let mut viewport = Viewport::new(gpu.renderer(), SIZE, SIZE);
     viewport.set_height_fog(fog);
     viewport.set_mist_evaluation(evaluation);
+    assert_eq!(viewport.mist_evaluation(), evaluation);
     let frame = gpu
         .render(
             &mut viewport,

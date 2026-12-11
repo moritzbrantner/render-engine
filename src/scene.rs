@@ -704,3 +704,41 @@ impl std::fmt::Debug for Cubemap {
             .finish()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visibility_constructors_reach_the_visibility_contrast_at_the_given_distance() {
+        let threshold = FogFalloff::REVISED_KOSCHMIEDER_CONTRAST_THRESHOLD;
+        for distance in [0.25, 16.0, 1000.0] {
+            let FogFalloff::Exponential { density } = FogFalloff::from_visibility(distance) else {
+                panic!("exponential fog")
+            };
+            assert!(((-density * distance).exp() - threshold).abs() < 1e-6);
+            let FogFalloff::ExponentialSquared { density } =
+                FogFalloff::from_visibility_squared(distance)
+            else {
+                panic!("exponential-squared fog")
+            };
+            assert!(((-(density * distance).powi(2)).exp() - threshold).abs() < 1e-6);
+            let FogFalloff::Atmospheric {
+                extinction,
+                inscattering,
+            } = FogFalloff::from_visibility_colors(
+                distance,
+                Vec4::new(0.0, 1.0, 0.0, 1.0),
+                Vec4::new(1.0, 0.0, 1.0, 1.0),
+            )
+            else {
+                panic!("atmospheric fog")
+            };
+            assert_eq!(extinction, inscattering);
+            assert_eq!((-distance * extinction.y).exp(), 1.0);
+            for channel in [extinction.x, extinction.z] {
+                assert!(((-distance * channel).exp() - threshold).abs() < 1e-6);
+            }
+        }
+    }
+}
