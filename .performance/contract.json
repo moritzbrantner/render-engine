@@ -196,6 +196,23 @@
       ]
     },
     {
+      "id": "webgl-batch-shadow",
+      "description": "Draw a straddling WebGL batch through cold and cached shadow lists at fixed visible and reserved counts.",
+      "dimensions": {"capacity": {}, "visible": {}},
+      "scalePoints": [
+        {"capacity": 16, "visible": 1}, {"capacity": 16, "visible": 4}, {"capacity": 16, "visible": 9},
+        {"capacity": 1024, "visible": 1}, {"capacity": 1024, "visible": 4}, {"capacity": 1024, "visible": 9},
+        {"capacity": 65536, "visible": 1}, {"capacity": 65536, "visible": 4}, {"capacity": 65536, "visible": 9}
+      ],
+      "metrics": [
+        {"name": "list_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "capacity", "bound": "constant"}, {"dimension": "visible", "bound": "linear"}]},
+        {"name": "upload_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "capacity", "bound": "constant"}, {"dimension": "visible", "bound": "linear"}]},
+        {"name": "geometry_reads", "unit": "ranges", "signal": "operation-count", "budget": {"max": 1}},
+        {"name": "steady_tests", "unit": "instances", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "steady_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "particle-allocation",
       "description": "Place a batch of new emitters, step them again, and reuse the first of many freed ranges for a consumer-fed emitter.",
       "dimensions": {"emitters": {}},

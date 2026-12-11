@@ -18,7 +18,7 @@ workload that exercises each stage through the public renderer or kit reader.
 | Bloom, SSAO, TAA, grading, tone mapping, MSAA, resizing and overlay | `tests/bloom.rs`, `ssao.rs`, `temporal_aa.rs`, `color_grading.rs`, `render_scale.rs` and overlay oracle frames | Shooter bloom/SSAO runs, `examples/temporal_aa.rs`, `scale_frame --render-scale`, `viewport-targets` |
 | Pipeline construction, warm-up, quality selection, hardware calibration, GPU timing and readback | `tests/warm_up.rs`, `pipeline_cache.rs`, `render_scale.rs`, quality/calibration unit tests, headless readbacks | `examples/first_draws.rs`, `calibrate.rs`, `budget_frame.rs` and `scripts/web-first-draws.sh` |
 | Kit decoding and LOD selection | `kits/tests/`, three-lighting kit tests and shared fixture | `kit-textures`, `examples/kit_review.rs`, `kit_showcase.rs` and the vegetation workload |
-| WebGL traversal, shadow caster lists, skeletons and material programs | `packages/three-lighting/frame-work.test.js`, `culling.test.js`, `shadow-casters.test.js`, `prepare.test.js` and WebGL oracle frames | `webgl-frame-walk` counts actual scene and pass traversal and skeleton updates, plus [browser hardware workloads](../scripts/browser-hardware.sh) |
+| WebGL traversal, shadow caster lists, skeletons and material programs | `packages/three-lighting/frame-work.test.js`, `culling.test.js`, `shadow-casters.test.js`, `prepare.test.js` and WebGL oracle frames | `webgl-frame-walk` counts actual scene and pass traversal and skeleton updates, `webgl-batch-shadow` measures each partial view’s draw-list storage and uploads, plus [browser hardware workloads](../scripts/browser-hardware.sh) |
 | Production WebGPU adapter, canvas, frame loop, resize and device recovery | `scripts/web-lifecycle.sh` checks resize, stop during timing, restart and device recovery on the production crate in Firefox CI. `scripts/web-showcase.sh` also compares native and browser images. | `web/examples/scale_bench`, `budget_bench`, `first_draws` and the shooter showcase timing task |
 
 The shared checker consumes the observed counters in the [work contract](../.performance/contract.json).
@@ -53,7 +53,34 @@ Use `bash scripts/web-showcase.sh chromium` to exercise those paths and time the
 production WASM frame loop. Function entry counts alone cannot establish branch
 coverage or a time bound for a shader helper.
 
-### Kit species discovery
+## WebGL batched shadow views
+
+`webgl-batch-shadow` draws a partial batch in Chromium, compares its pixels with the
+original mesh, then repeats the comparison after another viewport draws a visibility
+edit. The first draw of four instances uses 48 bytes for draw IDs, starts and counts
+and uploads 16 bytes, at reservations of 16, 1,024 and 65,536. A repeated view performs
+zero frustum tests and uploads zero bytes. Lists grow when the view needs more space,
+and keep that allocation when it sees fewer instances.
+
+Run `bun run build` then `node scripts/bench-batch-shadows.mjs` to time four narrow
+shadow views. The table gives ranges of per-run median CPU times from three alternating
+runs against `a72af94` on Node 24.16.0 and a Ryzen 7 5700X. The fixture reserves 65,536
+slots. Source mesh creation and the intervening main draw are outside the timer.
+
+| Four shadow views | Before (µs) | After (µs) |
+| --- | ---: | ---: |
+| First preparation, 16 active instances | 967.54–1009.43 | 60.81–65.08 |
+| First preparation, 4,096 instances sharing one geometry | 873.09–901.87 | 346.49–351.84 |
+| Repeat, same inputs, 4,096 instances sharing one geometry | 1.73–1.89 | 1.66–1.68 |
+| After a sorted main draw, 4,096 instances sharing one geometry | 2.80–3.03 | 18.48–20.28 |
+| After moving one of 4,096 instances across 256 geometries | 460.23–476.49 | 322.63–346.12 |
+
+A main draw can clear three.js’s visibility flag before a different viewport sees the
+edit. When the main list’s texture version advances, validation reads the instance
+IDs and checks each distinct geometry’s range and sphere once. This accounts for the
+extra cost after a sorted main draw. All four shadow views share that validation.
+
+## Kit species discovery
 
 Both kit readers group the manifest’s models by the species in their descriptor. The
 `kit-species-native` and `kit-species-js` operations count descriptor entries visited as
