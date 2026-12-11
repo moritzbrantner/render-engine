@@ -2321,6 +2321,7 @@ void main() {
 export const tonemapFragment: string = /* glsl */ `
 #include <tonemapping_pars_fragment>
 uniform sampler2D hdrTexture;
+uniform bool opaqueFrame;
 uniform highp sampler3D lutTexture;
 // 0: ACES fitted, 1: Tony McMapface, 2: AgX.
 uniform int method;
@@ -2367,8 +2368,11 @@ vec3 agx(vec3 color) {
 
 void main() {
     vec4 hdr = texelFetch(hdrTexture, ivec2(gl_FragCoord.xy), 0);
-    // Premultiplied by alpha (below 1 only with Lighting.clearAlpha): tone map the straight colour.
-    float alpha = clamp(hdr.a, 0.0, 1.0);
+    // MSAA has already resolved RGB against the backdrop. In opaque frames,
+    // alpha-to-coverage can leave coverage values in alpha that would uncover
+    // the page and brighten the tone mapping at the edge.
+    float alpha = opaqueFrame ? 1.0 : clamp(hdr.a, 0.0, 1.0);
+    // Transparent frames use premultiplied HDR. The tone mapper takes straight colour.
     vec3 color = alpha > 0.0 ? max(hdr.rgb, vec3(0.0)) / alpha : vec3(0.0);
     // Colour grading (#275) before the operator.
     color = gradeBeforeToneMapping(color);

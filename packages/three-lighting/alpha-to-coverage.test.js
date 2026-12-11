@@ -49,19 +49,42 @@ const page = String.raw`<!doctype html>
     texture.generateMipmaps = true;
     texture.needsUpdate = true;
     const geometry = new THREE.PlaneGeometry(4, 4).rotateX(-Math.PI / 2);
-    const partial = (alphaMode) => {
+    const render = (material) => {
       const scene = new THREE.Scene();
-      scene.add(new THREE.Mesh(geometry, new LitMaterial({ baseColorTexture: texture, alphaMode, unlit: true })));
+      if (material) scene.add(new THREE.Mesh(geometry, new LitMaterial({ ...material, unlit: true })));
       lighting.render(renderer, scene, camera, target);
       const pixels = new Uint8Array(W * H * 4);
       renderer.readRenderTargetPixels(target, 0, 0, W, H, pixels);
+      return pixels;
+    };
+    const partial = (alphaMode) => {
+      const pixels = render({ baseColorTexture: texture, alphaMode });
       let full = 0;
       for (let i = 0; i < W * H; i++) full = Math.max(full, pixels[i * 4]);
       let n = 0;
       for (let i = 0; i < W * H; i++) if (pixels[i * 4] > 8 && pixels[i * 4] + 8 < full) n++;
       return n;
     };
-    return { mask: partial('mask'), coverage: partial('alphaToCoverage'), error: renderer.getContext().getError() };
+    const mask = partial('mask'), coverage = partial('alphaToCoverage');
+
+    // Both sides of the leaf edge have the same linear RGB. For any sample
+    // pattern the resolved frame must retain that colour and stay opaque.
+    lighting.clearColor = [0.19, 0.33, 0.15];
+    const empty = render();
+    const leaf = render({ baseColor: lighting.clearColor, baseColorTexture: texture, alphaMode: 'alphaToCoverage' });
+    let opaqueAlpha = 255, opaqueRgbError = 0;
+    for (let i = 0; i < leaf.length; i += 4) {
+      opaqueAlpha = Math.min(opaqueAlpha, leaf[i + 3]);
+      for (let channel = 0; channel < 3; channel++) {
+        opaqueRgbError = Math.max(opaqueRgbError, Math.abs(empty[i + channel] - leaf[i + channel]));
+      }
+    }
+
+    lighting.clearAlpha = 0.25;
+    const blended = render({ baseColor: lighting.clearColor, alpha: 0.5, alphaMode: 'blend' });
+    const centre = 4 * (W * (H / 2) + W / 2);
+    return { mask, coverage, opaqueAlpha, opaqueRgbError,
+      transparentClear: blended[3], transparentCentre: blended[centre + 3], error: renderer.getContext().getError() };
   };
   window.ready = true;
 </script>`;
@@ -93,7 +116,7 @@ afterAll(async () => {
   server.stop(true);
 });
 
-test.skipIf(!browser)('coverage softens the cut-out edge', async () => {
+test.skipIf(!browser)('coverage softens the edge without making an opaque frame translucent', async () => {
   const tab = await browser.newPage();
   const errors = [];
   tab.on('pageerror', (e) => errors.push(e.message));
@@ -105,4 +128,8 @@ test.skipIf(!browser)('coverage softens the cut-out edge', async () => {
   expect(errors).toEqual([]);
   expect(r.error).toBe(0);
   expect(r.coverage).toBeGreaterThan(2 * r.mask + 20);
+  expect(r.opaqueAlpha).toBe(255);
+  expect(r.opaqueRgbError).toBeLessThanOrEqual(2);
+  expect(r.transparentClear).toBe(64);
+  expect(Math.abs(r.transparentCentre - 159)).toBeLessThanOrEqual(1);
 }, 180_000);
