@@ -233,6 +233,21 @@
       ]
     },
     {
+      "id": "scatter-draws",
+      "description": "Prepare visible scatter before and after camera, material, mesh and capacity changes.",
+      "dimensions": {"lists": {}},
+      "scalePoints": [{"lists": 1}, {"lists": 8}, {"lists": 32}],
+      "metrics": [
+        {"name": "initial_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "lists", "bound": "linear"}]},
+        {"name": "moving_lists", "unit": "lists", "signal": "operation-count", "growth": [{"dimension": "lists", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "moving_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "lists", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "same_topology_lists", "unit": "lists", "signal": "operation-count", "growth": [{"dimension": "lists", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "material_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "lists", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "mesh_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "lists", "bound": "constant"}], "budget": {"max": 20}},
+        {"name": "extra_capacity_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "lists", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "viewport-targets",
       "description": "Resize a square viewport using TAA, SSAO, bloom and planar reflection targets.",
       "dimensions": {"pixels": {}},

@@ -1114,6 +1114,9 @@ impl World {
             && old.skinned == streams.skin.is_some()
             && old.uv1 == !mesh.uvs_1.is_empty()
             && old.compact.is_none();
+        if !in_place || old.index_count != old.pool_indices {
+            self.grass.scatter.draw_revision += 1;
+        }
         if !in_place {
             let (at, vertices, indices) = (old.at, old.vertex_count, old.pool_indices);
             if let Some(table) = &old.clusters {
@@ -1611,6 +1614,9 @@ impl World {
             .materials
             .get(id.0)
             .expect("set_material on a removed material");
+        if gpu.material.double_sided != material.double_sided {
+            self.grass.scatter.draw_revision += 1;
+        }
         // A removed texture's old handle still names what this material binds through it.
         let (uniform, textures) = self.material_uniform(material, water, &gpu.textures);
         if gpu.water != water.is_some()

@@ -7,6 +7,7 @@
 //! ```text
 //! cargo run --release --example grass_field            # stills, the scene for the web
 //! cargo run --release --example grass_field -- --time  # + GPU time with and without grass
+//! cargo run --release --example grass_field -- --scatter-prepare # CPU cost as draw lists grow
 //! node examples/grass_web/run.mjs                      # the same frames on WebGL 2
 //! cargo run --release --example grass_field -- --clouds # under cloud shadows (#374), for run.mjs too
 //! ```
@@ -460,7 +461,72 @@ fn export(
     std::fs::write(dir.join("scene.bin"), bin).unwrap();
 }
 
+/// Time preparing one tile on a moving camera. Each list has a real mesh and material, and
+/// the reset arguments have to stay current when the mesh is edited.
+fn time_scatter_prepare() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let renderer = gpu.renderer();
+    let mut world = World::new(renderer);
+    world.set_grass_species(&SPECIES[..1]);
+    world.add_grass_tile(&tile(0, 0, true));
+    let mesh_data = MeshData::shape(Shape::Cuboid(Vec3::splat(0.1)));
+    let mesh = world.add_mesh(&mesh_data);
+    let material = world.add_material(&StandardMaterial::default());
+    let mut s = scene(&poses()[2]);
+    for lists in [1usize, 8, 64, 512] {
+        let parts = lists.min(8);
+        let levels = (lists / parts).min(4);
+        let species = ScatterSpecies::flowers(
+            (1..=levels)
+                .map(|k| ScatterLevel {
+                    parts: vec![(mesh, material); parts],
+                    distance: 120.0 * k as f32 / levels as f32,
+                })
+                .collect(),
+            1.0,
+        );
+        world.set_grass_scatter(&vec![species; lists / (parts * levels)]);
+        let mut viewport = Viewport::new(renderer, 128, 128);
+        viewport.set_grass(Some(GrassView {
+            max_scatter: 128,
+            max_blades: 512,
+            ..GrassView::HIGH
+        }));
+        for edited in [false, true] {
+            let mut samples = Vec::new();
+            for frame in 0..120 {
+                if edited {
+                    world.set_mesh(mesh, &mesh_data);
+                }
+                s.time += 0.016;
+                s.camera.eye.x = 69.0 + (frame % 3) as f32;
+                let start = std::time::Instant::now();
+                renderer.prepare(&mut viewport, &world, &s, &[]);
+                let micros = start.elapsed().as_secs_f64() * 1e6;
+                if frame >= 20 {
+                    samples.push(micros);
+                }
+                renderer.queue().submit([]);
+                renderer
+                    .device()
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+            }
+            assert!(viewport.grass_work().scatter_candidates > 0);
+            samples.sort_by(f64::total_cmp);
+            println!(
+                "{lists:3} lists, mesh edited {edited:5}: prepare median {:.2} µs, p95 {:.2} µs",
+                samples[50], samples[95]
+            );
+        }
+    }
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--scatter-prepare") {
+        time_scatter_prepare();
+        return;
+    }
     let time = std::env::args().any(|a| a == "--time");
     // The scatter (#369) through the grass, unless `--no-scatter`.
     let scattered = !std::env::args().any(|a| a == "--no-scatter");
