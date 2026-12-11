@@ -20,6 +20,10 @@ const $ = (id) => document.getElementById(id);
 const status = $('status');
 const canvas = $('view');
 if (task === 'capture' || task === 'lose') document.body.classList.add('capture');
+if (task === 'lifecycle') {
+  canvas.style.width = '160px';
+  canvas.style.height = '90px';
+}
 
 const frame = q.get('frame') ?? q.get('scene') ?? FRAMES[0];
 const names = FRAMES.includes(frame) ? FRAMES : [frame, ...FRAMES];
@@ -136,11 +140,14 @@ async function runTask(showcase, startup) {
     result.tag = `showcase-time-${s.view}${scale ? `-scale${scale}` : ''}`;
   } else if (task === 'lifecycle') {
     // Use the display pixel ratio on a small surface, including on the software adapter.
+    const ratio = Math.min(devicePixelRatio, 2);
+    if (canvas.width !== 160 * ratio || canvas.height !== 90 * ratio || !s.drawn) {
+      throw new Error('the production canvas did not draw at the initial dimensions');
+    }
     canvas.style.width = '128px';
     canvas.style.height = '72px';
     await frames(3);
     const before = capture(showcase);
-    const ratio = Math.min(devicePixelRatio, 2);
     if (before.width !== 128 * ratio || before.height !== 72 * ratio || !stats(showcase).drawn) {
       throw new Error('the production canvas did not draw at the resized dimensions');
     }
