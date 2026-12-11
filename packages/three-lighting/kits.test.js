@@ -14,6 +14,7 @@ import {
   leafWind,
   lodSwitches,
   plantWind,
+  screenSize,
   selectLevel,
 } from './dist/kits.js';
 
@@ -90,6 +91,17 @@ test('manifest and descriptor read as the Rust reader reads them', () => {
     outcrop: kit.piece('fixture.kit.outcrop')?.kind ?? null,
     grassMaxDistance: kit.piece('fixture.kit.grass')?.maxDistance ?? null,
   });
+});
+
+test('a species model resolves its scene and projects its LOD sphere', () => {
+  const key = kit.species().oak[0];
+  const chain = kit.lodChain(key);
+  expect(kit.scenePath(key, 'impostor')).toBe('scenes/fixture.kit.tree/impostor.gltf');
+  expect(kit.scenePath(key, 'missing')).toBeNull();
+  expect(kit.scenePath('missing', 'default')).toBeNull();
+  const view = { fovY: Math.PI / 2, scale: 2 };
+  expect(screenSize(chain, 4 * chain.radius, view)).toBeCloseTo(0.5, 10);
+  expect(screenSize(chain, 0, view)).toBeCloseTo(2 * chain.radius / 1e-6, 6);
 });
 
 test('LOD chains switch and select alike', () => {
