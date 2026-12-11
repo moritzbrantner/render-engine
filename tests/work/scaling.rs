@@ -104,6 +104,111 @@ fn adding_grass_outside_the_view_adds_no_placement_work() {
 }
 
 #[test]
+fn scatter_draw_setup_follows_mesh_edits_and_storage_follows_list_count() {
+    use render_engine::{
+        grass::{ScatterLevel, ScatterSpecies},
+        mesh::{MeshData, Shape},
+    };
+    let mut f = Fixture::new();
+    f.world.set_grass_species(&[GrassSpecies::MEADOW]);
+    f.world.add_grass_tile(&GrassTile {
+        origin: Vec2::new(-4.0, -16.0),
+        size: 8.0,
+        samples: 2,
+        heights: vec![0.0; 4],
+        coverage: vec![[255, 0, 0, 0]; 4],
+        scatter: vec![[255, 0, 0, 0]; 4],
+        split: Default::default(),
+    });
+    let cube = MeshData::shape(Shape::Cuboid(glam::Vec3::ONE));
+    let plane = MeshData::shape(Shape::Plane(Vec2::ONE));
+    let edited_mesh = f.world.add_mesh(&cube);
+    let mut v = f.viewport();
+    for lists in [1u32, 8, 32] {
+        let parts = lists.min(8);
+        let mut levels: Vec<_> = (0..lists / parts)
+            .map(|k| ScatterLevel {
+                parts: vec![(f.cube, f.materials[0]); parts as usize],
+                distance: 20.0 * (k + 1) as f32,
+            })
+            .collect();
+        let middle = lists / 2;
+        levels[(middle / parts) as usize].parts[(middle % parts) as usize].0 = edited_mesh;
+        f.world.set_material(f.materials[0], &Default::default());
+        f.world.set_mesh(edited_mesh, &cube);
+        f.world
+            .set_grass_scatter(&[ScatterSpecies::stones(levels, 1.0)]);
+        let mut view = GrassView {
+            max_blades: 512,
+            max_scatter: 128,
+            ..GrassView::HIGH
+        };
+        v.set_grass(Some(view));
+        let mut s = scene(Lights::None);
+        f.prepare(&mut v, &s, &[]);
+        let first = v.grass_work();
+        assert_eq!(first.scatter_lists_examined, lists);
+        assert!(first.scatter_candidates > 0);
+        let bytes = v.memory().grass_bytes;
+        s.time += 1.0;
+        s.camera.eye.x += 1.0;
+        f.prepare(&mut v, &s, &[]);
+        let moving = v.grass_work();
+        assert!(moving.scatter_candidates > 0);
+        assert_eq!(moving.scatter_lists_examined, 0);
+
+        f.world.set_mesh(edited_mesh, &cube);
+        f.prepare(&mut v, &s, &[]);
+        let same_topology = v.grass_work();
+        assert_eq!(same_topology.scatter_lists_examined, 0);
+        assert_eq!(same_topology.scatter_reset_bytes, 0);
+
+        // A material edit can change the draw pipeline while leaving its indices alone.
+        f.world.set_material(
+            f.materials[0],
+            &render_engine::material::StandardMaterial {
+                double_sided: true,
+                ..Default::default()
+            },
+        );
+        f.prepare(&mut v, &s, &[]);
+        let material = v.grass_work();
+        assert_eq!(material.scatter_lists_examined, lists);
+        f.world.set_mesh(edited_mesh, &plane);
+        f.prepare(&mut v, &s, &[]);
+        let edited = v.grass_work();
+        assert_eq!(edited.scatter_lists_examined, lists);
+        let full_upload = 20 * u64::from(lists);
+        assert_eq!(
+            (first.scatter_reset_bytes, edited.scatter_reset_bytes),
+            (full_upload, 20)
+        );
+        assert_eq!(
+            (moving.scatter_reset_bytes, material.scatter_reset_bytes),
+            (0, 0)
+        );
+
+        // Doubling the capacity adds 128 instance rows and 128 indices per draw list.
+        view.max_scatter *= 2;
+        v.set_grass(Some(view));
+        f.prepare(&mut v, &s, &[]);
+        let extra = v.memory().grass_bytes - bytes;
+        assert_eq!(extra, 128 * (128 + 4 * u64::from(lists)));
+        assert_eq!(v.grass_work().scatter_reset_bytes, full_upload);
+        record(
+            "scatter-draws",
+            json!({"lists": lists}),
+            json!({
+                "initial_bytes": first.scatter_reset_bytes, "moving_lists": moving.scatter_lists_examined,
+                "moving_bytes": moving.scatter_reset_bytes, "same_topology_lists": same_topology.scatter_lists_examined,
+                "material_bytes": material.scatter_reset_bytes,
+                "mesh_bytes": edited.scatter_reset_bytes, "extra_capacity_bytes": extra,
+            }),
+        );
+    }
+}
+
+#[test]
 fn post_processing_targets_follow_render_pixels_and_bloom_uses_its_fixed_height() {
     let f = Fixture::new();
     let r = f.gpu.renderer();

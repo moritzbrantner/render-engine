@@ -479,6 +479,8 @@ pub(crate) struct ScatterStore {
     pub lists: Vec<ScatterList>,
     /// The tallest a placement stands above its ground (m), for culling squares.
     pub tallest: f32,
+    /// Bumped when a mesh changes its draw range or vertex layout, or a material changes face culling.
+    pub draw_revision: u64,
     /// Bumped whenever the lists change, so viewports rebuild theirs.
     pub serial: u64,
 }

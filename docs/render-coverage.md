@@ -12,7 +12,7 @@ workload that exercises each stage through the public renderer or kit reader.
 | CPU and GPU culling, cluster hierarchies, LOD cuts and compact geometry | `tests/gpu_culling.rs`, `virtual_geometry.rs`, `compact_vertices.rs`, GPU/CPU cut and image comparisons | `scripts/bench-gpu-driven.sh`, `examples/virtual_geometry.rs`, `terrain_lod.rs`, `indirect-cull` with independently varied instances and views |
 | Local lights, shadow maps, sky LUTs, environment and PBR | `tests/clustered_lighting.rs`, `shadow_controls.rs`, `shooter_frame.rs`, sky unit tests and Bevy scenarios | `scripts/bench-forward-plus.sh`, oracle GPU timestamps, `examples/shooter_frame`, `cluster-lights` for CPU cluster assignment and per-fragment light visits |
 | Material features, texture mapping, foliage, layered surfaces and reflections | Material-specific image and CPU reference tests under `tests/` and `packages/three-lighting/`, with named variants in [AGENTS.md](../AGENTS.md) | `scripts/material-bench.sh`, feature examples (including parallax, sampling, vegetation and water), and the [material benchmark](material-bench.md) |
-| Grass, scatter, impostors and wind | `tests/grass.rs`, `grass_scatter.rs`, `impostor.rs`, `wind.rs`, shared placement fixtures and WebGL counterparts | `examples/grass_field.rs --time`, `vegetation --time`, WebGL grass runner, `grass-placement` |
+| Grass, scatter, impostors and wind | `tests/grass.rs`, `grass_scatter.rs`, `impostor.rs`, `wind.rs`, shared placement fixtures and WebGL counterparts | `examples/grass_field.rs --time`, `vegetation --time`, WebGL grass runner, `grass-placement`, `scatter-draws` and `grass_field --scatter-prepare` |
 | Emitter allocation, simulation, quads and particle lighting | `tests/particle_emitters.rs`, `headless.rs`, `underwater.rs`, three-lighting particle tests and the Hanabi oracle captures | `examples/emitter_cost.rs`, including `--saturated` and `--allocate`, particle oracle timings and the `particle-bursts` and `particle-allocation` work bounds |
 | Fog, shafts, water, planar reflections and underwater passes | `tests/height_fog.rs`, `light_shafts.rs`, `water.rs`, `underwater.rs` and `reflections.rs` | `examples/foliage.rs --shafts`, `water --time`, `water --time-hidden` and `viewport-targets` for reflection texture bytes |
 | Bloom, SSAO, TAA, grading, tone mapping, MSAA, resizing and overlay | `tests/bloom.rs`, `ssao.rs`, `temporal_aa.rs`, `color_grading.rs`, `render_scale.rs` and overlay oracle frames | Shooter bloom/SSAO runs, `examples/temporal_aa.rs`, `scale_frame --render-scale`, `viewport-targets` |
@@ -25,8 +25,12 @@ The shared checker consumes the observed counters in the [work contract](../.per
 For example, the indirect-cull fixture varies the number of views independently of scene
 size. The grass fixture holds the visible tiles fixed while resident tiles grow. Its counters
 measure dispatched jobs and candidates. CPU preparation still checks each resident tile.
-The viewport fixture measures allocated target bytes at a fixed aspect ratio. Shader cost
-is measured by rendering the relevant material/pass on the GPU.
+The scatter fixture counts draw lists examined and bytes uploaded to reset indirect draws.
+Moving the camera or rewriting the same mesh topology reuses the draw descriptions.
+Changing face culling refreshes the draw pipelines. Moving indices in the mesh pool rewrites
+the span between the first and last changed argument. The placement still resets its GPU
+counts on every encoded frame. The viewport fixture measures allocated target bytes at a
+fixed aspect ratio. Shader cost is measured by rendering the relevant material/pass on the GPU.
 
 For local native function coverage, run
 `cargo llvm-cov --workspace --locked --lib --tests --example kit_review --json --output-path target/native-function-coverage.json`.
@@ -34,8 +38,8 @@ Native coverage excludes wasm-only adapter code. For timings, build release bina
 taking the shared [GPU timing lease](../scripts/gpu-timing.sh). Use the same binary arguments,
 adapter and driver for each side of an A/B comparison.
 
-The runtime checker evaluates 64 bounds at 54 scale points across 17 operations. For
-example, `cluster-lights` counts both the fragments shaded and their light-loop
+The runtime checker reports the bounds and measured scale points for each operation.
+For example, `cluster-lights` counts both the fragments shaded and their light-loop
 iterations using the GPU diagnostic buffer. With 1, 4 and 16 translucent layers,
 `fragment-overdraw` checks that blended fragment invocations grow with coverage while
 the opaque shading and masked depth counters stay fixed. `kit-textures` counts reads at the kit file
@@ -97,3 +101,14 @@ inspects one range, and subsequent steps inspect none. Fragmentation still matte
 After freeing alternate four-slot ranges, the work fixture places another four-slot
 emitter in one probe. A five-slot emitter must examine every remaining gap to reach the
 tail. The fixture checks both cases and reads back the surviving emitters’ particle counts.
+
+### Grass scatter draw preparation
+
+Run `cargo run --release --example grass_field -- --scatter-prepare`. The benchmark varies
+draw lists from 1 to 512 and measures the CPU time inside `Renderer::prepare` on a moving
+camera. The second case rewrites the same mesh before each timed call. With 512 lists the
+three alternating release medians were 34.99–51.14 µs at `790b119` and 27.59–28.86 µs
+with draw reuse. With the mesh rewritten they were 30.99–33.07 µs and 24.85–26.45 µs.
+At one list the moving-camera timings overlapped (26.70–37.37 µs and 24.75–50.62 µs).
+The RTX 3060 Ti shared the desktop and Blender. Each viewport keeps 20 CPU bytes per
+draw list for the reset arguments. The GPU buffer sizes stay the same.

@@ -150,6 +150,10 @@ pub struct GrassWork {
     pub candidates: u64,
     /// Candidate plants the scatter tests (#368).
     pub scatter_candidates: u64,
+    /// Scatter draw descriptions checked against the world's meshes and materials.
+    pub scatter_lists_examined: u32,
+    /// Bytes uploaded to reset the scatter's indexed indirect draws.
+    pub scatter_reset_bytes: u64,
 }
 
 /// The grass's layouts and pipelines, created by the first frame with grass or a warm-up; each
@@ -546,6 +550,7 @@ impl GrassFrame {
             + self.jobs.buffer.size()
             + self.blades.size()
             + self.draws.size()
+            + self.draws_reset.size()
             + self.thin.size()
             + self.replace_groups.size()
             + self.previous_tilts.as_ref().map_or(0, wgpu::Buffer::size)
@@ -1061,5 +1066,34 @@ impl Renderer {
                 .get()
                 .is_some_and(|p| p.compute.get().is_some()),
         ) + self.scatter_compiled()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_grass_memory_includes_both_indirect_argument_buffers() {
+        let gpu = crate::headless::Headless::new().expect("a wgpu adapter");
+        let view = GrassView {
+            max_blades: 9,
+            ..GrassView::HIGH
+        };
+        let frame = GrassFrame::new(gpu.renderer().device(), &view);
+        // Nine far blades and a near list aligned to eight blades. The live draw arguments
+        // and the template copied over them each occupy twelve words.
+        let blades = (9 + 16) * BLADE_BYTES;
+        let arguments = 2 * size_of_val(&DRAW_RESET) as u64;
+        let thinning = THIN_HEADER + u64::from(2 * THIN_BINS) * 4 + 12;
+        assert_eq!(
+            frame.memory(),
+            blades
+                + arguments
+                + thinning
+                + frame.frame_buffer.size()
+                + frame.view_buffer.size()
+                + frame.jobs.buffer.size()
+        );
     }
 }

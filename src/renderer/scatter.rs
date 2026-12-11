@@ -182,6 +182,10 @@ pub(super) struct ScatterFrame {
     /// The draws' starting values (each list's mesh, no instances), copied over them at the
     /// start of every encoded frame; written by `prepare`.
     args_reset: wgpu::Buffer,
+    /// Arguments last uploaded, in list order.
+    reset_args: Vec<[u32; 5]>,
+    /// Draw revision at the last update, for the world in `bound`.
+    draw_revision: u64,
     replace: wgpu::Buffer,
     /// The world's scatter lists it was made for (`ScatterStore::serial`).
     serial: u64,
@@ -229,6 +233,8 @@ impl ScatterFrame {
                     | wgpu::BufferUsages::COPY_DST
                     | wgpu::BufferUsages::COPY_SRC,
             ),
+            reset_args: Vec::new(),
+            draw_revision: 0,
             args_reset: buffer(
                 "grass scatter draws reset",
                 ARGS_BYTES * u64::from(lists.max(1)),
@@ -259,6 +265,56 @@ impl ScatterFrame {
             + self.state.size()
             + self.args_reset.size()
             + self.replace.size()
+    }
+
+    fn update_draws(
+        &mut self,
+        world: &World,
+        queue: &wgpu::Queue,
+        lists: &[crate::grass::ScatterList],
+        work: &mut super::GrassWork,
+    ) {
+        // Each list's draw: its mesh's indices, through the masked pipelines (any plant may be
+        // dithering, #277), the instances counted on the GPU.
+        self.draws.clear();
+        // The buffer starts zeroed. Upload only the span of lists whose arguments changed.
+        let mut first = lists.len();
+        let mut end = 0;
+        self.reset_args.resize(lists.len(), [0; 5]);
+        for (k, list) in lists.iter().enumerate() {
+            work.scatter_lists_examined += 1;
+            let mesh = world.mesh(list.mesh);
+            let material = &world.material(list.material).material;
+            self.draws.push(Draw {
+                face: face_variant(false, material.double_sided),
+                phase: Phase::Mask,
+                vertex: mesh.vertex_kind(),
+                mesh: list.mesh,
+                material: list.material,
+                instances: 0..0,
+                gpu: Some(k as u32),
+                indices: None,
+                cut: None,
+            });
+            let args = [
+                mesh.index_count,
+                0,
+                mesh.at.first_index,
+                mesh.at.base_vertex,
+                0,
+            ];
+            if self.reset_args[k] != args {
+                self.reset_args[k] = args;
+                first = first.min(k);
+                end = k + 1;
+            }
+        }
+        if first < end {
+            let bytes = bytemuck::cast_slice(&self.reset_args[first..end]);
+            queue.write_buffer(&self.args_reset, first as u64 * ARGS_BYTES, bytes);
+            work.scatter_reset_bytes = bytes.len() as u64;
+        }
+        self.draw_revision = world.grass().scatter.draw_revision;
     }
 
     /// The indirect draw of list `list` in [`Self::state`].
@@ -366,34 +422,9 @@ impl Renderer {
             s.place_groups = None;
             s.draw_groups.clear();
         }
-        // Each list's draw: its mesh's indices, through the masked pipelines (any plant may be
-        // dithering, #277), the instances counted on the GPU.
-        s.draws.clear();
-        let mut reset = Vec::with_capacity(lists as usize * 5);
-        for (k, list) in store.lists.iter().enumerate() {
-            let mesh = world.mesh(list.mesh);
-            let material = &world.material(list.material).material;
-            s.draws.push(Draw {
-                face: face_variant(false, material.double_sided),
-                phase: Phase::Mask,
-                vertex: mesh.vertex_kind(),
-                mesh: list.mesh,
-                material: list.material,
-                instances: 0..0,
-                gpu: Some(k as u32),
-                indices: None,
-                cut: None,
-            });
-            reset.extend([
-                mesh.index_count,
-                0,
-                mesh.at.first_index,
-                mesh.at.base_vertex,
-                0,
-            ]);
+        if s.draws.is_empty() || s.bound.0 != world.id() || s.draw_revision != store.draw_revision {
+            s.update_draws(world, &self.queue, &store.lists, &mut grass.work);
         }
-        self.queue
-            .write_buffer(&s.args_reset, 0, bytemuck::cast_slice(&reset));
         let grass_store = world.grass();
         let bound = (world.id(), grass_store.serial, frame_serial, previous);
         let whole = wgpu::Buffer::as_entire_binding;

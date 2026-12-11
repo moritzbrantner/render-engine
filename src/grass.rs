@@ -42,7 +42,7 @@ pub use scatter::{
     MAX_SCATTER_LEVELS, MAX_SCATTER_PARTS, MAX_SCATTER_SPECIES, Plant, SCATTER_CHANNELS,
     ScatterLevel, ScatterSpecies, scatter,
 };
-pub(crate) use scatter::{ScatterStore, scatter_levels};
+pub(crate) use scatter::{ScatterList, ScatterStore, scatter_levels};
 
 use crate::material::sampling::hash3;
 use glam::{IVec2, Vec2, Vec3, Vec4};
