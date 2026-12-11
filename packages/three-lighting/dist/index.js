@@ -1179,6 +1179,7 @@ export class Lighting {
             fragmentShader: tonemapFragment,
             uniforms: {
                 hdrTexture: { value: null },
+                opaqueFrame: { value: true },
                 lutTexture: { value: null },
                 method: { value: 1 },
                 // three's ACESFilmicToneMapping divides by 0.6; Bevy's fit does not.
@@ -1977,6 +1978,7 @@ export class Lighting {
         const tm = this.tonemapQuad.material.uniforms;
         // Temporal anti-aliasing resolves the main pass's frame into its history (taa.js).
         tm.hdrTexture.value = taa ? taa.resolve(renderer, compile) : this.hdrTarget.texture;
+        tm.opaqueFrame.value = this.clearAlpha >= 1;
         if (taa && !compile)
             taa.end(casters.map(([o]) => o));
         tm.method.value = TONEMAPPING[this.tonemapping];
