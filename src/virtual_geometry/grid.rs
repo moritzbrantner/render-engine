@@ -69,8 +69,8 @@ pub enum GridError {
     Cells,
     /// `cluster_cells` is below 2.
     ClusterCells,
-    /// Positions and normals are not one per grid vertex, or another attribute is set and is
-    /// not; or the mesh is skinned.
+    /// An attribute has the wrong length, the mesh is skinned, or it provides both wind
+    /// weights and surface masks.
     Attributes,
 }
 
@@ -84,7 +84,7 @@ impl std::fmt::Display for GridError {
             Self::ClusterCells => write!(f, "a grid cluster needs at least 2 cells a side"),
             Self::Attributes => write!(
                 f,
-                "a grid's vertex attributes must be one per grid vertex, and it cannot be skinned"
+                "grid attributes must match its vertices, with no skin and at most one wind or surface-mask stream"
             ),
         }
     }
@@ -114,6 +114,10 @@ impl ClusterMeshData {
         if mesh.positions.len() != count
             || mesh.normals.len() != count
             || !per_vertex(mesh.uvs.len())
+            || !per_vertex(mesh.uvs_1.len())
+            || !per_vertex(mesh.wind.len())
+            || !per_vertex(mesh.surface_mask.len())
+            || (!mesh.wind.is_empty() && !mesh.surface_mask.is_empty())
             || !per_vertex(mesh.tangents.len())
             || !per_vertex(mesh.colors.len())
             || !mesh.joints.is_empty()
@@ -167,13 +171,14 @@ impl Grid<'_> {
 
     fn build(&self, options: GridClusters) -> (Vec<u32>, Vec<Cluster>) {
         let cc = options.cluster_cells;
-        let mut depth = 0;
+        let mut depth = 0u32;
         while self.cells.div_ceil(1 << depth) > cc {
             depth += 1;
         }
         // Nodes per depth, row-major; built from the leaves up so the source clusters come
         // first in the indices and every node knows its children.
         let mut nodes: Vec<Vec<Node>> = vec![Vec::new(); depth as usize + 1];
+        let finest = depth.saturating_sub(options.drop_levels);
         let mut indices = Vec::new();
         for d in (0..=depth).rev() {
             let count = 1u32 << d;
@@ -192,19 +197,20 @@ impl Grid<'_> {
                 let (x0, x1) = (self.line(d, i), self.line(d, i + 1));
                 let (z0, z1) = (self.line(d, j), self.line(d, j + 1));
                 let start = indices.len() as u32;
-                let children: Vec<Node> = if d == depth {
-                    Vec::new()
+                let children: &[Node] = if d == depth {
+                    &[]
                 } else {
                     let below = &nodes[d as usize + 1];
                     let side = count * 2;
-                    [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    &[(0, 0), (1, 0), (0, 1), (1, 1)]
                         .map(|(di, dj)| below[((2 * j + dj) * side + 2 * i + di) as usize])
-                        .to_vec()
                 };
+                // Omitted levels still supply error and bounds to their parents.
+                let output = (d <= finest).then_some(&mut indices);
                 let mut node = if d == depth {
-                    self.leaf(x0..x1, z0..z1, options.diagonal, &mut indices)
+                    self.leaf(x0..x1, z0..z1, options.diagonal, output)
                 } else {
-                    let error = self.coarse(x0..x1, z0..z1, cc, &mut indices);
+                    let error = self.coarse(x0..x1, z0..z1, cc, output);
                     let finest = children.iter().fold(0.0, |e: f32, c| e.max(c.error));
                     // Strictly coarser than its children, so a group's bounds always differ
                     // from those of the group simplified into it, even on a flat grid.
@@ -266,26 +272,14 @@ impl Grid<'_> {
             (first(d - 1) + pj * side + pi, bounds)
         };
         let total = first(depth + 1);
-        // The levels kept: the finest `drop_levels` left out, their indices with them.
-        let finest = depth.saturating_sub(options.drop_levels);
-        let mut kept = Vec::with_capacity(if finest == depth { 0 } else { indices.len() });
-        let mut clusters = Vec::with_capacity(total as usize);
+        let mut clusters = Vec::with_capacity(first(finest + 1) as usize);
         for d in (0..=finest).rev() {
             let count = 1u32 << d;
             for (i, j) in morton(count) {
                 let node = &nodes[d as usize][(j * count + i) as usize];
                 let (group, lod) = group_of(d, i, j);
-                let range = if finest == depth {
-                    node.indices.0..node.indices.1
-                } else {
-                    let start = kept.len() as u32;
-                    kept.extend_from_slice(
-                        &indices[node.indices.0 as usize..node.indices.1 as usize],
-                    );
-                    start..kept.len() as u32
-                };
                 clusters.push(Cluster {
-                    indices: range,
+                    indices: node.indices.0..node.indices.1,
                     group: if group == u32::MAX { total } else { group },
                     lod,
                     parent: (d > 0).then(|| group_of(d - 1, i / 2, j / 2).1),
@@ -293,7 +287,8 @@ impl Grid<'_> {
             }
         }
         if finest < depth {
-            indices = kept;
+            // Streamed hierarchies stay resident. Release the index builder's spare capacity.
+            indices.shrink_to_fit();
         }
         (indices, clusters)
     }
@@ -304,7 +299,7 @@ impl Grid<'_> {
         xs: std::ops::Range<u32>,
         zs: std::ops::Range<u32>,
         diagonal: Diagonal,
-        indices: &mut Vec<u32>,
+        indices: Option<&mut Vec<u32>>,
     ) -> Node {
         let (mut min, mut max) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
         for z in zs.start..=zs.end {
@@ -313,13 +308,15 @@ impl Grid<'_> {
                 (min, max) = (min.min(p), max.max(p));
             }
         }
-        for z in zs.clone() {
-            for x in xs.clone() {
-                let [a, b, c, d] =
-                    [(x, z), (x + 1, z), (x + 1, z + 1), (x, z + 1)].map(|(x, z)| self.at(x, z));
-                match diagonal {
-                    Diagonal::Main => indices.extend_from_slice(&[a, c, b, a, d, c]),
-                    Diagonal::Anti => indices.extend_from_slice(&[a, d, b, b, d, c]),
+        if let Some(indices) = indices {
+            for z in zs.clone() {
+                for x in xs.clone() {
+                    let [a, b, c, d] = [(x, z), (x + 1, z), (x + 1, z + 1), (x, z + 1)]
+                        .map(|(x, z)| self.at(x, z));
+                    match diagonal {
+                        Diagonal::Main => indices.extend_from_slice(&[a, c, b, a, d, c]),
+                        Diagonal::Anti => indices.extend_from_slice(&[a, d, b, b, d, c]),
+                    }
                 }
             }
         }
@@ -342,7 +339,7 @@ impl Grid<'_> {
         xs: std::ops::Range<u32>,
         zs: std::ops::Range<u32>,
         cc: u32,
-        indices: &mut Vec<u32>,
+        mut indices: Option<&mut Vec<u32>>,
     ) -> f32 {
         let split = |r: &std::ops::Range<u32>| {
             let width = r.end - r.start;
@@ -379,7 +376,9 @@ impl Grid<'_> {
                 let c = self.at(centre.0, centre.1);
                 for t in 0..outline.len() {
                     let (p, q) = (outline[t], outline[(t + 1) % outline.len()]);
-                    indices.extend_from_slice(&[c, self.at(q.0, q.1), self.at(p.0, p.1)]);
+                    if let Some(out) = indices.as_deref_mut() {
+                        out.extend_from_slice(&[c, self.at(q.0, q.1), self.at(p.0, p.1)]);
+                    }
                     error = error.max(self.fan_error(centre, q, p));
                 }
             }
@@ -449,6 +448,9 @@ fn compact(mesh: &mut MeshData) {
     pick(&mut mesh.positions, &order);
     pick(&mut mesh.normals, &order);
     pick(&mut mesh.uvs, &order);
+    pick(&mut mesh.uvs_1, &order);
+    pick(&mut mesh.wind, &order);
+    pick(&mut mesh.surface_mask, &order);
     pick(&mut mesh.tangents, &order);
     pick(&mut mesh.colors, &order);
 }
@@ -697,6 +699,95 @@ mod tests {
         assert_eq!(refuse(mesh, 4, 8), None);
     }
 
+    #[test]
+    fn grid_attribute_streams_follow_their_source_vertices() {
+        let cells = 24;
+        let mut mesh = surface(cells, 1.0);
+        let count = mesh.positions.len();
+        // Distinct values per source row make a correctly sized but misordered stream visible.
+        mesh.uvs = (0..count).map(|i| glam::Vec2::new(i as f32, 0.0)).collect();
+        mesh.uvs_1 = (0..count).map(|i| glam::Vec2::new(0.0, i as f32)).collect();
+        mesh.normals = (0..count)
+            .map(|i| Vec3::new(i as f32, 1.0, 0.0).normalize())
+            .collect();
+        mesh.tangents = (0..count)
+            .map(|i| glam::Vec4::new(0.0, 1.0, i as f32, -1.0))
+            .collect();
+        mesh.colors = (0..count)
+            .map(|i| glam::Vec4::splat(i as f32 / count as f32))
+            .collect();
+        let bytes: Vec<_> = (0..count as u32).map(u32::to_le_bytes).collect();
+        let source: HashMap<_, _> = mesh
+            .positions
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.to_array().map(f32::to_bits), i))
+            .collect();
+        for wind in [true, false] {
+            mesh.wind = if wind { bytes.clone() } else { Vec::new() };
+            mesh.surface_mask = if wind { Vec::new() } else { bytes.clone() };
+            for drop_levels in [0, 1, u32::MAX] {
+                let built = ClusterMeshData::from_grid(
+                    mesh.clone(),
+                    cells,
+                    GridClusters {
+                        cluster_cells: 4,
+                        drop_levels,
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .mesh;
+                assert_eq!(built.uvs_1.len(), built.positions.len());
+                let (stream, absent) = if wind {
+                    (&built.wind, &built.surface_mask)
+                } else {
+                    (&built.surface_mask, &built.wind)
+                };
+                assert_eq!(stream.len(), built.positions.len());
+                assert!(absent.is_empty());
+                for (i, p) in built.positions.iter().enumerate() {
+                    let old = source[&p.to_array().map(f32::to_bits)];
+                    assert_eq!(built.normals[i], mesh.normals[old]);
+                    assert_eq!(built.uvs[i], mesh.uvs[old]);
+                    assert_eq!(built.uvs_1[i], mesh.uvs_1[old]);
+                    assert_eq!(built.tangents[i], mesh.tangents[old]);
+                    assert_eq!(built.colors[i], mesh.colors[old]);
+                    assert_eq!(stream[i], bytes[old]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grid_rejects_mismatched_and_overlapping_surface_streams() {
+        let mesh = surface(4, 1.0);
+        for invalid in [
+            MeshData {
+                uvs_1: vec![glam::Vec2::ZERO; 1],
+                ..mesh.clone()
+            },
+            MeshData {
+                wind: vec![[0; 4]; 1],
+                ..mesh.clone()
+            },
+            MeshData {
+                surface_mask: vec![[0; 4]; 1],
+                ..mesh.clone()
+            },
+            MeshData {
+                wind: vec![[0; 4]; 25],
+                surface_mask: vec![[0; 4]; 25],
+                ..mesh
+            },
+        ] {
+            assert_eq!(
+                ClusterMeshData::from_grid(invalid, 4, GridClusters::default()).err(),
+                Some(GridError::Attributes)
+            );
+        }
+    }
+
     /// The check finds a crack: a column of two source cells beside one coarse 1 × 2 cell
     /// meets it in a T-junction.
     #[test]
@@ -781,6 +872,18 @@ mod tests {
                 *i = grid_index[&part.mesh.positions[*i as usize]
                     .to_array()
                     .map(f32::to_bits)];
+            }
+            let full_tail = &full.clusters[full.clusters.len() - part.clusters.len()..];
+            for (kept, original) in part.clusters.iter().zip(full_tail) {
+                assert_eq!(
+                    (kept.group, kept.lod, kept.parent),
+                    (original.group, original.lod, original.parent)
+                );
+                assert_eq!(
+                    &regridded.mesh.indices[kept.indices.start as usize..kept.indices.end as usize],
+                    &full.mesh.indices
+                        [original.indices.start as usize..original.indices.end as usize]
+                );
             }
             for eye in [
                 Vec3::new(0.0, 2.0, 0.0),

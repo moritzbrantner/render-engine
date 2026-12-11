@@ -54,9 +54,15 @@ were measured on a synthetic terrain.
     for residency that follows the cut. The consumer streams which depth of each mesh is
     resident, as it streams anything else (D7).
     - Its leaves are the nodes `n` levels above the source clusters, and the mesh keeps only
-      the vertices its levels use.
-    - Errors and bounds are measured against the whole grid. So the leaves keep their own
-      error, and every cut above them is the whole hierarchy's.
+      the vertices its levels use. Every supplied stream follows those vertices, including
+      the second UV set and either wind weights or a layered surface mask. A mismatched
+      stream or the two competing byte streams together return `GridError::Attributes`.
+    - The builder writes indices for the retained levels and measures every level’s bounds
+      and error from the source grid. With only the root retained, its index storage grows
+      with the grid border at a fixed cluster size. The `grid-root-storage` work check
+      observes 1,344, 3,648 and 12,864 index bytes and one cluster slot at 16, 64 and
+      256 cells per side with four coarse cells per side.
+    - The leaves keep their own error, and every cut above them matches the full hierarchy.
     - Borders stay at the source resolution. Neighbouring meshes left out to different depths
       still meet without cracks.
     - When a leaf's error projects above the budget, the cut would want finer; the consumer

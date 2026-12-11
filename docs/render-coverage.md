@@ -9,7 +9,7 @@ workload that exercises each stage through the public renderer or kit reader.
 | --- | --- | --- |
 | Mesh, texture, material and skin uploads, pool growth and binding lifetime | `tests/texture_ownership.rs`, `compact_vertices.rs`, `anisotropy.rs`, `work.rs`, mesh and pool unit tests | `examples/mesh_upload.rs`, material benchmark, `edit-resources` and `stream-resources` |
 | Listed and retained preparation, grid maintenance, bounds, cascade fitting, draw grouping and encoding | `tests/work.rs`, `retained_instances.rs`, `shadow_controls.rs`, `renderer::projection`, `renderer::encode` | `examples/retained_instances.rs`, `scale_frame.rs`, `listed-sparse`, `listed-dense`, `retained-edit`, `retained-idle`, `encode-plain` and `encode-skinned` |
-| CPU and GPU culling, cluster hierarchies, LOD cuts and compact geometry | `tests/gpu_culling.rs`, `virtual_geometry.rs`, `compact_vertices.rs`, GPU/CPU cut and image comparisons | `scripts/bench-gpu-driven.sh`, `examples/virtual_geometry.rs`, `terrain_lod.rs`, `indirect-cull` with independently varied instances and views |
+| CPU and GPU culling, cluster hierarchies, LOD cuts and compact geometry | `tests/gpu_culling.rs`, `virtual_geometry.rs`, `compact_vertices.rs`, GPU/CPU cut and image comparisons | `scripts/bench-gpu-driven.sh`, `examples/virtual_geometry.rs`, `terrain_lod.rs`, `indirect-cull` with independently varied instances and views, and `grid-root-storage` for streamed terrain |
 | Local lights, shadow maps, sky LUTs, environment and PBR | `tests/clustered_lighting.rs`, `shadow_controls.rs`, `shooter_frame.rs`, sky unit tests and Bevy scenarios | `scripts/bench-forward-plus.sh`, oracle GPU timestamps, `examples/shooter_frame`, `cluster-lights` for CPU cluster assignment and per-fragment light visits |
 | Material features, texture mapping, foliage, layered surfaces and reflections | Material-specific image and CPU reference tests under `tests/` and `packages/three-lighting/`, with named variants in [AGENTS.md](../AGENTS.md) | `scripts/material-bench.sh`, feature examples (including parallax, sampling, vegetation and water), and the [material benchmark](material-bench.md) |
 | Grass, scatter, impostors and wind | `tests/grass.rs`, `grass_scatter.rs`, `impostor.rs`, `wind.rs`, shared placement fixtures and WebGL counterparts | `examples/grass_field.rs --time`, `vegetation --time`, WebGL grass runner, `grass-placement`, `scatter-draws` and `grass_field --scatter-prepare` |
@@ -167,6 +167,27 @@ inspects one range, and subsequent steps inspect none. Fragmentation still matte
 After freeing alternate four-slot ranges, the work fixture places another four-slot
 emitter in one probe. A five-slot emitter must examine every remaining gap to reach the
 tail. The fixture checks both cases and reads back the surviving emitters’ particle counts.
+
+### Streamed terrain hierarchy builds
+
+Run `cargo run --release --example virtual_geometry -- --grid-build`. The timer covers
+`ClusterMeshData::from_grid` on a synthetic heightfield. Source generation, cloning and
+hierarchy validation are outside the timer. These are ranges of ten-build medians from
+three alternating release runs against `17d3c3f`, pinned to one Ryzen 7 5700X core.
+The grid has 256 cells per side and each source cluster has eight cells per side.
+
+| Levels retained | Before (ms) | After (ms) |
+| --- | ---: | ---: |
+| Full hierarchy | 9.612–9.717 | 9.816–9.851 |
+| Drop one level | 11.181–11.590 | 9.214–9.296 |
+| Root only | 9.572–9.720 | 8.061–8.114 |
+
+The full build was slightly slower in these runs. With levels dropped, the builder
+skips writing their triangle indices and allocates cluster slots for the retained levels.
+With four coarse cells per side, the runtime fixture’s 256-cell root keeps 12,864 index
+bytes and one cluster slot. The original build kept 3,133,248 bytes and 5,461 slots.
+These counts cover returned index and cluster storage. The builder still reads all input
+vertices to measure the error and bounds of the hierarchy.
 
 ### Grass scatter draw preparation
 

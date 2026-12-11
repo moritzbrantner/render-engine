@@ -523,3 +523,44 @@ fn fragment_statistics_separate_masked_and_blended_draws() {
         }
     }
 }
+
+#[test]
+fn root_grid_storage_grows_with_its_border() {
+    use render_engine::{
+        mesh::MeshData,
+        virtual_geometry::{ClusterMeshData, GridClusters},
+    };
+    for cells in [16, 64, 256] {
+        let side = cells + 1;
+        let positions: Vec<_> = (0..side * side)
+            .map(|i| glam::Vec3::new((i % side) as f32, 0.0, (i / side) as f32))
+            .collect();
+        let mesh = MeshData {
+            normals: vec![glam::Vec3::Y; positions.len()],
+            positions,
+            ..Default::default()
+        };
+        let data = ClusterMeshData::from_grid(
+            mesh,
+            cells,
+            GridClusters {
+                cluster_cells: 4,
+                drop_levels: u32::MAX,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        data.validate().unwrap();
+        assert_eq!(data.clusters.len(), 1);
+        let indices = &data.mesh.indices;
+        // Four outer edges preserve every source cell boundary. The 24 shared edges of
+        // the 4 × 4 fans each contribute one triangle from each adjacent fan.
+        assert_eq!(indices.len(), 3 * (4 * cells as usize + 48));
+        record(
+            "grid-root-storage",
+            json!({"cells_per_side": cells}),
+            json!({"index_bytes": indices.capacity() * size_of::<u32>(),
+                   "cluster_slots": data.clusters.capacity()}),
+        );
+    }
+}
