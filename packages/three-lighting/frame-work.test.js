@@ -139,10 +139,24 @@ const page = String.raw`<!doctype html>
     frame();
     l.pointLights = few;
     frame();
+    // Grow only the empty rig. Each extra node belongs to the frame walk and to no pass.
+    const extra = [];
+    const scaling = [];
+    for (const n of [1, 32, 1024]) {
+      while (extra.length < n) {
+        const node = new THREE.Object3D();
+        rig.add(node);
+        extra.push(node);
+      }
+      const { work, visited, updates } = frame();
+      scaling.push({ dimensions: { extra_nodes: n },
+        metrics: { frame_visits: work.nodes, pass_visits: visited, skeleton_updates: updates } });
+    }
+    rig.remove(...extra);
     // Outside Lighting, three's own count goes on.
     const plain = renderer.info.render.frame;
     render(scene, camera);
-    return { nodes, first, bent, unblended, bones, restored: tree() === before, counted: renderer.info.render.frame - plain, error: renderer.getContext().getError() };
+    return { nodes, first, bent, unblended, bones, scaling, restored: tree() === before, counted: renderer.info.render.frame - plain, error: renderer.getContext().getError() };
   };
   window.ready = true;
 </script>`;
@@ -172,7 +186,7 @@ try {
 afterAll(async () => {
   await browser?.close();
   server.stop(true);
-});
+}, 30_000);
 
 test.skipIf(!browser)('a frame of many passes updates each skeleton once', async () => {
   const tab = await browser.newPage();
@@ -221,6 +235,15 @@ test.skipIf(!browser)('a frame of many passes updates each skeleton once', async
   expect(tested(r.bent)).toBe(0);
   // The scene graph is the consumer's again after a frame.
   expect(r.restored).toBe(true);
+  for (const { dimensions, metrics } of r.scaling) {
+    expect(metrics.frame_visits).toBe(r.bent.work.nodes + dimensions.extra_nodes);
+    expect(metrics.pass_visits).toBe(r.bent.visited);
+    expect(metrics.skeleton_updates).toBe(1);
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'webgl-frame-walk.jsonl'),
+      r.scaling.map((sample) => JSON.stringify(sample)).join('\n'));
+  }
   // A pass with nothing to draw is listed, not rendered (#179).
   expect(r.unblended.work.passes.at(-1)).toEqual({ pass: 'main blended', objects: 0, instances: 0 });
   expect(r.unblended.renders).toBe(r.bent.renders - 1);

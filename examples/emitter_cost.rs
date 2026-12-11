@@ -4,6 +4,7 @@
 //! and submits; the wait for the GPU is outside the timed spans.
 //!
 //! `cargo run --release --example emitter_cost`
+//! With `-- --saturated`, time a step receiving repeated bursts after its capacity is spoken for.
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
@@ -19,7 +20,7 @@ use std::time::Instant;
 const DT: f32 = 1.0 / 60.0;
 const FRAMES: usize = 120;
 
-fn spark(texture: render_engine::world::TextureId, seed: u32) -> Emitter {
+fn spark(texture: Option<render_engine::world::TextureId>, seed: u32) -> Emitter {
     Emitter {
         capacity: 20,
         spawner: Spawner::burst(10.0, 0.6),
@@ -44,7 +45,7 @@ fn spark(texture: render_engine::world::TextureId, seed: u32) -> Emitter {
         ])),
         color_over_life: None,
         orient: Orient::CameraPlane,
-        texture: Some(ParticleTexture {
+        texture: texture.map(|texture| ParticleTexture {
             texture,
             mapping: TextureMapping::Modulate,
             flipbook: Some(Flipbook {
@@ -99,6 +100,10 @@ fn median(mut v: Vec<f64>) -> f64 {
 fn main() {
     let gpu = Headless::new().expect("a wgpu adapter");
     println!("adapter: {}", gpu.adapter.name);
+    if std::env::args().skip(1).any(|s| s == "--saturated") {
+        saturated(&gpu);
+        return;
+    }
     let r = gpu.renderer();
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -136,7 +141,7 @@ fn main() {
             .collect();
         let side = (n as f32).sqrt().ceil() as u32;
         for i in 0..n {
-            let id = world.add_emitter(&spark(textures[(i % 4) as usize], i));
+            let id = world.add_emitter(&spark(Some(textures[(i % 4) as usize]), i));
             let at = Vec3::new(
                 (i % side) as f32 * 0.6 - side as f32 * 0.3,
                 0.3,
@@ -168,6 +173,37 @@ fn main() {
         println!(
             "{n:>9} {s:>9.3} {p:>9.3} {e:>9.3} {u:>9.3} {:>11.2}",
             (s + p + e + u) * 1e3 / f64::from(n)
+        );
+    }
+}
+
+fn saturated(gpu: &Headless) {
+    for bursts in [1, 16, 256] {
+        let mut world = World::new(gpu.renderer());
+        let id = world.add_emitter(&Emitter {
+            capacity: 20,
+            spawner: Spawner::once(0.0),
+            ..spark(None, 0)
+        });
+        let mut samples = Vec::new();
+        for frame in 0..FRAMES + 20 {
+            for _ in 0..bursts {
+                world.burst(id, 20, Mat4::IDENTITY);
+            }
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let start = Instant::now();
+            world.step_particles(&mut encoder, DT, None);
+            if frame >= 20 {
+                samples.push(start.elapsed().as_secs_f64() * 1e6);
+            }
+            gpu.queue.submit([encoder.finish()]);
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+        }
+        println!(
+            "{bursts:>3} bursts of 20, capacity 20: step median {:.2} µs",
+            median(samples)
         );
     }
 }

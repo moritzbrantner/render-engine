@@ -5,8 +5,9 @@
 //!
 //! - `listed`: every instance in the per-frame list (the reference path);
 //! - `retained`: the scenery added once with `World::add_instance`, the units listed.
+//! - `edited`: the same scenery and units, with the moving units retained and edited in place.
 //!
-//! Both print the median `prepare` time and the frame's `PrepareWork`.
+//! All three print the median `prepare` time and the frame's `PrepareWork`.
 //!
 //! `cargo run --release --example retained_instances`
 
@@ -147,11 +148,13 @@ fn main() {
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("device poll");
     };
-    let time = |label: &str, world: &World, listed: &dyn Fn(usize) -> Vec<Instance>| {
+    let time = |label: &str,
+                world: &mut World,
+                listed: &mut dyn FnMut(&mut World, usize) -> Vec<Instance>| {
         let mut viewport = Viewport::new(renderer, 1280, 720);
         let mut samples = Vec::with_capacity(FRAMES);
         for f in 0..FRAMES + 20 {
-            let instances = listed(f);
+            let instances = listed(world, f);
             let start = Instant::now();
             renderer.prepare(&mut viewport, world, &scene, &instances);
             if f >= 20 {
@@ -179,7 +182,7 @@ fn main() {
         );
     };
 
-    time("listed", &world, &|f| {
+    time("listed", &mut world, &mut |_, f| {
         let mut all = scenery.clone();
         all.extend(units(f));
         all
@@ -187,5 +190,15 @@ fn main() {
     for instance in &scenery {
         world.add_instance(*instance);
     }
-    time("retained", &world, &units);
+    time("retained", &mut world, &mut |_, f| units(f));
+    let ids: Vec<_> = units(0)
+        .into_iter()
+        .map(|unit| world.add_instance(unit))
+        .collect();
+    time("edited", &mut world, &mut |world, f| {
+        for (&id, unit) in ids.iter().zip(units(f)) {
+            world.set_instance(id, unit);
+        }
+        Vec::new()
+    });
 }

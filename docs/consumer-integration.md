@@ -783,6 +783,26 @@ these growth bounds by `tests/work.rs`, with exact counts over 64, 1 024 and 22 
 time stays the oracle's local gate (D3). `viewport.work()` reports the last `prepare`,
 `world.work()` the edits so far; subtract two readings of the latter.
 
+Run `coding-tooling performance work --root .` for the native and WebGL scaling
+checks. It needs the locked Cargo and Bun dependencies, a native adapter supporting
+GPU culling, clustered lighting and SSAO, and Playwright Chromium. CI collects the
+samples during its normal Rust and Chromium tests. [.performance/contract.json](../.performance/contract.json)
+names the dimensions, scale points and bounds. [Render coverage](render-coverage.md)
+maps the frame stages to their correctness tests and timing workloads.
+
+`retained_slots_examined` counts the candidates checked by retained-instance synchronization.
+Each world keeps its last 256 instance edits. A viewport uses its own last synchronization
+tick to gather recent edits and processes the affected slots in slot order. Multiple edits to a
+slot take one derivation. An unchanged world has zero candidates. New meshes and materials
+cannot invalidate existing handles. First synchronization, a replaced mesh or material, and
+history too old for the journal use a complete slot scan. Rebuilding the grid after heavy
+churn is counted separately by `regrouped`.
+
+`world.work().particle_step_rows` counts parameter rows uploaded to the particle simulation.
+Every emitter has an update row. A burst needs an additional row only if it can spawn at
+least one particle after cosmetic thinning and the preceding bursts' capacity claims.
+`spawn_count` continues to include requests beyond capacity.
+
 With `N` instances (retained plus listed, `N_l` of them listed), `k` of them visible to the
 camera, `V` views (the camera plus every sun cascade, spot map and point-light cube face), `L`
 shadowed point or spot lights and `C` grid cells over the static retained instances:
