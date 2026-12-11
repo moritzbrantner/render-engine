@@ -313,3 +313,108 @@ fn repeated_kit_texture_references_read_and_upload_each_color_space_once() {
         );
     }
 }
+
+/// Overlapping translucent cubes have identical coverage and never write depth. Their work
+/// grows with the layers while a single masked cube behind them keeps its shading and depth work.
+#[test]
+fn fragment_statistics_separate_masked_and_blended_draws() {
+    use render_engine::material::{AlphaMode, StandardMaterial};
+    let mut f = Fixture::new();
+    if !f
+        .gpu
+        .device
+        .features()
+        .contains(wgpu::Features::PIPELINE_STATISTICS_QUERY)
+    {
+        return;
+    }
+    let mut v = f.viewport();
+    let masked = f.world.add_material(&StandardMaterial {
+        alpha_mode: AlphaMode::Mask(0.5),
+        ..Default::default()
+    });
+    let blended = f.world.add_material(&StandardMaterial {
+        alpha_mode: AlphaMode::Blend,
+        base_color: glam::Vec4::new(1.0, 0.1, 0.1, 0.5),
+        ..Default::default()
+    });
+    let back = super::Instance {
+        material: masked,
+        ..f.at(0, glam::Vec3::NEG_Z * 4.0)
+    };
+    let front = super::Instance {
+        material: blended,
+        ..f.at(0, glam::Vec3::NEG_Z * 2.0)
+    };
+    let queries = f.gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+        label: None,
+        ty: wgpu::QueryType::PipelineStatistics(
+            wgpu::PipelineStatisticsTypes::FRAGMENT_SHADER_INVOCATIONS,
+        ),
+        count: 3,
+    });
+    let buffer = |usage| {
+        f.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 24,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let resolve = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
+    let read = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+    for split in [false, true] {
+        let mut s = scene(Lights::None);
+        if split {
+            if !f
+                .gpu
+                .device
+                .features()
+                .contains(wgpu::Features::FLOAT32_FILTERABLE)
+            {
+                continue;
+            }
+            s.sky = Some(render_engine::scene::Sky {
+                environment_intensity: None,
+                ..Default::default()
+            });
+        }
+        let mut baseline = None;
+        for layers in [1, 4, 16] {
+            let mut instances = vec![front; layers];
+            instances.push(back);
+            v.set_fragment_statistics(None);
+            let plain = f.gpu.render(&mut v, &f.world, &s, &instances).unwrap();
+            v.set_fragment_statistics(Some(queries.clone()));
+            let observed = f.gpu.render(&mut v, &f.world, &s, &instances).unwrap();
+            assert_eq!(plain.rgba, observed.rgba);
+            let mut encoder = f.gpu.device.create_command_encoder(&Default::default());
+            encoder.resolve_query_set(&queries, 0..3, &resolve, 0);
+            encoder.copy_buffer_to_buffer(&resolve, 0, &read, 0, 24);
+            f.gpu.queue.submit([encoder.finish()]);
+            read.slice(..)
+                .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+            f.gpu
+                .device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+            let counts: [u64; 3] =
+                bytemuck::pod_read_unaligned(&read.slice(..).get_mapped_range().unwrap());
+            read.unmap();
+            let [opaque, alpha, depth] = counts;
+            assert!(
+                opaque > 0 && alpha > 0 && depth > 0,
+                "split {split}, layers {layers}: {counts:?}"
+            );
+            let &[o, a, d] = &*baseline.get_or_insert(counts);
+            assert_eq!(counts, [o, a * layers as u64, d]);
+            if !split {
+                record(
+                    "fragment-overdraw",
+                    json!({"layers": layers}),
+                    json!({"opaque":opaque, "blended":alpha, "depth":depth}),
+                );
+            }
+        }
+    }
+}

@@ -602,6 +602,10 @@ impl Renderer {
                     viewport.main_targets(),
                 );
             }
+            if let Some(q) = stats {
+                pass.raw().end_pipeline_statistics_query();
+                pass.raw().begin_pipeline_statistics_query(q, 1);
+            }
             scene.draw(
                 &mut pass,
                 lit_pipelines,

@@ -34,9 +34,11 @@ Native coverage excludes wasm-only adapter code. For timings, build release bina
 taking the shared [GPU timing lease](../scripts/gpu-timing.sh). Use the same binary arguments,
 adapter and driver for each side of an A/B comparison.
 
-The runtime checker evaluates 55 bounds at 48 scale points across 15 operations. For
+The runtime checker evaluates 58 bounds at 51 scale points across 16 operations. For
 example, `cluster-lights` counts both the fragments shaded and their light-loop
-iterations using the GPU diagnostic buffer. `kit-textures` counts reads at the kit file
+iterations using the GPU diagnostic buffer. With 1, 4 and 16 translucent layers,
+`fragment-overdraw` checks that blended fragment invocations grow with coverage while
+the opaque shading and masked depth counters stay fixed. `kit-textures` counts reads at the kit file
 provider and uploads in the renderer while the number of references increases.
 A deliberate replay with the largest sparse edit examining all 22,400 slots fails both
 the constant-growth check and the one-slot budget.

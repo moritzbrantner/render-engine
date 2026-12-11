@@ -119,6 +119,17 @@
       ]
     },
     {
+      "id": "fragment-overdraw",
+      "description": "Draw a masked surface behind overlapping translucent layers of constant pixel coverage.",
+      "dimensions": {"layers": {}},
+      "scalePoints": [{"layers": 1}, {"layers": 4}, {"layers": 16}],
+      "metrics": [
+        {"name": "opaque", "unit": "invocations", "signal": "operation-count", "growth": [{"dimension": "layers", "bound": "constant"}]},
+        {"name": "blended", "unit": "invocations", "signal": "operation-count", "growth": [{"dimension": "layers", "bound": "linear"}]},
+        {"name": "depth", "unit": "invocations", "signal": "operation-count", "growth": [{"dimension": "layers", "bound": "constant"}]}
+      ]
+    },
+    {
       "id": "cluster-lights",
       "description": "Assign co-located point lights to a fixed cluster grid.",
       "dimensions": {"lights": {}},
