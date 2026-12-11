@@ -8,6 +8,7 @@
 //! cargo run --release --example grass_field            # stills, the scene for the web
 //! cargo run --release --example grass_field -- --time  # + GPU time with and without grass
 //! cargo run --release --example grass_field -- --scatter-prepare # CPU cost as draw lists grow
+//! cargo run --release --example grass_field -- --tile-prepare # CPU cost after streaming tiles out
 //! node examples/grass_web/run.mjs                      # the same frames on WebGL 2
 //! cargo run --release --example grass_field -- --clouds # under cloud shadows (#374), for run.mjs too
 //! ```
@@ -522,7 +523,64 @@ fn time_scatter_prepare() {
     }
 }
 
+/// Time the same view at different tile residencies after streaming the rest out.
+/// All tiles lie outside the view so the measurement isolates preparation and culling.
+fn time_tile_prepare() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let r = gpu.renderer();
+    let mut world = World::new(r);
+    world.set_grass_species(&SPECIES[..1]);
+    let tile = GrassTile {
+        origin: Vec2::splat(10_000.0),
+        size: 8.0,
+        samples: 2,
+        heights: vec![0.0; 4],
+        coverage: vec![[255, 0, 0, 0]; 4],
+        scatter: Vec::new(),
+        split: Default::default(),
+    };
+    let s = scene(&poses()[2]);
+    let mut v = Viewport::new(r, 128, 128);
+    v.set_grass(Some(GrassView {
+        max_blades: 512,
+        ..GrassView::HIGH
+    }));
+    let mut handles = Vec::new();
+    for peak in [64, 4096, 16384] {
+        handles.extend((0..peak).map(|_| world.add_grass_tile(&tile)));
+        for live in [peak, 4, 0] {
+            // Keep the last slots, where the old empty check had its longest walk.
+            for id in handles.drain(..handles.len() - live) {
+                world.remove_grass_tile(id);
+            }
+            let mut times = Vec::new();
+            for frame in 0..120 {
+                let start = std::time::Instant::now();
+                r.prepare(&mut v, &world, &s, &[]);
+                let micros = start.elapsed().as_secs_f64() * 1e6;
+                if frame >= 20 {
+                    times.push(micros);
+                }
+                r.queue().submit([]);
+                r.device()
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+            }
+            assert_eq!(v.grass_work().tiles, 0);
+            times.sort_by(f64::total_cmp);
+            println!(
+                "{peak} peak, {live} resident: prepare median {:.2} µs, p95 {:.2} µs",
+                times[50], times[95]
+            );
+        }
+    }
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--tile-prepare") {
+        time_tile_prepare();
+        return;
+    }
     if std::env::args().any(|a| a == "--scatter-prepare") {
         time_scatter_prepare();
         return;

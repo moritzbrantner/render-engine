@@ -145,6 +145,32 @@ After freeing alternate four-slot ranges, the work fixture places another four-s
 emitter in one probe. A five-slot emitter must examine every remaining gap to reach the
 tail. The fixture checks both cases and reads back the surviving emitters’ particle counts.
 
+### Grass tile culling after streaming
+
+The `grass-placement` check leaves one visible tile in a world that held 1, 16 or 128.
+It counts each CPU tile row visited by `Renderer::prepare`. The dense frames visit every
+resident tile once. With the offscreen tiles removed, each frame visits one row, builds
+the same five jobs and schedules the same 69,226 candidates. At `17d3c3f`, the sparse
+frames still visited 1, 16 and 128 slots. Removing the last tile releases the viewport’s
+grass buffers. Tiles keep their GPU header slots when CPU rows move, and equal-distance
+jobs keep GPU slot order after removal and reuse.
+
+Run `cargo run --release --example grass_field -- --tile-prepare` to time full CPU frame
+preparation. All tiles are outside the view. Each case times 100 frames after 20 warm-up
+frames, with the GPU queue drained outside each timed interval.
+
+Three alternating release runs against `17d3c3f` on a Ryzen 7 5700X with an RTX
+3060 Ti gave these ranges of median CPU time. The desktop settings application shared
+the GPU. The dense timing ranges overlap at both 4,096 and 16,384 tiles.
+
+| Peak tiles | Remaining tiles | Before (µs) | After (µs) |
+| ---: | ---: | ---: | ---: |
+| 4,096 | 4,096 | 30.69–31.92 | 31.36–31.65 |
+| 4,096 | 4 | 21.58–24.43 | 16.73–17.17 |
+| 16,384 | 16,384 | 72.97–79.72 | 75.14–75.57 |
+| 16,384 | 4 | 38.12–42.50 | 16.99–17.72 |
+| 16,384 | 0 | 28.96–30.95 | 17.04–18.30 |
+
 ### Grass scatter draw preparation
 
 Run `cargo run --release --example grass_field -- --scatter-prepare`. The benchmark varies

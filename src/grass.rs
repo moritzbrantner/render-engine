@@ -45,6 +45,7 @@ pub use scatter::{
 pub(crate) use scatter::{ScatterList, ScatterStore, scatter_levels};
 
 use crate::material::sampling::hash3;
+use crate::world::{Key, Slots};
 use glam::{IVec2, Vec2, Vec3, Vec4};
 
 /// How many species a world's grass has at most: one coverage channel each.
@@ -1267,6 +1268,7 @@ pub(crate) struct TileUniform {
 /// What the CPU keeps of a tile: enough to cull it and to schedule its jobs.
 #[derive(Clone, Debug)]
 pub(crate) struct TileMeta {
+    pub slot: u32,
     pub origin: Vec2,
     pub size: f32,
     /// Its lowest and highest ground (m).
@@ -1287,20 +1289,22 @@ pub(crate) struct TilePart {
     pub max_scatter: [u8; 4],
 }
 
-/// A world's grass: its species and tiles on the GPU, every tile in a slot of the same size
-/// (`2 × samples²` words: heights, then the packed coverage; and as many again for a tile with
-/// scatter coverage, #368).
+/// Location of a live tile in the CPU culling rows and in the GPU data buffer.
+struct TileAllocation {
+    row: usize,
+    words: (usize, usize),
+}
+
+/// A world's grass species, packed CPU tile rows and GPU tile storage. Each GPU header
+/// addresses two words per ground sample, plus one more when the tile has scatter coverage.
 pub(crate) struct GrassStore {
     pub species: Vec<GrassSpecies>,
     pub species_buffer: Option<wgpu::Buffer>,
     /// The scatter species (#368).
     pub scatter: ScatterStore,
-    tiles: Vec<Option<TileMeta>>,
-    /// Per tile slot, the generation of its current (or next) tile: its handle's (#397).
-    generations: Vec<u32>,
-    free: Vec<u32>,
-    /// Each slot's words in `data` (first, count), and the free runs between them, by start.
-    ranges: Vec<(usize, usize)>,
+    /// Packed CPU culling rows. The GPU tile header stays at its handle's slot.
+    tiles: Vec<TileMeta>,
+    slots: Slots<TileAllocation>,
     free_ranges: Vec<(usize, usize)>,
     headers: Vec<TileUniform>,
     data: Vec<u32>,
@@ -1317,9 +1321,7 @@ impl GrassStore {
             species_buffer: None,
             scatter: ScatterStore::default(),
             tiles: Vec::new(),
-            generations: Vec::new(),
-            free: Vec::new(),
-            ranges: Vec::new(),
+            slots: Slots::new(),
             free_ranges: Vec::new(),
             headers: Vec::new(),
             data: Vec::new(),
@@ -1331,16 +1333,12 @@ impl GrassStore {
 
     /// Whether there is anything to draw.
     pub fn is_empty(&self) -> bool {
-        (self.species.is_empty() && self.scatter.is_empty())
-            || self.tiles.iter().all(Option::is_none)
+        (self.species.is_empty() && self.scatter.is_empty()) || self.tiles.is_empty()
     }
 
-    /// The live tiles and their slots.
-    pub fn tiles(&self) -> impl Iterator<Item = (u32, &TileMeta)> {
-        self.tiles
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| t.as_ref().map(|t| (i as u32, t)))
+    /// The live tiles to cull this frame.
+    pub fn tiles(&self) -> &[TileMeta] {
+        &self.tiles
     }
 
     pub fn set_species(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, s: &[GrassSpecies]) {
@@ -1370,19 +1368,17 @@ impl GrassStore {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         tile: &GrassTile,
-    ) -> (u32, u32) {
+    ) -> Key {
         tile.validate();
         let n = tile.samples;
-        let slot = self.free.pop().unwrap_or_else(|| {
-            self.tiles.push(None);
-            self.generations.push(0);
-            self.ranges.push((0, 0));
-            (self.tiles.len() - 1) as u32
-        });
         let scattered = !tile.scatter.is_empty();
         let words = (2 + usize::from(scattered)) * (n * n) as usize;
         let first = self.allocate(words);
-        self.ranges[slot as usize] = (first, words);
+        let key = self.slots.insert(TileAllocation {
+            row: self.tiles.len(),
+            words: (first, words),
+        });
+        let slot = key.index;
         for (k, h) in tile.heights.iter().enumerate() {
             self.data[first + k] = h.to_bits();
         }
@@ -1415,28 +1411,25 @@ impl GrassStore {
                 0,
             ],
         };
-        self.tiles[slot as usize] = Some(TileMeta {
+        self.tiles.push(TileMeta {
+            slot,
             origin: tile.origin,
             size: tile.size,
             heights: tile.height_range(),
             parts: tile.parts(),
         });
         self.upload(device, queue, slot, first, words);
-        (slot, self.generations[slot as usize])
+        key
     }
 
-    /// Removes the tile in `slot` if it is still the one of `generation`.
-    pub fn remove_tile(&mut self, slot: u32, generation: u32) {
-        if self.generations.get(slot as usize) != Some(&generation) {
-            return;
-        }
-        if let Some(t) = self.tiles.get_mut(slot as usize)
-            && t.take().is_some()
-        {
-            self.free.push(slot);
-            self.generations[slot as usize] = generation.wrapping_add(1);
-            let range = std::mem::take(&mut self.ranges[slot as usize]);
-            self.release(range);
+    /// Remove the CPU row and return its GPU storage if the handle is still live.
+    pub fn remove_tile(&mut self, key: Key) {
+        if let Some(tile) = self.slots.remove(key) {
+            self.tiles.swap_remove(tile.row);
+            if let Some(moved) = self.tiles.get(tile.row) {
+                self.slots.at_mut(moved.slot).expect("live tile").row = tile.row;
+            }
+            self.release(tile.words);
         }
     }
 
