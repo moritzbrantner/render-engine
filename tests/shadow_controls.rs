@@ -176,6 +176,36 @@ fn small_casters_stay_out_of_the_cascades_they_would_not_show_in() {
 }
 
 #[test]
+fn calibration_can_start_between_cascade_updates() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let r = gpu.renderer();
+    let world = World::new(r);
+    let s = scene(
+        Some(SunShadows {
+            cascade_update_intervals: [1, 2, 2, 2],
+            ..Default::default()
+        }),
+        EYE,
+    );
+    let mut v = Viewport::new(r, SIZE, SIZE);
+    for _ in 0..2 {
+        gpu.render(&mut v, &world, &s, &[]).unwrap();
+    }
+    assert_eq!(v.work().cascades_kept, 1);
+    for frames in [1, 65] {
+        let samples = gpu
+            .calibration_frames(&mut v, &world, &s, &[], frames)
+            .unwrap();
+        assert_eq!(samples.len(), frames);
+        assert!(
+            samples
+                .iter()
+                .all(|sample| sample.gpu_ms.is_none_or(|ms| ms.is_finite() && ms >= 0.0))
+        );
+    }
+}
+
+#[test]
 fn staggered_cascades_keep_their_maps_between_their_turns() {
     let Ok(gpu) = Headless::new() else {
         eprintln!("skipped: no wgpu adapter");

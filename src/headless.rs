@@ -452,77 +452,94 @@ impl Headless {
         let view = target.create_view(&Default::default());
         let per_frame = viewport.timestamp_queries();
         let batch = (wgpu::QUERY_SET_MAX_QUERIES / per_frame.max(1)).clamp(1, BATCH_FRAMES);
-        let queries = self.timestamps.then(|| {
-            TimestampBatch::new(&self.device, per_frame, frames.min(batch as usize) as u32)
-        });
-        // One frame as a consumer runs it; returns its CPU milliseconds.
-        let frame = |viewport: &mut Viewport, first: Option<u32>, resolve: Option<u32>| {
-            let start = Instant::now();
-            self.renderer.prepare(viewport, world, scene, instances);
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            let stamps = queries
-                .as_ref()
-                .zip(first)
-                .map(|(queries, first)| FrameTimestamps {
-                    query_set: &queries.set,
-                    first,
-                });
-            self.renderer
-                .encode(&mut encoder, viewport, world, &view, stamps);
-            if let (Some(queries), Some(n)) = (&queries, resolve) {
-                queries.resolve(&mut encoder, n);
-            }
-            let buffer = encoder.finish();
-            self.queue.submit([buffer]);
-            start.elapsed().as_secs_f64() * 1e3
-        };
+        // A prepared frame can gain or lose passes (staggered shadows, water reflections or
+        // sky filtering). Frames with the same query count share a set, in submission order.
+        struct Group {
+            timestamps: TimestampBatch,
+            samples: Vec<usize>,
+        }
+        let submit =
+            |viewport: &Viewport, stamps: Option<FrameTimestamps<'_>>, resolve: &[Group]| {
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                self.renderer
+                    .encode(&mut encoder, viewport, world, &view, stamps);
+                for group in resolve.iter().filter(|g| !g.samples.is_empty()) {
+                    group
+                        .timestamps
+                        .resolve(&mut encoder, group.samples.len() as u32);
+                }
+                self.queue.submit([encoder.finish()]);
+            };
 
         let warmup = Instant::now();
         while warmup.elapsed() < WARMUP {
             for _ in 0..batch {
-                frame(viewport, None, None);
+                self.renderer.prepare(viewport, world, scene, instances);
+                submit(viewport, None, &[]);
             }
             let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         }
 
         let period = f64::from(self.queue.get_timestamp_period());
         let mut samples = Vec::with_capacity(frames);
+        let mut groups: Vec<Group> = Vec::new();
         while samples.len() < frames {
             let n = (frames - samples.len()).min(batch as usize) as u32;
-            let cpu: Vec<f64> = (0..n)
-                .map(|f| {
-                    let timed = queries.is_some().then_some(f * per_frame);
-                    frame(viewport, timed, (f + 1 == n).then_some(n))
-                })
-                .collect();
-            let gpu: Vec<Option<f64>> = match &queries {
-                Some(queries) => {
-                    let bytes = queries.read(self, n)?;
-                    let ticks: &[u64] = bytemuck::cast_slice(&bytes);
-                    ticks
-                        .chunks_exact(per_frame as usize)
-                        .map(|f| {
-                            let spans: u64 = f
-                                .as_chunks::<2>()
-                                .0
-                                .iter()
-                                .map(|[b, e]| e.wrapping_sub(*b))
-                                .sum();
-                            Some(spans as f64 * period / 1e6)
+            for f in 0..n {
+                let start = Instant::now();
+                self.renderer.prepare(viewport, world, scene, instances);
+                let prepare = start.elapsed();
+                let slot = self.timestamps.then(|| {
+                    let needed = viewport.timestamp_queries();
+                    let at = groups
+                        .iter()
+                        .position(|g| {
+                            g.timestamps.per_frame == needed
+                                && (g.samples.len() as u32) < g.timestamps.set.count() / needed
                         })
-                        .collect()
+                        .unwrap_or_else(|| {
+                            let capacity = n.min(wgpu::QUERY_SET_MAX_QUERIES / needed);
+                            groups.push(Group {
+                                timestamps: TimestampBatch::new(&self.device, needed, capacity),
+                                samples: Vec::new(),
+                            });
+                            groups.len() - 1
+                        });
+                    let first = groups[at].samples.len() as u32 * needed;
+                    groups[at].samples.push(samples.len());
+                    (at, first)
+                });
+                let stamps = slot.map(|(at, first)| FrameTimestamps {
+                    query_set: &groups[at].timestamps.set,
+                    first,
+                });
+                let start = Instant::now();
+                submit(viewport, stamps, if f + 1 == n { &groups } else { &[] });
+                samples.push(crate::calibration::FrameSample {
+                    cpu_ms: (prepare + start.elapsed()).as_secs_f32() * 1e3,
+                    gpu_ms: None,
+                });
+            }
+            if groups.is_empty() {
+                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            }
+            for group in groups.iter_mut().filter(|g| !g.samples.is_empty()) {
+                let bytes = group.timestamps.read(self, group.samples.len() as u32)?;
+                let ticks: &[u64] = bytemuck::cast_slice(&bytes);
+                for (i, frame) in group
+                    .samples
+                    .drain(..)
+                    .zip(ticks.chunks_exact(group.timestamps.per_frame as usize))
+                {
+                    let spans: u64 = frame
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|[b, e]| e.wrapping_sub(*b))
+                        .sum();
+                    samples[i].gpu_ms = Some((spans as f64 * period / 1e6) as f32);
                 }
-                None => {
-                    let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-                    vec![None; n as usize]
-                }
-            };
-            samples.extend(cpu.into_iter().zip(gpu).map(|(cpu, gpu)| {
-                crate::calibration::FrameSample {
-                    cpu_ms: cpu as f32,
-                    gpu_ms: gpu.map(|g| g as f32),
-                }
-            }));
+            }
         }
         Ok(samples)
     }
