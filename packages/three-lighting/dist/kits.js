@@ -35,6 +35,16 @@ function lodPolicy(descriptor) {
     }
     return out;
 }
+// Direct lists and nested lists, in the order piece() resolves duplicate keys.
+function* descriptorLists(descriptor) {
+    if (!descriptor)
+        return;
+    for (const value of Object.values(descriptor)) {
+        const list = Array.isArray(value) ? value : value?.entries;
+        if (Array.isArray(list))
+            yield list;
+    }
+}
 /** One kit: its manifest (`manifest.json`, parsed) and its descriptor attachment (parsed, or null). */
 export class Kit {
     /** The kit-relative files to fetch beside `manifest.json` before constructing a Kit. */
@@ -76,17 +86,10 @@ export class Kit {
     }
     /** The descriptor's entry for `key`: in `assets` or any other list of keyed entries. */
     piece(key) {
-        const d = this.descriptor;
-        if (!d)
-            return null;
-        for (const v of Object.values(d)) {
-            for (const list of [v, v?.entries]) {
-                if (Array.isArray(list)) {
-                    const found = list.find((e) => e?.key === key);
-                    if (found)
-                        return found;
-                }
-            }
+        for (const list of descriptorLists(this.descriptor)) {
+            const found = list.find((entry) => entry?.key === key);
+            if (found)
+                return found;
         }
         return null;
     }
@@ -105,12 +108,20 @@ export class Kit {
     }
     /** The descriptor's species (entries' `kind`), each with its keys, individual 1 first. */
     species() {
-        const out = {};
-        for (const key of this.keys()) {
-            const p = this.piece(key);
-            if (typeof p?.kind !== 'string')
-                continue;
-            (out[p.kind] ??= []).push([p.individual ?? 1, key]);
+        const out = Object.create(null);
+        const remaining = new Set(this.entries.keys());
+        if (!remaining.size)
+            return {};
+        lists: for (const list of descriptorLists(this.descriptor)) {
+            for (const piece of list) {
+                const key = piece?.key;
+                if (typeof key !== 'string' || !remaining.delete(key))
+                    continue;
+                if (typeof piece.kind === 'string')
+                    (out[piece.kind] ??= []).push([piece.individual ?? 1, key]);
+                if (!remaining.size)
+                    break lists;
+            }
         }
         return Object.fromEntries(Object.keys(out)
             .sort()
