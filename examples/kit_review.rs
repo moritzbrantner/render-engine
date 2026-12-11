@@ -9,7 +9,7 @@
 //! cargo run --release --example kit_review -- target/kits/greyhaven-trees --level impostor --coverage --supersample 2
 //! ```
 //!
-//! Without keys it reviews every piece whose chain ships a baked level (asset-tooling#1024),
+//! Without keys or a level filter it reviews every piece whose chain ships a baked level (asset-tooling#1024),
 //! else every piece with a declared chain. For each level after full detail, and for its
 //! `.baked` variant where the kit ships one, under fixed lights (a sun 40° up from the
 //! camera's upper left, and Bevy's sky):
@@ -29,7 +29,7 @@
 //! An octahedral impostor level (#388) is drawn on its card and measured beside the level it
 //! replaces, at the same views; `report.json`'s `impostors` sums them up per view (FLIP mean and
 //! range, the replaced level's, how often the impostor is the nearer). `--level <level>` reviews one
-//! level alone, `--coverage` draws cut-outs with alpha to coverage as the games draw foliage, and
+//! level across all matching pieces, `--coverage` draws cut-outs with alpha to coverage as the games draw foliage, and
 //! `--supersample <n>` renders every frame `n` times larger each way and box-filters it down in
 //! linear light, for a full detail as antialiased as asset-tooling's Cycles reference.
 //!
@@ -139,7 +139,7 @@ impl Cam {
         Some((lo, hi))
     }
 
-    /// The crop round the box's projection (`MARGIN` px), at least 16 px a side, in the frame.
+    /// The crop round the box's projection (`MARGIN` px), at least 16 px a side where the frame fits it.
     fn crop(&self, min: Vec3, max: Vec3) -> (u32, u32, u32, u32) {
         let (w, h) = (i64::from(self.size.0), i64::from(self.size.1));
         let (lo, hi) = self
@@ -150,7 +150,7 @@ impl Cam {
         let mut x1 = (hi.x.ceil() as i64 + MARGIN).clamp(x0 + 1, w);
         let mut y1 = (hi.y.ceil() as i64 + MARGIN).clamp(y0 + 1, h);
         for (a, b, limit) in [(&mut x0, &mut x1, w), (&mut y0, &mut y1, h)] {
-            while *b - *a < 16 {
+            while *b - *a < 16.min(limit) {
                 *a = (*a - 1).max(0);
                 *b = (*b + 1).min(limit);
             }
@@ -219,7 +219,7 @@ struct Shot {
 struct Renderer<'a> {
     gpu: &'a Headless,
     world: &'a World,
-    viewports: HashMap<(u32, u32), Viewport>,
+    viewports: &'a mut HashMap<(u32, u32), Viewport>,
     /// Frames rendered this many times larger each way and box-filtered down (`--supersample`),
     /// for a reference as antialiased as an offline render.
     supersample: u32,
@@ -490,6 +490,71 @@ fn blank(like: &RgbaImage) -> RgbaImage {
     RgbaImage::from_pixel(like.width(), like.height(), Rgba([40, 40, 40, 255]))
 }
 
+struct Piece {
+    key: String,
+    chain: LodChain,
+    /// Indices of the levels to review, excluding the full-detail reference.
+    levels: Vec<usize>,
+}
+
+impl Piece {
+    fn replaced_variant(&self, index: usize, model: &Model) -> Option<&str> {
+        (index > 1 && model.impostor()).then(|| self.chain.levels[index - 1].variant.as_str())
+    }
+}
+
+fn review_pieces(kit: &Kit<Dir>, keys: Vec<String>, only_level: Option<&str>) -> Vec<Piece> {
+    let automatic = keys.is_empty();
+    let keys = if automatic {
+        kit.keys().map(str::to_owned).collect()
+    } else {
+        keys
+    };
+    let mut pieces: Vec<_> = keys
+        .into_iter()
+        .filter_map(|key| {
+            let Some(chain) = kit.lod_chain(&key) else {
+                if !automatic {
+                    eprintln!("{key}: no declared LOD chain, skipped");
+                }
+                return None;
+            };
+            let levels: Vec<_> = (1..chain.levels.len())
+                .filter(|&i| only_level.is_none_or(|name| chain.levels[i].level == name))
+                .collect();
+            if only_level.is_some() && levels.is_empty() {
+                return None;
+            }
+            Some(Piece { key, chain, levels })
+        })
+        .collect();
+    if automatic && only_level.is_none() {
+        let has_bake = |p: &Piece| p.chain.levels.iter().any(|l| l.baked.is_some());
+        if pieces.iter().any(has_bake) {
+            pieces.retain(has_bake);
+        }
+    }
+    pieces
+}
+
+/// Load the review subjects, their full-detail reference and any impostor's predecessor.
+/// A predecessor can itself be a requested subject.
+fn review_models(piece: &Piece, mut load: impl FnMut(&str) -> Model) -> HashMap<&str, Model> {
+    let levels = &piece.chain.levels;
+    let full = levels[0].variant.as_str();
+    let mut models = HashMap::from([(full, load(full))]);
+    for &i in &piece.levels {
+        let level = &levels[i];
+        let variant = level.variant.as_str();
+        let model = models.entry(variant).or_insert_with(|| load(variant));
+        let replaced = piece.replaced_variant(i, model);
+        for variant in level.baked.as_deref().into_iter().chain(replaced) {
+            models.entry(variant).or_insert_with(|| load(variant));
+        }
+    }
+    models
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let out = arg(&mut args, "--out");
@@ -512,34 +577,21 @@ fn main() {
         || PathBuf::from("target/kit-review").join(&name),
         PathBuf::from,
     );
+    let kit = Kit::open(Dir(dir)).unwrap_or_else(|e| panic!("{e}"));
+    let selected = review_pieces(&kit, args, only_level.as_deref());
+    if let Some(level) = only_level.as_deref()
+        && selected.is_empty()
+    {
+        eprintln!("no matching review level '{level}' after full detail");
+        std::process::exit(2);
+    }
     std::fs::create_dir_all(&out).unwrap();
-    let kit = Kit::open(Dir(dir.clone())).unwrap_or_else(|e| panic!("{e}"));
-    let keys: Vec<String> = if args.is_empty() {
-        let chained: Vec<&str> = kit.keys().filter(|k| kit.lod_chain(k).is_some()).collect();
-        let baked: Vec<&str> = chained
-            .iter()
-            .copied()
-            .filter(|k| {
-                kit.lod_chain(k)
-                    .unwrap()
-                    .levels
-                    .iter()
-                    .any(|l| l.baked.is_some())
-            })
-            .collect();
-        if baked.is_empty() { chained } else { baked }
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
-    } else {
-        args
-    };
     let gpu = Headless::new().expect("a wgpu adapter");
     println!(
         "adapter: {} ({:?}), {} pieces",
         gpu.adapter.name,
         gpu.adapter.backend,
-        keys.len()
+        selected.len()
     );
     let mut world = World::new(gpu.renderer());
     let mut loader = Loader::default();
@@ -550,94 +602,53 @@ fn main() {
     // (piece, the level an impostor replaces, view, the impostor, that level), each against full
     // detail (#388).
     let mut impostors: Vec<(String, String, String, Measure, Measure)> = Vec::new();
-    // Every piece's models first: the world is only read while rendering.
-    struct Piece {
-        key: String,
-        chain: LodChain,
-        lod0: Model,
-        /// Per level after full detail: its variant's model and its baked variant's.
-        levels: Vec<(usize, Model, Option<Model>)>,
-    }
-    let mut loaded = Vec::new();
-    for key in &keys {
-        let Some(chain) = kit.lod_chain(key) else {
-            eprintln!("{key}: no declared LOD chain, skipped");
-            continue;
-        };
-        let load = |world: &mut World, loader: &mut Loader, variant: &str| {
-            loader
-                .model(world, &kit, key, variant)
-                .unwrap_or_else(|e| panic!("{e}"))
-        };
-        let load = |world: &mut World, loader: &mut Loader, variant: &str| {
-            let model = load(world, loader, variant);
+    let mut viewports = HashMap::new();
+    for p in &selected {
+        let models = review_models(p, |variant| {
+            let model = loader
+                .model(&mut world, &kit, &p.key, variant)
+                .unwrap_or_else(|e| panic!("{e}"));
             if coverage {
-                with_coverage(world, model)
+                with_coverage(&mut world, model)
             } else {
                 model
             }
-        };
-        let lod0 = load(&mut world, &mut loader, &chain.levels[0].variant);
-        let levels = (1..chain.levels.len())
-            .map(|i| {
-                let level = &chain.levels[i];
-                let model = load(&mut world, &mut loader, &level.variant);
-                let baked = level
-                    .baked
-                    .as_ref()
-                    .map(|v| load(&mut world, &mut loader, v));
-                (i, model, baked)
-            })
-            .collect();
-        loaded.push(Piece {
-            key: key.clone(),
-            chain,
-            lod0,
-            levels,
         });
-    }
-    let mut r = Renderer {
-        gpu: &gpu,
-        world: &world,
-        viewports: HashMap::new(),
-        supersample: supersample.unwrap_or(1),
-    };
-    for p in &loaded {
-        let (min, max) = (p.lod0.min, p.lod0.max);
+        let mut r = Renderer {
+            gpu: &gpu,
+            world: &world,
+            viewports: &mut viewports,
+            supersample: supersample.unwrap_or(1),
+        };
+        let lod0 = &models[p.chain.levels[0].variant.as_str()];
+        let (min, max) = (lod0.min, lod0.max);
         let radius = p.chain.radius;
         let policy = p.chain.policy;
         // The triptych views, full detail first.
         let game = game_cam((min + max) * 0.5);
         let eye = eye_cam(min, max);
         let (game_crop, eye_crop) = (game.crop(min, max), (0, 0, EYE_FRAME.0, EYE_FRAME.1));
-        let lod0_game = r.shot(&game, radius, &p.lod0, game_crop);
-        let lod0_eye = r.shot(&eye, radius, &p.lod0, eye_crop);
+        let lod0_game = r.shot(&game, radius, lod0, game_crop);
+        let lod0_eye = r.shot(&eye, radius, lod0, eye_crop);
         let mut levels_json = Vec::new();
         let mut piece_rows = Vec::new();
         let mut sheet = vec![lod0_game.rgba.clone()];
         let mut sheet_baked = Vec::new();
-        for (i, model, baked) in &p.levels {
-            let level = &p.chain.levels[*i];
-            if only_level.as_deref().is_some_and(|l| l != level.level) {
-                continue;
-            }
+        for &i in &p.levels {
+            let level = &p.chain.levels[i];
+            let model = &models[level.variant.as_str()];
+            let baked = level.baked.as_deref().map(|v| (v, &models[v]));
             // An impostor (#388) beside the level it replaces, at the same views.
-            let replaced = (model.impostor() && *i > 1)
-                .then(|| p.levels.iter().find(|l| l.0 + 1 == *i))
-                .flatten()
-                .map(|(j, m, _)| (p.chain.levels[*j].variant.as_str(), m));
+            let replaced = p.replaced_variant(i, model).map(|v| (v, &models[v]));
             let subjects: Vec<(&str, &Model)> = std::iter::once((level.variant.as_str(), model))
-                .chain(baked.as_ref().map(|b| (level.baked.as_deref().unwrap(), b)))
+                .chain(baked)
                 .chain(replaced)
                 .collect();
             let high = LodView::reference(&policy, Tier::High);
             let low = LodView::reference(&policy, Tier::Low);
             let low_size = policy.resolution(Tier::Low);
-            let start_high = p
-                .chain
-                .start(*i, high)
-                .filter(|d| *d > 0.0 && d.is_finite());
-            let start_low = p.chain.start(*i, low).filter(|d| *d > 0.0 && d.is_finite());
+            let start_high = p.chain.start(i, high).filter(|d| *d > 0.0 && d.is_finite());
+            let start_low = p.chain.start(i, low).filter(|d| *d > 0.0 && d.is_finite());
             let high_size = policy.resolution(Tier::High);
             // Switch views: (name, distance, frame).
             let mut views: Vec<(&str, f32, (u32, u32))> = Vec::new();
@@ -655,6 +666,26 @@ fn main() {
             let mut enlarged_views: Vec<Vec<Vec<RgbaImage>>> =
                 vec![vec![Vec::new(); AZIMUTHS.len()]; views.len()];
             let mut pixels = serde_json::Map::new();
+            // All variants use the same reference for this camera. Each shot renders colour,
+            // black and white frames, so keep it until every subject has been measured.
+            let mut switch_measures =
+                vec![vec![[Measure::default(); AZIMUTHS.len()]; views.len()]; subjects.len()];
+            for (v, &(view, distance, size)) in views.iter().enumerate() {
+                for (k, &azimuth) in AZIMUTHS.iter().enumerate() {
+                    let cam = switch_cam(&p.chain, distance, azimuth, size);
+                    let crop = cam.crop(min, max);
+                    let reference = r.shot(&cam, radius, lod0, crop);
+                    enlarged_views[v][k].push(enlarged(&reference.rgba, ENLARGED));
+                    if k == 0 {
+                        pixels.insert(view.into(), json!([crop.2, crop.3]));
+                    }
+                    for (s, (_, subject)) in subjects.iter().enumerate() {
+                        let test = r.shot(&cam, radius, subject, crop);
+                        switch_measures[s][v][k] = measure(&reference, &test);
+                        enlarged_views[v][k].push(enlarged(&test.rgba, ENLARGED));
+                    }
+                }
+            }
             let mut raw: Vec<Vec<(&str, Measure)>> = Vec::new();
             for (s, (variant, subject)) in subjects.iter().enumerate() {
                 let g = r.shot(&game, radius, subject, game_crop);
@@ -665,24 +696,14 @@ fn main() {
                 ];
                 triptych_game.push(g.rgba);
                 triptych_eye.push(e.rgba);
-                let mut sides: Vec<(&str, Vec<Measure>)> = Vec::new();
-                for (v, &(view, distance, size)) in views.iter().enumerate() {
-                    let mut ms = Vec::new();
-                    for (k, &azimuth) in AZIMUTHS.iter().enumerate() {
-                        let cam = switch_cam(&p.chain, distance, azimuth, size);
-                        let crop = cam.crop(min, max);
-                        let reference = r.shot(&cam, radius, &p.lod0, crop);
-                        let test = r.shot(&cam, radius, subject, crop);
-                        ms.push(measure(&reference, &test));
-                        if s == 0 {
-                            enlarged_views[v][k].push(enlarged(&reference.rgba, ENLARGED));
-                            if k == 0 {
-                                pixels.insert(view.into(), json!([crop.2, crop.3]));
-                            }
-                        }
-                        enlarged_views[v][k].push(enlarged(&test.rgba, ENLARGED));
-                    }
-                    these.push((view, mean(&ms)));
+                let sides = || {
+                    views
+                        .iter()
+                        .zip(&switch_measures[s])
+                        .map(|(&(view, ..), ms)| (view, ms))
+                };
+                for (view, ms) in sides() {
+                    these.push((view, mean(ms)));
                     // The front quarter alone (the kits' +Z, where a face module is seen from).
                     let front = match view {
                         "switchHigh" => "switchHighFront",
@@ -690,15 +711,14 @@ fn main() {
                         _ => "x4Front",
                     };
                     these.push((front, ms[0]));
-                    sides.push((view, ms));
                 }
                 let mut m: serde_json::Map<String, Json> = these
                     .iter()
                     .map(|(view, m)| ((*view).to_owned(), measure_json(*m)))
                     .collect();
                 // Each side on its own (the azimuths in order): an open shell seen from behind.
-                for (view, ms) in sides {
-                    let each: Vec<Json> = ms.into_iter().map(measure_json).collect();
+                for (view, ms) in sides() {
+                    let each: Vec<Json> = ms.iter().copied().map(measure_json).collect();
                     m.insert(format!("{view}Sides"), each.into());
                 }
                 measures.insert((*variant).to_owned(), m.into());
@@ -777,7 +797,7 @@ fn main() {
             "key": p.key,
             "bounds": { "min": min.to_array(), "max": max.to_array() },
             "radius": radius,
-            "triangles": p.lod0.triangles,
+            "triangles": lod0.triangles,
             "levels": levels_json,
             "image": path.file_name().unwrap().to_string_lossy(),
         }));
@@ -888,4 +908,76 @@ fn impostor_summary(rows: &[(String, String, String, Measure, Measure)]) -> Json
         );
     }
     out.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kit() -> Kit<Dir> {
+        Kit::open(Dir(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("kits/tests/fixtures/kit")
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn level_filter_finds_matching_pieces_even_when_other_pieces_have_bakes() {
+        let kit = kit();
+        let defaults = review_pieces(&kit, vec![], None);
+        assert_eq!(
+            defaults.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(),
+            ["fixture.kit.rock"]
+        );
+        let selected = review_pieces(&kit, vec![], Some("impostor"));
+        assert_eq!(
+            selected
+                .iter()
+                .map(|p| (p.key.as_str(), p.levels.as_slice()))
+                .collect::<Vec<_>>(),
+            [
+                ("fixture.kit.rock", &[4][..]),
+                ("fixture.kit.tree", &[3][..])
+            ]
+        );
+        assert!(review_pieces(&kit, vec!["fixture.kit.grass".into()], Some("impostor")).is_empty());
+    }
+
+    #[test]
+    fn filtered_reviews_load_only_their_subjects_and_references() {
+        let kit = kit();
+        let gpu = Headless::new().expect("a wgpu adapter");
+        let mut world = World::new(gpu.renderer());
+        let mut loader = Loader::default();
+        for (key, level, expected) in [
+            (
+                "fixture.kit.tree",
+                "impostor",
+                ["default", "impostor", "lod2"],
+            ),
+            (
+                "fixture.kit.rock",
+                "lod2",
+                ["default", "lod2", "lod2.baked"],
+            ),
+        ] {
+            let selected = review_pieces(&kit, vec![key.into()], Some(level));
+            let mut loaded = Vec::new();
+            review_models(&selected[0], |variant| {
+                loaded.push(variant.to_owned());
+                loader.model(&mut world, &kit, key, variant).unwrap()
+            });
+            loaded.sort();
+            assert_eq!(loaded, expected);
+        }
+    }
+
+    #[test]
+    fn switch_crop_fits_a_small_tier_frame() {
+        let cam = Cam {
+            size: (8, 12),
+            ..game_cam(Vec3::ZERO)
+        };
+        assert_eq!(cam.crop(Vec3::ZERO, Vec3::ONE), (0, 0, 8, 12));
+    }
 }
