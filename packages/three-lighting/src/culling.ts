@@ -27,7 +27,7 @@
 // and uploaded only when the instances in the view change. The mesh's own list is not touched.
 
 import { DataTexture, DynamicDrawUsage, Frustum, Group, InstancedMesh, Matrix4, RedIntegerFormat, Sphere, UnsignedIntType } from 'three';
-import type { BatchedMesh, BufferAttribute, BufferGeometry, Camera, Material, Object3D, Scene } from 'three';
+import type { BatchedMesh, BufferAttribute, BufferGeometry, Camera, Material, Object3D, Scene, WebGLRenderer } from 'three';
 
 // three's private BatchedMesh state this module reads and, on stand-ins, replaces.
 interface BatchedInternals {
@@ -54,6 +54,7 @@ interface InstancedView {
   indices: Uint32Array | null;
   count: number;
   filled: number;
+  rendererEpoch: number;
 }
 
 // An InstancedMesh's cached world bounding spheres.
@@ -67,6 +68,7 @@ interface InstancedState {
   count: number;
   attribute: BufferAttribute | null;
   geometry: BufferGeometry | null;
+  localSphere: Sphere;
   world: Matrix4;
   views: (InstancedView | undefined)[];
 }
@@ -179,6 +181,8 @@ export class ShadowCulling {
   #viewStamps: number[];
   #hidden: [Object3D, Material | Material[] | null][];
   #standIns: Group;
+  #renderer: WebGLRenderer | null = null;
+  #rendererEpoch = 0;
 
   /**
    * How many instance bounding spheres the last `view` tested against its frustum: none where a
@@ -194,8 +198,13 @@ export class ShadowCulling {
   /**
    * Starts this frame's shadow passes with the visible InstancedMeshes that draw any instance.
    * With `scene` the stand-ins join it until `end`; otherwise the caller draws `standIns`.
+   * Supply the renderer to upload partial matrix edits to its buffers.
    */
-  begin(instanced: InstancedMesh[], scene: Scene | Object3D | null = null, batched: BatchedMesh[] = []): void {
+  begin(instanced: InstancedMesh[], scene: Scene | Object3D | null = null, batched: BatchedMesh[] = [], renderer: WebGLRenderer | null = null): void {
+    if (renderer !== this.#renderer) {
+      this.#renderer = renderer;
+      this.#rendererEpoch++;
+    }
     this.#instanced = instanced;
     this.#states = instanced.map((mesh) => this.#spheres(mesh));
     this.#batched = batched;
@@ -226,33 +235,42 @@ export class ShadowCulling {
         count: -1,
         attribute: null,
         geometry: null,
+        localSphere: new Sphere(),
         world: new Matrix4(),
         views: [],
       };
       this.#state.set(mesh, s);
-      mesh.addEventListener('dispose', () => {
+      const dispose = () => {
+        mesh.removeEventListener('dispose', dispose);
         for (const v of s!.views) v?.standIn?.dispose();
         this.#state.delete(mesh);
-      });
+      };
+      mesh.addEventListener('dispose', dispose);
     }
     const instances = mesh.instanceMatrix;
     const geometry = mesh.geometry;
+    if (geometry.boundingSphere === null) geometry.computeBoundingSphere();
+    const localSphere = geometry.boundingSphere!;
     if (
       s.attribute === instances &&
       s.version === instances.version &&
       s.count === mesh.count &&
       s.geometry === geometry &&
+      s.localSphere.equals(localSphere) &&
       s.world.equals(mesh.matrixWorld)
     ) {
       return s;
     }
-    if (geometry.boundingSphere === null) geometry.computeBoundingSphere();
-    const { center, radius } = geometry.boundingSphere!;
+    const { center, radius } = localSphere;
     const m = mesh.matrixWorld.elements;
     const objectScale = maxScale(m, 0);
     const a = instances.array as Float32Array;
     const n = mesh.count;
-    if (s.spheres.length < n * 4) s.spheres = new Float32Array(instances.count * 4);
+    if (s.spheres.length < n * 4) {
+      const oldCapacity = s.spheres.length / 4;
+      const capacity = Math.min(instances.count, Math.max(n, 2 * oldCapacity));
+      s.spheres = new Float32Array(capacity * 4);
+    }
     const spheres = s.spheres;
     const lo = [Infinity, Infinity, Infinity];
     const hi = [-Infinity, -Infinity, -Infinity];
@@ -292,6 +310,7 @@ export class ShadowCulling {
     s.version = instances.version;
     s.count = n;
     s.geometry = geometry;
+    s.localSphere.copy(localSphere);
     s.world.copy(mesh.matrixWorld);
     // Every view's results are stale.
     s.revision++;
@@ -313,7 +332,7 @@ export class ShadowCulling {
   // The instances of `mesh`, straddling view `index`, it draws there: none, all, or (a view
   // record with a stand-in) some. Kept while neither the mesh nor the view's planes change.
   #classify(mesh: InstancedMesh, s: InstancedState, index: number, stamp: number, min: number): boolean | InstancedView | null {
-    const v: InstancedView = (s.views[index] ??= { result: null, revision: -1, stamp: -1, min: -1, standIn: null, capacity: 0, indices: null, count: -1, filled: -1 });
+    const v: InstancedView = (s.views[index] ??= { result: null, revision: -1, stamp: -1, min: -1, standIn: null, capacity: 0, indices: null, count: -1, filled: -1, rendererEpoch: this.#rendererEpoch });
     if (v.revision === s.revision && v.stamp === stamp && v.min === min) return v.result;
     v.revision = s.revision;
     v.stamp = stamp;
@@ -329,12 +348,13 @@ export class ShadowCulling {
       v.result = visible === n;
       return v.result;
     }
-    const capacity = mesh.instanceMatrix.count;
-    if (!v.standIn || v.capacity !== capacity) {
+    if (!v.standIn || v.capacity < visible) {
+      const capacity = Math.min(mesh.instanceMatrix.count, Math.max(visible, 2 * v.capacity));
       v.standIn?.dispose();
       const standIn = new InstancedMesh(mesh.geometry, mesh.material, capacity);
       standIn.name = `${mesh.name} (shadow view ${index})`;
       standIn.instanceMatrix.setUsage(DynamicDrawUsage);
+      standIn.instanceMatrix.onUpload(() => standIn.instanceMatrix.clearUpdateRanges());
       standIn.frustumCulled = false;
       standIn.matrixAutoUpdate = false;
       standIn.matrixWorldAutoUpdate = false;
@@ -344,21 +364,44 @@ export class ShadowCulling {
       v.count = -1;
     }
     v.result = v;
-    // The same instances as this view's last upload: the matrices hold.
-    let same = v.filled === s.revision && v.count === visible;
-    for (let j = 0; same && j < visible; j++) same = v.indices![j] === indices[j];
-    if (same) return v;
     const from = mesh.instanceMatrix.array as Float32Array;
     const attribute = v.standIn.instanceMatrix;
     const to = attribute.array;
-    for (let j = 0; j < visible; j++) to.set(from.subarray(indices[j] * 16, indices[j] * 16 + 16), j * 16);
-    v.indices!.set(indices.subarray(0, visible));
-    v.count = visible;
+    const recheckMatrices = v.filled !== s.revision;
+    const matches = (j: number) => {
+      if (j >= v.count) return false;
+      const id = indices[j];
+      if (!recheckMatrices) return v.indices![j] === id;
+      const src = id * 16;
+      const dst = j * 16;
+      for (let k = 0; k < 16; k++) if (to[dst + k] !== from[src + k]) return false;
+      return true;
+    };
+    let first = 0;
+    while (first < visible && matches(first)) first++;
+    let end = visible;
+    while (end > first && matches(end - 1)) end--;
+    // The visible IDs are in source order. Copy consecutive rows of the changed span together.
+    for (let start = first; start < end;) {
+      let next = start + 1;
+      while (next < end && indices[next] === indices[next - 1] + 1) next++;
+      to.set(from.subarray(indices[start] * 16, (indices[next - 1] + 1) * 16), start * 16);
+      start = next;
+    }
+    // A different source ID can still have exactly the same matrix.
+    if (recheckMatrices || first < end) v.indices!.set(indices.subarray(0, visible));
     v.filled = s.revision;
+    v.count = visible;
     v.standIn.count = visible;
-    attribute.clearUpdateRanges();
-    attribute.addUpdateRange(0, visible * 16);
-    attribute.needsUpdate = true;
+    if (first < end) {
+      // A caller can prepare several times before three consumes this attribute.
+      const pending = attribute.updateRanges[0];
+      const uploadStart = this.#renderer ? Math.min(first * 16, pending?.start ?? Infinity) : 0;
+      const uploadEnd = this.#renderer ? Math.max(end * 16, pending ? pending.start + pending.count : 0) : visible * 16;
+      attribute.clearUpdateRanges();
+      attribute.addUpdateRange(uploadStart, uploadEnd - uploadStart);
+      attribute.needsUpdate = true;
+    }
     return v;
   }
 
@@ -420,7 +463,14 @@ export class ShadowCulling {
       const result = outside ? false : this.#classify(mesh, s, index, stamp, min);
       if (result === true) continue;
       if (result) {
-        const standIn = (result as InstancedView).standIn!;
+        const standIn = result.standIn!;
+        if (result.rendererEpoch !== this.#rendererEpoch) {
+          // A different WebGL context can be several uploads behind.
+          standIn.instanceMatrix.clearUpdateRanges();
+          standIn.instanceMatrix.addUpdateRange(0, standIn.count * 16);
+          standIn.instanceMatrix.needsUpdate = true;
+          result.rendererEpoch = this.#rendererEpoch;
+        }
         standIn.geometry = mesh.geometry;
         standIn.material = mesh.material;
         standIn.matrixWorld.copy(mesh.matrixWorld);

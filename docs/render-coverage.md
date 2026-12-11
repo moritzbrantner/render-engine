@@ -155,3 +155,28 @@ with draw reuse. With the mesh rewritten they were 30.99–33.07 µs and 24.85�
 At one list the moving-camera timings overlapped (26.70–37.37 µs and 24.75–50.62 µs).
 The RTX 3060 Ti shared the desktop and Blender. Each viewport keeps 20 CPU bytes per
 draw list for the reset arguments. The GPU buffer sizes stay the same.
+
+### WebGL instanced shadow matrices
+
+`webgl-instanced-shadow` varies the source reservation (128, 4,096 and 65,536 slots)
+and the partial view (2, 8 and 32 of 128 active instances). It counts the sphere-array
+allocation during preparation and the actual WebGL matrix-buffer transfers during drawing.
+It compares the pixels with the source mesh after visible and offscreen edits, queued
+edits, a change of renderer and an in-place change to the geometry’s bounding sphere.
+
+At 65,536 reserved slots the active spheres use 2 KiB. An initial eight-row view uploads
+512 bytes. Moving an offscreen instance uploads zero bytes. Editing one visible row
+uploads 64 bytes. If several rows change before the next draw, the upload spans the first
+through last changed rows. A different renderer receives the visible prefix so its
+buffer catches up. The CPU still recomputes active spheres after source matrix changes.
+
+Run `bun run build` then `node scripts/bench-instanced-shadows.mjs` to time four partial
+views. On Node 24.16.0 and a Ryzen 7 5700X, the ranges below are from three alternating
+runs against `41a57ea`, each reporting the median of 25 warmed trials. Each source reserves
+65,536 slots. Mesh creation, consumer edits and GPU transfers are outside the timer.
+
+| Four shadow views | Before (µs) | After (µs) |
+| --- | ---: | ---: |
+| First preparation, 128 active and 8 visible per view | 3,453–4,039 | 44–49 |
+| Moving views, 4,096 active and 2,048 visible per view | 467–525 | 141–169 |
+| Moving views, 4,096 active and 8 visible per view | 79–80 | 73–87 |

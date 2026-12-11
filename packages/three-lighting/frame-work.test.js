@@ -183,6 +183,137 @@ try {
   console.warn(`frame-work.test.js skipped: no Playwright Chromium (${error.message.split('\n')[0]})`);
 }
 
+test.skipIf(!browser)('instanced shadow matrices follow visible rows across edits', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  const result = await tab.evaluate(async () => {
+    const THREE = await import('three');
+    const { ShadowCulling } = await import('/packages/three-lighting/dist/culling.js');
+    const renderer = new THREE.WebGLRenderer();
+    const target = new THREE.WebGLRenderTarget(256, 24);
+    renderer.setRenderTarget(target);
+    const other = new THREE.WebGLRenderer();
+    const otherTarget = new THREE.WebGLRenderTarget(256, 24);
+    other.setRenderTarget(otherTarget);
+    const gl = renderer.getContext();
+    let matrices;
+    let bytes = 0;
+    const allocate = gl.bufferData.bind(gl);
+    gl.bufferData = (...args) => {
+      if (args[1] === matrices) bytes += matrices.byteLength;
+      return allocate(...args);
+    };
+    const update = gl.bufferSubData.bind(gl);
+    gl.bufferSubData = (...args) => {
+      if (args[2] === matrices) bytes += (args[4] || matrices.length - (args[3] || 0)) * 4;
+      return update(...args);
+    };
+    const scene = new THREE.Scene();
+    const pixels = (cam, context) => {
+      context.render(scene, cam);
+      const rgba = new Uint8Array(256 * 24 * 4);
+      context.readRenderTargetPixels(context.getRenderTarget(), 0, 0, 256, 24, rgba);
+      return rgba;
+    };
+    const samples = [];
+    for (const capacity of [128, 4096, 65536]) {
+      for (const visible of [2, 8, 32]) {
+        const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), capacity);
+        mesh.frustumCulled = false;
+        mesh.count = 128;
+        const move = (id, x, y = 0) => {
+          mesh.setMatrixAt(id, new THREE.Matrix4().makeTranslation(x, y, 0));
+          mesh.instanceMatrix.needsUpdate = true;
+        };
+        for (let i = 0; i < mesh.count; i++) move(i, i * 2);
+        scene.add(mesh);
+        const cam = new THREE.OrthographicCamera(-1, visible * 2 - 1, 2, -2, 0.1, 10);
+        cam.position.z = 3;
+        cam.updateMatrixWorld();
+        const culling = new ShadowCulling(mesh.material);
+        let sphereBytes;
+        const prepare = (context) => {
+          if (sphereBytes === undefined) {
+            // First begin builds the active instances' world-space sphere array.
+            sphereBytes = 0;
+            const FloatArray = globalThis.Float32Array;
+            globalThis.Float32Array = new Proxy(FloatArray, {
+              construct(target, args) {
+                const array = Reflect.construct(target, args);
+                sphereBytes += array.byteLength;
+                return array;
+              },
+            });
+            try { culling.begin([mesh], scene, [], context); }
+            finally { globalThis.Float32Array = FloatArray; }
+          } else {
+            culling.begin([mesh], scene, [], context);
+          }
+          culling.view(0, cam);
+          const standIn = culling.standIns.children[0];
+          matrices = standIn.instanceMatrix.array;
+          return standIn.count;
+        };
+        let matches = true;
+        const draw = (context = renderer) => {
+          const reference = pixels(cam, context);
+          const count = prepare(context);
+          bytes = 0;
+          const actual = pixels(cam, context);
+          matches &&= count === visible && actual.every((v, i) => v === reference[i])
+            && actual.some((v, i) => i % 4 === 1 && v > 0);
+          culling.end();
+          return bytes;
+        };
+        const first = draw();
+        const steady = draw();
+        move(100, 201);
+        const offscreen = draw();
+        move(0, 0, 1);
+        const changed = draw();
+        // Queue one edit without rendering; both rows must reach the GPU at the next draw.
+        move(0, 0, -1);
+        prepare(renderer);
+        culling.end();
+        move(1, 2, 1);
+        const pending = draw();
+        // Both contexts have a buffer. One misses the first edit and must catch up on both.
+        draw(other);
+        draw();
+        move(0, 0, 0.5);
+        draw();
+        move(1, 2, -0.5);
+        draw(other);
+        // The same geometry and sphere objects now have a different local centre.
+        mesh.geometry.translate(-6, 0, 0);
+        draw();
+        samples.push({ dimensions: { capacity, visible }, metrics: { sphere_bytes: sphereBytes, first_bytes: first, steady_bytes: steady,
+          offscreen_bytes: offscreen, changed_bytes: changed, pending_bytes: pending }, matches });
+        scene.remove(mesh);
+        mesh.dispose();
+        mesh.geometry.dispose();
+        mesh.material.dispose();
+      }
+    }
+    const error = gl.getError();
+    target.dispose();
+    otherTarget.dispose();
+    renderer.dispose();
+    other.dispose();
+    return { samples, error };
+  });
+  await tab.close();
+  expect(result.error).toBe(0);
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'webgl-instanced-shadow.jsonl'),
+      result.samples.map(({ dimensions, metrics }) => JSON.stringify({ dimensions, metrics })).join('\n'));
+  }
+  for (const { dimensions: { visible }, metrics, matches } of result.samples) {
+    expect(matches).toBe(true);
+    expect(metrics).toEqual({ sphere_bytes: 128 * 16, first_bytes: 64 * visible, steady_bytes: 0, offscreen_bytes: 0, changed_bytes: 64, pending_bytes: 128 });
+  }
+}, 60_000);
+
 afterAll(async () => {
   await browser?.close();
   server.stop(true);
