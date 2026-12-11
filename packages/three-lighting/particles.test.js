@@ -97,7 +97,6 @@ describe('simulation', () => {
     for (let i = 0; i < 4; i++) e.step(DT);
     // One per step, lifetime four steps: the first dies on step 4.
     expect(e.aliveCount).toBe(3);
-    expect(e.dead[3]).toBe(0);
     e.step(DT);
     // The next spawn takes dead row 3: slot 0 again.
     expect(e.aliveCount).toBe(3);
@@ -155,6 +154,69 @@ describe('simulation', () => {
     // Later steps animate them; spawns take the slots after them.
     e.step(DT);
     expect(e.aliveCount).toBe(2 + 8);
+  });
+
+  test('replacement discards recycled slots and later deaths refill in stack order', () => {
+    const e = new ParticleEmitter({ capacity: 8, spawner: Spawner.once(0), active: false });
+    const refill = () => {
+      e.burst(3);
+      e.step(0);
+    };
+    const slots = () => Array.from(e.current.subarray(0, e.aliveCount));
+    const states = [1, 8, 1, 8].map((lifetime, i) => ({ lifetime, position: [i, 0, 0] }));
+    e.setParticles(states);
+    e.step(1);
+    expect(slots()).toEqual([1, 3]);
+    e.setTransform(new Matrix4().makeTranslation(9, 0, 0));
+    refill();
+    expect(slots()).toEqual([1, 3, 2, 0, 4]);
+    const positions = () => Array.from(e.geometry.attributes.particlePosition.array
+      .subarray(0, 3 * e.aliveCount)).filter((_, i) => i % 3 === 0);
+    expect(positions()).toEqual([1, 3, 9, 9, 9]);
+    e.step(1); // The three burst particles die together and leave a nonidentity free stack.
+    e.setParticles([{ position: [7, 0, 0] }]);
+    refill();
+    expect(slots()).toEqual([0, 1, 2, 3]);
+    expect(positions()).toEqual([7, 9, 9, 9]);
+    e.step(1);
+    e.setEmitter({ ...e.desc, capacity: 2 });
+    refill();
+    expect(slots()).toEqual([0, 1]);
+    expect(positions()).toEqual([9, 9]);
+  });
+
+  test('random position, colour and cone velocity follow the spawn row across recycled slots', () => {
+    const desc = {
+      capacity: 4, spawner: Spawner.once(0), seed: 7,
+      init: [
+        { kind: 'position', value: { min: [0, 0, 0], max: [1, 2, 3] } },
+        { kind: 'color', value: { min: [0, 0, 0, 0], max: [1, 1, 1, 1] } },
+        { kind: 'velocityCone', direction: [0, 0, -1], speed: 3, spread: 0.4 },
+      ],
+    };
+    const a = new ParticleEmitter(desc);
+    const b = new ParticleEmitter(desc);
+    a.setParticles([{ lifetime: 1 }, {}]); // Row one will respawn in slot zero.
+    b.setParticles([{}]);
+    for (const e of [a, b]) {
+      e.step(1);
+      e.burst(2);
+      e.step(0);
+    }
+    const spawned = (emitter, name) => {
+      const attr = emitter.geometry.attributes[name];
+      return Array.from(attr.array.subarray(attr.itemSize, attr.itemSize * 3));
+    };
+    for (const name of ['particlePosition', 'particleVelocity', 'particleColor']) {
+      const values = spawned(a, name);
+      expect(values).toEqual(spawned(b, name));
+      expect(values.slice(0, values.length / 2)).not.toEqual(values.slice(values.length / 2));
+    }
+    const velocity = spawned(a, 'particleVelocity');
+    for (const offset of [0, 3]) {
+      expect(Math.hypot(...velocity.slice(offset, offset + 3))).toBeCloseTo(3, 5);
+      expect(-velocity[offset + 2] / 3).toBeGreaterThanOrEqual(Math.cos(0.4));
+    }
   });
 
   test('flipbook sprite runs once over the life', () => {

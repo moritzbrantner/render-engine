@@ -583,6 +583,7 @@ export class ParticleEmitter extends Mesh<InstancedBufferGeometry, EmitterMateri
   declare private frames: number;
   declare private state: Float32Array;
   declare private dead: Uint32Array;
+  declare private recycled: number;
   declare private current: Uint32Array;
   declare private next: Uint32Array;
   declare private alive: number;
@@ -722,7 +723,8 @@ export class ParticleEmitter extends Mesh<InstancedBufferGeometry, EmitterMateri
 
   #allocate(capacity: number): void {
     this.state = new Float32Array(capacity * STRIDE);
-    this.dead = Uint32Array.from({ length: capacity }, (_, i) => i);
+    this.dead = new Uint32Array(capacity);
+    this.recycled = 0;
     this.current = new Uint32Array(capacity);
     this.next = new Uint32Array(capacity);
     this.alive = 0;
@@ -755,8 +757,8 @@ export class ParticleEmitter extends Mesh<InstancedBufferGeometry, EmitterMateri
    */
   setParticles(states: Iterable<ParticleState>): void {
     const cap = this.desc.capacity;
-    // The identity stack again, in place: an emitter fed every frame allocates nothing for it.
-    for (let i = 0; i < cap; i++) this.dead[i] = i;
+    // Replacement occupies slots 0..n in order and discards all previously recycled slots.
+    this.recycled = 0;
     let n = 0;
     for (const p of states) {
       if (n >= cap) break;
@@ -804,7 +806,8 @@ export class ParticleEmitter extends Mesh<InstancedBufferGeometry, EmitterMateri
       for (let i = 0; i < count; i++) {
         const row = this.alive + rowOffset + i;
         if (row >= d.capacity) break;
-        const slot = this.dead[row];
+        // Reuse the most recently reaped slot first. Once all are live, row is the next fresh slot.
+        const slot = this.recycled > 0 ? this.dead[--this.recycled] : row;
         // Seeded by the row, not the slot (render-engine#289).
         this.#init(slot, new Stream(pcgHash((row ^ seed) >>> 0)), transform);
         this.current[row] = slot;
@@ -828,7 +831,7 @@ export class ParticleEmitter extends Mesh<InstancedBufferGeometry, EmitterMateri
       for (let k = 0; k < 3; k++) s[o + POS + k] = s[o + POS + k] + f32(s[o + VEL + k] * dt);
       if (s[o + AGE] >= s[o + LIFE]) {
         alive--;
-        this.dead[alive] = slot;
+        this.dead[this.recycled++] = slot;
         continue;
       }
       this.next[drawn] = slot;
@@ -935,10 +938,12 @@ export class ParticleEmitter extends Mesh<InstancedBufferGeometry, EmitterMateri
   #upload(count: number): void {
     const g = this.geometry;
     g.instanceCount = count;
+    // In three.js marking an attribute dirty with no update range uploads the whole array.
+    if (count === 0) return;
     for (const name of ['particlePosition', 'particleSprite', 'particleVelocity', 'particleSize', 'particleColor']) {
       const a = g.attributes[name] as BufferAttribute;
       a.clearUpdateRanges();
-      if (count > 0) a.addUpdateRange(0, count * a.itemSize);
+      a.addUpdateRange(0, count * a.itemSize);
       a.needsUpdate = true;
     }
   }

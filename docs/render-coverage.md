@@ -13,7 +13,7 @@ workload that exercises each stage through the public renderer or kit reader.
 | Local lights, shadow maps, sky LUTs, environment and PBR | `tests/clustered_lighting.rs`, `shadow_controls.rs`, `shooter_frame.rs`, sky unit tests and Bevy scenarios | `scripts/bench-forward-plus.sh`, oracle GPU timestamps, `examples/shooter_frame`, `cluster-lights` for CPU cluster assignment and per-fragment light visits |
 | Material features, texture mapping, foliage, layered surfaces and reflections | Material-specific image and CPU reference tests under `tests/` and `packages/three-lighting/`, with named variants in [AGENTS.md](../AGENTS.md) | `scripts/material-bench.sh`, feature examples (including parallax, sampling, vegetation and water), and the [material benchmark](material-bench.md) |
 | Grass, scatter, impostors and wind | `tests/grass.rs`, `grass_scatter.rs`, `impostor.rs`, `wind.rs`, shared placement fixtures and WebGL counterparts | `examples/grass_field.rs --time`, `vegetation --time`, WebGL grass runner, `grass-placement`, `scatter-draws` and `grass_field --scatter-prepare` |
-| Emitter allocation, simulation, quads and particle lighting | `tests/particle_emitters.rs`, `headless.rs`, `underwater.rs`, three-lighting particle tests and the Hanabi oracle captures | `examples/emitter_cost.rs`, including `--saturated` and `--allocate`, particle oracle timings and the `particle-bursts` and `particle-allocation` work bounds |
+| Emitter allocation, simulation, quads and particle lighting | `tests/particle_emitters.rs`, `headless.rs`, `underwater.rs`, three-lighting particle tests and the Hanabi oracle captures | `examples/emitter_cost.rs`, including `--saturated` and `--allocate`, particle oracle timings, `scripts/bench-particle-feed.mjs`, and the `particle-bursts`, `particle-allocation` and `webgl-particle-feed` work bounds |
 | Fog, shafts, water, planar reflections and underwater passes | `tests/height_fog.rs`, `light_shafts.rs`, `water.rs`, `underwater.rs` and `reflections.rs` | `examples/foliage.rs --shafts`, `water --time`, `water --time-hidden` and `viewport-targets` for reflection texture bytes |
 | Bloom, SSAO, TAA, grading, tone mapping, MSAA, resizing and overlay | `tests/bloom.rs`, `ssao.rs`, `temporal_aa.rs`, `color_grading.rs`, `render_scale.rs` and overlay oracle frames | Shooter bloom/SSAO runs, `examples/temporal_aa.rs`, `scale_frame --render-scale`, `viewport-targets` |
 | Pipeline construction, warm-up, quality selection, hardware calibration, GPU timing and readback | `tests/warm_up.rs`, `pipeline_cache.rs`, `render_scale.rs`, quality/calibration unit tests, headless readbacks | `examples/first_draws.rs`, `calibrate.rs`, `budget_frame.rs` and `scripts/web-first-draws.sh` |
@@ -81,6 +81,22 @@ work proportional to the queue length.
 Run `cargo run --release --example retained_instances` and
 `cargo run --release --example emitter_cost -- --saturated` to repeat the workloads. The corresponding Bevy/Hanabi oracle workloads
 are `many_instances`, `particles_fountain` and `particles_100k`.
+
+### WebGL particle replacement
+
+On an already drawn emitter, `webgl-particle-feed` counts free-stack writes and bytes
+passed to WebGL's `bufferSubData` when clearing and refilling the emitter. It also reads
+back the centre pixel before clearing, after clearing and after refilling with a new colour.
+For 16, 1,024 and 65,536 reserved slots, clearing uploads zero bytes. Refilling
+with 1, 4 and 16 live rows uploads 52, 208 and 832 bytes respectively. Neither operation
+writes to the free stack. The first draw still allocates the full attribute buffers.
+
+Run `bun run build` then `node scripts/bench-particle-feed.mjs` to time the CPU work.
+On a Ryzen 7 5700X with Node 24.16.0, feeding one live row at capacity 65,536 took
+25.93–28.18 µs on `a6a3fa9` and 0.51–0.55 µs with recycled slots kept in a stack.
+At capacity 16 the medians overlapped (0.53–0.58 µs and 0.52–0.54 µs). These are
+the ranges of three alternating runs, each reporting the median of 11 warmed batches
+of 2,048 replacements. The timed calls exclude drawing and buffer allocation.
 
 ### Particle slot allocation
 

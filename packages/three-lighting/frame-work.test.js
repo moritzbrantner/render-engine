@@ -248,3 +248,82 @@ test.skipIf(!browser)('a frame of many passes updates each skeleton once', async
   expect(r.unblended.work.passes.at(-1)).toEqual({ pass: 'main blended', objects: 0, instances: 0 });
   expect(r.unblended.renders).toBe(r.bent.renders - 1);
 }, 180_000);
+
+test.skipIf(!browser)('feeding a warmed particle emitter touches only its live rows', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  const result = await tab.evaluate(async () => {
+    const THREE = await import('three');
+    const { ParticleEmitter, Spawner } = await import('/packages/three-lighting/dist/particles.js');
+    const renderer = new THREE.WebGLRenderer();
+    renderer.setSize(16, 16);
+    const gl = renderer.getContext();
+    const scene = new THREE.Scene();
+    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+    camera.position.z = 2;
+    const target = new THREE.WebGLRenderTarget(16, 16);
+    renderer.setRenderTarget(target);
+    const pixel = new Uint8Array(4);
+    const draw = () => {
+      renderer.render(scene, camera);
+      renderer.readRenderTargetPixels(target, 8, 8, 1, 1, pixel);
+      return Array.from(pixel.subarray(0, 3));
+    };
+    let bytes = 0;
+    const upload = gl.bufferSubData.bind(gl);
+    gl.bufferSubData = (...args) => {
+      const [, , data, offset = 0, count] = args;
+      bytes += (count || (data.length - offset)) * data.BYTES_PER_ELEMENT;
+      return upload(...args);
+    };
+
+    const samples = [];
+    for (const capacity of [16, 1024, 65536]) {
+      const emitter = new ParticleEmitter({ capacity, spawner: Spawner.once(0) });
+      scene.add(emitter);
+      emitter.setParticles([{ color: [1, 0, 0, 1] }]);
+      const first = draw(); // Creates the instance buffers at their full capacity.
+      let writes = 0;
+      const stack = new Proxy(emitter.dead, {
+        set(target, key, value) {
+          writes++;
+          return Reflect.set(target, key, value);
+        },
+      });
+      emitter.dead = stack;
+      for (const live of [1, 4, 16]) {
+        writes = 0;
+        bytes = 0;
+        emitter.setParticles([]);
+        const empty = draw();
+        const emptyBytes = bytes;
+        bytes = 0;
+        emitter.setParticles(Array(live).fill({ color: [0, 1, 0, 1] }));
+        const refilled = draw();
+        samples.push({ dimensions: { capacity, live }, metrics: {
+          stack_writes: writes, empty_upload_bytes: emptyBytes, live_upload_bytes: bytes,
+        }, first, empty, refilled, reusedStack: emitter.dead === stack });
+      }
+      scene.remove(emitter);
+      emitter.dispose();
+    }
+    const error = gl.getError();
+    target.dispose();
+    renderer.dispose();
+    return { samples, error };
+  });
+  await tab.close();
+  expect(result.error).toBe(0);
+  const samples = result.samples.map(({ dimensions, metrics }) => ({ dimensions, metrics }));
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'webgl-particle-feed.jsonl'),
+      samples.map((s) => JSON.stringify(s)).join('\n'));
+  }
+  for (const sample of result.samples) {
+    expect(sample.first).toEqual([255, 0, 0]);
+    expect(sample.empty).toEqual([0, 0, 0]);
+    expect(sample.refilled).toEqual([0, 255, 0]);
+    expect(sample.reusedStack).toBe(true);
+    expect(sample.metrics).toEqual({ stack_writes: 0, empty_upload_bytes: 0, live_upload_bytes: 52 * sample.dimensions.live });
+  }
+}, 60_000);
