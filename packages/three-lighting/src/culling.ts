@@ -91,13 +91,14 @@ interface BatchState {
   starts: Int32Array;
   counts: Int32Array;
   codes: Int32Array;
-  bounds: (Sphere | null)[];
+  geometries: Map<number, { start: number; count: number; sphere: Sphere; sourceSphere: Sphere | null }>;
   count: number;
   all: Float64Array;
   smallest: number;
   largest: number;
   revision: number;
   matrices: DataTexture | null;
+  drawListVersion: number;
   version: number;
   world: Matrix4;
   views: (BatchView | undefined)[];
@@ -106,7 +107,6 @@ interface BatchState {
 type Elements = ArrayLike<number>;
 
 const RANGE = {} as NonNullable<Parameters<BatchedMesh['getGeometryRangeAt']>[1]>;
-const SPHERE = new Sphere();
 const NOTHING = () => {};
 
 /** Below this many instances a straddling InstancedMesh draws whole, not instance by instance. */
@@ -465,45 +465,52 @@ export class ShadowCulling {
         ids: new Uint32Array(0),
         starts: new Int32Array(0),
         counts: new Int32Array(0),
-        // Per instance id: its geometry + 1 when drawn (0 otherwise), that geometry's range and sphere.
+        // Per instance id: the geometry + 1 when drawn, zero otherwise.
         codes: new Int32Array(0),
-        bounds: [],
+        geometries: new Map(),
         count: 0,
         all: new Float64Array(4),
         smallest: 0,
         largest: 0,
         revision: 0,
         matrices: null,
+        drawListVersion: -1,
         version: -1,
         world: new Matrix4(),
         views: [],
       };
       this.#state.set(mesh, s);
+      const geometry = mesh.geometry;
       const dispose = () => {
+        mesh.removeEventListener('dispose', dispose);
+        geometry.removeEventListener('dispose', dispose);
         for (const v of s!.views) v?.texture?.dispose();
         s!.views.length = 0;
         this.#state.delete(mesh);
       };
       mesh.addEventListener('dispose', dispose);
-      mesh.geometry.addEventListener('dispose', dispose);
+      geometry.addEventListener('dispose', dispose);
     }
     const info = mesh._instanceInfo;
     const matrices = mesh._matricesTexture;
     const moved = s.matrices !== matrices || s.version !== matrices.version || !s.world.equals(mesh.matrixWorld);
-    // three sets the flag whenever an instance or a geometry is added, removed, shown, hidden
-    // or replaced, and clears it at its own next draw of the whole list: while it is set, compare.
-    if (!moved && s.revision > 0 && s.codes.length === info.length * 3 && !(mesh._visibilityChanged && this.#batchChanged(mesh, s))) {
+    // A draw in another viewport can consume the dirty flag before this cache sees it.
+    // Three increments the original list texture's version whenever it rebuilds that list.
+    const drawListVersion = mesh._indirectTexture.version;
+    const checkList = mesh._visibilityChanged || drawListVersion !== s.drawListVersion;
+    s.drawListVersion = drawListVersion;
+    if (!moved && s.revision > 0 && s.codes.length === info.length && !(checkList && this.#batchChanged(mesh, s))) {
       return s;
     }
     const n = info.length;
-    if (s.codes.length !== n * 3) {
-      s.codes = new Int32Array(n * 3);
+    if (s.codes.length !== n) {
+      s.codes = new Int32Array(n);
       s.spheres = new Float32Array(n * 4);
       s.ids = new Uint32Array(n);
       s.starts = new Int32Array(n);
       s.counts = new Int32Array(n);
     }
-    s.bounds.length = n;
+    s.geometries.clear();
     const index = mesh.geometry.index;
     const bytes = index === null ? 1 : index.array.BYTES_PER_ELEMENT;
     const w = mesh.matrixWorld.elements;
@@ -518,14 +525,16 @@ export class ShadowCulling {
     for (let i = 0; i < n; i++) {
       const drawn = info[i].visible && info[i].active;
       const geometry = drawn ? info[i].geometryIndex : -1;
-      s.codes[i * 3] = geometry + 1;
-      s.bounds[i] = null;
+      s.codes[i] = geometry + 1;
       if (!drawn) continue;
-      const range = mesh.getGeometryRangeAt(geometry, RANGE);
-      s.codes[i * 3 + 1] = range.start;
-      s.codes[i * 3 + 2] = range.count;
-      const { center, radius } = mesh.getBoundingSphereAt(geometry, SPHERE)!;
-      s.bounds[i] = mesh._geometryInfo[geometry].boundingSphere;
+      let range = s.geometries.get(geometry);
+      if (!range) {
+        const { start, count } = mesh.getGeometryRangeAt(geometry, RANGE);
+        const sphere = mesh.getBoundingSphereAt(geometry, new Sphere())!;
+        range = { start, count, sphere, sourceSphere: mesh._geometryInfo[geometry].boundingSphere };
+        s.geometries.set(geometry, range);
+      }
+      const { center, radius } = range.sphere;
       const o = i * 16;
       const x = a[o] * center.x + a[o + 4] * center.y + a[o + 8] * center.z + a[o + 12];
       const y = a[o + 1] * center.x + a[o + 5] * center.y + a[o + 9] * center.z + a[o + 13];
@@ -568,18 +577,13 @@ export class ShadowCulling {
   // from what `s` holds.
   #batchChanged(mesh: Batched, s: BatchState): boolean {
     const info = mesh._instanceInfo;
-    const geometries = mesh._geometryInfo;
-    const codes = s.codes;
     for (let i = 0; i < info.length; i++) {
-      const drawn = info[i].visible && info[i].active;
-      if (!drawn) {
-        if (codes[i * 3] !== 0) return true;
-        continue;
-      }
-      const g = geometries[info[i].geometryIndex];
-      if (codes[i * 3] !== info[i].geometryIndex + 1 || codes[i * 3 + 1] !== g.start || codes[i * 3 + 2] !== g.count || s.bounds[i] !== g.boundingSphere) {
-        return true;
-      }
+      const row = info[i];
+      if (s.codes[i] !== (row.visible && row.active ? row.geometryIndex + 1 : 0)) return true;
+    }
+    for (const [id, cached] of s.geometries) {
+      const g = mesh._geometryInfo[id];
+      if (cached.start !== g.start || cached.count !== g.count || cached.sourceSphere !== g.boundingSphere) return true;
     }
     return false;
   }
@@ -604,10 +608,11 @@ export class ShadowCulling {
       v.result = visible === n;
       return v.result;
     }
-    // three's own list has room for every instance; the indirect texture is as large as its.
-    const size = mesh._indirectTexture.image.width;
-    const capacity = mesh._multiDrawStarts.length;
-    if (!v.standIn || v.size !== size || v.starts!.length !== capacity) {
+    // The shader addresses this texture by draw index and reads its width with textureSize.
+    // Grow on demand so a sparse cascade pays only for the largest list it has drawn.
+    if (!v.standIn || visible > v.size * v.size) {
+      const size = Math.min(mesh._indirectTexture.image.width, Math.max(Math.ceil(Math.sqrt(visible)), 2 * v.size));
+      const capacity = size * size;
       v.texture?.dispose();
       v.texture = new DataTexture(new Uint32Array(size * size), size, size, RedIntegerFormat, UnsignedIntType) as BatchView['texture'] & object;
       v.starts = new Int32Array(capacity);

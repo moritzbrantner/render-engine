@@ -188,6 +188,105 @@ afterAll(async () => {
   server.stop(true);
 }, 30_000);
 
+test.skipIf(!browser)('batched shadow views upload only their own draw lists', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  const result = await tab.evaluate(async () => {
+    const THREE = await import('three');
+    const { ShadowCulling } = await import('/packages/three-lighting/dist/culling.js');
+    const renderer = new THREE.WebGLRenderer();
+    const target = new THREE.WebGLRenderTarget(128, 16);
+    renderer.setRenderTarget(target);
+    const gl = renderer.getContext();
+    const transfer = gl.texSubImage2D.bind(gl);
+    let listData;
+    let bytes = 0;
+    gl.texSubImage2D = (...args) => {
+      if (args[8] === listData) bytes += args[4] * args[5] * listData.BYTES_PER_ELEMENT;
+      return transfer(...args);
+    };
+    const scene = new THREE.Scene();
+    const pixels = (cam) => {
+      renderer.render(scene, cam);
+      const rgba = new Uint8Array(128 * 16 * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, 128, 16, rgba);
+      return rgba;
+    };
+    const culling = new ShadowCulling(new THREE.MeshBasicMaterial({ visible: false }));
+    const samples = [];
+    for (const capacity of [16, 1024, 65536]) {
+      const material = new THREE.MeshBasicMaterial();
+      const mesh = new THREE.BatchedMesh(capacity, 24, 36, material);
+      mesh.frustumCulled = false;
+      const box = new THREE.BoxGeometry();
+      const geometry = mesh.addGeometry(box);
+      for (let i = 0; i < 16; i++) {
+        const id = mesh.addInstance(geometry);
+        mesh.setMatrixAt(id, new THREE.Matrix4().makeTranslation(2 * (15 - i), 0, 0));
+        mesh.setColorAt(id, new THREE.Color((id + 1) / 16, 0.3, 0.5));
+      }
+      scene.add(mesh);
+      let rangeReads = 0;
+      const range = mesh.getGeometryRangeAt.bind(mesh);
+      mesh.getGeometryRangeAt = (...args) => { rangeReads++; return range(...args); };
+      for (const [view, visible] of [1, 4, 9].entries()) {
+        const cam = new THREE.OrthographicCamera(-1, visible * 2 - 1, 1, -1, 0.1, 10);
+        cam.position.z = 3;
+        cam.updateMatrixWorld();
+        const reference = pixels(cam);
+        rangeReads = 0;
+        culling.begin([], scene, [mesh]);
+        const geometryReads = rangeReads;
+        culling.view(view, cam);
+        const standIn = culling.standIns.children[0];
+        listData = standIn._indirectTexture.image.data;
+        bytes = 0;
+        const actual = pixels(cam);
+        const firstBytes = bytes;
+        bytes = 0;
+        culling.view(view, cam);
+        pixels(cam);
+        const steadyBytes = bytes;
+        const steadyTests = culling.tests;
+        culling.end();
+        // Another viewport draws the original mesh after an edit, clearing three's dirty flag.
+        mesh.setVisibleAt(15, false);
+        const editedReference = pixels(cam);
+        culling.begin([], scene, [mesh]);
+        culling.view(view, cam);
+        const edited = pixels(cam);
+        culling.end();
+        samples.push({ dimensions: { capacity, visible }, metrics: {
+          list_bytes: listData.byteLength + standIn._multiDrawStarts.byteLength + standIn._multiDrawCounts.byteLength,
+          upload_bytes: firstBytes, geometry_reads: geometryReads, steady_bytes: steadyBytes, steady_tests: steadyTests,
+        }, matches: actual.every((v, i) => v === reference[i]),
+        editMatches: edited.every((v, i) => v === editedReference[i]) && edited.some((v, i) => v !== reference[i]),
+        shaded: actual.some((v, i) => i % 4 === 1 && v > 0) });
+        mesh.setVisibleAt(15, true);
+      }
+      scene.remove(mesh);
+      box.dispose();
+      mesh.dispose();
+      material.dispose();
+    }
+    const error = gl.getError();
+    target.dispose();
+    renderer.dispose();
+    return { samples, error };
+  });
+  await tab.close();
+  expect(result.error).toBe(0);
+  const samples = result.samples.map(({ dimensions, metrics }) => ({ dimensions, metrics }));
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'webgl-batch-shadow.jsonl'),
+      samples.map((s) => JSON.stringify(s)).join('\n'));
+  }
+  for (const { dimensions: { visible }, metrics, matches, editMatches, shaded } of result.samples) {
+    expect({ matches, editMatches, shaded }).toEqual({ matches: true, editMatches: true, shaded: true });
+    expect(metrics).toEqual({ list_bytes: 12 * visible, upload_bytes: 4 * visible, geometry_reads: 1, steady_bytes: 0, steady_tests: 0 });
+  }
+}, 60_000);
+
 test.skipIf(!browser)('a frame of many passes updates each skeleton once', async () => {
   const tab = await browser.newPage();
   const errors = [];

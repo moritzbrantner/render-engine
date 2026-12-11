@@ -1,6 +1,6 @@
 // Per-view culling of InstancedMesh and BatchedMesh casters (#149, #169). Runs without a GPU.
 import { expect, test } from 'bun:test';
-import { BatchedMesh, BoxGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, OrthographicCamera, Scene, ShaderMaterial } from 'three';
+import { BatchedMesh, BoxGeometry, InstancedMesh, Matrix4, MeshBasicMaterial, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial } from 'three';
 import { ShadowCulling } from './dist/culling.js';
 
 // A field of 100 unit boxes (radius about 0.87), the odd ones scaled to a tenth.
@@ -150,4 +150,97 @@ test('a BatchedMesh straddling a view draws only its instances inside, through i
   // The mesh's own draw list is three's.
   expect([mesh._multiDrawStarts, mesh._multiDrawCounts, mesh._indirectTexture]).toEqual(list);
   expect(mesh.perObjectFrustumCulled).toBe(false);
+});
+
+test('two shadow caches see batch edits consumed by a draw in another viewport', () => {
+  const mesh = batch();
+  const cam = slice(25, 65);
+  const a = new ShadowCulling(new ShaderMaterial());
+  const b = new ShadowCulling(new ShaderMaterial());
+  const list = (culling) => {
+    culling.begin([], null, [mesh]);
+    culling.view(0, cam);
+    const standIn = culling.standIns.children[0];
+    const ids = Array.from(standIn._indirectTexture.image.data.subarray(0, standIn._multiDrawCount));
+    culling.end();
+    return ids;
+  };
+  const fullDraw = () => mesh.onBeforeRender({}, null, cam, mesh.geometry, mesh.material);
+  expect(list(a)).toEqual([3, 4, 5, 6]);
+  expect(list(b)).toEqual([3, 4, 5, 6]);
+  mesh.setVisibleAt(4, false);
+  expect(list(a)).toEqual([3, 5, 6]);
+  fullDraw();
+  expect(list(b)).toEqual([3, 5, 6]);
+  // An equal draw range with a different local sphere. The translated box at instance 8
+  // enters the view; replacing its geometry in place moves it back outside.
+  const box = new BoxGeometry();
+  const id = mesh.addGeometry(box.clone().translate(-40, 0, 0));
+  mesh.setGeometryIdAt(8, id);
+  fullDraw();
+  expect(list(b)).toEqual([3, 5, 6, 8]);
+  mesh.setGeometryAt(id, box);
+  mesh.deleteInstance(5);
+  fullDraw();
+  expect(list(a)).toEqual([3, 6]);
+  expect(list(b)).toEqual([3, 6]);
+  fullDraw(); // Sorting the main list again leaves both shadow lists valid.
+  expect(list(b)).toEqual([3, 6]);
+  expect(b.tests).toBe(0);
+});
+
+test('a shadow view grows its own list once and releases each texture when it is superseded', () => {
+  const mesh = batch();
+  const culling = new ShadowCulling(new ShaderMaterial());
+  let released = 0;
+  const observe = (tex) => tex.addEventListener('dispose', () => released++);
+  culling.begin([], null, [mesh]);
+  const view = (to) => {
+    culling.view(0, slice(-1, to));
+    return culling.standIns.children[0]._indirectTexture;
+  };
+  const small = view(1);
+  observe(small);
+  const larger = view(51); // Six IDs span several rows of the new texture.
+  expect(released).toBe(1);
+  observe(larger);
+  expect(Array.from(larger.image.data.subarray(0, 6))).toEqual([0, 1, 2, 3, 4, 5]);
+  expect(view(1)).toBe(larger);
+  culling.end();
+  mesh.setGeometrySize(128, 256);
+  expect(released).toBe(2);
+  culling.begin([], null, [mesh]);
+  const resized = view(1);
+  expect(resized).not.toBe(larger);
+  observe(resized);
+  culling.end();
+  mesh.dispose();
+  expect(released).toBe(3);
+});
+
+test('compacting and replacing shared batch geometry refreshes the shadow draw ranges', () => {
+  const mesh = new BatchedMesh(8, 64, 128, new MeshBasicMaterial());
+  const gap = mesh.addGeometry(new BoxGeometry());
+  const id = mesh.addGeometry(new BoxGeometry());
+  for (let i = 0; i < 8; i++) mesh.setMatrixAt(mesh.addInstance(id), new Matrix4().makeTranslation(10 * i, 0, 0));
+  const culling = new ShadowCulling(new ShaderMaterial());
+  const cam = slice(5, 25);
+  const commands = () => {
+    mesh.onBeforeRender({}, null, cam, mesh.geometry, mesh.material);
+    culling.begin([], null, [mesh]);
+    culling.view(0, cam);
+    const standIn = culling.standIns.children[0];
+    const rows = Array.from({ length: standIn._multiDrawCount }, (_, i) =>
+      [standIn._indirectTexture.image.data[i], standIn._multiDrawStarts[i], standIn._multiDrawCounts[i]]);
+    culling.end();
+    return rows;
+  };
+  const offset = 36 * mesh.geometry.index.array.BYTES_PER_ELEMENT;
+  expect(commands()).toEqual([[1, offset, 36], [2, offset, 36]]);
+  mesh.deleteGeometry(gap);
+  mesh.optimize();
+  expect(commands()).toEqual([[1, 0, 36], [2, 0, 36]]);
+  mesh.setGeometryAt(id, new PlaneGeometry());
+  expect(commands()).toEqual([[1, 0, 6], [2, 0, 6]]);
+  mesh.dispose();
 });
