@@ -1,5 +1,5 @@
 import { Group, InstancedMesh } from 'three';
-import type { BatchedMesh, Camera, Material, Object3D, Scene } from 'three';
+import type { BatchedMesh, Camera, Material, Object3D, Scene, WebGLRenderer } from 'three';
 /** Below this many instances a straddling InstancedMesh draws whole, not instance by instance. */
 export declare const PER_INSTANCE_MIN = 64;
 export declare class ShadowCulling {
@@ -18,8 +18,9 @@ export declare class ShadowCulling {
     /**
      * Starts this frame's shadow passes with the visible InstancedMeshes that draw any instance.
      * With `scene` the stand-ins join it until `end`; otherwise the caller draws `standIns`.
+     * Supply the renderer to upload partial matrix edits to its buffers.
      */
-    begin(instanced: InstancedMesh[], scene?: Scene | Object3D | null, batched?: BatchedMesh[]): void;
+    begin(instanced: InstancedMesh[], scene?: Scene | Object3D | null, batched?: BatchedMesh[], renderer?: WebGLRenderer | null): void;
     /** Ends the shadow passes: every mesh as it was, the stand-ins out of the scene. */
     end(): void;
     /**
