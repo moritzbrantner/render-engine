@@ -8,7 +8,7 @@ use render_engine::glam::Vec3;
 use serde_json::Value as Json;
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -157,13 +157,23 @@ impl<F: Files> Kit<F> {
     /// The descriptor's entry for `key`: in its `assets` or any other list of keyed entries
     /// (the crag's `outcrops.entries`, the surface-detail set's `maps`, the effects' `effects`).
     pub fn piece(&self, key: &str) -> Option<Piece<'_>> {
-        fn keyed<'j>(list: &'j Json, key: &str) -> Option<&'j Json> {
-            list.as_array()?.iter().find(|e| e["key"] == key)
-        }
-        let d = self.descriptor.as_ref()?.as_object()?;
-        d.values()
-            .find_map(|v| keyed(v, key).or_else(|| keyed(&v["entries"], key)))
+        self.descriptor_entries()
+            .find(|entry| entry["key"] == key)
             .map(|json| Piece { json })
+    }
+
+    fn descriptor_entries(&self) -> impl Iterator<Item = &Json> {
+        let entries = self
+            .descriptor
+            .as_ref()
+            .and_then(Json::as_object)
+            .into_iter()
+            .flat_map(|d| d.values())
+            .filter_map(|v| v.as_array().or_else(|| v["entries"].as_array()))
+            .flatten();
+        #[cfg(test)]
+        let entries = entries.inspect(|_| tests::ENTRY_VISITS.set(tests::ENTRY_VISITS.get() + 1));
+        entries
     }
 
     /// The individuals of `key`'s species (asset-tooling#987): `key` itself (individual 1) and
@@ -188,13 +198,21 @@ impl<F: Files> Kit<F> {
     /// keys, individual 1 first.
     pub fn species(&self) -> BTreeMap<&str, Vec<&str>> {
         let mut out: BTreeMap<&str, Vec<(u32, &str)>> = BTreeMap::new();
-        for key in self.keys() {
-            if let Some(piece) = self.piece(key)
-                && let Some(kind) = piece.kind()
-            {
-                out.entry(kind)
-                    .or_default()
-                    .push((piece.individual().unwrap_or(1), key));
+        let mut remaining: HashSet<_> = self.keys().collect();
+        if !remaining.is_empty() {
+            for entry in self.descriptor_entries() {
+                let Some(key) = entry["key"].as_str().and_then(|k| remaining.take(k)) else {
+                    continue;
+                };
+                let piece = Piece { json: entry };
+                if let Some(kind) = piece.kind() {
+                    out.entry(kind)
+                        .or_default()
+                        .push((piece.individual().unwrap_or(1), key));
+                }
+                if remaining.is_empty() {
+                    break;
+                }
             }
         }
         out.into_iter()
@@ -321,5 +339,68 @@ impl<'a> Piece<'a> {
     /// the field of view (the scatter rule: grass, flowers, litter).
     pub fn max_distance(&self) -> Option<f32> {
         self.json["maxDistance"].as_f64().map(|d| d as f32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{cell::Cell, collections::HashMap};
+
+    thread_local! { pub(super) static ENTRY_VISITS: Cell<usize> = const { Cell::new(0) }; }
+
+    fn species_kit(keys: &[Json], descriptor: &Json) -> Kit<HashMap<String, Vec<u8>>> {
+        let mut assets: Vec<_> = keys
+            .iter()
+            .map(|key| json!({"key": key, "variant":"default", "path":"model.gltf"}))
+            .collect();
+        assets.push(json!({"attachments": [{"name": "kit-descriptor", "mediaType":"application/json", "path":"descriptor.json"}]}));
+        let files = HashMap::from([
+            (
+                "manifest.json".to_owned(),
+                serde_json::to_vec(&json!({"assets": assets})).unwrap(),
+            ),
+            (
+                "descriptor.json".to_owned(),
+                serde_json::to_vec(descriptor).unwrap(),
+            ),
+        ]);
+        Kit::open(files).unwrap()
+    }
+
+    #[test]
+    fn species_groups_the_first_descriptor_match_for_each_shipped_key() {
+        let fixture: Json =
+            serde_json::from_str(include_str!("../tests/fixtures/species.json")).unwrap();
+        let kit = species_kit(fixture["keys"].as_array().unwrap(), &fixture["descriptor"]);
+        assert_eq!(json!(kit.species()), fixture["expected"]);
+    }
+
+    #[test]
+    fn species_scans_the_descriptor_once_as_the_manifest_grows() {
+        let mut samples = Vec::new();
+        for models in [16, 64, 256] {
+            let keys: Vec<_> = (0..models).map(|i| json!(format!("model-{i}"))).collect();
+            for entries in [32, 128, 512] {
+                let pieces: Vec<_> = (0..entries)
+                    .rev()
+                    .map(|i| json!({"key":format!("model-{i}"), "kind":"oak"}))
+                    .collect();
+                let kit = species_kit(&keys, &json!({"models":{"entries":pieces}}));
+                ENTRY_VISITS.set(0);
+                assert_eq!(kit.species()["oak"].len(), models.min(entries));
+                let visits = ENTRY_VISITS.get();
+                samples.push(json!({"dimensions":{"models":models,"entries":entries},"metrics":{"descriptor_reads":visits}}).to_string());
+                assert_eq!(visits, entries);
+            }
+        }
+        if let Some(dir) = std::env::var_os("RENDER_WORK_DIR") {
+            std::fs::write(
+                std::path::Path::new(&dir).join("kit-species-native.jsonl"),
+                samples.join("\n"),
+            )
+            .unwrap();
+        }
     }
 }
