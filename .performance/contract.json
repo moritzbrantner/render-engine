@@ -164,6 +164,21 @@
       ]
     },
     {
+      "id": "webgl-particle-feed",
+      "description": "Empty a warmed WebGL emitter and refill it with live states while varying its reserved capacity.",
+      "dimensions": {"capacity": {}, "live": {}},
+      "scalePoints": [
+        {"capacity": 16, "live": 1}, {"capacity": 16, "live": 4}, {"capacity": 16, "live": 16},
+        {"capacity": 1024, "live": 1}, {"capacity": 1024, "live": 4}, {"capacity": 1024, "live": 16},
+        {"capacity": 65536, "live": 1}, {"capacity": 65536, "live": 4}, {"capacity": 65536, "live": 16}
+      ],
+      "metrics": [
+        {"name": "stack_writes", "unit": "slots", "signal": "operation-count", "growth": [{"dimension": "capacity", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "empty_upload_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "capacity", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "live_upload_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "capacity", "bound": "constant"}, {"dimension": "live", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "webgl-frame-walk",
       "description": "Render a skinned mesh and thirteen camera and shadow passes while the empty scene graph grows.",
       "dimensions": {"extra_nodes": {}},
