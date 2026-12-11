@@ -12,7 +12,7 @@ cargo run --release --example kit_review -- <kit dir> [<key> …] [--out <dir>]
 cargo run --release --example kit_review -- target/kits/crag-kit crag.kit.face-climb-2
 ```
 
-Without keys it reviews every piece whose chain ships a baked level (asset-tooling#1024). If no
+Without keys or a level filter it reviews every piece whose chain ships a baked level (asset-tooling#1024). If no
 piece has one, it reviews every piece with a declared chain (`lodChain`, else `lods`). Each
 level after full detail is shown, and so is its `.baked` variant where the kit ships one. The
 lights are fixed: a sun 40° up from the camera's upper left, and Bevy's sky.
@@ -55,7 +55,9 @@ normals) and the crag's macro texture are not applied. Evidence, not a gate.
 
 An octahedral impostor level (#388) is drawn on its card and measured beside the level it
 replaces at the same views; `report.json`'s `impostors` sums them up per view. `--level <level>`
-reviews one level alone, `--coverage` draws cut-outs with alpha to coverage (as the games draw
+reviews that level on every matching piece, or only on the supplied keys. It loads full detail,
+the requested level, its shipped bake and, for an impostor, the mesh it replaces.
+`--coverage` draws cut-outs with alpha to coverage (as the games draw
 foliage) and `--supersample <n>` renders every frame `n` times larger each way and box-filters it
 down in linear light, so full detail is as antialiased as an offline reference. The impostors'
 review: [impostors](impostors.md#at-the-kits-switch-kit_review).

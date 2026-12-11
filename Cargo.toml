@@ -14,6 +14,10 @@ license = "MIT"
 rust-version = "1.98"
 description = "Lighting and particle renderer for the owner's games, measured against Bevy"
 
+[[example]]
+name = "kit_review"
+test = true
+
 [dependencies]
 # Same wgpu major as the mmorpg native client (crates/mmorpg-client) and Bevy 0.20.
 wgpu = "30.0.1"
