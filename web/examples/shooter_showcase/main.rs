@@ -278,6 +278,11 @@ impl ShooterShowcase {
         self.running.generation()
     }
 
+    /// Stops rendering and drops this showcase’s live device state.
+    pub fn stop(&self) {
+        self.running.stop();
+    }
+
     /// Destroys the device, as a GPU reset would lose it: the loop re-initialises.
     pub fn lose_device(&self) {
         self.running.with(|_, live| {

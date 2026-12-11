@@ -7,7 +7,7 @@
 // Query: frame=<name> (or scene=<name>), view=orbit|eye|<orbit degrees>, backend=webgpu.
 // scale=auto|<0.25–1> renders the scene at that share of the canvas (auto: picked from the live GPU
 // time, #203); the HUD and the canvas keep their size.
-// task=capture|time|startup|lose|resize|status runs one evidence step for
+// task=capture|time|startup|lose|resize|lifecycle|status runs one evidence step for
 // oracle/webgpu-smoke/run.mjs (mode `showcase`) and leaves its result in window.smokeResult.
 
 import { NoGraphicsBackendError, selectBackend } from '../../packages/three-lighting/dist/backend.js';
@@ -20,6 +20,10 @@ const $ = (id) => document.getElementById(id);
 const status = $('status');
 const canvas = $('view');
 if (task === 'capture' || task === 'lose') document.body.classList.add('capture');
+if (task === 'lifecycle') {
+  canvas.style.width = '160px';
+  canvas.style.height = '90px';
+}
 
 const frame = q.get('frame') ?? q.get('scene') ?? FRAMES[0];
 const names = FRAMES.includes(frame) ? FRAMES : [frame, ...FRAMES];
@@ -80,6 +84,48 @@ function capture(showcase) {
   return { width: copy.width, height: copy.height, rgba: ctx.getImageData(0, 0, copy.width, copy.height).data };
 }
 
+async function lossJourney(showcase) {
+  const before = capture(showcase).rgba;
+  // destroy: the device's own destroy(); crash: the harness crashes the GPU process (Chromium).
+  if (q.get('how') === 'crash') window.smokeCrashGpu = true;
+  else showcase.lose_device();
+  const deadline = performance.now() + 20_000;
+  // Timers, not animation frames: a browser can stop serving animation frames after a loss
+  // (Firefox 159 did, #135), and the check below must see that rather than hang.
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  while (showcase.generation() < 2 && performance.now() < deadline) await sleep(50);
+  // Frames keep coming after the recovery: the page's own animation frames and the loop's
+  // drawn frames, 30 of each within 10 s (the new device's first frames compile pipelines).
+  const drawnAtRecovery = stats(showcase).drawn;
+  const recoveredAt = performance.now();
+  let animationFrames = 0;
+  const count = () => {
+    animationFrames++;
+    if (animationFrames < 30) requestAnimationFrame(count);
+  };
+  requestAnimationFrame(count);
+  const loopFrames = () => stats(showcase).drawn - drawnAtRecovery;
+  while ((animationFrames < 30 || loopFrames() < 30) && performance.now() < recoveredAt + 10_000) await sleep(50);
+  const framesAfterMs = performance.now() - recoveredAt;
+  const after = stats(showcase);
+  const image = capture(showcase);
+  const same = image.rgba.length === before.length && image.rgba.every((v, i) => v === before[i]);
+  return {
+    tag: `showcase-${q.get('how') === 'crash' ? 'crash' : 'lose'}-${after.view}`,
+    generation: showcase.generation(),
+    losses: after.losses,
+    errorsAfter: after.errors,
+    status: status.textContent,
+    sameImageAfterRecovery: same,
+    animationFramesAfter: animationFrames,
+    loopFramesAfter: after.drawn - drawnAtRecovery,
+    framesAfterMs,
+    width: image.width,
+    height: image.height,
+    rgba: image.rgba,
+  };
+}
+
 async function runTask(showcase, startup) {
   await frames(3);
   const s = stats(showcase);
@@ -92,6 +138,46 @@ async function runTask(showcase, startup) {
     const scale = q.get('scale') ? Number(q.get('scale')) : undefined;
     result.timing = JSON.parse(await showcase.time(width, height, Number(q.get('frames') ?? 300), scale));
     result.tag = `showcase-time-${s.view}${scale ? `-scale${scale}` : ''}`;
+  } else if (task === 'lifecycle') {
+    // Use the display pixel ratio on a small surface, including on the software adapter.
+    const ratio = Math.min(devicePixelRatio, 2);
+    if (canvas.width !== 160 * ratio || canvas.height !== 90 * ratio || !s.drawn) {
+      throw new Error('the production canvas did not draw at the initial dimensions');
+    }
+    canvas.style.width = '128px';
+    canvas.style.height = '72px';
+    await frames(3);
+    const before = capture(showcase);
+    if (before.width !== 128 * ratio || before.height !== 72 * ratio || !stats(showcase).drawn) {
+      throw new Error('the production canvas did not draw at the resized dimensions');
+    }
+    const first = before.rgba.subarray(0, 4);
+    if (!before.rgba.some((value, i) => value !== first[i % 4])) throw new Error('uniform shooter frame');
+
+    const timing = showcase.time(32, 32, 1, 1);
+    // Let the WASM future enter suspend and reach its first GPU wait.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (stats(showcase).adapter) throw new Error('timing did not borrow the device');
+    showcase.stop();
+    await timing;
+    await frames(3);
+    if (stats(showcase).adapter || showcase.render_now()) throw new Error('stopped loop regained its device');
+
+    const { showcase: restarted } = await startWebGpu();
+    const restartedFrame = capture(restarted);
+    if (restartedFrame.width !== before.width || restartedFrame.height !== before.height ||
+        !before.rgba.every((value, i) => restartedFrame.rgba[i] === value)) {
+      throw new Error('restart changed the frame');
+    }
+    // Reuse the device-loss journey at the same fixed view and resolution.
+    const recovery = await lossJourney(restarted);
+    restarted.stop();
+    if (recovery.generation !== 2 || recovery.losses !== 1 || !recovery.sameImageAfterRecovery ||
+        recovery.loopFramesAfter < 30 || recovery.animationFramesAfter < 30 || recovery.errorsAfter !== 0) {
+      throw new Error('device recovery failed: ' + JSON.stringify({ ...recovery, rgba: undefined }));
+    }
+    Object.assign(result, { tag: 'showcase-lifecycle', width: before.width, height: before.height,
+      recoveredFrames: recovery.loopFramesAfter, generation: recovery.generation });
   } else if (task === 'startup') {
     // From navigation start (performance's time origin), in milliseconds.
     result.startup = {
@@ -106,45 +192,8 @@ async function runTask(showcase, startup) {
     };
     result.tag = 'showcase-startup';
   } else if (task === 'lose') {
-    const before = capture(showcase).rgba;
-    // destroy: the device's own destroy(); crash: the harness crashes the GPU process (Chromium).
-    if (q.get('how') === 'crash') window.smokeCrashGpu = true;
-    else showcase.lose_device();
-    const deadline = performance.now() + 20_000;
-    // Timers, not animation frames: a browser can stop serving animation frames after a loss
-    // (Firefox 159 did, #135), and the check below must see that rather than hang.
-    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-    while (showcase.generation() < 2 && performance.now() < deadline) await sleep(50);
-    // Frames keep coming after the recovery: the page's own animation frames and the loop's
-    // drawn frames, 30 of each within 10 s (the new device's first frames compile pipelines).
-    const drawnAtRecovery = stats(showcase).drawn;
-    const recoveredAt = performance.now();
-    let animationFrames = 0;
-    const count = () => {
-      animationFrames++;
-      if (animationFrames < 30) requestAnimationFrame(count);
-    };
-    requestAnimationFrame(count);
-    const loopFrames = () => stats(showcase).drawn - drawnAtRecovery;
-    while ((animationFrames < 30 || loopFrames() < 30) && performance.now() < recoveredAt + 10_000) await sleep(50);
-    const framesAfterMs = performance.now() - recoveredAt;
-    const after = stats(showcase);
-    const image = capture(showcase);
-    const same = image.rgba.length === before.length && image.rgba.every((v, i) => v === before[i]);
-    Object.assign(result, {
-      tag: `showcase-${q.get('how') === 'crash' ? 'crash' : 'lose'}-${s.view}`,
-      generation: showcase.generation(),
-      losses: after.losses,
-      errorsAfter: after.errors,
-      status: status.textContent,
-      sameImageAfterRecovery: same,
-      animationFramesAfter: animationFrames,
-      loopFramesAfter: after.drawn - drawnAtRecovery,
-      framesAfterMs,
-      width: image.width,
-      height: image.height,
-      rgba: base64(image.rgba),
-    });
+    const recovery = await lossJourney(showcase);
+    Object.assign(result, recovery, { rgba: base64(recovery.rgba) });
   } else if (task === 'resize') {
     const sizes = [{ css: 'full', ...pick(s) }];
     for (const [w, h] of [[640, 360], [333, 517]]) {

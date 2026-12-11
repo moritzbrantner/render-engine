@@ -1391,6 +1391,15 @@ python3 -m http.server           # from the repository root; open http://localho
 bash scripts/web-showcase.sh     # the evidence below, in Playwright's Chromium and Firefox
 ```
 
+CI checks the production adapter and all shipped examples with
+`cargo check --manifest-path web/Cargo.toml --locked --target wasm32-unknown-unknown --all-targets`.
+The browser job also builds the shooter showcase and runs it in Firefox on software Vulkan.
+At device pixel ratio 2 it resizes the canvas, reads a rendered frame, stops the loop during a
+timing run and starts a fresh loop on the same canvas. After destroying the WebGPU device it
+checks the recovered image and waits for 30 more animation callbacks and rendered frames.
+To repeat this check with the browser gate's dependencies installed, run
+`CARGO_PROFILE_DEV_DEBUG=0 SMOKE_BROWSER=firefox xvfb-run -a bash scripts/web-lifecycle.sh`.
+
 **Evidence** (#128; D10's rows for this target). RTX 3060 Ti, driver 595.99.02, Linux 7.0,
 Playwright's Chromium 159.0.8154.6 and Firefox 159.0, headless, on a desktop with other GPU
 clients open; single runs, so timings are advisory.

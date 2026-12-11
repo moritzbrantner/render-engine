@@ -526,7 +526,8 @@ pub async fn start<A: App>(
         raf: RefCell::new(None),
         watchdog: RefCell::new(None),
     });
-    let live = create(&inner).await?;
+    let gpu = Gpu::new(&inner.options).await?;
+    let live = create(&inner, gpu)?;
     *inner.live.borrow_mut() = Some(live);
     let weak = Rc::downgrade(&inner);
     *inner.raf.borrow_mut() = Some(Closure::new(move |time: f64| {
@@ -556,8 +557,7 @@ pub async fn start<A: App>(
     Ok(Running { inner })
 }
 
-async fn create<A: App>(inner: &Inner<A>) -> Result<Live<A::State>, Error> {
-    let gpu = Gpu::new(&inner.options).await?;
+fn create<A: App>(inner: &Inner<A>, gpu: Gpu) -> Result<Live<A::State>, Error> {
     let canvas = Canvas::new(&gpu, inner.element.clone(), inner.options.max_pixel_ratio)?;
     let generation = inner.generation.get() + 1;
     inner.generation.set(generation);
@@ -625,8 +625,15 @@ async fn reinitialise<A: App>(inner: Rc<Inner<A>>) {
         if inner.stopped.get() {
             return;
         }
-        match create(&inner).await {
+        let gpu = Gpu::new(&inner.options).await;
+        if inner.stopped.get() {
+            return;
+        }
+        match gpu.and_then(|gpu| create(&inner, gpu)) {
             Ok(live) => {
+                if inner.stopped.get() {
+                    return;
+                }
                 *inner.live.borrow_mut() = Some(live);
                 cancel(&inner);
                 schedule(&inner);
@@ -635,7 +642,9 @@ async fn reinitialise<A: App>(inner: Rc<Inner<A>>) {
             Err(e) => {
                 web_sys::console::warn_1(&format!("re-initialisation {attempt}: {e}").into());
                 error = Some(e);
-                sleep(500.0 * f64::from(attempt)).await;
+                if attempt < REINIT_ATTEMPTS {
+                    sleep(500.0 * f64::from(attempt)).await;
+                }
             }
         }
     }
@@ -701,20 +710,16 @@ impl<A: App> Running<A> {
     /// Runs `f` with the device and state while the loop is paused, then resumes it: for work
     /// that awaits the GPU (timing runs, readbacks) without a frame in between.
     pub async fn suspend<R>(&self, f: impl AsyncFnOnce(&Gpu, &mut A::State) -> R) -> Option<R> {
+        let mut live = self.inner.live.borrow_mut().take()?;
         self.inner.paused.set(true);
-        let taken = self.inner.live.borrow_mut().take();
-        let result = match taken {
-            Some(mut live) => {
-                let r = f(&live.gpu, &mut live.state).await;
-                live.last_time = None;
-                *self.inner.live.borrow_mut() = Some(live);
-                Some(r)
-            }
-            None => None,
-        };
+        let result = f(&live.gpu, &mut live.state).await;
         self.inner.paused.set(false);
-        schedule(&self.inner);
-        result
+        if !self.inner.stopped.get() {
+            live.last_time = None;
+            *self.inner.live.borrow_mut() = Some(live);
+            schedule(&self.inner);
+        }
+        Some(result)
     }
 
     /// Which device the loop is on: 1 for the first, one more after each loss.
