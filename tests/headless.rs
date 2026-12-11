@@ -1071,3 +1071,51 @@ fn calibration_frames_time_each_frame_on_the_cpu_and_gpu() {
         assert_eq!(viewport.work().instances, 64);
     }
 }
+
+/// The atmosphere's own LUTs (transmittance, multiscattering) are computed while they are not
+/// known to stand and again when the ground albedo changes: frames with the same sky are the
+/// same frame, and another albedo (or the first one again) draws as a viewport that starts
+/// with it does.
+#[test]
+fn the_atmospheres_luts_stand_until_the_ground_albedo_changes() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let ground = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(200.0))));
+    let grey = world.add_material(&StandardMaterial::default());
+    let instances = [at(ground, grey, Vec3::ZERO)];
+    let with_albedo = |albedo: f32| {
+        let mut s = scene(true, Tonemapping::TonyMcMapface);
+        s.camera.eye = Vec3::new(0.0, 2.0, 0.0);
+        s.camera.target = Vec3::new(-10.0, 2.0, 0.0);
+        s.camera.ev100 = 14.5;
+        s.sun = Some(Sun {
+            direction: Vec3::new(0.3, -1.0, 0.2),
+            color: Vec3::ONE,
+            illuminance: RAW_SUNLIGHT,
+            shadows: None,
+        });
+        s.sky = Some(Sky {
+            ground_albedo: Vec3::splat(albedo),
+            ..Sky::default()
+        });
+        s
+    };
+    let fresh = |albedo: f32| {
+        let mut viewport = Viewport::new(gpu.renderer(), 160, 90);
+        gpu.render(&mut viewport, &world, &with_albedo(albedo), &instances)
+            .unwrap()
+            .rgba
+    };
+    let (dark, bright) = (fresh(0.1), fresh(0.9));
+    assert!(dark != bright, "the ground albedo shows in the sky");
+    let mut viewport = Viewport::new(gpu.renderer(), 160, 90);
+    let mut frame = |albedo: f32| {
+        gpu.render(&mut viewport, &world, &with_albedo(albedo), &instances)
+            .unwrap()
+            .rgba
+    };
+    for albedo in [0.1, 0.1, 0.1, 0.9, 0.1, 0.1, 0.9, 0.9, 0.9] {
+        let expected = if albedo < 0.5 { &dark } else { &bright };
+        assert!(frame(albedo) == *expected, "albedo {albedo}");
+    }
+}

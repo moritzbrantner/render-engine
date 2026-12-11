@@ -223,8 +223,11 @@ impl RetainedInstances {
                         moves.push((slot, before));
                     }
                     self.generations[slot as usize] = generation;
-                    let stays =
-                        old.is_some_and(|a| a.same_draw(&key)) && cell == self.cells[slot as usize];
+                    // `loose` holds copies of its keys: one whose mesh lost its cluster
+                    // hierarchy (`set_mesh`) is listed again.
+                    let stays = old
+                        .is_some_and(|a| a.same_draw(&key) && a.virtual_mesh == key.virtual_mesh)
+                        && cell == self.cells[slot as usize];
                     if !stays {
                         self.leave(slot);
                     }
@@ -305,6 +308,10 @@ impl RetainedInstances {
     fn draw_id(&mut self, key: &DrawKey) -> u32 {
         let group = (key.phase, key.face, key.material, key.mesh);
         if let Some(&id) = self.draw_ids.get(&group) {
+            // `set_mesh` may have changed the mesh's vertex streams since the draw was added;
+            // every instance of the mesh is derived again in the same sync, so the draw's
+            // pipelines follow the first of them to come back.
+            self.draws[id as usize].key.vertex = key.vertex;
             return id;
         }
         let id = self.draws.len() as u32;

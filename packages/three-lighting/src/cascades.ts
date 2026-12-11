@@ -147,8 +147,13 @@ export function fitCascade(
   worldFromView: readonly number[],
   marginProportion = 0,
 ): Cascade {
-  const back = normalize(v3(-sunDirection[0], -sunDirection[1], -sunDirection[2]));
-  const right = normalize(cross([0, 1, 0], back));
+  // Bevy `Transform::looking_to(direction, Vec3::Y)` with its fallbacks (render-engine's
+  // `looking_to`): no direction looks along -z, and a sun at the zenith, whose `up x back` is
+  // zero, takes the right-hand side glam gives +y (`any_orthonormal_vector`).
+  const towards = v3(-sunDirection[0], -sunDirection[1], -sunDirection[2]);
+  const back = dot(towards, towards) > 0 ? normalize(towards) : [0, 0, 1];
+  const side = cross([0, 1, 0], back);
+  const right = dot(side, side) > 0 ? normalize(side) : [0, 0, -1];
   const up = cross(back, right);
   // transpose(world_from_light): rows are right, up, back.
   const lightFromWorld = [

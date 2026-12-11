@@ -102,8 +102,13 @@ impl Bloom {
         let t = if max_mip > 0.0 { mip / max_mip } else { 0.0 };
         let mut lf_boost = (1.0 - (1.0 - t).powf(1.0 / (1.0 - self.low_frequency_boost_curvature)))
             * self.low_frequency_boost;
-        let high_pass_lq =
-            1.0 - ((t - self.high_pass_frequency) / self.high_pass_frequency).clamp(0.0, 1.0);
+        // A frequency of 0 passes the frame's own level alone (the limit of Bevy's term, which
+        // divides zero by zero there and blends the frame with a NaN).
+        let high_pass_lq = if self.high_pass_frequency > 0.0 {
+            1.0 - ((t - self.high_pass_frequency) / self.high_pass_frequency).clamp(0.0, 1.0)
+        } else {
+            f32::from(u8::from(t <= 0.0))
+        };
         lf_boost *= match self.composite {
             BloomComposite::EnergyConserving => 1.0 - self.intensity,
             BloomComposite::Additive => 1.0,
@@ -573,6 +578,13 @@ mod tests {
             ..b
         };
         assert_eq!(high.blend_factor(7.0, 7.0), 0.0);
+        // At frequency 0 it passes the frame's own level alone, and no NaN.
+        let finest = Bloom {
+            high_pass_frequency: 0.0,
+            ..b
+        };
+        assert!((finest.blend_factor(0.0, 7.0) - 0.15).abs() < 1e-6);
+        assert_eq!(finest.blend_factor(1.0, 7.0), 0.0);
     }
 
     #[test]

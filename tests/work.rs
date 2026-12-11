@@ -144,6 +144,9 @@ fn culling_is_linear_in_instances_and_views_and_uploads_follow_visibility() {
     let f = Fixture::new();
     let mut viewport = f.viewport();
     let none = scene(Lights::None);
+    // A viewport's first frame without local lights also uploads the table of empty clusters,
+    // which the frames after keep.
+    f.prepare(&mut viewport, &none, &[]);
     // Upload bytes per frame, by size: (sparse, dense).
     let mut bytes = Vec::new();
     for n in SIZES {

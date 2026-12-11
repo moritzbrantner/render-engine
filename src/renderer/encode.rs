@@ -443,6 +443,9 @@ impl Renderer {
                 },
             );
         }
+        viewport
+            .shadows_drawn
+            .store(true, std::sync::atomic::Ordering::Relaxed);
 
         // Screen-space ambient occlusion (#232): the camera's opaque and alpha-masked draws into
         // a single-sampled depth and normal prepass, or the main pass's depth the previous frame

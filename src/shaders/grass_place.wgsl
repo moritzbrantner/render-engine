@@ -143,7 +143,7 @@ fn place(
     if (upper <= 0.0 || g > falloff * fade * density) {
         return;
     }
-    let tallest = sp.heights.y * (1.0 + 0.5 * sp.tone.y);
+    let tallest = sp.heights.y * (1.0 + 0.4 * sp.heights.w) * (1.0 + 0.5 * sp.tone.y);
     if (!in_frustum(root + vec3(0.0, 0.5 * tallest, 0.0), 0.6 * tallest + 0.05)) {
         return;
     }

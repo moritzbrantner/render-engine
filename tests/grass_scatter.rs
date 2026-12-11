@@ -411,6 +411,35 @@ fn plants_draw_hold_still_and_take_temporal_anti_aliasing() {
     assert!(kept.windows(2).all(|w| w[0] == w[1]));
 }
 
+/// A scatter species that gathers in a grass species the world has not set gathers nowhere:
+/// the GPU keeps the plants the reference keeps without any grass.
+#[test]
+fn a_grass_species_the_world_lacks_gathers_no_plants() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let species = species(&mut world);
+    assert!(
+        species
+            .iter()
+            .any(|s| s.grass.is_some() && s.lushness > 0.0)
+    );
+    world.set_grass_scatter(&species);
+    world.add_grass_tile(&tile(Vec2::splat(-16.0), true));
+    let t = tile(Vec2::splat(-16.0), true);
+    let mut viewport = Viewport::new(gpu.renderer(), 64, 64);
+    let eye = Vec3::new(0.0, 40.0, 0.01);
+    let view = GrassView {
+        distance: 200.0,
+        ..GrassView::HIGH
+    };
+    viewport.set_grass(Some(view));
+    gpu.render(&mut viewport, &world, &scene(eye, Vec3::ZERO, 0.0), &[])
+        .unwrap();
+    let reference = reference_rows(&scatter(&t, &[], &species, &view, eye), &species);
+    let rows = pollster::block_on(gpu.renderer().read_grass_scatter_rows(&viewport)).unwrap();
+    assert_matches(&reference, &rows, "without grass species");
+}
+
 #[test]
 fn over_its_cap_the_scatter_thins_evenly_and_holds_still() {
     let gpu = Headless::new().expect("a wgpu adapter");
@@ -433,7 +462,7 @@ fn over_its_cap_the_scatter_thins_evenly_and_holds_still() {
     };
     viewport.set_grass(Some(capped));
     let mut frames = Vec::new();
-    for _ in 0..3 {
+    for frame in 0..4 {
         frames.push(
             gpu.render(&mut viewport, &world, &scene(eye, Vec3::ZERO, 0.0), &[])
                 .unwrap()
@@ -448,6 +477,9 @@ fn over_its_cap_the_scatter_thins_evenly_and_holds_still() {
             capped.max_scatter
         );
         assert!(counts.share < 0.5 && counts.share > 0.2, "{counts:?}");
+        // The first frame over the cap finds its share and places again at it; the frames after
+        // keep the share and place once.
+        assert_eq!(counts.placed_again, frame == 0, "frame {frame}: {counts:?}");
         // The plants the reference keeps at that much lower a density.
         let at = GrassView {
             scatter_density: counts.share,

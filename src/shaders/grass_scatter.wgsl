@@ -243,7 +243,9 @@ fn scatter(
     let v = voronoi(p / sp.placement.y, scatter_salt(si, SALT_DRIFT));
     let t = sampling_hash3(v.cell, scatter_salt(si, SALT_DRIFT_TRAITS));
     var cover = clump_cover(cov, t.z, v.d2, min(2.0 * sp.placement.z, 1.0));
-    if (sp.ids.y < 4u) {
+    // A grass species the world has not set (its row all zero: a set one has a clump size) is
+    // none, as in `scatter::candidate`.
+    if (sp.ids.y < 4u && species[sp.ids.y].heights.z > 0.0) {
         cover *= 1.0 + sp.placement.w * (lushness(tile, at, sp.ids.y, p) - 1.0);
     }
     cover = clamp(cover, 0.0, 1.0);
@@ -262,11 +264,12 @@ fn scatter(
         0.0,
         f32(SCATTER_BINS - 1u),
     ));
+    // Its bin counts the plant as the full density shows it, whether a cut is in force or not
+    // (as the blades' bins do): a cut that counted only what it kept would see room for every
+    // plant, lift itself and place twice again the frame after.
+    let uncut = smoothstep(0.0, 1.0, (reach - g) / max(0.25 * g, 1e-12));
     let cut = state.cut;
     if (cut != 0u) {
-        if (bin < cut) {
-            return;
-        }
         reach *= exp2(-f32(cut) / SCATTER_PER_OCTAVE);
     }
     let visibility = smoothstep(0.0, 1.0, (reach - g) / max(0.25 * g, 1e-12));
@@ -308,6 +311,21 @@ fn scatter(
         let e = sp.levels[level];
         blend = clamp((d - 0.9 * e) / (0.1 * e), 0.0, 1.0);
     }
+    if (state.redo == 0u) {
+        var counted = 0u;
+        if (uncut * (1.0 - blend) * 32767.0 >= 1.0) {
+            counted += sp.draws[level] >> 16u;
+        }
+        if (uncut * blend * 32767.0 >= 1.0) {
+            counted += sp.draws[level + 1u] >> 16u;
+        }
+        if (counted != 0u) {
+            atomicAdd(&state.hist[bin], counted);
+        }
+    }
+    if (bin < cut) {
+        return;
+    }
     let fade = visibility * (1.0 - blend);
     let next_fade = -visibility * blend;
     let here = abs(fade) * 32767.0 >= 1.0;
@@ -321,9 +339,6 @@ fn scatter(
     }
     if (rows == 0u) {
         return;
-    }
-    if (state.redo == 0u) {
-        atomicAdd(&state.hist[bin], rows);
     }
     // Append: rows past the capacity hand theirs back and have `scatter_resolve` thin the
     // plants and place them again.

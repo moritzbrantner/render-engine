@@ -243,8 +243,9 @@ pub(super) struct Reflections {
 
 impl Reflections {
     /// Targets for `settings` (clamped) at `render` size.
-    pub(super) fn new(renderer: &Renderer, settings: WaterReflections, render: (u32, u32)) -> Self {
-        let settings = WaterReflections {
+    /// `settings` within what the reflections take: what [`Self::settings`] then reports.
+    pub(super) fn clamped(settings: WaterReflections) -> WaterReflections {
+        WaterReflections {
             scale: settings.scale.clamp(0.25, 1.0),
             max_planes: settings.max_planes.clamp(1, MAX_PLANES),
             update_interval: settings.update_interval.max(1),
@@ -253,7 +254,11 @@ impl Reflections {
             min_coverage: settings.min_coverage.max(0.0),
             lod_bias: settings.lod_bias,
             skip_hidden: settings.skip_hidden,
-        };
+        }
+    }
+
+    pub(super) fn new(renderer: &Renderer, settings: WaterReflections, render: (u32, u32)) -> Self {
+        let settings = Self::clamped(settings);
         let size = (
             ((render.0 as f32 * settings.scale).round() as u32).max(1),
             ((render.1 as f32 * settings.scale).round() as u32).max(1),

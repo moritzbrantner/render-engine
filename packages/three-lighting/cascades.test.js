@@ -106,3 +106,18 @@ test('a peek fits afresh and changes nothing kept', () => {
   expect(redraws(next)).toEqual([true, true, false]);
   expect(next[2].clipFromWorld).toEqual(first[2].clipFromWorld);
 });
+
+test('a sun at the zenith fits finite cascades that hold their slice', () => {
+  const world = view(0, 0);
+  const [near, far] = cascadeRanges(SHADOWS)[1];
+  for (const sun of [[0, -1, 0], [0, 1, 0], [0, -3, 0]]) {
+    const c = fitCascade(near, far, MAP, sun, FOV, ASPECT, world, STAGGER_MARGIN);
+    expect(c.clipFromWorld.every(Number.isFinite)).toBe(true);
+    expect(sliceInside(c, near, far, FOV, ASPECT, world, MAP)).toBe(true);
+  }
+  // render-engine's `looking_to` at the zenith: right is -z, up is -x (the sun looks down).
+  const c = fitCascade(near, far, MAP, [0, -1, 0], FOV, ASPECT, world);
+  const m = c.clipFromWorld;
+  expect(Math.abs(m[0])).toBe(0);
+  expect(m[8]).toBeLessThan(0);
+});

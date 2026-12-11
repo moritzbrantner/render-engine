@@ -37,6 +37,9 @@ pub(super) struct StaggeredCascades {
     key: Option<(SunShadows, u32, u64)>,
     /// Per cascade its last fit and the sun's direction then.
     kept: [Option<(Cascade, Vec3)>; MAX_CASCADES],
+    /// The cascades the last frame was to redraw: their maps hold that fit only once the frame
+    /// is encoded.
+    redrawn: [bool; MAX_CASCADES],
     frame: u64,
 }
 
@@ -45,6 +48,17 @@ impl StaggeredCascades {
     pub(super) fn reset(&mut self) {
         self.key = None;
         self.kept = [None; MAX_CASCADES];
+    }
+
+    /// The frame last prepared was never encoded: the cascades it was to redraw still hold an
+    /// older frame's map (or none), which their new fit does not describe, so the next frame
+    /// redraws them. The cascades it kept stand as they were.
+    pub(super) fn not_drawn(&mut self) {
+        for (kept, redrawn) in self.kept.iter_mut().zip(self.redrawn) {
+            if redrawn {
+                *kept = None;
+            }
+        }
     }
 
     /// This frame's cascades, nearest first. `world` is the id of the world drawn.
@@ -67,6 +81,7 @@ impl StaggeredCascades {
         let sun = sun_direction.normalize();
         let frame = self.frame;
         self.frame += 1;
+        self.redrawn = [false; MAX_CASCADES];
         shadows
             .cascade_ranges()
             .into_iter()
@@ -105,6 +120,7 @@ impl StaggeredCascades {
                     margin,
                 );
                 self.kept[i] = (interval > 1).then_some((cascade, sun));
+                self.redrawn[i] = true;
                 FrameCascade {
                     far,
                     cascade,
@@ -213,5 +229,24 @@ mod tests {
             ..shadows
         };
         assert_eq!(frame(&mut staggered, &finer, far, turned, 2), [true; 4]);
+    }
+
+    /// A frame prepared but never encoded drew no map: what it was to redraw is redrawn by the
+    /// next frame, and what it kept stays kept.
+    #[test]
+    fn a_frame_never_encoded_redraws_what_it_was_to_draw() {
+        let shadows = SunShadows {
+            cascade_update_intervals: [8; 4],
+            ..SunShadows::default()
+        };
+        let mut staggered = StaggeredCascades::default();
+        let eye = Vec3::new(3.0, 4.0, 5.0);
+        assert_eq!(frame(&mut staggered, &shadows, eye, SUN, 1), [true; 4]);
+        staggered.not_drawn();
+        assert_eq!(frame(&mut staggered, &shadows, eye, SUN, 1), [true; 4]);
+        // Drawn this time: the next frames keep them, encoded or not.
+        assert_eq!(frame(&mut staggered, &shadows, eye, SUN, 1), [false; 4]);
+        staggered.not_drawn();
+        assert_eq!(frame(&mut staggered, &shadows, eye, SUN, 1), [false; 4]);
     }
 }

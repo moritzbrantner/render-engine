@@ -162,6 +162,9 @@ pub struct Viewport {
     pub(super) retained: RetainedInstances,
     /// Which sun cascades keep their maps between frames.
     pub(super) staggered: super::stagger::StaggeredCascades,
+    /// Whether the frame last prepared was encoded, its shadow maps drawn (set by `encode`,
+    /// which reads the viewport).
+    pub(super) shadows_drawn: std::sync::atomic::AtomicBool,
     /// Whether cluster meshes draw at a cut (#165).
     pub(super) virtual_geometry: crate::virtual_geometry::VirtualGeometry,
     /// Rows in the instance buffer this frame: the retained slots, then the listed instances.
@@ -730,6 +733,7 @@ impl Viewport {
             instance_data: Vec::new(),
             retained: RetainedInstances::default(),
             staggered: Default::default(),
+            shadows_drawn: std::sync::atomic::AtomicBool::new(false),
             virtual_geometry: Default::default(),
             instance_rows: 0,
             clear_color: wgpu::Color::BLACK,
@@ -1118,6 +1122,12 @@ impl Viewport {
         renderer: &Renderer,
         reflections: Option<crate::material::WaterReflections>,
     ) {
+        // The settings it has: its targets, its planes and what it knows of hidden water stand
+        // (a consumer may set its quality every frame).
+        let now = self.reflections.as_ref().map(|r| r.settings());
+        if now == reflections.map(super::reflection::Reflections::clamped) {
+            return;
+        }
         self.reflections = reflections.map(|r| {
             super::reflection::Reflections::new(
                 renderer,

@@ -146,7 +146,7 @@ fn detail_texture(size: u32) -> (TextureData, f32) {
         width: size,
         height: size,
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        levels: render_engine_kits::texture::box_mips(rgba, size, size),
+        levels: render_engine_kits::texture::box_mips(rgba, size, size, true),
         sampler: Sampler::default(),
     };
     (texture, (sum / (n * n) as f64) as f32)
