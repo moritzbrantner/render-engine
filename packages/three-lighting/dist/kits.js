@@ -146,7 +146,11 @@ export class Kit {
         const listed = (level) => piece.lodBake?.levels?.find((b) => b.level === level)?.variant ?? null;
         const levels = chain.levels.map((l) => {
             const level = l.level ?? (l.variant === 'default' ? 'lod0' : l.variant);
-            const baked = listed(level) ?? (this.has(key, `${l.variant}.baked`) ? `${l.variant}.baked` : null);
+            let baked = listed(level);
+            if (baked === null || !this.has(key, baked)) {
+                const variant = `${l.variant}.baked`;
+                baked = this.has(key, variant) ? variant : null;
+            }
             return {
                 level,
                 variant: l.variant,
@@ -185,17 +189,35 @@ export class Kit {
 }
 /** The projected size the LOD rule compares: bounding-sphere diameter over viewport height. */
 export function screenSize(chain, distance, { fovY, scale = 1 }) {
-    return (chain.radius * scale) / (Math.max(distance, 1e-6) * Math.tan(fovY / 2));
+    return projectedRadius(chain, fovY, scale) / Math.max(distance, 1e-6);
+}
+function projectedRadius(chain, fovY, scale) {
+    return (chain.radius * scale) / Math.tan(fovY / 2);
+}
+function switchDistance(level, projection, thresholdScale) {
+    const threshold = level.minScreenSize * thresholdScale;
+    return threshold > 0 ? projection / threshold : Infinity;
 }
 /** The levels `tier` draws, finest first (indices into chain.levels). */
 export function tierLevels(chain, tier) {
-    return chain.levels.flatMap((l, i) => (l.tiers.includes(tier) ? [i] : []));
+    const indices = [];
+    for (let i = 0; i < chain.levels.length; i++) {
+        if (chain.levels[i].tiers.includes(tier))
+            indices.push(i);
+    }
+    return indices;
 }
-/** Where level `index` ends on the view's tier (m), capped by the piece's maxDistance. */
+/** Where level `index` ends on the view's tier (m). Its last eligible level extends to maxDistance or infinity. */
 export function levelEnd(chain, index, { tier = 'high', fovY = chain.policy.referenceFovY, scale = 1 } = {}) {
-    const mss = chain.levels[index].minScreenSize * chain.policy.scale[tier];
-    const end = mss > 0 ? (chain.radius * scale) / (mss * Math.tan(fovY / 2)) : Infinity;
-    return chain.maxDistance === null ? end : Math.min(end, chain.maxDistance);
+    const limit = chain.maxDistance ?? Infinity;
+    if (chain.levels[index].tiers.includes(tier)) {
+        let next = index + 1;
+        while (next < chain.levels.length && !chain.levels[next].tiers.includes(tier))
+            next++;
+        if (next === chain.levels.length)
+            return limit;
+    }
+    return Math.min(limit, switchDistance(chain.levels[index], projectedRadius(chain, fovY, scale), chain.policy.scale[tier]));
 }
 /** Each of the tier's levels with where it ends: [[index, metres], …], finest first. */
 export function lodSwitches(chain, view = {}) {
@@ -205,9 +227,18 @@ export function lodSwitches(chain, view = {}) {
 export function selectLevel(chain, distance, { tier = 'high', fovY = chain.policy.referenceFovY, scale = 1 } = {}) {
     if (chain.maxDistance !== null && distance > chain.maxDistance)
         return null;
-    const size = screenSize(chain, distance, { fovY, scale });
-    const levels = tierLevels(chain, tier);
-    return levels.find((i) => chain.levels[i].minScreenSize * chain.policy.scale[tier] <= size) ?? levels.at(-1) ?? null;
+    const projection = projectedRadius(chain, fovY, scale);
+    const thresholdScale = chain.policy.scale[tier];
+    let last = null;
+    for (let i = 0; i < chain.levels.length; i++) {
+        const level = chain.levels[i];
+        if (!level.tiers.includes(tier))
+            continue;
+        if (distance <= switchDistance(level, projection, thresholdScale))
+            return i;
+        last = i;
+    }
+    return last;
 }
 /**
  * The conventions of material `index` of a kit glTF (its parsed JSON): its normal map's space

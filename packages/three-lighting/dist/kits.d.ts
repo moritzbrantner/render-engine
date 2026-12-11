@@ -259,7 +259,7 @@ export declare function screenSize(chain: LodChain, distance: number, { fovY, sc
 }): number;
 /** The levels `tier` draws, finest first (indices into chain.levels). */
 export declare function tierLevels(chain: LodChain, tier: LodTier): number[];
-/** Where level `index` ends on the view's tier (m), capped by the piece's maxDistance. */
+/** Where level `index` ends on the view's tier (m). Its last eligible level extends to maxDistance or infinity. */
 export declare function levelEnd(chain: LodChain, index: number, { tier, fovY, scale }?: LodView): number;
 /** Each of the tier's levels with where it ends: [[index, metres], …], finest first. */
 export declare function lodSwitches(chain: LodChain, view?: LodView): [number, number][];
