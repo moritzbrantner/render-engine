@@ -142,6 +142,24 @@
       ]
     },
     {
+      "id": "webgl-instanced-shadow",
+      "description": "Cull 128 active instances in a sparse shadow view and transfer matrix edits through WebGL.",
+      "dimensions": {"capacity": {}, "visible": {}},
+      "scalePoints": [
+        {"capacity": 128, "visible": 2}, {"capacity": 128, "visible": 8}, {"capacity": 128, "visible": 32},
+        {"capacity": 4096, "visible": 2}, {"capacity": 4096, "visible": 8}, {"capacity": 4096, "visible": 32},
+        {"capacity": 65536, "visible": 2}, {"capacity": 65536, "visible": 8}, {"capacity": 65536, "visible": 32}
+      ],
+      "metrics": [
+        {"name": "sphere_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "capacity", "bound": "constant"}], "budget": {"max": 2048}},
+        {"name": "first_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "capacity", "bound": "constant"}, {"dimension": "visible", "bound": "linear"}]},
+        {"name": "steady_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "offscreen_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "changed_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 64}},
+        {"name": "pending_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 128}}
+      ]
+    },
+    {
       "id": "encode-plain",
       "description": "Encode 64 visible instances sharing plain vertex slabs.",
       "dimensions": {"meshes": {}},

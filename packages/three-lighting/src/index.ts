@@ -2429,7 +2429,7 @@ export class Lighting {
     // A view then draws only what has a visible material there (#renderScene); compiling walks
     // the scene itself, so the stand-ins join it.
     const culling = this.shadowCulling;
-    culling.begin(instanced, compile ? scene : null, this.#lists.batched);
+    culling.begin(instanced, compile ? scene : null, this.#lists.batched, renderer);
     const assign = (local: boolean): void => {
       const pick = (m: Material): ShaderMaterial => this.#shadowMaterial(m as LitMaterial, local, native, localNative);
       for (const [o, m] of casters) {

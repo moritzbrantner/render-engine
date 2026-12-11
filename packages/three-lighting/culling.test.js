@@ -74,6 +74,43 @@ test('a mesh wholly outside the view is dropped, whichever plane it is outside o
   }
 });
 
+test('a shadow view grows with its visible rows and releases superseded matrices', () => {
+  const mesh = new InstancedMesh(new BoxGeometry(), new MeshBasicMaterial(), 4096);
+  mesh.count = 128;
+  for (let i = 0; i < mesh.count; i++) mesh.setMatrixAt(i, new Matrix4().makeTranslation(2 * i, 0, 0));
+  const culling = new ShadowCulling(new ShaderMaterial());
+  const view = (count) => {
+    culling.begin([mesh]);
+    culling.view(0, slice(-1, count * 2 - 1));
+    const standIn = culling.standIns.children[0];
+    culling.end();
+    return standIn;
+  };
+  const small = view(3);
+  expect(small.instanceMatrix.count).toBe(3);
+  let disposals = 0;
+  small.addEventListener('dispose', () => disposals++);
+  const larger = view(4);
+  expect(disposals).toBe(1);
+  larger.addEventListener('dispose', () => disposals++);
+  expect(larger.instanceMatrix.count).toBeGreaterThanOrEqual(4);
+  expect(larger.instanceMatrix.count).toBeLessThanOrEqual(6);
+  expect(view(2)).toBe(larger);
+  expect(larger.count).toBe(2);
+
+  // The consumer replaces its matrix attribute. The cached storage still fits.
+  mesh.instanceMatrix = mesh.instanceMatrix.clone();
+  mesh.count = 96;
+  mesh.setMatrixAt(0, new Matrix4().makeTranslation(300, 0, 0));
+  expect(view(3)).toBe(larger);
+  expect(larger.count).toBe(2);
+  const position = new Matrix4();
+  larger.getMatrixAt(0, position);
+  expect(position.elements[12]).toBe(2);
+  mesh.dispose();
+  expect(disposals).toBe(2);
+});
+
 // Twelve boxes in a row, 10 m apart, in one BatchedMesh; the odd ones scaled to a tenth.
 function batch() {
   const mesh = new BatchedMesh(16, 64, 128, new MeshBasicMaterial());
