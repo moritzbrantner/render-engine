@@ -97,6 +97,25 @@ test('LOD chains switch and select alike', () => {
   same(expected.chains, chains, 'chains');
 });
 
+test('direct selection includes each switch endpoint and the distance cap', () => {
+  const chain = kit.lodChain('fixture.kit.rock');
+  const view = { tier: 'mid' };
+  chain.maxDistance = 1000;
+  for (const scale of [1, 1e-9]) {
+    const scaled = { ...view, scale };
+    const switches = lodSwitches(chain, scaled);
+    expect(switches.at(-1)).toEqual([2, 1000]);
+    for (const [at, [index, end]] of switches.entries()) {
+      expect(selectLevel(chain, end, scaled)).toBe(index);
+      expect(selectLevel(chain, end + end * Number.EPSILON, scaled)).toBe(switches[at + 1]?.[0] ?? null);
+    }
+  }
+  expect(selectLevel(chain, 1001, view)).toBeNull();
+  for (const level of chain.levels) level.tiers = [];
+  expect(selectLevel(chain, 0, view)).toBeNull();
+  expect(lodSwitches(chain, view)).toEqual([]);
+});
+
 test('surface detail fields and material conventions', () => {
   const surface = (material, key) => {
     const f = kit.surfaceDetail(material, key);

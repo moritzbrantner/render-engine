@@ -243,11 +243,13 @@ impl Loader {
                 .levels
                 .iter()
                 .map(|l| {
-                    l.baked
-                        .clone()
-                        .filter(|_| baked)
-                        .unwrap_or_else(|| l.variant.clone())
+                    if baked {
+                        l.baked.as_ref().unwrap_or(&l.variant)
+                    } else {
+                        &l.variant
+                    }
                 })
+                .cloned()
                 .collect(),
             None => kit
                 .lod_variants(key)

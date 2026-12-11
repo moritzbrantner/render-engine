@@ -141,6 +141,18 @@ pub struct LodLevel {
     pub silhouette_iou: Option<f32>,
 }
 
+impl LodLevel {
+    /// Distance at which this level reaches its screen-size threshold.
+    fn switch_distance(&self, projected_radius: f32, threshold_scale: f32) -> f32 {
+        let threshold = self.min_screen_size * threshold_scale;
+        if threshold > 0.0 {
+            projected_radius / threshold
+        } else {
+            f32::INFINITY
+        }
+    }
+}
+
 /// A piece's levels of detail.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LodChain {
@@ -187,6 +199,7 @@ impl LodChain {
                 .iter()
                 .find(|b| b["level"] == level)?["variant"]
                 .as_str()
+                .filter(|v| has(v))
                 .map(str::to_owned)
         };
         let mut levels = Vec::new();
@@ -235,14 +248,20 @@ impl LodChain {
     /// The projected size the rule compares at `distance` (m): bounding-sphere diameter over
     /// viewport height.
     pub fn screen_size(&self, distance: f32, view: LodView) -> f32 {
-        self.radius * view.scale / (distance.max(1e-6) * (view.fov_y * 0.5).tan())
+        self.projected_radius(view) / distance.max(1e-6)
+    }
+
+    fn projected_radius(&self, view: LodView) -> f32 {
+        self.radius * view.scale / (view.fov_y * 0.5).tan()
     }
 
     /// The levels `tier` draws, finest first (indices into [`LodChain::levels`]).
     pub fn tier_levels(&self, tier: Tier) -> Vec<usize> {
-        (0..self.levels.len())
-            .filter(|&i| self.levels[i].tiers[tier as usize])
-            .collect()
+        self.eligible(tier).collect()
+    }
+
+    fn eligible(&self, tier: Tier) -> impl Iterator<Item = usize> {
+        (0..self.levels.len()).filter(move |&i| self.levels[i].tiers[tier as usize])
     }
 
     /// The level drawn at `distance`, `None` beyond the maximum distance.
@@ -250,34 +269,40 @@ impl LodChain {
         if self.max_distance.is_some_and(|m| distance > m) {
             return None;
         }
-        let size = self.screen_size(distance, view);
-        let s = self.policy.scale(view.tier);
-        let levels = self.tier_levels(view.tier);
-        levels
-            .iter()
-            .copied()
-            .find(|&i| self.levels[i].min_screen_size * s <= size)
-            .or(levels.last().copied())
+        let projected_radius = self.projected_radius(view);
+        let threshold_scale = self.policy.scale(view.tier);
+        let mut last = None;
+        for i in self.eligible(view.tier) {
+            if distance <= self.levels[i].switch_distance(projected_radius, threshold_scale) {
+                return Some(i);
+            }
+            last = Some(i);
+        }
+        last
     }
 
     /// Where level `level` ends on `view`'s tier (m): the distance its projected size falls to
-    /// its `minScreenSize × minScreenSizeScale`, capped by the maximum distance; infinite for a
-    /// last level without one.
+    /// its `minScreenSize × minScreenSizeScale`, capped by the maximum distance. The tier's
+    /// last eligible level extends to the maximum distance, or infinity if uncapped.
     pub fn end(&self, level: usize, view: LodView) -> f32 {
-        let mss = self.levels[level].min_screen_size * self.policy.scale(view.tier);
-        let end = if mss > 0.0 {
-            self.radius * view.scale / (mss * (view.fov_y * 0.5).tan())
-        } else {
-            f32::INFINITY
-        };
-        self.max_distance.map_or(end, |m| end.min(m))
+        let last = self.levels[level].tiers[view.tier as usize]
+            && !self.levels[level + 1..]
+                .iter()
+                .any(|l| l.tiers[view.tier as usize]);
+        let limit = self.max_distance.unwrap_or(f32::INFINITY);
+        if last {
+            return limit;
+        }
+        limit.min(
+            self.levels[level]
+                .switch_distance(self.projected_radius(view), self.policy.scale(view.tier)),
+        )
     }
 
     /// Where each of the tier's levels ends, finest first: `(level, end)` (m). A consumer that
     /// switches by distance hands over at these.
     pub fn switches(&self, view: LodView) -> Vec<(usize, f32)> {
-        self.tier_levels(view.tier)
-            .into_iter()
+        self.eligible(view.tier)
             .map(|i| (i, self.end(i, view)))
             .collect()
     }
@@ -285,12 +310,12 @@ impl LodChain {
     /// Where `level` starts to be drawn on `view`'s tier (m): where the tier's level before it
     /// ends, 0 for the tier's first; `None` if the tier never draws it.
     pub fn start(&self, level: usize, view: LodView) -> Option<f32> {
-        let levels = self.tier_levels(view.tier);
-        let at = levels.iter().position(|&i| i == level)?;
-        Some(if at == 0 {
-            0.0
-        } else {
-            self.end(levels[at - 1], view)
-        })
+        if !self.levels.get(level)?.tiers[view.tier as usize] {
+            return None;
+        }
+        let previous = self.levels[..level]
+            .iter()
+            .rposition(|l| l.tiers[view.tier as usize]);
+        Some(previous.map_or(0.0, |i| self.end(i, view)))
     }
 }
