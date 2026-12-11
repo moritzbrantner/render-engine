@@ -53,6 +53,7 @@ pub mod cloud_shadows;
 pub mod compact;
 mod cull;
 mod cut_tables;
+mod free_ranges;
 pub mod grading;
 pub mod grass;
 pub mod headless;

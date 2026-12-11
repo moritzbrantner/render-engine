@@ -6,6 +6,8 @@
 //! `cargo run --release --example emitter_cost`
 //! With `-- --saturated`, time a step receiving repeated bursts after its capacity is spoken for.
 
+//! With `-- --allocate`, time the first simulation step and teardown of a batch of new emitters.
+
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
     headless::{COLOR_FORMAT, Headless},
@@ -102,6 +104,10 @@ fn main() {
     println!("adapter: {}", gpu.adapter.name);
     if std::env::args().skip(1).any(|s| s == "--saturated") {
         saturated(&gpu);
+        return;
+    }
+    if std::env::args().skip(1).any(|s| s == "--allocate") {
+        allocate(&gpu);
         return;
     }
     let r = gpu.renderer();
@@ -204,6 +210,45 @@ fn saturated(gpu: &Headless) {
         println!(
             "{bursts:>3} bursts of 20, capacity 20: step median {:.2} µs",
             median(samples)
+        );
+    }
+}
+
+/// Reuse the GPU buffers after the first batch. Removing in creation order models a wave of
+/// short-lived effects expiring as they were spawned.
+fn allocate(gpu: &Headless) {
+    for n in [32, 512, 4096] {
+        let mut world = World::new(gpu.renderer());
+        let effect = Emitter {
+            capacity: 4,
+            spawner: Spawner::once(1.0),
+            ..spark(None, 0)
+        };
+        let mut steps = Vec::new();
+        let mut removals = Vec::new();
+        for batch in 0..15 {
+            let ids: Vec<_> = (0..n).map(|_| world.add_emitter(&effect)).collect();
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let start = Instant::now();
+            world.step_particles(&mut encoder, DT, None);
+            let step = start.elapsed();
+            gpu.queue.submit([encoder.finish()]);
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+            let start = Instant::now();
+            for id in ids {
+                world.remove_emitter(id);
+            }
+            if batch >= 3 {
+                removals.push(start.elapsed().as_secs_f64() * 1e3);
+                steps.push(step.as_secs_f64() * 1e3);
+            }
+        }
+        println!(
+            "{n:>4} new emitters: first step {:.3} ms, removal {:.3} ms",
+            median(steps),
+            median(removals)
         );
     }
 }

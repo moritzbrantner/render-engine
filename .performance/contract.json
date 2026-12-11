@@ -181,6 +181,18 @@
       ]
     },
     {
+      "id": "particle-allocation",
+      "description": "Place a batch of new emitters, step them again, and reuse the first of many freed ranges for a consumer-fed emitter.",
+      "dimensions": {"emitters": {}},
+      "scalePoints": [{"emitters": 32}, {"emitters": 256}, {"emitters": 2048}],
+      "metrics": [
+        {"name": "first_step_probes", "unit": "ranges", "signal": "operation-count", "growth": [{"dimension": "emitters", "bound": "linear"}]},
+        {"name": "settled_step_probes", "unit": "ranges", "signal": "operation-count", "growth": [{"dimension": "emitters", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "wide_probes", "unit": "ranges", "signal": "operation-count", "growth": [{"dimension": "emitters", "bound": "linear"}]},
+        {"name": "first_fit_probes", "unit": "ranges", "signal": "operation-count", "growth": [{"dimension": "emitters", "bound": "constant"}], "budget": {"max": 1}}
+      ]
+    },
+    {
       "id": "particle-bursts",
       "description": "Step one emitter at capacity 20 after each queued burst requested 20 particles.",
       "dimensions": {"bursts": {}},
