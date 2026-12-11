@@ -313,3 +313,59 @@ fn moving_an_emitter_moves_future_spawns_and_keeps_live_particles_in_place() {
         previous = frame.rgba;
     }
 }
+
+/// Fresh emitters take consecutive ranges. A second step reuses them all, and the next
+/// consumer-fed emitter fits in one of the gaps after alternate emitters are removed.
+#[test]
+fn allocating_particle_slots_scales_with_new_emitters() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let effect = puffs(Spawner::once(1.0), 100.0, 4, Vec3::ZERO);
+    for n in [32, 256, 2048] {
+        let mut world = World::new(gpu.renderer());
+        let ids: Vec<_> = (0..n).map(|_| world.add_emitter(&effect)).collect();
+        let before = world.work();
+        step(&gpu, &mut world);
+        let fresh = (world.work() - before).particle_allocation_probes;
+        assert_eq!(fresh, n);
+        let counts = pollster::block_on(world.read_alive_particles());
+        assert_eq!(counts.len() as u64, n);
+        assert!(counts.iter().all(|(_, count)| *count == 1));
+        let before = world.work();
+        step(&gpu, &mut world);
+        let settled = (world.work() - before).particle_allocation_probes;
+        assert_eq!(settled, 0);
+        for id in ids.into_iter().step_by(2) {
+            world.remove_emitter(id);
+        }
+        let fed = world.add_emitter(&effect);
+        let before = world.work();
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        world.set_particles(&mut encoder, fed, &[]);
+        gpu.queue.submit([encoder.finish()]);
+        let reused = (world.work() - before).particle_allocation_probes;
+        assert_eq!(reused, 1);
+        let counts = pollster::block_on(world.read_alive_particles());
+        assert_eq!(counts.len() as u64, n / 2 + 1);
+        assert!(
+            counts
+                .iter()
+                .all(|&(id, count)| count == u32::from(id != fed))
+        );
+        // A wider emitter must pass the remaining four-slot gaps to reach the free tail.
+        let wide = world.add_emitter(&Emitter {
+            capacity: 5,
+            ..effect.clone()
+        });
+        let before = world.work();
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        world.set_particles(&mut encoder, wide, &[]);
+        gpu.queue.submit([encoder.finish()]);
+        let wide_probes = (world.work() - before).particle_allocation_probes;
+        assert_eq!(wide_probes, n / 2);
+        evidence::record(
+            "particle-allocation",
+            serde_json::json!({"emitters": n}),
+            serde_json::json!({"first_step_probes": fresh, "settled_step_probes": settled, "first_fit_probes": reused, "wide_probes": wide_probes}),
+        );
+    }
+}

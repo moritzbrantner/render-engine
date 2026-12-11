@@ -8,6 +8,7 @@
 //! encoder, so several steps can be recorded into one encoder.
 
 use crate::{
+    free_ranges::FreeRanges,
     particles::{
         ColorBlend, EmitterState, InitModifier, MAX_GRADIENT_KEYS, MAX_INIT_MODIFIERS,
         ParticleState, ShapeDimension, Value, render_attributes,
@@ -525,8 +526,10 @@ pub(crate) struct ParticlePool {
     /// Which alive list the next step reads.
     current: usize,
     uploads: Uploads,
-    /// Allocated slot ranges `(base, len)`, sorted by base.
-    ranges: Vec<(u32, u32)>,
+    free_slots: FreeRanges,
+    /// Greatest slot end ever requested. GPU buffers retain their capacity after a removal.
+    slot_end: u32,
+    pub(crate) allocation_probes: u64,
 }
 
 impl ParticlePool {
@@ -537,7 +540,9 @@ impl ParticlePool {
             pipelines: pipelines.clone(),
             current: 0,
             uploads: Uploads::new(device, queue),
-            ranges: Vec::new(),
+            free_slots: FreeRanges::new(u32::MAX),
+            slot_end: 0,
+            allocation_probes: 0,
         }
     }
 
@@ -548,22 +553,17 @@ impl ParticlePool {
     }
 
     /// Returns an emitter's slot range to the pool.
-    pub fn free(&mut self, base: u32) {
-        self.ranges.retain(|r| r.0 != base);
+    pub fn free(&mut self, base: u32, len: u32) {
+        self.free_slots.give(base..base + len);
     }
 
-    /// The first free range of `len` slots (first fit, else after the last range).
+    /// Takes the lowest available contiguous range, including the space after live emitters.
     fn allocate(&mut self, len: u32) -> u32 {
-        let mut start = 0;
-        let mut at = self.ranges.len();
-        for (i, &(base, n)) in self.ranges.iter().enumerate() {
-            if base - start >= len {
-                at = i;
-                break;
-            }
-            start = base + n;
-        }
-        self.ranges.insert(at, (start, len));
+        let start = self
+            .free_slots
+            .take_counted(len, &mut self.allocation_probes)
+            .expect("particle slots exceed the u32 address space");
+        self.slot_end = self.slot_end.max(start + len);
         start
     }
 
@@ -613,8 +613,7 @@ impl ParticlePool {
     /// Grows the buffers for every allocated range, `ids` emitter ids and `per_step` step
     /// entries.
     fn reserve_for(&mut self, encoder: &mut wgpu::CommandEncoder, ids: u32, per_step: u32) {
-        let slots = self.ranges.last().map_or(0, |r| r.0 + r.1);
-        self.reserve(encoder, slots, ids, per_step);
+        self.reserve(encoder, self.slot_end, ids, per_step);
     }
 
     /// Empties emitter `id`'s range: no particles, the dead stack in slot order, nothing to draw.
