@@ -53,6 +53,7 @@ pub struct Headless {
 }
 
 /// GPU milliseconds per frame from [`Headless::gpu_frame_times`].
+#[derive(Default)]
 pub struct FrameTimes {
     /// Every pass, the particle simulation included.
     pub total: Vec<f64>,
@@ -60,6 +61,57 @@ pub struct FrameTimes {
     pub particles: Vec<f64>,
     /// Per frame, each of the viewport's passes in the order of [`Viewport::pass_labels`].
     pub passes: Vec<Vec<f64>>,
+}
+
+/// The GPU storage for one batch. Only queries written by its frames are copied and mapped.
+struct TimestampBatch {
+    set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    readback: wgpu::Buffer,
+    per_frame: u32,
+}
+
+impl TimestampBatch {
+    fn new(device: &wgpu::Device, per_frame: u32, frames: u32) -> Self {
+        let count = per_frame * frames;
+        let buffer = |label, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: u64::from(count) * u64::from(wgpu::QUERY_SIZE),
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        Self {
+            set: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("frame timestamps"),
+                ty: wgpu::QueryType::Timestamp,
+                count,
+            }),
+            resolve: buffer(
+                "timestamp resolve",
+                wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            ),
+            readback: buffer(
+                "timestamp readback",
+                wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            ),
+            per_frame,
+        }
+    }
+
+    fn bytes(&self, frames: u32) -> u64 {
+        u64::from(frames * self.per_frame) * u64::from(wgpu::QUERY_SIZE)
+    }
+
+    fn resolve(&self, encoder: &mut wgpu::CommandEncoder, frames: u32) {
+        encoder.resolve_query_set(&self.set, 0..frames * self.per_frame, &self.resolve, 0);
+        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.readback, 0, self.bytes(frames));
+    }
+
+    fn read(&self, gpu: &Headless, frames: u32) -> Result<Vec<u8>, Error> {
+        gpu.read(self.readback.slice(..self.bytes(frames)))
+    }
 }
 
 /// One RGBA8 frame, rows top to bottom, sRGB-encoded.
@@ -262,7 +314,7 @@ impl Headless {
             target.size(),
         );
         self.queue.submit([encoder.finish()]);
-        let bytes = self.read(&readback)?;
+        let bytes = self.read(readback.slice(..))?;
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);
         for y in 0..height {
             let start = (y * row) as usize;
@@ -281,7 +333,8 @@ impl Headless {
     /// Frames are submitted back to back in batches (one submission per frame, as a game does)
     /// after [`WARMUP`] of untimed frames, so the GPU is at its working clocks. Submitting one
     /// frame and waiting for it lets an idle GPU drop to a lower power state part-way through a
-    /// run, which made the same scene time 4× slower from one run to the next.
+    /// run, which made the same scene time 4× slower from one run to the next. A request for
+    /// zero frames skips preparation, simulation and warm-up.
     ///
     /// With `particle_dt`, every frame (timed or not) first steps the world's particles by that
     /// many seconds ([`World::step_particles`]), and the frame's time includes the simulation
@@ -298,6 +351,9 @@ impl Headless {
         if !self.timestamps {
             return Err(Error::NoTimestamps);
         }
+        if frames == 0 {
+            return Ok(FrameTimes::default());
+        }
         self.renderer.prepare(viewport, world, scene, instances);
         let (width, height) = viewport.size();
         let target = self.target(width, height);
@@ -305,30 +361,13 @@ impl Headless {
         let sim = if particle_dt.is_some() { 2 } else { 0 };
         let per_frame = viewport.timestamp_queries() + sim;
         let batch = (wgpu::QUERY_SET_MAX_QUERIES / per_frame).clamp(1, BATCH_FRAMES);
-        let count = per_frame * batch;
-        let query_set = self.device.create_query_set(&wgpu::QuerySetDescriptor {
-            label: Some("frame timestamps"),
-            ty: wgpu::QueryType::Timestamp,
-            count,
-        });
-        let size = u64::from(count) * 8;
-        let resolve = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("timestamp resolve"),
-            size,
-            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("timestamp readback"),
-            size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let queries =
+            TimestampBatch::new(&self.device, per_frame, frames.min(batch as usize) as u32);
         let frame = |world: &mut World, first: Option<u32>| {
             let mut encoder = self.device.create_command_encoder(&Default::default());
             let stamps = |offset| {
                 first.map(|first| FrameTimestamps {
-                    query_set: &query_set,
+                    query_set: &queries.set,
                     first: first + offset,
                 })
             };
@@ -355,18 +394,17 @@ impl Headless {
             passes: Vec::with_capacity(frames),
         };
         while times.total.len() < frames {
-            let n = batch.min((frames - times.total.len()) as u32);
+            let n = (frames - times.total.len()).min(batch as usize) as u32;
             for f in 0..n {
                 let mut encoder = frame(world, Some(f * per_frame));
                 if f + 1 == n {
-                    encoder.resolve_query_set(&query_set, 0..n * per_frame, &resolve, 0);
-                    encoder.copy_buffer_to_buffer(&resolve, 0, &readback, 0, size);
+                    queries.resolve(&mut encoder, n);
                 }
                 self.queue.submit([encoder.finish()]);
             }
-            let bytes = self.read(&readback)?;
+            let bytes = queries.read(self, n)?;
             let ticks: &[u64] = bytemuck::cast_slice(&bytes);
-            for f in ticks.chunks_exact(per_frame as usize).take(n as usize) {
+            for f in ticks.chunks_exact(per_frame as usize) {
                 let spans: u64 = f
                     .as_chunks::<2>()
                     .0
@@ -394,7 +432,7 @@ impl Headless {
     /// (`prepare`, `encode` with `finish`, `submit`) and, where the device has timestamps, by
     /// its passes' GPU time, both for the same frame. Frames go back to back in batches after
     /// [`WARMUP`], as [`Self::gpu_frame_times`] does; without timestamps each sample's
-    /// `gpu_ms` is `None`.
+    /// `gpu_ms` is `None`. Zero frames skips preparation and warm-up.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn calibration_frames(
         &self,
@@ -405,39 +443,17 @@ impl Headless {
         frames: usize,
     ) -> Result<Vec<crate::calibration::FrameSample>, Error> {
         use std::time::Instant;
+        if frames == 0 {
+            return Ok(Vec::new());
+        }
         self.renderer.prepare(viewport, world, scene, instances);
         let (width, height) = viewport.size();
         let target = self.target(width, height);
         let view = target.create_view(&Default::default());
         let per_frame = viewport.timestamp_queries();
         let batch = (wgpu::QUERY_SET_MAX_QUERIES / per_frame.max(1)).clamp(1, BATCH_FRAMES);
-        let count = per_frame * batch;
         let queries = self.timestamps.then(|| {
-            let size = u64::from(count) * 8;
-            let buffer = |label, usage| {
-                self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(label),
-                    size,
-                    usage,
-                    mapped_at_creation: false,
-                })
-            };
-            (
-                self.device.create_query_set(&wgpu::QuerySetDescriptor {
-                    label: Some("calibration timestamps"),
-                    ty: wgpu::QueryType::Timestamp,
-                    count,
-                }),
-                buffer(
-                    "calibration resolve",
-                    wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-                ),
-                buffer(
-                    "calibration readback",
-                    wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                ),
-                size,
-            )
+            TimestampBatch::new(&self.device, per_frame, frames.min(batch as usize) as u32)
         });
         // One frame as a consumer runs it; returns its CPU milliseconds.
         let frame = |viewport: &mut Viewport, first: Option<u32>, resolve: Option<u32>| {
@@ -447,15 +463,14 @@ impl Headless {
             let stamps = queries
                 .as_ref()
                 .zip(first)
-                .map(|((set, ..), first)| FrameTimestamps {
-                    query_set: set,
+                .map(|(queries, first)| FrameTimestamps {
+                    query_set: &queries.set,
                     first,
                 });
             self.renderer
                 .encode(&mut encoder, viewport, world, &view, stamps);
-            if let (Some((set, resolved, readback, size)), Some(n)) = (&queries, resolve) {
-                encoder.resolve_query_set(set, 0..n * per_frame, resolved, 0);
-                encoder.copy_buffer_to_buffer(resolved, 0, readback, 0, *size);
+            if let (Some(queries), Some(n)) = (&queries, resolve) {
+                queries.resolve(&mut encoder, n);
             }
             let buffer = encoder.finish();
             self.queue.submit([buffer]);
@@ -473,7 +488,7 @@ impl Headless {
         let period = f64::from(self.queue.get_timestamp_period());
         let mut samples = Vec::with_capacity(frames);
         while samples.len() < frames {
-            let n = batch.min((frames - samples.len()) as u32);
+            let n = (frames - samples.len()).min(batch as usize) as u32;
             let cpu: Vec<f64> = (0..n)
                 .map(|f| {
                     let timed = queries.is_some().then_some(f * per_frame);
@@ -481,12 +496,11 @@ impl Headless {
                 })
                 .collect();
             let gpu: Vec<Option<f64>> = match &queries {
-                Some((_, _, readback, _)) => {
-                    let bytes = self.read(readback)?;
+                Some(queries) => {
+                    let bytes = queries.read(self, n)?;
                     let ticks: &[u64] = bytemuck::cast_slice(&bytes);
                     ticks
                         .chunks_exact(per_frame as usize)
-                        .take(n as usize)
                         .map(|f| {
                             let spans: u64 = f
                                 .as_chunks::<2>()
@@ -513,8 +527,7 @@ impl Headless {
         Ok(samples)
     }
 
-    pub(crate) fn read(&self, buffer: &wgpu::Buffer) -> Result<Vec<u8>, Error> {
-        let slice = buffer.slice(..);
+    pub(crate) fn read(&self, slice: wgpu::BufferSlice<'_>) -> Result<Vec<u8>, Error> {
         let result = std::sync::Arc::new(std::sync::Mutex::new(None));
         let sent = result.clone();
         slice.map_async(wgpu::MapMode::Read, move |r| {
@@ -528,7 +541,7 @@ impl Headless {
             .expect("polled until mapped")
             .map_err(Error::Readback)?;
         let bytes = slice.get_mapped_range().expect("buffer is mapped").to_vec();
-        buffer.unmap();
+        slice.buffer().unmap();
         Ok(bytes)
     }
 }

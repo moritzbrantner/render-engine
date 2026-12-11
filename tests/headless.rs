@@ -1025,6 +1025,32 @@ fn many_small_meshes_added_after_rendering_draw() {
     assert!(count > 1000, "{count} lit pixels");
 }
 
+#[test]
+fn empty_calibration_skips_preparation_and_an_adapter_without_timestamps_can_still_calibrate() {
+    use render_engine::headless::Error;
+    let gpu = Headless::without(wgpu::Features::TIMESTAMP_QUERY).unwrap();
+    let mut world = World::new(gpu.renderer());
+    let mut viewport = Viewport::new(gpu.renderer(), 32, 32);
+    let s = scene(false, Tonemapping::default());
+    let before = viewport.work();
+    assert!(
+        gpu.calibration_frames(&mut viewport, &world, &s, &[], 0)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(viewport.work(), before);
+    let Err(error @ Error::NoTimestamps) =
+        gpu.gpu_frame_times(&mut viewport, &mut world, &s, &[], 1, None)
+    else {
+        panic!("GPU-only timing requires timestamp queries");
+    };
+    assert!(error.to_string().contains("timestamp"));
+    let samples = gpu
+        .calibration_frames(&mut viewport, &world, &s, &[], 1)
+        .unwrap();
+    assert!(samples[0].cpu_ms > 0.0 && samples[0].gpu_ms.is_none());
+}
+
 /// Calibration frames (#211): one sample per frame, CPU time always and GPU time exactly when the
 /// device has timestamps, on both culling paths where the device has the GPU one.
 #[test]

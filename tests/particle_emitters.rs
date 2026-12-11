@@ -92,6 +92,50 @@ fn render(gpu: &Headless, world: &World) -> Frame {
     gpu.render(&mut viewport, world, &scene(), &[]).unwrap()
 }
 
+/// Timestamp batches include each render pass and, when requested, the simulation's own pass.
+#[test]
+fn gpu_timings_cover_only_requested_samples_and_report_the_simulation_separately() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    if !gpu
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY)
+    {
+        return;
+    }
+    let mut world = World::new(gpu.renderer());
+    let id = world.add_emitter(&puffs(Spawner::rate(1.0 / DT), 100.0, 4, Vec3::ZERO));
+    let mut viewport = Viewport::new(gpu.renderer(), 32, 32);
+    let s = scene();
+    for (frames, dt) in [(0, Some(DT)), (1, None), (65, Some(DT))] {
+        let times = gpu
+            .gpu_frame_times(&mut viewport, &mut world, &s, &[], frames, dt)
+            .unwrap();
+        assert_eq!(
+            (times.total.len(), times.particles.len(), times.passes.len()),
+            (frames, frames, frames)
+        );
+        if frames == 0 || dt.is_none() {
+            assert_eq!(world.spawn_count(id), 0);
+        } else {
+            assert_eq!(world.spawn_count(id), 1);
+            assert!(times.particles.iter().any(|ms| *ms > 0.0));
+        }
+        let labels = viewport.pass_labels();
+        for ((total, simulation), passes) in
+            times.total.iter().zip(times.particles).zip(times.passes)
+        {
+            assert_eq!(passes.len(), labels.len());
+            assert!(passes.iter().all(|ms| ms.is_finite() && *ms >= 0.0));
+            assert!(simulation.is_finite() && simulation >= 0.0);
+            if dt.is_none() {
+                assert_eq!(simulation, 0.0);
+            }
+            assert!((total - simulation - passes.iter().sum::<f64>()).abs() < 1e-8);
+        }
+    }
+}
+
 /// A spawn takes the same particle whichever freed slot it lands in: two worlds hold the same
 /// two particles in swapped slots; the short-lived one dies, freeing slot 0 in one world and
 /// slot 1 in the other, and a burst then spawns into that slot.
