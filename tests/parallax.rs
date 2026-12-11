@@ -173,12 +173,7 @@ fn depth_map_of_the_surface_draws_as_none() {
             ..unlit(s.checker)
         });
         let actual = render(&s.gpu, &s.world, s.mesh, mapped, 0.0);
-        let different = actual
-            .chunks_exact(4)
-            .zip(reference.chunks_exact(4))
-            .filter(|(a, b)| a != b)
-            .count();
-        assert_eq!(different, 0, "a zero-depth texel with {method:?}");
+        assert!(actual == reference, "a zero-depth texel with {method:?}");
     }
 }
 
