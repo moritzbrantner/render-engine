@@ -268,6 +268,32 @@ fn the_fixture_reads_as_committed() {
 }
 
 #[test]
+fn direct_selection_includes_each_switch_endpoint() {
+    let mut chain = kit().lod_chain("fixture.kit.rock").unwrap();
+    let view = LodView::reference(&chain.policy, Tier::Mid);
+    chain.max_distance = Some(1000.0);
+    for scale in [1.0, 1e-9] {
+        let view = LodView { scale, ..view };
+        let switches = chain.switches(view);
+        assert_eq!(switches.last(), Some(&(2, 1000.0)));
+        for (at, &(i, end)) in switches.iter().enumerate() {
+            assert_eq!(chain.select(end, view), Some(i));
+            let next = switches.get(at + 1).map(|&(i, _)| i);
+            assert_eq!(chain.select(end.next_up(), view), next);
+        }
+    }
+    assert_eq!(chain.select(1001.0, view), None);
+    assert_eq!(chain.start(2, view), Some(chain.end(1, view)));
+    assert_eq!(chain.start(3, view), None);
+
+    for level in &mut chain.levels {
+        level.tiers[Tier::Mid as usize] = false;
+    }
+    assert_eq!(chain.select(0.0, view), None);
+    assert!(chain.switches(view).is_empty());
+}
+
+#[test]
 fn a_scene_reads_with_its_conventions() {
     let kit = kit();
     let tree = kit.scene("fixture.kit.tree", "default").unwrap();

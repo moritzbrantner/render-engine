@@ -278,7 +278,6 @@
       "minScreenSize": 0,
       "referenceMaxDistance": null,
       "tiers": [
-       "mid",
        "low"
       ],
       "silhouette": {
@@ -302,11 +301,19 @@
    "lodBake": {
     "levels": [
      {
+      "level": "lod1",
+      "variant": "lod1.baked"
+     },
+     {
       "level": "lod2",
       "variant": "lod2.baked",
       "triangles": 400,
       "texels": 128,
       "material": "fixture-baked"
+     },
+     {
+      "level": "lod3",
+      "variant": "lod3.atlas"
      }
     ]
    },

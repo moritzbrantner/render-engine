@@ -2477,8 +2477,10 @@ What it reads, so a consumer no longer does:
   colour averaged as light, data and alpha as values).
 - **Levels** (`lod::LodChain` from `Kit::lod_chain`): `lodChain` (`kit-lod-chain-v1`: tiers,
   silhouettes), else the older `lods`, with the descriptor's `lodPolicy` (tier scales and
-  resolutions, 60° reference), each level's baked variant (`lodBake.levels`, else
-  `<variant>.baked` in the manifest, asset-tooling#1024), and the scatter `maxDistance`.
+  resolutions, 60° reference), each level's baked variant (the shipped `lodBake.levels` variant,
+  else `<variant>.baked` if shipped, asset-tooling#1024), and the scatter `maxDistance`.
+  Switch distances are inclusive. The last level enabled for a tier remains visible through
+  `maxDistance`, or indefinitely when the piece has no distance cap.
   `Kit::lod_variants` lists a piece's levels without a declared chain (the Outpost's).
 - **Surface detail.** `Kit::surface_detail(material, Some(key))` gives the descriptor's
   `surfaceDetail` fields (map, UV scale with the entry's own, strength, fade, moss, wetness;
