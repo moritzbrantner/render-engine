@@ -4,8 +4,13 @@ use glam::{Mat3, Mat4, Vec3, Vec4};
 
 /// The rotation of Bevy `Transform::looking_to(direction, up)`.
 pub(super) fn looking_to(direction: Vec3, up: Vec3) -> Mat3 {
-    let back = -direction.normalize();
-    let right = up.cross(back).normalize();
+    // Bevy's fallbacks: no direction looks along −z, and one along `up` (a camera straight
+    // above its target, a sun at the zenith) takes any right perpendicular to it.
+    let back = -direction.try_normalize().unwrap_or(Vec3::NEG_Z);
+    let right = up
+        .cross(back)
+        .try_normalize()
+        .unwrap_or_else(|| up.normalize().any_orthonormal_vector());
     Mat3::from_cols(right, back.cross(right), back)
 }
 
@@ -114,10 +119,7 @@ impl Cascade {
         margin_proportion: f32,
     ) -> Self {
         // Light orientation of Bevy `Transform::looking_to(direction, Vec3::Y)`.
-        let back = -sun_direction.normalize();
-        let right = Vec3::Y.cross(back).normalize();
-        let up = back.cross(right);
-        let world_from_light = Mat4::from_mat3(Mat3::from_cols(right, up, back));
+        let world_from_light = Mat4::from_mat3(looking_to(sun_direction, Vec3::Y));
         let light_from_view = world_from_light.transpose() * world_from_view;
 
         let corners = slice_corners(near, far, fov_y, aspect);
@@ -185,6 +187,39 @@ mod tests {
             "{p}"
         );
         assert!(c.texel_size > 0.0 && c.texel_size < 0.05);
+    }
+
+    /// A sun at the zenith and a camera straight above its target have no right-hand side from
+    /// `up × back`: Bevy takes any perpendicular one, and so do the cascades and the view.
+    #[test]
+    fn a_vertical_sun_and_a_vertical_camera_have_finite_matrices() {
+        let eye = Vec3::new(6.0, 5.0, 8.0);
+        let world_from_view = look_at(eye, Vec3::ZERO).inverse();
+        for sun in [Vec3::NEG_Y, Vec3::Y, Vec3::new(0.0, -3.0, 0.0)] {
+            let c = Cascade::fit(
+                0.1,
+                30.0,
+                2048,
+                sun,
+                45f32.to_radians(),
+                16.0 / 9.0,
+                world_from_view,
+            );
+            assert!(c.clip_from_world.is_finite(), "sun {sun}");
+            let p = c.clip_from_world.project_point3(Vec3::ZERO);
+            assert!(
+                p.x.abs() < 1.0 && p.y.abs() < 1.0 && (0.0..=1.0).contains(&p.z),
+                "sun {sun}: {p}"
+            );
+        }
+        // Straight down: the ground under the eye is at the view's centre, 12 m ahead.
+        let down = look_at(Vec3::new(1.0, 12.0, -2.0), Vec3::new(1.0, 0.0, -2.0));
+        assert!(down.is_finite());
+        let p = down.transform_point3(Vec3::new(1.0, 0.0, -2.0));
+        assert!((p - Vec3::new(0.0, 0.0, -12.0)).length() < 1e-4, "{p}");
+        assert!((down.determinant() - 1.0).abs() < 1e-4);
+        // No direction at all looks along −z, as Bevy does.
+        assert_eq!(looking_to(Vec3::ZERO, Vec3::Y), Mat3::IDENTITY);
     }
 
     #[test]

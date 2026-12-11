@@ -187,3 +187,28 @@ fn an_emitter_does_not_depend_on_other_emitters() {
         assert_eq!(frame.rgba, alone_frame.rgba, "{label}: the mist's frame");
     }
 }
+
+/// Spawns past an emitter's capacity are dropped before they are dispatched: a burst (or a
+/// rate over a long step) far beyond what a compute dispatch covers still fills the emitter, and
+/// its particles are those a burst of exactly the capacity spawns.
+#[test]
+fn spawns_beyond_the_capacity_are_not_dispatched() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let frames: Vec<_> = [5_000_000, 48, 64]
+        .into_iter()
+        .map(|count| {
+            let mut world = World::new(gpu.renderer());
+            let cloud = world.add_emitter(&puffs(Spawner::once(0.0), 1000.0, 64, Vec3::ZERO));
+            // 16 alive, then a burst that overruns the rest, then one after it that finds no room.
+            world.burst(cloud, 16, Mat4::IDENTITY);
+            step(&gpu, &mut world);
+            world.burst(cloud, count, Mat4::IDENTITY);
+            world.burst(cloud, 7, Mat4::from_translation(Vec3::X));
+            step(&gpu, &mut world);
+            let alive = pollster::block_on(world.read_alive_particles());
+            assert_eq!(alive, [(cloud, 64)]);
+            render(&gpu, &world).rgba
+        })
+        .collect();
+    assert!(frames[0] == frames[1] && frames[1] == frames[2]);
+}

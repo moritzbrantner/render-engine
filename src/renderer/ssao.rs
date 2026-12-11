@@ -755,12 +755,21 @@ impl SsaoTargets {
         let main_pass = (settings.depth == AmbientOcclusionDepth::MainPass)
             .then(|| p.main_pass(device, samples));
         let mut memory = 0u64;
+        // A texture has no more levels than its larger side has halvings: the depth chain of a
+        // target under 16 pixels (a window dragged almost shut) is padded to hold its five, at
+        // the cost of that target's occlusion rather than a validation error.
+        let padded = size.0.max(size.1).max(1 << (DEPTH_MIPS - 1));
         let mut texture = |label, format: wgpu::TextureFormat, mips: u32, usage| {
+            let (width, height) = if mips > 1 && size.0.max(size.1) < padded {
+                (padded, padded)
+            } else {
+                size
+            };
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
+                    width,
+                    height,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: mips,

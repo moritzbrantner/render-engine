@@ -839,6 +839,15 @@ pub(crate) struct SkyTargets {
     refilter: bool,
     /// Set once an encode has recorded the re-filter, so the next prepare can drop it.
     refiltered: std::cell::Cell<bool>,
+    /// The scene's ground albedo at the last prepare, and how many values it has taken: the
+    /// transmittance and multiscattering LUTs depend on nothing else (the medium and the
+    /// settings are constants; Bevy computes them every frame all the same).
+    ground_albedo: Option<Vec3>,
+    albedo_serial: u64,
+    /// The `albedo_serial` those two LUTs hold on the GPU (0: none yet), set once the work of an
+    /// encoder that computed them is done: until then every encode computes them, so an encoder
+    /// recorded and never submitted leaves nothing stale.
+    static_luts: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// What the environment cubes depend on: the sky-view LUT at the camera's distance from the
@@ -1176,6 +1185,9 @@ impl SkyTargets {
             filtered: None,
             refilter: false,
             refiltered: std::cell::Cell::new(false),
+            ground_albedo: None,
+            albedo_serial: 0,
+            static_luts: Default::default(),
         }
     }
 
@@ -1199,6 +1211,10 @@ impl SkyTargets {
         depth_view: &wgpu::TextureView,
         samples: u32,
     ) {
+        if self.ground_albedo != Some(sky.ground_albedo) {
+            self.ground_albedo = Some(sky.ground_albedo);
+            self.albedo_serial += 1;
+        }
         let world_to_atmosphere = world_to_atmosphere();
         let atmosphere = GpuAtmosphere {
             ground_albedo: sky.ground_albedo,
@@ -1399,13 +1415,18 @@ impl SkyTargets {
             timestamp_writes: stamps.compute(),
         });
         let groups_2d = |size: UVec2| (size.x.div_ceil(16), size.y.div_ceil(16));
-        pass.set_pipeline(&p.transmittance);
-        pass.set_bind_group(0, &self.transmittance_group, &[]);
-        let (x, y) = groups_2d(TRANSMITTANCE_SIZE);
-        pass.dispatch_workgroups(x, y, 1);
-        pass.set_pipeline(&p.multiscattering);
-        pass.set_bind_group(0, &self.multiscattering_group, &[]);
-        pass.dispatch_workgroups(MULTISCATTERING_SIZE.x, MULTISCATTERING_SIZE.y, 1);
+        // The two LUTs of the atmosphere itself stand while the ground albedo does.
+        let serial = self.albedo_serial;
+        let standing = self.static_luts.load(std::sync::atomic::Ordering::Acquire) == serial;
+        if !standing {
+            pass.set_pipeline(&p.transmittance);
+            pass.set_bind_group(0, &self.transmittance_group, &[]);
+            let (x, y) = groups_2d(TRANSMITTANCE_SIZE);
+            pass.dispatch_workgroups(x, y, 1);
+            pass.set_pipeline(&p.multiscattering);
+            pass.set_bind_group(0, &self.multiscattering_group, &[]);
+            pass.dispatch_workgroups(MULTISCATTERING_SIZE.x, MULTISCATTERING_SIZE.y, 1);
+        }
         pass.set_pipeline(&p.sky_view);
         pass.set_bind_group(0, &self.sky_view_group, &[]);
         let (x, y) = groups_2d(SKY_VIEW_SIZE);
@@ -1415,6 +1436,12 @@ impl SkyTargets {
         let (x, y) = groups_2d(UVec2::new(AERIAL_VIEW_SIZE[0], AERIAL_VIEW_SIZE[1]));
         pass.dispatch_workgroups(x, y, 1);
         drop(pass);
+        if !standing {
+            let held = self.static_luts.clone();
+            encoder.on_submitted_work_done(move || {
+                held.store(serial, std::sync::atomic::Ordering::Release);
+            });
+        }
 
         if !self.refilter {
             return;

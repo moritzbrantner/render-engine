@@ -239,6 +239,17 @@ fn staggered_cascades_keep_their_maps_between_their_turns() {
         edges * 10 < shadows,
         "{edges} against the shadows' {shadows}"
     );
+
+    // A frame prepared but never encoded drew no map: the cascades it was to redraw are redrawn
+    // by the next frame, which shows what a viewport that encoded every frame shows.
+    let there = scene(Some(staggered), EYE);
+    let mut dropped = Viewport::new(gpu.renderer(), SIZE, SIZE);
+    gpu.renderer().prepare(&mut dropped, &world, &there, &[]);
+    let shown = gpu.render(&mut dropped, &world, &there, &[]).unwrap();
+    assert_eq!(dropped.work().cascades_kept, 0);
+    let mut fresh = Viewport::new(gpu.renderer(), SIZE, SIZE);
+    let expected = gpu.render(&mut fresh, &world, &there, &[]).unwrap();
+    assert_eq!(differing(&shown, &expected), 0);
 }
 
 /// Per-instance shadow controls (#185): `ShadowCasting` on an instance, off by default.

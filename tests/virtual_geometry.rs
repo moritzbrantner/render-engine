@@ -561,3 +561,26 @@ fn a_device_without_counted_multi_draws_selects_on_the_cpu() {
     }
     assert_eq!(differing(&frames[0], &frames[1]), 0);
 }
+
+/// `World::set_mesh` drops a cluster mesh's hierarchy; a viewport that drew its retained
+/// instance at a cut draws the new mesh as an ordinary one from the next frame.
+#[test]
+fn a_retained_cluster_mesh_replaced_by_set_mesh_draws_as_an_ordinary_mesh() {
+    let Some(mut f) = fixture() else { return };
+    let view = scene(Vec3::new(0.0, 30.0, 18.0), Vec3::ZERO);
+    let mode = VirtualGeometry::Cut { pixels: 1.0 };
+    f.world.add_instance(terrain(&f, Vec3::ZERO));
+    let mut viewport = Viewport::new(f.gpu.renderer(), SIZE, SIZE);
+    viewport.set_virtual_geometry(mode);
+    f.gpu.render(&mut viewport, &f.world, &view, &[]).unwrap();
+    assert!(viewport.work().virtual_clusters > 0);
+
+    let plane = MeshData::shape(Shape::Plane(glam::Vec2::splat(32.0)));
+    f.world.set_mesh(f.terrain, &plane);
+    let frame = f.gpu.render(&mut viewport, &f.world, &view, &[]).unwrap();
+    let work = viewport.work();
+    assert_eq!((work.virtual_clusters, work.cpu_triangles), (0, 2));
+    // As a viewport that never saw the hierarchy draws it.
+    let (fresh, _) = render(&f, mode, &view, &[]);
+    assert_eq!(differing(&frame, &fresh), 0);
+}

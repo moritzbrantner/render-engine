@@ -195,7 +195,13 @@ fn clustered_matches_the_reference_through_cuts_and_light_changes() {
     none.point_lights.clear();
     none.spot_lights.clear();
     f.compare("no local lights", &mut reference, &mut test, &none);
+    // The table of empty clusters stands while no light comes: such frames upload none.
+    let with_table = test.work().upload_bytes;
+    f.compare("still no local lights", &mut reference, &mut test, &none);
+    let without = test.work().upload_bytes;
+    assert!(without + 16_384 < with_table, "{without} of {with_table}");
     f.compare("reset", &mut reference, &mut test, &s);
+    f.compare("no local lights again", &mut reference, &mut test, &none);
 }
 
 #[test]

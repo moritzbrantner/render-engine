@@ -99,14 +99,32 @@ pub fn decode(
         width,
         height,
         format: Encoding::Rgba8.format(srgb),
-        levels: box_mips(image.into_raw(), width, height),
+        levels: box_mips(image.into_raw(), width, height, srgb),
         sampler,
     })
 }
 
 /// A full mip chain of RGBA8 `rgba` (`width` × `height`), each level the 2 × 2 box average of
-/// the one before, level 0 first.
-pub fn box_mips(rgba: Vec<u8>, width: u32, height: u32) -> Vec<Vec<u8>> {
+/// the one before, level 0 first. `srgb` colour is averaged as light (decoded, averaged, encoded
+/// again), as the sampler filters it: the mean of the encoded values would darken every level a
+/// little more. Alpha and data average as they are.
+pub fn box_mips(rgba: Vec<u8>, width: u32, height: u32, srgb: bool) -> Vec<Vec<u8>> {
+    let decode: [f32; 256] = std::array::from_fn(|c| {
+        let c = c as f32 / 255.0;
+        if c <= 0.040_45 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    let encode = |light: f32| {
+        let c = if light <= 0.003_130_8 {
+            light * 12.92
+        } else {
+            1.055 * light.powf(1.0 / 2.4) - 0.055
+        };
+        (c * 255.0).round() as u8
+    };
     let mut levels = vec![rgba];
     let (mut w, mut h) = (width as usize, height as usize);
     while w > 1 || h > 1 {
@@ -115,14 +133,18 @@ pub fn box_mips(rgba: Vec<u8>, width: u32, height: u32) -> Vec<Vec<u8>> {
         let mut next = vec![0u8; nw * nh * 4];
         for y in 0..nh {
             for x in 0..nw {
+                let texels = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| {
+                    let sx = (x * 2 + dx).min(w - 1);
+                    let sy = (y * 2 + dy).min(h - 1);
+                    (sy * w + sx) * 4
+                });
                 for c in 0..4 {
-                    let mut sum = 0u32;
-                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                        let sx = (x * 2 + dx).min(w - 1);
-                        let sy = (y * 2 + dy).min(h - 1);
-                        sum += u32::from(prev[(sy * w + sx) * 4 + c]);
-                    }
-                    next[(y * nw + x) * 4 + c] = ((sum + 2) / 4) as u8;
+                    let values = texels.map(|t| prev[t + c]);
+                    next[(y * nw + x) * 4 + c] = if srgb && c < 3 {
+                        encode(values.iter().map(|&v| decode[usize::from(v)]).sum::<f32>() / 4.0)
+                    } else {
+                        ((values.iter().map(|&v| u32::from(v)).sum::<u32>() + 2) / 4) as u8
+                    };
                 }
             }
         }
@@ -130,4 +152,29 @@ pub fn box_mips(rgba: Vec<u8>, width: u32, height: u32) -> Vec<Vec<u8>> {
         (w, h) = (nw, nh);
     }
     levels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Colour mips hold the mean light of the texels they cover; alpha and data their mean
+    /// value; a flat colour stays the colour it is at every level.
+    #[test]
+    fn colour_mips_average_light_and_data_mips_values() {
+        // Black and white texels, alpha 0 and 255.
+        let checker = [[0, 0, 0, 0], [255, 255, 255, 255]].concat().repeat(2);
+        let colour = box_mips(checker.clone(), 2, 2, true);
+        assert_eq!(colour[1], [188, 188, 188, 128]);
+        let data = box_mips(checker, 2, 2, false);
+        assert_eq!(data[1], [128, 128, 128, 128]);
+
+        for v in 0..=255u8 {
+            let flat = [v, v, v, v].repeat(4 * 2);
+            let levels = box_mips(flat, 4, 2, true);
+            assert_eq!(levels.len(), 3);
+            assert_eq!(levels[1], [v, v, v, v].repeat(2));
+            assert_eq!(levels[2], [v, v, v, v]);
+        }
+    }
 }

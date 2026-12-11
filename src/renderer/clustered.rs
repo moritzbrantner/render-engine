@@ -136,6 +136,9 @@ pub(super) struct ClusteredLights {
     pairs: Vec<(u32, u32)>,
     rows: Vec<u32>,
     list: Vec<u32>,
+    /// Whether the table on the GPU is the one of a frame without local lights (every cluster
+    /// empty), which the next such frame keeps.
+    empty: bool,
 }
 
 impl Renderer {
@@ -214,6 +217,7 @@ impl ClusteredLights {
             pairs: Vec::new(),
             rows: Vec::new(),
             list: Vec::new(),
+            empty: false,
         })
     }
 }
@@ -433,9 +437,28 @@ impl ClusteredLights {
             }
         }
 
+        let params = ClusterParams {
+            grid: UVec4::new(grid.x, grid.y, grid.z, 0),
+            factors: Vec4::new(
+                grid.x as f32 / width as f32,
+                grid.y as f32 / height as f32,
+                FIRST_SLICE_DEPTH,
+                log_factor,
+            ),
+        };
+        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
+        let all = lights.point_count + lights.spot_count;
+        // Without local lights every cluster is empty, as the table the last such frame wrote
+        // says: nothing to build or upload again (a daylit frame outdoors).
+        if all == 0 && self.empty && self.group.is_some() {
+            if let Some(diag) = &self.diagnostic {
+                queue.write_buffer(diag, 0, &[0u8; 8]);
+            }
+            return;
+        }
+
         let cluster_count = (grid.x * grid.y * grid.z) as usize;
         // The all-lights run comes first; an overflowing cluster points at it.
-        let all = lights.point_count + lights.spot_count;
         self.rows.clear();
         self.rows.resize(cluster_count * CLUSTER_ROW, 0);
         self.list.clear();
@@ -475,17 +498,8 @@ impl ClusteredLights {
         work.light_cluster_tests = tests;
         work.light_cluster_entries = self.pairs.len() as u64;
         work.cluster_overflows = overflows;
+        self.empty = all == 0;
 
-        let params = ClusterParams {
-            grid: UVec4::new(grid.x, grid.y, grid.z, 0),
-            factors: Vec4::new(
-                grid.x as f32 / width as f32,
-                grid.y as f32 / height as f32,
-                FIRST_SLICE_DEPTH,
-                log_factor,
-            ),
-        };
-        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         // Never empty: storage bindings need at least one element.
         let mut written = |buffer: &mut Growable, data: &[u32]| -> bool {
             let empty = [0u32];

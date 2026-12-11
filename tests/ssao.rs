@@ -266,6 +266,20 @@ fn targets_follow_the_render_size_and_report_their_memory() {
     render(&f, &mut viewport, &scene);
     assert_eq!(viewport.ambient_occlusion(), Some(settings));
     assert!(viewport.memory().ambient_occlusion_texture_bytes * 3 < at_full);
+
+    // A window dragged almost shut: a target too small for five levels of depth still draws.
+    viewport.resize(r, 12, 9);
+    for depth in [
+        AmbientOcclusionDepth::Prepass,
+        AmbientOcclusionDepth::MainPass,
+    ] {
+        let small = AmbientOcclusion { depth, ..settings };
+        viewport.set_ambient_occlusion(r, Some(small)).unwrap();
+        for _ in 0..2 {
+            let frame = render(&f, &mut viewport, &scene);
+            assert_eq!((frame.width, frame.height), (12, 9));
+        }
+    }
 }
 
 #[test]

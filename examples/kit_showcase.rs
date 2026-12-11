@@ -297,7 +297,7 @@ fn puff_texture(world: &mut World) -> TextureId {
         width: N,
         height: N,
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        levels: texture::box_mips(rgba, N, N),
+        levels: texture::box_mips(rgba, N, N, true),
         sampler: Sampler {
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,

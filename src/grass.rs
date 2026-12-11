@@ -210,6 +210,14 @@ impl GrassSpecies {
     pub(crate) fn cell(&self) -> f32 {
         1.0 / self.density.max(1e-3).sqrt()
     }
+
+    /// The tallest blade it can grow (m): its tallest in the tallest clump (#341) of the tallest
+    /// patch, at full coverage (`place`'s `scale`). What bounds a tile's blades for culling.
+    pub(crate) fn tallest(&self) -> f32 {
+        self.height[1].max(self.height[0])
+            * (1.0 + 0.4 * self.clumping.clamp(0.0, 1.0))
+            * (1.0 + 0.5 * self.variation.clamp(0.0, 1.0))
+    }
 }
 
 /// A square of ground the grass grows on: heights and the coverage of each species on a lattice
@@ -877,6 +885,27 @@ mod tests {
         assert_eq!(first_level(0.0), None);
     }
 
+    /// The culling bounds stand on `GrassSpecies::tallest`: no blade grows taller, and the tall
+    /// clumps (#341) do grow past `height[1]`, which the bounds once stopped at.
+    #[test]
+    fn no_blade_outgrows_its_species_tallest() {
+        let view = GrassView::HIGH;
+        let eye = Vec3::new(16.0, 1.7, 16.0);
+        for species in [
+            GrassSpecies::MEADOW,
+            GrassSpecies::SHORT,
+            GrassSpecies::TALL_DRY,
+        ] {
+            let mut ground = tile(Vec2::ZERO, 32.0, 1.0);
+            ground.coverage.fill([255, 0, 0, 0]);
+            let blades = place(&ground, &[species], &view, eye);
+            let highest = blades.iter().map(|b| b.height).fold(0.0, f32::max);
+            assert!(highest <= species.tallest(), "{highest} m");
+            assert!(highest > species.height[1], "{highest} m");
+            assert!(highest > 0.85 * species.tallest(), "{highest} m");
+        }
+    }
+
     #[test]
     fn tiles_do_not_change_the_blades() {
         let view = GrassView::HIGH;
@@ -1523,8 +1552,11 @@ impl GrassStore {
             + self.scatter.memory()
     }
 
-    /// The tallest blade of any species (m), for culling bounds.
+    /// The tallest blade any species can grow (m), for culling bounds.
     pub fn tallest(&self) -> f32 {
-        self.species.iter().map(|s| s.height[1]).fold(0.0, f32::max)
+        self.species
+            .iter()
+            .map(GrassSpecies::tallest)
+            .fold(0.0, f32::max)
     }
 }

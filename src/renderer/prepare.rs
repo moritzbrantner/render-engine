@@ -79,6 +79,13 @@ impl Renderer {
         if replace_directional {
             viewport.staggered.reset();
         }
+        // A frame prepared but never encoded drew no map: its fits describe none.
+        if !viewport
+            .shadows_drawn
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            viewport.staggered.not_drawn();
+        }
         let frame_cascades = match shadows {
             Some((sun, cfg)) => viewport.staggered.update(
                 &cfg,
@@ -1431,13 +1438,10 @@ fn write_instances(
     // skins' palettes then after this frame's in the joint buffer.
     if let Some(t) = &mut viewport.taa {
         let moved = viewport.retained.take_moves();
-        let listed: Vec<Option<Mat4>> = instances
-            .iter()
-            .map(|i| {
-                i.previous_world_from_local
-                    .map(|m| world.mesh(i.mesh).compact.map_or(m, |q| m * q))
-            })
-            .collect();
+        let listed = instances.iter().map(|i| {
+            i.previous_world_from_local
+                .map(|m| world.mesh(i.mesh).compact.map_or(m, |q| m * q))
+        });
         let previous_joints = joints.len() as u32;
         if t.write_previous(
             device,
@@ -1445,10 +1449,10 @@ fn write_instances(
             viewport.instance_rows,
             &moved,
             first_listed,
-            &listed,
+            listed,
             &skin_offsets,
             &mut joints,
-            |skin| world.skin(skin).to_vec(),
+            |skin| world.skin(skin),
         ) {
             viewport.frame_group = None;
         }

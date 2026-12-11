@@ -581,7 +581,8 @@ frame.present();
     for nor drawn (`work().cascades_kept`, and `views` is that much lower). A staggered cascade
     is fitted with a margin of 5 % of its diameter in whole metres and redrawn early when the
     view slice no longer fits inside it with 8 texels to spare, when the sun turns by more than
-    half a degree, or when the settings, the map size or the world change.
+    half a degree, or when the settings, the map size or the world change. A frame prepared but
+    never encoded drew no map: the cascades it was to redraw are redrawn by the next frame.
 
   Both change the image only where they are meant to: the smallest shadows of a far cascade,
   and the exact texel grid of a staggered cascade.
@@ -798,7 +799,7 @@ shadowed point or spot lights and `C` grid cells over the static retained instan
 | Mutation, removal, mesh bounds, camera cut | Nothing culled is kept between frames, so each shows in the next `prepare`, for retained and listed instances alike. |
 | `prepare` with `SunShadows::min_caster_texels` or `cascade_update_intervals` (opt-in, #184) | The size limit adds no test: an instance inside a cascade but too small there is counted in `shadow_size_culled` and left out of `shadow_visible`, the draws and the triangles. A kept cascade is not a view that frame: `views` is lower by `cascades_kept`, its tests are not made, and nothing of it is drawn. |
 | `prepare` with `Culling::GpuIndirect` (opt-in) | The CPU tests only blended and skinned instances; the rest cost `gpu_bounds_tests` (`N · V`) on the GPU, with no sphere tests on the CPU. `visible` and `shadow_visible` count CPU-culled instances only (`read_gpu_culled` has the rest). One indirect draw per eligible run and view, emptied by culling or not. Upload drops the visible indices and adds the group and view tables and the indirect arguments. |
-| `prepare` with `LightAssignment::Clustered` (the default) | The instance work above, plus one assignment pass over the lights each frame, whatever changed: `light_cluster_tests` box tests over the clusters each light's bounds reach, `light_cluster_entries` list entries, `cluster_overflows` clusters past the limit. Upload adds the cluster table (12 bytes per cluster) and the index list (4 bytes per entry plus the all-lights run). The counters are zero with `LightAssignment::PerFragment`. |
+| `prepare` with `LightAssignment::Clustered` (the default) | The instance work above, plus one assignment pass over the lights each frame, whatever changed: `light_cluster_tests` box tests over the clusters each light's bounds reach, `light_cluster_entries` list entries, `cluster_overflows` clusters past the limit. Upload adds the cluster table (12 bytes per cluster) and the index list (4 bytes per entry plus the all-lights run); a frame without local lights that follows one keeps the table of empty clusters and uploads neither. The counters are zero with `LightAssignment::PerFragment`. |
 
 Listed instances are culled `O(N_l · V)`; the static retained ones by a one-level grid (#183),
 `O(C · V)` plus the instances of the cells a view straddles and those it keeps. The grid and the
@@ -2062,8 +2063,9 @@ no shadows. `grass::scatter` is the CPU reference of the placement.
 `GrassView::scatter_density` keeps a share of the plants everywhere (1, 0.7 and 0.45 in `HIGH`,
 `MEDIUM`, `LOW`) and `GrassView::max_scatter` caps the instances a frame (a placement's parts, 128
 bytes each): over it the plants thin evenly, as the blades do over `max_blades`, steady from frame
-to frame. `Renderer::read_grass_scatter` reads back the instances, the share kept and each draw
-list's count (`ScatterCounts`). No `INDIRECT_FIRST_INSTANCE` is needed: each list draws with a
+to frame (the frame that finds the share places its plants twice, `ScatterCounts::placed_again`;
+the frames after keep it and place once). `Renderer::read_grass_scatter` reads back the
+instances, the share kept and each draw list's count (`ScatterCounts`). No `INDIRECT_FIRST_INSTANCE` is needed: each list draws with a
 frame group of its own. On WebGL 2 three-lighting's `GrassField` scatters the same plants (#369,
 below; `grassScatterSupport`).
 
@@ -2471,7 +2473,8 @@ What it reads, so a consumer no longer does:
   tangents gets MikkTSpace ones, with glTF's bitangent sign as Bevy's (#355). Skins and morph
   targets are not read.
 - **Textures** (`texture::decode`): KTX2 (Basis Universal, ETC1S or UASTC) with the kit's own mip
-  chain, transcoded to RGBA8 or BC7; PNG box-filtered into a mip chain.
+  chain, transcoded to RGBA8 or BC7; PNG box-filtered into a mip chain (`texture::box_mips`:
+  colour averaged as light, data and alpha as values).
 - **Levels** (`lod::LodChain` from `Kit::lod_chain`): `lodChain` (`kit-lod-chain-v1`: tiers,
   silhouettes), else the older `lods`, with the descriptor's `lodPolicy` (tier scales and
   resolutions, 60° reference), each level's baked variant (`lodBake.levels`, else

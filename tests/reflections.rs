@@ -192,6 +192,13 @@ fn a_wall_on_the_bank_is_mirrored_with_waters_reflectance() {
             "channel {k}: reflected {got:?}, analytical {want:?}"
         );
     }
+    // Setting the settings it has (a quality profile applied every frame) builds nothing anew.
+    viewport.set_water_reflections(gpu.renderer(), Some(WaterReflections::default()));
+    let again = gpu
+        .render(&mut viewport, &world, &look, &instances)
+        .unwrap();
+    assert_eq!(viewport.work().allocations, 0);
+    assert!(again.rgba == seen.rgba);
     // Without reflections the water is black here (no environment).
     let mut off = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
     let dark = gpu.render(&mut off, &world, &look, &instances).unwrap();

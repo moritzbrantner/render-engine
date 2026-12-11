@@ -220,8 +220,13 @@ pub(super) struct TemporalState {
     moved: Vec<u32>,
     /// Each skin's palette as the frame before drew it.
     palettes: HashMap<SkinId, Vec<Mat4>>,
-    /// The listed rows written last frame (first and end).
+    /// The rows the list wrote last frame (first and end; empty when none of it moved).
     listed_rows: (u32, u32),
+    /// Scratch of `write_previous`, kept between frames: the retained rows it edits, the run
+    /// it uploads and the map the palettes move through.
+    edits: Vec<(u32, Mat4)>,
+    run: Vec<Mat4>,
+    spare_palettes: HashMap<SkinId, Vec<Mat4>>,
     /// The world (its id) the frame before drew (#398).
     world: Option<u64>,
     /// Whether the frame last prepared was encoded (#398; set by `encode`, which reads the
@@ -263,6 +268,9 @@ impl TemporalState {
             moved: Vec::new(),
             palettes: HashMap::new(),
             listed_rows: (0, 0),
+            edits: Vec::new(),
+            run: Vec::new(),
+            spare_palettes: HashMap::new(),
             world: None,
             encoded: AtomicBool::new(false),
             uniform: uniform("taa", std::mem::size_of::<TaaUniform>() as u64),
@@ -340,82 +348,111 @@ impl TemporalState {
     /// of its skins at their `offsets` from its end (`motion.wgsl` reads them from the frame
     /// uniform's `previous_eye.w` on), `palette` giving a skin's matrices now. A skin is known
     /// by its generational handle, so a new skin in a removed one's slot starts still (#398).
-    /// Rows written last frame that are retained rows now and did not move (a moved row's
-    /// next frame, the listed rows the retained ones grew over) are zeroed; on a frame that
-    /// starts over nothing moves. Returns whether the rows' buffer was replaced (the frame
-    /// group binds it).
+    ///
+    /// A row holds a matrix only for the frame it moved in: the retained rows that moved last
+    /// frame and the rows the list wrote then are zeroed unless this frame writes them again,
+    /// wherever this frame's rows lie (a shorter list's last rows too, which retained rows may
+    /// take later). The rows upload in runs, as the instances' own do. On a frame that starts
+    /// over nothing moves. Returns whether the rows' buffer was replaced (the frame group binds
+    /// it).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn write_previous(
+    pub(super) fn write_previous<'a>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         rows: u32,
         moved: &[(u32, Mat4)],
         first_listed: u32,
-        listed: &[Option<Mat4>],
+        listed: impl ExactSizeIterator<Item = Option<Mat4>> + Clone,
         offsets: &HashMap<SkinId, u32>,
         joints: &mut Vec<Mat4>,
-        palette: impl Fn(SkinId) -> Vec<Mat4>,
+        palette: impl Fn(SkinId) -> &'a [Mat4],
     ) -> bool {
         const ROW: u64 = 64;
+        /// Rows between two written ones that one write bridges (zeros, as they hold).
+        const MERGE_GAP: u32 = 16;
         let replaced = self
             .previous_rows
             .reserve(device, u64::from(rows.max(1)) * ROW);
         let buffer = &self.previous_rows.buffer;
-        let zero = [0u8; ROW as usize];
+        let write = |first: u32, rows: &[Mat4]| {
+            queue.write_buffer(buffer, u64::from(first) * ROW, bytemuck::cast_slice(rows));
+        };
         let still = self.reset;
+        let run = &mut self.run;
+
+        // The list's rows: written whole where an instance of it moved, else left empty.
+        let now = if !still && listed.clone().any(|m| m.is_some()) {
+            (first_listed, first_listed + listed.len() as u32)
+        } else {
+            (first_listed, first_listed)
+        };
         if !replaced {
-            // Rows written last frame stood still since; those that moved again are written
-            // over below (the queue keeps the writes' order).
-            for &slot in &self.moved {
-                if slot < first_listed {
-                    queue.write_buffer(buffer, u64::from(slot) * ROW, &zero);
+            // What the list wrote last frame and does not write over now.
+            let (start, end) = self.listed_rows;
+            for (from, to) in [(start, end.min(now.0)), (start.max(now.1), end)] {
+                if from < to {
+                    run.clear();
+                    run.resize((to - from) as usize, Mat4::ZERO);
+                    write(from, run);
                 }
             }
-            // Listed rows last frame that the retained rows grew over.
-            let (start, end) = self.listed_rows;
-            let end = end.min(first_listed);
-            if start < end {
-                let bytes = vec![0u8; ((end - start) as u64 * ROW) as usize];
-                queue.write_buffer(buffer, u64::from(start) * ROW, &bytes);
-            }
+        }
+        self.listed_rows = now;
+
+        // The retained rows: those that moved last frame stand still now unless they move on.
+        // No other retained row holds a matrix, so a run's gaps are zeros.
+        let edits = &mut self.edits;
+        edits.clear();
+        if !replaced {
+            edits.extend(self.moved.iter().map(|&slot| (slot, Mat4::ZERO)));
         }
         self.moved.clear();
         if !still {
-            for &(slot, before) in moved {
-                queue.write_buffer(buffer, u64::from(slot) * ROW, bytemuck::bytes_of(&before));
-                self.moved.push(slot);
+            edits.extend_from_slice(moved);
+            self.moved.extend(moved.iter().map(|&(slot, _)| slot));
+        }
+        // Stable: a slot's matrix after its zero.
+        edits.sort_by_key(|&(slot, _)| slot);
+        let mut next = 0;
+        while next < edits.len() {
+            let first = edits[next].0;
+            let mut last = first;
+            run.clear();
+            while let Some(&(slot, matrix)) = edits.get(next).filter(|e| e.0 <= last + MERGE_GAP) {
+                run.resize((slot - first) as usize + 1, Mat4::ZERO);
+                run[(slot - first) as usize] = matrix;
+                last = slot;
+                next += 1;
             }
+            write(first, run);
         }
-        if !listed.is_empty() {
-            let data: Vec<Mat4> = listed
-                .iter()
-                .map(|m| m.filter(|_| !still).unwrap_or(Mat4::ZERO))
-                .collect();
-            queue.write_buffer(
-                buffer,
-                u64::from(first_listed) * ROW,
-                bytemuck::cast_slice(&data),
-            );
+
+        if now.0 < now.1 {
+            run.clear();
+            run.extend(listed.map(|m| m.unwrap_or(Mat4::ZERO)));
+            write(first_listed, run);
         }
-        self.listed_rows = (first_listed, first_listed + listed.len() as u32);
 
         let base = joints.len();
         joints.extend_from_within(..);
-        let mut palettes = HashMap::with_capacity(offsets.len());
+        // Each skin's palette now, kept for the next frame in the vector that held the frame
+        // before's; the skins not drawn this frame are forgotten.
+        let mut kept = std::mem::take(&mut self.spare_palettes);
         for (&skin, &offset) in offsets {
             let now = palette(skin);
-            // Cleared when the frame starts over (`begin_frame`).
-            let before = self.palettes.get(&skin).unwrap_or(&now);
             let at = base + offset as usize;
+            // Cleared when the frame starts over (`begin_frame`).
+            let mut before = self.palettes.remove(&skin).unwrap_or_default();
             if before.len() == now.len() {
-                joints[at..at + now.len()].copy_from_slice(before);
-            } else {
-                joints[at..at + now.len()].copy_from_slice(&now);
+                joints[at..at + now.len()].copy_from_slice(&before);
             }
-            palettes.insert(skin, now);
+            before.clear();
+            before.extend_from_slice(now);
+            kept.insert(skin, before);
         }
-        self.palettes = palettes;
+        self.palettes.clear();
+        self.spare_palettes = std::mem::replace(&mut self.palettes, kept);
         replaced
     }
 
@@ -1507,5 +1544,77 @@ mod identity_tests {
         world.add_instance(instance(c.quad, c.material, facing(B)));
         gpu.render(&mut v, &world, &s, &[]).unwrap();
         still(&gpu, &v, "a retained instance in a listed row");
+    }
+
+    /// Nor do rows the list left a frame earlier: a shorter list forgets its last rows, which
+    /// retained instances added later must find empty.
+    #[test]
+    fn rows_a_shorter_list_left_start_still() {
+        let Some((gpu, mut world, c)) = setup() else {
+            return;
+        };
+        let s = scene(EYE, 0.0);
+        let mut v = viewport(&gpu);
+        let listed = Instance {
+            previous_world_from_local: Some(facing(A)),
+            ..instance(c.quad, c.material, facing(B))
+        };
+        gpu.render(
+            &mut v,
+            &world,
+            &s,
+            &[instance(c.quad, c.material, facing(A))],
+        )
+        .unwrap();
+        gpu.render(&mut v, &world, &s, &[listed]).unwrap();
+        moved(&gpu, &v, expected(A, B, EYE, EYE), "the listed instance");
+        // A frame without it, then a retained instance in the row it had.
+        gpu.render(&mut v, &world, &s, &[]).unwrap();
+        world.add_instance(instance(c.quad, c.material, facing(B)));
+        gpu.render(&mut v, &world, &s, &[]).unwrap();
+        still(
+            &gpu,
+            &v,
+            "a retained instance in a row listed two frames ago",
+        );
+    }
+
+    /// Moved rows upload in runs that bridge the rows between them: each row still gets its own
+    /// matrix, the bridged ones none, and all are empty again the frame after.
+    #[test]
+    fn rows_moved_together_keep_their_own_motion() {
+        let Some((gpu, mut world, c)) = setup() else {
+            return;
+        };
+        let s = scene(EYE, 0.0);
+        let mut v = viewport(&gpu);
+        // Quads out of view in the slots around the one at the centre (slot 20).
+        let aside = |k: u32| facing(Vec3::new(40.0 + k as f32, 0.0, 0.0));
+        let mut add = |k: u32| world.add_instance(instance(c.quad, c.material, aside(k)));
+        let mut others: Vec<_> = (0..20).map(&mut add).collect();
+        let centre = world.add_instance(instance(c.quad, c.material, facing(A)));
+        let mut add = |k: u32| world.add_instance(instance(c.quad, c.material, aside(k)));
+        others.extend((20..40).map(&mut add));
+        gpu.render(&mut v, &world, &s, &[]).unwrap();
+        gpu.render(&mut v, &world, &s, &[]).unwrap();
+        still(&gpu, &v, "before any move");
+
+        // The centre quad and two others move: one run over the rows between them.
+        let shift = Mat4::from_translation(Vec3::Y * 3.0);
+        for k in [12, 27] {
+            let moved = instance(c.quad, c.material, shift * aside(k));
+            world.set_instance(others[k as usize], moved);
+        }
+        world.set_instance(centre, instance(c.quad, c.material, facing(B)));
+        gpu.render(&mut v, &world, &s, &[]).unwrap();
+        moved(&gpu, &v, expected(A, B, EYE, EYE), "the centre quad");
+        // Others move on, the centre quad rests in the row their run bridges.
+        for k in [12, 27] {
+            world.set_instance(others[k as usize], instance(c.quad, c.material, aside(k)));
+        }
+        gpu.render(&mut v, &world, &s, &[]).unwrap();
+        still(&gpu, &v, "at rest between rows that move");
+        gpu.render(&mut v, &world, &s, &[]).unwrap();
+        still(&gpu, &v, "at rest");
     }
 }

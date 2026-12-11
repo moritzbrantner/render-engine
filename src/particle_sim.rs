@@ -18,7 +18,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicUsize, Ordering},
 };
 
 #[repr(C)]
@@ -412,21 +412,33 @@ impl Buffers {
 }
 
 /// Uploads into the pool's buffers, recorded into the encoder: [`Uploads::write`] queues bytes for
-/// a target range, and [`Uploads::flush`] puts them in one staging buffer with
+/// a target range, and [`Uploads::flush`] puts them in a staging buffer with
 /// `Queue::write_buffer` and records copies into the targets, so they land in order with the
-/// encoder's other commands. A staging buffer is reused once the work of the encoder that copied
-/// from it is done. Unlike `wgpu::util::StagingBelt` nothing is mapped: on the WebGPU backend the
-/// belt creates its chunks `mappedAtCreation` and old ones are only freed by the JS garbage
-/// collector, which ran SwiftShader out of mappable memory after about 200 frames (#108).
+/// encoder's other commands. Flushes share a staging buffer, each taking the next bytes of it
+/// (an emitter fed each frame, `set_particles`, flushes on its own, as every step does); its
+/// bytes are taken again once the work of every encoder that copied from it is done. Unlike
+/// `wgpu::util::StagingBelt` nothing is mapped: on the WebGPU backend the belt creates its
+/// chunks `mappedAtCreation` and old ones are only freed by the JS garbage collector, which ran
+/// SwiftShader out of mappable memory after about 200 frames (#108).
 struct Uploads {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    /// Staging buffers, each with whether the GPU is done with it.
-    staging: Vec<(wgpu::Buffer, Arc<AtomicBool>)>,
+    staging: Vec<Staging>,
     bytes: Vec<u8>,
     /// `(target, target offset, staging offset, size)`.
     copies: Vec<(wgpu::Buffer, u64, u64, u64)>,
 }
+
+/// A staging buffer: the bytes of it flushes have taken, and the encoders that copy from it and
+/// whose work is not done yet.
+struct Staging {
+    buffer: wgpu::Buffer,
+    used: u64,
+    pending: Arc<AtomicUsize>,
+}
+
+/// A staging buffer's least size.
+const STAGING_BYTES: u64 = 1 << 16;
 
 impl Uploads {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
@@ -456,46 +468,52 @@ impl Uploads {
             return;
         }
         let size = self.bytes.len() as u64;
-        let free = self
-            .staging
-            .iter()
-            .position(|(_, free)| free.load(Ordering::Acquire));
+        // A buffer no encoder still copies from starts over.
+        for s in &mut self.staging {
+            if s.pending.load(Ordering::Acquire) == 0 {
+                s.used = 0;
+            }
+        }
         let fits = self
             .staging
             .iter()
-            .position(|(b, free)| free.load(Ordering::Acquire) && b.size() >= size);
-        let i = match (fits, free) {
-            (Some(i), _) => i,
-            (None, free) => {
-                let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            .position(|s| s.buffer.size() - s.used >= size);
+        let i = fits.unwrap_or_else(|| {
+            let entry = Staging {
+                buffer: self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("particle uploads"),
-                    size: size.next_power_of_two().max(1 << 16),
+                    size: size.next_power_of_two().max(STAGING_BYTES),
                     usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
-                });
-                let entry = (buffer, Arc::new(AtomicBool::new(true)));
-                // A free buffer too small for this upload is replaced, not kept beside it.
-                match free {
-                    Some(i) => {
-                        self.staging[i] = entry;
-                        i
-                    }
-                    None => {
-                        self.staging.push(entry);
-                        self.staging.len() - 1
-                    }
+                }),
+                used: 0,
+                pending: Arc::new(AtomicUsize::new(0)),
+            };
+            // An idle buffer too small for this upload is replaced, not kept beside it.
+            match self.staging.iter().position(|s| s.used == 0) {
+                Some(i) => {
+                    self.staging[i] = entry;
+                    i
+                }
+                None => {
+                    self.staging.push(entry);
+                    self.staging.len() - 1
                 }
             }
-        };
-        let (buffer, free) = &self.staging[i];
-        free.store(false, Ordering::Release);
-        self.queue.write_buffer(buffer, 0, &self.bytes);
+        });
+        let s = &mut self.staging[i];
+        let base = s.used;
+        s.used += size;
+        s.pending.fetch_add(1, Ordering::AcqRel);
+        self.queue.write_buffer(&s.buffer, base, &self.bytes);
         for (target, offset, at, len) in self.copies.drain(..) {
-            encoder.copy_buffer_to_buffer(buffer, at, &target, offset, len);
+            encoder.copy_buffer_to_buffer(&s.buffer, base + at, &target, offset, len);
         }
         self.bytes.clear();
-        let free = free.clone();
-        encoder.on_submitted_work_done(move || free.store(true, Ordering::Release));
+        let pending = s.pending.clone();
+        encoder.on_submitted_work_done(move || {
+            pending.fetch_sub(1, Ordering::AcqRel);
+        });
     }
 }
 
@@ -727,8 +745,12 @@ impl ParticlePool {
         let mut total_spawn = 0;
         for (id, e) in &mut emitters {
             let (spawn, seed) = e.tick(dt, cosmetic_scale);
+            // The init pass drops the rows at and past the capacity: they are not dispatched
+            // either, so a huge burst or a long step's spawns stay within a dispatch's reach.
+            let capacity = e.desc.capacity;
             let mut row_offset = 0;
             for (count, transform) in std::mem::take(&mut e.bursts) {
+                let count = count.min(capacity - row_offset);
                 let mut s = emitter_step(*id, e, count, total_spawn, seed);
                 s.world_from_emitter = transform;
                 s.row_offset = row_offset;
@@ -736,6 +758,7 @@ impl ParticlePool {
                 total_spawn += count;
                 row_offset += count;
             }
+            let spawn = spawn.min(capacity - row_offset);
             let mut s = emitter_step(*id, e, spawn, total_spawn, seed);
             s.row_offset = row_offset;
             steps.push(s);
@@ -801,5 +824,57 @@ impl ParticlePool {
         let words: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
         // `Counters::alive` is the fifth word of each.
         words.as_chunks::<8>().0.iter().map(|c| c[4]).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The flushes of a frame share a staging buffer, each with its own bytes of it, and the
+    /// frames after take those bytes again: feeding many emitters holds one buffer, not one
+    /// each.
+    #[test]
+    fn flushes_share_a_staging_buffer_and_take_its_bytes_again() {
+        let gpu = crate::headless::Headless::new().expect("a wgpu adapter");
+        let (device, queue) = (gpu.renderer().device(), gpu.renderer().queue());
+        let target = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let mut uploads = Uploads::new(device, queue);
+        for frame in 0..4u32 {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            for k in 0..16u32 {
+                let word = frame * 100 + k;
+                uploads.write(&target, u64::from(k) * 4, &word.to_le_bytes());
+                uploads.flush(&mut encoder);
+            }
+            queue.submit([encoder.finish()]);
+            let bytes = pollster::block_on(crate::readback::read_buffer(
+                device, queue, &target, 64, "test",
+            ))
+            .expect("read back");
+            let words: &[u32] = bytemuck::cast_slice(&bytes);
+            let written: Vec<u32> = (0..16).map(|k| frame * 100 + k).collect();
+            assert_eq!(words, written, "frame {frame}");
+            assert_eq!(uploads.staging.len(), 1, "frame {frame}");
+            assert_eq!(uploads.staging[0].used, 64, "frame {frame}");
+        }
+        // An upload larger than the buffer takes a larger one in its place once it is idle.
+        let large = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 2 * STAGING_BYTES,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        uploads.write(&large, 0, &vec![7u8; 2 * STAGING_BYTES as usize]);
+        uploads.flush(&mut encoder);
+        queue.submit([encoder.finish()]);
+        assert_eq!(uploads.staging.len(), 1);
+        assert_eq!(uploads.staging[0].buffer.size(), 2 * STAGING_BYTES);
     }
 }

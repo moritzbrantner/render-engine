@@ -7,10 +7,11 @@
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
     headless::Headless,
-    material::{AlphaMode, StandardMaterial},
+    material::{AlphaMode, Sampler, StandardMaterial, TextureData, UvChannel},
     mesh::{MeshData, Shape},
     renderer::{Culling, PrepareWork, Viewport},
     scene::*,
+    wgpu,
     world::{Instance, InstanceId, MaterialId, MeshId, SkinId, World},
 };
 
@@ -338,4 +339,67 @@ fn a_viewport_follows_the_world_it_is_given() {
     renderer.prepare(&mut p.viewport, &p.retained, &scene, &[]);
     assert_eq!(p.viewport.work().instance_writes, all.len() as u32);
     p.compare("back", &scene, &all, &[]);
+}
+
+/// `set_mesh` may change a mesh's vertex streams under its retained instances (a second UV set
+/// comes or goes): their draws take the new streams' pipelines, as the listed path's do.
+#[test]
+fn retained_draws_follow_a_mesh_whose_vertex_streams_change() {
+    let mut p = Pair::new();
+    let scene = scene();
+    // Two crates textured through the second UV set, which only one of them starts with.
+    let mut plain = MeshData::shape(Shape::Cuboid(Vec3::splat(2.0)));
+    plain.uvs = plain
+        .positions
+        .iter()
+        .map(|p| Vec2::new(p.x, p.z) * 0.5 + 0.5)
+        .collect();
+    let mut second_set = plain.clone();
+    second_set.uvs_1 = second_set.uvs.iter().map(|uv| *uv * 0.25).collect();
+    let checker = TextureData {
+        width: 2,
+        height: 2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        levels: vec![[[255, 40, 40, 255], [40, 40, 255, 255]].concat().repeat(2)],
+        sampler: Sampler {
+            mag_filter: wgpu::FilterMode::Nearest,
+            ..Sampler::default()
+        },
+    };
+    let mut crates = [None; 2];
+    for (k, world) in [&mut p.listed, &mut p.retained].into_iter().enumerate() {
+        let texture = world.add_texture(&checker);
+        let material = world.add_material(&StandardMaterial {
+            base_color_texture: Some(texture),
+            base_color_channel: UvChannel::Uv1,
+            ..StandardMaterial::default()
+        });
+        let meshes = [world.add_mesh(&plain), world.add_mesh(&second_set)];
+        assert!(k == 0 || crates[0] == Some((material, meshes)));
+        crates[k] = Some((material, meshes));
+    }
+    let (material, meshes) = crates[0].expect("built");
+    let mut all = instances(&p.content);
+    for (k, mesh) in meshes.into_iter().enumerate() {
+        all.push(Instance {
+            mesh,
+            material,
+            world_from_local: Mat4::from_translation(Vec3::new(k as f32 * 4.0 - 2.0, 3.0, 10.0)),
+            ..all[0]
+        });
+    }
+    for i in &all {
+        p.retained.add_instance(*i);
+    }
+    p.compare("as built", &scene, &all, &[]);
+    for (label, streams) in [
+        ("swapped", [&second_set, &plain]),
+        ("back", [&plain, &second_set]),
+    ] {
+        for world in [&mut p.listed, &mut p.retained] {
+            world.set_mesh(meshes[0], streams[0]);
+            world.set_mesh(meshes[1], streams[1]);
+        }
+        p.compare(label, &scene, &all, &[]);
+    }
 }

@@ -236,3 +236,49 @@ test.skipIf(!browser)('motion vectors, convergence and an unchanged frame withou
   // Turned off, the frame is the one before it was on.
   expect(r.offIdentical).toBe(true);
 }, 180_000);
+
+test('an object the frame before did not draw starts still (render-engine #398)', async () => {
+  const { TemporalPass } = await import('./dist/taa.js');
+  const { InstancedMesh, Matrix4, Mesh, Vector4 } = await import('three');
+  const pass = new TemporalPass(TAA_DEFAULT);
+  const uniforms = {
+    taaPreviousModel: { value: new Matrix4() },
+    taaPreviousFlags: { value: new Vector4() },
+    taaPreviousInstances: { value: null },
+    taaPreviousBones: { value: null },
+  };
+  const material = {};
+  const mesh = new Mesh();
+  const instances = new InstancedMesh(undefined, undefined, 2);
+  const place = (x) => {
+    mesh.position.set(x, 0, 0);
+    mesh.updateMatrixWorld();
+    instances.setMatrixAt(1, new Matrix4().makeTranslation(x, 0, 0));
+    instances.instanceMatrix.needsUpdate = true;
+  };
+  const draw = () => {
+    pass.motion(mesh, material, uniforms);
+    const model = uniforms.taaPreviousModel.value.elements[12];
+    pass.motion(instances, material, uniforms);
+    const moved = uniforms.taaPreviousFlags.value.x;
+    const instance = uniforms.taaPreviousInstances.value.image.data[16 + 12];
+    pass.end([mesh, instances]);
+    return { model, moved, instance };
+  };
+  place(1);
+  expect(draw()).toEqual({ model: 1, moved: 0, instance: 1 });
+  // Drawn frame after frame, each sees where the frame before drew it.
+  place(2);
+  expect(draw()).toEqual({ model: 1, moved: 1, instance: 1 });
+  place(3);
+  expect(draw()).toEqual({ model: 2, moved: 1, instance: 2 });
+  // Two frames hidden (pooled, culled) while it moves on, then shown: no frame before to move from.
+  place(7);
+  pass.end([]);
+  pass.end([]);
+  place(9);
+  expect(draw()).toEqual({ model: 9, moved: 0, instance: 9 });
+  place(10);
+  expect(draw()).toEqual({ model: 9, moved: 1, instance: 9 });
+  pass.dispose();
+});

@@ -35,6 +35,10 @@ pub struct ScatterCounts {
     pub share: f32,
     /// Instances per draw list (species by species, level by level, part by part).
     pub lists: Vec<u32>,
+    /// Whether the frame placed its plants twice: it ran out of room and thinned (or thinned
+    /// otherwise than the frame before). A view that holds still does so once, then keeps its
+    /// share.
+    pub placed_again: bool,
 }
 
 /// One instance row read back (for tests): its list, model matrix, tint and fade.
@@ -499,6 +503,7 @@ impl Renderer {
             lists: (0..s.draws.len())
                 .map(|k| words[base + 5 * k + 1])
                 .collect(),
+            placed_again: words[0] != 0,
         })
     }
 

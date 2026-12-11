@@ -127,8 +127,10 @@ work stays proportional to the rows that changed.
   camera's own motion and the wind between two times each match Bevy's formula, and each is 0 the
   frame it stands still. `renderer::taa::identity_tests` read them for a retained slot reused
   before the next frame, a skin slot reused with as many joints, another world with colliding
-  handles, a camera cut, a frame not encoded and retained rows over the frame before's listed
-  ones: each starts still, and moves after it follow the instance frame after frame.
+  handles, a camera cut, a frame not encoded and retained rows over rows the list wrote the frame
+  before or earlier (a shorter list forgets its last rows): each starts still, and moves after it
+  follow the instance frame after frame, each row with its own matrix where rows that move
+  together upload in one run.
 - The grass's placement keeps the CPU reference's blades with the bend refactored for the previous
   tilt (`tests/grass.rs`).
 
