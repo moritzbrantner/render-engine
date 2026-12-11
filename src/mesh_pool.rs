@@ -7,9 +7,9 @@
 //! over on the GPU, up to a limit; a kind whose slabs are all full opens another. Only a mesh too
 //! large for a slab gets one of its own.
 
+use crate::free_ranges::FreeRanges;
 use crate::world::{SkinVertex, SurfaceVertex};
 use glam::Vec3;
-use std::ops::Range;
 use wgpu::util::DeviceExt;
 
 /// Where a mesh lives: its slab, and its first vertex and index there.
@@ -110,8 +110,8 @@ pub(crate) struct Slab {
     shared: bool,
     vertex_capacity: u32,
     index_capacity: u32,
-    free_vertices: Free,
-    free_indices: Free,
+    free_vertices: FreeRanges,
+    free_indices: FreeRanges,
 }
 
 const POSITION: u64 = size_of::<Vec3>() as u64;
@@ -183,8 +183,8 @@ impl Slab {
             shared,
             vertex_capacity: vertices,
             index_capacity: indices,
-            free_vertices: Free(std::iter::once(0..vertices).collect()),
-            free_indices: Free(std::iter::once(0..indices).collect()),
+            free_vertices: FreeRanges::new(vertices),
+            free_indices: FreeRanges::new(indices),
         }
     }
 }
@@ -202,40 +202,6 @@ impl Slab {
             base_vertex,
             first_index,
         })
-    }
-}
-
-/// Free ranges, sorted and never touching.
-struct Free(Vec<Range<u32>>);
-
-impl Free {
-    /// The first free range that fits `len`, taken from its start.
-    fn take(&mut self, len: u32) -> Option<u32> {
-        if len == 0 {
-            return Some(0);
-        }
-        let i = self.0.iter().position(|r| r.len() as u32 >= len)?;
-        let start = self.0[i].start;
-        self.0[i].start += len;
-        if self.0[i].is_empty() {
-            self.0.remove(i);
-        }
-        Some(start)
-    }
-
-    fn give(&mut self, range: Range<u32>) {
-        if range.is_empty() {
-            return;
-        }
-        let i = self.0.partition_point(|r| r.start < range.start);
-        self.0.insert(i, range);
-        // Join it with its neighbours where they touch.
-        if i + 1 < self.0.len() && self.0[i].end == self.0[i + 1].start {
-            self.0[i].end = self.0.remove(i + 1).end;
-        }
-        if i > 0 && self.0[i - 1].end == self.0[i].start {
-            self.0[i - 1].end = self.0.remove(i).end;
-        }
     }
 }
 
@@ -521,23 +487,6 @@ fn grow(capacity: u32, need: u32, max: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn free_ranges_are_taken_first_fit_and_joined_when_given_back() {
-        let mut free = Free(std::iter::once(0..100).collect());
-        assert_eq!(free.take(10), Some(0));
-        assert_eq!(free.take(20), Some(10));
-        assert_eq!(free.take(30), Some(30));
-        assert_eq!(free.0, vec![60..100]);
-        free.give(10..30);
-        assert_eq!(free.take(50), None);
-        assert_eq!(free.take(15), Some(10));
-        free.give(0..10);
-        free.give(30..60);
-        assert_eq!(free.0, vec![0..10, 25..100]);
-        free.give(10..25);
-        assert_eq!(free.0, vec![0..100]);
-    }
 
     #[test]
     fn growth_doubles_up_to_the_limit() {

@@ -886,6 +886,8 @@ pub struct WorldWork {
     pub mesh_buffer_growths: u64,
     /// Emitter and burst rows uploaded by particle simulation steps.
     pub particle_step_rows: u64,
+    /// Free slot ranges examined while placing new or resized particle emitters.
+    pub particle_allocation_probes: u64,
     /// Content upload bytes, excluding the particle simulation.
     pub upload_bytes: u64,
 }
@@ -896,6 +898,8 @@ impl std::ops::Sub for WorldWork {
     fn sub(self, earlier: Self) -> Self {
         Self {
             particle_step_rows: self.particle_step_rows - earlier.particle_step_rows,
+            particle_allocation_probes: self.particle_allocation_probes
+                - earlier.particle_allocation_probes,
             mesh_builds: self.mesh_builds - earlier.mesh_builds,
             mesh_rewrites: self.mesh_rewrites - earlier.mesh_rewrites,
             texture_uploads: self.texture_uploads - earlier.texture_uploads,
@@ -1086,6 +1090,7 @@ impl World {
     pub fn work(&self) -> WorldWork {
         WorldWork {
             mesh_buffer_growths: self.mesh_pool.growths,
+            particle_allocation_probes: self.particles.allocation_probes,
             ..self.work
         }
     }
@@ -1665,13 +1670,13 @@ impl World {
     pub fn set_emitter(&mut self, id: EmitterId, emitter: &Emitter) {
         emitter.validate();
         self.check_emitter_texture(emitter);
-        let e = self.emitters_mut(id);
+        let e = self.emitters.get_mut(id.0).expect("emitter is removed");
         if emitter.capacity != e.desc.capacity
             && let Some(base) = e.base.take()
         {
-            self.particles.free(base);
+            self.particles.free(base, e.desc.capacity);
         }
-        self.emitters_mut(id).desc = emitter.clone();
+        e.desc = emitter.clone();
     }
 
     /// Where new particles spawn: init positions and velocities are transformed by it. Alive
@@ -1681,8 +1686,10 @@ impl World {
     }
 
     pub fn remove_emitter(&mut self, id: EmitterId) {
-        if let Some(base) = self.emitters.remove(id.0).and_then(|e| e.base) {
-            self.particles.free(base);
+        if let Some(e) = self.emitters.remove(id.0)
+            && let Some(base) = e.base
+        {
+            self.particles.free(base, e.desc.capacity);
         }
     }
 

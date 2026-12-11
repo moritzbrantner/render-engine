@@ -13,7 +13,7 @@ workload that exercises each stage through the public renderer or kit reader.
 | Local lights, shadow maps, sky LUTs, environment and PBR | `tests/clustered_lighting.rs`, `shadow_controls.rs`, `shooter_frame.rs`, sky unit tests and Bevy scenarios | `scripts/bench-forward-plus.sh`, oracle GPU timestamps, `examples/shooter_frame`, `cluster-lights` for CPU cluster assignment and per-fragment light visits |
 | Material features, texture mapping, foliage, layered surfaces and reflections | Material-specific image and CPU reference tests under `tests/` and `packages/three-lighting/`, with named variants in [AGENTS.md](../AGENTS.md) | `scripts/material-bench.sh`, feature examples (including parallax, sampling, vegetation and water), and the [material benchmark](material-bench.md) |
 | Grass, scatter, impostors and wind | `tests/grass.rs`, `grass_scatter.rs`, `impostor.rs`, `wind.rs`, shared placement fixtures and WebGL counterparts | `examples/grass_field.rs --time`, `vegetation --time`, WebGL grass runner, `grass-placement`, `scatter-draws` and `grass_field --scatter-prepare` |
-| Emitter allocation, simulation, quads and particle lighting | `tests/particle_emitters.rs`, `headless.rs`, `underwater.rs`, three-lighting particle tests and the Hanabi oracle captures | `examples/emitter_cost.rs`, including `--saturated`, particle oracle timings and `particle-bursts` |
+| Emitter allocation, simulation, quads and particle lighting | `tests/particle_emitters.rs`, `headless.rs`, `underwater.rs`, three-lighting particle tests and the Hanabi oracle captures | `examples/emitter_cost.rs`, including `--saturated` and `--allocate`, particle oracle timings and the `particle-bursts` and `particle-allocation` work bounds |
 | Fog, shafts, water, planar reflections and underwater passes | `tests/height_fog.rs`, `light_shafts.rs`, `water.rs`, `underwater.rs` and `reflections.rs` | `examples/foliage.rs --shafts`, `water --time`, `water --time-hidden` and `viewport-targets` for reflection texture bytes |
 | Bloom, SSAO, TAA, grading, tone mapping, MSAA, resizing and overlay | `tests/bloom.rs`, `ssao.rs`, `temporal_aa.rs`, `color_grading.rs`, `render_scale.rs` and overlay oracle frames | Shooter bloom/SSAO runs, `examples/temporal_aa.rs`, `scale_frame --render-scale`, `viewport-targets` |
 | Pipeline construction, warm-up, quality selection, hardware calibration, GPU timing and readback | `tests/warm_up.rs`, `pipeline_cache.rs`, `render_scale.rs`, quality/calibration unit tests, headless readbacks | `examples/first_draws.rs`, `calibrate.rs`, `budget_frame.rs` and `scripts/web-first-draws.sh` |
@@ -81,6 +81,26 @@ work proportional to the queue length.
 Run `cargo run --release --example retained_instances` and
 `cargo run --release --example emitter_cost -- --saturated` to repeat the workloads. The corresponding Bevy/Hanabi oracle workloads
 are `many_instances`, `particles_fountain` and `particles_100k`.
+
+### Particle slot allocation
+
+`emitter_cost --allocate` measures the CPU's first simulation step and removal of each
+new batch after the GPU buffers have reached the batch size. Each cell gives the range
+of three per-run medians from alternating release binaries. The original implementation
+is `c1a83b3`, with the same benchmark added. The RTX 3060 Ti was shared with Blender and
+the desktop during these measurements.
+
+| New emitters | First step before | First step after | Removal before | Removal after |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 0.022 ms | 0.021–0.023 ms | 0.002 ms | 0.003 ms |
+| 512 | 0.314–0.317 ms | 0.210–0.215 ms | 0.087–0.088 ms | 0.031 ms |
+| 4,096 | 12.353–13.006 ms | 6.672–7.210 ms | 4.031–4.149 ms | 0.356–0.434 ms |
+
+The particle pool now searches free ranges. Each new emitter in a contiguous batch
+inspects one range, and subsequent steps inspect none. Fragmentation still matters.
+After freeing alternate four-slot ranges, the work fixture places another four-slot
+emitter in one probe. A five-slot emitter must examine every remaining gap to reach the
+tail. The fixture checks both cases and reads back the surviving emitters’ particle counts.
 
 ### Grass scatter draw preparation
 
