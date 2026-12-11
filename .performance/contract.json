@@ -130,6 +130,38 @@
       ]
     },
     {
+      "id": "parallax-wgsl",
+      "description": "Count calls to the wgsl parallax depth sampler for surface and full-depth rays.",
+      "dimensions": {"layers": {}, "steps": {}},
+      "scalePoints": [
+        {"layers": 7, "steps": 2}, {"layers": 7, "steps": 8}, {"layers": 7, "steps": 32},
+        {"layers": 31, "steps": 2}, {"layers": 31, "steps": 8}, {"layers": 31, "steps": 32},
+        {"layers": 127, "steps": 2}, {"layers": 127, "steps": 8}, {"layers": 127, "steps": 32}
+      ],
+      "metrics": [
+        {"name": "surface_occlusion", "unit": "samples", "signal": "operation-count", "budget": {"max": 1}},
+        {"name": "surface_relief", "unit": "samples", "signal": "operation-count", "budget": {"max": 1}},
+        {"name": "deep_occlusion", "unit": "samples", "signal": "operation-count", "growth": [{"dimension": "layers", "bound": "linear"}, {"dimension": "steps", "bound": "constant"}]},
+        {"name": "deep_relief", "unit": "samples", "signal": "operation-count", "growth": [{"dimension": "layers", "bound": "linear"}, {"dimension": "steps", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "parallax-glsl",
+      "description": "Count calls to the glsl parallax depth sampler for surface and full-depth rays.",
+      "dimensions": {"layers": {}, "steps": {}},
+      "scalePoints": [
+        {"layers": 7, "steps": 2}, {"layers": 7, "steps": 8}, {"layers": 7, "steps": 32},
+        {"layers": 31, "steps": 2}, {"layers": 31, "steps": 8}, {"layers": 31, "steps": 32},
+        {"layers": 127, "steps": 2}, {"layers": 127, "steps": 8}, {"layers": 127, "steps": 32}
+      ],
+      "metrics": [
+        {"name": "surface_occlusion", "unit": "samples", "signal": "operation-count", "budget": {"max": 1}},
+        {"name": "surface_relief", "unit": "samples", "signal": "operation-count", "budget": {"max": 1}},
+        {"name": "deep_occlusion", "unit": "samples", "signal": "operation-count", "growth": [{"dimension": "layers", "bound": "linear"}, {"dimension": "steps", "bound": "constant"}]},
+        {"name": "deep_relief", "unit": "samples", "signal": "operation-count", "growth": [{"dimension": "layers", "bound": "linear"}, {"dimension": "steps", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "cluster-lights",
       "description": "Assign co-located point lights to a fixed cluster grid.",
       "dimensions": {"lights": {}},

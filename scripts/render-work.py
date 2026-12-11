@@ -34,6 +34,7 @@ else:
     with tempfile.TemporaryDirectory() as output:
         for command in [
             ["cargo", "test", "--locked", "--test", "work", "--test", "particle_emitters", "--", "--test-threads=1"],
+            ["bun", "test", "packages/three-lighting/parallax.test.js"],
             ["bun", "test", "packages/three-lighting/frame-work.test.js"],
         ]:
             subprocess.run(command, cwd=root, env={**os.environ, "RENDER_WORK_DIR": output},

@@ -161,13 +161,25 @@ fn depth_map_of_the_surface_draws_as_none() {
     let mut s = setup();
     let surface = s.world.add_texture(&depth(0));
     let plain = s.world.add_material(&unlit(s.checker));
-    let mapped = s.world.add_material(&StandardMaterial {
-        depth_map: Some(surface),
-        ..unlit(s.checker)
-    });
-    let a = render(&s.gpu, &s.world, s.mesh, plain, 0.0);
-    let b = render(&s.gpu, &s.world, s.mesh, mapped, 0.0);
-    assert_eq!(a, b, "a depth map of zero moves nothing");
+    let reference = render(&s.gpu, &s.world, s.mesh, plain, 0.0);
+    for method in [
+        ParallaxMappingMethod::Occlusion,
+        ParallaxMappingMethod::Relief { max_steps: 0 },
+        ParallaxMappingMethod::DEFAULT_RELIEF_MAPPING,
+    ] {
+        let mapped = s.world.add_material(&StandardMaterial {
+            depth_map: Some(surface),
+            parallax_mapping_method: method,
+            ..unlit(s.checker)
+        });
+        let actual = render(&s.gpu, &s.world, s.mesh, mapped, 0.0);
+        let different = actual
+            .chunks_exact(4)
+            .zip(reference.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(different, 0, "a zero-depth texel with {method:?}");
+    }
 }
 
 /// A constant depth `d` (of 255) under `material` draws as the plain material on the plane

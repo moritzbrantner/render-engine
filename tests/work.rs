@@ -5,6 +5,8 @@
 
 #[path = "work/evidence.rs"]
 mod evidence;
+#[path = "work/parallax.rs"]
+mod parallax;
 #[path = "work/scaling.rs"]
 mod scaling;
 
