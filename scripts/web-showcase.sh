@@ -88,6 +88,13 @@ for browser in "${browsers[@]}"; do
       failed=1
     fi
   done
+  # A zero-frame request does no GPU readback. With timestamp queries, the last frame of
+  # a 65-frame request maps one frame's timestamps after the full batch of 64.
+  echo "-- empty and partial timestamp batches"
+  for spec in gpu:0 gpu:65 cpu:65; do
+    SMOKE_TIMING_BATCHES="${spec%:*}" SMOKE_TAG="timing-${spec/:/-}" SMOKE_DEV=1 \
+      node "$run" "$out" showcase tick1422 task=time size=64x64 frames="${spec#*:}" >/dev/null || failed=1
+  done
   echo "-- frames against native render-engine"
   "$compare" showcase "$out" "${specs[@]}" || failed=1
 done

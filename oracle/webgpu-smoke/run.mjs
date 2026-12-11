@@ -18,6 +18,7 @@
 // shooter frame and its `task=` (capture, time, startup, lose [how=crash], resize, status); the page names
 // the tag (showcase-<view>, ...).
 
+import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -102,6 +103,26 @@ const browser =
       })
     : await chromium.launch({ headless: true, args, env });
 const page = await browser.newPage({ deviceScaleFactor: Number(process.env.SMOKE_DPR ?? 1) });
+// Observe the actual WebGPU mappings for the showcase's timestamp batch regression.
+const traceBatches = process.env.SMOKE_TIMING_BATCHES;
+if (traceBatches) {
+  await page.addInitScript((cpuOnly) => {
+    if (cpuOnly) {
+      const has = GPUSupportedFeatures.prototype.has;
+      GPUSupportedFeatures.prototype.has = function (feature) {
+        return feature !== 'timestamp-query' && has.call(this, feature);
+      };
+    }
+    window.timingMaps = [];
+    const map = GPUBuffer.prototype.mapAsync;
+    GPUBuffer.prototype.mapAsync = function (mode, offset = 0, size) {
+      if (this.label === 'timestamp readback' || this.label === 'warm-up fence') {
+        window.timingMaps.push(size ?? this.size - offset);
+      }
+      return map.apply(this, arguments);
+    };
+  }, traceBatches === 'cpu');
+}
 const logs = [];
 page.on('console', (m) => logs.push(`${m.type()}: ${m.text()}`));
 page.on('pageerror', (e) => logs.push(`pageerror: ${e.message}`));
@@ -129,12 +150,31 @@ const result = await handle.jsonValue();
 result.navigationMs = Date.now() - t0;
 result.browser = browser.version();
 result.logs = logs;
+if (traceBatches) result.timingMaps = await page.evaluate(() => window.timingMaps);
 await browser.close();
 if (shaderCache) rmSync(shaderCache, { recursive: true, force: true });
 server.close();
 if (result.error) {
   console.error(`webgpu smoke failed: ${result.error}\n${logs.join('\n')}`);
   process.exit(1);
+}
+if (traceBatches) {
+  const { timing, timingMaps } = result;
+  assert.equal(timing.frames, Number(query.get('frames')));
+  if (timing.frames === 0) {
+    assert.deepEqual(timingMaps, []);
+  } else {
+    assert.equal(timing.frames, 65);
+    assert.ok(timingMaps.length >= 3, 'at least one warm-up batch and two timed batches');
+    assert.ok(timingMaps.slice(0, -2).every(bytes => bytes === 8), 'one fence word per warm-up batch');
+    if (traceBatches === 'cpu') assert.equal(timing.gpuMs, null);
+    const [full, last] = timingMaps.slice(-2);
+    if (timing.gpuMs === null) assert.deepEqual([full, last], [8, 8]);
+    else {
+      assert.ok(last > 8, 'a whole frame of timestamps');
+      assert.equal(full, 64 * last);
+    }
+  }
 }
 const tag =
   process.env.SMOKE_TAG ??

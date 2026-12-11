@@ -1037,7 +1037,7 @@ mod gpu_tests {
             texture.size(),
         );
         gpu.queue.submit([encoder.finish()]);
-        let bytes = gpu.read(&buffer).unwrap();
+        let bytes = gpu.read(buffer.slice(..)).unwrap();
         let at = ((height / 2) * row + (width / 2) * 4) as usize;
         let half = |i: usize| f16_to_f32(u16::from_le_bytes([bytes[at + i], bytes[at + i + 1]]));
         Vec2::new(half(0), half(2))

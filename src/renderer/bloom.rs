@@ -634,7 +634,7 @@ mod tests {
             texture.size(),
         );
         gpu.queue.submit([encoder.finish()]);
-        let bytes = gpu.read(&buffer).unwrap();
+        let bytes = gpu.read(buffer.slice(..)).unwrap();
         let mut out = Vec::new();
         for y in 0..height {
             for x in 0..width {
