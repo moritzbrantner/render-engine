@@ -411,6 +411,73 @@ fn plants_draw_hold_still_and_take_temporal_anti_aliasing() {
     assert!(kept.windows(2).all(|w| w[0] == w[1]));
 }
 
+/// Equal scatter serials and content ticks in two worlds may refer to different mesh ranges.
+#[test]
+fn reused_scatter_draws_follow_the_world_and_mesh() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let r = gpu.renderer();
+    let make = |padding: bool, shape, color| {
+        let mut world = World::new(r);
+        if padding {
+            world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::ONE)));
+            world.add_material(&StandardMaterial::color(Vec3::Y));
+        }
+        let small = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::splat(0.15))));
+        let mesh = world.add_mesh(&MeshData::shape(shape));
+        let material = world.add_material(&StandardMaterial::color(color));
+        world.set_grass_scatter(&[ScatterSpecies::stones(
+            vec![ScatterLevel {
+                parts: vec![(small, material), (mesh, material)],
+                distance: 80.0,
+            }],
+            0.4,
+        )]);
+        world.add_grass_tile(&tile(Vec2::splat(-16.0), true));
+        (world, mesh, material)
+    };
+    let plane = Shape::Plane(Vec2::splat(1.0));
+    let (a, _, _) = make(false, plane, Vec3::X);
+    let (mut b, mesh, material) = make(true, Shape::Cuboid(Vec3::ONE), Vec3::Z);
+    let scene = scene(Vec3::new(-14.0, 3.0, 0.0), Vec3::ZERO, 0.0);
+    let viewport = || Viewport::new(r, 96, 64);
+    let render = |v: &mut Viewport, w: &World| gpu.render(v, w, &scene, &[]).unwrap().rgba;
+    let mut reused = viewport();
+    let first = render(&mut reused, &a);
+    let second = render(&mut reused, &b);
+    assert!(first != second, "the two worlds draw different plants");
+    assert!(
+        second == render(&mut viewport(), &b),
+        "stale draw after switching worlds"
+    );
+    let mut reversed = MeshData::shape(plane);
+    for triangle in reversed.indices.as_chunks_mut::<3>().0 {
+        triangle.swap(1, 2);
+    }
+    b.set_mesh(mesh, &reversed);
+    let edited = render(&mut reused, &b);
+    assert!(edited != second, "changing topology changes the frame");
+    assert!(
+        edited == render(&mut viewport(), &b),
+        "stale draw after changing topology"
+    );
+    b.set_material(
+        material,
+        &StandardMaterial {
+            double_sided: true,
+            ..StandardMaterial::color(Vec3::Z)
+        },
+    );
+    let two_sided = render(&mut reused, &b);
+    assert!(
+        edited != two_sided,
+        "the reversed plane becomes visible from above"
+    );
+    assert!(
+        two_sided == render(&mut viewport(), &b),
+        "stale face culling after material edit"
+    );
+}
+
 /// A scatter species that gathers in a grass species the world has not set gathers nowhere:
 /// the GPU keeps the plants the reference keeps without any grass.
 #[test]
