@@ -862,7 +862,9 @@ export class GrassField extends Group {
         });
         this.uniforms.grassView.value.set(view.near, view.distance, view.density, view.lodDistance);
         this.uniforms.grassPixel.value = 2 / (camera.projectionMatrix.elements[5] * Math.max(height, 1));
-        const tallest = this.#species.reduce((m, s) => Math.max(m, s.raw.height[1]), 0);
+        // The tallest blade a species can grow: its tallest in the tallest clump of the tallest patch
+        // (render-engine's `GrassSpecies::tallest`).
+        const tallest = this.#species.reduce((m, s) => Math.max(m, tallestBlade(s.raw)), 0);
         const work = emptyWork();
         const [ex, ey, ez] = eye;
         // The heading on the ground: where the camera went since the last update, else where it looks.
@@ -1645,6 +1647,10 @@ export class GrassField extends Group {
     }
 }
 /** A field's `work` before its first update. */
+/** The tallest blade a species can grow (m): render-engine `GrassSpecies::tallest`. */
+function tallestBlade(s) {
+    return Math.max(s.height[1], s.height[0]) * (1 + 0.4 * clamp(s.clumping, 0, 1)) * (1 + 0.5 * clamp(s.variation, 0, 1));
+}
 function emptyWork() {
     return {
         squares: 0,

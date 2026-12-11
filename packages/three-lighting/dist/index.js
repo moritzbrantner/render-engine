@@ -1416,6 +1416,12 @@ export class Lighting {
             }
             this.shadowTargetsReady = true;
         }
+        // No view draws (no shadowed light, or every cascade keeps its map this frame): no caster
+        // needs its shadow material, its spheres or its stand-ins.
+        if (!compile && !cascades.some((c) => c.redraw) && !local.spotViews.length && !local.pointViews.length) {
+            state.buffers.depth.setClear(1);
+            return;
+        }
         // Bevy's shadow pipeline where the browser allows it: zero-to-one clip space and unclipped
         // depth clamped by the rasterizer (EXT_clip_control + EXT_depth_clamp).
         const ext = (name) => (renderer.extensions.has(name) ? renderer.extensions.get(name) : null);
@@ -1466,13 +1472,15 @@ export class Lighting {
         // `minCasterTexels` (the radius they need there): [object, its shadow material, radius].
         const minTexels = compile ? 0 : this.minCasterTexels;
         const limited = [];
+        // The radius under which a caster is left out of some cascade this frame draws.
+        const largest = minTexels * cascades.reduce((m, c) => (c.redraw ? Math.max(m, c.texelSize) : m), 0);
         // Casters with a shadow proxy (`userData.shadowGeometry`): [object, its own geometry].
         const proxied = [];
         for (const [o] of casters) {
             if (notShadowCaster(o))
                 continue;
             const radius = minTexels > 0 ? casterRadius(o) : Infinity;
-            if (shadowCascades(o) < cascades.length || radius < Infinity)
+            if (shadowCascades(o) < cascades.length || radius < largest)
                 limited.push([o, o.material, radius]);
             if (o.userData.shadowGeometry && o.geometry)
                 proxied.push([o, o.geometry]);
@@ -1655,8 +1663,9 @@ export class Lighting {
         m.side = material.side;
         return m;
     }
-    // Per shadow material, its copies by object kind (#kindMaterial).
-    #kinds = new Map();
+    // Per shadow material, its copies by object kind (#kindMaterial). Weak: a material dropped
+    // without `dispose()` takes its copies (and the textures their uniforms share) with it.
+    #kinds = new WeakMap();
     /**
      * Spot maps, then point-light cube faces (render-engine's pass order). `assign` gives the
      * casters their local shadow materials, whose faces follow the shared material's side. With

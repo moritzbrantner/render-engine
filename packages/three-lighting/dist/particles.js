@@ -502,7 +502,7 @@ export class ParticleEmitter extends Mesh {
         u.metallic.value = lighting.metallic;
         u.reflectance.value = lighting.reflectance;
         u.depthFade.value = d.depthFade;
-        this.#setShader(Boolean(d.lighting), d.fog, d.depthFade > 0);
+        const recompile = this.#setShader(Boolean(d.lighting), d.fog, d.depthFade > 0);
         u.orient.value = ORIENT[d.orient];
         u.roundness.value = d.roundness;
         u.mapping.value = d.texture ? MAPPING[d.texture.mapping] : 0;
@@ -520,13 +520,23 @@ export class ParticleEmitter extends Mesh {
         else {
             Object.assign(m, { blendDst: OneMinusSrcAlphaFactor, blendSrcAlpha: OneFactor, blendDstAlpha: OneMinusSrcAlphaFactor });
         }
-        m.needsUpdate = true;
+        // Blend factors and uniforms are read at each draw: only another shader needs its program.
+        if (recompile)
+            m.needsUpdate = true;
     }
-    /** The fragment stage for the emitter's opt-ins (setEmitter flags the material for update). */
+    /**
+     * The fragment stage for the emitter's opt-ins; whether it changed (setEmitter then flags the
+     * material for update).
+     */
     #setShader(lit, fog, soft) {
         const m = this.material;
-        m.fragmentShader = lit || fog ? shadedFragmentShader : fragmentShader;
+        const shader = lit || fog ? shadedFragmentShader : fragmentShader;
+        let changed = m.fragmentShader !== shader;
+        m.fragmentShader = shader;
         for (const [name, on] of Object.entries({ PARTICLE_LIT: lit, PARTICLE_FOG: fog, PARTICLE_SOFT: soft })) {
+            if (on === (name in m.defines))
+                continue;
+            changed = true;
             if (on)
                 m.defines[name] = '';
             else
@@ -534,6 +544,7 @@ export class ParticleEmitter extends Mesh {
         }
         // Lighting splits its main pass so the opaque depth is resolved before these draw.
         m.readsSceneDepth = soft;
+        return changed;
     }
     /** Where new particles spawn; alive ones stay where they are (world-space simulation). */
     setTransform(worldFromEmitter) {
@@ -584,7 +595,9 @@ export class ParticleEmitter extends Mesh {
      */
     setParticles(states) {
         const cap = this.desc.capacity;
-        this.dead = Uint32Array.from({ length: cap }, (_, i) => i);
+        // The identity stack again, in place: an emitter fed every frame allocates nothing for it.
+        for (let i = 0; i < cap; i++)
+            this.dead[i] = i;
         let n = 0;
         for (const p of states) {
             if (n >= cap)

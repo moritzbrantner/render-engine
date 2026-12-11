@@ -466,6 +466,7 @@ export class TemporalPass {
     #resolveQuad;
     #sharpenQuad;
     #copyQuad;
+    /** Each object's world matrix as the last frame that drew it did, and that frame. */
     #previousWorld = new WeakMap();
     #histories = new WeakMap();
     #textures = new Set();
@@ -549,7 +550,11 @@ export class TemporalPass {
      * position the frame before (`uniforms`, the frame's shared ones), uploaded for this draw.
      */
     motion(object, material, uniforms) {
-        uniforms.taaPreviousModel.value.copy(this.#previousWorld.get(object) ?? object.matrixWorld);
+        // Where it was the frame before, if that frame drew it: an object shown again after a while
+        // (pooled, hidden, culled) was nowhere then and starts still, as render-engine's instances do
+        // (#398).
+        const before = this.#previousWorld.get(object);
+        uniforms.taaPreviousModel.value.copy(before?.frame === this.frame - 1 ? before.matrix : object.matrixWorld);
         const flags = uniforms.taaPreviousFlags.value;
         flags.set(0, 0, 0, 0);
         // Instances that stand still (`userData.stillInstances`: the grass scatter's plants, #369, whose
@@ -600,8 +605,16 @@ export class TemporalPass {
             return h;
         }
         if (h.seen !== this.frame) {
+            const gap = h.seen !== this.frame - 1;
             h.seen = this.frame;
-            if (version !== h.version) {
+            if (gap) {
+                // Not drawn the frame before: what it holds now is all the history it has.
+                h.previous.image.data.set(source);
+                h.previous.needsUpdate = true;
+                h.snapshot.set(source);
+                h.version = version;
+            }
+            else if (version !== h.version) {
                 h.previous.image.data.set(h.snapshot);
                 h.previous.needsUpdate = true;
                 h.snapshot.set(source);
@@ -680,10 +693,12 @@ export class TemporalPass {
     end(objects) {
         for (const o of objects) {
             const m = this.#previousWorld.get(o);
-            if (m)
-                m.copy(o.matrixWorld);
+            if (m) {
+                m.matrix.copy(o.matrixWorld);
+                m.frame = this.frame;
+            }
             else
-                this.#previousWorld.set(o, o.matrixWorld.clone());
+                this.#previousWorld.set(o, { matrix: o.matrixWorld.clone(), frame: this.frame });
         }
         for (const h of this.#textures) {
             if (this.frame - h.seen > HISTORY_KEPT_FRAMES || !h.key.deref())
