@@ -43,3 +43,13 @@ fn the_stone_generator_matches_the_kit_texels_including_tile_edges() {
         }
     }
 }
+
+#[test]
+fn the_map_comparison_preserves_rgb_precision_and_detects_height_alpha_errors() {
+    let a = [10, 20, 30, 128, 40, 50, 60, 255];
+    let b = [10, 20, 30, 132, 40, 50, 60, 255];
+    let diff = gpu_gen::diff(&a, &b);
+    assert_eq!(diff["max_abs"], 0);
+    assert_eq!(diff["alpha_max_abs"], 4);
+    assert_eq!(diff["alpha_mean_abs"], 2.0);
+}

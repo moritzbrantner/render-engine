@@ -176,6 +176,7 @@
         "platform": { "enum": ["native", "webgpu", "webgl2"] },
         "browser": { "type": "string" },
         "fallback": { "type": "boolean" },
+        "timing_contaminated": { "type": "boolean" },
         "load_before": { "type": "string" },
         "adapter": { "type": "string" },
         "backend": { "type": "string" },
