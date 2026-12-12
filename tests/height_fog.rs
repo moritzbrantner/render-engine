@@ -291,14 +291,7 @@ fn clear_fog_draws_as_without_and_the_sun_glow_brightens_towards_the_sun() {
     );
 }
 
-/// The mist grid (#301) draws a whole frame as the per-fragment reference does: a ground and
-/// boxes at several distances seen through a hard and a soft box and two spheres of mist, some
-/// round the camera, some across its view; the grid fills one pass, holds 64 slices per tile, 72
-/// tiles down, and goes with the volumes.
-#[test]
-fn the_mist_grid_draws_the_frame_as_each_fragment_would() {
-    let gpu = Headless::new().expect("a wgpu adapter");
-    let (width, height) = (256, 144);
+fn mist_scene(gpu: &Headless) -> (World, Scene, Vec<Instance>, HeightFog) {
     let mut world = World::new(gpu.renderer());
     let plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(400.0))));
     let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::splat(1.0))));
@@ -363,6 +356,18 @@ fn the_mist_grid_draws_the_frame_as_each_fragment_would() {
             density: 0.4,
         });
     let s = scene(Vec3::new(0.0, 2.0, 2.0), Vec3::new(0.0, 0.5, -20.0), None);
+    (world, s, instances, fog)
+}
+
+/// The mist grid (#301) draws a whole frame as the per-fragment reference does: a ground and
+/// boxes at several distances seen through a hard and a soft box and two spheres of mist, some
+/// round the camera, some across its view; the grid fills one pass, holds 64 slices per tile, 72
+/// tiles down, and goes with the volumes.
+#[test]
+fn the_mist_grid_draws_the_frame_as_each_fragment_would() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let (width, height) = (256, 144);
+    let (world, s, instances, fog) = mist_scene(&gpu);
     let render = |fog: Option<HeightFog>, evaluation| {
         let mut viewport = Viewport::new(gpu.renderer(), width, height);
         viewport.set_height_fog(fog);
@@ -429,4 +434,79 @@ fn difference(
     }
     let pixels = (a.rgba.len() / 4) as f64;
     (sum as f64 / (pixels * 3.0), largest, moved as f64 / pixels)
+}
+
+#[test]
+fn scaled_mist_frames_match_a_fresh_viewport() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let renderer = gpu.renderer();
+    let (world, mut scene, instances, fog) = mist_scene(&gpu);
+    let mut held = Viewport::new(renderer, 256, 144);
+    for (width, height, scale, evaluation, volumes) in [
+        (256, 144, 1.0, MistEvaluation::Grid, true),
+        (256, 144, 0.75, MistEvaluation::Grid, true),
+        (255, 144, 1.0, MistEvaluation::Grid, true),
+        (255, 144, 0.75, MistEvaluation::Grid, true),
+        (128, 64, 1.0, MistEvaluation::Grid, true),
+        (128, 64, 1.0, MistEvaluation::PerFragment, true),
+        (128, 64, 1.0, MistEvaluation::Grid, true),
+        (256, 144, 1.0, MistEvaluation::Grid, false),
+        (256, 144, 1.0, MistEvaluation::Grid, true),
+    ] {
+        let mut fresh = Viewport::new(renderer, width, height);
+        held.resize(renderer, width, height);
+        scene.camera.eye.x += 0.25;
+        for v in [&mut held, &mut fresh] {
+            v.set_render_scale(renderer, scale);
+            v.set_height_fog(volumes.then(|| fog.clone()));
+            v.set_mist_evaluation(evaluation);
+        }
+        let frame = gpu.render(&mut held, &world, &scene, &instances).unwrap();
+        let reference = gpu.render(&mut fresh, &world, &scene, &instances).unwrap();
+        assert!(
+            frame.rgba == reference.rgba,
+            "{width}×{height} at {scale}, {evaluation:?}"
+        );
+        let enabled = volumes && held.mist_evaluation() == MistEvaluation::Grid;
+        assert_eq!(held.pass_labels().contains(&"mist grid"), enabled);
+        assert_eq!(held.memory().mist_grid_bytes > 0, enabled);
+    }
+}
+
+#[test]
+#[ignore = "release mist frames through a changing render scale"]
+fn time_mist_grid_scale_changes() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let renderer = gpu.renderer();
+    let (world, scene, instances, fog) = mist_scene(&gpu);
+    for evaluation in [MistEvaluation::Grid, MistEvaluation::PerFragment] {
+        for changing in [false, true] {
+            let mut viewport = Viewport::new(renderer, 320, 180);
+            viewport.set_height_fog(Some(fog.clone()));
+            let mut frame = |i| {
+                viewport
+                    .set_render_scale(renderer, if changing && i % 2 == 1 { 0.75 } else { 1.0 });
+                viewport.set_mist_evaluation(evaluation);
+                std::hint::black_box(
+                    gpu.render(&mut viewport, &world, &scene, &instances)
+                        .unwrap(),
+                );
+                std::hint::black_box((
+                    viewport.mist_evaluation(),
+                    viewport.memory().mist_grid_bytes,
+                ));
+            };
+            for i in 0..4 {
+                frame(i);
+            }
+            let start = std::time::Instant::now();
+            for i in 0..48 {
+                frame(i);
+            }
+            println!(
+                "{evaluation:?} changing={changing} {:.3} ms/frame including readback",
+                start.elapsed().as_secs_f64() * 1000.0 / 48.0
+            );
+        }
+    }
 }

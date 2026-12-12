@@ -38,6 +38,7 @@ else:
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "ssao_update_work"],
             ["cargo", "test", "--locked", "--test", "work", "--test", "calibration_schedule", "--test", "particle_emitters", "--", "--test-threads=1"],
             ["cargo", "test", "--locked", "--test", "shadow_controls", "emulated_shadow_work"],
+            ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "mist_grid_resize_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "grass::placement_work::native_placement_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "stagger::work_tests::cascade_work"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "model_assembly_work_follows_parts_and_placements"],

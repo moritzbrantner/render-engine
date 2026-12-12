@@ -98,6 +98,33 @@ checks both against the CPU reference (within one 8-bit step) and a whole frame 
 boxes and spheres at several distances against each other (at most 2 levels apart, 0.04 on
 average).
 
+The viewport reuses the mist texture and both compute bind groups across render-scale
+or window-size changes that keep the tile dimensions. Each frame still fills the grid
+from the current eye, camera and volumes. Rounding can change the number of tiles even
+at the same output size (255×144 gives 128 columns at full scale and 127 at 0.75).
+The `mist-grid-resizes` work check alternates full and 0.75 scale on a 256×144 viewport.
+At 4, 16 and 64 changes, baseline `151fdc6` replaced one texture view and two bind
+groups per change. The revised path replaces none. The image test renders the same
+scale, camera and evaluation changes on reused and fresh viewports.
+
+Run `cargo test --release --test height_fog time_mist_grid_scale_changes -- --ignored --nocapture`
+to time 320×180 mist frames with readback. Five alternating release runs on an RTX
+3060 Ti gave these ranges. The timing lease reported a desktop process.
+
+| Evaluation and render scale | Baseline ms/frame | Revised ms/frame |
+| --- | ---: | ---: |
+| Grid, held | 0.260–0.279 | 0.258–0.278 |
+| Grid, alternating | 0.484–0.508 | 0.437–0.463 |
+| Per fragment, held | 0.207–0.222 | 0.204–0.225 |
+| Per fragment, alternating | 0.404–0.421 | 0.400–0.418 |
+
+A separate 640×360 replay used the three Wolfrun ruins volumes from MMORPG
+`cded04eaf` with the renderer test scene. It fed the default scale controller
+90 frames at 24 ms and 90 at 8 ms, applying the returned scale after each frame
+as the native client does. All 180 RGBA hashes matched the baseline through six
+scale changes. This measured the consumer data and viewport calls. Game frame
+time was outside the replay.
+
 `cargo run --release --example foliage -- --quality high [--height-fog | --shafts]`, the meadow
 above at 1920×1080 on an RTX 3060 Ti, median GPU ms over 300 frames, before and after (two
 alternating runs each):
