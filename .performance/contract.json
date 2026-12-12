@@ -402,6 +402,16 @@
       ]
     },
     {
+      "id": "foliage-crown-queries",
+      "description": "Evaluate one crown gradient, depth, normal share and light path per point.",
+      "dimensions": {"points": {}},
+      "scalePoints": [{"points": 1}, {"points": 16}, {"points": 256}],
+      "metrics": [
+        {"name": "radius_reads", "unit": "reads", "signal": "operation-count", "growth": [{"dimension": "points", "bound": "linear"}]},
+        {"name": "max_reads_per_query", "unit": "reads", "signal": "operation-count", "budget": {"max": 3}}
+      ]
+    },
+    {
       "id": "webgl-grading-matrix",
       "description": "Count distinct white-balance matrices copied to tone mapping across consecutive frames of each grade.",
       "dimensions": {"frames": {}, "grades": {}},

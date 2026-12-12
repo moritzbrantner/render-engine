@@ -62,6 +62,7 @@ else:
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "grass::storage_work::streaming_storage_work"],
             ["bun", "test", "packages/three-lighting/grass.test.js", "-t", "grass ground colour"],
             ["bun", "test", "packages/three-lighting/layered.test.js", "-t", "GLSL layered texture"],
+            ["bun", "test", "packages/three-lighting/foliage-volume.test.js", "-t", "each crown query"],
             ["bun", "test", "packages/three-lighting/wind.test.js", "-t", "GLSL foliage gust work"],
             ["bun", "test", "packages/three-lighting/cloud-shadows.test.js", "-t", "GLSL cloud noise work"],
             ["bun", "test", "packages/three-lighting/frame-work.test.js", "packages/three-lighting/kits.test.js",
