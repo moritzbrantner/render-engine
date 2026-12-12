@@ -29,6 +29,19 @@
       ]
     },
     {
+      "id": "calibration-schedule",
+      "description": "Set up mixed CPU-only and GPU-capable calibration workloads before the consumer measures its first frame.",
+      "dimensions": {"workloads": {}, "rounds": {}},
+      "scalePoints": [
+        {"workloads": 4, "rounds": 1}, {"workloads": 4, "rounds": 8}, {"workloads": 4, "rounds": 64},
+        {"workloads": 32, "rounds": 1}, {"workloads": 32, "rounds": 8}, {"workloads": 32, "rounds": 64},
+        {"workloads": 256, "rounds": 1}, {"workloads": 256, "rounds": 8}, {"workloads": 256, "rounds": 64}
+      ],
+      "metrics": [
+        {"name": "allocated_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "workloads", "bound": "linear"}, {"dimension": "rounds", "bound": "constant"}]}
+      ]
+    },
+    {
       "id": "frame-timestamp-count",
       "description": "Count timestamps or request all pass labels on a frame prepared with point-light shadows.",
       "dimensions": {"shadow_passes": {}},

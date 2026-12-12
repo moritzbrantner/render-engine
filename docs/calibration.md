@@ -66,6 +66,32 @@ The run is bounded by the plan, and the consumer bounds it in time: `cancel()` s
 `memory` is the GPU memory only that path holds (`ViewportMemory::gpu_culling_bytes` /
 `gpu_cut_bytes`).
 
+### Scheduling cost
+
+The calibrator stores the eligible paths for one sorted, deduplicated round. It derives
+the round number and alternating path order from the recorded step count.
+`Calibrator::plan` returns the consumer's original plan, including workload order and
+duplicates. Cancelling leaves the recorded and planned counts available through
+`progress`.
+
+The `calibration-schedule` work check measures bytes allocated during construction with
+4, 32 and 256 workloads and 1, 8 and 64 rounds. The workloads alternate between a
+GPU-capable choice and a CPU-only choice. Setup allocated 240, 1,920 and 15,360 bytes
+respectively on x86-64 at every round count. The previous implementation allocated
+1,395,632 bytes at 256 workloads and 64 rounds. Recorded frame samples have their own
+storage, outside this setup measurement.
+
+Run `cargo test --release --locked --test calibration_schedule time_calibration_schedule -- --ignored --nocapture`
+to time setup and recording one supplied frame sample per step. On a Ryzen 7 5700X,
+three paired runs gave the following ranges of median CPU time. The benchmark includes
+cloning the input plan and dropping the run. Rendering and GPU timing are outside it.
+
+| Workloads × rounds | Cancel after first step, before → after | Record every step, before → after |
+| --- | --- | --- |
+| 7 × 3 | 1.01–1.04 → 0.23–0.25 µs | 2.47–2.48 → 1.77–1.80 µs |
+| 32 × 8 | 9.15–9.25 → 0.65–0.66 µs | 27.2–27.6 → 19.3–19.8 µs |
+| 256 × 64 | 537–545 → 5.30–5.36 µs | 1.99–2.01 → 1.49–1.55 ms |
+
 ## Deciding
 
 **The pipelined bottleneck.** Each frame's cost is `max(cpu_ms, gpu_ms)`: while the GPU draws one
