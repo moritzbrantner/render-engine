@@ -387,6 +387,28 @@ bytes and one cluster slot. The original build kept 3,133,248 bytes and 5,461 sl
 These counts cover returned index and cluster storage. The builder still reads all input
 vertices to measure the error and bounds of the hierarchy.
 
+### Grass terrain colours
+
+Native and WebGL tests check each RGB channel against fixed values as root occlusion
+and dryness change. The meadow and valley examples calculate the three species'
+ground colours once per ground mesh, then blend them by coverage per vertex.
+`grass_field --time-ground` times construction of the 257 × 257 meadow mesh.
+Three alternating release runs against `f77ee9f` produced the same vertex-colour
+checksum (`10f07d7f35ba0dbf`); the median times overlapped at 6.473–6.649 ms
+before and 6.386–6.482 ms after.
+
+The WebGL helper reads five properties from a species. `webgl-grass-ground-color`
+checks that count and zero property enumerations on entries with 19, 51 and 275
+properties. Run `bun run build` then `node scripts/bench-grass-ground.mjs` to time
+ordinary palette objects. Three alternating Node 24.16.0 runs, each taking the
+median of 11 batches of 8,192 calls, produced identical RGB checksums.
+
+| Extra palette properties | Before (ns/call) | After (ns/call) |
+| ---: | ---: | ---: |
+| 0 | 766–819 | 123–127 |
+| 32 | 1,651–1,698 | 101–108 |
+| 256 | 13,903–15,918 | 92–96 |
+
 ### Grass tile culling after streaming
 
 The `grass-placement` check leaves one visible tile in a world that held 1, 16 or 128.

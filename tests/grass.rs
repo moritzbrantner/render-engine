@@ -15,6 +15,28 @@ use render_engine::{
     world::*,
 };
 
+#[test]
+fn ground_color_combines_the_three_channels_after_root_occlusion() {
+    let species = GrassSpecies {
+        root_color: Vec3::new(0.2, 0.5, 0.9),
+        tip_color: Vec3::new(0.7, 0.25, 0.4),
+        dry_color: Vec3::new(0.4, 0.8, 0.3),
+        ..GrassSpecies::MEADOW
+    };
+    for (root_occlusion, dryness, expected) in [
+        (0.0, 0.0, Vec3::new(0.56, 0.32, 0.54)),
+        (0.5, 0.0, Vec3::new(0.49, 0.28, 0.4725)),
+        (0.5, 0.8, Vec3::new(0.438, 0.456, 0.3915)),
+    ] {
+        let sample = GrassSpecies {
+            root_occlusion,
+            dryness,
+            ..species
+        };
+        assert!(sample.ground_color().abs_diff_eq(expected, 1e-6));
+    }
+}
+
 /// A 32 m tile of gently rolling ground: a clearing of `MEADOW` in the middle filled with
 /// `SHORT`. `twist` adds a cross term, so the lattice cells twist and their split matters.
 fn tile(origin: Vec2, split: TileSplit, twist: f32) -> GrassTile {

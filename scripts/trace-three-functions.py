@@ -13,7 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "scripts/three-coverage"
-BENCHES = ["batch-shadows.mjs", "cloud-shadows.ts", "foliage-wind.ts", "impostor-rays.mjs",
+BENCHES = ["batch-shadows.mjs", "cloud-shadows.ts", "foliage-wind.ts", "grass-ground.mjs", "impostor-rays.mjs",
            "instanced-shadows.mjs", "kit-species.mjs", "particle-feed.mjs"]
 
 
