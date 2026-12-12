@@ -20,6 +20,8 @@ mod wind;
 mod evidence;
 #[path = "work/parallax.rs"]
 mod parallax;
+#[path = "work/sampling.rs"]
+mod sampling;
 #[path = "work/scaling.rs"]
 mod scaling;
 #[path = "work/stone.rs"]
