@@ -558,6 +558,30 @@ runs against `41a57ea`, each reporting the median of 25 warmed trials. Each sour
 | Moving views, 4,096 active and 2,048 visible per view | 467–525 | 141–169 |
 | Moving views, 4,096 active and 8 visible per view | 79–80 | 73–87 |
 
+### Sun-shadow depth clamping
+
+The shadow controls test places plain and skinned cards above the cascade's near plane.
+Two cast opaque shadows and two use a half-transparent texture. It checks each footprint
+on the receiver, including displacement by the skin, and compares the frame byte for byte
+with hardware depth clamping enabled and withheld on a capable adapter.
+
+With 4, 32 and 128 casters the renderer submitted 8, 64 and 256 triangles in four draws.
+The `sun-shadow-depth-clamp` contract checks linear triangle growth and caps the draw count
+at four. Replaying a draw per caster failed both its budget and constant-growth checks.
+The native test trace reached all eight previously unobserved sun-shadow functions, including
+the skinned vertex and emulated depth-writing paths.
+
+Run the GPU timestamp benchmark with a release build:
+
+```sh
+cargo test --release --locked --test shadow_controls --no-run
+bash scripts/gpu-timing.sh run -- cargo test --release --locked --test shadow_controls time_sun_shadow_depth_clamp -- --ignored --nocapture
+```
+
+On an RTX 3060 Ti, the median of 101 shadow passes was 0.0041, 0.0041 and 0.0051 ms
+at the three caster counts for each clamp mode. The shared-machine lease reported another
+GPU client during the run, so these measurements cannot resolve a cost difference between modes.
+
 ### Directional shadow cascade preparation
 
 `sun-cascade-update` measures the CPU work that fits or retains the sun's shadow maps for
