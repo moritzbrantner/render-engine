@@ -14,12 +14,14 @@
 //! - [`start`]: a `requestAnimationFrame` loop around an [`App`]. When the device is lost it
 //!   reports the loss ([`App::device_lost`]), creates a new device, surface and renderer and
 //!   calls [`App::init`] again, so the app rebuilds its GPU resources; nothing else restarts.
+//! - [`mirror`]: the WebGL 2 lane of the same `World` (#551), mirrored to three-lighting.
 //! - [`timing::frame_times`]: the async counterpart of `Headless::gpu_frame_times` (GPU
 //!   timestamps plus `prepare`, `encode` and submit on the CPU), for measuring a page.
 //!
 //! The library is empty on targets other than `wasm32`.
 #![cfg(target_arch = "wasm32")]
 
+pub mod mirror;
 pub mod timing;
 
 pub use render_engine;

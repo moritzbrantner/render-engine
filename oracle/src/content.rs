@@ -595,6 +595,17 @@ pub fn upload(
     objects: &[MeshInstance],
 ) -> (World, Vec<Instance>, Vec<TextureId>) {
     let mut world = World::new(renderer);
+    let (instances, textures) = fill(&mut world, assets, objects);
+    (world, instances, textures)
+}
+
+/// [`upload`] into `world`, which may be mirrored (the three.js side, #551): the same calls for
+/// both drawers. Returns the listed instances and the textures' handles.
+pub fn fill(
+    world: &mut World,
+    assets: &Assets,
+    objects: &[MeshInstance],
+) -> (Vec<Instance>, Vec<TextureId>) {
     let textures: Vec<TextureId> = assets
         .textures
         .iter()
@@ -627,7 +638,7 @@ pub fn upload(
             previous_world_from_local: None,
         })
         .collect();
-    (world, instances, textures)
+    (instances, textures)
 }
 
 /// An image on one of a scenario's overlay quads (Bevy `ImageNode` with a `rect`): the quad by

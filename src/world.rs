@@ -36,31 +36,31 @@ pub(crate) struct Key {
 
 /// A mesh in a [`World`]; valid until [`World::remove_mesh`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct MeshId(Key);
+pub struct MeshId(pub(crate) Key);
 
 /// A texture in a [`World`]; valid until [`World::remove_texture`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TextureId(Key);
+pub struct TextureId(pub(crate) Key);
 
 /// A material in a [`World`]; valid until [`World::remove_material`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct MaterialId(Key);
+pub struct MaterialId(pub(crate) Key);
 
 /// A particle emitter in a [`World`]; valid until [`World::remove_emitter`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct EmitterId(Key);
+pub struct EmitterId(pub(crate) Key);
 
 /// A joint palette in a [`World`]; valid until [`World::remove_skin`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SkinId(Key);
+pub struct SkinId(pub(crate) Key);
 
 /// A grass tile in a [`World`] (#298); its blades grow until [`World::remove_grass_tile`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct GrassTileId(Key);
+pub struct GrassTileId(pub(crate) Key);
 
 /// A retained instance in a [`World`]; drawn every frame until [`World::remove_instance`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct InstanceId(Key);
+pub struct InstanceId(pub(crate) Key);
 
 /// One drawn copy of a mesh: listed for one frame, or retained in a [`World`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -775,14 +775,14 @@ impl<T> Slots<T> {
         item.take()
     }
 
-    fn get(&self, key: Key) -> Option<&T> {
+    pub(crate) fn get(&self, key: Key) -> Option<&T> {
         match self.slots.get(key.index as usize)? {
             (generation, Some(item)) if *generation == key.generation => Some(item),
             _ => None,
         }
     }
 
-    fn get_mut(&mut self, key: Key) -> Option<&mut T> {
+    pub(crate) fn get_mut(&mut self, key: Key) -> Option<&mut T> {
         match self.slots.get_mut(key.index as usize)? {
             (generation, Some(item)) if *generation == key.generation => Some(item),
             _ => None,
@@ -790,7 +790,7 @@ impl<T> Slots<T> {
     }
 
     /// The item in slot `index`, whatever its generation.
-    fn at(&self, index: u32) -> Option<&T> {
+    pub(crate) fn at(&self, index: u32) -> Option<&T> {
         self.slots.get(index as usize)?.1.as_ref()
     }
 
@@ -800,7 +800,7 @@ impl<T> Slots<T> {
     }
 
     /// Slots, the empty ones included.
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.slots.len()
     }
 
@@ -850,10 +850,8 @@ impl<T> Slots<T> {
 // Keep sparse frame-to-frame edits cheap without accumulating history for dormant viewports.
 const RECENT_INSTANCE_EDITS: usize = 256;
 
-/// Meshes, textures and materials on one device. Handles stay valid until removed and are never
-/// handed out again; removing a texture that a material still binds keeps it alive, and
-/// bound, for that material (#397).
-pub struct World {
+/// What a world keeps on its device; a mirrored world ([`World::mirrored`]) has none.
+struct WorldGpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     material_layout: wgpu::BindGroupLayout,
@@ -862,6 +860,41 @@ pub struct World {
     particle_layout: wgpu::BindGroupLayout,
     /// Bound for every texture slot a material leaves empty (the shader skips it).
     white: GpuTexture,
+    particles: ParticlePool,
+    /// The cluster meshes' hierarchies as the GPU reads them (`CutSelection::Gpu`).
+    cut_tables: crate::cut_tables::CutTables,
+}
+
+const ON_A_DEVICE: &str = "a mirrored World (World::mirrored) has no GPU resources: it is drawn by three-lighting on WebGL 2, not by the Renderer";
+
+/// The device half of a world on a device.
+macro_rules! gpu {
+    ($w:ident) => {
+        $w.gpu.as_deref().expect(ON_A_DEVICE)
+    };
+}
+
+/// The device half, mutably.
+macro_rules! gpu_mut {
+    ($w:ident) => {
+        $w.gpu.as_deref_mut().expect(ON_A_DEVICE)
+    };
+}
+
+/// What a mirrored world does not draw yet (#551's later slices); it panics rather than drop it.
+fn not_mirrored(what: &str) -> ! {
+    panic!("{what} is not mirrored to WebGL 2 yet (render-engine#551): use a World on a device")
+}
+
+/// Meshes, textures and materials on one device, or, mirrored ([`World::mirrored`]), for
+/// three-lighting to draw on WebGL 2. Handles stay valid until removed and are never
+/// handed out again; removing a texture that a material still binds keeps it alive, and
+/// bound, for that material (#397).
+pub struct World {
+    /// `None` when mirrored.
+    gpu: Option<Box<WorldGpu>>,
+    /// Some when mirrored: its handles and the changes the page has not taken (#551).
+    mirror: Option<Box<crate::mirror::store::Store>>,
     meshes: Slots<GpuMesh>,
     /// Each mesh's next coarser level ([`World::set_coarser_level`]), by mesh slot.
     coarser: Vec<Option<CoarserLevel>>,
@@ -871,13 +904,10 @@ pub struct World {
     materials: Slots<GpuMaterial>,
     skins: Slots<Vec<Mat4>>,
     emitters: Slots<EmitterState>,
-    particles: ParticlePool,
     /// [`World::set_cosmetic_particle_scale`].
     cosmetic_particle_scale: f32,
     /// [`World::set_texture_anisotropy`].
     texture_anisotropy: u16,
-    /// The cluster meshes' hierarchies as the GPU reads them (`CutSelection::Gpu`).
-    cut_tables: crate::cut_tables::CutTables,
     instances: Slots<Instance>,
     /// Per instance slot, the tick of its last add, set or removal.
     instance_ticks: Vec<u64>,
@@ -976,14 +1006,90 @@ impl World {
             1,
             0,
         );
+        Self::with(
+            Some(Box::new(WorldGpu {
+                material_layout: renderer.material_layout().clone(),
+                water_material_layout: renderer.water_material_layout().clone(),
+                cut_tables: crate::cut_tables::CutTables::new(renderer.device()),
+                particle_layout,
+                device,
+                queue,
+                white,
+                particles: ParticlePool::new(
+                    renderer.device(),
+                    renderer.queue(),
+                    renderer.sim_pipelines(),
+                ),
+            })),
+            None,
+        )
+    }
+
+    /// An empty world without a device, which three-lighting draws on WebGL 2 (#551): a page
+    /// whose browser has no WebGPU builds the same world it would build on a device, takes its
+    /// [`World::mirror_changes`] each frame and applies them to three-lighting's `WorldMirror`
+    /// ([`crate::mirror`]). Meshes (compact and cluster ones at full precision, cluster meshes at
+    /// their source clusters), textures, materials, water materials, skins, coarser levels and
+    /// retained and listed instances are mirrored; grass and particle emitters are not yet, and
+    /// panic. [`Renderer`] calls with it panic: it has no GPU resources.
+    pub fn mirrored() -> Self {
+        Self::with(None, Some(Box::default()))
+    }
+
+    /// Whether this world is mirrored ([`World::mirrored`]).
+    pub fn is_mirrored(&self) -> bool {
+        self.mirror.is_some()
+    }
+
+    /// What a mirrored world changed since the last call, for three-lighting's
+    /// `WorldMirror.apply` ([`crate::mirror`]): resources added, set and removed, and the
+    /// batches, rows and counts of its retained instances and of `listed`, this frame's listed
+    /// instances (as [`Renderer::prepare`] takes them). Instances are sorted into batches here,
+    /// so the page only writes what it is sent.
+    ///
+    /// # Panics
+    ///
+    /// On a world on a device, and when an instance uses a removed mesh, material or skin.
+    pub fn mirror_changes(&mut self, listed: &[Instance]) -> crate::mirror::MirrorChanges {
+        let mirror = self
+            .mirror
+            .as_deref_mut()
+            .expect("mirror_changes of a World on a device: World::mirrored makes one to mirror");
+        mirror.changes(&self.instances, &self.skins, listed)
+    }
+
+    /// The id a mirrored world's texture has on the page (`WorldMirror.texture(id)`), for page
+    /// code that uses the texture beside the world (an emitter's or an overlay's on WebGL 2);
+    /// `None` on a device or for a removed texture.
+    pub fn mirror_texture_id(&self, texture: TextureId) -> Option<u32> {
+        self.mirror.as_deref()?.textures.get(texture.0).copied()
+    }
+
+    /// The edge of the cells a mirrored world batches its instances by, in metres
+    /// ([`MIRROR_CELL`](crate::mirror::MIRROR_CELL), 64 m, by default): smaller cells cull closer
+    /// to the view, larger ones draw fewer batches; `f32::INFINITY` batches by mesh, material,
+    /// fade and shadow casting alone. Every instance is sorted again with the next changes.
+    ///
+    /// # Panics
+    ///
+    /// On a world on a device, or for a cell of 0 m or less.
+    pub fn set_mirror_cell(&mut self, metres: f32) {
+        self.mirror
+            .as_deref_mut()
+            .expect("set_mirror_cell of a World on a device")
+            .set_cell(metres);
+    }
+
+    /// Batches a mirrored world's instances are drawn in now (after the last
+    /// [`World::mirror_changes`]); 0 on a device.
+    pub fn mirror_batches(&self) -> usize {
+        self.mirror.as_deref().map_or(0, |m| m.batch_count())
+    }
+
+    fn with(gpu: Option<Box<WorldGpu>>, mirror: Option<Box<crate::mirror::store::Store>>) -> Self {
         Self {
-            material_layout: renderer.material_layout().clone(),
-            water_material_layout: renderer.water_material_layout().clone(),
-            cut_tables: crate::cut_tables::CutTables::new(renderer.device()),
-            particle_layout,
-            device,
-            queue,
-            white,
+            gpu,
+            mirror,
             meshes: Slots::new(),
             coarser: Vec::new(),
             mesh_pool: MeshPool::default(),
@@ -991,11 +1097,6 @@ impl World {
             materials: Slots::new(),
             skins: Slots::new(),
             emitters: Slots::new(),
-            particles: ParticlePool::new(
-                renderer.device(),
-                renderer.queue(),
-                renderer.sim_pipelines(),
-            ),
             cosmetic_particle_scale: 1.0,
             texture_anisotropy: 1,
             instances: Slots::new(),
@@ -1062,6 +1163,9 @@ impl World {
     }
 
     fn stamp_instance(&mut self, slot: u32) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            m.instance_edited(slot);
+        }
         let tick = self.next_tick();
         if self.recent_instances.len() == RECENT_INSTANCE_EDITS {
             self.recent_instances.pop_front();
@@ -1134,14 +1238,24 @@ impl World {
     pub fn work(&self) -> WorldWork {
         WorldWork {
             mesh_buffer_growths: self.mesh_pool.growths,
-            particle_allocation_probes: self.particles.allocation_probes,
-            particle_upload_bytes: self.particles.uploaded_bytes(),
+            particle_allocation_probes: self
+                .gpu
+                .as_deref()
+                .map_or(0, |g| g.particles.allocation_probes),
+            particle_upload_bytes: self
+                .gpu
+                .as_deref()
+                .map_or(0, |g| g.particles.uploaded_bytes()),
             ..self.work
         }
     }
 
     /// Uploads a mesh. Missing uvs and tangents read as zero, missing colours as white.
     pub fn add_mesh(&mut self, mesh: &MeshData) -> MeshId {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            self.work.mesh_builds += 1;
+            return m.add_mesh(mesh, &mesh.indices);
+        }
         let gpu = self.gpu_mesh(mesh, Streams::new(mesh));
         MeshId(self.meshes.insert(gpu))
     }
@@ -1152,6 +1266,10 @@ impl World {
     /// same topology, [`World::set_mesh_positions_normals`] (CPU skinning) or a skinned mesh and
     /// [`World::set_skin`] (GPU skinning) upload far less.
     pub fn set_mesh(&mut self, id: MeshId, mesh: &MeshData) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            self.work.mesh_rewrites += 1;
+            return m.set_mesh(id, mesh);
+        }
         let streams = Streams::new(mesh);
         let old = self.meshes.get(id.0).expect("set_mesh on a removed mesh");
         let in_place = old.vertex_count as usize == mesh.positions.len()
@@ -1166,7 +1284,7 @@ impl World {
         if !in_place {
             let (at, vertices, indices) = (old.at, old.vertex_count, old.pool_indices);
             if let Some(table) = &old.clusters {
-                self.cut_tables.remove(&table.rows);
+                gpu_mut!(self).cut_tables.remove(&table.rows);
             }
             self.mesh_pool.free(at, vertices, indices);
             let mut gpu = self.gpu_mesh(mesh, streams);
@@ -1178,10 +1296,10 @@ impl World {
         let slot = self.meshes.get_mut(id.0).expect("checked above");
         slot.changed = changed;
         if let Some(table) = slot.clusters.take() {
-            self.cut_tables.remove(&table.rows);
+            gpu_mut!(self).cut_tables.remove(&table.rows);
         }
         slot.index_count = slot.pool_indices;
-        streams.write(&self.mesh_pool, &self.queue, slot.at, mesh);
+        streams.write(&self.mesh_pool, &gpu!(self).queue, slot.at, mesh);
         slot.has_tangents = !mesh.tangents.is_empty();
         slot.aabb = Aabb::from_points(&mesh.positions);
         slot.joint_bounds = joint_bounds(mesh);
@@ -1195,6 +1313,10 @@ impl World {
     /// poses through [`World::set_skin`] instead (their per-joint bounds stay those of the
     /// first upload).
     pub fn set_mesh_positions_normals(&mut self, id: MeshId, positions: &[Vec3], normals: &[Vec3]) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            self.work.mesh_rewrites += 1;
+            return m.set_positions_normals(id, positions, normals);
+        }
         let changed = self.touch_content();
         let slot = self
             .meshes
@@ -1213,7 +1335,7 @@ impl World {
             normals.len()
         );
         self.mesh_pool.write_vertices(
-            &self.queue,
+            &gpu!(self).queue,
             slot.at,
             VertexBytes {
                 positions: Some(bytemuck::cast_slice(positions)),
@@ -1233,14 +1355,14 @@ impl World {
         let (skinned, uv1) = (streams.skin.is_some(), !mesh.uvs_1.is_empty());
         let mask1 = !mesh.surface_mask_1.is_empty();
         let at = self.mesh_pool.place(
-            &self.device,
-            &self.queue,
+            &gpu!(self).device,
+            &gpu!(self).queue,
             vertices,
             indices,
             VertexKind::of(skinned, false, uv1, mask1),
             false,
         );
-        streams.write(&self.mesh_pool, &self.queue, at, mesh);
+        streams.write(&self.mesh_pool, &gpu!(self).queue, at, mesh);
         GpuMesh {
             at,
             skinned,
@@ -1271,15 +1393,15 @@ impl World {
         let index16 = vertices <= crate::compact::MAX_INDEX16_VERTICES;
         self.work.upload_bytes += u64::from(vertices) * crate::compact::COMPACT_VERTEX_BYTES;
         let at = self.mesh_pool.place(
-            &self.device,
-            &self.queue,
+            &gpu!(self).device,
+            &gpu!(self).queue,
             vertices,
             indices,
             VertexKind::Compact,
             index16,
         );
         self.mesh_pool.write_vertices(
-            &self.queue,
+            &gpu!(self).queue,
             at,
             VertexBytes {
                 positions: Some(bytemuck::cast_slice(&encoded.positions)),
@@ -1287,7 +1409,9 @@ impl World {
                 ..VertexBytes::default()
             },
         );
-        self.work.upload_bytes += self.mesh_pool.write_indices(&self.queue, at, &mesh.indices);
+        self.work.upload_bytes +=
+            self.mesh_pool
+                .write_indices(&gpu!(self).queue, at, &mesh.indices);
         Ok(GpuMesh {
             at,
             skinned: false,
@@ -1315,6 +1439,11 @@ impl World {
         mesh: &MeshData,
         quantum: f32,
     ) -> Result<MeshId, crate::compact::CompactError> {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            crate::compact::encode(mesh, quantum)?;
+            self.work.mesh_builds += 1;
+            return Ok(m.add_mesh(mesh, &mesh.indices));
+        }
         let gpu = self.gpu_compact_mesh(mesh, quantum)?;
         Ok(MeshId(self.meshes.insert(gpu)))
     }
@@ -1328,6 +1457,14 @@ impl World {
         &mut self,
         data: &crate::virtual_geometry::ClusterMeshData,
     ) -> Result<MeshId, crate::virtual_geometry::ClusterError> {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            let table = data.table()?;
+            self.work.mesh_builds += 1;
+            return Ok(m.add_mesh(
+                &data.mesh,
+                &data.mesh.indices[..table.source_indices as usize],
+            ));
+        }
         let table = data.table()?;
         let gpu = self.gpu_mesh(&data.mesh, Streams::new(&data.mesh));
         Ok(self.insert_cluster_mesh(gpu, table))
@@ -1340,6 +1477,16 @@ impl World {
         data: &crate::virtual_geometry::ClusterMeshData,
         quantum: f32,
     ) -> Result<MeshId, crate::virtual_geometry::ClusterError> {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            let table = data.table()?;
+            crate::compact::encode(&data.mesh, quantum)
+                .map_err(crate::virtual_geometry::ClusterError::Compact)?;
+            self.work.mesh_builds += 1;
+            return Ok(m.add_mesh(
+                &data.mesh,
+                &data.mesh.indices[..table.source_indices as usize],
+            ));
+        }
         let table = data.table()?;
         let gpu = self
             .gpu_compact_mesh(&data.mesh, quantum)
@@ -1354,19 +1501,19 @@ impl World {
         mut table: crate::virtual_geometry::ClusterTable,
     ) -> MeshId {
         let bytes;
-        (table.rows, bytes) = self.cut_tables.add(&self.device, &self.queue, &table);
+        (table.rows, bytes) = {
+            let g = gpu_mut!(self);
+            g.cut_tables.add(&g.device, &g.queue, &table)
+        };
         self.work.upload_bytes += bytes;
         gpu.index_count = table.source_indices;
         gpu.clusters = Some(std::sync::Arc::new(table));
         MeshId(self.meshes.insert(gpu))
     }
 
-    pub fn remove_mesh(&mut self, mesh: MeshId) {
-        // An old handle removes nothing, least of all the links of the slot's newer mesh.
-        if self.meshes.get(mesh.0).is_none() {
-            return;
-        }
-        // Its links go with it, from it and to it, so a reused slot starts without any.
+    /// A removed mesh's coarser-level links go with it, from it and to it, so a reused slot
+    /// starts without any.
+    fn unlink_coarser(&mut self, mesh: MeshId) {
         if let Some(link) = self.coarser.get_mut(mesh.0.index as usize) {
             *link = None;
         }
@@ -1375,11 +1522,25 @@ impl World {
                 *link = None;
             }
         }
+    }
+
+    pub fn remove_mesh(&mut self, mesh: MeshId) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            if m.remove_mesh(mesh) {
+                self.unlink_coarser(mesh);
+            }
+            return;
+        }
+        // An old handle removes nothing, least of all the links of the slot's newer mesh.
+        if self.meshes.get(mesh.0).is_none() {
+            return;
+        }
+        self.unlink_coarser(mesh);
         if let Some(gpu) = self.meshes.remove(mesh.0) {
             self.mesh_pool
                 .free(gpu.at, gpu.vertex_count, gpu.pool_indices);
             if let Some(table) = &gpu.clusters {
-                self.cut_tables.remove(&table.rows);
+                gpu_mut!(self).cut_tables.remove(&table.rows);
             }
         }
     }
@@ -1392,6 +1553,22 @@ impl World {
     /// [`CoarserLevel::Mesh`] of other vertex streams (skinned where `mesh` is not, or either
     /// compact) is not followed. Removing either mesh removes the link.
     pub fn set_coarser_level(&mut self, mesh: MeshId, coarser: Option<CoarserLevel>) {
+        if let Some(m) = self.mirror.as_deref() {
+            assert!(
+                m.meshes.get(mesh.0).is_some(),
+                "set_coarser_level on a removed mesh"
+            );
+            if let Some(CoarserLevel::Mesh(c)) = coarser {
+                assert!(m.meshes.get(c.0).is_some(), "a removed coarser level");
+                assert_ne!(c, mesh, "a mesh is not its own coarser level");
+            }
+            let i = mesh.0.index as usize;
+            if self.coarser.len() <= i {
+                self.coarser.resize(i + 1, None);
+            }
+            self.coarser[i] = coarser;
+            return;
+        }
         assert!(
             self.meshes.get(mesh.0).is_some(),
             "set_coarser_level on a removed mesh"
@@ -1437,7 +1614,7 @@ impl World {
 
     /// The cluster meshes' group and cluster tables.
     pub(crate) fn cut_tables(&self) -> &crate::cut_tables::CutTables {
-        &self.cut_tables
+        &gpu!(self).cut_tables
     }
 
     /// A joint palette for skinned meshes: per joint, the mesh-local matrix that moves a
@@ -1446,12 +1623,22 @@ impl World {
     /// `world_from_local` then places the skinned mesh, so a palette is independent of where
     /// the figure stands. Bevy's equivalent is `SkinnedMesh` with joint entities.
     pub fn add_skin(&mut self, joints: &[Mat4]) -> SkinId {
+        if self.mirror.is_some() {
+            let id = SkinId(self.skins.insert(joints.to_vec()));
+            if let Some(m) = self.mirror.as_deref_mut() {
+                m.skin_added(id.0.index);
+            }
+            return id;
+        }
         SkinId(self.skins.insert(joints.to_vec()))
     }
 
     /// A skin's next pose: the whole palette, uploaded by the next [`Renderer::prepare`] that
     /// draws it.
     pub fn set_skin(&mut self, id: SkinId, joints: &[Mat4]) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            m.skin_set(id.0.index);
+        }
         let palette = self
             .skins
             .get_mut(id.0)
@@ -1461,6 +1648,11 @@ impl World {
     }
 
     pub fn remove_skin(&mut self, id: SkinId) {
+        if let Some(m) = self.mirror.as_deref_mut()
+            && self.skins.get(id.0).is_some()
+        {
+            m.skin_removed(id.0.index);
+        }
         self.skins.remove(id.0);
     }
 
@@ -1470,6 +1662,10 @@ impl World {
 
     /// Uploads a texture with all its mip levels.
     pub fn add_texture(&mut self, texture: &TextureData) -> TextureId {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            self.work.texture_uploads += 1;
+            return m.add_texture(texture, 1);
+        }
         self.insert_texture(texture, 1)
     }
 
@@ -1487,12 +1683,15 @@ impl World {
         let first = layers
             .first()
             .expect("a texture array of at least one layer");
-        let max = self.device.limits().max_texture_array_layers;
-        assert!(
-            layers.len() as u64 <= u64::from(max),
-            "{} layers, more than the device's {max}",
-            layers.len()
-        );
+        // A mirrored world's page checks WebGL 2's limit (`MAX_ARRAY_TEXTURE_LAYERS`, at least 256).
+        if let Some(gpu) = self.gpu.as_deref() {
+            let max = gpu.device.limits().max_texture_array_layers;
+            assert!(
+                layers.len() as u64 <= u64::from(max),
+                "{} layers, more than the device's {max}",
+                layers.len()
+            );
+        }
         for (i, l) in layers.iter().enumerate() {
             assert!(
                 (l.width, l.height, l.format, l.levels.len(), l.sampler)
@@ -1532,15 +1731,19 @@ impl World {
             levels,
             ..first.clone()
         };
+        if let Some(m) = self.mirror.as_deref_mut() {
+            self.work.texture_uploads += 1;
+            return m.add_texture(&packed, layers.len() as u32);
+        }
         self.insert_texture(&packed, layers.len() as u32)
     }
 
     fn insert_texture(&mut self, texture: &TextureData, layers: u32) -> TextureId {
         let serial = self.next_tick();
         let (gpu, bytes) = upload_texture(
-            &self.device,
-            &self.queue,
-            &self.particle_layout,
+            &gpu!(self).device,
+            &gpu!(self).queue,
+            &gpu!(self).particle_layout,
             texture,
             layers,
             self.texture_anisotropy,
@@ -1562,6 +1765,14 @@ impl World {
     /// Removed textures a material still binds follow it too: the material rebinds its own
     /// copies of them, never what their old handles name now (#397).
     pub fn set_texture_anisotropy(&mut self, level: u16) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            let level = level.clamp(1, 16);
+            if level != self.texture_anisotropy {
+                self.texture_anisotropy = level;
+                m.set_anisotropy(level);
+            }
+            return;
+        }
         let level = level.clamp(1, 16);
         if level == self.texture_anisotropy {
             return;
@@ -1574,10 +1785,12 @@ impl World {
             let anisotropy = b.image.desc.anisotropy(level);
             if anisotropy != b.anisotropy {
                 b.anisotropy = anisotropy;
-                b.sampler = self.device.create_sampler(&b.image.desc.descriptor(level));
+                b.sampler = gpu!(self)
+                    .device
+                    .create_sampler(&b.image.desc.descriptor(level));
                 t.particle = particle_group(
-                    &self.device,
-                    &self.particle_layout,
+                    &gpu!(self).device,
+                    &gpu!(self).particle_layout,
                     &b.image.view,
                     &b.sampler,
                 );
@@ -1599,7 +1812,11 @@ impl World {
                 b.anisotropy = b.image.desc.anisotropy(level);
                 b.sampler = samplers
                     .entry(b.image.serial)
-                    .or_insert_with(|| self.device.create_sampler(&b.image.desc.descriptor(level)))
+                    .or_insert_with(|| {
+                        gpu!(self)
+                            .device
+                            .create_sampler(&b.image.desc.descriptor(level))
+                    })
                     .clone();
             }
             let gpu = self.materials.slots[i].1.as_ref().expect("checked above");
@@ -1621,6 +1838,9 @@ impl World {
     /// takes it over. Materials that bind the texture keep it alive, unchanged, until they are
     /// removed or set to other textures; emitters and overlay images must stop using it first.
     pub fn remove_texture(&mut self, texture: TextureId) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return m.remove_texture(texture);
+        }
         self.textures.remove(texture.0);
     }
 
@@ -1641,6 +1861,9 @@ impl World {
         size: (u32, u32),
         pixels: &[u8],
     ) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return m.write_texture(texture, origin, size, pixels);
+        }
         let gpu = self
             .textures
             .get(texture.0)
@@ -1655,7 +1878,7 @@ impl World {
             extent.height
         );
         self.work.upload_bytes += crate::upload::write_texture_blocks(
-            &self.queue,
+            &gpu!(self).queue,
             wgpu::TexelCopyTextureInfo {
                 origin: wgpu::Origin3d {
                     x: origin.0,
@@ -1675,6 +1898,9 @@ impl World {
 
     /// Adds a material; its textures must be in this world.
     pub fn add_material(&mut self, material: &StandardMaterial) -> MaterialId {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return m.add_material(material, None);
+        }
         let gpu = self.gpu_material(material, None);
         MaterialId(self.materials.insert(gpu))
     }
@@ -1685,6 +1911,9 @@ impl World {
     /// metres; its vertex colour alpha scales [`WaterMaterial::fallback_depth`]. Water meshes
     /// are not skinned.
     pub fn add_water_material(&mut self, water: &WaterMaterial) -> MaterialId {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return m.add_material(&water.standard(), Some(water));
+        }
         let gpu = self.gpu_material(&water.standard(), Some(water));
         MaterialId(self.materials.insert(gpu))
     }
@@ -1693,12 +1922,20 @@ impl World {
     /// the same textures it only writes the material's uniform buffer, so per-frame tints
     /// create no GPU objects; other texture choices build it again.
     pub fn set_material(&mut self, id: MaterialId, material: &StandardMaterial) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            m.set_material(id, material, None);
+            return;
+        }
         self.replace_material(id, material, None);
     }
 
     /// Replaces a material in place with a water material ([`World::add_water_material`]);
     /// from a water material it only writes the uniform buffer.
     pub fn set_water_material(&mut self, id: MaterialId, water: &WaterMaterial) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            m.set_material(id, &water.standard(), Some(water));
+            return;
+        }
         self.replace_material(id, &water.standard(), Some(water));
     }
 
@@ -1729,7 +1966,8 @@ impl World {
             *self.materials.get_mut(id.0).expect("checked above") = built;
             return;
         }
-        self.queue
+        gpu!(self)
+            .queue
             .write_buffer(&gpu.uniform, 0, bytemuck::bytes_of(&uniform));
         self.work.material_rewrites += 1;
         self.work.upload_bytes += size_of::<MaterialUniform>() as u64;
@@ -1741,6 +1979,9 @@ impl World {
 
     /// Frees a material's handle, and the removed textures only it still bound.
     pub fn remove_material(&mut self, material: MaterialId) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return m.remove_material(material);
+        }
         self.materials.remove(material.0);
     }
 
@@ -1757,6 +1998,9 @@ impl World {
     /// Adds a particle emitter with no particles yet. Its seed chain starts with the next
     /// [`World::step_particles`].
     pub fn add_emitter(&mut self, emitter: &Emitter) -> EmitterId {
+        if self.mirror.is_some() {
+            not_mirrored("World::add_emitter: a particle emitter");
+        }
         emitter.validate();
         self.check_emitter_texture(emitter);
         EmitterId(self.emitters.insert(EmitterState::new(emitter)))
@@ -1772,7 +2016,7 @@ impl World {
         if emitter.capacity != e.desc.capacity
             && let Some(base) = e.base.take()
         {
-            self.particles.free(base, e.desc.capacity);
+            gpu_mut!(self).particles.free(base, e.desc.capacity);
         }
         e.desc.replace_description(emitter);
     }
@@ -1787,7 +2031,7 @@ impl World {
         if let Some(e) = self.emitters.remove(id.0)
             && let Some(base) = e.base
         {
-            self.particles.free(base, e.desc.capacity);
+            gpu_mut!(self).particles.free(base, e.desc.capacity);
         }
     }
 
@@ -1795,7 +2039,11 @@ impl World {
     /// species `k` grows where a [`GrassTile`]'s coverage channel `k` is above zero. Replaces the
     /// previous set; every viewport draws them from its next frame.
     pub fn set_grass_species(&mut self, species: &[GrassSpecies]) {
-        self.grass.set_species(&self.device, &self.queue, species);
+        if self.mirror.is_some() {
+            not_mirrored("World::set_grass_species: grass");
+        }
+        self.grass
+            .set_species(&gpu!(self).device, &gpu!(self).queue, species);
     }
 
     /// The small meshes scattered through the grass (#368, at most
@@ -1812,6 +2060,9 @@ impl World {
     /// more than [`MAX_SCATTER_PARTS`](crate::grass::MAX_SCATTER_PARTS), a skinned, compact or
     /// cluster mesh, or a blended or water material.
     pub fn set_grass_scatter(&mut self, species: &[crate::grass::ScatterSpecies]) {
+        if self.mirror.is_some() {
+            not_mirrored("World::set_grass_scatter: grass");
+        }
         use crate::grass::{MAX_SCATTER_LEVELS, MAX_SCATTER_PARTS, MAX_SCATTER_SPECIES};
         assert!(
             species.len() <= MAX_SCATTER_SPECIES,
@@ -1850,17 +2101,28 @@ impl World {
         }
         if self.grass.species_buffer.is_none() {
             let grass = self.grass.species.clone();
-            self.grass.set_species(&self.device, &self.queue, &grass);
+            self.grass
+                .set_species(&gpu!(self).device, &gpu!(self).queue, &grass);
         }
-        self.grass
-            .scatter
-            .set(&self.device, &self.queue, species, &bounds, &tangents);
+        self.grass.scatter.set(
+            &gpu!(self).device,
+            &gpu!(self).queue,
+            species,
+            &bounds,
+            &tangents,
+        );
     }
 
     /// Adds a square of ground the grass grows on (#298); the engine generates its blades each
     /// frame (`grass`). Tiles may have different sample counts.
     pub fn add_grass_tile(&mut self, tile: &GrassTile) -> GrassTileId {
-        GrassTileId(self.grass.add_tile(&self.device, &self.queue, tile))
+        if self.mirror.is_some() {
+            not_mirrored("World::add_grass_tile: grass");
+        }
+        GrassTileId(
+            self.grass
+                .add_tile(&gpu!(self).device, &gpu!(self).queue, tile),
+        )
     }
 
     /// Removes a grass tile: its blades are gone from the next frame. A removed tile's handle
@@ -1906,7 +2168,8 @@ impl World {
         particles: &[ParticleState],
     ) {
         let e = self.emitters.get_mut(id.0).expect("emitter is removed");
-        self.particles
+        gpu_mut!(self)
+            .particles
             .set_particles(encoder, id.0.index, e, particles);
     }
 
@@ -1942,7 +2205,7 @@ impl World {
     /// tools, not for every frame of a game. Natively the future completes on its first poll
     /// (`pollster::block_on`); in the browser, once the GPU has written the counters.
     pub async fn read_alive_particles(&self) -> Vec<(EmitterId, u32)> {
-        let counts = self.particles.read_alive(&self.queue).await;
+        let counts = gpu!(self).particles.read_alive(&gpu!(self).queue).await;
         self.emitters
             .iter()
             .map(|(key, e)| {
@@ -1965,7 +2228,7 @@ impl World {
         timestamps: Option<FrameTimestamps<'_>>,
     ) {
         let emitters = self.emitters.iter_mut().map(|(key, e)| (key.index, e));
-        self.work.particle_step_rows += u64::from(self.particles.step(
+        self.work.particle_step_rows += u64::from(gpu_mut!(self).particles.step(
             encoder,
             emitters,
             dt,
@@ -1984,7 +2247,7 @@ impl World {
     }
 
     pub(crate) fn particle_pool(&self) -> &ParticlePool {
-        &self.particles
+        &gpu!(self).particles
     }
 
     /// A texture's bind group (texture and sampler) for the particle pass and the overlay; white
@@ -1996,7 +2259,7 @@ impl World {
                 .textures
                 .get(id.0)
                 .expect("an emitter or overlay image uses a removed texture"),
-            None => &self.white,
+            None => &gpu!(self).white,
         };
         &t.particle
     }
@@ -2080,15 +2343,17 @@ impl World {
                 resource: wgpu::BindingResource::Sampler(&t.sampler),
             });
         }
-        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("material"),
-            layout: if water {
-                &self.water_material_layout
-            } else {
-                &self.material_layout
-            },
-            entries: &entries,
-        })
+        gpu!(self)
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("material"),
+                layout: if water {
+                    &gpu!(self).water_material_layout
+                } else {
+                    &gpu!(self).material_layout
+                },
+                entries: &entries,
+            })
     }
 
     /// Builds a new material from live texture handles.
@@ -2110,8 +2375,8 @@ impl World {
         self.work.material_builds += 1;
         self.work.upload_bytes += size_of::<MaterialUniform>() as u64;
         let uniform = crate::upload::buffer(
-            &self.device,
-            &self.queue,
+            &gpu!(self).device,
+            &gpu!(self).queue,
             "material",
             bytemuck::bytes_of(uniform),
             wgpu::BufferUsages::UNIFORM,
@@ -2148,7 +2413,7 @@ impl World {
                 .map(|t| &t.bound)
                 .or_else(|| retained.iter().find(|b| b.id == Some(id)))
                 .expect("material uses a removed texture"),
-            None => &self.white.bound,
+            None => &gpu!(self).white.bound,
         };
         // A layered surface (#393, #549): its library's arrays take the emissive's and the depth
         // map's slots, a second mask texture the occlusion's; its detail normal and the surface
@@ -2186,12 +2451,12 @@ impl World {
                 crate::layered::LayerMasks::Attribute => None,
             };
             [
-                &self.white.bound,
+                &gpu!(self).white.bound,
                 colors,
-                &self.white.bound,
+                &gpu!(self).white.bound,
                 gpu_texture(second_mask),
-                &self.white.bound,
-                &self.white.bound,
+                &gpu!(self).white.bound,
+                &gpu!(self).white.bound,
                 gpu_texture(detail.map(|d| d.texture)),
                 gpu_texture(m.surface_mask_texture),
                 normals,

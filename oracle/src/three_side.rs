@@ -2,25 +2,24 @@
 //! headless Chromium through `packages/three-lighting` and compared with Bevy under the same FLIP
 //! gate as render-engine.
 //!
-//! `export` writes a scenario as `<name>.three.json` (scene values in Bevy units, objects with
-//! their transforms and materials) plus `<name>.three.bin` (vertex and index data, little
-//! endian). `render` runs `oracle/three/render.mjs` once for all exported scenarios, which writes
-//! `<name>.three.png` next to them.
+//! `export` writes a scenario as `<name>.three.json` (its content as a mirrored World's changes,
+//! #551, and its `Scene` as `Lighting`'s fields) plus `<name>.three.bin` (the bytes the changes
+//! point into, little endian). `render` runs `oracle/three/render.mjs` once for all exported
+//! scenarios, which writes `<name>.three.png` next to them.
 //!
 //! Scenarios that use something the port does not cover yet are not exported; the reason is
 //! reported as a known gap with its follow-up issue (`GAPS`).
 
-use crate::content::{Assets, Geometry, MeshInstance};
+use crate::content::{Assets, MeshInstance};
 use crate::particles::{Driver, ParticleScenario, Spawn};
 use crate::scenarios::Scenario;
-use render_engine::material::{AlphaMode, BackFaceNormals, ParallaxMappingMethod};
-use render_engine::mesh::MeshData;
+
+use render_engine::mirror::scene_json;
 use render_engine::particles;
-use render_engine::scene::{FogFalloff, LightShadows, Scene, ShadowFilter, Tonemapping};
-use render_engine::wgpu;
-use render_engine::world::TextureId;
+use render_engine::scene::Scene;
+use render_engine::world::{TextureId, World};
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::Path};
+use std::path::Path;
 
 /// Scenarios whose three.js side does not pass yet, with the issue that tracks each. A listed
 /// scenario's failure does not fail the run; every other exported scenario must pass the gate.
@@ -111,9 +110,11 @@ fn write(name: &str, doc: &Value, bin: &[u8], dir: &Path) -> Result<(), String> 
         .map_err(|e| e.to_string())?;
     std::fs::write(dir.join(format!("{name}.three.bin")), bin).map_err(|e| e.to_string())
 }
-
-/// A scene as the three.js side builds it (`oracle/three/scene.js`): its JSON document and the
-/// binary data the document points into.
+/// A scene as the three.js side builds it (`oracle/three/scene.js`): the scenario's content filled
+/// into a mirrored `World` by the engine side's own `content::fill` (#551) and its changes, which
+/// three-lighting's `WorldMirror` draws; the `Scene` as `Lighting`'s fields (`mirror::scene_json`,
+/// `applyScene`); and what only the oracle sets (the environment map's files, colour grading).
+/// Returns the document and the changes' bytes.
 fn scene_document(
     name: &str,
     width: u32,
@@ -122,304 +123,17 @@ fn scene_document(
     scene_objects: &[MeshInstance],
     assets: &Assets,
 ) -> (Value, Vec<u8>) {
-    let mut bin: Vec<u8> = Vec::new();
-    let push_f32 = |bin: &mut Vec<u8>, data: &[f32]| {
-        let offset = bin.len();
-        for v in data {
-            bin.extend_from_slice(&v.to_le_bytes());
-        }
-        json!({ "offset": offset, "count": data.len() })
-    };
-    let mut meshes = Vec::new();
-    let mut shapes: HashMap<String, usize> = HashMap::new();
-    let add_mesh = |bin: &mut Vec<u8>, m: &MeshData| -> Value {
-        let positions: Vec<f32> = m.positions.iter().flat_map(|p| p.to_array()).collect();
-        let normals: Vec<f32> = m.normals.iter().flat_map(|p| p.to_array()).collect();
-        let positions = push_f32(bin, &positions);
-        let normals = push_f32(bin, &normals);
-        let mut optional = |data: Vec<f32>| (!data.is_empty()).then(|| push_f32(bin, &data));
-        let uvs = optional(m.uvs.iter().flat_map(|v| v.to_array()).collect());
-        let uvs1 = optional(m.uvs_1.iter().flat_map(|v| v.to_array()).collect());
-        let tangents = optional(m.tangents.iter().flat_map(|v| v.to_array()).collect());
-        let colors = optional(m.colors.iter().flat_map(|v| v.to_array()).collect());
-        let weights = optional(m.weights.iter().flat_map(|v| v.to_array()).collect());
-        // Four u16 per vertex: 8-byte multiples, so the data that follows stays aligned.
-        let joints = (!m.joints.is_empty()).then(|| {
-            let offset = bin.len();
-            for j in m.joints.iter().flatten() {
-                bin.extend_from_slice(&j.to_le_bytes());
-            }
-            json!({ "offset": offset, "count": m.joints.len() * 4 })
-        });
-        let offset = bin.len();
-        for i in &m.indices {
-            bin.extend_from_slice(&i.to_le_bytes());
-        }
-        json!({
-            "positions": positions,
-            "normals": normals,
-            "uvs": uvs,
-            "uvs1": uvs1,
-            "tangents": tangents,
-            "colors": colors,
-            "joints": joints,
-            "weights": weights,
-            "indices": { "offset": offset, "count": m.indices.len() },
-        })
-    };
-    // Texels as uploaded (RGBA8, every mip level); 4-byte multiples, so the f32 data that
-    // follows stays aligned.
-    let textures: Vec<Value> = assets
-        .textures
-        .iter()
-        .map(|t| {
-            let levels: Vec<Value> = t
-                .levels
-                .iter()
-                .map(|level| {
-                    let offset = bin.len();
-                    bin.extend_from_slice(level);
-                    json!({ "offset": offset, "length": level.len() })
-                })
-                .collect();
-            let address = |a: wgpu::AddressMode| match a {
-                wgpu::AddressMode::Repeat => "repeat",
-                wgpu::AddressMode::MirrorRepeat => "mirrorRepeat",
-                _ => "clampToEdge",
-            };
-            let filter = |f: wgpu::FilterMode| match f {
-                wgpu::FilterMode::Nearest => "nearest",
-                wgpu::FilterMode::Linear => "linear",
-            };
-            let s = t.sampler;
-            json!({
-                "width": t.width,
-                "height": t.height,
-                "srgb": t.format == wgpu::TextureFormat::Rgba8UnormSrgb,
-                "levels": levels,
-                "sampler": {
-                    "addressModeU": address(s.address_mode_u),
-                    "addressModeV": address(s.address_mode_v),
-                    "magFilter": filter(s.mag_filter),
-                    "minFilter": filter(s.min_filter),
-                    "mipmapFilter": match s.mipmap_filter {
-                        wgpu::MipmapFilterMode::Nearest => "nearest",
-                        wgpu::MipmapFilterMode::Linear => "linear",
-                    },
-                    "anisotropyClamp": s.anisotropy_clamp,
-                },
-            })
-        })
-        .collect();
-    // Per skin, its joints' mesh-local transforms and inverse bind matrices (column major).
-    let mats = |m: &[render_engine::glam::Mat4]| -> Vec<f32> {
-        m.iter().flat_map(|m| m.to_cols_array()).collect()
-    };
-    let skins: Vec<Value> = assets
-        .skins
-        .iter()
-        .map(|skin| {
-            json!({
-                "modelFromJoint": push_f32(&mut bin, &mats(&skin.model_from_joint)),
-                "inverseBindposes": push_f32(&mut bin, &mats(&skin.inverse_bindposes)),
-            })
-        })
-        .collect();
-    let mut objects = Vec::new();
-    for o in scene_objects {
-        let mesh = match o.geometry {
-            Geometry::Shape(shape) => {
-                let key = format!("{shape:?}");
-                match shapes.get(&key) {
-                    Some(&i) => i,
-                    None => {
-                        meshes.push(add_mesh(&mut bin, &MeshData::shape(shape)));
-                        shapes.insert(key, meshes.len() - 1);
-                        meshes.len() - 1
-                    }
-                }
-            }
-            Geometry::Mesh(i) => {
-                let key = format!("mesh{i}");
-                match shapes.get(&key) {
-                    Some(&j) => j,
-                    None => {
-                        meshes.push(add_mesh(&mut bin, &assets.meshes[i]));
-                        shapes.insert(key, meshes.len() - 1);
-                        meshes.len() - 1
-                    }
-                }
-            }
-        };
-        let m = &o.material;
-        objects.push(json!({
-            "mesh": mesh,
-            "matrix": o.transform().to_cols_array(),
-            "skin": o.skin,
-            "material": {
-                "baseColor": v3(m.base_color),
-                "alpha": m.alpha,
-                "metallic": m.metallic,
-                "perceptualRoughness": m.perceptual_roughness,
-                "reflectance": m.reflectance,
-                "emissive": v3(m.emissive),
-                "baseColorTexture": m.base_color_texture,
-                "emissiveTexture": m.emissive_texture,
-                "metallicRoughnessTexture": m.metallic_roughness_texture,
-                "normalMapTexture": m.normal_map_texture,
-                "occlusionTexture": m.occlusion_texture,
-                // Each texture's UV set (#337).
-                "baseColorChannel": channel(m.base_color_channel),
-                "emissiveChannel": channel(m.emissive_channel),
-                "metallicRoughnessChannel": channel(m.metallic_roughness_channel),
-                "normalMapChannel": channel(m.normal_map_channel),
-                "occlusionChannel": channel(m.occlusion_channel),
-                // Parallax mapping (#362).
-                "depthMap": m.depth_map,
-                "parallaxDepthScale": m.parallax_depth_scale,
-                "parallaxMappingMethod": match m.parallax_mapping_method {
-                    ParallaxMappingMethod::Occlusion => "occlusion",
-                    ParallaxMappingMethod::Relief { .. } => "relief",
-                },
-                "maxReliefMappingSearchSteps": match m.parallax_mapping_method {
-                    ParallaxMappingMethod::Occlusion => 0,
-                    ParallaxMappingMethod::Relief { max_steps } => max_steps,
-                },
-                "maxParallaxLayerCount": m.max_parallax_layer_count,
-                "alphaMode": match m.alpha_mode {
-                    AlphaMode::Opaque => "opaque",
-                    AlphaMode::Mask(_) => "mask",
-                    AlphaMode::Blend => "blend",
-                    AlphaMode::AlphaToCoverage => "alphaToCoverage",
-                },
-                "alphaCutoff": match m.alpha_mode {
-                    AlphaMode::Mask(cutoff) => cutoff,
-                    _ => 0.5,
-                },
-                "doubleSided": m.double_sided,
-                "backFaceNormals": match m.back_face_normals {
-                    BackFaceNormals::Flip => "flip",
-                    BackFaceNormals::Keep => "keep",
-                    BackFaceNormals::Mirror => "mirror",
-                },
-                "unlit": m.unlit,
-                "translucency": m.translucency.map(|t| json!({
-                    "diffuseTransmission": t.diffuse_transmission,
-                    "thickness": t.thickness,
-                    "forwardScatter": t.forward_scatter,
-                    "forwardScatterExponent": t.forward_scatter_exponent,
-                })),
-            },
-        }));
-    }
-
-    let cam = &scene.camera;
-    let sun = scene.sun.map(|sun| {
-        json!({
-            "direction": v3(sun.direction),
-            "color": v3(sun.color),
-            "illuminance": sun.illuminance,
-            "shadows": sun.shadows.map(|c| json!({
-                "numCascades": c.num_cascades,
-                "minDistance": c.min_distance,
-                "firstCascadeFarBound": c.first_cascade_far_bound,
-                "maxDistance": c.max_distance,
-                "overlapProportion": c.overlap_proportion,
-                "depthBias": c.depth_bias,
-                "normalBias": c.normal_bias,
-            })),
-        })
-    });
-    let shadows = |s: Option<LightShadows>| {
-        s.map(|s| {
-            json!({
-                "depthBias": s.depth_bias,
-                "normalBias": s.normal_bias,
-                "nearZ": s.near_z,
-                "soft": s.soft,
-            })
-        })
-    };
-    let point_lights: Vec<Value> = scene
-        .point_lights
-        .iter()
-        .map(|l| {
-            json!({
-                "position": v3(l.position),
-                "color": v3(l.color),
-                "intensity": l.intensity,
-                "range": l.range,
-                "radius": l.radius,
-                "shadows": shadows(l.shadows),
-            })
-        })
-        .collect();
-    let spot_lights: Vec<Value> = scene
-        .spot_lights
-        .iter()
-        .map(|l| {
-            json!({
-                "position": v3(l.position),
-                "direction": v3(l.direction),
-                "color": v3(l.color),
-                "intensity": l.intensity,
-                "range": l.range,
-                "radius": l.radius,
-                "innerAngle": l.inner_angle,
-                "outerAngle": l.outer_angle,
-                "shadows": shadows(l.shadows),
-            })
-        })
-        .collect();
+    let mut world = World::mirrored();
+    let (instances, textures) = crate::content::fill(&mut world, assets, scene_objects);
+    let changes = world.mirror_changes(&instances);
+    let commands: Value = serde_json::from_str(&changes.commands).expect("the mirror's JSON");
+    let lighting: Value = serde_json::from_str(&scene_json(scene)).expect("the scene's JSON");
     // Tiergarten is the only committed environment map (assets/ibl).
     let environment = scene.environment.as_ref().map(|e| {
         json!({
             "diffuse": "assets/ibl/tiergarten_diffuse.ktx2",
             "specular": "assets/ibl/tiergarten_specular.ktx2",
             "intensity": e.intensity,
-        })
-    });
-    let fog = scene.fog.map(|f| {
-        let falloff = match f.falloff {
-            FogFalloff::Linear { start, end } => {
-                json!({ "type": "linear", "start": start, "end": end })
-            }
-            FogFalloff::Exponential { density } => {
-                json!({ "type": "exponential", "density": density })
-            }
-            FogFalloff::ExponentialSquared { density } => {
-                json!({ "type": "exponentialSquared", "density": density })
-            }
-            FogFalloff::Atmospheric {
-                extinction,
-                inscattering,
-            } => json!({
-                "type": "atmospheric",
-                "extinction": v3(extinction),
-                "inscattering": v3(inscattering),
-            }),
-        };
-        json!({
-            "color": v4(f.color),
-            "directionalLightColor": v4(f.directional_light_color),
-            "directionalLightExponent": f.directional_light_exponent,
-            "falloff": falloff,
-        })
-    });
-    let moon = scene.moon.map(|m| {
-        json!({
-            "direction": v3(m.direction),
-            "color": v3(m.color),
-            "illuminance": m.illuminance,
-        })
-    });
-    let disk = |d: render_engine::scene::SunDisk| json!({ "angularSize": d.angular_size, "intensity": d.intensity });
-    let sky = scene.sky.map(|s| {
-        json!({
-            "groundAlbedo": v3(s.ground_albedo),
-            "sunDisk": disk(s.sun_disk),
-            "moonDisk": disk(s.moon_disk),
-            "environmentIntensity": s.environment_intensity,
         })
     });
     // Colour grading (#275): Lighting.colorGrading and debandDither.
@@ -454,39 +168,17 @@ fn scene_document(
         "height": height,
         "colorGrading": color_grading,
         "debandDither": grading.is_some_and(|(_, dither)| dither),
-        "camera": {
-            "eye": v3(cam.eye),
-            "target": v3(cam.target),
-            "fovY": cam.fov_y,
-            "near": cam.near,
-            "ev100": cam.ev100,
-            "shadowFilter": match cam.shadow_filter {
-                ShadowFilter::Gaussian => "gaussian",
-                ShadowFilter::Hardware2x2 => "hardware2x2",
-            },
-            "tonemapping": match cam.tonemapping {
-                Tonemapping::AcesFitted => "acesFitted",
-                Tonemapping::TonyMcMapface => "tonyMcMapface",
-                Tonemapping::AgX => "agx",
-            },
-        },
-        "clearColor": v3(scene.clear_color),
-        "sun": sun,
-        "moon": moon,
-        "sky": sky,
-        "ambient": { "color": v3(scene.ambient.color), "brightness": scene.ambient.brightness },
-        "shadowMapSize": scene.shadow_maps.directional,
-        "pointShadowMapSize": scene.shadow_maps.point,
-        "pointLights": point_lights,
-        "spotLights": spot_lights,
+        "scene": lighting,
         "environment": environment,
-        "fog": fog,
-        "meshes": meshes,
-        "textures": textures,
-        "skins": skins,
-        "objects": objects,
+        "world": commands,
+        // The page's ids of the scenario's textures, in `Assets::textures` order (the particle
+        // scenarios' emitters name theirs by that index).
+        "textureIds": textures
+            .iter()
+            .map(|&t| world.mirror_texture_id(t).expect("a mirrored texture"))
+            .collect::<Vec<_>>(),
     });
-    (doc, bin)
+    (doc, changes.data)
 }
 
 /// Renders the exported scenarios in headless Chromium (`oracle/three/render.mjs`, WebGL through
@@ -708,12 +400,4 @@ pub fn export_particles(
         "emitters": emitters,
     });
     write(s.name, &doc, &bin, dir)
-}
-
-/// A UV set as three-lighting's `LitMaterial` names it (#337).
-fn channel(c: render_engine::material::UvChannel) -> &'static str {
-    match c {
-        render_engine::material::UvChannel::Uv0 => "uv0",
-        render_engine::material::UvChannel::Uv1 => "uv1",
-    }
 }

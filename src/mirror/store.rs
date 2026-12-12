@@ -1,0 +1,783 @@
+//! A mirrored [`World`](crate::world::World)'s half (#551): the handles it hands out, what each
+//! names as three-lighting draws it, the instances sorted into batches, and the changes the page
+//! has not taken yet.
+//!
+//! Retained and listed instances are sorted here, on the CPU, into batches: one per mesh,
+//! material, fade, shadow casting and [`MIRROR_CELL`] cell of the instance's box centre (an
+//! `InstancedMesh` on the page, culled whole by three.js against its sphere, which this module
+//! keeps); blended and skinned instances one each (blended ones are sorted back to front by
+//! origin, as three.js sorts objects; skinned ones are a `SkinnedMesh`); mirrored instances (a
+//! negative determinant) apart, under an object that mirrors in x. Each batch keeps its rows
+//! dense: an instance that leaves one moves the last row into its place. The page only writes the
+//! rows and counts it is sent.
+
+use super::{
+    MIRROR_CELL, MirrorChanges, MirrorWork,
+    json::{J, obj},
+};
+use crate::{
+    cull::Aabb,
+    material::{AlphaMode, StandardMaterial, TextureData, WaterMaterial},
+    mesh::MeshData,
+    scene::MAX_CASCADES,
+    world::{Instance, MaterialId, MeshId, Slots, TextureId},
+};
+use glam::{IVec3, Mat4};
+use std::collections::HashMap;
+
+pub(crate) struct MeshEntry {
+    pub serial: u32,
+    pub aabb: Aabb,
+    pub vertex_count: u32,
+    pub skinned: bool,
+}
+
+pub(crate) struct MaterialEntry {
+    pub serial: u32,
+    /// Blended: its instances are batches of one, sorted by origin.
+    pub blend: bool,
+    pub water: bool,
+}
+
+/// Which instance a row holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Owner {
+    Retained(u32),
+    Listed(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Place {
+    Cell(IVec3),
+    /// A batch of its own.
+    Own(Owner),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct BatchKey {
+    mesh: u32,
+    material: u32,
+    skin: Option<u32>,
+    fade: bool,
+    /// Its instances mirror (a negative determinant): the batch's object mirrors in x, so three.js
+    /// turns the winding as the engine does, and its rows are in that object's frame.
+    mirrored: bool,
+    casts: bool,
+    cascades: u8,
+    proxies: [Option<u32>; MAX_CASCADES],
+    place: Place,
+}
+
+struct Batch {
+    serial: u32,
+    key: BatchKey,
+    rows: Vec<Owner>,
+    /// Rows written, the count or the bounds changed since the last changes.
+    touched: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    batch: u32,
+    row: u32,
+}
+
+/// Words per row write: batch, row, the matrix, the tint and the fade.
+pub(crate) const ROW_WORDS: usize = 22;
+
+#[derive(Default)]
+pub(crate) struct Store {
+    serials: u32,
+    pub meshes: Slots<MeshEntry>,
+    pub textures: Slots<u32>,
+    pub materials: Slots<MaterialEntry>,
+    /// Skin serials by skin slot, and the slots whose palettes changed.
+    skins: Vec<Option<u32>>,
+    skins_dirty: Vec<u32>,
+    /// Resource commands in order, then removals, which go after the batch updates.
+    commands: Vec<J>,
+    removals: Vec<J>,
+    data: Vec<u8>,
+    /// Per retained-instance slot, its row; the slots edited since the last changes.
+    retained: Vec<Option<Placed>>,
+    dirty: Vec<u32>,
+    dirty_flags: Vec<bool>,
+    /// Last changes' listed instances and their rows.
+    listed: Vec<Instance>,
+    listed_placed: Vec<Option<Placed>>,
+    /// Every listed instance is sorted again (a mesh or material they may use changed).
+    relist: bool,
+    batches: Vec<Option<Batch>>,
+    free_batches: Vec<u32>,
+    by_key: HashMap<BatchKey, u32>,
+    /// The batching cell's edge (`World::set_mirror_cell`); 0 until set, read as [`MIRROR_CELL`].
+    cell: f32,
+    work: MirrorWork,
+}
+
+impl Default for Slots<MeshEntry> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Default for Slots<u32> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Default for Slots<MaterialEntry> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Appends `bytes` 4-byte aligned; returns `[offset, length]` in elements of `T`.
+fn push<T: bytemuck::Pod>(data: &mut Vec<u8>, items: &[T]) -> J {
+    let offset = data.len();
+    data.extend_from_slice(bytemuck::cast_slice(items));
+    data.resize(data.len().next_multiple_of(4), 0);
+    J::Arr(vec![offset.into(), items.len().into()])
+}
+
+fn optional<T: bytemuck::Pod>(data: &mut Vec<u8>, items: &[T]) -> J {
+    if items.is_empty() {
+        J::Null
+    } else {
+        push(data, items)
+    }
+}
+
+/// The sphere around a box, `[x, y, z, r]`.
+fn sphere(aabb: &Aabb) -> J {
+    let c = aabb.center;
+    J::Arr(vec![
+        c.x.into(),
+        c.y.into(),
+        c.z.into(),
+        aabb.half_extents.length().into(),
+    ])
+}
+
+impl Store {
+    fn serial(&mut self) -> u32 {
+        self.serials += 1;
+        self.serials
+    }
+
+    // Meshes.
+
+    fn mesh_command(&mut self, op: &'static str, serial: u32, mesh: &MeshData, indices: &[u32]) {
+        let d = &mut self.data;
+        let aabb = Aabb::from_points(&mesh.positions);
+        let command = obj! {
+            "op" => op,
+            "id" => serial,
+            "positions" => push(d, &mesh.positions),
+            "normals" => optional(d, &mesh.normals),
+            "uvs" => optional(d, &mesh.uvs),
+            "uvs1" => optional(d, &mesh.uvs_1),
+            "tangents" => optional(d, &mesh.tangents),
+            "colors" => optional(d, &mesh.colors),
+            "joints" => optional(d, &mesh.joints),
+            "weights" => optional(d, &mesh.weights),
+            "wind" => optional(d, &mesh.wind),
+            "surfaceMask" => optional(d, &mesh.surface_mask),
+            "surfaceMask1" => optional(d, &mesh.surface_mask_1),
+            "indices" => push(d, indices),
+            "sphere" => sphere(&aabb),
+        };
+        self.commands.push(command);
+        self.work.mesh_bytes += mesh_bytes(mesh, indices.len());
+    }
+
+    pub fn add_mesh(&mut self, mesh: &MeshData, indices: &[u32]) -> MeshId {
+        let serial = self.serial();
+        self.mesh_command("mesh", serial, mesh, indices);
+        MeshId(self.meshes.insert(MeshEntry {
+            serial,
+            aabb: Aabb::from_points(&mesh.positions),
+            vertex_count: mesh.positions.len() as u32,
+            skinned: !mesh.joints.is_empty(),
+        }))
+    }
+
+    pub fn set_mesh(&mut self, id: MeshId, mesh: &MeshData) {
+        let entry = self.meshes.get(id.0).expect("set_mesh on a removed mesh");
+        let serial = entry.serial;
+        self.mesh_command("setMesh", serial, mesh, &mesh.indices);
+        let entry = self.meshes.get_mut(id.0).expect("checked above");
+        entry.aabb = Aabb::from_points(&mesh.positions);
+        entry.vertex_count = mesh.positions.len() as u32;
+        entry.skinned = !mesh.joints.is_empty();
+        self.relist = true;
+    }
+
+    pub fn set_positions_normals(
+        &mut self,
+        id: MeshId,
+        positions: &[glam::Vec3],
+        normals: &[glam::Vec3],
+    ) {
+        let entry = self
+            .meshes
+            .get(id.0)
+            .expect("set_mesh_positions_normals on a removed mesh");
+        let n = entry.vertex_count as usize;
+        assert!(
+            positions.len() == n && normals.len() == n,
+            "{} positions and {} normals for a mesh of {n} vertices",
+            positions.len(),
+            normals.len()
+        );
+        let serial = entry.serial;
+        let aabb = Aabb::from_points(positions);
+        let command = obj! {
+            "op" => "positionsNormals",
+            "id" => serial,
+            "positions" => push(&mut self.data, positions),
+            "normals" => push(&mut self.data, normals),
+            "sphere" => sphere(&aabb),
+        };
+        self.commands.push(command);
+        self.work.mesh_bytes += (size_of_val(positions) + size_of_val(normals)) as u64;
+        self.meshes.get_mut(id.0).expect("checked above").aabb = aabb;
+        self.relist = true;
+    }
+
+    pub fn remove_mesh(&mut self, id: MeshId) -> bool {
+        let Some(entry) = self.meshes.remove(id.0) else {
+            return false;
+        };
+        self.removals
+            .push(obj! { "op" => "dropMesh", "id" => entry.serial });
+        true
+    }
+
+    pub fn mesh(&self, id: MeshId) -> &MeshEntry {
+        self.meshes.get(id.0).expect("instance uses a removed mesh")
+    }
+
+    // Textures.
+
+    /// A texture, or with `layers` above 1 a 2D texture array whose levels hold its layers in
+    /// order. An array crosses at level 0 alone: WebGL 2 builds its mips (`mipmapped`).
+    pub fn add_texture(&mut self, texture: &TextureData, layers: u32) -> TextureId {
+        let serial = self.serial();
+        let crossing = if layers > 1 {
+            &texture.levels[..1]
+        } else {
+            &texture.levels[..]
+        };
+        let levels: Vec<J> = crossing.iter().map(|l| push(&mut self.data, l)).collect();
+        let command = obj! {
+            "op" => "texture",
+            "id" => serial,
+            "width" => texture.width,
+            "height" => texture.height,
+            "layers" => layers,
+            "mipmapped" => texture.levels.len() > 1,
+            "format" => super::material::format(texture),
+            "levels" => levels,
+            "sampler" => super::material::sampler(&texture.sampler),
+        };
+        self.commands.push(command);
+        self.work.texture_bytes += crossing.iter().map(|l| l.len() as u64).sum::<u64>();
+        TextureId(self.textures.insert(serial))
+    }
+
+    pub fn remove_texture(&mut self, id: TextureId) {
+        if let Some(serial) = self.textures.remove(id.0) {
+            self.removals
+                .push(obj! { "op" => "dropTexture", "id" => serial });
+        }
+    }
+
+    pub fn write_texture(
+        &mut self,
+        id: TextureId,
+        origin: (u32, u32),
+        size: (u32, u32),
+        pixels: &[u8],
+    ) {
+        let serial = *self.textures.get(id.0).expect("write to a removed texture");
+        let command = obj! {
+            "op" => "writeTexture",
+            "id" => serial,
+            "origin" => vec![origin.0, origin.1],
+            "size" => vec![size.0, size.1],
+            "pixels" => push(&mut self.data, pixels),
+        };
+        self.commands.push(command);
+        self.work.texture_bytes += pixels.len() as u64;
+    }
+
+    pub fn set_anisotropy(&mut self, level: u16) {
+        self.commands
+            .push(obj! { "op" => "anisotropy", "level" => level });
+    }
+
+    fn texture_serial(&self, id: TextureId) -> u32 {
+        *self
+            .textures
+            .get(id.0)
+            .expect("a material uses a texture that is not in this world")
+    }
+
+    // Materials.
+
+    fn material_command(
+        &mut self,
+        serial: u32,
+        m: &StandardMaterial,
+        water: Option<&WaterMaterial>,
+    ) -> MaterialEntry {
+        let command = match water {
+            Some(w) => {
+                obj! { "op" => "material", "id" => serial, "water" => super::material::water(w) }
+            }
+            None => {
+                let lit = super::material::lit(m, &|t| self.texture_serial(t));
+                obj! { "op" => "material", "id" => serial, "lit" => lit }
+            }
+        };
+        self.commands.push(command);
+        MaterialEntry {
+            serial,
+            blend: water.is_none() && m.alpha_mode == AlphaMode::Blend,
+            water: water.is_some(),
+        }
+    }
+
+    pub fn add_material(
+        &mut self,
+        m: &StandardMaterial,
+        water: Option<&WaterMaterial>,
+    ) -> MaterialId {
+        let serial = self.serial();
+        let entry = self.material_command(serial, m, water);
+        MaterialId(self.materials.insert(entry))
+    }
+
+    /// Replaces a material; true when its instances sort into other batches now.
+    pub fn set_material(
+        &mut self,
+        id: MaterialId,
+        m: &StandardMaterial,
+        water: Option<&WaterMaterial>,
+    ) -> bool {
+        let old = self
+            .materials
+            .get(id.0)
+            .expect("set_material on a removed material");
+        let (serial, blend, was_water) = (old.serial, old.blend, old.water);
+        let entry = self.material_command(serial, m, water);
+        let moved = entry.blend != blend || entry.water != was_water;
+        *self.materials.get_mut(id.0).expect("checked above") = entry;
+        if moved {
+            self.relist = true;
+        }
+        moved
+    }
+
+    pub fn remove_material(&mut self, id: MaterialId) {
+        if let Some(entry) = self.materials.remove(id.0) {
+            self.removals
+                .push(obj! { "op" => "dropMaterial", "id" => entry.serial });
+        }
+    }
+
+    // Skins: their palettes cross with the next changes.
+
+    pub fn skin_added(&mut self, slot: u32) {
+        let serial = self.serial();
+        let i = slot as usize;
+        if self.skins.len() <= i {
+            self.skins.resize(i + 1, None);
+        }
+        self.skins[i] = Some(serial);
+        self.skins_dirty.push(slot);
+    }
+
+    pub fn skin_set(&mut self, slot: u32) {
+        self.skins_dirty.push(slot);
+    }
+
+    pub fn skin_removed(&mut self, slot: u32) {
+        if let Some(serial) = self.skins.get_mut(slot as usize).and_then(Option::take) {
+            self.removals
+                .push(obj! { "op" => "dropSkin", "id" => serial });
+        }
+    }
+
+    // Instances.
+
+    /// A retained instance in `slot` was added, set or removed.
+    pub fn instance_edited(&mut self, slot: u32) {
+        let i = slot as usize;
+        if self.dirty_flags.len() <= i {
+            self.dirty_flags.resize(i + 1, false);
+        }
+        if !self.dirty_flags[i] {
+            self.dirty_flags[i] = true;
+            self.dirty.push(slot);
+        }
+    }
+
+    fn key(&self, owner: Owner, instance: &Instance) -> BatchKey {
+        let mesh = self.mesh(instance.mesh);
+        let material = self
+            .materials
+            .get(instance.material.0)
+            .expect("instance uses a removed material");
+        let skin = instance.skin.map(|s| {
+            self.skins
+                .get(s.0.index as usize)
+                .copied()
+                .flatten()
+                .expect("instance of a removed skin")
+        });
+        let shadow = instance.shadow;
+        let own = material.blend || mesh.skinned;
+        let place = if own {
+            Place::Own(owner)
+        } else {
+            let centre = mesh.aabb.transformed(instance.world_from_local).center;
+            let cell = if self.cell > 0.0 {
+                self.cell
+            } else {
+                MIRROR_CELL
+            };
+            Place::Cell(if cell.is_finite() {
+                (centre / cell).floor().as_ivec3()
+            } else {
+                IVec3::ZERO
+            })
+        };
+        BatchKey {
+            mesh: mesh.serial,
+            material: material.serial,
+            skin,
+            fade: instance.appearance.fades(),
+            mirrored: !own && glam::Mat3::from_mat4(instance.world_from_local).determinant() < 0.0,
+            casts: shadow.casts && !material.water,
+            cascades: shadow.cascades(),
+            proxies: shadow.proxies.map(|p| p.map(|m| self.mesh(m).serial)),
+            place,
+        }
+    }
+
+    fn batch(&self, index: u32) -> &Batch {
+        self.batches[index as usize].as_ref().expect("a live batch")
+    }
+
+    fn batch_mut(&mut self, index: u32) -> &mut Batch {
+        self.batches[index as usize].as_mut().expect("a live batch")
+    }
+
+    /// The batch for `key`, created (and announced) when new.
+    fn batch_for(&mut self, key: BatchKey, new_batches: &mut Vec<J>) -> u32 {
+        if let Some(&b) = self.by_key.get(&key) {
+            return b;
+        }
+        let serial = self.serial();
+        let kind = match key.place {
+            Place::Own(_) if key.skin.is_some() => "skinned",
+            Place::Own(_) => "single",
+            Place::Cell(_) => "instanced",
+        };
+        new_batches.push(obj! {
+            "op" => "batch",
+            "id" => serial,
+            "kind" => kind,
+            "mesh" => key.mesh,
+            "material" => key.material,
+            "skin" => key.skin,
+            "fade" => key.fade,
+            "mirrored" => key.mirrored,
+            "shadow" => obj! {
+                "casts" => key.casts,
+                "cascades" => key.cascades,
+                "proxies" => key.proxies.to_vec(),
+            },
+        });
+        self.work.batches_created += 1;
+        let batch = Batch {
+            serial,
+            key,
+            rows: Vec::new(),
+            touched: true,
+        };
+        let index = match self.free_batches.pop() {
+            Some(i) => {
+                self.batches[i as usize] = Some(batch);
+                i
+            }
+            None => {
+                self.batches.push(Some(batch));
+                (self.batches.len() - 1) as u32
+            }
+        };
+        self.by_key.insert(key, index);
+        index
+    }
+
+    fn placed_mut(&mut self, owner: Owner) -> &mut Option<Placed> {
+        let (list, i) = match owner {
+            Owner::Retained(s) => (&mut self.retained, s as usize),
+            Owner::Listed(s) => (&mut self.listed_placed, s as usize),
+        };
+        if list.len() <= i {
+            list.resize(i + 1, None);
+        }
+        &mut list[i]
+    }
+
+    /// Takes `owner` out of its batch, moving the batch's last row into its place.
+    fn unplace(&mut self, at: Placed, moved: &mut Vec<(u32, u32, Owner)>) {
+        let batch = self.batch_mut(at.batch);
+        batch.touched = true;
+        let last = batch.rows.pop().expect("a placed row");
+        if at.row as usize != batch.rows.len() {
+            batch.rows[at.row as usize] = last;
+            *self.placed_mut(last) = Some(at);
+            moved.push((at.batch, at.row, last));
+        }
+    }
+
+    /// Writes one row.
+    fn write_row(rows: &mut Vec<u32>, batch: &Batch, row: u32, instance: &Instance) {
+        rows.push(batch.serial);
+        rows.push(row);
+        rows.extend(
+            row_matrix(&batch.key, instance)
+                .to_cols_array()
+                .iter()
+                .map(|v| v.to_bits()),
+        );
+        rows.extend(
+            instance
+                .appearance
+                .tint
+                .to_array()
+                .iter()
+                .map(|v| v.to_bits()),
+        );
+        rows.push(instance.appearance.fade.to_bits());
+    }
+
+    /// Everything the page has not taken: resource commands, the batches the instances moved to
+    /// and their rows, counts and spheres, then removals.
+    pub fn changes(
+        &mut self,
+        retained: &Slots<Instance>,
+        skins: &Slots<Vec<Mat4>>,
+        listed: &[Instance],
+    ) -> MirrorChanges {
+        let mut commands = std::mem::take(&mut self.commands);
+        // Palettes.
+        let mut dirty_skins = std::mem::take(&mut self.skins_dirty);
+        dirty_skins.sort_unstable();
+        dirty_skins.dedup();
+        for slot in dirty_skins {
+            let (Some(Some(serial)), Some(palette)) =
+                (self.skins.get(slot as usize), skins.at(slot))
+            else {
+                continue;
+            };
+            let serial = *serial;
+            let joints: Vec<f32> = palette.iter().flat_map(|m| m.to_cols_array()).collect();
+            commands.push(
+                obj! { "op" => "skin", "id" => serial, "joints" => push(&mut self.data, &joints) },
+            );
+            self.work.skin_bytes += (joints.len() * 4) as u64;
+        }
+
+        // Which owners to sort again.
+        let mut owners: Vec<Owner> = std::mem::take(&mut self.dirty)
+            .into_iter()
+            .map(Owner::Retained)
+            .collect();
+        if std::mem::take(&mut self.relist) {
+            // A mesh or material changed: every retained instance of it may sort elsewhere or
+            // move its batch's sphere. Checking them all is rare (resource edits) and cheap.
+            for (slot, placed) in self.retained.iter().enumerate() {
+                if placed.is_some() && !self.dirty_flags.get(slot).copied().unwrap_or(false) {
+                    owners.push(Owner::Retained(slot as u32));
+                }
+            }
+            for i in 0..self.listed.len().max(listed.len()) {
+                owners.push(Owner::Listed(i as u32));
+            }
+        } else {
+            for i in 0..self.listed.len().max(listed.len()) {
+                if self.listed.get(i) != listed.get(i) {
+                    owners.push(Owner::Listed(i as u32));
+                }
+            }
+        }
+        for owner in &owners {
+            if let Owner::Retained(s) = owner {
+                self.dirty_flags[*s as usize] = false;
+            }
+        }
+        let instance_of = |owner: Owner| -> Option<&Instance> {
+            match owner {
+                Owner::Retained(s) => retained.at(s),
+                Owner::Listed(i) => listed.get(i as usize),
+            }
+        };
+
+        let mut new_batches = Vec::new();
+        let mut rows: Vec<u32> = Vec::new();
+        let mut moved = Vec::new();
+        for &owner in &owners {
+            let current = *self.placed_mut(owner);
+            let wanted = instance_of(owner).map(|i| (self.key(owner, i), i));
+            match (current, wanted) {
+                (None, None) => {}
+                (Some(at), None) => {
+                    self.unplace(at, &mut moved);
+                    *self.placed_mut(owner) = None;
+                }
+                (current, Some((key, instance))) => {
+                    let row = match current {
+                        Some(at) if self.batch(at.batch).key == key => at,
+                        _ => {
+                            if let Some(at) = current {
+                                self.unplace(at, &mut moved);
+                            }
+                            let b = self.batch_for(key, &mut new_batches);
+                            let batch = self.batch_mut(b);
+                            batch.rows.push(owner);
+                            let at = Placed {
+                                batch: b,
+                                row: (batch.rows.len() - 1) as u32,
+                            };
+                            *self.placed_mut(owner) = Some(at);
+                            at
+                        }
+                    };
+                    let batch = self.batch_mut(row.batch);
+                    batch.touched = true;
+                    let batch = self.batch(row.batch);
+                    Self::write_row(&mut rows, batch, row.row, instance);
+                }
+            }
+        }
+        // Rows moved into a vacated place, unless they were written since.
+        for (b, row, owner) in moved {
+            let Some(batch) = self.batches[b as usize].as_ref() else {
+                continue;
+            };
+            if batch.rows.get(row as usize) != Some(&owner) {
+                continue;
+            }
+            let instance = instance_of(owner).expect("a placed instance exists");
+            Self::write_row(&mut rows, batch, row, instance);
+        }
+        self.listed.clear();
+        self.listed.extend_from_slice(listed);
+        self.listed_placed.truncate(listed.len());
+
+        commands.extend(new_batches);
+        let row_count = rows.len() / ROW_WORDS;
+        if row_count > 0 {
+            commands.push(obj! { "op" => "rows", "rows" => push(&mut self.data, &rows) });
+        }
+        self.work.rows += row_count as u64;
+
+        // Counts and spheres of the touched batches; empty ones go.
+        for b in 0..self.batches.len() {
+            let Some(batch) = self.batches[b].as_mut() else {
+                continue;
+            };
+            if !std::mem::take(&mut batch.touched) {
+                continue;
+            }
+            if batch.rows.is_empty() {
+                let (serial, key) = (batch.serial, batch.key);
+                commands.push(obj! { "op" => "dropBatch", "id" => serial });
+                self.by_key.remove(&key);
+                self.batches[b] = None;
+                self.free_batches.push(b as u32);
+                continue;
+            }
+            let batch = self.batches[b].as_ref().expect("checked above");
+            let own = matches!(batch.key.place, Place::Own(_));
+            let mut bounds: Option<Aabb> = None;
+            for &owner in &batch.rows {
+                let instance = instance_of(owner).expect("a placed instance exists");
+                let aabb = self
+                    .meshes
+                    .get(instance.mesh.0)
+                    .expect("instance uses a removed mesh")
+                    .aabb;
+                // A batch of one is placed by its object's matrix: its sphere is the mesh's.
+                let aabb = if own {
+                    aabb
+                } else {
+                    aabb.transformed(row_matrix(&batch.key, instance))
+                };
+                bounds = Some(bounds.map_or(aabb, |b| b.union(&aabb)));
+            }
+            let bounds = bounds.expect("a batch with rows");
+            commands.push(obj! {
+                "op" => "count",
+                "id" => batch.serial,
+                "count" => batch.rows.len(),
+                "sphere" => sphere(&bounds),
+            });
+        }
+        commands.append(&mut self.removals);
+        let mut text = String::new();
+        J::Arr(commands).write(&mut text);
+        let data = std::mem::take(&mut self.data);
+        let mut work = std::mem::take(&mut self.work);
+        work.data_bytes = data.len() as u64;
+        work.command_bytes = text.len() as u64;
+        MirrorChanges {
+            commands: text,
+            data,
+            work,
+        }
+    }
+
+    /// Batches instances by cells of `metres`; every instance is sorted again.
+    pub fn set_cell(&mut self, metres: f32) {
+        assert!(metres > 0.0, "a mirror cell is longer than 0 m");
+        if metres != self.cell {
+            self.cell = metres;
+            self.relist = true;
+        }
+    }
+
+    /// Batches the instances are drawn in now.
+    pub fn batch_count(&self) -> usize {
+        self.by_key.len()
+    }
+}
+
+fn mesh_bytes(mesh: &MeshData, indices: usize) -> u64 {
+    (size_of_val(mesh.positions.as_slice())
+        + size_of_val(mesh.normals.as_slice())
+        + size_of_val(mesh.uvs.as_slice())
+        + size_of_val(mesh.uvs_1.as_slice())
+        + size_of_val(mesh.tangents.as_slice())
+        + size_of_val(mesh.colors.as_slice())
+        + size_of_val(mesh.joints.as_slice())
+        + size_of_val(mesh.weights.as_slice())
+        + size_of_val(mesh.wind.as_slice())
+        + size_of_val(mesh.surface_mask.as_slice())
+        + size_of_val(mesh.surface_mask_1.as_slice())
+        + indices * 4) as u64
+}
+
+/// The matrix a row of `key`'s batch holds for `instance`: its model matrix, in a mirrored batch
+/// under the object's mirror in x (which is its own inverse), so object × row is the model matrix.
+fn row_matrix(key: &BatchKey, instance: &Instance) -> Mat4 {
+    if key.mirrored {
+        Mat4::from_scale(glam::Vec3::new(-1.0, 1.0, 1.0)) * instance.world_from_local
+    } else {
+        instance.world_from_local
+    }
+}

@@ -1378,13 +1378,15 @@ let running = render_engine_web::start(canvas, Options::default(), Game::new()).
   frame loop must not be blocked waiting for them, so run them in `Running::suspend` or a
   spawned task). Every oracle scenario passes in the browser against Bevy ([browser
   gate](#browser-gate)).
-- **Backend selection.** Offer the build as `selectBackend`'s `webgpu` initialiser. A page with
-  no three.js version of its scene offers only that one, and without WebGPU shows
-  `NoGraphicsBackendError`'s message (the showcase does).
+- **Backend selection.** Offer the build as `selectBackend`'s `webgpu` initialiser, and the same
+  world mirrored to three-lighting as its `webgl2` one ([one World on WebGL
+  2](#one-world-on-webgl-2-551)). Without either, the page shows `NoGraphicsBackendError`'s
+  message.
 
 **Showcase.** `web/showcase/` renders the shooter's frames (`tests/fixtures/shooter/`, built by
-`examples/shooter_frame/fixture.rs`) live under an orbiting camera, with the frame, the view and a
-"lose device" button on the page. The page fetches the frame JSON (6 KB for both), so the wasm
+`examples/shooter_frame/fixture.rs`) live under an orbiting camera on WebGPU or, without it (or
+with `?backend=webgl2`), the same world mirrored to three-lighting on WebGL 2 (#551,
+`web/showcase/webgl2.js`), with the frame, the view and a "lose device" button on the page. The page fetches the frame JSON (6 KB for both), so the wasm
 carries no fixtures and shows any promoted frame. Build and open it:
 
 ```sh
@@ -1504,6 +1506,127 @@ that differ from native render-engine on the same device:
   Firefox's, on wgpu like native, in at most 12.
 - The page fetches 15 files (1.6 MB) for `textured_props` and 20 (3.1 MB) for `skinned_figure`
   in 39–69 ms from a local server.
+
+### One World on WebGL 2 (#551)
+
+A page that offers WebGPU with a WebGL 2 fallback composes its scene once, in Rust. Built with
+`World::mirrored()` instead of `World::new(&renderer)`, a `World` keeps no GPU resources: every
+edit the consumer makes (the same calls, `render-engine-kits`' `Loader` included) is kept as a
+change, which the page hands to three-lighting each frame. three-lighting's `WorldMirror`
+(`@moritzbrantner/three-lighting/world`) keeps three.js objects in step and `Lighting` draws
+them. Only the world's constructor and the frame's last step differ between the lanes:
+
+```rust
+// The page's wasm: one composition for both lanes.
+fn compose(world: &mut World, game: &Game) { /* add_mesh, add_material, add_instance, … */ }
+
+// WebGPU (render-engine-web's App::init / frame, as above)
+let mut world = World::new(&gpu.renderer);
+compose(&mut world, &game);
+gpu.renderer.prepare(&mut viewport, &world, &scene, &listed);
+
+// WebGL 2: the same world, mirrored; each frame its changes and the Scene go to the page.
+let mut world = World::mirrored();
+compose(&mut world, &game);
+#[wasm_bindgen]
+pub fn frame(&mut self) -> js_sys::Object {
+    let changes = render_engine_web::mirror::changes(&mut self.world, &self.listed); // { commands, data, work }
+    js_sys::Reflect::set(&changes, &"scene".into(), &render_engine_web::mirror::scene(&self.scene).into()).unwrap();
+    changes
+}
+```
+
+```js
+import { Lighting, loadToneMappingLuts } from '@moritzbrantner/three-lighting';
+import { WorldMirror, applyScene, sceneCamera, sceneLightingOptions } from '@moritzbrantner/three-lighting/world';
+
+const mirror = new WorldMirror();
+scene.add(mirror.root); // the page's own three.js scene, beside anything else it draws
+function frame() {
+  const changes = game.frame(); // the wasm above
+  mirror.apply(changes); // resources, batches, rows, counts, removals
+  const s = applyScene(lighting, changes.scene); // lights, sky, fog, exposure, tone mapping, time
+  sceneCamera(camera, s, width / height); // or the page's own camera
+  lighting.render(renderer, scene, camera);
+}
+```
+
+`lighting` is created with the scene's shadow map sizes (`new Lighting(luts,
+sceneLightingOptions(s))`); a page with its own camera, input and UI keeps them (worldgen's React
+Three Fiber loop does). The showcase's WebGL 2 lane (`web/showcase/webgl2.js`) is a complete
+page.
+
+**What stays in Rust.** The world's bookkeeping runs once, in `src/mirror.rs`, for both drawers:
+handles and their lifetimes (a removed texture stays alive while a material binds it, #397), and
+which batch each retained and listed instance draws in. A batch is one mesh, material, fade
+(`Appearance::fade` below 1 draws through the material's `instanceFade` variant, as the engine
+switches to its masked pipelines), shadow casting (`ShadowCasting`: none, its sun cascades, its
+proxies) and `MIRROR_CELL` (64 m) cell of the instance box's centre; its rows stay dense (a removed
+instance's place takes the last row) and its bounding sphere is computed there. On the page a
+batch is an `InstancedMesh` with `instanceColor` (the tint), culled whole by three.js against
+that sphere and per instance in each shadow view by `Lighting`'s `ShadowCulling`. Blended
+instances are batches of one placed by their object's matrix, so three.js sorts them back to
+front by origin as the engine does; skinned ones are a `SkinnedMesh` each; mirrored ones (a negative
+determinant) batch apart under an object that mirrors in x, so three.js turns their winding as the
+engine does. `World::set_mirror_cell` sets the cell (`f32::INFINITY`: no cells). An unchanged frame
+sends `[]`; a moved instance its row and its batch's count and sphere.
+
+**What crosses.** `MirrorChanges::commands` is a JSON array, `data` the bytes it points into
+(`src/mirror.rs` lists every command). Meshes cross with every vertex stream they have (positions,
+normals, both UV sets, tangents, colours, joints and weights, `_WIND` and `_SURFACE_MASK` as
+normalized bytes), textures with their mip chain and sampler, materials as `LitMaterialParameters`
+and `WaterParameters`, field for field (`StandardMaterial` and `WaterMaterial`), with each texture
+as `{"$texture": id}`. `World::mirror_texture_id` gives a texture's page id for page code that
+uses it beside the world (an emitter's, until emitters are mirrored).
+
+**Covered on WebGL 2:**
+
+| World | On the page |
+| --- | --- |
+| `add_mesh`, `set_mesh`, `set_mesh_positions_normals`, `remove_mesh` | `BufferGeometry` with three-lighting's attribute names; set in place |
+| `add_compact_mesh`, `add_cluster_mesh`, `add_compact_cluster_mesh` | Validated as on a device, then drawn at full precision (cluster meshes at their source clusters): no compact vertices or virtual geometry on WebGL 2 |
+| `set_coarser_level` | Kept; the water reflections that follow it are WebGPU only (below) |
+| `add_texture`, `remove_texture`, `write_texture`, `set_texture_anisotropy` | `textureFromData` (RGBA8, sRGB or linear) or a BC7 `CompressedTexture` (`EXT_texture_compression_bptc`); anything else is refused |
+| `add_material`, `set_material`, `remove_material` | `LitMaterial` with every `StandardMaterial` field (textures and UV channels, normal map space, baked occlusion, parallax and its depth offset, alpha modes and `blend_shadow_alpha_cutoff`, double-sided back faces, unlit, wear, sampling, specular AA, wind, translucency, card fade, detail normal, moss, wetness, foliage volume, impostor, layered surface) |
+| `add_water_material`, `set_water_material` | `WaterMaterial`; casts no shadow |
+| `add_skin`, `set_skin`, `remove_skin` | A `Skeleton` per skin whose palette is the engine's |
+| `add_instance`, `set_instance`, `remove_instance`, listed instances | Batches as above: transform, tint, fade, shadow casting and proxies |
+| `Scene` (`mirror::scene_json`) | `applyScene`: camera, exposure, tone mapping, shadow filter, clear colour, sun and cascades (`min_caster_texels`, `cascade_update_intervals`), moon, sky, point and spot lights, ambient light, fog, time |
+
+**Not yet, and the gaps.** The mirror is the first of a series (#551): grass (`set_grass_species`,
+`set_grass_scatter`, `add_grass_tile`) and particle emitters (`add_emitter`) panic on a mirrored
+world until their slices land (three-lighting's `GrassField` and `ParticleEmitter` already draw
+them on WebGL 2); then the viewport's settings (`Viewport::set_wind`, `set_grass`, quality
+profiles) and layered surfaces from texture arrays (#549). Where WebGPU does what WebGL 2 cannot,
+three-lighting keeps its fallback ([WebGL 2 fallback](webgl2-fallback.md)): lights per fragment,
+no water reflections, underwater view, bloom or SSAO, CPU culling. Also:
+
+- Tint and fade do not apply to skinned instances (a `SkinnedMesh` has no instance attributes),
+  and a skinned instance is never culled (its pose may leave its bind pose's sphere).
+- The environment map's cube maps are the page's (`loadCubemap`); `applyScene` keeps them at the
+  scene's intensity. The HUD overlay is not drawn on WebGL 2 (D8).
+- Instances are culled by their cell's sphere on the camera; the engine culls each instance.
+- The world's coarser levels are kept but not used: water reflections are not on WebGL 2.
+
+**Evidence.**
+
+- `tests/mirror.rs` (no device): resources in order with their bytes, textures by id kept alive
+  by their materials, batching by mesh, material and cell with dense rows, fades, proxies,
+  blends, water and skins sorting apart, removals after the batches that used them, listed
+  instances crossing only when they change, determinism, and the committed fixture
+  (`tests/fixtures/mirror/`: a courtyard with each kind of thing, a frame of edits and the same
+  end state built at once). `kits/tests/mirrored.rs`: the kit reader fills a mirrored world
+  unchanged.
+- `packages/three-lighting/world-mirror.test.js` replays the fixture: the materials, textures and
+  batches it describes; edits applied in place give what the end state built at once gives; and
+  in headless Chromium the mirror's frame equals, to the pixel, three-lighting's frame of the same
+  content composed directly (`fixtures/direct-scene.js`: one `InstancedMesh` per instance, as a
+  page builds it by hand), and the edited world's frame equals the end state's.
+- The oracle's three.js side now builds every scenario through `content::fill` into a mirrored
+  world, the function the engine side fills its world with, and `applyScene`: every lighting
+  scenario is gated against Bevy through the mirror on CI.
+
+MEASUREMENTS
 
 ## Web client (three.js)
 

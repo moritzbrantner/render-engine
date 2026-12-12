@@ -1,14 +1,16 @@
 // The showcase page (#128): shooter frames rendered live by render-engine compiled to wasm, on
-// WebGPU through render-engine-web, behind the browser backend selection of
-// packages/three-lighting/dist/backend.js. The shooter frames have no three.js export yet, so this page
-// offers no WebGL 2 backend: without WebGPU it shows NoGraphicsBackendError's message.
+// WebGPU through render-engine-web or, without WebGPU, on WebGL 2 by three-lighting drawing the same
+// mirrored World (#551, webgl2.js), behind the browser backend selection of
+// packages/three-lighting/dist/backend.js. Both lanes build the frames with the same wasm and the
+// same `fixture::build`; with neither it shows NoGraphicsBackendError's message.
 //
 // Serve the repository root and open /web/showcase/ (build first: scripts/build-web.sh).
-// Query: frame=<name> (or scene=<name>), view=orbit|eye|<orbit degrees>, backend=webgpu.
+// Query: frame=<name> (or scene=<name>), view=orbit|eye|<orbit degrees>, backend=webgpu|webgl2.
 // scale=auto|<0.25–1> renders the scene at that share of the canvas (auto: picked from the live GPU
 // time, #203); the HUD and the canvas keep their size.
 // task=capture|time|startup|lose|resize|lifecycle|status runs one evidence step for
-// oracle/webgpu-smoke/run.mjs (mode `showcase`) and leaves its result in window.smokeResult.
+// oracle/webgpu-smoke/run.mjs (mode `showcase`) and leaves its result in window.smokeResult. On
+// WebGL 2: capture, time (the lane against three-lighting composed directly) and status.
 
 import { NoGraphicsBackendError, selectBackend } from '../../packages/three-lighting/dist/backend.js';
 
@@ -59,6 +61,43 @@ async function startWebGpu() {
   showcase.set_view(q.get('view') ?? 'orbit');
   if (q.get('scale')) showcase.set_render_scale(q.get('scale'));
   return { showcase, startup: { moduleAt, wasmMs: t1 - t0, fetchMs: t2 - t1, startedAt: performance.now() } };
+}
+
+// The WebGL 2 lane (#551): the same wasm and frames, the world mirrored to three-lighting.
+async function startWebGl2() {
+  const t0 = performance.now();
+  const [wasm, lane] = await Promise.all([import('./pkg/shooter_showcase.js'), import('./webgl2.js')]);
+  await wasm.default();
+  const t1 = performance.now();
+  const frames = await Promise.all(
+    names.map(async (name) => {
+      const response = await fetch(new URL(`../../tests/fixtures/shooter/${name}.json`, import.meta.url));
+      if (!response.ok) throw new Error(`frame ${name}: HTTP ${response.status}`);
+      return response.text();
+    }),
+  );
+  const t2 = performance.now();
+  const showcase = await lane.startWebGl2(canvas, wasm, names, frames);
+  showcase.select(names.indexOf(frame));
+  showcase.set_view(q.get('view') ?? 'orbit');
+  return { showcase, startup: { moduleAt, wasmMs: t1 - t0, fetchMs: t2 - t1, startedAt: performance.now() } };
+}
+
+async function runWebGl2Task(showcase) {
+  await frames(3);
+  const s = stats(showcase);
+  const result = { task, frame, view: s.view, stats: s };
+  if (task === 'capture') {
+    const image = capture(showcase);
+    Object.assign(result, { tag: `showcase-webgl2-${s.view}`, width: image.width, height: image.height, rgba: base64(image.rgba) });
+  } else if (task === 'time') {
+    const [width, height] = (q.get('size') ?? '1280x720').split('x').map(Number);
+    result.timing = JSON.parse(await showcase.time(width, height, Number(q.get('frames') ?? 300)));
+    result.tag = `showcase-webgl2-time-${s.view}`;
+  } else {
+    throw new Error(`task=${task} runs on WebGPU only`);
+  }
+  return result;
 }
 
 const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
@@ -208,6 +247,17 @@ async function runTask(showcase, startup) {
 }
 const pick = (s) => ({ width: s.width, height: s.height });
 
+function showWebGl2Stats(showcase) {
+  const s = stats(showcase);
+  const fps = s.frameIntervalMs > 0 ? (1000 / s.frameIntervalMs).toFixed(0) : '–';
+  $('stats').textContent = [
+    `WebGL 2 · ${s.adapter}`,
+    `${s.width}×${s.height} px (devicePixelRatio ${devicePixelRatio}) · ${fps} fps`,
+    `${s.frame}, ${s.view}: ${s.instances} instances in ${s.batches} batches · ${s.pointLights} point lights`,
+    `CPU changes ${s.wasmMs.toFixed(3)} · apply ${s.applyMs.toFixed(3)} · scene ${s.sceneMs.toFixed(3)} · render ${s.renderMs.toFixed(3)} ms`,
+  ].join('\n');
+}
+
 function showStats(showcase, backend) {
   const s = stats(showcase);
   const fps = s.frameIntervalMs > 0 ? (1000 / s.frameIntervalMs).toFixed(0) : '–';
@@ -230,20 +280,24 @@ async function main() {
   const forced = q.get('backend');
   const result = { mode: 'showcase', task };
   try {
-    const chosen = await selectBackend({ webgpu: startWebGpu }, forced ? { backends: [forced] } : {});
+    const chosen = await selectBackend({ webgpu: startWebGpu, webgl2: startWebGl2 }, forced ? { backends: [forced] } : {});
     const { showcase, startup } = chosen.value;
+    const webgl2 = chosen.backend === 'webgl2';
     window.showcase = showcase; // for the console and the harness
-    status.textContent = 'Rendering with WebGPU (render-engine)';
+    status.textContent = webgl2
+      ? 'Rendering with WebGL 2 (three-lighting drawing the mirrored World)'
+      : 'Rendering with WebGPU (render-engine)';
     for (const [i, name] of names.entries()) $('frame').add(new Option(name, String(i), false, name === frame));
     $('frame').onchange = (e) => showcase.select(Number(e.target.value));
     $('camera').value = q.get('view') === 'eye' ? 'eye' : 'orbit';
     $('camera').onchange = (e) => showcase.set_view(e.target.value);
     $('lose').onclick = () => showcase.lose_device();
+    $('lose').hidden = webgl2;
     $('controls').hidden = false;
-    setInterval(() => showStats(showcase, 'WebGPU'), 500);
+    setInterval(() => (webgl2 ? showWebGl2Stats(showcase) : showStats(showcase, 'WebGPU')), 500);
     result.backend = chosen.backend;
     result.attempts = chosen.attempts;
-    if (task && task !== 'status') Object.assign(result, await runTask(showcase, startup));
+    if (task && task !== 'status') Object.assign(result, await (webgl2 ? runWebGl2Task(showcase) : runTask(showcase, startup)));
   } catch (e) {
     if (!(e instanceof NoGraphicsBackendError)) throw e;
     status.setAttribute('role', 'alert');
