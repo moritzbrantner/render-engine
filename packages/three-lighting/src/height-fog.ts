@@ -60,17 +60,21 @@ function layerDepth(fog: HeightFog, y0: number, y1: number, length: number): num
   return density * (below + exponentialHeightIntegral(fog.falloff ?? 0, lo, hi, above));
 }
 
-function slab(o: ArrayLike<number>, d: ArrayLike<number>, min: ArrayLike<number>, max: ArrayLike<number>, length: number): [number, number] | null {
+function slab(o: ArrayLike<number>, d: ArrayLike<number>, min: V3, max: V3, inset: number, length: number): [number, number] | null {
   let t0 = 0;
   let t1 = length;
   for (let i = 0; i < 3; i++) {
+    const lo = min[i] + inset;
+    const hi = max[i] - inset;
+    if (lo >= hi) return null;
     const inv = 1 / (Math.abs(d[i]) < 1e-8 ? 1e-8 : d[i]);
-    const a = (min[i] - o[i]) * inv;
-    const b = (max[i] - o[i]) * inv;
+    const a = (lo - o[i]) * inv;
+    const b = (hi - o[i]) * inv;
     t0 = Math.max(t0, Math.min(a, b));
     t1 = Math.min(t1, Math.max(a, b));
+    if (t1 <= t0) return null;
   }
-  return t1 > t0 ? [t0, t1] : null;
+  return [t0, t1];
 }
 
 function volumeDepth(v: MistVolume, o: ArrayLike<number>, d: ArrayLike<number>, length: number): number {
@@ -93,8 +97,8 @@ function volumeDepth(v: MistVolume, o: ArrayLike<number>, d: ArrayLike<number>, 
   let sum = 0;
   for (let j = 0; j < steps; j++) {
     const inset = edge > 0 ? (edge * (j + 0.5)) / steps : 0;
-    const t = slab(o, d, v.min.map((x) => x + inset), v.max.map((x) => x - inset), length);
-    if (!t) continue;
+    const t = slab(o, d, v.min, v.max, inset, length);
+    if (!t) break;
     const y0 = o[1] + d[1] * t[0] - v.min[1];
     const y1 = o[1] + d[1] * t[1] - v.min[1];
     sum += exponentialHeightIntegral(v.falloff ?? 0, y0, y1, t[1] - t[0]);
@@ -113,7 +117,10 @@ export function heightFogOpticalDepth(fog: HeightFog, eye: V3, world: V3, distan
   const d = to.map((x) => x / full);
   const length = Math.min(distance, full);
   let depth = layerDepth(fog, eye[1], eye[1] + d[1] * length, length);
-  for (const v of (fog.volumes ?? []).slice(0, MAX_MIST_VOLUMES)) depth += volumeDepth(v, eye, d, length);
+  if (fog.volumes) {
+    const count = Math.min(fog.volumes.length, MAX_MIST_VOLUMES);
+    for (let i = 0; i < count; i++) depth += volumeDepth(fog.volumes[i], eye, d, length);
+  }
   return depth;
 }
 

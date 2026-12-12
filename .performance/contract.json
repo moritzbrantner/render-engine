@@ -372,6 +372,36 @@
       ]
     },
     {
+      "id": "mist-box-wgsl",
+      "description": "Count slab intersections and density integrals in the WGSL mist evaluator as the box and ray length grow together.",
+      "dimensions": {"metres": {}},
+      "scalePoints": [{"metres": 32}, {"metres": 256}, {"metres": 2048}],
+      "metrics": [
+        {"name": "both_slabs", "unit": "slabs", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 2}},
+        {"name": "both_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 2}},
+        {"name": "one_slabs", "unit": "slabs", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 1}},
+        {"name": "one_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 1}},
+        {"name": "empty_slabs", "unit": "slabs", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "empty_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "miss_slabs", "unit": "slabs", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 1}},
+        {"name": "miss_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
+      "id": "mist-box-rays-js",
+      "description": "Evaluate four rays through declared mist boxes with two, one or zero contributing insets, or a ray miss.",
+      "dimensions": {"volumes": {}},
+      "scalePoints": [{"volumes": 8}, {"volumes": 64}, {"volumes": 512}],
+      "metrics": [
+        {"name": "volume_visits", "unit": "boxes", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 32}},
+        {"name": "both_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 16}},
+        {"name": "one_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 8}},
+        {"name": "empty_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "miss_slabs", "unit": "slabs", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 8}},
+        {"name": "miss_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "kit-textures",
       "description": "Load repeated colour and data references to one image through the kit loader.",
       "dimensions": {"references": {}},
