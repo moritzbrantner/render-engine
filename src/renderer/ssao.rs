@@ -1177,3 +1177,6 @@ mod tests {
         assert_eq!(hilbert_index(0, 0), 0);
     }
 }
+
+#[cfg(test)]
+mod update_work;

@@ -488,3 +488,114 @@ fn from_the_main_pass_depth_it_follows_a_moving_camera() {
         share * 100.0
     );
 }
+
+fn ao_look(i: usize, depth: AmbientOcclusionDepth) -> AmbientOcclusion {
+    if i.is_multiple_of(2) {
+        AmbientOcclusion {
+            depth,
+            radius: 1.2,
+            thickness: 0.4,
+            ..AmbientOcclusion::DEFAULT
+        }
+    } else {
+        AmbientOcclusion {
+            depth,
+            quality: AmbientOcclusionQuality::Low,
+            ..AmbientOcclusion::DEFAULT
+        }
+    }
+}
+
+#[test]
+fn edited_look_uses_the_same_depth_as_a_warmed_reference() {
+    let _serial = serial();
+    let Some(f) = fixture() else { return };
+    let r = f.gpu.renderer();
+    let still = scene(1.0, false);
+    let mut moved = still.clone();
+    moved.camera.eye.x += 0.25;
+    moved.camera.target.x += 0.25;
+    let mut viewport = Viewport::new(r, SIZE.0, SIZE.1);
+    for depth in [
+        AmbientOcclusionDepth::Prepass,
+        AmbientOcclusionDepth::MainPass,
+    ] {
+        viewport
+            .set_ambient_occlusion(r, Some(ao_look(0, depth)))
+            .unwrap();
+        render(&f, &mut viewport, &still);
+        for i in 1..=4 {
+            let settings = ao_look(i, depth);
+            let (last, now) = if i % 2 == 1 {
+                (&still, &moved)
+            } else {
+                (&moved, &still)
+            };
+            let mut reference = Viewport::new(r, SIZE.0, SIZE.1);
+            reference.set_ambient_occlusion(r, Some(settings)).unwrap();
+            render(&f, &mut reference, last);
+            viewport.set_ambient_occlusion(r, Some(settings)).unwrap();
+            assert_eq!(viewport.ambient_occlusion(), Some(settings));
+            let actual = render(&f, &mut viewport, now);
+            let expected = render(&f, &mut reference, now);
+            assert!(
+                actual.rgba == expected.rgba,
+                "history or settings lost on {depth:?} edit {i}"
+            );
+            assert!(viewport.pass_labels().contains(&"ssao"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "release viewport settings and frame benchmark"]
+fn time_ssao_updates() {
+    use std::{hint::black_box, time::Instant};
+    let _serial = serial();
+    let f = fixture().expect("benchmark needs an SSAO-capable GPU");
+    let r = f.gpu.renderer();
+    let scene = scene(1.0, false);
+    for depth in [
+        AmbientOcclusionDepth::Prepass,
+        AmbientOcclusionDepth::MainPass,
+    ] {
+        let mut viewport = Viewport::new(r, SIZE.0, SIZE.1);
+        for i in 0..3 {
+            viewport
+                .set_ambient_occlusion(r, Some(ao_look(i, depth)))
+                .unwrap();
+            black_box(render(&f, &mut viewport, &scene));
+        }
+        for kind in ["held", "radius", "quality"] {
+            let start = Instant::now();
+            for i in 0..256 {
+                let mut settings = ao_look(0, depth);
+                match kind {
+                    "radius" => settings.radius += (i % 2) as f32 * 0.2,
+                    "quality" => settings.quality = ao_look(i, depth).quality,
+                    _ => {}
+                }
+                viewport
+                    .set_ambient_occlusion(r, Some(black_box(settings)))
+                    .unwrap();
+                black_box(viewport.ambient_occlusion());
+            }
+            println!(
+                "{depth:?} {kind} {:.3} us/update",
+                start.elapsed().as_secs_f64() * 1e6 / 256.0
+            );
+        }
+        let start = Instant::now();
+        for i in 0..64 {
+            // Eight frames per look include the transition and seven steady frames.
+            viewport
+                .set_ambient_occlusion(r, Some(ao_look(i / 8, depth)))
+                .unwrap();
+            black_box(render(&f, &mut viewport, &scene));
+        }
+        println!(
+            "{depth:?} rendered {:.3} ms/frame",
+            start.elapsed().as_secs_f64() * 1e3 / 64.0
+        );
+    }
+}
