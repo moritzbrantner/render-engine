@@ -63,6 +63,37 @@ Use `bash scripts/web-showcase.sh chromium` to exercise those paths and time the
 production WASM frame loop. Function entry counts alone cannot establish branch
 coverage or a time bound for a shader helper.
 
+## Function coverage in three-lighting
+
+With Node 24, Bun, Chromium for Playwright and the repository's Rust toolchain installed,
+run `bun install --frozen-lockfile`. Generate the WebGL grass benchmark's scene with
+`cargo run --release --locked --example grass_field`. Run
+`python3 scripts/trace-three-functions.py` for the package's test files, the listed
+CPU benchmarks and the grass placement benchmark on the main thread and its workers.
+To run a subset, repeat `--test` or `--bench`, e.g.
+`python3 scripts/trace-three-functions.py --test grass --bench grass-web`.
+
+The script copies tracked working-tree files to a temporary checkout. It parses the
+compiled ES modules with Acorn and instruments each function, method and arrow callback
+at entry. The CSV keeps every definition with its module, line and UTF-16 offsets,
+and lists the successful workloads in which it ran, distinguishing the host, page,
+Bun workers and browser workers. An empty field means that none of the selected
+workloads recorded that entry. Module hashes, uninstrumented module text, the Git
+revision and workload logs are beside the CSV under `target/three-functions.*`.
+
+The full run at `40cfe2d` (renderer baseline `f77ee9f`) found 727 definitions in
+28 modules. Across 35 test files and eight benchmark workloads, 394 functions ran
+in both, 296 in tests alone, four in benchmarks alone and 33 in neither. The
+placement worker's `run` executed during the grass tests in both Bun and Chromium
+and during the WebGL grass benchmark in Chromium. The unobserved definitions include
+the temporal pass's history reset and opaque snapshot copy.
+
+A function may run during setup. Inspect the test's assertions and the benchmark's
+timed interval before attributing correctness or performance coverage to a row.
+Use the normal release benchmarks for timings and the runtime-complexity contract
+for growth bounds. Shader strings in these modules execute on the GPU and require
+separate evidence.
+
 ## WebGL batched shadow views
 
 `webgl-batch-shadow` draws a partial batch in Chromium, compares its pixels with the
