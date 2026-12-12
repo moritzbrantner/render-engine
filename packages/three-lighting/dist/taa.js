@@ -588,7 +588,7 @@ export class TemporalPass {
      */
     #history(key, source, version, width, height) {
         let h = this.#histories.get(key);
-        if (!h || h.snapshot.length !== source.length) {
+        if (!h || h.sourceLength !== source.length) {
             if (h)
                 this.#drop(h);
             let w = width ?? Math.max(4, Math.ceil(Math.sqrt(source.length / 4) / 4) * 4);
@@ -599,7 +599,7 @@ export class TemporalPass {
             data.set(source);
             const previous = new DataTexture(data, w, hh, RGBAFormat, FloatType);
             previous.needsUpdate = true;
-            h = { snapshot: source.slice(), version, previous, moved: -1, seen: this.frame, key: new WeakRef(key) };
+            h = { snapshot: data.slice(), sourceLength: source.length, version, previous, moved: -1, seen: this.frame, key: new WeakRef(key) };
             this.#histories.set(key, h);
             this.#textures.add(h);
             return h;
@@ -615,7 +615,10 @@ export class TemporalPass {
                 h.version = version;
             }
             else if (version !== h.version) {
-                h.previous.image.data.set(h.snapshot);
+                // Upload the last snapshot directly and reuse the older texture buffer for this frame.
+                const older = h.previous.image.data;
+                h.previous.image.data = h.snapshot;
+                h.snapshot = older;
                 h.previous.needsUpdate = true;
                 h.snapshot.set(source);
                 h.version = version;
