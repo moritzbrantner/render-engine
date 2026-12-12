@@ -77,6 +77,10 @@ export const DEFAULT_SKY = Object.freeze({
     moonDisk: SunDisk.MOON,
     environmentIntensity: 1,
 });
+// Reduce each clock separately so subtracting the moon's lag preserves its daily phase.
+function dayHours(hours) {
+    return Math.abs(hours) <= 24 ? hours : hours % 24;
+}
 /**
  * Sun and moon directions for a time of day (render-engine `DayCycle`). The game owns the clock;
  * this only maps an hour to directions. The sun rises in the east (+X) at 06:00, culminates
@@ -91,13 +95,13 @@ export class DayCycle {
     }
     /** Unit direction towards the sun at `hours` (any value; the path repeats every 24 h). */
     toSun(hours) {
-        const angle = ((hours - 6) / 12) * Math.PI;
-        const [c, s] = [Math.cos(angle), Math.sin(angle)];
-        return [c, Math.sin(this.noonElevation) * s, Math.cos(this.noonElevation) * s];
+        const angle = ((dayHours(hours) - 6) / 12) * Math.PI;
+        const s = Math.sin(angle);
+        return [Math.cos(angle), Math.sin(this.noonElevation) * s, Math.cos(this.noonElevation) * s];
     }
     /** Unit direction towards the moon at `hours`. */
     toMoon(hours) {
-        return this.toSun(hours - this.moonLagHours);
+        return this.toSun(dayHours(hours) - dayHours(this.moonLagHours));
     }
     /**
      * The hour between noon and midnight at which the sun stands `elevation` radians above (or,
