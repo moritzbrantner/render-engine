@@ -79,6 +79,24 @@ describe('simulation', () => {
     expect(a.geometry.instanceCount).toBe(8);
   });
 
+  test('a ranged cone speed preserves the speed interval and cone angle', () => {
+    const emitter = sparks({ accel: [0, 0, 0], init: [{ kind: 'velocityCone', direction: [0, 1, 0],
+      spread: 0.4, speed: { min: 1, max: 2 } }] });
+    emitter.step(DT);
+    const velocity = emitter.geometry.attributes.particleVelocity.array;
+    const speeds = [];
+    for (let i = 0; i < emitter.aliveCount; i++) {
+      const [x, y, z] = velocity.subarray(3 * i, 3 * i + 3);
+      const speed = Math.hypot(x, y, z);
+      expect(speed).toBeGreaterThanOrEqual(1);
+      expect(speed).toBeLessThanOrEqual(2);
+      expect(y / speed).toBeGreaterThanOrEqual(Math.cos(0.4));
+      speeds.push(speed);
+    }
+    expect(new Set(speeds).size).toBe(8);
+    emitter.dispose();
+  });
+
   test('a particle spawned in a step is aged and moved in that step', () => {
     const e = new ParticleEmitter({
       capacity: 4,
@@ -293,4 +311,62 @@ describe('cosmetic particle budget', () => {
     thinned.step(DT);
     expect([thinned.spawnCount, thinned.seed]).toEqual([0, a.seed]);
   });
+});
+
+test('fixed steps replay two emitters independently across 256 frames', () => {
+  // Native StdRng reference values in particles::tests::seed_chain_vectors.
+  const a = new ParticleEmitter({ capacity: 16, seed: 7, spawner: Spawner.rate(4) });
+  const b = new ParticleEmitter({ capacity: 64, seed: 0xffffffff, spawner: Spawner.once(0), active: false });
+  for (let frame = 0; frame < 256; frame++) {
+    a.step(DT);
+    b.step(DT);
+  }
+  expect([a.seed, b.seed]).toEqual([3326461986, 1394480626]);
+  expect(a.aliveCount).toBeGreaterThan(0);
+  expect(b.aliveCount).toBe(0);
+  a.dispose();
+  b.dispose();
+});
+
+test('particle simulation visits live slots independently of reserved capacity', async () => {
+  const samples = [];
+  for (const capacity of [64, 1024, 65536]) {
+    for (const live of [1, 8, 64]) {
+      const emitter = new ParticleEmitter({ capacity, spawner: Spawner.once(0) });
+      emitter.setParticles(Array.from({ length: live }, () => ({ velocity: [1, 0, 0] })));
+      // Observe indexed reads of the actual simulation state, including work on any unused slots.
+      let reads = 0;
+      emitter.state = new Proxy(emitter.state, {
+        get(target, key) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+          return Reflect.get(target, key, target);
+        },
+      });
+      // Count temporary u32 buffers created inside the step, after the slot pool is allocated.
+      let bytes = 0;
+      const U32 = Uint32Array;
+      globalThis.Uint32Array = new Proxy(U32, {
+        construct(target, args) {
+          const array = Reflect.construct(target, args);
+          bytes += array.byteLength;
+          return array;
+        },
+      });
+      try {
+        emitter.step(DT);
+      } finally {
+        globalThis.Uint32Array = U32;
+      }
+      const positions = emitter.geometry.attributes.particlePosition.array;
+      expect(emitter.geometry.instanceCount).toBe(live);
+      expect(positions[(live - 1) * 3]).toBe(DT);
+      expect(reads).toBeGreaterThanOrEqual(live);
+      samples.push({ dimensions: { capacity, live }, metrics: { state_reads: reads, temporary_u32_bytes: bytes } });
+      emitter.dispose();
+    }
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(`${process.env.RENDER_WORK_DIR}/webgl-particle-step.jsonl`, samples.map(s => JSON.stringify(s)).join('\n'));
+  }
+  for (const sample of samples) expect(sample.metrics.temporary_u32_bytes).toBe(0);
 });
