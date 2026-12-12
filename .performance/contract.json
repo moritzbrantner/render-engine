@@ -13,6 +13,16 @@
   ],
   "operations": [
     {
+      "id": "distance-fog-js",
+      "description": "Count inactive falloff field reads across all four frame modes and alpha reads per visibility-color conversion.",
+      "dimensions": {"updates": {}},
+      "scalePoints": [{"updates": 1}, {"updates": 8}, {"updates": 64}],
+      "metrics": [
+        {"name": "inactive_reads", "unit": "reads", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "alpha_reads", "unit": "reads", "signal": "operation-count", "budget": {"max": 128}, "growth": [{"dimension": "updates", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "webgpu-pipeline-tickets",
       "description": "Count real WebGPU compilation requests when renderers synchronously demand, draw with or dispose of asynchronously queued pipelines.",
       "dimensions": {"renderers": {}},
