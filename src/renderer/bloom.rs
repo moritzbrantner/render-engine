@@ -749,7 +749,7 @@ mod tests {
         renderer.prepare(&mut viewport, &world, &scene, &instances);
         let target = gpu.target(192, 192).create_view(&Default::default());
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        renderer.encode(&mut encoder, &mut viewport, &world, &target, None);
+        renderer.encode(&mut encoder, &viewport, &world, &target, None);
         viewport.set_bloom(renderer, Some(Bloom::EMISSIVE));
         gpu.queue.submit([encoder.finish()]);
         let recorded = super::super::test_readback::hdr_pixels(&gpu, &viewport);
