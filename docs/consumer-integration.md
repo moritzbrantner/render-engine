@@ -2510,7 +2510,8 @@ What it reads, so a consumer no longer does:
   `maps`); `Kit::individuals` (`<key>`, `<key>-2`, `<key>-3`, asset-tooling#987) and
   `Kit::species` (by `kind`).
 - **Scenes** (`scene::read`, `Kit::scene`): node transforms baked in, `POSITION`, `NORMAL`,
-  `TEXCOORD_0`, `TEXCOORD_1`, `TANGENT`, `COLOR_0`, `_WIND` (#312), `_SURFACE_MASK` (#393), and
+  `TEXCOORD_0`, `TEXCOORD_1`, `TANGENT`, `COLOR_0`, `_WIND` (#312), `_SURFACE_MASK` (#393),
+  `_SURFACE_MASK_1` (#549), and
   the material's factors, alpha mode, sides, `KHR_texture_basisu`,
   `KHR_materials_emissive_strength`, `KHR_materials_unlit`, each texture's `texCoord` (#337), its
   glTF sampler, and `extras.normalMapSpace: "object"` (#329). The file's tangents are used where
@@ -2531,9 +2532,10 @@ What it reads, so a consumer no longer does:
   `surfaceDetail` fields (map, UV scale with the entry's own, strength, fade, moss, wetness;
   asset-tooling#1007), and `SurfaceDetailFields::apply` puts them on a material.
   `surface::SurfaceDetailSet::read` reads the `surface-detail` set's maps.
-- **Layered surfaces** (#393). `_SURFACE_MASK` into `MeshData::surface_mask`,
-  `Kit::surface_block` and `Loader::layered_surface` for a layered kit's `surface` block and
-  shared library, `Model::set_layered` to draw its pieces with it
+- **Layered surfaces** (#393, #549). `_SURFACE_MASK` and `_SURFACE_MASK_1` into
+  `MeshData::surface_mask` and `surface_mask_1`, `Kit::surface_block` and
+  `Loader::layered_surface` for a layered kit's `surface` block and shared library (uploaded once
+  as two texture arrays), `Model::set_layered` to draw its pieces with it
   ([layered rock and ground](#layered-rock-and-ground-393)).
 
 **Presets.** The treatments that need no kit data are `StandardMaterial` constructors in the
@@ -2628,14 +2630,22 @@ like and costs, and how close it comes to full detail: [impostors](impostors.md)
 asset-tooling's layered kits (scatter-scale stone, owner decision asset-tooling#567) ship pieces
 without UVs or tangents, their masks in `_SURFACE_MASK` (R soil, G moss, B grass, A cavity), over
 a shared library of tiling materials. `StandardMaterial::layered: Some(LayeredSurface { .. })`
-blends them: a base layer and up to three overlays, each covering what is below it by a mask
-channel (through a weathering threshold), slope and aspect, read triplanar in the instance's
-frame or the world, then cavity darkening. `LayeredSurface::shares` is the CPU reference. The
-masks come from `MeshData::surface_mask` (sharing the wind weights' bytes: a mesh has one or the
-other) or the material's `surface_mask_texture` (`LayerMasks::Texture`). The layers take the
-material's nine texture slots, so a layered material reads none of its own maps; detail normals,
-moss and wetness (#314) still apply. Without it, frames are byte-identical. The kit reader does
-the rest:
+blends them: a base layer and up to seven overlays (#549), each covering what is below it by a
+mask channel (through a weathering threshold), slope and aspect, read triplanar in the instance's
+frame or the world, then cavity darkening. `LayeredSurface::shares` is the CPU reference.
+
+- **Textures.** A `LayerLibrary` of two 2D texture arrays (`World::add_texture_array`, one size,
+  format, mip count and sampler each): the layers' sRGB colours and their normal maps. Each
+  `SurfaceLayer` names its array layers (`SurfaceLayer::new(color_layer, metres_per_tile)`,
+  `normal: Some(layer)`). The arrays take the emissive's and the depth map's slots, so a layered
+  material reads none of its own maps and keeps its detail normal; moss and wetness (#314) still
+  apply.
+- **Masks.** Two RGBA8 masks, channels `LayerChannel::R`–`A` and `R1`–`A1` (a `Channel` names
+  the first's): `MeshData::surface_mask` (sharing the wind weights' bytes: a mesh has one or the
+  other) and `MeshData::surface_mask_1` (a stream of its own, only in meshes that set it; zero
+  without), or the material's `surface_mask_texture` and `LayerMasks::Texture { second }`.
+
+Without a layered surface, frames are byte-identical. The kit reader does the rest:
 
 ```rust
 let block = kit.surface_block().expect("a layered kit");     // the descriptor's `surface` block
@@ -2645,10 +2655,12 @@ for level in &mut rock.levels {
 }
 ```
 
-three-lighting: `LitMaterial({ layered })` with the geometry's `_surface_mask`, and
-`surfaceBlock`, `kitLayeredSurface` in `kits`. The blend, the slots, the evidence at the
-Greyhaven game camera against the baked kit and its cost (about +0.3 ms on a frame of 258 rocks)
-are in [layered rock and ground](layered-materials.md).
+three-lighting: `LitMaterial({ layered })` with `sampler2DArray` libraries (`layerArray`), the
+geometry's `_surface_mask` and `_surface_mask_1`, and `surfaceBlock`, `kitLayerLibrary`,
+`kitLayeredSurface` in `kits`. The limits (array sizes and formats, eight layers, the mask
+streams), the blend, the slots, the evidence at the Greyhaven game camera against the baked kit
+and its cost (about +0.3 ms on a frame of 258 rocks; four against eight layers) are in
+[layered rock and ground](layered-materials.md).
 
 ## Cloud shadows (#374)
 

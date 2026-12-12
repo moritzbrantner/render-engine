@@ -1,4 +1,4 @@
-# Layered rock and ground (#393)
+# Layered rock and ground (#393, #549)
 
 asset-tooling builds scatter-scale natural stone two ways (its `docs/limestone-rocks.md`, "Layered
 surface trial"). A **baked** kit ships each piece with its own texture atlas. A **layered** kit
@@ -8,59 +8,83 @@ cliffs and river stones (asset-tooling#567, its `docs/kit-standard.md#baked-or-l
 ten baked stone kits take about 120 MB of texture memory, ten layered ones the library's 5.3 MB
 once, and weathering costs no extra textures. The layered kit's own doc says it waits for a
 game's blend shader. This is that shader: `StandardMaterial::layered`, its CPU reference, the
-kit reader's support and the three-lighting port. #319's slice 3.
+kit reader's support and the three-lighting port. #319's slice 3. Since #549 a surface blends up
+to eight layers from two texture arrays, for ground such as worldgen's (grass, forest litter,
+gravel, rock, path, mud, sand).
 
 ```rust
 use render_engine::{layered::*, material::*};
 
-let limestone = SurfaceLayer {
-    normal: Some(limestone_normal),               // tangent-space, Rgba8Unorm, repeating
-    ..SurfaceLayer::new(limestone_color, 2.7)     // sRGB, repeating; metres per repeat
+// The library: every layer's colour in one 2D texture array, the normal maps in another.
+let library = LayerLibrary {
+    colors: world.add_texture_array(&[limestone_color, moss_color, soil_color]), // sRGB, one size
+    normals: Some(world.add_texture_array(&[limestone_normal])),               // Rgba8Unorm
 };
-let moss = SurfaceLayer::new(moss_color, 1.6);
-let soil = SurfaceLayer::new(soil_color, 2.0);
-world.add_material(&StandardMaterial {
-    layered: Some(LayeredSurface {
-        overlays: [
-            // Moss by the green mask, through the weathering's threshold.
-            Some(Overlay { layer: moss, cover: Cover {
-                threshold: Some(Threshold { start: 0.25, width: 0.3 }),
-                amount: 0.9,
-                ..Cover::mask(Channel::G)
-            } }),
-            Some(Overlay { layer: soil, cover: Cover::mask(Channel::R) }),
-            // Moss on gentle north-facing slopes too, without a mask.
-            Some(Overlay { layer: moss, cover: Cover {
-                mask: None, threshold: None, amount: 0.6,
-                slope: Some(Slope { facing: 0.6, softness: 0.15 }),
-                aspect: Some(Aspect { direction: Vec2::new(0.0, -1.0), facing: 0.2, softness: 0.2 }),
-            } }),
-        ],
-        cavity: Some(Cavity { mask: Channel::A, strength: 1.0, color: Vec3::new(0.18, 0.17, 0.16) }),
-        ..LayeredSurface::new(limestone)          // the instance's frame, sharpness 4, skip 0.05
-    }),
-    ..StandardMaterial::default()
-});
+// A layer names its array layers.
+let limestone = SurfaceLayer { normal: Some(0), ..SurfaceLayer::new(0, 2.7) }; // metres per repeat
+let moss = SurfaceLayer::new(1, 1.6);
+let soil = SurfaceLayer::new(2, 2.0);
+let surface = LayeredSurface {
+    cavity: Some(Cavity { mask: LayerChannel::A, strength: 1.0, color: Vec3::new(0.18, 0.17, 0.16) }),
+    ..LayeredSurface::new(library, limestone)    // the instance's frame, sharpness 4, skip 0.05
+}
+// Moss by the green mask, through the weathering's threshold.
+.with(Overlay { layer: moss, cover: Cover {
+    threshold: Some(Threshold { start: 0.25, width: 0.3 }),
+    amount: 0.9,
+    ..Cover::mask(Channel::G)
+} })
+.with(Overlay { layer: soil, cover: Cover::mask(Channel::R) })
+// Moss on gentle north-facing slopes too, without a mask.
+.with(Overlay { layer: moss, cover: Cover {
+    mask: None, threshold: None, amount: 0.6,
+    slope: Some(Slope { facing: 0.6, softness: 0.15 }),
+    aspect: Some(Aspect { direction: Vec2::new(0.0, -1.0), facing: 0.2, softness: 0.2 }),
+} });
+world.add_material(&StandardMaterial { layered: Some(surface), ..StandardMaterial::default() });
 ```
 
 The mesh carries the masks in `MeshData::surface_mask` (glTF `_SURFACE_MASK`, four normalized
-bytes a vertex), or the material reads them from its `surface_mask_texture`
-(`LayerMasks::Texture`, a terrain's splat map at `surface_mask_channel`). A material without
-`layered` draws exactly as before: the oracle's engine images are byte-identical to main's.
+bytes a vertex, channels R–A) and, for overlays past four channels, `MeshData::surface_mask_1`
+(`_SURFACE_MASK_1`, channels R1–A1). Or the material reads them from textures
+(`LayerMasks::Texture { second }`: its `surface_mask_texture`, a terrain's splat map, and
+`second`). A material without `layered` draws exactly as before.
+
+## Limits
+
+| What | Limit |
+| --- | --- |
+| Layers | 8: the base and up to 7 overlays (`MAX_LAYERS`, `MAX_OVERLAYS`; `LayeredSurface::with` panics on an eighth overlay) |
+| Colour array | One 2D texture array (`World::add_texture_array`): every layer the same size, format, mip count and sampler. Colour formats are sRGB (`Rgba8UnormSrgb`, or a filterable compressed one such as BC7 sRGB), repeating, with their own mip chain (the engine generates none) |
+| Normal array | A second array, the same rules, its own size: tangent-space maps in `Rgba8Unorm` (OpenGL convention, +Y up). Optional: `normals: None` draws every layer flat |
+| Array layers | At most the device's `max_texture_array_layers` (256 on WebGPU's defaults). A layer may name any array layer, and several layers may share one; a layer outside its array panics when the material is added |
+| Masks | Two RGBA8 masks: `_SURFACE_MASK` (R–A, in the 4 bytes the wind weights take, so a mesh has one or the other) and `_SURFACE_MASK_1` (R1–A1, a 4-byte stream of its own). Or two mask textures at the surface mask's UV set: the first reads 1 without one, the second 0 |
+| Cost by overlap | Layers whose share is below 0.002 are not read, and a layer equal to an earlier one is read once |
+
+worldgen's ground set (asset-tooling's `greyhaven-terrain`: colour 1024² sRGB with mips, normal
+512² per layer) is one colour array of seven 1024² layers (about 39 MB with mips in RGBA8) and
+one normal array of seven 512² layers (about 10 MB). Seven layers take six overlays: the first mask's four
+channels and two of the second's.
+
+Only meshes that set `surface_mask_1` pay for it: they get vertex kinds of their own, with their
+own slabs and lazily compiled pipelines (natively, on WebGPU and in the warm-up's
+`Warmup::surface_mask_1`), and 4 bytes a vertex. Other meshes' streams, slabs and pipelines are
+unchanged; their vertex stages drop the second mask by a pipeline constant (`SURFACE_MASK_1`).
+On a mesh without the stream, the second mask reads zero.
 
 ## The blend
 
-`LayeredSurface::shares(mask, normal)` is the CPU reference; `lit.wgsl`'s
+`LayeredSurface::shares(masks, normal)` is the CPU reference; `lit.wgsl`'s
 `sample_material_layered` and three-lighting's `LIT_LAYERED` compute the same.
 
 - **The base layer** lies everywhere.
-- **Overlays**, up to three, are laid on in order. Each covers its `Cover::weight` of everything
+- **Overlays**, up to seven, are laid on in order. Each covers its `Cover::weight` of everything
   below it, so the later one wins where both cover:
   `amount × mask × slope × aspect`, each factor in [0, 1].
-  - `mask`: a channel of the masks, as it is or through a `Threshold`
-    (`smoothstep(start, start + width, m)`). Weathering is a threshold: asset-tooling's light,
-    medium and heavy are moss thresholds of 0.6, 0.25 and 0, which grow and shrink the moss on
-    upward faces without new textures.
+  - `mask`: a channel of either mask (`LayerChannel`; a `Channel` is the first mask's), as it is
+    or through a `Threshold` (`smoothstep(start, start + width, m)`). Weathering is a threshold:
+    asset-tooling's light, medium and heavy are moss thresholds of 0.6, 0.25 and 0, which grow
+    and shrink the moss on upward faces without new textures.
   - `Slope`: by the world up component of the vertex normal (moss on tops, soil on gentle
     slopes).
   - `Aspect`: by the cosine between the vertex normal and a horizontal compass direction (moss
@@ -101,36 +125,39 @@ layer's tile and the layers' sharpness.
 
 A fragment stage holds at most 16 sampled textures on WebGPU, and the lit pass's are full: the
 mist grid, six frame textures (shadow maps, environment cubes, point shadows, the
-transmittance LUT, the SSAO), and the material's nine slots. So a layered material takes no new
-layout, pipeline or slots. Its layers sit in the material's own slots, and none of the texture
-flags is set, so no other path reads them.
+transmittance LUT, the SSAO), and the material's nine slots. So the arrays take slots rather
+than add bindings, and a layered material takes no new layout or pipeline:
 
 | Slot | Usually | Layered |
 | --- | --- | --- |
-| 0 | base colour | base layer's colour |
-| 1 | emissive | overlay 1's colour |
-| 2 | metallic-roughness | overlay 1's normal map |
-| 3 | occlusion | overlay 2's colour |
-| 4 | normal map | base layer's normal map |
-| 5 | wear mask | overlay 2's normal map |
-| 6 | detail normal | overlay 3's normal map, unless the material has a detail normal |
+| 0 | base colour | (white) |
+| 1 | emissive | the colour array |
+| 2 | metallic-roughness | (white) |
+| 3 | occlusion | the second mask texture |
+| 4 | normal map | (white) |
+| 5 | wear mask | (white) |
+| 6 | detail normal | detail normal |
 | 7 | surface mask | the mask texture (`LayerMasks::Texture`), and #314's masks |
-| 8 | depth map | overlay 3's colour |
+| 8 | depth map | the normal array |
 
-A layered material therefore reads none of its own maps (base colour, emissive,
-metallic-roughness, occlusion, normal map, wear, depth map) and no `Sampling`. Layers have a
-scalar roughness: per-layer ORM maps would need slots the stage does not have. A detail normal
-takes the third overlay's normal map's slot, and that map is then not read.
+Slots 1 and 8 are 2D array bindings for every material: an ordinary emissive texture or depth
+map binds as an array of one layer and is read at layer 0, the same texels and filtering. A
+texture array bound where a material takes a plain texture reads its first layer. None of the
+texture flags is set for a layered material, so it reads none of its own maps (base colour,
+emissive, metallic-roughness, occlusion, normal map, wear, depth map) and no `Sampling`. Layers
+have a scalar roughness: per-layer ORM maps would need a third array. The detail normal keeps
+its own slot beside the layers' normal maps.
 
-The masks reach the GPU in the 4 bytes of the surface stream the wind weights use (`_WIND`,
-#312), so a mesh has one or the other, never both. Vertex streams, vertex kinds and their
-pipelines are unchanged. The lit vertex stage hands them to the fragment in one more
+The first mask reaches the GPU in the 4 bytes of the surface stream the wind weights use
+(`_WIND`, #312). The second has a stream of its own; a layered surface reads no tangents, so the
+vertex stage hands it to the fragment in the tangent's interpolant, and no material gains an
 interpolant.
 
 ## Other passes
 
 - **Shadows.** Layered stone is opaque, so its shadows are the opaque casters' and read no
-  material.
+  material. Shadow pipelines never read the second mask: meshes with one cast with those of
+  meshes without.
 - **SSAO prepass** (#232). Writes the layered normal, without surface detail, as for any
   material.
 - **Masked depth prepass** (#327) and **cut-outs**. These read only the alpha, which for a
@@ -138,17 +165,49 @@ interpolant.
 - **Water reflections** (#228) and **temporal anti-aliasing** (#356). Both shade through the same
   lit entry points. The motion variant moves the frame before's world position one location up
   (`taa::motion_source`).
-- **three-lighting** on WebGL 2. `LitMaterial({ layered })`, the geometry's `_surface_mask`
-  attribute (three's GLTFLoader names `_SURFACE_MASK` so) and `surfaceMaskTexture` for texture
-  masks; `layerShares` is the same CPU reference.
+
+## three-lighting
+
+On WebGL 2, `LitMaterial({ layered })` takes the same surface with `sampler2DArray`s:
+
+```js
+import { layerArray, LitMaterial } from '@moritzbrantner/three-lighting';
+
+const library = {
+  colors: layerArray([grass, forest, gravel, rock], { srgb: true }), // DataArrayTexture, the largest size
+  normals: layerArray([grassN, forestN, gravelN, rockN]),
+};
+const material = new LitMaterial({
+  layered: {
+    library,
+    base: { color: 0, normal: 0, metresPerTile: 2 },
+    overlays: [
+      { layer: { color: 1, normal: 1, metresPerTile: 2 }, cover: { mask: 'r' } },
+      { layer: { color: 4, normal: 4, metresPerTile: 3 }, cover: { mask: 'r1' } }, // the second mask
+    ],
+    projection: 'world',
+  },
+});
+```
+
+- **Library.** Any 2D array texture works; `layerArray(textures, { srgb, size })` builds one
+  (RGBA8, repeating, mipmapped): image textures drawn through a canvas at one size, data
+  textures copied (they must match it).
+- **Masks.** The geometry's `_surface_mask` and `_surface_mask_1` attributes (three's
+  GLTFLoader names `_SURFACE_MASK` and `_SURFACE_MASK_1` so; zero where absent), or
+  `masks: 'texture'` with the material's `surfaceMaskTexture` and the surface's `secondMask`.
+- **CPU reference.** `layerShares(surface, mask, normal)` takes up to eight mask values (the
+  first mask's RGBA, then the second's) and returns eight shares.
 
 ## asset-tooling's kits
 
-`render-engine-kits` reads `_SURFACE_MASK` into `MeshData::surface_mask`. `Kit::surface_block`
-reads the descriptor's `surface` block: the pieces' material, the channels (R soil, G moss,
-B grass, A cavity), the library entry, each layer's `tileMetres` and the weathering levels.
-`Loader::layered_surface(world, kit, "medium")` uploads the library's textures once (from its
-glTF materials `surface.limestone`, `surface.moss`, `surface.soil`) and builds the blend:
+`render-engine-kits` reads `_SURFACE_MASK` into `MeshData::surface_mask` and `_SURFACE_MASK_1`
+into `surface_mask_1`. `Kit::surface_block` reads the descriptor's `surface` block: the pieces'
+material, the channels (R soil, G moss, B grass, A cavity), the library entry, each layer's
+`tileMetres` and the weathering levels. `Loader::layered_surface(world, kit, "medium")` uploads
+the library once (from its glTF materials `surface.limestone`, `surface.moss`, `surface.soil`):
+every layer's colour, in name order, in one array, and the normal maps in another (smaller PNG
+layers resized to the largest; compressed ones must match). Then it builds the blend:
 
 - **The base** is the layer no channel names (limestone).
 - **Moss** covers by G through the weathering's threshold (ramp 0.3, at most 0.9).
@@ -169,9 +228,9 @@ for level in &mut rock.levels {
 }
 ```
 
-three-lighting's `kits` has `surfaceBlock(descriptor)` and
-`kitLayeredSurface(block, weathering, library)`. Both readers are checked against
-`kits/tests/fixtures/layered-kit/`, written by `make-layered-kit.py`.
+three-lighting's `kits` has `surfaceBlock(descriptor)`, `kitLayerLibrary(block, library)` (the
+arrays, once) and `kitLayeredSurface(block, weathering, kitLibrary)`. Both readers are checked
+against `kits/tests/fixtures/layered-kit/`, written by `make-layered-kit.py`.
 
 ## Evidence
 
@@ -200,7 +259,7 @@ foot, and darker cracks. It loses what asset-tooling's trial found it loses: the
 strata ledges and cracks read flatter, and the per-vertex cavity mask darkens in soft blotches
 rather than crisp cracks. Light and heavy differ modestly at the game camera, since the masks
 only grow and shrink moss on upward faces. The kit standard's remedy, one small per-piece normal
-map, would need a fifth texture in the slots.
+map, could take a slot the arrays freed (#549); it is not wired.
 
 **Cost.** `layered_rocks --time` measures at 1920×1080 on an RTX 3060 Ti, with the sun's four
 shadow cascades and the sky, RGBA8 textures for both kits, and 300 frames. These are the fastest
@@ -220,26 +279,41 @@ uniform values; they were not timed one by one.
 The layered kit's memory is asset-tooling's own measure: 5.3 MB of library shared by every
 layered kit, against 12 MB per baked kit.
 
+**Four against eight layers (#549).** `time_layered_shader_frames` draws a lit 768 × 768 plane
+filling the frame, every layer covering about half of what is below it and reading its colour and
+a normal map, so each fragment reads every layer (none falls below the skip):
+
+TIMING_TABLE
+
 ## Tests
 
 - **`tests/layered_surface.rs`.** Checks the CPU reference against asset-tooling's chain of
   mixes at every weathering, and writes the committed weights both ports are checked against
-  (`tests/fixtures/layered/shares.json`; `LAYERED_FIXTURE=write` after a deliberate change). On
-  the GPU, a layered plane draws the colour the reference blends by vertex masks, a mask texture,
-  slope and aspect. Its layers stay put on a moved instance in its frame and not in the world's.
-  Layer normal maps tilt the surface towards and away from the sun, in both frames, on an
-  overlay and on a turned instance. It also draws under SSAO, TAA and with a detail normal.
+  (`tests/fixtures/layered/shares.json`, with an eight-layer surface over both masks;
+  `LAYERED_FIXTURE=write` after a deliberate change). On the GPU, a layered plane draws the
+  colour the reference blends by vertex masks, a mask texture, slope and aspect. Eight layers
+  match it by both vertex masks and by two mask textures; a mesh without the second stream reads
+  it as zero, and a four-layer surface over a mesh with one draws as without. Its layers stay put
+  on a moved instance in its frame and not in the world's. Layer normal maps tilt the surface
+  towards and away from the sun, in both frames, on an overlay (the second and the seventh) and
+  on a turned instance. Four and eight layers draw under SSAO, TAA and with a detail normal.
+- **`tests/work/layered.rs`.** Counts the texture reads of the production WGSL blend per layer
+  and projection (`tests/fixtures/layered/read-work.json`).
+- **`src/layered/work.rs`.** The packing of seven overlays (mode bits, 4-bit mask codes, array
+  layers, aliases) and the CPU work per sample.
 - **`packages/three-lighting/layered.test.js`.** Runs the same checks on WebGL 2
-  (SwiftShader), plus `resolveLayered`'s packing and the kit reading.
+  (SwiftShader), eight layers by both mask attributes and by two mask textures among them, plus
+  `resolveLayered`'s packing and the kit reading.
 - **`kits/tests/layered.rs`.** Covers the fixture kit's masks, block and surface at each
-  weathering.
+  weathering, and its library's two arrays.
 
 ## Not covered
 
 - Hex tiling and macro variation of the layers (#263's `Stochastic`, `MacroVariation`). The
   layers tile plainly; on rocks the triplanar projections break the repeat, but on large
   terrain they would show it.
-- Height-based blending between layers, and per-layer ORM maps (no slots left).
+- Height-based blending between layers, and per-layer ORM maps (a third array).
+- More than eight layers, or masks beyond two RGBA8 streams.
 - A machine-readable blend in asset-tooling's descriptor: order, ramp width, cover and cavity
   colour are prose there and constants here.
-- Adoption in the games (mmorpg#732, worldgen#158) is theirs.
+- Adoption in the games (mmorpg#732, worldgen#158, worldgen's textured ground) is theirs.

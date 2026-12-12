@@ -37,6 +37,9 @@ pub struct Warmup {
     pub compact: bool,
     /// Meshes with a second UV set (`MeshData::uvs_1`, #337), skinned ones too with `skinned`.
     pub uv1: bool,
+    /// Meshes with a second surface mask (`MeshData::surface_mask_1`, #549), crossed with
+    /// `skinned` and `uv1`.
+    pub surface_mask_1: bool,
     /// Instances with a mirroring transform (a negative determinant).
     pub mirrored: bool,
     /// Double-sided materials.
@@ -79,6 +82,7 @@ impl Warmup {
         skinned: true,
         compact: true,
         uv1: true,
+        surface_mask_1: true,
         mirrored: true,
         double_sided: true,
         masked: true,
@@ -107,6 +111,7 @@ impl Warmup {
             skinned,
             compact: world.has_compact(),
             uv1: world.has_uv1(),
+            surface_mask_1: world.has_mask1(),
             mirrored,
             masked: fading,
             particles: world.has_emitters(),
@@ -576,7 +581,7 @@ impl Variants for FamilyPipelines {
                     vertex: wgpu::VertexState {
                         module: shader,
                         entry_point: Some(if skinned { "lit_skinned_vs" } else { "lit_vs" }),
-                        compilation_options: Default::default(),
+                        compilation_options: lit_vertex_options(vertex),
                         buffers: &streams,
                     },
                     primitive: primitive(face),
@@ -710,7 +715,7 @@ impl Variants for FamilyPipelines {
                     vertex: wgpu::VertexState {
                         module: shader,
                         entry_point: Some(if skinned { "lit_skinned_vs" } else { "lit_vs" }),
-                        compilation_options: Default::default(),
+                        compilation_options: lit_vertex_options(vertex),
                         buffers: &streams,
                     },
                     primitive: primitive(face),
@@ -894,12 +899,13 @@ impl Renderer {
         let mut warm = |set: &'r LazyPipelines, index: usize| variants.push((set, index));
         let kinds: Vec<VertexKind> = VertexKind::ALL
             .into_iter()
-            .filter(|k| match k {
-                VertexKind::Plain => true,
-                VertexKind::Skinned => warmup.skinned,
-                VertexKind::Compact => warmup.compact,
-                VertexKind::PlainUv1 => warmup.uv1,
-                VertexKind::SkinnedUv1 => warmup.uv1 && warmup.skinned,
+            .filter(|k| {
+                if *k == VertexKind::Compact {
+                    return warmup.compact;
+                }
+                (warmup.skinned || !k.skinned())
+                    && (warmup.uv1 || !k.uv1())
+                    && (warmup.surface_mask_1 || !k.mask1())
             })
             .collect();
         let faces: Vec<usize> = (0..FACE_VARIANTS)
@@ -1127,5 +1133,16 @@ impl Renderer {
         );
         sets.extend(self.grass_draw_sets());
         sets
+    }
+}
+
+/// The lit vertex stages' constants for meshes of `vertex` kind: `lit.wgsl`'s `SURFACE_MASK_1`
+/// on for those with a second surface mask (#549), whose stream location 9 then reads; the
+/// others read it over the wind weights' bytes and drop it.
+fn lit_vertex_options(vertex: VertexKind) -> wgpu::PipelineCompilationOptions<'static> {
+    const MASK1: &[(&str, f64)] = &[("SURFACE_MASK_1", 1.0)];
+    wgpu::PipelineCompilationOptions {
+        constants: if vertex.mask1() { MASK1 } else { &[] },
+        ..Default::default()
     }
 }

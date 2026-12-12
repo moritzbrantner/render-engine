@@ -80,6 +80,7 @@ pub(crate) fn encode(mesh: &MeshData, quantum: f32) -> Result<Encoded, CompactEr
         || !mesh.tangents.is_empty()
         || !mesh.wind.is_empty()
         || !mesh.surface_mask.is_empty()
+        || !mesh.surface_mask_1.is_empty()
         || !mesh.joints.is_empty()
         || !mesh.weights.is_empty()
         || mesh.normals.len() != n

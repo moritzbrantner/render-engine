@@ -314,6 +314,10 @@ fn bind_slab<'a>(
     if let Some(uv1) = s.uv1.as_ref().filter(|_| surface) {
         pass.vertex_buffer(4, uv1.slice(..));
     }
+    // The second surface mask (#549); shadows do not read it.
+    if let Some(mask1) = s.mask1.as_ref().filter(|_| surface) {
+        pass.vertex_buffer(5, mask1.slice(..));
+    }
     pass.index_buffer(s.indices.slice(..), s.index_format);
     *bound = Some((slab, surface));
 }

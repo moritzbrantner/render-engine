@@ -117,6 +117,7 @@ impl ClusterMeshData {
             || !per_vertex(mesh.uvs_1.len())
             || !per_vertex(mesh.wind.len())
             || !per_vertex(mesh.surface_mask.len())
+            || !per_vertex(mesh.surface_mask_1.len())
             || (!mesh.wind.is_empty() && !mesh.surface_mask.is_empty())
             || !per_vertex(mesh.tangents.len())
             || !per_vertex(mesh.colors.len())
@@ -451,6 +452,7 @@ fn compact(mesh: &mut MeshData) {
     pick(&mut mesh.uvs_1, &order);
     pick(&mut mesh.wind, &order);
     pick(&mut mesh.surface_mask, &order);
+    pick(&mut mesh.surface_mask_1, &order);
     pick(&mut mesh.tangents, &order);
     pick(&mut mesh.colors, &order);
 }
@@ -726,6 +728,7 @@ mod tests {
         for wind in [true, false] {
             mesh.wind = if wind { bytes.clone() } else { Vec::new() };
             mesh.surface_mask = if wind { Vec::new() } else { bytes.clone() };
+            mesh.surface_mask_1 = if wind { Vec::new() } else { bytes.clone() };
             for drop_levels in [0, 1, u32::MAX] {
                 let built = ClusterMeshData::from_grid(
                     mesh.clone(),
@@ -754,6 +757,9 @@ mod tests {
                     assert_eq!(built.tangents[i], mesh.tangents[old]);
                     assert_eq!(built.colors[i], mesh.colors[old]);
                     assert_eq!(stream[i], bytes[old]);
+                    if !wind {
+                        assert_eq!(built.surface_mask_1[i], bytes[old]);
+                    }
                 }
             }
         }
@@ -773,6 +779,10 @@ mod tests {
             },
             MeshData {
                 surface_mask: vec![[0; 4]; 1],
+                ..mesh.clone()
+            },
+            MeshData {
+                surface_mask_1: vec![[0; 4]; 1],
                 ..mesh.clone()
             },
             MeshData {

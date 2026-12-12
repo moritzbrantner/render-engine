@@ -13,6 +13,11 @@ fn taa_sample(t: texture_2d<f32>, s: sampler, uv: vec2<f32>) -> vec4<f32> {
     return textureSampleBias(t, s, uv, frame.temporal.z);
 }
 
+// `taa_sample` of an array slot's layer (#549).
+fn taa_sample_layer(t: texture_2d_array<f32>, s: sampler, uv: vec2<f32>, layer: i32) -> vec4<f32> {
+    return textureSampleBias(t, s, uv, layer, frame.temporal.z);
+}
+
 // The dither patterns' noise (`faded_out`'s interleaved gradient noise, Jimenez 2014) moved by
 // this frame's offset (`frame.temporal.y`), so the history averages a fade's pixels.
 fn taa_noise(position: vec2<f32>) -> f32 {

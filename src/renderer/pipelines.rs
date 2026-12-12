@@ -37,7 +37,12 @@ pub(super) fn shadow_pipeline_index(
     face: usize,
     masked: bool,
 ) -> usize {
-    let vertex = if masked { vertex } else { vertex.without_uv1() };
+    // Shadows never read the second surface mask (#549).
+    let vertex = if masked {
+        vertex.without_mask1()
+    } else {
+        vertex.without_uv1()
+    };
     ((vertex as usize * 2 + usize::from(local)) * FACE_VARIANTS + face) * 2 + usize::from(masked)
 }
 
@@ -113,7 +118,8 @@ fn stream(
 }
 
 /// Positions, normals and the surface attributes (see `world::streams`), location 8 (the second
-/// UV set) over the first's bytes.
+/// UV set) over the first's bytes and location 9 (the second surface mask, #549) over the wind
+/// weights'.
 pub(super) fn unskinned_streams() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
     [
         stream(12, &streams::POSITIONS[..]),
@@ -125,18 +131,27 @@ pub(super) fn unskinned_streams() -> [Option<wgpu::VertexBufferLayout<'static>>;
     ]
 }
 
-/// A mesh with a second UV set's streams (#337): [`unskinned_streams`] without the alias, the
-/// skin's slot (3) for `skin`, and the second UV set in slot 4.
-fn uv1_streams(
+/// A mesh with a second UV set's (#337) or second surface mask's (#549) streams:
+/// [`unskinned_streams`] without the aliases of the streams it has, the skin's slot (3) for
+/// `skin`, the second UV set in slot 4 and the second surface mask in slot 5.
+fn extra_streams(
     skin: Option<wgpu::VertexBufferLayout<'static>>,
+    uv1: bool,
+    mask1: bool,
 ) -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
     let mut list = unskinned_streams().to_vec();
-    list[2] = stream(
-        std::mem::size_of::<crate::world::SurfaceVertex>(),
-        &streams::SURFACE_UV1[..],
-    );
+    let surface: &'static [wgpu::VertexAttribute] = match (uv1, mask1) {
+        (true, true) => &streams::SURFACE_UV1_MASK1,
+        (true, false) => &streams::SURFACE_UV1,
+        (false, true) => &streams::SURFACE_MASK1,
+        (false, false) => &streams::SURFACE,
+    };
+    list[2] = stream(std::mem::size_of::<crate::world::SurfaceVertex>(), surface);
     list.push(skin);
-    list.push(stream(8, &streams::UV1[..]));
+    list.push(uv1.then(|| stream(8, &streams::UV1[..])).flatten());
+    if mask1 {
+        list.push(stream(4, &streams::MASK1[..]));
+    }
     list
 }
 
@@ -156,8 +171,12 @@ pub(super) fn streams_of(vertex: VertexKind) -> Vec<Option<wgpu::VertexBufferLay
         VertexKind::Plain => unskinned_streams().to_vec(),
         VertexKind::Skinned => skinned_streams(),
         VertexKind::Compact => compact_streams().to_vec(),
-        VertexKind::PlainUv1 => uv1_streams(None),
-        VertexKind::SkinnedUv1 => uv1_streams(skin_stream()),
+        VertexKind::PlainUv1 => extra_streams(None, true, false),
+        VertexKind::SkinnedUv1 => extra_streams(skin_stream(), true, false),
+        VertexKind::PlainMask1 => extra_streams(None, false, true),
+        VertexKind::SkinnedMask1 => extra_streams(skin_stream(), false, true),
+        VertexKind::PlainUv1Mask1 => extra_streams(None, true, true),
+        VertexKind::SkinnedUv1Mask1 => extra_streams(skin_stream(), true, true),
     }
 }
 
@@ -813,13 +832,19 @@ impl Renderer {
             },
             count: None,
         }];
+        // The emissive's and the depth map's slots are 2D arrays: a layered surface's library
+        // (#549, `world::ARRAY_SLOTS`), a plain texture as one layer.
         for i in 0..crate::world::MATERIAL_TEXTURES as u32 {
             material_entries.push(wgpu::BindGroupLayoutEntry {
                 binding: 1 + 2 * i,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                    view_dimension: if crate::world::ARRAY_SLOTS.contains(&(i as usize)) {
+                        wgpu::TextureViewDimension::D2Array
+                    } else {
+                        wgpu::TextureViewDimension::D2
+                    },
                     multisampled: false,
                 },
                 count: None,

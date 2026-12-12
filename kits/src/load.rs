@@ -18,6 +18,8 @@ use std::{borrow::Cow, collections::HashMap};
 pub struct Loader {
     // Stored paths are owned; a lookup borrows the path from the incoming reference.
     textures: HashMap<(u64, Cow<'static, str>, bool), TextureId>,
+    /// Layered kits' surface libraries (#393, #549) by kit and library entry.
+    pub(crate) libraries: HashMap<u64, HashMap<String, crate::layered::KitLibrary>>,
     /// What KTX2 maps are transcoded to (RGBA8 by default).
     pub encoding: Encoding,
 }
@@ -171,13 +173,18 @@ impl Loader {
     pub fn new(encoding: Encoding) -> Self {
         Self {
             textures: HashMap::new(),
+            libraries: HashMap::new(),
             encoding,
         }
     }
 
-    /// How many textures it has uploaded.
+    /// How many textures it has uploaded, layered kits' library arrays (#549) among them.
     pub fn texture_count(&self) -> usize {
+        let arrays = self.libraries.values().flat_map(HashMap::values);
         self.textures.len()
+            + arrays
+                .map(crate::layered::KitLibrary::arrays)
+                .sum::<usize>()
     }
 
     /// A kit texture in the world, uploaded the first time.

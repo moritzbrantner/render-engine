@@ -56,8 +56,9 @@ fn warm_weathering_work_is_independent_of_unused_presets() {
         let mut copy = kit.surface_block().unwrap();
         copy.weathering.clear();
         assert_eq!(kit.surface_block().unwrap().weathering.len(), presets);
-        assert_ne!(previous_base, Some(first.base.color));
-        previous_base = Some(first.base.color);
+        // Each kit uploads its own library.
+        assert_ne!(previous_base, Some(first.library.colors));
+        previous_base = Some(first.library.colors);
         let textures = loader.texture_count();
         for switches in [1, 8, 64] {
             let allocation = allocation_counter::measure(|| {
