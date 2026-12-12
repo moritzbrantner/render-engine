@@ -313,6 +313,20 @@ jobs:
           SMOKE_BROWSER: firefox
         run: xvfb-run -a bash scripts/web-lifecycle.sh target/oracle
 
+      - name: WebGPU pipeline queue work
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          RENDER_WORK_DIR: ${{ runner.temp }}/render-work
+        run: xvfb-run -a bash scripts/web-pipeline-work.sh firefox
+
+      - name: Upload WebGPU work counters
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: work-webgpu
+          path: ${{ runner.temp }}/render-work/*.jsonl
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Upload the browser captures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -372,7 +386,7 @@ jobs:
           [[ "${{ needs.oracle-checks.result }}" == success && "${{ needs.oracle-shard.result }}" == success ]]
 
   work-contracts:
-    needs: [tests, oracle-checks]
+    needs: [tests, oracle-checks, browser]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

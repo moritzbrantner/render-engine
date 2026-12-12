@@ -1,0 +1,114 @@
+// Observe real WebGPU calls. The renderer can only receive their promise outcomes between tasks.
+import { PipelineTickets } from './pkg/first_draws.js';
+
+export async function pipelineWork() {
+  const fixture = await PipelineTickets.create();
+  const proto = GPUDevice.prototype;
+  const sync = proto.createRenderPipeline;
+  const asyncCreate = proto.createRenderPipelineAsync;
+  let syncCalls = 0;
+  let promises = [];
+  let rejectNext = false;
+  proto.createRenderPipeline = function (...args) {
+    syncCalls++;
+    return sync.apply(this, args);
+  };
+  proto.createRenderPipelineAsync = function (...args) {
+    const compiled = asyncCreate.apply(this, args);
+    const promise = rejectNext ? compiled.then(() => { throw Error('rejection fixture'); }) : compiled;
+    rejectNext = false;
+    promises.push(promise);
+    return promise;
+  };
+  // Settling one batch issues the next. Yield a task so the Wasm futures consume the outcomes.
+  const drain = async () => {
+    let count;
+    do {
+      count = promises.length;
+      await Promise.allSettled(promises);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    } while (promises.length !== count);
+  };
+  const require = (condition, message) => { if (!condition) throw Error(message); };
+  const samples = [];
+  const timings = [];
+  let perRenderer;
+  try {
+    const limit = Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency ?? 4) / 4)));
+    for (const renderers of [1, 2, 4]) {
+      const metrics = {};
+      for (const action of ['pending', 'settled', 'drop', 'rejected', 'draw']) {
+        fixture.reset(renderers);
+        promises = [];
+        syncCalls = 0;
+        rejectNext = action === 'rejected';
+        const start = performance.now();
+        const queued = fixture.warm(true);
+        const queueMs = performance.now() - start;
+        perRenderer ??= queued;
+        require(queued === perRenderer * renderers && fixture.pending() === queued, 'warm-up count');
+        const issued = promises.length;
+        require(issued === limit && issued < queued, 'warm-up must fill the concurrency limit and leave queued variants');
+        if (action === 'settled' || action === 'rejected') await drain();
+        const before = syncCalls;
+        const transition = performance.now();
+        if (action === 'drop') fixture.reset(0);
+        else {
+          if (action === 'draw') {
+            require(fixture.draw() === 0, 'synchronous frame omitted a draw');
+            require(fixture.pending() < queued, 'draw must consume queued variants');
+          }
+          fixture.warm(false);
+        }
+        const transitionMs = performance.now() - transition;
+        const pending = fixture.pending();
+        const created = syncCalls - before;
+        await drain();
+        require(pending === 0, action + ': ' + pending + ' stale tickets');
+        if (action !== 'drop') {
+          const previous = syncCalls;
+          require(fixture.warm(false) === 0 && syncCalls === previous, 'repeated synchronous warm-up compiled again');
+        }
+        if (action === 'pending' || action === 'drop' || action === 'draw') {
+          const late = promises.length - issued;
+          require(late === 0, action + ': ' + late + ' superseded compiles reached WebGPU');
+          if (action !== 'draw') require(created === (action === 'drop' ? 0 : queued), action + ': synchronous compile count ' + created);
+          metrics[action + '_late_requests'] = late;
+          if (action === 'pending') {
+            metrics.initial_requests = issued;
+            metrics.stale_tickets = pending;
+            metrics.sync_compiles = created;
+          }
+        } else {
+          require(promises.length === queued, 'all queued compiles must reach WebGPU');
+          require(created === (action === 'rejected' ? 1 : 0), action + ': synchronous compile count ' + created);
+          metrics[action + '_sync_compiles'] = created;
+        }
+        timings.push({ renderers, action, queued, issued, created, queueMs, transitionMs, elapsedMs: performance.now() - start });
+      }
+      if (renderers > 1) {
+        // Only the first renderer has work in flight. Its removal must leave every other
+        // renderer's queued descriptor available for compilation.
+        fixture.reset(renderers);
+        promises = [];
+        fixture.warm(true);
+        const issued = promises.length;
+        fixture.drop_first();
+        const survivors = (renderers - 1) * perRenderer;
+        require(fixture.pending() === survivors, 'dropping a renderer lost a surviving ticket');
+        await drain();
+        require(promises.length === issued + survivors, 'surviving descriptors must compile once');
+        const before = syncCalls;
+        fixture.warm(false);
+        require(syncCalls === before && fixture.pending() === 0, 'survivors must adopt their pipelines');
+      }
+      samples.push({ dimensions: { renderers }, metrics });
+    }
+    require(fixture.errors() === 0, 'WebGPU validation errors');
+    return { mode: 'tickets', samples, timings };
+  } finally {
+    proto.createRenderPipeline = sync;
+    proto.createRenderPipelineAsync = asyncCreate;
+    fixture.free();
+  }
+}
