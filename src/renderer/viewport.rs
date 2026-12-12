@@ -160,9 +160,8 @@ pub struct Viewport {
     pub(super) retained: RetainedInstances,
     /// Which sun cascades keep their maps between frames.
     pub(super) staggered: super::stagger::StaggeredCascades,
-    /// Whether the frame last prepared was encoded, its shadow maps drawn (set by `encode`,
-    /// which reads the viewport).
-    pub(super) shadows_drawn: std::sync::atomic::AtomicBool,
+    /// Whether the last prepared frame was encoded, writing its shadow maps and main-pass depth.
+    pub(super) frame_encoded: std::sync::atomic::AtomicBool,
     /// Whether cluster meshes draw at a cut (#165).
     pub(super) virtual_geometry: crate::virtual_geometry::VirtualGeometry,
     /// Rows in the instance buffer this frame: the retained slots, then the listed instances.
@@ -724,7 +723,7 @@ impl Viewport {
             instance_data: Vec::new(),
             retained: RetainedInstances::default(),
             staggered: Default::default(),
-            shadows_drawn: std::sync::atomic::AtomicBool::new(false),
+            frame_encoded: std::sync::atomic::AtomicBool::new(false),
             virtual_geometry: Default::default(),
             instance_rows: 0,
             clear_color: wgpu::Color::BLACK,

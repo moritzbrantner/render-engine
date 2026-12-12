@@ -80,10 +80,10 @@ impl Renderer {
             viewport.staggered.reset();
         }
         // A frame prepared but never encoded drew no map: its fits describe none.
-        if !viewport
-            .shadows_drawn
-            .swap(false, std::sync::atomic::Ordering::Relaxed)
-        {
+        let last_frame_encoded = viewport
+            .frame_encoded
+            .swap(false, std::sync::atomic::Ordering::Relaxed);
+        if !last_frame_encoded {
             viewport.staggered.not_drawn();
         }
         let frame_cascades = match shadows {
@@ -186,7 +186,7 @@ impl Renderer {
         // Screen-space ambient occlusion (#232): the lit pass reads its texture, from the main
         // pass's depth of the previous frame reprojected (#301).
         if let Some(ssao) = &mut viewport.ssao {
-            ssao.prepare(queue, clip_from_view, view_from_world);
+            ssao.prepare(self, clip_from_view, view_from_world, last_frame_encoded);
             if let Some(ao_clip_from_world) = ssao.ao_clip_from_world {
                 frame.light_counts.z = if ssao.reads_main_depth() { 2 } else { 1 };
                 frame.ao_clip_from_world = ao_clip_from_world;

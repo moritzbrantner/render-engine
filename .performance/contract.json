@@ -80,6 +80,21 @@
       ]
     },
     {
+      "id": "webgl-cascade-splits",
+      "description": "Count split powers on the first frame, on steady frames and after the shadow configuration changes.",
+      "dimensions": {"cascades": {}, "frames": {}},
+      "scalePoints": [
+        {"cascades": 2, "frames": 1}, {"cascades": 2, "frames": 8}, {"cascades": 2, "frames": 64},
+        {"cascades": 3, "frames": 1}, {"cascades": 3, "frames": 8}, {"cascades": 3, "frames": 64},
+        {"cascades": 4, "frames": 1}, {"cascades": 4, "frames": 8}, {"cascades": 4, "frames": 64}
+      ],
+      "metrics": [
+        {"name": "cold_split_powers", "unit": "powers", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "linear"}]},
+        {"name": "changed_split_powers", "unit": "powers", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "linear"}]},
+        {"name": "steady_split_powers", "unit": "powers", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "sun-cascade-update",
       "description": "Fit or reuse the sun's shadow cascades during frame preparation.",
       "dimensions": {"cascades": {}},
@@ -1025,6 +1040,17 @@
         {"name": "swapped_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 0}},
         {"name": "aliased_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 0}},
         {"name": "cold_shared_textures", "unit": "textures", "signal": "operation-count", "budget": {"max": 1}}
+      ]
+    },
+    {
+      "id": "viewport-ssao-updates",
+      "description": "Change radius, thickness and quality and reapply held settings in both SSAO depth modes. Compare GPU handles after preparation.",
+      "dimensions": {"updates": {}},
+      "scalePoints": [{"updates": 4}, {"updates": 16}, {"updates": 64}],
+      "metrics": [
+        {"name": "output_view_replacements", "unit": "views", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "texture_group_replacements", "unit": "bind groups", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "quality_pipeline_changes", "unit": "pipelines", "signal": "operation-count", "growth": [{"dimension": "updates", "bound": "linear"}]}
       ]
     },
     {

@@ -34,6 +34,7 @@ else:
     with tempfile.TemporaryDirectory() as output:
         for command in [
             ["bash", "scripts/web-pipeline-work.sh"],
+            ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "ssao_update_work"],
             ["cargo", "test", "--locked", "--test", "work", "--test", "calibration_schedule", "--test", "particle_emitters", "--", "--test-threads=1"],
             ["cargo", "test", "--locked", "--test", "shadow_controls", "emulated_shadow_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "grass::placement_work::native_placement_work"],
@@ -52,6 +53,7 @@ else:
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "impostor::tests::parallax_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "render_scale::tests::quantization_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "layered::work::layered_work"],
+            ["bun", "test", "packages/three-lighting/cascades.test.js", "-t", "cascade split work"],
             ["bun", "test", "packages/three-lighting/particles.test.js", "-t", "particle simulation visits live slots"],
             ["bun", "test", "packages/three-lighting/distance-fog.test.js"],
             ["bun", "test", "packages/three-lighting/taa.test.js", "-t", "temporal matrix history copies"],

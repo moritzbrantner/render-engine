@@ -15,7 +15,7 @@ workload that exercises each stage through the public renderer or kit reader.
 | Grass, scatter, impostors and wind | `tests/grass.rs`, `grass_scatter.rs`, `impostor.rs`, `wind.rs`, shared placement fixtures and WebGL counterparts | `examples/grass_field.rs --time`, `vegetation --time`, WebGL grass runner, `grass-placement`, `scatter-draws` and `grass_field --scatter-prepare` |
 | Emitter allocation, simulation, quads and particle lighting | `tests/particle_emitters.rs`, `headless.rs`, `underwater.rs`, three-lighting particle tests and the Hanabi oracle captures | `examples/emitter_cost.rs`, including `--saturated`, `--allocate` and `--feed`, particle oracle timings, `scripts/bench-particle-feed.mjs`, and the `particle-bursts`, `particle-allocation`, `native-particle-feed` and `webgl-particle-feed` work bounds |
 | Fog, shafts, water, planar reflections and underwater passes | `tests/height_fog.rs`, `light_shafts.rs`, `water.rs`, `underwater.rs` and `reflections.rs` | `foliage --fog-rays` for CPU density and transmittance, `foliage --height-fog` and `--shafts` for GPU timing, `mist-box-wgsl` and `mist-box-rays-js` for box integration work, `water --time`, `water --time-hidden` and `viewport-targets` for reflection texture bytes |
-| Bloom, SSAO, TAA, grading, tone mapping, MSAA, resizing and overlay | `tests/bloom.rs`, `ssao.rs`, `temporal_aa.rs`, `color_grading.rs`, `render_scale.rs` and the two HUD oracle frames | Shooter bloom/SSAO runs, `examples/temporal_aa.rs`, `scale_frame --render-scale`, `viewport-targets`, [HUD upload and draw batching](#hud-overlay-quads) |
+| Bloom, SSAO, TAA, grading, tone mapping, MSAA, resizing and overlay | `tests/bloom.rs`, `ssao.rs`, `temporal_aa.rs`, `color_grading.rs`, `render_scale.rs` and the two HUD oracle frames | Shooter bloom runs, [SSAO look changes and shooter replays](ssao.md#changing-an-active-look), `examples/temporal_aa.rs`, `scale_frame --render-scale`, `viewport-targets`, [HUD upload and draw batching](#hud-overlay-quads) |
 | Pipeline construction, warm-up, quality selection, hardware calibration, GPU timing and readback | `tests/warm_up.rs`, `pipeline_cache.rs`, `render_scale.rs`, quality/calibration unit tests, `tests/calibration_schedule.rs`, headless readbacks | `examples/first_draws.rs`, `calibrate.rs`, [calibration schedule setup and traversal](calibration.md#scheduling-cost), `budget_frame.rs` and `scripts/web-first-draws.sh` |
 | Kit decoding and LOD selection | `kits/tests/`, three-lighting kit tests and shared fixture | `kit-textures`, `examples/kit_review.rs`, `kit_showcase.rs` and the vegetation workload |
 | WebGL traversal, shadow caster lists, skeletons and material programs | `packages/three-lighting/frame-work.test.js`, `culling.test.js`, `shadow-casters.test.js`, `prepare.test.js` and WebGL oracle frames | `webgl-frame-walk` counts actual scene and pass traversal and skeleton updates, `webgl-batch-shadow` measures each partial view’s draw-list storage and uploads, plus [browser hardware workloads](../scripts/browser-hardware.sh) |
@@ -244,6 +244,13 @@ The opaque snapshot copy ran only in the test. The benchmark resets history
 before each frame, so its blended scene can skip the copy. The corresponding
 work bounds are `webgl-taa-snapshot`, `webgl-particle-shading` and
 `layered-reads-glsl` in the performance contract.
+
+At `64edf16`, 36 test files and 14 benchmark workloads traced 721 definitions
+in 29 modules. Of these, 451 ran in both groups, 246 only in tests, three only
+in benchmarks and 21 in neither. Rejoining all 50 workload logs reproduced the
+CSV. The public single-cascade constructor and camera fit query were among the
+21 missing entries. The focused cascade capture below exercises both. The
+full-run counts describe the baseline before that addition.
 
 A function may run during setup. Inspect the test's assertions and the benchmark's
 timed interval before attributing correctness or performance coverage to a row.
@@ -1214,6 +1221,32 @@ to time the update with the unit tests' allocation and range counters linked.
 times the public fit and containment check with the normal allocator. Both CPU benchmarks
 use 11 batches of 8,192 calls. The GPU image comparisons exercise the renderer through
 `shadow_controls` and the Bevy oracle's `sun_shadows` and `sun_cascades` scenes.
+
+The WebGL renderer also reuses its split distances while its shadow settings,
+map size, intervals and scene remain the same. Each frame still checks the
+camera, sun direction and staggered redraw schedule. Previews fit fresh ranges
+and leave the retained maps alone. Tests cover a single shadow map, the public
+`Lighting.cascades` camera query, in-place settings changes, previews and
+reset. A focused function trace reached all 22 definitions in `cascades.js` in
+both the tests and the benchmark.
+
+`webgl-cascade-splits` counts powers evaluated to compute the split distances.
+For four cascades the first fit used five powers, and changing the maximum
+distance used five more. Across 64 steady frames this fell from 320 to zero.
+Build three-lighting and run `node scripts/bench-cascades.mjs` to time the
+moving camera with one, three and four maps. With three maps at intervals
+`[1, 2, 2]`, median CPU time per steady update across three alternating runs
+was 5.83–6.11 µs before and 4.64–5.70 µs after. When the maximum distance
+changed every frame it was 6.39–6.47 and 5.55–5.82 µs, respectively.
+
+The MMORPG Ranger loader at game revision `760291c95`, with the wardrobe fix
+from [MMORPG #1903](https://github.com/moenarch-games/mmorpg/pull/1903) on
+both sides, exercised three 2,048-pixel maps at intervals `[1, 2, 2]`. On an
+RTX 3060 Ti, all six Chromium runs drew 34 calls, including six garment draws,
+and produced identical RGBA bytes at the fixed pose. Frame medians through
+synchronous readback ranged from 1.60–2.40 ms before and 1.57–3.15 ms after.
+GNOME Control Center shared the GPU. These runs establish image equality at
+this pose and leave the effect on whole-frame time unresolved.
 
 ## Native function inventory
 
