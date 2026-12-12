@@ -177,7 +177,7 @@ const server = Bun.serve({
 // CI installs Chromium for this test; elsewhere it is skipped without one.
 let browser = null;
 try {
-  const args = process.env.TAA_RESET_BENCH === '1'
+  const args = process.env.TAA_RESET_BENCH === '1' || process.env.GRADING_FRAME_BENCH === '1'
     ? ['--enable-gpu', '--ignore-gpu-blocklist', '--use-angle=vulkan', '--enable-features=Vulkan', '--use-vulkan=native']
     : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-gl=angle'];
   browser = await chromium.launch({ headless: true, args });
@@ -849,4 +849,118 @@ test.skipIf(!browser || process.env.TAA_RESET_BENCH !== '1')('time WebGL frames 
   await tab.close();
   expect(result.error).toBe(0);
   console.log(JSON.stringify(result));
+}, 180_000);
+
+test.skipIf(!browser)('white balance matrix sources follow grading changes across frames', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  const result = await tab.evaluate(async () => {
+    const THREE = await import('three');
+    const { Lighting, LitMaterial, loadToneMappingLuts, whiteBalance } = await import('/packages/three-lighting/dist/index.js');
+    const renderer = new THREE.WebGLRenderer();
+    const target = new THREE.WebGLRenderTarget(16, 16);
+    const lighting = new Lighting(await loadToneMappingLuts());
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 10);
+    camera.position.z = 2;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), new LitMaterial({ unlit: true, baseColor: [0.35, 0.55, 0.7] }));
+    scene.add(mesh);
+    const matrix = lighting.tonemapQuad.material.uniforms.gradingBalance.value;
+    const copy = matrix.fromArray;
+    let sources = new Set();
+    matrix.fromArray = function (values, ...rest) {
+      sources.add(values);
+      return copy.call(this, values, ...rest);
+    };
+    const pixels = () => {
+      const out = new Uint8Array(4);
+      renderer.readRenderTargetPixels(target, 8, 8, 1, 1, out);
+      return [...out];
+    };
+    const frame = () => lighting.render(renderer, scene, camera, target);
+    const grade = { global: { temperature: 0, tint: 0, exposure: 0 } };
+    lighting.colorGrading = grade;
+    let sweep = 0;
+    const samples = [];
+    for (const frames of [1, 4, 16]) {
+      for (const grades of [1, 2, 4]) {
+        sources = new Set();
+        for (let i = 0; i < grades; i++) {
+          grade.global.temperature = 0.004 * ++sweep;
+          const expected = whiteBalance(grade);
+          for (let j = 0; j < frames; j++) {
+            // Callers can mutate a grade in place or replace it with an equivalent input.
+            lighting.colorGrading = j % 2 ? { global: { ...grade.global } } : grade;
+            matrix.elements.fill(0);
+            frame();
+            if (!matrix.elements.every((v, k) => v === expected[k])) throw new Error('stale balance');
+          }
+        }
+        samples.push({ dimensions: { frames, grades }, metrics: { matrix_sources: sources.size } });
+      }
+    }
+    lighting.colorGrading = grade;
+    const initial = pixels();
+    grade.global.exposure = -1;
+    frame();
+    const exposed = pixels();
+    grade.global.tint = -0.02;
+    frame();
+    const tinted = pixels();
+    lighting.colorGrading = null;
+    frame();
+    const neutral = pixels();
+    mesh.material.dispose(); mesh.geometry.dispose(); target.dispose(); lighting.dispose(); renderer.dispose();
+    return { samples, initial, exposed, tinted, neutral };
+  });
+  await tab.close();
+  expect(result.initial).not.toEqual(result.exposed);
+  expect(result.exposed).not.toEqual(result.tinted);
+  expect(result.tinted).not.toEqual(result.neutral);
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'webgl-grading-matrix.jsonl'), result.samples.map(s => JSON.stringify(s)).join('\n'));
+  }
+  for (const row of result.samples) expect(row.metrics.matrix_sources).toBe(row.dimensions.grades);
+}, 90_000);
+
+test.skipIf(!browser || process.env.GRADING_FRAME_BENCH !== '1')('time WebGL grading transitions', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  const result = await tab.evaluate(async () => {
+    const THREE = await import('three');
+    const { Lighting, LitMaterial, loadToneMappingLuts, lerpColorGrading } = await import('/packages/three-lighting/dist/index.js');
+    const renderer = new THREE.WebGLRenderer();
+    const gl = renderer.getContext();
+    const target = new THREE.WebGLRenderTarget(128, 128);
+    const lighting = new Lighting(await loadToneMappingLuts());
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 10);
+    camera.position.z = 2;
+    const scene = new THREE.Scene();
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), new LitMaterial({ unlit: true, baseColor: [0.35, 0.55, 0.7] }));
+    scene.add(mesh);
+    const night = { global: { exposure: -1, tint: 0.008, temperature: -0.035 }, shadows: { lift: 0.05 } };
+    const results = [];
+    for (const transition of [false, true]) {
+      const times = [];
+      for (let trial = 0; trial < 18; trial++) {
+        gl.finish();
+        const start = performance.now();
+        for (let frame = 0; frame < 32; frame++) {
+          lighting.colorGrading = lerpColorGrading(null, night, transition ? frame / 31 : 1);
+          lighting.render(renderer, scene, camera, target);
+        }
+        gl.finish();
+        if (trial >= 7) times.push((performance.now() - start) / 32);
+      }
+      const rgba = new Uint8Array(4);
+      renderer.readRenderTargetPixels(target, 64, 64, 1, 1, rgba);
+      results.push({ transition, frameMs: times.sort((a, b) => a - b)[5], pixel: [...rgba] });
+    }
+    mesh.geometry.dispose(); mesh.material.dispose(); lighting.dispose(); target.dispose(); renderer.dispose();
+    return results;
+  });
+  await tab.close();
+  console.log(JSON.stringify(result));
+  expect(result[0].pixel).toEqual(result[1].pixel);
+  expect(result[0].pixel[1]).toBeGreaterThan(0);
 }, 180_000);

@@ -238,6 +238,36 @@ Use the normal release benchmarks for timings and the runtime-complexity contrac
 for growth bounds. Shader strings in these modules execute on the GPU and require
 separate evidence.
 
+## Color grading over a day transition
+
+`webgl-grading-matrix` counts distinct source matrices copied into the tone mapper
+by `Lighting.render`. Holding each of four grades for 16 frames used 64 matrices
+at `53493c0` and uses four after caching by temperature and tint. The test edits
+the same input in place, replaces it with an equivalent grade, changes exposure
+and tint, and returns to neutral. The public white-balance helper still returns
+an independent matrix. Both ports test interpolation of every grading field, and
+the Bevy oracle covers the native and WebGL grading passes.
+
+After `bun run build`, run `node scripts/bench-color-grading.mjs` to time
+interpolation, white balance and flag preparation together.
+`GRADING_FRAME_BENCH=1 bun test packages/three-lighting/frame-work.test.js -t 'time WebGL grading transitions'`
+times warmed 128 × 128 WebGL frames including GPU completion. On native, run
+`cargo test --release --locked --test color_grading time_color_grading_transitions -- --ignored --nocapture`.
+Use the timing lease for comparisons.
+
+Three paired CPU runs gave 3.91–4.01 µs per JavaScript transition before and
+1.81–1.82 µs after with identical checksums. The WebGL fixture's completed
+frames with a changing grade measured 0.044–0.047 ms on both revisions.
+
+A separate consumer run used the MMORPG Ranger loader at `760291c95` with
+the garment compatibility patch. The probe enabled the game's 18:30 outdoor
+grade on the sky-off preview so the character and backdrop stayed fixed.
+All six 320 × 216 readbacks matched byte for byte, with six garment draws
+in an 18-draw frame. On an RTX 3060 Ti the ranges of median submit-to-readback
+times overlapped (1.17–1.21 ms before, 1.12–1.25 ms after). The native and
+WebGL grading oracle scenarios both passed. The timing lease reported no
+other compute apps.
+
 ## WebGL distance fog
 
 The frame writes the active falloff directly into its existing fog uniforms.

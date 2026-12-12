@@ -15,3 +15,24 @@ test('white balance, lerp and flags', () => {
   expect(gradingFlags(DEFAULT_COLOR_GRADING, false)).toEqual([0, 0, 0, 0]);
   expect(gradingFlags({ global: { hue: 1 }, shadows: { lift: 0.1 } }, true)).toEqual([1, 0, 1, 1]);
 });
+
+test('white balance depends only on the global grade and returns independent matrices', () => {
+  const global = { temperature: -0.02, tint: 0.012 };
+  let sectionReads = 0;
+  const grade = { global, get midtones() { sectionReads++; return { gain: 1.2 }; } };
+  const expected = whiteBalance({ global });
+  const matrix = whiteBalance(grade);
+  expect(matrix).toEqual(expected);
+  matrix[0] = 100;
+  expect(whiteBalance(grade)).toEqual(expected);
+  expect(sectionReads).toBe(0);
+});
+
+test('crossfading preserves each section and blends every grading field independently', () => {
+  const section = k => ({ saturation: k, contrast: k + 1, gamma: k + 2, gain: k + 3, lift: k + 4 });
+  const grade = k => ({ global: { exposure: k, temperature: k + 1, tint: k + 2, hue: k + 3,
+    postSaturation: k + 4, midtonesRange: [k + 5, k + 6] },
+    shadows: section(k + 7), midtones: section(k + 12), highlights: section(k + 17) });
+  expect(lerpColorGrading(grade(1), grade(5), 0.25)).toEqual(grade(2));
+  expect(lerpColorGrading(null, {}, 0.5)).toEqual(DEFAULT_COLOR_GRADING);
+});
