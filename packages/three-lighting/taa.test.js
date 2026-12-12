@@ -130,6 +130,13 @@ const page = String.raw`<!doctype html>
       m.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0.1, 0, 0));
       m.instanceMatrix.needsUpdate = true;
     });
+    motion('batch', (s) => {
+      const g = plane();
+      const mesh = new THREE.BatchedMesh(1, g.attributes.position.count, g.index.count, material);
+      const id = mesh.addInstance(mesh.addGeometry(g));
+      s.add(mesh);
+      return { mesh, id };
+    }, ({ mesh, id }) => mesh.setMatrixAt(id, new THREE.Matrix4().makeTranslation(0.1, 0, 0)));
     motion('bone', (s) => {
       const g = plane();
       const n = g.attributes.position.count;
@@ -222,7 +229,7 @@ test.skipIf(!browser)('motion vectors, convergence and an unchanged frame withou
   expect(r.error).toBe(0);
   // Bevy's (clip − previous clip) · (0.5, −0.5) for a 0.1 m move across a plane 5 m away: the
   // camera's moves the scene left, an object's right; nothing moves the frame after.
-  for (const [name, sign] of [['camera', -1], ['mesh', 1], ['instance', 1], ['bone', 1]]) {
+  for (const [name, sign] of [['camera', -1], ['mesh', 1], ['instance', 1], ['batch', 1], ['bone', 1]]) {
     const m = r.motion[name];
     const want = (sign * 0.1 * m.p00) / 5 / 2;
     expect(m.moved[0]).toBeCloseTo(want, 3);
@@ -281,4 +288,79 @@ test('an object the frame before did not draw starts still (render-engine #398)'
   place(10);
   expect(draw()).toEqual({ model: 9, moved: 1, instance: 9 });
   pass.dispose();
+});
+
+test('temporal matrix history copies one palette per change and none on repeated draws', async () => {
+  const { TemporalPass, taaFrameUniforms } = await import('./dist/taa.js');
+  const { InstancedBufferAttribute, InstancedMesh, ShaderMaterial } = await import('three');
+  const samples = [];
+  for (const matrices of [3, 257, 4097]) {
+    const mesh = new InstancedMesh(undefined, undefined, matrices);
+    const material = new ShaderMaterial();
+    const pass = new TemporalPass(TAA_DEFAULT);
+    const uniforms = taaFrameUniforms();
+    const draw = () => pass.motion(mesh, material, uniforms);
+    const texture = () => uniforms.taaPreviousInstances.value;
+    const source = mesh.instanceMatrix.array;
+    const countCopyBytes = () => {
+      const set = Float32Array.prototype.set;
+      let bytes = 0;
+      Float32Array.prototype.set = function (values, offset) {
+        bytes += values.length * Float32Array.BYTES_PER_ELEMENT;
+        return set.call(this, values, offset);
+      };
+      try {
+        draw();
+        return bytes;
+      } finally {
+        delete Float32Array.prototype.set; // Restore the inherited TypedArray method.
+      }
+    };
+    source.fill(1);
+    draw();
+    const first = texture();
+    const firstVersion = first.version;
+    pass.end([mesh]);
+    source.fill(2);
+    mesh.instanceMatrix.needsUpdate = true;
+    const changed_bytes = countCopyBytes();
+    expect(texture()).toBe(first);
+    expect(first.version).toBe(firstVersion + 1);
+    expect(first.image.data.subarray(0, source.length).every(v => v === 1)).toBe(true);
+    const repeat_bytes = countCopyBytes();
+    expect(first.version).toBe(firstVersion + 1);
+    pass.end([mesh]);
+    const unchanged_bytes = countCopyBytes();
+    expect(uniforms.taaPreviousFlags.value.x).toBe(0);
+    pass.end([mesh]);
+    source.fill(3);
+    mesh.instanceMatrix.needsUpdate = true;
+    draw();
+    expect(first.image.data.subarray(0, source.length).every(v => v === 2)).toBe(true);
+    pass.end([mesh]);
+    pass.end([]);
+    source.fill(4);
+    mesh.instanceMatrix.needsUpdate = true;
+    draw();
+    expect(uniforms.taaPreviousFlags.value.x).toBe(0);
+    expect(first.image.data.subarray(0, source.length).every(v => v === 4)).toBe(true);
+    pass.end([mesh]);
+    // Shrinking a palette can leave the same padded texture dimensions.
+    mesh.instanceMatrix = new InstancedBufferAttribute(source.slice(16).fill(5), 16);
+    draw();
+    expect(texture()).not.toBe(first);
+    expect(uniforms.taaPreviousFlags.value.x).toBe(0);
+    expect(texture().image.data[0]).toBe(5);
+    samples.push({ dimensions: { matrices }, metrics: { changed_bytes, repeat_bytes, unchanged_bytes } });
+    pass.dispose();
+    mesh.dispose();
+    material.dispose();
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'webgl-taa-matrix-history.jsonl'),
+      samples.map(s => JSON.stringify(s)).join('\n'));
+  }
+  for (const { dimensions: { matrices }, metrics } of samples) {
+    expect(metrics).toEqual({ changed_bytes: matrices * 64, repeat_bytes: 0, unchanged_bytes: 0 });
+  }
 });

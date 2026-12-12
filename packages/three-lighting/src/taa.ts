@@ -520,6 +520,8 @@ function attachment(target: WebGLRenderTarget, i: number, format: typeof RGForma
 interface MatrixHistory {
   /** What the source held when it last changed (its version then), as last drawn. */
   snapshot: Float32Array;
+  /** Logical matrix data length before padding to the texture dimensions. */
+  sourceLength: number;
   version: number;
   /** The matrices the frame before drew with, laid out as three's bone and batching textures. */
   previous: DataTexture;
@@ -697,7 +699,7 @@ export class TemporalPass {
    */
   #history(key: object, source: Float32Array, version: number, width?: number, height?: number): MatrixHistory {
     let h = this.#histories.get(key);
-    if (!h || h.snapshot.length !== source.length) {
+    if (!h || h.sourceLength !== source.length) {
       if (h) this.#drop(h);
       let w = width ?? Math.max(4, Math.ceil(Math.sqrt(source.length / 4) / 4) * 4);
       let hh = height ?? Math.ceil(source.length / 4 / w);
@@ -706,7 +708,7 @@ export class TemporalPass {
       data.set(source);
       const previous = new DataTexture(data, w, hh, RGBAFormat, FloatType);
       previous.needsUpdate = true;
-      h = { snapshot: source.slice(), version, previous, moved: -1, seen: this.frame, key: new WeakRef(key) };
+      h = { snapshot: data.slice(), sourceLength: source.length, version, previous, moved: -1, seen: this.frame, key: new WeakRef(key) };
       this.#histories.set(key, h);
       this.#textures.add(h);
       return h;
@@ -721,7 +723,10 @@ export class TemporalPass {
         h.snapshot.set(source);
         h.version = version;
       } else if (version !== h.version) {
-        (h.previous.image.data as Float32Array).set(h.snapshot);
+        // Upload the last snapshot directly and reuse the older texture buffer for this frame.
+        const older = h.previous.image.data as Float32Array;
+        h.previous.image.data = h.snapshot;
+        h.snapshot = older;
         h.previous.needsUpdate = true;
         h.snapshot.set(source);
         h.version = version;

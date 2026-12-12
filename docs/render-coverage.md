@@ -411,6 +411,33 @@ fastest medians and ranges. The lease reported another GPU process during the ru
 | 512 px | 0.048 (0.048–0.051) | 0.039 (0.039–0.040) |
 | 1024 px | 0.127 (0.127–0.135) | 0.101 (0.101–0.102) |
 
+### Temporal matrix history
+
+WebGL TAA keeps two matrix buffers per moving instance batch or skeleton. When the
+palette changes, the previous snapshot becomes the motion texture's data and the
+older buffer takes the current matrices. A draw after a visibility gap initializes
+both buffers from the current pose. Both buffers now include the padding required
+by the texture dimensions.
+
+`webgl-taa-matrix-history` measures host-side float-array writes at 3, 257 and
+4,097 matrices. Each changed frame copies 64 bytes per matrix, halving the prior
+128 bytes. A repeated draw and an unchanged instance palette copy zero bytes.
+Chromium also checks motion vectors for moving and stationary instances, batched
+draws and skinned bones.
+
+Run `bun run build` then `node scripts/bench-taa-history.ts` to time the CPU work
+of updating one moving instance in a versioned palette, preparing motion and
+ending its frame. Three alternating Node 24 runs against `11dec55` gave these
+ranges of per-run median times in microseconds per frame. A desktop process
+shared the GPU during these host-only measurements.
+
+| Matrices | Before (µs) | After (µs) |
+| ---: | ---: | ---: |
+| 3 | 0.127–0.132 | 0.108–0.115 |
+| 257 | 0.679–0.711 | 0.468–0.501 |
+| 4,097 | 12.10–12.58 | 6.24–6.45 |
+| 65,537 | 205.61–207.24 | 105.52–106.09 |
+
 ## WebGPU pipeline warm-up
 
 Run `bash scripts/web-pipeline-work.sh firefox` or replace `firefox` with `chromium`.
