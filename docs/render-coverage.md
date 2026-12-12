@@ -568,8 +568,9 @@ with hardware depth clamping enabled and withheld on a capable adapter.
 With 4, 32 and 128 casters the renderer submitted 8, 64 and 256 triangles in four draws.
 The `sun-shadow-depth-clamp` contract checks linear triangle growth and caps the draw count
 at four. Replaying a draw per caster failed both its budget and constant-growth checks.
-The native test trace reached all eight previously unobserved sun-shadow functions, including
-the skinned vertex and emulated depth-writing paths.
+Separate command traces for the footprint test and the scaling benchmark both reached all
+eight previously unobserved sun-shadow functions, including the skinned vertex and emulated
+depth-writing paths.
 
 Run the GPU timestamp benchmark with a release build:
 
