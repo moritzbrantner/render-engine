@@ -137,6 +137,23 @@ These are the ranges of three alternating runs on a Ryzen 7 5700X with Node 24.1
 Each run reports the median of 25 calls after warm-up. At eight models the ranges overlap
 on both ports.
 
+## Kit PNG mip generation
+
+`kit-texture-mips` counts filtered texels and sRGB transfer-table entries initialized
+after the first colour mip chain. Each of 1, 8 and 32 pairs of colour and data maps
+generates 1, 21 or 341 texels per map across its mip levels. The filter visits each
+output texel once. Warm batches build zero table entries. Before the change the
+first pair rebuilt 512 entries. The KTX2 reader keeps the mip chain supplied by the
+file. The encoding tests cover RGBA8 and BC7, device feature checks, colour and data
+formats, and PNG's RGBA8 output with either encoding selected.
+
+Run `cargo test --release --locked -p render-engine-kits --test texture_mips -- --ignored --nocapture`.
+On the fixture's 2×2 PNG with BC7 selected, three paired runs measured 6.05–6.22 µs
+per decode before and 2.69–2.73 µs after. Generating the 2×2 colour mip chain alone
+took 3.59–3.60 µs before and 0.239–0.242 µs after. The isolated filter timing includes
+copying its owned RGBA input. For a 257×129 colour texture, filtering dominated and
+the ranges overlapped. All measurements used the same release harness against `05cc0e8`.
+
 ## Release measurements
 
 Compared with `213fd97` on an RTX 3060 Ti using Vulkan driver 595.112.07. The
