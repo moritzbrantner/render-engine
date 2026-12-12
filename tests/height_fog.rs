@@ -445,9 +445,11 @@ fn scaled_mist_frames_match_a_fresh_viewport() {
     for (width, height, scale, evaluation, volumes) in [
         (256, 144, 1.0, MistEvaluation::Grid, true),
         (256, 144, 0.75, MistEvaluation::Grid, true),
-        (258, 144, 1.0, MistEvaluation::Grid, true),
+        (255, 144, 1.0, MistEvaluation::Grid, true),
+        (255, 144, 0.75, MistEvaluation::Grid, true),
         (128, 64, 1.0, MistEvaluation::Grid, true),
         (128, 64, 1.0, MistEvaluation::PerFragment, true),
+        (128, 64, 1.0, MistEvaluation::Grid, true),
         (256, 144, 1.0, MistEvaluation::Grid, false),
         (256, 144, 1.0, MistEvaluation::Grid, true),
     ] {

@@ -43,18 +43,24 @@ fn mist_grid_resize_work() {
                 usize::from(input != grid.frame_group) + usize::from(output != grid.grid_group);
         }
         let previous = v.mist_grid.as_ref().unwrap().view.clone();
-        v.resize(r, 258, 144);
+        // A one-pixel output resize can keep the grid; rounding at the next scale
+        // changes its aspect enough to require a different number of columns.
+        v.resize(r, 255, 144);
+        let same = r.prepare_mist_grid(&mut v, Vec3::ZERO).unwrap();
+        assert_eq!((same.z, same.w), (128.0, 72.0));
+        let same_view = previous == v.mist_grid.as_ref().unwrap().view;
+        v.set_render_scale(r, 0.75);
         let fields = r.prepare_mist_grid(&mut v, Vec3::ZERO).unwrap();
-        assert_eq!((fields.z, fields.w), (129.0, 72.0));
+        assert_eq!((fields.z, fields.w), (127.0, 72.0));
         assert_ne!(previous, v.mist_grid.as_ref().unwrap().view);
         crate::work_evidence::record(
             "mist-grid-resizes",
             serde_json::json!({"changes":changes}),
             serde_json::json!({"view_replacements":views, "group_replacements":bindings}),
         );
-        samples.push((views, bindings));
+        samples.push((views, bindings, same_view));
     }
     for sample in samples {
-        assert_eq!(sample, (0, 0), "the tile dimensions stayed fixed");
+        assert_eq!(sample, (0, 0, true), "the tile dimensions stayed fixed");
     }
 }
