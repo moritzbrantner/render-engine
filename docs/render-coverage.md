@@ -15,7 +15,7 @@ workload that exercises each stage through the public renderer or kit reader.
 | Grass, scatter, impostors and wind | `tests/grass.rs`, `grass_scatter.rs`, `impostor.rs`, `wind.rs`, shared placement fixtures and WebGL counterparts | `examples/grass_field.rs --time`, `vegetation --time`, WebGL grass runner, `grass-placement`, `scatter-draws` and `grass_field --scatter-prepare` |
 | Emitter allocation, simulation, quads and particle lighting | `tests/particle_emitters.rs`, `headless.rs`, `underwater.rs`, three-lighting particle tests and the Hanabi oracle captures | `examples/emitter_cost.rs`, including `--saturated`, `--allocate` and `--feed`, particle oracle timings, `scripts/bench-particle-feed.mjs`, and the `particle-bursts`, `particle-allocation`, `native-particle-feed` and `webgl-particle-feed` work bounds |
 | Fog, shafts, water, planar reflections and underwater passes | `tests/height_fog.rs`, `light_shafts.rs`, `water.rs`, `underwater.rs` and `reflections.rs` | `foliage --fog-rays` for CPU density and transmittance, `foliage --height-fog` and `--shafts` for GPU timing, `mist-box-wgsl` and `mist-box-rays-js` for box integration work, `water --time`, `water --time-hidden` and `viewport-targets` for reflection texture bytes |
-| Bloom, SSAO, TAA, grading, tone mapping, MSAA, resizing and overlay | `tests/bloom.rs`, `ssao.rs`, `temporal_aa.rs`, `color_grading.rs`, `render_scale.rs` and the two HUD oracle frames | [Bloom setting changes and shooter captures](bloom.md#viewport-updates), shooter SSAO runs, `examples/temporal_aa.rs`, `scale_frame --render-scale`, `viewport-targets`, [HUD upload and draw batching](#hud-overlay-quads) |
+| Bloom, SSAO, TAA, grading, tone mapping, MSAA, resizing and overlay | `tests/bloom.rs`, `ssao.rs`, `temporal_aa.rs`, `color_grading.rs`, `render_scale.rs` and the two HUD oracle frames | [Bloom setting changes and shooter captures](bloom.md#viewport-updates), [SSAO look changes and shooter replays](ssao.md#changing-an-active-look), `examples/temporal_aa.rs`, `scale_frame --render-scale`, `viewport-targets`, [HUD upload and draw batching](#hud-overlay-quads) |
 | Pipeline construction, warm-up, quality selection, hardware calibration, GPU timing and readback | `tests/warm_up.rs`, `pipeline_cache.rs`, `render_scale.rs`, quality/calibration unit tests, `tests/calibration_schedule.rs`, headless readbacks | `examples/first_draws.rs`, `calibrate.rs`, [calibration schedule setup and traversal](calibration.md#scheduling-cost), `budget_frame.rs` and `scripts/web-first-draws.sh` |
 | Kit decoding and LOD selection | `kits/tests/`, three-lighting kit tests and shared fixture | `kit-textures`, `examples/kit_review.rs`, `kit_showcase.rs` and the vegetation workload |
 | WebGL traversal, shadow caster lists, skeletons and material programs | `packages/three-lighting/frame-work.test.js`, `culling.test.js`, `shadow-casters.test.js`, `prepare.test.js` and WebGL oracle frames | `webgl-frame-walk` counts actual scene and pass traversal and skeleton updates, `webgl-batch-shadow` measures each partial view’s draw-list storage and uploads, plus [browser hardware workloads](../scripts/browser-hardware.sh) |
@@ -245,6 +245,13 @@ before each frame, so its blended scene can skip the copy. The corresponding
 work bounds are `webgl-taa-snapshot`, `webgl-particle-shading` and
 `layered-reads-glsl` in the performance contract.
 
+At `64edf16`, 36 test files and 14 benchmark workloads traced 721 definitions
+in 29 modules. Of these, 451 ran in both groups, 246 only in tests, three only
+in benchmarks and 21 in neither. Rejoining all 50 workload logs reproduced the
+CSV. The public single-cascade constructor and camera fit query were among the
+21 missing entries. The focused cascade capture below exercises both. The
+full-run counts describe the baseline before that addition.
+
 A function may run during setup. Inspect the test's assertions and the benchmark's
 timed interval before attributing correctness or performance coverage to a row.
 Use the normal release benchmarks for timings and the runtime-complexity contract
@@ -333,6 +340,37 @@ is outside the timer. A desktop process shared the GPU during these CPU runs.
 | 4 | 1.076–1.086 | 1.096–1.109 | 37.1–37.3 | 37.5–37.9 |
 | 32 | 14.21–14.53 | 9.95–10.74 | 368.5–368.6 | 163.5–167.4 |
 | 256 | 366.4–375.3 | 89.6–94.5 | 2,453–2,455 | 679–688 |
+
+## Browser kit LOD preparation and selection
+
+The `kit-lod-bakes-js` work check varies mesh levels and baked declarations
+independently at 1, 8 and 64. Resolving a chain reads each baked row at most
+once and stops when the requested levels are known. With both dimensions at
+64 the observed reads fell from 2,080 to 64. Constructing the tier's switch
+table uses one projection for all nonterminal levels, down from 63 in that
+case. The kit tests cover duplicate declarations, missing manifest variants,
+descriptor edits between loads, and switch distances against the Rust fixture.
+
+After `bun run build`, run `node scripts/bench-kit-lod-bakes.mjs`. Optionally
+append an unpacked kit directory and model key. The timer starts with a resident
+descriptor, builds the chain and the switch table for each tier, checks the
+first switch against the single-level query, then selects the scene paths at
+1, 25 and 100 metres. It excludes network access, glTF decoding and drawing.
+
+| CPU time per model (µs), five paired runs against `51d971d` | Before, range of medians | After, range of medians |
+| --- | ---: | ---: |
+| Shared rock fixture | 4.62–4.69 | 4.47–4.73 |
+| Shared tree fixture | 2.58–2.66 | 2.31–2.51 |
+| Extended chain, 64 levels and 32 bakes | 30.52–31.73 | 18.60–18.92 |
+| MMORPG limestone block, three levels | 2.32–2.51 | 2.18–2.31 |
+
+The last row used `limestone-rocks.kit.block-1` from the game's limestone kit
+(manifest SHA-256 `f61c7101e0a150c31b1b61056e8238e8005b4a8fa9f60f2ea52d903de0c36477`).
+It has no explicit baked declarations and exercises the fallback path. The
+timing lease flagged GNOME Control Center on the GPU during these CPU runs.
+A separate comparison on the MMORPG's limestone, river stone and old-growth
+kits matched the full chains, tier boundaries, selected indices and resource
+paths across 1,046 distance queries on 32 models.
 
 ## Linking kit mesh levels
 
@@ -647,6 +685,39 @@ work proportional to the queue length.
 Run `cargo run --release --example retained_instances` and
 `cargo run --release --example emitter_cost -- --saturated` to repeat the workloads. The corresponding Bevy/Hanabi oracle workloads
 are `many_instances`, `particles_fountain` and `particles_100k`.
+
+### Unloading retained scenery
+
+`retained-grid-rebuild` removes 1,536 small props before preparing the next frame.
+The work test varies the surviving grid members (8, 128, 512) independently of
+oversized structures outside the grid (1, 128, 1,024). Those structures keep
+their sorted draw keys through a grid rebuild. At 512 survivors and 1,024 structures,
+the regrouped count fell from 1,536 to 512. The rebuild still checks slot membership
+and reconstructs the blending, skinning and water lists in slot order when present.
+Frame preparation still culls the oversized structures.
+
+The mixed-scene test in `tests/retained_instances.rs` compares pixels and draw
+counts against the listed reference after unloading and reusing a slot. It exercises
+opaque, masked, blended, skinned and water draws, including GPU culling where
+supported and a separate comparison with planar reflections on CPU culling.
+
+Run `cargo test --release --locked --test work time_retained_grid_rebuild -- --ignored --nocapture`
+under the timing lease. The fixture keeps 128 grid members and streams a region in
+and out through the public world and renderer. Successive trials alternate CPU preparation
+samples with unloads rendered through encode, submit and 64 × 64
+readback. Five paired runs against `53493c0` on an RTX 3060 Ti gave these ranges
+of medians. GNOME Control Center shared the GPU during the runs.
+
+| Oversized structures | Remove and prepare before → after (µs) | Unload through readback before → after (ms) |
+| ---: | --- | --- |
+| 0 | 86.3–89.1 → 87.0–87.8 | 0.35–0.36 → 0.35–0.36 |
+| 128 | 102.3–105.0 → 94.9–95.5 | 0.38–0.40 → 0.38 |
+| 4,096 | 1,912.6–1,921.8 → 378.4–385.8 | 2.23–2.25 → 0.70–0.71 |
+
+At 4,096 structures, region creation and preparation measured 663–667 µs before
+and 661–668 µs after. Eight further unchanged preparations averaged 301–306 µs
+before and 302–304 µs after. These are renderer fixture timings. Game simulation,
+asset streaming I/O and window presentation are outside the measurement.
 
 ### HUD overlay quads
 
@@ -1120,6 +1191,32 @@ to time the update with the unit tests' allocation and range counters linked.
 times the public fit and containment check with the normal allocator. Both CPU benchmarks
 use 11 batches of 8,192 calls. The GPU image comparisons exercise the renderer through
 `shadow_controls` and the Bevy oracle's `sun_shadows` and `sun_cascades` scenes.
+
+The WebGL renderer also reuses its split distances while its shadow settings,
+map size, intervals and scene remain the same. Each frame still checks the
+camera, sun direction and staggered redraw schedule. Previews fit fresh ranges
+and leave the retained maps alone. Tests cover a single shadow map, the public
+`Lighting.cascades` camera query, in-place settings changes, previews and
+reset. A focused function trace reached all 22 definitions in `cascades.js` in
+both the tests and the benchmark.
+
+`webgl-cascade-splits` counts powers evaluated to compute the split distances.
+For four cascades the first fit used five powers, and changing the maximum
+distance used five more. Across 64 steady frames this fell from 320 to zero.
+Build three-lighting and run `node scripts/bench-cascades.mjs` to time the
+moving camera with one, three and four maps. With three maps at intervals
+`[1, 2, 2]`, median CPU time per steady update across three alternating runs
+was 5.83–6.11 µs before and 4.64–5.70 µs after. When the maximum distance
+changed every frame it was 6.39–6.47 and 5.55–5.82 µs, respectively.
+
+The MMORPG Ranger loader at game revision `760291c95`, with the wardrobe fix
+from [MMORPG #1903](https://github.com/moenarch-games/mmorpg/pull/1903) on
+both sides, exercised three 2,048-pixel maps at intervals `[1, 2, 2]`. On an
+RTX 3060 Ti, all six Chromium runs drew 34 calls, including six garment draws,
+and produced identical RGBA bytes at the fixed pose. Frame medians through
+synchronous readback ranged from 1.60–2.40 ms before and 1.57–3.15 ms after.
+GNOME Control Center shared the GPU. These runs establish image equality at
+this pose and leave the effect on whole-frame time unresolved.
 
 ## Native function inventory
 

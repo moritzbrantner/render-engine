@@ -92,6 +92,21 @@
       ]
     },
     {
+      "id": "webgl-cascade-splits",
+      "description": "Count split powers on the first frame, on steady frames and after the shadow configuration changes.",
+      "dimensions": {"cascades": {}, "frames": {}},
+      "scalePoints": [
+        {"cascades": 2, "frames": 1}, {"cascades": 2, "frames": 8}, {"cascades": 2, "frames": 64},
+        {"cascades": 3, "frames": 1}, {"cascades": 3, "frames": 8}, {"cascades": 3, "frames": 64},
+        {"cascades": 4, "frames": 1}, {"cascades": 4, "frames": 8}, {"cascades": 4, "frames": 64}
+      ],
+      "metrics": [
+        {"name": "cold_split_powers", "unit": "powers", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "linear"}]},
+        {"name": "changed_split_powers", "unit": "powers", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "linear"}]},
+        {"name": "steady_split_powers", "unit": "powers", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "sun-cascade-update",
       "description": "Fit or reuse the sun's shadow cascades during frame preparation.",
       "dimensions": {"cascades": {}},
@@ -152,6 +167,19 @@
       "metrics": [
         {"name": "fragments", "unit": "invocations", "signal": "operation-count", "growth": [{"dimension": "pixels", "bound": "linear"}]},
         {"name": "draws", "unit": "draws", "signal": "operation-count", "growth": [{"dimension": "pixels", "bound": "constant"}], "budget": {"max": 1}}
+      ]
+    },
+    {
+      "id": "retained-grid-rebuild",
+      "description": "Rebuild retained grid membership after unloading 1536 scenery instances beside oversized loose structures.",
+      "dimensions": {"gridded": {}, "loose": {}},
+      "scalePoints": [
+        {"gridded": 8, "loose": 1}, {"gridded": 8, "loose": 128}, {"gridded": 8, "loose": 1024},
+        {"gridded": 128, "loose": 1}, {"gridded": 128, "loose": 128}, {"gridded": 128, "loose": 1024},
+        {"gridded": 512, "loose": 1}, {"gridded": 512, "loose": 128}, {"gridded": 512, "loose": 1024}
+      ],
+      "metrics": [
+        {"name": "regrouped", "unit": "instances", "signal": "operation-count", "budget": {"max": 512}, "growth": [{"dimension": "gridded", "bound": "linear"}, {"dimension": "loose", "bound": "constant"}]}
       ]
     },
     {
@@ -892,6 +920,20 @@
       ]
     },
     {
+      "id": "kit-lod-bakes-js",
+      "description": "Count baked descriptor rows read while resolving a model's mesh levels in the browser kit reader.",
+      "dimensions": {"levels": {}, "bakes": {}},
+      "scalePoints": [
+        {"levels": 1, "bakes": 1}, {"levels": 1, "bakes": 8}, {"levels": 1, "bakes": 64},
+        {"levels": 8, "bakes": 1}, {"levels": 8, "bakes": 8}, {"levels": 8, "bakes": 64},
+        {"levels": 64, "bakes": 1}, {"levels": 64, "bakes": 8}, {"levels": 64, "bakes": 64}
+      ],
+      "metrics": [
+        {"name": "baked_row_reads", "unit": "rows", "signal": "operation-count", "budget": {"max": 64}, "growth": [{"dimension": "levels", "bound": "constant"}, {"dimension": "bakes", "bound": "linear"}]},
+        {"name": "switch_projections", "unit": "projections", "signal": "operation-count", "budget": {"max": 1}}
+      ]
+    },
+    {
       "id": "kit-lod-links",
       "description": "Link reversed material names, missing parts and a duplicate across two mesh transitions before an impostor.",
       "dimensions": {"parts": {}},
@@ -996,6 +1038,17 @@
         {"name": "empty_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 0}},
         {"name": "miss_slabs", "unit": "slabs", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 8}},
         {"name": "miss_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
+      "id": "viewport-ssao-updates",
+      "description": "Change radius, thickness and quality and reapply held settings in both SSAO depth modes. Compare GPU handles after preparation.",
+      "dimensions": {"updates": {}},
+      "scalePoints": [{"updates": 4}, {"updates": 16}, {"updates": 64}],
+      "metrics": [
+        {"name": "output_view_replacements", "unit": "views", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "texture_group_replacements", "unit": "bind groups", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "quality_pipeline_changes", "unit": "pipelines", "signal": "operation-count", "growth": [{"dimension": "updates", "bound": "linear"}]}
       ]
     },
     {

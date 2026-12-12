@@ -159,9 +159,8 @@ pub struct Viewport {
     pub(super) retained: RetainedInstances,
     /// Which sun cascades keep their maps between frames.
     pub(super) staggered: super::stagger::StaggeredCascades,
-    /// Whether the frame last prepared was encoded, its shadow maps drawn (set by `encode`,
-    /// which reads the viewport).
-    pub(super) shadows_drawn: std::sync::atomic::AtomicBool,
+    /// Whether the last prepared frame was encoded, writing its shadow maps and main-pass depth.
+    pub(super) frame_encoded: std::sync::atomic::AtomicBool,
     /// Whether cluster meshes draw at a cut (#165).
     pub(super) virtual_geometry: crate::virtual_geometry::VirtualGeometry,
     /// Rows in the instance buffer this frame: the retained slots, then the listed instances.
@@ -315,9 +314,8 @@ pub struct PrepareWork {
     /// the cells times the views, plus the cells once per shadowed point or spot light.
     pub cell_tests: u64,
     /// Retained instances placed in a grid cell, a draw or a list (#183): those added or moved
-    /// to another cell or draw since the last `prepare`, and every one when the cells are
-    /// rebuilt to tighten their bounds (after removals and moves of about half of them). An
-    /// edit costs itself, not a pass over the world.
+    /// to another cell or draw since the last `prepare`, plus memberships rebuilt to tighten
+    /// the grid after removals and moves. Loose draw keys keep their order during a rebuild.
     pub regrouped: u32,
     /// With [`VirtualGeometry::Cut`](crate::virtual_geometry::VirtualGeometry::Cut) (#165): the
     /// clusters the cut selected, summed over the cluster mesh instances, their triangles, and
@@ -731,7 +729,7 @@ impl Viewport {
             instance_data: Vec::new(),
             retained: RetainedInstances::default(),
             staggered: Default::default(),
-            shadows_drawn: std::sync::atomic::AtomicBool::new(false),
+            frame_encoded: std::sync::atomic::AtomicBool::new(false),
             virtual_geometry: Default::default(),
             instance_rows: 0,
             clear_color: wgpu::Color::BLACK,

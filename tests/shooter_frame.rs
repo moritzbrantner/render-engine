@@ -51,3 +51,53 @@ fn shooter_frames_render_and_their_lights_contribute() {
         );
     }
 }
+
+/// Replay native look changes on recorded game geometry. Count the transition frames that
+/// actually ran SSAO so a dropped pass cannot masquerade as an improvement in frame time.
+#[test]
+#[ignore = "release shooter look-transition benchmark"]
+fn time_shooter_ssao_look_changes() {
+    use render_engine::renderer::{
+        AmbientOcclusion, AmbientOcclusionDepth, AmbientOcclusionQuality,
+    };
+    use std::{hint::black_box, time::Instant};
+
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let r = gpu.renderer();
+    for (name, json) in fixture::FIXTURES {
+        let mut world = World::new(r);
+        let frame = fixture::build(&mut world, json, 16.0 / 9.0);
+        let mut viewport = Viewport::new(r, 960, 540);
+        let high = AmbientOcclusion {
+            depth: AmbientOcclusionDepth::MainPass,
+            ..AmbientOcclusion::DEFAULT
+        };
+        let low = AmbientOcclusion {
+            quality: AmbientOcclusionQuality::Low,
+            radius: 1.2,
+            thickness: 0.4,
+            ..high
+        };
+        // Compile both quality pipelines and populate the first look's depth.
+        for settings in [low, high, high] {
+            viewport.set_ambient_occlusion(r, Some(settings)).unwrap();
+            gpu.render(&mut viewport, &world, &frame.scene, &[])
+                .unwrap();
+        }
+        let start = Instant::now();
+        let mut ao_frames = 0;
+        for i in 0..64 {
+            let settings = if i / 8 % 2 == 0 { low } else { high };
+            viewport.set_ambient_occlusion(r, Some(settings)).unwrap();
+            black_box(
+                gpu.render(&mut viewport, &world, &frame.scene, &[])
+                    .unwrap(),
+            );
+            ao_frames += usize::from(viewport.pass_labels().contains(&"ssao"));
+        }
+        println!(
+            "{name}: {:.3} ms/frame including readback, {ao_frames}/64 frames with SSAO",
+            start.elapsed().as_secs_f64() * 1000.0 / 64.0
+        );
+    }
+}
