@@ -2,10 +2,10 @@
 //! Meshes share slabs, a set of buffers per vertex stream plus one for indices, each mesh a
 //! range of vertices and of indices in one. Consecutive draws of different meshes in a slab then
 //! bind its buffers once, not per draw. Unskinned, skinned (a stream more), compact meshes
-//! (narrower streams, #165) and meshes with a second UV set (a stream more, #337) share slabs of
-//! their own kind (#221). A slab grows by doubling, new buffers with the old contents copied
-//! over on the GPU, up to a limit; a kind whose slabs are all full opens another. Only a mesh too
-//! large for a slab gets one of its own.
+//! (narrower streams, #165), meshes with a second UV set (a stream more, #337) and meshes with a
+//! second surface mask (a stream more, #549) share slabs of their own kind (#221). A slab grows
+//! by doubling, new buffers with the old contents copied over on the GPU, up to a limit; a kind
+//! whose slabs are all full opens another. Only a mesh too large for a slab gets one of its own.
 
 use crate::free_ranges::FreeRanges;
 use crate::world::{SkinVertex, SurfaceVertex};
@@ -20,7 +20,7 @@ pub(crate) struct Placement {
     pub first_index: u32,
 }
 
-/// The vertex streams a slab holds (#221, #165, #337).
+/// The vertex streams a slab holds (#221, #165, #337, #549).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VertexKind {
     /// Positions, normals and the surface stream.
@@ -34,16 +34,28 @@ pub(crate) enum VertexKind {
     PlainUv1,
     /// [`VertexKind::Skinned`]'s streams and the second UV set.
     SkinnedUv1,
+    /// [`VertexKind::Plain`]'s streams and the second surface mask (#549).
+    PlainMask1,
+    /// [`VertexKind::Skinned`]'s streams and the second surface mask.
+    SkinnedMask1,
+    /// [`VertexKind::PlainUv1`]'s streams and the second surface mask.
+    PlainUv1Mask1,
+    /// [`VertexKind::SkinnedUv1`]'s streams and the second surface mask.
+    SkinnedUv1Mask1,
 }
 
 impl VertexKind {
     /// Every kind, in the order of their `as usize`.
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Plain,
         Self::Skinned,
         Self::Compact,
         Self::PlainUv1,
         Self::SkinnedUv1,
+        Self::PlainMask1,
+        Self::SkinnedMask1,
+        Self::PlainUv1Mask1,
+        Self::SkinnedUv1Mask1,
     ];
     /// How many kinds there are: pipeline variants are indexed by kind.
     pub(crate) const COUNT: usize = Self::ALL.len();
@@ -53,35 +65,57 @@ impl VertexKind {
         Self::ALL[index]
     }
 
-    /// The kind of a mesh's streams: compact ones have neither a skin nor a second UV set.
-    pub(crate) fn of(skinned: bool, compact: bool, uv1: bool) -> Self {
-        match (skinned, compact, uv1) {
-            (_, true, _) => Self::Compact,
-            (false, false, false) => Self::Plain,
-            (true, false, false) => Self::Skinned,
-            (false, false, true) => Self::PlainUv1,
-            (true, false, true) => Self::SkinnedUv1,
+    /// The kind of a mesh's streams: compact ones have neither a skin, a second UV set nor a
+    /// second surface mask.
+    pub(crate) fn of(skinned: bool, compact: bool, uv1: bool, mask1: bool) -> Self {
+        match (skinned, compact, uv1, mask1) {
+            (_, true, _, _) => Self::Compact,
+            (false, false, false, false) => Self::Plain,
+            (true, false, false, false) => Self::Skinned,
+            (false, false, true, false) => Self::PlainUv1,
+            (true, false, true, false) => Self::SkinnedUv1,
+            (false, false, false, true) => Self::PlainMask1,
+            (true, false, false, true) => Self::SkinnedMask1,
+            (false, false, true, true) => Self::PlainUv1Mask1,
+            (true, false, true, true) => Self::SkinnedUv1Mask1,
         }
     }
 
     /// Whether it has the joints and weights.
     pub(crate) fn skinned(self) -> bool {
-        matches!(self, Self::Skinned | Self::SkinnedUv1)
+        matches!(
+            self,
+            Self::Skinned | Self::SkinnedUv1 | Self::SkinnedMask1 | Self::SkinnedUv1Mask1
+        )
     }
 
     /// Whether it has the second UV set's stream.
     pub(crate) fn uv1(self) -> bool {
-        matches!(self, Self::PlainUv1 | Self::SkinnedUv1)
+        matches!(
+            self,
+            Self::PlainUv1 | Self::SkinnedUv1 | Self::PlainUv1Mask1 | Self::SkinnedUv1Mask1
+        )
     }
 
-    /// The kind without the second UV set: an opaque caster's shadow streams (positions, and
-    /// joints and weights) are the same for both, so they share pipelines.
+    /// Whether it has the second surface mask's stream (#549).
+    pub(crate) fn mask1(self) -> bool {
+        matches!(
+            self,
+            Self::PlainMask1 | Self::SkinnedMask1 | Self::PlainUv1Mask1 | Self::SkinnedUv1Mask1
+        )
+    }
+
+    /// The kind without the second surface mask: shadow casters never read it, so a mesh with
+    /// one casts with the pipelines of one without (its stream bound or not).
+    pub(crate) fn without_mask1(self) -> Self {
+        Self::of(self.skinned(), self == Self::Compact, self.uv1(), false)
+    }
+
+    /// The kind without the second UV set and the second surface mask: an opaque caster's shadow
+    /// streams (positions, and joints and weights) are the same for all, so they share
+    /// pipelines.
     pub(crate) fn without_uv1(self) -> Self {
-        match self {
-            Self::PlainUv1 => Self::Plain,
-            Self::SkinnedUv1 => Self::Skinned,
-            other => other,
-        }
+        Self::of(self.skinned(), self == Self::Compact, false, false)
     }
 
     /// Bytes a vertex takes in the position, normal and surface streams.
@@ -102,6 +136,8 @@ pub(crate) struct Slab {
     pub skin: Option<wgpu::Buffer>,
     /// The second UV set's stream (#337): only slabs of meshes that have one.
     pub uv1: Option<wgpu::Buffer>,
+    /// The second surface mask's stream (#549): only slabs of meshes that have one.
+    pub mask1: Option<wgpu::Buffer>,
     pub kind: VertexKind,
     /// 16-bit indices (a compact mesh of at most 65 536 vertices, #165) or 32-bit.
     pub index_format: wgpu::IndexFormat,
@@ -118,6 +154,7 @@ const POSITION: u64 = size_of::<Vec3>() as u64;
 const SURFACE: u64 = size_of::<SurfaceVertex>() as u64;
 const SKIN: u64 = size_of::<SkinVertex>() as u64;
 const UV1: u64 = size_of::<glam::Vec2>() as u64;
+const MASK1: u64 = size_of::<[u8; 4]>() as u64;
 const INDEX: u64 = size_of::<u32>() as u64;
 const INDEX16: u64 = size_of::<u16>() as u64;
 const COMPACT_POSITION: u64 = 8;
@@ -169,6 +206,9 @@ impl Slab {
                 .skinned()
                 .then(|| buffer("mesh skin", v * SKIN, vertex)),
             uv1: kind.uv1().then(|| buffer("mesh uv1", v * UV1, vertex)),
+            mask1: kind
+                .mask1()
+                .then(|| buffer("mesh surface mask 1", v * MASK1, vertex)),
             kind,
             index_format: if index16 {
                 wgpu::IndexFormat::Uint16
@@ -363,6 +403,7 @@ impl MeshPool {
             (Some(&old.surface), Some(&new.surface)),
             (old.skin.as_ref(), new.skin.as_ref()),
             (old.uv1.as_ref(), new.uv1.as_ref()),
+            (old.mask1.as_ref(), new.mask1.as_ref()),
             (Some(&old.indices), Some(&new.indices)),
         ] {
             if let (Some(from), Some(to)) = (from, to) {
@@ -415,6 +456,7 @@ impl MeshPool {
             surface,
             skin,
             uv1,
+            mask1,
         } = bytes;
         let slab = self.slab(at.slab);
         let base = u64::from(at.base_vertex);
@@ -425,6 +467,7 @@ impl MeshPool {
             (Some(&slab.surface), surface_stride, surface),
             (slab.skin.as_ref(), SKIN, skin),
             (slab.uv1.as_ref(), UV1, uv1),
+            (slab.mask1.as_ref(), MASK1, mask1),
         ] {
             if let (Some(buffer), Some(bytes)) = (buffer, bytes)
                 && !bytes.is_empty()
@@ -475,6 +518,8 @@ pub(crate) struct VertexBytes<'a> {
     pub skin: Option<&'a [u8]>,
     /// The second UV set's (#337).
     pub uv1: Option<&'a [u8]>,
+    /// The second surface mask's (#549).
+    pub mask1: Option<&'a [u8]>,
 }
 
 /// The capacity after growing from `capacity` for `need` more: doubled (at least enough),

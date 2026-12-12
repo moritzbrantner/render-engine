@@ -1,74 +1,123 @@
-// Layered surfaces (render-engine `LayeredSurface`, #393), as its tests/layered_surface.rs checks:
-// `layerShares` gives render-engine's weights (the committed fixture tests/fixtures/layered/
-// shares.json), `resolveLayered` packs them as `layered::uniform`, and in headless Chromium
-// (SwiftShader) a layered plane draws the colour the reference blends by vertex masks, a mask
-// texture, slope and aspect; its layers stick to the object in its frame and to the world in the
-// world's; their normal maps tilt the shading normal without UVs or tangents.
+// Layered surfaces (render-engine `LayeredSurface`, #393, #549), as its tests/layered_surface.rs
+// checks: `layerShares` gives render-engine's weights (the committed fixture
+// tests/fixtures/layered/shares.json, up to eight layers over two masks), `resolveLayered` packs
+// them as `layered::uniform`, and in headless Chromium (SwiftShader) a layered plane draws the
+// colour the reference blends by vertex masks, mask textures, slope and aspect, with four layers
+// and with eight; its layers stick to the object in its frame and to the world in the world's;
+// their normal maps tilt the shading normal without UVs or tangents.
 import { afterAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { layerShares, LitMaterial, resolveLayered } from './dist/index.js';
-import { kitLayeredSurface, LAYERED_CAVITY_COLOR, LAYERED_MOSS_AMOUNT, LAYERED_MOSS_WIDTH, surfaceBlock } from './dist/kits.js';
+import { layerShares, LitMaterial, MAX_LAYERS, MAX_OVERLAYS, resolveLayered } from './dist/index.js';
+import { kitLayeredSurface, kitLayerLibrary, LAYERED_CAVITY_COLOR, LAYERED_MOSS_AMOUNT, LAYERED_MOSS_WIDTH, surfaceBlock } from './dist/kits.js';
 
 const root = resolve(import.meta.dir, '../..');
 const texture = (name) => ({ isTexture: true, name });
 
-/** The engine test's library and limestone blend at a weathering (moss threshold, cavity strength). */
-const library = { limestone: { color: texture('limestone'), metresPerTile: 2 }, moss: { color: texture('moss'), metresPerTile: 2 }, soil: { color: texture('soil'), metresPerTile: 2 } };
+/** The engine test's library (limestone, moss and soil as colour layers 0–2) and limestone blend at a weathering (moss threshold, cavity strength). */
+const library = { colors: texture('colors') };
+const [limestoneLayer, mossLayer, soilLayer] = [0, 1, 2].map((color) => ({ color, metresPerTile: 2 }));
 const limestone = ([moss, cavity]) => ({
-  base: library.limestone,
+  library,
+  base: limestoneLayer,
   overlays: [
-    { layer: library.moss, cover: { mask: 'g', threshold: { start: moss, width: 0.3 }, amount: 0.9 } },
-    { layer: library.soil, cover: { mask: 'r' } },
-    { layer: library.moss, cover: { mask: 'b' } },
+    { layer: mossLayer, cover: { mask: 'g', threshold: { start: moss, width: 0.3 }, amount: 0.9 } },
+    { layer: soilLayer, cover: { mask: 'r' } },
+    { layer: mossLayer, cover: { mask: 'b' } },
   ],
   cavity: { mask: 'a', strength: cavity, color: [0.18, 0.17, 0.16] },
 });
 const terrain = {
-  base: library.limestone,
+  library,
+  base: limestoneLayer,
   overlays: [
-    { layer: library.soil, cover: { mask: 'r', slope: { facing: 0.7, softness: 0.15 } } },
+    { layer: soilLayer, cover: { mask: 'r', slope: { facing: 0.7, softness: 0.15 } } },
     null,
-    { layer: library.moss, cover: { amount: 0.8, aspect: { direction: [0, -1], facing: 0.3, softness: 0.2 } } },
+    { layer: mossLayer, cover: { amount: 0.8, aspect: { direction: [0, -1], facing: 0.3, softness: 0.2 } } },
   ],
+};
+/** Eight layers (colour layer k each) over both masks: the engine test's `eight`. */
+const eight = {
+  library,
+  base: { color: 0, metresPerTile: 2 },
+  overlays: [
+    { layer: { color: 1, metresPerTile: 2 }, cover: { mask: 'g', threshold: { start: 0.25, width: 0.3 }, amount: 0.9 } },
+    { layer: { color: 2, metresPerTile: 2 }, cover: { mask: 'r' } },
+    { layer: { color: 3, metresPerTile: 2 }, cover: { mask: 'b' } },
+    { layer: { color: 4, metresPerTile: 2 }, cover: { mask: 'r1', slope: { facing: 0.5, softness: 0.2 } } },
+    { layer: { color: 5, metresPerTile: 2 }, cover: { mask: 'g1' } },
+    { layer: { color: 6, metresPerTile: 2 }, cover: { mask: 'b1', aspect: { direction: [1, 0], facing: 0.2, softness: 0.3 } } },
+    { layer: { color: 7, metresPerTile: 2 }, cover: { mask: 'a1', amount: 0.7 } },
+  ],
+  cavity: { mask: 'a', strength: 1, color: [0.18, 0.17, 0.16] },
 };
 
 test('layerShares gives render-engine reference weights', () => {
   const { cases } = JSON.parse(readFileSync(resolve(root, 'tests/fixtures/layered/shares.json'), 'utf8'));
   expect(cases.length).toBeGreaterThan(300);
+  const surfaces = { limestone: null, terrain, eight };
+  expect(cases.some((c) => c.surface === 'eight')).toBe(true);
   for (const c of cases) {
-    const surface = c.surface === 'limestone' ? limestone(c.weathering) : terrain;
+    expect(c.surface in surfaces).toBe(true);
+    const surface = c.surface === 'limestone' ? limestone(c.weathering) : surfaces[c.surface];
+    expect(c.mask.length).toBe(8);
     const s = layerShares(surface, c.mask.map((v) => v / 255), c.normal);
-    for (let k = 0; k < 4; k++) expect(Math.abs(s.shares[k] - c.shares[k])).toBeLessThan(2e-6);
+    expect(s.shares.length).toBe(MAX_LAYERS);
+    for (let k = 0; k < MAX_LAYERS; k++) expect(Math.abs(s.shares[k] - c.shares[k])).toBeLessThan(2e-6);
     expect(Math.abs(s.cavity - c.cavity)).toBeLessThan(2e-6);
   }
 });
 
 test('resolveLayered packs as render-engine layered::uniform', () => {
-  const r = resolveLayered({ ...limestone([0.25, 1]), base: { ...library.limestone, normal: texture('normal') } });
-  expect(r.defines).toEqual({ LIT_LAYERED: '', LIT_LAYER0: '', LIT_LAYER_NORMAL0: '', LIT_LAYER1: '', LIT_LAYER2: '', LIT_LAYER3: '' });
-  // Overlays 0–2, base normal, overlay 0's threshold, the cavity; G, R, B and A.
-  const [mode, masks, alias] = r.uniforms.layeredMode.value;
-  // The grass overlay is the moss: read as layer 1.
-  expect(alias).toBe(0 | (1 << 2) | (2 << 4) | (1 << 6));
-  expect(mode).toBe(4 | 8 | 16 | 32 | (1 << 15) | (1 << 18));
-  expect(masks).toBe(2 | (1 << 3) | (3 << 6) | (4 << 9));
-  expect(r.uniforms.layeredTiles.value.toArray()).toEqual([0.5, 0.5, 0.5, 0.5]);
+  const normals = texture('normals');
+  const r = resolveLayered({ ...limestone([0.25, 1]), library: { ...library, normals }, base: { ...limestoneLayer, normal: 0 } });
+  expect(r.defines).toEqual({ LIT_LAYERED: '', LIT_LAYERED_NORMALS: '' });
+  expect(r.uniforms.layerColors.value).toBe(library.colors);
+  expect(r.uniforms.layerNormals.value).toBe(normals);
+  const [mode, masks, terms, alias] = r.uniforms.layeredMode.value;
+  // Overlays 0–2, the base's normal map, the cavity.
+  expect(mode).toBe((1 << 16) | (1 << 17) | (1 << 18) | (1 << 8) | 8);
+  // G, R, B; the cavity's A.
+  expect(masks >>> 0).toBe((2 | (1 << 4) | (3 << 8) | (4 << 28)) >>> 0);
+  // Overlay 0's threshold.
+  expect(terms).toBe(1 << 16);
+  // The grass overlay is the moss: layer 3 read as layer 1.
+  expect(alias).toBe(0o76541210);
+  expect(r.uniforms.layeredLayers.value.map((v) => v.x)).toEqual([0.5, 0.5, 0.5, 0.5, 0, 0, 0, 0]);
+  expect(Array.from(r.uniforms.layeredIndex.value)).toEqual([0, 1, 2, 1, 0, 0, 0, 0]);
+  expect(r.uniforms.layeredCover.value).toHaveLength(MAX_OVERLAYS);
   expect(r.uniforms.layeredCover.value[0].toArray()).toEqual([0.25, 0.3, 0.9, 0]);
   expect(r.uniforms.layeredCavity.value.toArray()).toEqual([0.18, 0.17, 0.16, 1]);
   const t = resolveLayered({ ...terrain, projection: 'world', masks: 'texture' }, texture('mask'));
   expect(t.defines.LIT_LAYERED_WORLD).toBe('');
   expect(t.defines.LIT_LAYERED_MASK_TEXTURE).toBe('');
-  expect(t.uniforms.layeredMode.value[0]).toBe(1 | 2 | 4 | 16 | (1 << 9) | (1 << 14));
+  expect(t.uniforms.layeredMode.value[0]).toBe(1 | 2 | (1 << 16) | (1 << 18));
+  expect(t.uniforms.layeredMode.value[2]).toBe(1 | (1 << 10));
   expect(t.uniforms.layeredAspect.value[2].toArray()).toEqual([0, -1, 0, 0]);
+  // Eight layers: R–A1 as codes 1–8, the second mask's varying only where a cover reads it.
+  const e = resolveLayered(eight);
+  expect(e.defines).toEqual({ LIT_LAYERED: '', LIT_LAYERED_SECOND_MASK: '' });
+  expect(e.uniforms.layeredMode.value[1] >>> 0).toBe((2 | (1 << 4) | (3 << 8) | (5 << 12) | (6 << 16) | (7 << 20) | (8 << 24) | (4 << 28)) >>> 0);
+  expect(e.uniforms.layeredMode.value[3]).toBe(0o76543210);
+  expect(Array.from(e.uniforms.layeredIndex.value)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+  expect(resolveLayered(terrain).defines.LIT_LAYERED_SECOND_MASK).toBeUndefined();
+  const second = resolveLayered({ ...eight, masks: 'texture', secondMask: texture('second') }, texture('mask'));
+  expect(second.defines.LIT_LAYERED_SECOND_MASK_TEXTURE).toBe('');
+  expect(second.defines.LIT_LAYERED_SECOND_MASK).toBeUndefined();
+  expect(second.uniforms.layeredMode.value[0] & 6).toBe(6);
   // A layered LitMaterial reads none of its own maps.
   const m = new LitMaterial({ layered: limestone([0.25, 1]), baseColorTexture: texture('base'), normalMapTexture: texture('n') });
   expect(m.defines.LIT_LAYERED).toBe('');
   expect(m.defines.LIT_BASE_COLOR_TEXTURE).toBeUndefined();
   expect(m.defines.LIT_NORMAL_MAP).toBeUndefined();
   expect(m.layered).not.toBeNull();
+  expect(m.defaultAttributeValues._surface_mask_1).toEqual([0, 0, 0, 0]);
   expect(() => resolveLayered({ base: null })).toThrow();
+  expect(() => resolveLayered({ base: limestoneLayer })).toThrow();
+  expect(() => resolveLayered({ ...eight, overlays: [...eight.overlays, eight.overlays[0]] })).toThrow();
+  // A layer past the array's layers.
+  expect(() => resolveLayered({ library: { colors: { isTexture: true, image: { depth: 3 } } }, base: { color: 3, metresPerTile: 1 } })).toThrow();
 });
 
 test('the layered fixture kit reads as render-engine-kits reads it', () => {
@@ -84,25 +133,37 @@ test('the layered fixture kit reads as render-engine-kits reads it', () => {
   // The library's glTF materials, their textures by image.
   const gltf = read(manifest.assets.find((a) => a.key === block.library).path);
   const image = (info) => (info ? texture(gltf.images[gltf.textures[info.index].source].uri.split('/').pop()) : null);
+  const images = new Map();
+  const cached = (info) => {
+    const t = image(info);
+    if (!t) return null;
+    if (!images.has(t.name)) images.set(t.name, t);
+    return images.get(t.name);
+  };
   const library = (name) => {
     const m = gltf.materials.find((x) => x.name === name);
-    return m ? { color: image(m.pbrMetallicRoughness.baseColorTexture), normal: image(m.normalTexture), perceptualRoughness: m.pbrMetallicRoughness.roughnessFactor } : null;
+    return m ? { color: cached(m.pbrMetallicRoughness.baseColorTexture), normal: cached(m.normalTexture), perceptualRoughness: m.pbrMetallicRoughness.roughnessFactor } : null;
   };
+  // The arrays as the textures they hold, by name.
+  const kit = kitLayerLibrary(block, library, (textures, { srgb }) => ({ isTexture: true, layers: textures.map((t) => t.name), srgb }));
+  expect(kit.library.colors).toEqual({ isTexture: true, layers: ['limestone.png', 'moss.png', 'soil.png'], srgb: true });
+  expect(kit.library.normals).toEqual({ isTexture: true, layers: ['limestone-normal.png'], srgb: false });
   for (const [weathering, moss, cavity] of [['light', 0.6, 0.6], ['medium', 0.25, 1], ['heavy', 0, 1.4]]) {
-    const s = kitLayeredSurface(block, weathering, library);
-    expect(s.base.color.name).toBe('limestone.png');
-    expect(s.base.normal.name).toBe('limestone-normal.png');
-    expect(s.base.metresPerTile).toBe(2.7);
+    const s = kitLayeredSurface(block, weathering, kit);
+    expect(s.library).toBe(kit.library);
+    expect([s.base.color, s.base.normal, s.base.metresPerTile]).toEqual([0, 0, 2.7]);
     const [m, soil, grass] = s.overlays;
     expect(m.cover).toEqual({ mask: 'g', threshold: { start: moss, width: LAYERED_MOSS_WIDTH }, amount: LAYERED_MOSS_AMOUNT });
-    expect([m.layer.color.name, m.layer.metresPerTile, m.layer.perceptualRoughness, m.layer.normal]).toEqual(['moss.png', 1.6, 0.9, null]);
+    expect([m.layer.color, m.layer.metresPerTile, m.layer.perceptualRoughness, m.layer.normal]).toEqual([1, 1.6, 0.9, null]);
     expect(soil.cover).toEqual({ mask: 'r' });
-    expect(soil.layer.metresPerTile).toBe(2);
+    expect([soil.layer.color, soil.layer.metresPerTile]).toEqual([2, 2]);
     expect(grass.cover).toEqual({ mask: 'b' });
     expect(grass.layer).toEqual(m.layer);
     expect(s.cavity).toEqual({ mask: 'a', strength: cavity, color: LAYERED_CAVITY_COLOR });
+    // The grass overlay is the moss: read once.
+    expect(resolveLayered(s).uniforms.layeredMode.value[3]).toBe(0o76541210);
   }
-  expect(() => kitLayeredSurface(block, 'soaked', library)).toThrow();
+  expect(() => kitLayeredSurface(block, 'soaked', kit)).toThrow();
 });
 
 const page = String.raw`<!doctype html>
@@ -111,7 +172,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { Lighting, LitMaterial, layerShares, layeredColor, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
+  import { Lighting, LitMaterial, layerArray, layerShares, layeredColor, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   const dataTexture = (size, texel, srgb, nearest) => {
@@ -125,10 +186,14 @@ const page = String.raw`<!doctype html>
     return t;
   };
   const toLinear = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const solid = (c) => dataTexture(4, () => [...c, 255], true);
   const colors = [[178, 172, 160], [70, 96, 38], [110, 84, 60]];
-  const [limestone, moss, soil] = colors.map((c) => ({ color: dataTexture(4, () => [...c, 255], true), metresPerTile: 2 }));
+  // limestone, moss and soil: layers 0–2 of one colour array.
+  const stone = { colors: layerArray(colors.map(solid)) };
+  const [limestone, moss, soil] = [0, 1, 2].map((color) => ({ color, metresPerTile: 2 }));
   const linear = colors.map((c) => c.map(toLinear));
   const blend = ([mossAt, cavity]) => ({
+    library: stone,
     base: limestone,
     overlays: [
       { layer: moss, cover: { mask: 'g', threshold: { start: mossAt, width: 0.3 }, amount: 0.9 } },
@@ -137,6 +202,24 @@ const page = String.raw`<!doctype html>
     ],
     cavity: { mask: 'a', strength: cavity, color: [0.18, 0.17, 0.16] },
   });
+  // Eight layers over both masks (the engine test's \`eight\`), each a colour of its own.
+  const eightColors = [[178, 172, 160], [70, 96, 38], [110, 84, 60], [200, 60, 50], [40, 160, 200], [230, 210, 120], [90, 40, 140], [250, 250, 250]];
+  const eightLinear = eightColors.map((c) => c.map(toLinear));
+  const layer = (color) => ({ color, metresPerTile: 2 });
+  const eight = {
+    library: { colors: layerArray(eightColors.map(solid)) },
+    base: layer(0),
+    overlays: [
+      { layer: layer(1), cover: { mask: 'g', threshold: { start: 0.25, width: 0.3 }, amount: 0.9 } },
+      { layer: layer(2), cover: { mask: 'r' } },
+      { layer: layer(3), cover: { mask: 'b' } },
+      { layer: layer(4), cover: { mask: 'r1', slope: { facing: 0.5, softness: 0.2 } } },
+      { layer: layer(5), cover: { mask: 'g1' } },
+      { layer: layer(6), cover: { mask: 'b1', aspect: { direction: [1, 0], facing: 0.2, softness: 0.3 } } },
+      { layer: layer(7), cover: { mask: 'a1', amount: 0.7 } },
+    ],
+    cavity: { mask: 'a', strength: 1, color: [0.18, 0.17, 0.16] },
+  };
   window.run = () => {
     const [W, H] = [48, 48];
     const renderer = new THREE.WebGLRenderer({ canvas: document.createElement('canvas'), antialias: false });
@@ -145,10 +228,12 @@ const page = String.raw`<!doctype html>
     lighting.ev100 = 12;
     lighting.ambient = { color: [1, 1, 1], brightness: 1000 };
     lighting.sun = { direction: [-1, -0.6, 0], color: [1, 1, 1], illuminance: 20000, shadows: null };
-    // A 4 m plane facing +y, UVs across it, every vertex's masks 'mask' (0–255).
-    const plane = (mask) => {
+    // A 4 m plane facing +y, UVs across it, every vertex's masks 'mask' and 'mask1' (0–255).
+    const plane = (mask, mask1 = null) => {
       const g = new THREE.PlaneGeometry(4, 4).rotateX(-Math.PI / 2);
-      if (mask) g.setAttribute('_surface_mask', new THREE.Uint8BufferAttribute(new Array(g.attributes.position.count).fill(mask).flat(), 4, true));
+      const n = g.attributes.position.count;
+      if (mask) g.setAttribute('_surface_mask', new THREE.Uint8BufferAttribute(new Array(n).fill(mask).flat(), 4, true));
+      if (mask1) g.setAttribute('_surface_mask_1', new THREE.Uint8BufferAttribute(new Array(n).fill(mask1).flat(), 4, true));
       return g;
     };
     const camera = (eye, target = [0, 0, 0]) => {
@@ -170,7 +255,7 @@ const page = String.raw`<!doctype html>
     };
     const centre = (p) => { const i = ((H / 2) * W + W / 2) * 4; return [p[i], p[i + 1], p[i + 2]]; };
     const unlit = (extra) => new LitMaterial({ unlit: true, ...extra });
-    const result = { blend: [], slope: [], projection: {}, tilt: {} };
+    const result = { blend: [], slope: [], projection: {}, tilt: {}, eight: [] };
     // Vertex masks at each weathering, then a mask texture.
     for (const weathering of [[0.6, 0.6], [0.25, 1], [0, 1.4]]) {
       for (const mask of [[0, 0, 0, 0], [0, 220, 0, 0], [90, 160, 0, 120], [0, 255, 160, 255]]) {
@@ -183,8 +268,21 @@ const page = String.raw`<!doctype html>
     const textured = { ...blend([0.25, 1]), masks: 'texture' };
     const expected = layeredColor(layerShares(textured, [90, 200, 40, 180].map((v) => v / 255), [0, 1, 0]), [linear[0], linear[1], linear[2], linear[1]], [0.18, 0.17, 0.16]);
     result.blend.push({ mask: 'texture', ours: centre(frame(plane([0, 0, 0, 0]), unlit({ layered: textured, surfaceMaskTexture: maskTexture }))), reference: centre(frame(plane(null), unlit({ baseColor: expected }))) });
+    // Eight layers by both vertex masks, then by two mask textures.
+    for (const [mask, mask1] of [[[120, 200, 90, 60], [100, 80, 200, 120]], [[0, 0, 0, 0], [255, 0, 0, 0]], [[30, 240, 10, 0], [60, 200, 90, 30]]]) {
+      const shares = layerShares(eight, [...mask, ...mask1].map((v) => v / 255), [0, 1, 0]);
+      const want = layeredColor(shares, eightLinear, [0.18, 0.17, 0.16]);
+      result.eight.push({ mask: [mask, mask1], shares: shares.shares, ours: centre(frame(plane(mask, mask1), unlit({ layered: eight }))), reference: centre(frame(plane(null), unlit({ baseColor: want }))) });
+    }
+    {
+      const [mask, mask1] = [[120, 200, 90, 60], [100, 80, 200, 120]];
+      const want = layeredColor(layerShares(eight, [...mask, ...mask1].map((v) => v / 255), [0, 1, 0]), eightLinear, [0.18, 0.17, 0.16]);
+      const layered = { ...eight, masks: 'texture', secondMask: dataTexture(4, () => [...mask1], false) };
+      result.eight.push({ mask: 'textures', ours: centre(frame(plane(null), unlit({ layered, surfaceMaskTexture: dataTexture(4, () => [...mask], false) }))), reference: centre(frame(plane(null), unlit({ baseColor: want }))) });
+    }
     // Slope and aspect by the world normal: the plane turned towards -z.
     const terms = {
+      library: stone,
       base: limestone,
       overlays: [
         { layer: soil, cover: { mask: 'r', slope: { facing: 0.7, softness: 0.1 } } },
@@ -200,10 +298,10 @@ const page = String.raw`<!doctype html>
       result.slope.push({ angle, ours: centre(frame(plane([255, 0, 0, 0]), unlit({ layered: terms }), cam, turn)), reference: centre(frame(plane(null), unlit({ baseColor: want }), cam, turn)) });
     }
     // The instance's frame moves with it; the world's does not.
-    const checker = dataTexture(32, (x, y) => ((Math.floor(x / 8) + Math.floor(y / 8)) % 2 === 0 ? [230, 200, 40, 255] : [20, 60, 160, 255]), true, true);
+    const checker = layerArray([dataTexture(32, (x, y) => ((Math.floor(x / 8) + Math.floor(y / 8)) % 2 === 0 ? [230, 200, 40, 255] : [20, 60, 160, 255]), true, true)]);
     const shift = [0.37, 0, 0.21];
     for (const projection of ['object', 'world']) {
-      const material = unlit({ layered: { base: { color: checker, metresPerTile: 1 }, projection } });
+      const material = unlit({ layered: { library: { colors: checker }, base: { color: 0, metresPerTile: 1 }, projection } });
       const a = frame(plane([0, 0, 0, 0]), material);
       const b = frame(plane([0, 0, 0, 0]), material, camera([shift[0], 3, 0.001 + shift[2]], shift), new THREE.Matrix4().makeTranslation(...shift));
       let differing = 0;
@@ -211,11 +309,11 @@ const page = String.raw`<!doctype html>
       result.projection[projection] = differing / (W * H);
     }
     // A layer's normal map tilts the surface along its projection: towards the sun (+x) brighter.
-    const grey = dataTexture(4, () => [150, 150, 150, 255], true);
+    const grey = layerArray([dataTexture(4, () => [150, 150, 150, 255], true)]);
     const tilted = (s) => { const l = Math.hypot(s, 1); return dataTexture(4, () => [Math.round((s / l / 2 + 0.5) * 255), 128, Math.round((1 / l / 2 + 0.5) * 255), 255], false); };
     const mean = (p) => { let s = 0; for (let i = 1; i < p.length; i += 4) s += p[i]; return s / (p.length / 4); };
     for (const projection of ['object', 'world']) {
-      const lit = (normal) => mean(frame(plane([0, 255, 0, 0]), new LitMaterial({ layered: { base: { color: grey, normal, metresPerTile: 1 }, projection } })));
+      const lit = (normal) => mean(frame(plane([0, 255, 0, 0]), new LitMaterial({ layered: { library: { colors: grey, normals: normal ? layerArray([normal]) : null }, base: { color: 0, normal: normal ? 0 : null, metresPerTile: 1 }, projection } })));
       result.tilt[projection] = { flat: lit(null), towards: lit(tilted(0.6)), away: lit(tilted(-0.6)) };
     }
     // With a detail normal and moss on top.
@@ -267,9 +365,11 @@ test.skipIf(!browser)('layered surfaces on WebGL 2', async () => {
   console.log(JSON.stringify(r));
   expect(errors).toEqual([]);
   expect(r.error).toBe(0);
-  for (const { mask, ours, reference } of [...r.blend, ...r.slope]) {
+  for (const { mask, ours, reference } of [...r.blend, ...r.slope, ...r.eight]) {
     for (let c = 0; c < 3; c++) expect(Math.abs(ours[c] - reference[c]), `${JSON.stringify(mask)}`).toBeLessThanOrEqual(2);
   }
+  // The first eight-layer case reads every layer (above the 0.002 skip).
+  expect(Math.min(...r.eight[0].shares)).toBeGreaterThan(0.005);
   expect(r.projection.object).toBeLessThan(0.02);
   expect(r.projection.world).toBeGreaterThan(0.2);
   for (const projection of ['object', 'world']) {
@@ -291,7 +391,7 @@ test.skipIf(!browser)('GLSL layered texture reads follow retained layers and axe
     await tab.goto(`http://127.0.0.1:${server.port}/`);
     results = await tab.evaluate(async cases => {
       const THREE = await import('three');
-      const { layeredShading, resolveLayered } = await import('/packages/three-lighting/dist/layered.js');
+      const { layerArray, layeredShading, resolveLayered } = await import('/packages/three-lighting/dist/layered.js');
       const renderer = new THREE.WebGLRenderer();
       const target = new THREE.WebGLRenderTarget(64, 3);
       renderer.setRenderTarget(target);
@@ -301,33 +401,34 @@ test.skipIf(!browser)('GLSL layered texture reads follow retained layers and axe
         t.needsUpdate = true;
         return t;
       };
-      const colors = [32, 96, 160, 224].map(r => tex([r, r, r, 255]));
-      const normal = tex([230, 128, 204, 255]);
+      // Colour layer k a grey of its own; one normal layer.
+      const sources = [32, 96, 160, 224, 48, 112, 176, 240].map(r => tex([r, r, r, 255]));
+      const library = { colors: layerArray(sources), normals: layerArray([tex([230, 128, 204, 255])]) };
       const split = layeredShading.indexOf('vec4 layerNormal(');
       if (split < 0) throw new Error('missing layerNormal');
       const shading = layeredShading.slice(0, split).replaceAll('textureGrad(', 'readColor(')
         + layeredShading.slice(split).replaceAll('textureGrad(', 'readNormal(');
+      const channels = ['r', 'g', 'b', 'a', 'r1', 'g1', 'b1'];
       const rows = [];
       for (const c of cases) {
-        const layers = c.layers.map((source, i) => ({
-          color: colors[source], normal: (c.normals & (1 << i)) ? normal : null, metresPerTile: 1,
-        }));
-        const surface = resolveLayered({ base: layers[0], projection: 'world', sharpness: 1, skipBelow: 0.05,
-          overlays: layers.slice(1).map((layer, i) => ({ layer, cover: { mask: ['r', 'g', 'b'][i] } })),
+        const layers = c.layers.map((source, i) => ({ color: source, normal: (c.normals & (1 << i)) ? 0 : null, metresPerTile: 1 }));
+        const surface = resolveLayered({ library, base: layers[0], projection: 'world', sharpness: 1, skipBelow: 0.05,
+          overlays: layers.slice(1).map((layer, i) => ({ layer, cover: { mask: channels[i] } })),
         });
+        const mask = [...c.mask, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, 8);
         const material = new THREE.RawShaderMaterial({
           glslVersion: THREE.GLSL3, defines: surface.defines,
-          uniforms: { ...surface.uniforms, mask: { value: new THREE.Vector4(...c.mask, 0) } },
-          vertexShader: `in vec3 position; uniform vec4 mask; out vec4 vSurfaceMask;
-            void main() { gl_Position = vec4(position,1); vSurfaceMask = mask; }`,
-          fragmentShader: `precision highp float; precision highp int;
+          uniforms: { ...surface.uniforms, mask: { value: new THREE.Vector4(...mask.slice(0, 4)) }, mask1: { value: new THREE.Vector4(...mask.slice(4)) } },
+          vertexShader: `in vec3 position; uniform vec4 mask; uniform vec4 mask1; out vec4 vSurfaceMask; out vec4 vSurfaceMask1;
+            void main() { gl_Position = vec4(position,1); vSurfaceMask = mask; vSurfaceMask1 = mask1; }`,
+          fragmentShader: `precision highp float; precision highp int; precision highp sampler2DArray;
             struct MaterialSample { vec4 baseColor; vec3 emissive; float metallic; float perceptualRoughness;
               float diffuseOcclusion; vec3 Nw; vec3 Nt; };
             const vec4 baseColor = vec4(1), vColor = vec4(1);
             const vec3 emissive = vec3(0); const float metallic = 0.0;
             vec3 vNormal, vWorld; int colorsRead, normalsRead; out vec4 result;
-            vec4 readColor(sampler2D t,vec2 uv,vec2 dx,vec2 dy) { colorsRead++; return textureGrad(t,uv,dx,dy); }
-            vec4 readNormal(sampler2D t,vec2 uv,vec2 dx,vec2 dy) { normalsRead++; return textureGrad(t,uv,dx,dy); }
+            vec4 readColor(sampler2DArray t,vec3 uv,vec2 dx,vec2 dy) { colorsRead++; return textureGrad(t,uv,dx,dy); }
+            vec4 readNormal(sampler2DArray t,vec3 uv,vec2 dx,vec2 dy) { normalsRead++; return textureGrad(t,uv,dx,dy); }
             ${shading}
             void main() {
               vNormal = vec3[3](vec3(1,.01,.02),vec3(1,1,.01),vec3(1))[int(gl_FragCoord.y)];
@@ -344,7 +445,7 @@ test.skipIf(!browser)('GLSL layered texture reads follow retained layers and axe
         rows.push(Array.from(bytes));
         material.dispose();
       }
-      for (const resource of [...colors, normal, geometry, target, renderer]) resource.dispose();
+      for (const resource of [...sources, library.colors, library.normals, geometry, target, renderer]) resource.dispose();
       return rows;
     }, cases);
   } finally {

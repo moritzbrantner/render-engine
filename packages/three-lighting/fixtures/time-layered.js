@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Lighting, LitMaterial, loadToneMappingLuts } from '../dist/index.js';
+import { Lighting, LitMaterial, layerArray, loadToneMappingLuts } from '../dist/index.js';
 
 // Time production frames with resident textures. Wait for timer results outside the queries.
 export async function timeLayeredFrames() {
@@ -23,23 +23,30 @@ export async function timeLayeredFrames() {
     t.needsUpdate = true;
     return t;
   };
-  const normal = tex([193, 128, 237]);
-  const layers = [[160,160,160],[70,96,38],[110,84,60],[70,96,38]].map(rgb => {
+  // Colour layers 0–7 of one array (the first four the four-layer cases'), one normal map.
+  const sources = [[160,160,160],[70,96,38],[110,84,60],[70,96,38],[200,60,50],[40,160,200],[230,210,120],[90,40,140]].map(rgb => {
     const color = tex(rgb);
     color.colorSpace = THREE.SRGBColorSpace;
-    return { color, normal, metresPerTile: 1 };
+    return color;
   });
+  const normalSource = tex([193, 128, 237]);
+  const library = { colors: layerArray(sources), normals: layerArray([normalSource]) };
+  const layers = sources.map((_, color) => ({ color, normal: 0, metresPerTile: 1 }));
+  const masks = ['r', 'g', 'b', 'r1', 'g1', 'b1', 'a1'];
   const samples = [];
   for (const axes of [1, 3]) {
     const geometry = new THREE.PlaneGeometry(4, 4).rotateX(-Math.PI / 2);
     const count = geometry.attributes.position.count;
     geometry.setAttribute('_surface_mask', new THREE.Uint8BufferAttribute(new Uint8Array(4 * count).fill(128), 4, true));
+    geometry.setAttribute('_surface_mask_1', new THREE.Uint8BufferAttribute(new Uint8Array(4 * count).fill(128), 4, true));
     if (axes === 3) geometry.attributes.normal.array.fill(1 / Math.sqrt(3));
     let distinctPixels;
-    for (const name of ['base', 'distinct', 'shared']) {
-      const surface = name === 'base' ? { base: { ...layers[0], normal: null } } : {
-        base: layers[0], overlays: ['r', 'g', 'b'].map((mask, i) => ({
-          layer: layers[name === 'shared' && i === 2 ? 1 : i + 1], cover: { mask },
+    // The base alone, four layers (distinct, and with an overlay the same as another), eight.
+    for (const name of ['base', 'distinct', 'shared', 'eight']) {
+      const overlays = name === 'eight' ? 7 : 3;
+      const surface = name === 'base' ? { library, base: { ...layers[0], normal: null } } : {
+        library, base: layers[0], overlays: masks.slice(0, overlays).map((mask, i) => ({
+          layer: layers[name === 'shared' && i === 2 ? 1 : i + 1], cover: { mask: overlays === 3 ? ['r', 'g', 'b'][i] : mask },
         })),
       };
       const material = new LitMaterial({ layered: surface });
@@ -75,8 +82,7 @@ export async function timeLayeredFrames() {
     }
     geometry.dispose();
   }
-  for (const { color } of layers) color.dispose();
-  normal.dispose();
+  for (const t of [...sources, normalSource, library.colors, library.normals]) t.dispose();
   lighting.dispose();
   target.dispose();
   renderer.dispose();

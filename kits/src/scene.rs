@@ -233,6 +233,10 @@ fn read_primitive(
         mesh.surface_mask =
             read_unorm4("_SURFACE_MASK", mask, buffers).map_err(|e| Error::new(path, e))?;
     }
+    if let Some(mask) = primitive.get(&gltf::Semantic::Extras("SURFACE_MASK_1".into())) {
+        mesh.surface_mask_1 =
+            read_unorm4("_SURFACE_MASK_1", mask, buffers).map_err(|e| Error::new(path, e))?;
+    }
     mesh.indices = reader.read_indices().map_or_else(
         || (0..mesh.positions.len() as u32).collect(),
         |i| i.into_u32().collect(),

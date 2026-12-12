@@ -46,6 +46,11 @@ pub struct MeshData {
     /// G moss, B grass, A cavity. It takes the bytes `wind` takes on the GPU, so a mesh has one or
     /// the other, never both. Empty reads as zeros: the base layer alone.
     pub surface_mask: Vec<[u8; 4]>,
+    /// `_SURFACE_MASK_1` (#549; VEC4, UNSIGNED_BYTE, normalized): a layered surface's second
+    /// mask ([`LayerChannel::R1`](crate::layered::LayerChannel::R1) to `A1`), for overlays past
+    /// the first mask's four channels. A stream of its own, 4 bytes a vertex, only in meshes that
+    /// have it (other meshes' streams are unchanged). Empty reads as zeros.
+    pub surface_mask_1: Vec<[u8; 4]>,
     pub indices: Vec<u32>,
 }
 

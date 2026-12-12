@@ -512,9 +512,10 @@ export interface LitMaterialParameters {
    */
   impostor?: OctahedralImpostor | null;
   /**
-   * A layered surface (render-engine `LayeredSurface`, #393): a base layer and up to three overlays
-   * of tiling materials blended by masks (the geometry's `_surface_mask`, or `surfaceMaskTexture`),
-   * slope and aspect, read triplanar without UVs or tangents, darkened in the cavities. The
+   * A layered surface (render-engine `LayeredSurface`, #393, #549): a base layer and up to seven
+   * overlays of tiling materials, layers of its library's array textures, blended by masks (the
+   * geometry's `_surface_mask` and `_surface_mask_1`, or `surfaceMaskTexture` and the surface's
+   * `secondMask`), slope and aspect, read triplanar without UVs or tangents, darkened in the cavities. The
    * material's own maps, sampling, wear and depth map are then not read; `baseColor` and the vertex
    * colour tint it, its layers set the roughness. None by default.
    */
@@ -1417,7 +1418,7 @@ export class LitMaterial extends ShaderMaterial {
     // A layered surface (#393), its layers and masks.
     const layers: ResolvedLayered | null = layered ? resolveLayered(layered, surfaceMaskTexture) : null;
     if (layers) Object.assign(defines, layers.defines);
-    const maskTexture = surface.defines.LIT_SURFACE_MASK !== undefined || layers?.defines.LIT_LAYERED_MASK_TEXTURE !== undefined;
+    const maskTexture = surface.defines.LIT_SURFACE_MASK !== undefined || layers?.defines.LIT_LAYERED_MASK_TEXTURE !== undefined || layers?.defines.LIT_LAYERED_SECOND_MASK_TEXTURE !== undefined;
     if (maskTexture && surfaceMaskChannel === 'uv1') defines.LIT_SURFACE_MASK_UV1 = '';
     // Parallax mapping (#362), unlit materials too (Bevy parallaxes before it reads any texture).
     // Its pixel depth offset (#382) where the material writes depth.
@@ -1500,6 +1501,7 @@ export class LitMaterial extends ShaderMaterial {
       instanceFade: [1],
       _wind: [0, 0, 0, 0],
       _surface_mask: [0, 0, 0, 0],
+      _surface_mask_1: [0, 0, 0, 0],
       uv1: [UV1_ABSENT, 0],
     } as unknown as AttributeDefaults;
     this.isLitMaterial = true;

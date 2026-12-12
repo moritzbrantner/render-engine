@@ -244,19 +244,20 @@ struct Material {
     // radius; frames per side, 1 for the whole-sphere layout, the depth range (m).
     impostor: vec4<f32>,
     impostor_grid: vec4<f32>,
-    // `MATERIAL_LAYERED` (#393, `layered::uniform`, `sample_material_layered`): the `LAYERED_*` bits
-    // and the mask channels (3 bits per overlay, 0 none, 1–4 R–A; the cavity's at bit 9); per
-    // layer (base first) 1 / metres per tile, roughness and normal strength; per overlay its
+    // `MATERIAL_LAYERED` (#393, #549, `layered::uniform`, `sample_material_layered`): x the
+    // `LAYERED_*` bits, y the mask channels (4 bits per overlay, 0 none, 1–8 R–A1; the cavity's
+    // at bit 28), z the overlays' slope, aspect and threshold bits, w the layer each layer is
+    // read as (3 bits each); per layer (base first) 1 / metres per tile, roughness and normal
+    // strength, and its colour's and normal map's array layers (16 bits each); per overlay its
     // threshold start and width and amount, its slope facing and softness and aspect facing and
     // softness, its aspect direction (world xz); the cavity colour and strength; the triplanar
     // sharpness and skip.
     layered_mode: vec4<u32>,
-    layered_tiles: vec4<f32>,
-    layered_roughness: vec4<f32>,
-    layered_normal: vec4<f32>,
-    layered_cover: array<vec4<f32>, 3>,
-    layered_terms: array<vec4<f32>, 3>,
-    layered_aspect: array<vec4<f32>, 3>,
+    layered_layers: array<vec4<f32>, 8>,
+    layered_index: array<vec4<u32>, 2>,
+    layered_cover: array<vec4<f32>, 7>,
+    layered_terms: array<vec4<f32>, 7>,
+    layered_aspect: array<vec4<f32>, 7>,
     layered_cavity: vec4<f32>,
     layered_projection: vec4<f32>,
 }
@@ -329,7 +330,9 @@ const MATERIAL_BAKED_SPECULAR_OCCLUSION: u32 = 536870912u;
 @group(2) @binding(0) var<uniform> material: Material;
 @group(2) @binding(1) var base_color_texture: texture_2d<f32>;
 @group(2) @binding(2) var base_color_sampler: sampler;
-@group(2) @binding(3) var emissive_texture: texture_2d<f32>;
+// The emissive's and the depth map's slots are 2D arrays (#549, `world::ARRAY_SLOTS`): a layered
+// surface's colours and normal maps, else the material's texture as layer 0.
+@group(2) @binding(3) var emissive_texture: texture_2d_array<f32>;
 @group(2) @binding(4) var emissive_sampler: sampler;
 @group(2) @binding(5) var metallic_roughness_texture: texture_2d<f32>;
 @group(2) @binding(6) var metallic_roughness_sampler: sampler;
@@ -345,7 +348,7 @@ const MATERIAL_BAKED_SPECULAR_OCCLUSION: u32 = 536870912u;
 @group(2) @binding(15) var surface_mask_texture: texture_2d<f32>;
 @group(2) @binding(16) var surface_mask_sampler: sampler;
 // The depth map (#362, `parallaxed`); lit materials only.
-@group(2) @binding(17) var depth_map_texture: texture_2d<f32>;
+@group(2) @binding(17) var depth_map_texture: texture_2d_array<f32>;
 @group(2) @binding(18) var depth_map_sampler: sampler;
 
 struct VertexIn {
@@ -359,6 +362,9 @@ struct VertexIn {
     @location(7) wind: vec4<f32>,
     // TEXCOORD_1 (#337): TEXCOORD_0 on a mesh without a second UV set.
     @location(8) uv1: vec2<f32>,
+    // `_SURFACE_MASK_1` (#549): a layered surface's second mask, read where `SURFACE_MASK_1`;
+    // the wind weights' bytes on a mesh without one.
+    @location(9) surface_mask_1: vec4<f32>,
 }
 
 // A skinned mesh's vertex: `VertexIn` plus `JOINTS_0` and `WEIGHTS_0`.
@@ -373,11 +379,17 @@ struct SkinnedVertexIn {
     @location(6) joint_weights: vec4<f32>,
     @location(7) wind: vec4<f32>,
     @location(8) uv1: vec2<f32>,
+    @location(9) surface_mask_1: vec4<f32>,
 }
+
+// Whether the mesh has a second surface mask stream (#549; a pipeline constant per vertex kind,
+// `warm_up::lit_vertex_options`).
+override SURFACE_MASK_1: bool = false;
 
 fn unskinned(in: SkinnedVertexIn) -> VertexIn {
     return VertexIn(
         in.instance, in.position, in.normal, in.uv, in.tangent, in.color, in.wind, in.uv1,
+        in.surface_mask_1,
     );
 }
 
@@ -742,6 +754,11 @@ fn lit_vertex(
     out.uv = in.uv;
     out.uv1 = in.uv1;
     out.surface_mask = in.wind;
+    if ((material.flags & MATERIAL_LAYERED) != 0u) {
+        // A layered surface reads no tangents (#393): its second mask (#549) takes their
+        // interpolant, zero on a mesh without one.
+        out.tangent = select(vec4(0.0), in.surface_mask_1, SURFACE_MASK_1);
+    }
     // The instance's tint (#277) multiplies the vertex colour, as three's `instanceColor`.
     out.color = vec4(in.color.rgb * instance_tint(index), in.color.a);
     if ((material.flags & MATERIAL_WIND_VERTEX_COLOR) != 0u) {
@@ -1388,7 +1405,7 @@ fn sample_material(in: VertexOut) -> MaterialSample {
     m.emissive = material.emissive.rgb;
     if ((material.flags & MATERIAL_EMISSIVE_TEXTURE) != 0u) {
         let uv = uv_of(MATERIAL_EMISSIVE_TEXTURE, in.uv, in.uv1);
-        m.emissive *= textureSample(emissive_texture, emissive_sampler, uv).rgb;
+        m.emissive *= textureSample(emissive_texture, emissive_sampler, uv, 0).rgb;
     }
     m.metallic = material.metallic;
     m.perceptual_roughness = material.perceptual_roughness;
@@ -1589,7 +1606,7 @@ fn sampling_fetch(
         return w;
     }
     if ((flags & MATERIAL_EMISSIVE_TEXTURE) != 0u) {
-        (*acc).emissive += w * textureSampleGrad(emissive_texture, emissive_sampler, uv, dx, dy).rgb;
+        (*acc).emissive += w * textureSampleGrad(emissive_texture, emissive_sampler, uv, 0, dx, dy).rgb;
     }
     if ((flags & MATERIAL_METALLIC_ROUGHNESS_TEXTURE) != 0u) {
         (*acc).metallic_roughness += w * textureSampleGrad(
@@ -1749,7 +1766,7 @@ fn sampling_uv1_maps(maps: ptr<function, SampledMaps>, uv1: vec2<f32>) {
         (*maps).base = textureSample(base_color_texture, base_color_sampler, uv1);
     }
     if ((on_uv1 & MATERIAL_EMISSIVE_TEXTURE) != 0u) {
-        (*maps).emissive = textureSample(emissive_texture, emissive_sampler, uv1).rgb;
+        (*maps).emissive = textureSample(emissive_texture, emissive_sampler, uv1, 0).rgb;
     }
     if ((on_uv1 & MATERIAL_METALLIC_ROUGHNESS_TEXTURE) != 0u) {
         (*maps).metallic_roughness =
@@ -1807,78 +1824,154 @@ fn sample_material_sampled(in: VertexOut) -> MaterialSample {
     return m;
 }
 
-// ---------------------------------------------------------------- layered surfaces (#393)
+// ---------------------------------------------------------------- layered surfaces (#393, #549)
 
-// `layered::LayeredSurface`: a base layer and up to three overlays of tiling materials, each laid
+// `layered::LayeredSurface`: a base layer and up to seven overlays of tiling materials, each laid
 // over the ones before it by its cover (a mask channel through a threshold, times slope and aspect
 // terms), read triplanar in the instance's frame or the world along the projections of #263's
 // world mapping (no UVs, no tangents), then darkened in the cavities. `layered::LayeredSurface::
 // shares` is the CPU reference of the weights; three-lighting's `LIT_LAYERED` computes the same.
-// The layers' textures sit in the material's slots (`world.rs` `material_uniform`): the base
-// layer's colour and normal map in the base colour's and the normal map's, the first overlay's in
-// the emissive's and the metallic-roughness', the second's in the occlusion's and the wear
-// mask's, the third's in the depth map's and the detail normal's. None of the texture flags is
+// The layers' colours and normal maps are layers of two 2D texture arrays, the library, in the
+// emissive's and the depth map's slots (`world::ARRAY_SLOTS`), a second mask texture in the
+// occlusion's; the detail normal and the surface mask keep theirs. None of the texture flags is
 // set, so no other path reads them.
 const MATERIAL_LAYERED: u32 = 2147483648u;
+// `layered_mode.x` (`layered::bits`).
 const LAYERED_WORLD: u32 = 1u;
 const LAYERED_MASK_TEXTURE: u32 = 2u;
-const LAYERED_OVERLAY: u32 = 4u;
-const LAYERED_NORMAL: u32 = 32u;
-const LAYERED_SLOPE: u32 = 512u;
-const LAYERED_ASPECT: u32 = 4096u;
-const LAYERED_THRESHOLD: u32 = 32768u;
-const LAYERED_CAVITY: u32 = 262144u;
+const LAYERED_SECOND_MASK_TEXTURE: u32 = 4u;
+const LAYERED_CAVITY: u32 = 8u;
+const LAYERED_SECOND_MASK: u32 = 16u;
+const LAYERED_NORMAL: u32 = 256u;
+const LAYERED_OVERLAY_SHIFT: u32 = 16u;
+// `layered_mode.z`.
+const LAYERED_SLOPE: u32 = 1u;
+const LAYERED_ASPECT: u32 = 256u;
+const LAYERED_THRESHOLD: u32 = 65536u;
 // Layers with a smaller share are not read.
 const LAYER_SKIP: f32 = 0.002;
-// `layered_mode.z` when every layer is read as itself: 0, 1, 2, 3 in 2 bits each.
-const LAYERS_UNALIASED: u32 = 228u;
+// `layered_mode.w` when every layer is read as itself: k in the 3 bits of each layer k
+// (`layered::UNALIASED`, 0o76543210).
+const LAYERS_UNALIASED: u32 = 16434824u;
 
-// A mask channel (`layered_mode.y`'s 3-bit codes): 1 for none, else R–A.
-fn layer_channel(mask: vec4<f32>, code: u32) -> f32 {
+// The two masks at a fragment: the first (`_SURFACE_MASK` or the surface mask texture) and the
+// second (`_SURFACE_MASK_1` or the second mask texture).
+struct LayerMasks {
+    first: vec4<f32>,
+    second: vec4<f32>,
+}
+
+// A mask channel (`layered_mode.y`'s 4-bit codes): 1 for none, else R–A, R1–A1.
+fn layer_channel(masks: LayerMasks, code: u32) -> f32 {
     if (code == 0u) {
         return 1.0;
     }
-    return mask[(code - 1u) & 3u];
+    let c = code - 1u;
+    if (c < 4u) {
+        return masks.first[c];
+    }
+    return masks.second[c & 3u];
 }
 
-// Overlay `k`'s cover at the masks `mask` and the unit world vertex normal `n`
+// Overlay `k`'s cover at the masks and the unit world vertex normal `n`
 // (`layered::Cover::weight`).
-fn layer_cover(k: u32, mask: vec4<f32>, n: vec3<f32>) -> f32 {
-    let bits = material.layered_mode.x;
-    var w = layer_channel(mask, (material.layered_mode.y >> (3u * k)) & 7u);
+fn layer_cover(k: u32, masks: LayerMasks, n: vec3<f32>) -> f32 {
+    let terms_bits = material.layered_mode.z;
+    var w = layer_channel(masks, (material.layered_mode.y >> (4u * k)) & 15u);
     let cover = material.layered_cover[k];
-    if ((bits & (LAYERED_THRESHOLD << k)) != 0u) {
+    if ((terms_bits & (LAYERED_THRESHOLD << k)) != 0u) {
         w = smoothstep(cover.x, cover.x + cover.y, w);
     }
     let terms = material.layered_terms[k];
-    if ((bits & (LAYERED_SLOPE << k)) != 0u) {
+    if ((terms_bits & (LAYERED_SLOPE << k)) != 0u) {
         w *= smoothstep(terms.x - terms.y, terms.x + terms.y, n.y);
     }
-    if ((bits & (LAYERED_ASPECT << k)) != 0u) {
+    if ((terms_bits & (LAYERED_ASPECT << k)) != 0u) {
         let d = material.layered_aspect[k].xy;
         w *= smoothstep(terms.z - terms.w, terms.z + terms.w, n.x * d.x + n.z * d.y);
     }
     return saturate(w * cover.z);
 }
 
+// The eight layers' shares, base first: layers 0–3 in `lo`, 4–7 in `hi`. Two vectors read at
+// constant components rather than an array indexed in a loop, which a GPU may keep in memory.
+struct LayerShares {
+    lo: vec4<f32>,
+    hi: vec4<f32>,
+}
+
+// Overlay `k` laid on (`layer_shares`): everything below it keeps 1 − w of its share (the layers
+// above are still zero), and layer k + 1 takes w.
+fn lay_over(s: ptr<function, LayerShares>, k: u32, masks: LayerMasks, n: vec3<f32>) {
+    let overlays = material.layered_mode.x >> LAYERED_OVERLAY_SHIFT;
+    if ((overlays & (1u << k)) == 0u) {
+        return;
+    }
+    let w = layer_cover(k, masks, n);
+    (*s).lo *= 1.0 - w;
+    if (overlays >= 8u) {
+        (*s).hi *= 1.0 - w;
+    }
+    switch k {
+        case 0u: { (*s).lo.y = w; }
+        case 1u: { (*s).lo.z = w; }
+        case 2u: { (*s).lo.w = w; }
+        case 3u: { (*s).hi.x = w; }
+        case 4u: { (*s).hi.y = w; }
+        case 5u: { (*s).hi.z = w; }
+        default: { (*s).hi.w = w; }
+    }
+}
+
 // Each layer's share, base first (`layered::LayeredSurface::shares`): an overlay takes its cover
 // of everything below it.
-fn layer_shares(mask: vec4<f32>, n: vec3<f32>) -> vec4<f32> {
-    let bits = material.layered_mode.x;
-    var shares = vec4(1.0, 0.0, 0.0, 0.0);
-    if ((bits & LAYERED_OVERLAY) != 0u) {
-        let w = layer_cover(0u, mask, n);
-        shares = vec4(shares.x * (1.0 - w), w, 0.0, 0.0);
+fn layer_shares(masks: LayerMasks, n: vec3<f32>) -> LayerShares {
+    var s = LayerShares(vec4(1.0, 0.0, 0.0, 0.0), vec4(0.0));
+    lay_over(&s, 0u, masks, n);
+    lay_over(&s, 1u, masks, n);
+    lay_over(&s, 2u, masks, n);
+    if ((material.layered_mode.x >> LAYERED_OVERLAY_SHIFT) >= 8u) {
+        lay_over(&s, 3u, masks, n);
+        lay_over(&s, 4u, masks, n);
+        lay_over(&s, 5u, masks, n);
+        lay_over(&s, 6u, masks, n);
     }
-    if ((bits & (LAYERED_OVERLAY << 1u)) != 0u) {
-        let w = layer_cover(1u, mask, n);
-        shares = vec4(shares.xy * (1.0 - w), w, 0.0);
+    return s;
+}
+
+// Layer `k`'s share `share` moved to the layer it is read as (`layered_mode.w`, an earlier one),
+// when that is not itself.
+fn unalias(s: ptr<function, LayerShares>, k: u32, share: f32) {
+    let to = (material.layered_mode.w >> (3u * k)) & 7u;
+    if (to == k) {
+        return;
     }
-    if ((bits & (LAYERED_OVERLAY << 2u)) != 0u) {
-        let w = layer_cover(2u, mask, n);
-        shares = vec4(shares.xyz * (1.0 - w), w);
+    let lo = vec4(0u, 1u, 2u, 3u);
+    let hi = vec4(4u, 5u, 6u, 7u);
+    (*s).lo = select((*s).lo, vec4(0.0), vec4(k) == lo) + select(vec4(0.0), vec4(share), vec4(to) == lo);
+    (*s).hi = select((*s).hi, vec4(0.0), vec4(k) == hi) + select(vec4(0.0), vec4(share), vec4(to) == hi);
+}
+
+// The layers' colours, normals and shares read so far (`sample_material_layered`).
+struct LayerSum {
+    color: vec3<f32>,
+    normal: vec4<f32>,
+    used: f32,
+}
+
+// Layer `k` added at `share` unless that is below the skip.
+fn add_layer(sum: ptr<function, LayerSum>, k: u32, share: f32, lf: LayerFrame) {
+    if (share <= LAYER_SKIP) {
+        return;
     }
-    return shares;
+    let layer = material.layered_layers[k];
+    // Its colour's and its normal map's array layers.
+    let index = material.layered_index[k / 4u][k % 4u];
+    (*sum).color += share * layer_color(emissive_texture, emissive_sampler, lf, index & 65535u, layer.x);
+    (*sum).normal += share * layer_normal(
+        depth_map_texture, depth_map_sampler, lf, index >> 16u, layer.x, layer.z,
+        (material.layered_mode.x & (LAYERED_NORMAL << k)) != 0u);
+    (*sum).used += share;
 }
 
 // Where the layers are projected: the fragment in the projection frame (the instance's, through
@@ -1921,8 +2014,15 @@ fn layer_frame(in: VertexOut, world_normal: vec3<f32>) -> LayerFrame {
     return f;
 }
 
-// A layer's colour, triplanar at `per_metre` repeats a metre.
-fn layer_color(t: texture_2d<f32>, s: sampler, f: LayerFrame, per_metre: f32) -> vec3<f32> {
+// A layer's colour, layer `layer` of the colour array `t`, triplanar at `per_metre` repeats a
+// metre.
+fn layer_color(
+    t: texture_2d_array<f32>,
+    s: sampler,
+    f: LayerFrame,
+    layer: u32,
+    per_metre: f32,
+) -> vec3<f32> {
     var c = vec3(0.0);
     for (var p = 0u; p < 3u; p++) {
         let w = f.weights[p];
@@ -1933,6 +2033,7 @@ fn layer_color(t: texture_2d<f32>, s: sampler, f: LayerFrame, per_metre: f32) ->
             t,
             s,
             sampling_project(f.p, p) * per_metre,
+            layer,
             sampling_project(f.dx, p) * per_metre,
             sampling_project(f.dy, p) * per_metre,
         ).rgb;
@@ -1940,13 +2041,14 @@ fn layer_color(t: texture_2d<f32>, s: sampler, f: LayerFrame, per_metre: f32) ->
     return c;
 }
 
-// A layer's normal map, triplanar: xyz its slopes in the world along the surface (each
-// projection's u and v; the map's +Y towards decreasing v, glTF's frame, #355), w its normal part.
-// Flat (0, 0, 0, 1) without a map.
+// A layer's normal map, layer `layer` of the normal array `t`, triplanar: xyz its slopes in the
+// world along the surface (each projection's u and v; the map's +Y towards decreasing v, glTF's
+// frame, #355), w its normal part. Flat (0, 0, 0, 1) without a map.
 fn layer_normal(
-    t: texture_2d<f32>,
+    t: texture_2d_array<f32>,
     s: sampler,
     f_in: LayerFrame,
+    layer: u32,
     per_metre: f32,
     strength: f32,
     mapped: bool,
@@ -1965,6 +2067,7 @@ fn layer_normal(
             t,
             s,
             sampling_project(f.p, p) * per_metre,
+            layer,
             sampling_project(f.dx, p) * per_metre,
             sampling_project(f.dy, p) * per_metre,
         ).rgb * 2.0 - 1.0;
@@ -1973,13 +2076,26 @@ fn layer_normal(
     return acc;
 }
 
-// The masks at the fragment: the mesh's `_SURFACE_MASK` or the surface mask texture.
-fn layered_masks(in: VertexOut) -> vec4<f32> {
+// The masks at the fragment: the mesh's `_SURFACE_MASK` and `_SURFACE_MASK_1`, or the surface mask
+// texture and the second mask texture (zero without one).
+fn layered_masks(in: VertexOut) -> LayerMasks {
+    var m: LayerMasks;
     if ((material.layered_mode.x & LAYERED_MASK_TEXTURE) != 0u) {
         let uv = uv_of(MATERIAL_UV1_SURFACE_MASK, in.uv, in.uv1);
-        return textureSample(surface_mask_texture, surface_mask_sampler, uv);
+        m.first = textureSample(surface_mask_texture, surface_mask_sampler, uv);
+        let second = LAYERED_SECOND_MASK | LAYERED_SECOND_MASK_TEXTURE;
+        if ((material.layered_mode.x & second) == second) {
+            m.second = textureSample(occlusion_texture, occlusion_sampler, uv);
+        }
+        return m;
     }
-    return in.surface_mask;
+    m.first = in.surface_mask;
+    // The second mask rides in the tangents' interpolant (`lit_vertex`), read only where a cover
+    // or the cavity reads it.
+    if ((material.layered_mode.x & LAYERED_SECOND_MASK) != 0u) {
+        m.second = in.tangent;
+    }
+    return m;
 }
 
 // `sample_material` for a layered surface: the layers' colours, roughness and normals blended by
@@ -1990,67 +2106,47 @@ fn sample_material_layered(in: VertexOut) -> MaterialSample {
     let bits = material.layered_mode.x;
     let n = in.normal * inverseSqrt(max(dot(in.normal, in.normal), 1e-20));
     let lf = layer_frame(in, n);
-    let mask = layered_masks(in);
-    var shares = layer_shares(mask, n);
+    let masks = layered_masks(in);
+    var shares = layer_shares(masks, n);
     // A layer the same as an earlier one (the grass overlay that is the moss) is read once:
-    // `layered_mode.z` names, in 2 bits per layer, the layer each is read as.
-    let read_as = material.layered_mode.z;
-    if (read_as != LAYERS_UNALIASED) {
-        for (var k = 1u; k < 4u; k++) {
-            let to = (read_as >> (2u * k)) & 3u;
-            if (to != k) {
-                shares[to] += shares[k];
-                shares[k] = 0.0;
-            }
-        }
+    // `layered_mode.w` names, in 3 bits per layer, the layer each is read as.
+    if (material.layered_mode.w != LAYERS_UNALIASED) {
+        unalias(&shares, 1u, shares.lo.y);
+        unalias(&shares, 2u, shares.lo.z);
+        unalias(&shares, 3u, shares.lo.w);
+        unalias(&shares, 4u, shares.hi.x);
+        unalias(&shares, 5u, shares.hi.y);
+        unalias(&shares, 6u, shares.hi.z);
+        unalias(&shares, 7u, shares.hi.w);
     }
-    let tiles = material.layered_tiles;
-    let strength = material.layered_normal;
-    var color = vec3(0.0);
-    var normal = vec4(0.0);
-    var used = 0.0;
-    if (shares.x > LAYER_SKIP) {
-        color += shares.x * layer_color(base_color_texture, base_color_sampler, lf, tiles.x);
-        normal += shares.x * layer_normal(
-            normal_map_texture, normal_map_sampler, lf, tiles.x, strength.x,
-            (bits & LAYERED_NORMAL) != 0u);
-        used += shares.x;
-    }
-    if (shares.y > LAYER_SKIP) {
-        color += shares.y * layer_color(emissive_texture, emissive_sampler, lf, tiles.y);
-        normal += shares.y * layer_normal(
-            metallic_roughness_texture, metallic_roughness_sampler, lf, tiles.y, strength.y,
-            (bits & (LAYERED_NORMAL << 1u)) != 0u);
-        used += shares.y;
-    }
-    if (shares.z > LAYER_SKIP) {
-        color += shares.z * layer_color(occlusion_texture, occlusion_sampler, lf, tiles.z);
-        normal += shares.z * layer_normal(
-            wear_mask, wear_mask_sampler, lf, tiles.z, strength.z,
-            (bits & (LAYERED_NORMAL << 2u)) != 0u);
-        used += shares.z;
-    }
-    if (shares.w > LAYER_SKIP) {
-        color += shares.w * layer_color(depth_map_texture, depth_map_sampler, lf, tiles.w);
-        normal += shares.w * layer_normal(
-            detail_normal_texture, detail_normal_sampler, lf, tiles.w, strength.w,
-            (bits & (LAYERED_NORMAL << 3u)) != 0u);
-        used += shares.w;
+    var sum: LayerSum;
+    add_layer(&sum, 0u, shares.lo.x, lf);
+    add_layer(&sum, 1u, shares.lo.y, lf);
+    add_layer(&sum, 2u, shares.lo.z, lf);
+    add_layer(&sum, 3u, shares.lo.w, lf);
+    let l = material.layered_layers;
+    var roughness = dot(shares.lo, vec4(l[0].y, l[1].y, l[2].y, l[3].y));
+    if ((bits >> LAYERED_OVERLAY_SHIFT) >= 8u) {
+        add_layer(&sum, 4u, shares.hi.x, lf);
+        add_layer(&sum, 5u, shares.hi.y, lf);
+        add_layer(&sum, 6u, shares.hi.z, lf);
+        add_layer(&sum, 7u, shares.hi.w, lf);
+        roughness += dot(shares.hi, vec4(l[4].y, l[5].y, l[6].y, l[7].y));
     }
     // The skipped layers' shares go to the others.
-    let k = 1.0 / max(used, 1e-6);
-    color *= k;
-    normal *= k;
+    let k = 1.0 / max(sum.used, 1e-6);
+    var color = sum.color * k;
+    let normal = sum.normal * k;
     if ((bits & LAYERED_CAVITY) != 0u) {
         let cavity = saturate(
-            material.layered_cavity.w * layer_channel(mask, (material.layered_mode.y >> 9u) & 7u));
+            material.layered_cavity.w * layer_channel(masks, material.layered_mode.y >> 28u));
         color *= mix(vec3(1.0), material.layered_cavity.rgb, cavity);
     }
     var m: MaterialSample;
     m.base_color = in.color * material.base_color * vec4(color, 1.0);
     m.emissive = material.emissive.rgb;
     m.metallic = material.metallic;
-    m.perceptual_roughness = dot(shares, material.layered_roughness);
+    m.perceptual_roughness = roughness;
     m.reflectance = material.reflectance;
     m.diffuse_occlusion = 1.0;
     m.world_mapped = true;
@@ -2206,7 +2302,7 @@ const MATERIAL_UV1_DEPTH_MAP: u32 = 256u;
 
 // Bevy `sample_depth_map`: level 0, so the loops need no gradients.
 fn sample_depth_map(uv: vec2<f32>) -> f32 {
-    return textureSampleLevel(depth_map_texture, depth_map_sampler, uv, 0.0).r;
+    return textureSampleLevel(depth_map_texture, depth_map_sampler, uv, 0, 0.0).r;
 }
 
 // Bevy `parallaxed_uv` (`material::parallax_hit` on the CPU): steep parallax

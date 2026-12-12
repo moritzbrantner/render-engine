@@ -920,8 +920,13 @@ pub(crate) fn motion_source(source: &str) -> String {
     ] {
         s = replace_once(&s, from, to);
     }
-    // Material textures sample with Bevy's mip bias.
-    let mut s = s.replace("textureSample(", "taa_sample(");
+    // Material textures sample with Bevy's mip bias; the emissive's slot is a 2D array (#549).
+    let mut s = s
+        .replace(
+            "textureSample(emissive_texture,",
+            "taa_sample_layer(emissive_texture,",
+        )
+        .replace("textureSample(", "taa_sample(");
     s.push('\n');
     s.push_str(include_str!("../shaders/motion.wgsl"));
     s

@@ -285,6 +285,11 @@ case to 0.200–0.201 ms native and 0.148–0.150 ms WebGL in alternating runs. 
 renderer keeps its existing tangent calculation. A desktop process shared the GPU
 during the comparison.
 
+Since #549 the native frame test also draws four layers over a mesh with a second mask stream
+and eight layers over both masks; its numbers beside `main`'s are in
+[layered rock and ground](layered-materials.md#evidence) (eight layers 0.356 ms, four 0.234 ms
+with three axes).
+
 ## Function coverage in three-lighting
 
 With Node 24, Bun, Chromium for Playwright and the repository's Rust toolchain installed,
@@ -577,13 +582,14 @@ varied between runs as the parser scanned the whitespace.
 
 A kit retains its typed surface descriptor the first time a loader prepares a layered
 surface. The retained block uses memory proportional to the layers and weathering presets
-until the kit is dropped. Each preparation still reads the material library through the
-kit's file provider, so a failed library read can succeed on a later call.
+until the kit is dropped. The loader uploads the library once, as two texture arrays (#549),
+and keeps them; a failed library read uploads nothing, so a later call can succeed.
 
-`kit-layered-weathering` prepares 1, 8 and 64 surfaces with four resident textures and
-3, 24 or 192 weathering presets. The allocating thread measured 41,847 bytes per
-preparation at all nine scale points on x86-64. The contract checks constant allocation
-as presets increase and linear allocation as calls increase. Replaying observations from
+`kit-layered-weathering` prepares 1, 8 and 64 surfaces with the library's two resident arrays and
+3, 24 or 192 weathering presets. The allocating thread measured 47 bytes per preparation
+(41,847 before #549, which read the library on every call) at all nine scale points on
+x86-64. The contract checks constant allocation as presets increase and linear allocation as
+calls increase. Replaying observations from
 the original implementation failed the preset bound at six comparisons. The test also
 checks cavity strength, shared overlay and texture handles across weathering changes.
 

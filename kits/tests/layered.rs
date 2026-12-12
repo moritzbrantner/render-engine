@@ -70,11 +70,11 @@ fn library_into_a_layered_surface() {
         assert_eq!(s.masks, LayerMasks::Attribute);
         assert_eq!(s.base.metres_per_tile, 2.7);
         assert!(s.base.normal.is_some());
-        let [Some(m), Some(soil), Some(grass)] = s.overlays else {
+        let [Some(m), Some(soil), Some(grass), None, None, None, None] = s.overlays else {
             panic!("three overlays: {:?}", s.overlays)
         };
         // Moss by G through the weathering's threshold.
-        assert_eq!(m.cover.mask, Some(Channel::G));
+        assert_eq!(m.cover.mask, Some(Channel::G.into()));
         let t = m.cover.threshold.expect("a threshold");
         assert_eq!(
             (t.start, t.width, m.cover.amount),
@@ -88,19 +88,27 @@ fn library_into_a_layered_surface() {
         // Soil by R, then moss again by B (the library has no grass).
         assert_eq!(
             (soil.cover.mask, soil.cover.threshold),
-            (Some(Channel::R), None)
+            (Some(Channel::R.into()), None)
         );
         assert_eq!(soil.layer.metres_per_tile, 2.0);
-        assert_eq!(grass.cover.mask, Some(Channel::B));
+        assert_eq!(grass.cover.mask, Some(Channel::B.into()));
         assert_eq!(grass.layer, m.layer);
+        // The library's layers in name order in its arrays: limestone, moss, soil; the normal
+        // array holds limestone's alone.
+        assert_eq!(
+            (s.base.color, s.base.normal, m.layer.color, soil.layer.color),
+            (0, Some(0), 1, 2)
+        );
+        assert!(s.library.normals.is_some());
         let c = s.cavity.expect("a cavity");
         assert_eq!(
             (c.mask, c.strength, c.color),
-            (Channel::A, cavity, CAVITY_COLOR)
+            (Channel::A.into(), cavity, CAVITY_COLOR)
         );
     }
-    // Four textures, once: limestone colour and normal, moss, soil.
-    assert_eq!(loader.texture_count(), 4);
+    // Two arrays, once: the colours of limestone, moss and soil (in name order), and
+    // limestone's normal map.
+    assert_eq!(loader.texture_count(), 2);
     assert!(loader.layered_surface(&mut world, &kit, "soaked").is_err());
 
     // A piece's layered material takes the surface.
@@ -115,7 +123,10 @@ fn library_into_a_layered_surface() {
     assert_eq!(model.parts[0].standard.layered, Some(surface));
     // Its shares at the third vertex's masks (G 200, A 128), facing up.
     let shares = surface.shares(
-        render_engine::glam::Vec4::new(0.0, 200.0 / 255.0, 0.0, 128.0 / 255.0),
+        [
+            render_engine::glam::Vec4::new(0.0, 200.0 / 255.0, 0.0, 128.0 / 255.0),
+            render_engine::glam::Vec4::ZERO,
+        ],
         Vec3::Y,
     );
     assert!(
@@ -152,5 +163,5 @@ fn loading_can_retry_a_library_that_arrives_after_the_descriptor() {
         .unwrap()
         .unwrap();
     assert_eq!(surface.cavity.unwrap().strength, 1.4);
-    assert_eq!(loader.texture_count(), 4);
+    assert_eq!(loader.texture_count(), 2);
 }

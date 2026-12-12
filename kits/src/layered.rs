@@ -8,18 +8,20 @@
 //! channels (R soil, G moss, B grass, A cavity) and the weathering levels (light, medium, heavy:
 //! a moss threshold and a cavity strength).
 //!
-//! [`SurfaceBlock`] reads the block; [`Loader::layered_surface`] uploads the library and builds
+//! [`SurfaceBlock`] reads the block; [`Loader::layered_surface`] uploads the library once (#549:
+//! every layer's colour in one texture array, the normal maps in another) and builds
 //! the [`LayeredSurface`] its blend describes (the descriptor's `blend`, which is prose):
 //! the base layer is the library's layer no channel names (limestone); over it, in order, moss
 //! by G through the weathering's threshold, soil by R, the grass layer by B (moss where the
 //! library has no grass, as asset-tooling's reference blend does); then the cavities darken by A
 //! times the weathering's strength. three-lighting's `kits` reads the same block the same way.
 
-use crate::{Error, Files, Kit, Loader, Model, scene::TextureRef};
+use crate::{Error, Files, Kit, Loader, Model, scene::TextureRef, texture};
 use render_engine::{
     glam::Vec3,
-    layered::{Cavity, Cover, LayeredSurface, Overlay, SurfaceLayer, Threshold},
-    material::{Channel, StandardMaterial},
+    layered::{Cavity, Cover, LayerLibrary, LayeredSurface, Overlay, SurfaceLayer, Threshold},
+    material::{Channel, StandardMaterial, TextureData},
+    wgpu,
     world::World,
 };
 use serde_json::Value as Json;
@@ -139,10 +141,88 @@ struct LibraryMaterial {
     perceptual_roughness: f32,
 }
 
+/// A kit's surface library in a world: its two texture arrays and each layer by name.
+#[derive(Clone, Debug)]
+pub(crate) struct KitLibrary {
+    library: LayerLibrary,
+    layers: BTreeMap<String, SurfaceLayer>,
+}
+
+impl KitLibrary {
+    /// Its texture arrays: the colours', and the normal maps' when any layer has one.
+    pub(crate) fn arrays(&self) -> usize {
+        1 + usize::from(self.library.normals.is_some())
+    }
+}
+
+/// `textures` as layers of one texture array: at the largest one's size (smaller RGBA8 ones
+/// resized and mipmapped again), the first's sampler.
+fn array_layers(mut textures: Vec<TextureData>, srgb: bool) -> Result<Vec<TextureData>, String> {
+    let (width, height) = textures
+        .iter()
+        .fold((0, 0), |(w, h), t| (w.max(t.width), h.max(t.height)));
+    let levels = textures
+        .iter()
+        .find(|t| (t.width, t.height) == (width, height))
+        .map_or(1, |t| t.levels.len());
+    let sampler = textures[0].sampler;
+    for t in &mut textures {
+        t.sampler = sampler;
+        if (t.width, t.height) == (width, height) && t.levels.len() == levels {
+            continue;
+        }
+        if !matches!(
+            t.format,
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb
+        ) {
+            return Err(format!(
+                "library textures of {}×{} and {width}×{height} in {:?}: a texture array has one \
+                 size, and compressed textures are not resized",
+                t.width, t.height, t.format
+            ));
+        }
+        let resized = resize_rgba8(&t.levels[0], t.width, t.height, width, height);
+        let mut mips = texture::box_mips(resized, width, height, srgb);
+        mips.truncate(levels);
+        (t.width, t.height, t.levels) = (width, height, mips);
+    }
+    Ok(textures)
+}
+
+/// Bilinear resampling of RGBA8 texels (repeating, as the layers tile).
+fn resize_rgba8(src: &[u8], w: u32, h: u32, nw: u32, nh: u32) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    let texel = |x: isize, y: isize, c: usize| {
+        let (x, y) = (
+            x.rem_euclid(w as isize) as usize,
+            y.rem_euclid(h as isize) as usize,
+        );
+        f32::from(src[(y * w + x) * 4 + c])
+    };
+    let mut out = Vec::with_capacity(nw as usize * nh as usize * 4);
+    for y in 0..nh {
+        for x in 0..nw {
+            let fx = (x as f32 + 0.5) * w as f32 / nw as f32 - 0.5;
+            let fy = (y as f32 + 0.5) * h as f32 / nh as f32 - 0.5;
+            let (x0, y0) = (fx.floor(), fy.floor());
+            let (tx, ty) = (fx - x0, fy - y0);
+            let (x0, y0) = (x0 as isize, y0 as isize);
+            for c in 0..4 {
+                let top = texel(x0, y0, c) * (1.0 - tx) + texel(x0 + 1, y0, c) * tx;
+                let bottom = texel(x0, y0 + 1, c) * (1.0 - tx) + texel(x0 + 1, y0 + 1, c) * tx;
+                out.push((top * (1.0 - ty) + bottom * ty).round() as u8);
+            }
+        }
+    }
+    out
+}
+
 impl Loader {
-    /// The kit's layered surface at `weathering` (`light`, `medium`, `heavy`), its library's
-    /// textures uploaded once: `None` for a kit without a layered `surface` block. Errors when
-    /// the library or one of its layers is missing.
+    /// The kit's layered surface at `weathering` (`light`, `medium`, `heavy`): `None` for a kit
+    /// without a layered `surface` block. Its library is uploaded once, every layer's colour in
+    /// one texture array and the normal maps in another (smaller PNG layers resized to the
+    /// largest). Errors when the library or one of its layers is missing, or its compressed
+    /// textures differ in size.
     pub fn layered_surface<F: Files>(
         &mut self,
         world: &mut World,
@@ -162,37 +242,23 @@ impl Loader {
                 Error::new(&block.library, "the surface library is not in the manifest")
             })?
             .to_owned();
-        let materials: BTreeMap<String, LibraryMaterial> =
-            crate::scene::read_materials(kit.files(), &path)?
-                .into_iter()
-                .filter_map(|m| {
-                    Some((
-                        m.name.clone(),
-                        LibraryMaterial {
-                            color: m.base_color_texture?,
-                            normal: m.normal_map_texture,
-                            perceptual_roughness: m.material.perceptual_roughness,
-                        },
-                    ))
-                })
-                .collect();
-        let mut layer = |name: &str| -> Result<SurfaceLayer, Error> {
-            let l = block
-                .layers
+        let loaded = self
+            .libraries
+            .get(&kit.id)
+            .is_some_and(|l| l.contains_key(&block.library));
+        if !loaded {
+            let lib = self.kit_library(world, kit, block, &path)?;
+            self.libraries
+                .entry(kit.id)
+                .or_default()
+                .insert(block.library.clone(), lib);
+        }
+        let lib = &self.libraries[&kit.id][&block.library];
+        let layer = |name: &str| -> Result<SurfaceLayer, Error> {
+            lib.layers
                 .get(name)
-                .ok_or_else(|| Error::new(&path, format!("the library has no layer {name}")))?;
-            let m = materials.get(&l.material).ok_or_else(|| {
-                Error::new(&path, format!("the library has no material {}", l.material))
-            })?;
-            Ok(SurfaceLayer {
-                normal: m
-                    .normal
-                    .as_ref()
-                    .map(|t| self.texture(world, kit, t))
-                    .transpose()?,
-                perceptual_roughness: m.perceptual_roughness,
-                ..SurfaceLayer::new(self.texture(world, kit, &m.color)?, l.tile_metres)
-            })
+                .copied()
+                .ok_or_else(|| Error::new(&path, format!("the library has no layer {name}")))
         };
         let base = block
             .base()
@@ -205,9 +271,9 @@ impl Loader {
             .ok_or_else(|| Error::new(&path, format!("no weathering {weathering}")))?;
         let has = |name: &str| block.layers.contains_key(name);
         let moss = has("moss").then(|| layer("moss")).transpose()?;
-        let mut overlays = [None; 3];
+        let mut surface = LayeredSurface::new(lib.library, base);
         if let (Some(moss), Some(g)) = (moss, block.channel("moss")) {
-            overlays[0] = Some(Overlay {
+            surface.overlays[0] = Some(Overlay {
                 layer: moss,
                 cover: Cover {
                     threshold: Some(Threshold {
@@ -220,7 +286,7 @@ impl Loader {
             });
         }
         if let (true, Some(r)) = (has("soil"), block.channel("soil")) {
-            overlays[1] = Some(Overlay {
+            surface.overlays[1] = Some(Overlay {
                 layer: layer("soil")?,
                 cover: Cover::mask(r),
             });
@@ -231,20 +297,81 @@ impl Loader {
             moss
         };
         if let (Some(grass), Some(b)) = (grass, block.channel("grass")) {
-            overlays[2] = Some(Overlay {
+            surface.overlays[2] = Some(Overlay {
                 layer: grass,
                 cover: Cover::mask(b),
             });
         }
-        Ok(Some(LayeredSurface {
-            overlays,
-            cavity: block.channel("cavity").map(|a| Cavity {
-                mask: a,
-                strength: w.cavity,
-                color: CAVITY_COLOR,
-            }),
-            ..LayeredSurface::new(base)
-        }))
+        surface.cavity = block.channel("cavity").map(|a| Cavity {
+            mask: a.into(),
+            strength: w.cavity,
+            color: CAVITY_COLOR,
+        });
+        Ok(Some(surface))
+    }
+
+    /// Uploads `block`'s library (the scene at `path`): every layer's colour, in name order, as
+    /// one texture array, the normal maps of those with one as another.
+    fn kit_library<F: Files>(
+        &mut self,
+        world: &mut World,
+        kit: &Kit<F>,
+        block: &SurfaceBlock,
+        path: &str,
+    ) -> Result<KitLibrary, Error> {
+        let materials: BTreeMap<String, LibraryMaterial> =
+            crate::scene::read_materials(kit.files(), path)?
+                .into_iter()
+                .filter_map(|m| {
+                    Some((
+                        m.name.clone(),
+                        LibraryMaterial {
+                            color: m.base_color_texture?,
+                            normal: m.normal_map_texture,
+                            perceptual_roughness: m.material.perceptual_roughness,
+                        },
+                    ))
+                })
+                .collect();
+        let decode = |t: &TextureRef| {
+            texture::decode(&kit.read(&t.path)?, t.srgb, t.sampler, self.encoding)
+                .map_err(|e| Error::new(t.path.clone(), e))
+        };
+        let (mut colors, mut normals, mut layers) = (Vec::new(), Vec::new(), BTreeMap::new());
+        for (name, l) in &block.layers {
+            let m = materials.get(&l.material).ok_or_else(|| {
+                Error::new(path, format!("the library has no material {}", l.material))
+            })?;
+            let normal = match &m.normal {
+                Some(t) => {
+                    normals.push(decode(t)?);
+                    Some(normals.len() as u32 - 1)
+                }
+                None => None,
+            };
+            colors.push(decode(&m.color)?);
+            layers.insert(
+                name.clone(),
+                SurfaceLayer {
+                    normal,
+                    perceptual_roughness: m.perceptual_roughness,
+                    ..SurfaceLayer::new(colors.len() as u32 - 1, l.tile_metres)
+                },
+            );
+        }
+        if colors.is_empty() {
+            return Err(Error::new(path, "the library has no layers"));
+        }
+        let array = |textures, srgb| array_layers(textures, srgb).map_err(|e| Error::new(path, e));
+        let library = LayerLibrary {
+            colors: world.add_texture_array(&array(colors, true)?),
+            normals: if normals.is_empty() {
+                None
+            } else {
+                Some(world.add_texture_array(&array(normals, false)?))
+            },
+        };
+        Ok(KitLibrary { library, layers })
     }
 }
 

@@ -267,7 +267,7 @@ vec3 detailSlope(vec3 N, vec3 worldNormal, bool flip, vec3 dwx, vec3 dwy, vec2 d
     return slope;
 #elif defined(LIT_LAYERED)
     // A layered surface (#393): world-mapped by the base layer's tile, triplanar as its layers.
-    float per = scale * layeredTiles.x;
+    float per = scale * layeredLayers[0].x;
     vec3 n = vNormal * inversesqrt(max(dot(vNormal, vNormal), 1e-20));
     vec3 projections = pow(abs(n), vec3(layeredProjection.x));
     projections /= max(projections.x + projections.y + projections.z, 1e-20);

@@ -245,14 +245,23 @@ pub enum CoarserLevel {
 pub(crate) mod streams {
     pub const POSITIONS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x3];
     pub const NORMALS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![1 => Float32x3];
-    /// A mesh with a second UV set's surface stream: uv, tangent, colour and wind weights.
-    pub const SURFACE_UV1: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+    /// A mesh with a second UV set's and a second surface mask's surface stream: uv, tangent,
+    /// colour and wind weights (or the first surface mask).
+    pub const SURFACE_UV1_MASK1: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
         2 => Float32x2, 3 => Float32x4, 4 => Float32x4, 7 => Unorm8x4
     ];
-    /// Those and location 8 over the uv's bytes, for meshes without a second UV set.
-    pub const SURFACE: [wgpu::VertexAttribute; 5] = with_uv1_alias(SURFACE_UV1);
+    /// Those and location 9 over the wind weights' bytes, for meshes without a second surface
+    /// mask (#549; `lit.wgsl`'s `SURFACE_MASK_1` is off for them, so it reads as zero).
+    pub const SURFACE_UV1: [wgpu::VertexAttribute; 5] = with_alias(SURFACE_UV1_MASK1, 9, 7);
+    /// [`SURFACE_UV1_MASK1`] and location 8 over the uv's bytes, for meshes without a second UV
+    /// set.
+    pub const SURFACE_MASK1: [wgpu::VertexAttribute; 5] = with_alias(SURFACE_UV1_MASK1, 8, 2);
+    /// Both aliases: meshes with neither.
+    pub const SURFACE: [wgpu::VertexAttribute; 6] = with_alias(SURFACE_UV1, 8, 2);
     /// `TEXCOORD_1` (#337), in a stream of its own.
     pub const UV1: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![8 => Float32x2];
+    /// `_SURFACE_MASK_1` (#549), in a stream of its own.
+    pub const MASK1: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![9 => Unorm8x4];
     pub const SKIN: [wgpu::VertexAttribute; 2] =
         wgpu::vertex_attr_array![5 => Uint16x4, 6 => Float32x4];
     /// Compact vertices (`crate::compact`): quantized positions, the normal and colour in one
@@ -261,22 +270,35 @@ pub(crate) mod streams {
         wgpu::vertex_attr_array![0 => Unorm16x4];
     pub const COMPACT_NORMALS: [wgpu::VertexAttribute; 2] =
         wgpu::vertex_attr_array![1 => Snorm8x4, 4 => Unorm8x4];
-    pub const CONSTANT_SURFACE: [wgpu::VertexAttribute; 4] =
-        with_uv1_alias(wgpu::vertex_attr_array![2 => Float32x2, 3 => Float32x4, 7 => Unorm8x4]);
+    pub const CONSTANT_SURFACE: [wgpu::VertexAttribute; 5] = with_alias(
+        with_alias::<3, 4>(
+            wgpu::vertex_attr_array![2 => Float32x2, 3 => Float32x4, 7 => Unorm8x4],
+            8,
+            2,
+        ),
+        9,
+        7,
+    );
     /// The constant buffer [`CONSTANT_SURFACE`] reads: all zeros.
     pub const CONSTANT_SURFACE_BYTES: usize = 28;
     // It ends with the wind weights' four bytes.
     const _: () = assert!(CONSTANT_SURFACE[2].offset + 4 == CONSTANT_SURFACE_BYTES as u64);
 
-    /// `attributes` (location 2 the first, at offset 0) and location 8 reading the same bytes:
-    /// vertex attributes may overlap within a stream.
-    const fn with_uv1_alias<const N: usize, const M: usize>(
+    /// `attributes` and location `location` reading the bytes of the one at `source`: vertex
+    /// attributes may overlap within a stream.
+    const fn with_alias<const N: usize, const M: usize>(
         attributes: [wgpu::VertexAttribute; N],
+        location: u32,
+        source: u32,
     ) -> [wgpu::VertexAttribute; M] {
-        assert!(M == N + 1 && attributes[0].shader_location == 2 && attributes[0].offset == 0);
+        assert!(M == N + 1);
+        let mut i = 0;
+        while attributes[i].shader_location != source {
+            i += 1;
+        }
         let mut out = [wgpu::VertexAttribute {
-            shader_location: 8,
-            ..attributes[0]
+            shader_location: location,
+            ..attributes[i]
         }; M];
         let mut i = 0;
         while i < N {
@@ -376,6 +398,13 @@ pub(crate) const MATERIAL_TEXTURES: usize = 9;
 /// already reads the scene's depth, colour and reflections, and a stage holds at most 16
 /// sampled textures.
 pub(crate) const WATER_MATERIAL_TEXTURES: usize = 6;
+/// The slots a layered surface's texture arrays take (#549): the emissive's and the depth
+/// map's, which a layered material does not read. They are 2D array bindings for every
+/// material; a plain texture binds as an array of one layer, read at layer 0. The stage's 16
+/// sampled textures are full, so the arrays take slots rather than add bindings.
+pub(crate) const LAYER_COLOR_SLOT: usize = 1;
+pub(crate) const LAYER_NORMAL_SLOT: usize = 8;
+pub(crate) const ARRAY_SLOTS: [usize; 2] = [LAYER_COLOR_SLOT, LAYER_NORMAL_SLOT];
 
 /// `MaterialUniform::uv_channels` (mirrored in `lit.wgsl`'s `uv_of`): bit `i` set when texture
 /// slot `i` (in [`MATERIAL_TEXTURES`]' order) holds a texture read at [`UvChannel::Uv1`] (#337).
@@ -568,18 +597,17 @@ struct MaterialUniform {
     /// layout, the depth range (m; zero without a normal map, which holds the depth).
     impostor: Vec4,
     impostor_grid: Vec4,
-    /// The [`LayeredSurface`](crate::layered::LayeredSurface) (#393; zero without,
-    /// `crate::layered::uniform`): the mode bits and mask channels; per layer 1 / metres per
-    /// tile, roughness and normal strength; per overlay its cover (threshold start and width,
-    /// amount), its slope and aspect terms and its aspect direction; the cavity colour and
-    /// strength; the triplanar sharpness and skip.
+    /// The [`LayeredSurface`](crate::layered::LayeredSurface) (#393, #549; zero without,
+    /// `crate::layered::uniform`): the mode bits, mask channels, cover terms and aliases; per
+    /// layer 1 / metres per tile, roughness and normal strength, and its array layers; per
+    /// overlay its cover (threshold start and width, amount), its slope and aspect terms and its
+    /// aspect direction; the cavity colour and strength; the triplanar sharpness and skip.
     layered_mode: [u32; 4],
-    layered_tiles: Vec4,
-    layered_roughness: Vec4,
-    layered_normal: Vec4,
-    layered_cover: [Vec4; 3],
-    layered_terms: [Vec4; 3],
-    layered_aspect: [Vec4; 3],
+    layered_layers: [Vec4; crate::layered::MAX_LAYERS],
+    layered_index: [[u32; 4]; 2],
+    layered_cover: [Vec4; crate::layered::MAX_OVERLAYS],
+    layered_terms: [Vec4; crate::layered::MAX_OVERLAYS],
+    layered_aspect: [Vec4; crate::layered::MAX_OVERLAYS],
     layered_cavity: Vec4,
     layered_projection: Vec4,
 }
@@ -613,7 +641,7 @@ impl GpuMesh {
 
     /// The vertex streams it is drawn from.
     pub(crate) fn vertex_kind(&self) -> VertexKind {
-        VertexKind::of(self.skinned, self.compact.is_some(), self.uv1)
+        VertexKind::of(self.skinned, self.compact.is_some(), self.uv1, self.mask1)
     }
 }
 
@@ -624,6 +652,8 @@ pub(crate) struct GpuMesh {
     pub skinned: bool,
     /// Whether it has a second UV set's stream (#337).
     pub uv1: bool,
+    /// Whether it has a second surface mask's stream (#549).
+    pub mask1: bool,
     pub vertex_count: u32,
     pub index_count: u32,
     /// The indices it takes in the pool: `index_count` but for a cluster mesh, whose every
@@ -652,7 +682,13 @@ struct TextureImage {
     /// Unique per upload (a [`World`] tick; 0 for the white fallback).
     serial: u64,
     texture: wgpu::Texture,
+    /// A 2D view (a texture array's first layer).
     view: wgpu::TextureView,
+    /// A 2D array view of all its layers (one for a plain texture), for the slots that hold a
+    /// layered surface's arrays (#549, [`LAYER_COLOR_SLOT`], [`LAYER_NORMAL_SLOT`]).
+    array_view: wgpu::TextureView,
+    /// Its array layers: 1 but for [`World::add_texture_array`]'s.
+    layers: u32,
     /// What it was uploaded with, for [`World::set_texture_anisotropy`].
     desc: Sampler,
 }
@@ -937,6 +973,7 @@ impl World {
                 sampler: Default::default(),
             },
             1,
+            1,
             0,
         );
         Self {
@@ -1121,6 +1158,7 @@ impl World {
             && old.pool_indices as usize == mesh.indices.len()
             && old.skinned == streams.skin.is_some()
             && old.uv1 == !mesh.uvs_1.is_empty()
+            && old.mask1 == !mesh.surface_mask_1.is_empty()
             && old.compact.is_none();
         if !in_place || old.index_count != old.pool_indices {
             self.grass.scatter.draw_revision += 1;
@@ -1193,12 +1231,13 @@ impl World {
         self.work.upload_bytes += streams.bytes(mesh);
         let (vertices, indices) = (mesh.positions.len() as u32, mesh.indices.len() as u32);
         let (skinned, uv1) = (streams.skin.is_some(), !mesh.uvs_1.is_empty());
+        let mask1 = !mesh.surface_mask_1.is_empty();
         let at = self.mesh_pool.place(
             &self.device,
             &self.queue,
             vertices,
             indices,
-            VertexKind::of(skinned, false, uv1),
+            VertexKind::of(skinned, false, uv1, mask1),
             false,
         );
         streams.write(&self.mesh_pool, &self.queue, at, mesh);
@@ -1206,6 +1245,7 @@ impl World {
             at,
             skinned,
             uv1,
+            mask1,
             vertex_count: vertices,
             index_count: indices,
             pool_indices: indices,
@@ -1252,6 +1292,7 @@ impl World {
             at,
             skinned: false,
             uv1: false,
+            mask1: false,
             vertex_count: vertices,
             index_count: indices,
             pool_indices: indices,
@@ -1429,12 +1470,79 @@ impl World {
 
     /// Uploads a texture with all its mip levels.
     pub fn add_texture(&mut self, texture: &TextureData) -> TextureId {
+        self.insert_texture(texture, 1)
+    }
+
+    /// Uploads a 2D texture array of `layers`, in order, with all their mip levels: a layered
+    /// surface's colours or normal maps ([`LayerLibrary`](crate::layered::LayerLibrary), #549).
+    /// Every layer has the same size, format, mip count and sampler (the library's colours one
+    /// sRGB size, its normal maps another). Bound where a material takes a plain texture, it
+    /// reads its first layer.
+    ///
+    /// # Panics
+    ///
+    /// If `layers` is empty, more than the device's `max_texture_array_layers`, or the layers
+    /// differ in size, format, mip levels or sampler.
+    pub fn add_texture_array(&mut self, layers: &[TextureData]) -> TextureId {
+        let first = layers
+            .first()
+            .expect("a texture array of at least one layer");
+        let max = self.device.limits().max_texture_array_layers;
+        assert!(
+            layers.len() as u64 <= u64::from(max),
+            "{} layers, more than the device's {max}",
+            layers.len()
+        );
+        for (i, l) in layers.iter().enumerate() {
+            assert!(
+                (l.width, l.height, l.format, l.levels.len(), l.sampler)
+                    == (
+                        first.width,
+                        first.height,
+                        first.format,
+                        first.levels.len(),
+                        first.sampler
+                    )
+                    && l.levels
+                        .iter()
+                        .zip(&first.levels)
+                        .all(|(a, b)| a.len() == b.len()),
+                "texture array layer {i} ({}×{} {:?}, {} levels) differs from layer 0 ({}×{} {:?}, \
+                 {} levels): a texture array has one size, format, mip count and sampler",
+                l.width,
+                l.height,
+                l.format,
+                l.levels.len(),
+                first.width,
+                first.height,
+                first.format,
+                first.levels.len(),
+            );
+        }
+        let levels = (0..first.levels.len())
+            .map(|mip| {
+                layers
+                    .iter()
+                    .flat_map(|l| &l.levels[mip])
+                    .copied()
+                    .collect()
+            })
+            .collect();
+        let packed = TextureData {
+            levels,
+            ..first.clone()
+        };
+        self.insert_texture(&packed, layers.len() as u32)
+    }
+
+    fn insert_texture(&mut self, texture: &TextureData, layers: u32) -> TextureId {
         let serial = self.next_tick();
         let (gpu, bytes) = upload_texture(
             &self.device,
             &self.queue,
             &self.particle_layout,
             texture,
+            layers,
             self.texture_anisotropy,
             serial,
         );
@@ -1923,6 +2031,11 @@ impl World {
         self.meshes.values().any(|m| m.uv1)
     }
 
+    /// Whether any mesh has a second surface mask (#549).
+    pub(crate) fn has_mask1(&self) -> bool {
+        self.meshes.values().any(|m| m.mask1)
+    }
+
     /// Whether any mesh is skinned, whether any retained instance mirrors it (a negative
     /// determinant), and whether any retained instance fades (#277), for `Warmup::of`.
     pub(crate) fn skinned_mirrored_and_fading(&self) -> (bool, bool, bool) {
@@ -1953,9 +2066,14 @@ impl World {
             MATERIAL_TEXTURES
         };
         for (i, t) in textures[..slots].iter().enumerate() {
+            let view = if ARRAY_SLOTS.contains(&i) {
+                &t.image.array_view
+            } else {
+                &t.image.view
+            };
             entries.push(wgpu::BindGroupEntry {
                 binding: 1 + 2 * i as u32,
-                resource: wgpu::BindingResource::TextureView(&t.image.view),
+                resource: wgpu::BindingResource::TextureView(view),
             });
             entries.push(wgpu::BindGroupEntry {
                 binding: 2 + 2 * i as u32,
@@ -2032,33 +2150,51 @@ impl World {
                 .expect("material uses a removed texture"),
             None => &self.white.bound,
         };
-        // A layered surface (#393): its layers' textures take the slots, the detail normal the
-        // third overlay's normal map's. Not on an impostor (#388), whose atlas needs them.
+        // A layered surface (#393, #549): its library's arrays take the emissive's and the depth
+        // map's slots, a second mask texture the occlusion's; its detail normal and the surface
+        // mask keep theirs. Not on an impostor (#388), whose atlas needs them.
         let layered = m
             .layered
             .as_ref()
             .filter(|_| water.is_none() && m.impostor.is_none());
-        let layered_detail = m.detail_normal.filter(|d| d.strength > 0.0);
         let textures = if let Some(l) = layered {
             f |= flags::LAYERED;
-            let [_, o1, o2, o3] = l.layer_refs();
-            let third_normal = match layered_detail {
-                Some(d) => {
-                    f |= flags::DETAIL_NORMAL;
-                    Some(d.texture)
+            let colors = gpu_texture(Some(l.library.colors));
+            let normals = gpu_texture(l.library.normals);
+            for (k, layer) in l.layer_refs().iter().enumerate() {
+                let Some(layer) = layer else { continue };
+                assert!(
+                    layer.color < colors.image.layers,
+                    "layer {k}'s colour is layer {} of a colour array of {}",
+                    layer.color,
+                    colors.image.layers
+                );
+                if let (Some(n), Some(_)) = (layer.normal, l.library.normals) {
+                    assert!(
+                        n < normals.image.layers,
+                        "layer {k}'s normal map is layer {n} of a normal array of {}",
+                        normals.image.layers
+                    );
                 }
-                None => o3.and_then(|l| l.normal),
+            }
+            let detail = m.detail_normal.filter(|d| d.strength > 0.0);
+            if detail.is_some() {
+                f |= flags::DETAIL_NORMAL;
+            }
+            let second_mask = match l.masks {
+                crate::layered::LayerMasks::Texture { second } => second,
+                crate::layered::LayerMasks::Attribute => None,
             };
             [
-                gpu_texture(Some(l.base.color)),
-                gpu_texture(o1.map(|l| l.color)),
-                gpu_texture(o1.and_then(|l| l.normal)),
-                gpu_texture(o2.map(|l| l.color)),
-                gpu_texture(l.base.normal),
-                gpu_texture(o2.and_then(|l| l.normal)),
-                gpu_texture(third_normal),
+                &self.white.bound,
+                colors,
+                &self.white.bound,
+                gpu_texture(second_mask),
+                &self.white.bound,
+                &self.white.bound,
+                gpu_texture(detail.map(|d| d.texture)),
                 gpu_texture(m.surface_mask_texture),
-                gpu_texture(o3.map(|l| l.color)),
+                normals,
             ]
         } else {
             let mut slot = |texture: Option<TextureId>, flag: u32| {
@@ -2216,9 +2352,7 @@ impl World {
         if volume.is_some() {
             f |= flags::FOLIAGE_VOLUME;
         }
-        let layered_uniform = layered.map_or_else(Default::default, |l| {
-            crate::layered::uniform(l, layered_detail.is_none())
-        });
+        let layered_uniform = layered.map_or_else(Default::default, crate::layered::uniform);
         let uniform = MaterialUniform {
             base_color: m.base_color,
             emissive: m.emissive.extend(1.0),
@@ -2382,9 +2516,8 @@ impl World {
                 )
             }),
             layered_mode: layered_uniform.mode,
-            layered_tiles: layered_uniform.tiles,
-            layered_roughness: layered_uniform.roughness,
-            layered_normal: layered_uniform.normal_strength,
+            layered_layers: layered_uniform.layers,
+            layered_index: layered_uniform.index,
             layered_cover: layered_uniform.cover,
             layered_terms: layered_uniform.terms,
             layered_aspect: layered_uniform.aspect,
@@ -2395,20 +2528,27 @@ impl World {
     }
 }
 
+/// Uploads `t` as a texture of `layers` array layers: each of its levels holds every layer's
+/// texels, layer after layer.
 fn upload_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     particle_layout: &wgpu::BindGroupLayout,
     t: &TextureData,
+    layers: u32,
     level: u16,
     serial: u64,
 ) -> (GpuTexture, u64) {
     let descriptor = wgpu::TextureDescriptor {
-        label: Some("material texture"),
+        label: Some(if layers == 1 {
+            "material texture"
+        } else {
+            "material texture array"
+        }),
         size: wgpu::Extent3d {
             width: t.width,
             height: t.height,
-            depth_or_array_layers: 1,
+            depth_or_array_layers: layers,
         },
         mip_level_count: t.levels.len() as u32,
         sample_count: 1,
@@ -2418,7 +2558,15 @@ fn upload_texture(
         view_formats: &[],
     };
     let (texture, bytes) = crate::upload::texture_levels(device, queue, &descriptor, &t.levels);
-    let view = texture.create_view(&Default::default());
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        array_layer_count: Some(1),
+        ..Default::default()
+    });
+    let array_view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
     let anisotropy = t.sampler.anisotropy(level);
     let sampler = device.create_sampler(&t.sampler.descriptor(level));
     let particle = particle_group(device, particle_layout, &view, &sampler);
@@ -2429,6 +2577,8 @@ fn upload_texture(
                 serial,
                 texture,
                 view,
+                array_view,
+                layers,
                 desc: t.sampler,
             }),
             anisotropy,
@@ -2480,6 +2630,7 @@ impl Streams {
                 surface: Some(bytemuck::cast_slice(&self.surface)),
                 skin: self.skin.as_deref().map(bytemuck::cast_slice),
                 uv1: Some(bytemuck::cast_slice(&mesh.uvs_1)),
+                mask1: Some(bytemuck::cast_slice(&mesh.surface_mask_1)),
             },
         );
         pool.write_indices(queue, at, &mesh.indices);
@@ -2492,6 +2643,7 @@ impl Streams {
             + size_of_val(self.surface.as_slice())
             + self.skin.as_deref().map_or(0, size_of_val)
             + size_of_val(mesh.uvs_1.as_slice())
+            + size_of_val(mesh.surface_mask_1.as_slice())
             + size_of_val(mesh.indices.as_slice())) as u64
     }
 
@@ -2505,6 +2657,7 @@ impl Streams {
             ("colors", mesh.colors.len()),
             ("wind", mesh.wind.len()),
             ("surface_mask", mesh.surface_mask.len()),
+            ("surface_mask_1", mesh.surface_mask_1.len()),
             ("joints", mesh.joints.len()),
         ] {
             assert!(

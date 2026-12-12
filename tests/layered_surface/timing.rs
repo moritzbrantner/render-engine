@@ -7,7 +7,7 @@ fn time_layer_samples() {
     let gpu = Headless::new().unwrap();
     let mut world = World::new(gpu.renderer());
     let lib = library(&mut world);
-    let base = LayeredSurface::new(lib.limestone);
+    let base = LayeredSurface::new(lib.library, lib.limestone);
     let mut sparse = base;
     let mut full = limestone(&lib, WEATHERING[1]);
     let cover = &mut full.overlays[2].as_mut().unwrap().cover;
@@ -21,9 +21,10 @@ fn time_layer_samples() {
         softness: 0.2,
     });
     sparse.overlays[2] = full.overlays[2];
-    let colors = lib.colors.map(|c| Vec3::from_array(c.map(srgb_to_linear)));
-    let colors = [colors[0], colors[1], colors[2], colors[1]];
-    let masks: Vec<_> = masks().into_iter().map(unit).collect();
+    let c = linear(&lib.colors);
+    // In the shares' order: the grass overlay is the moss.
+    let colors = [c[0], c[1], c[2], c[1]];
+    let masks: Vec<_> = masks().into_iter().map(first).collect();
     let normal = Vec3::new(0.6, 0.8, 0.0);
     for (slots, surface) in [(0, base), (4, sparse), (7, full)] {
         let mut times = Vec::new();
@@ -35,7 +36,7 @@ fn time_layer_samples() {
                 for &m in &masks {
                     sum += black_box(&surface)
                         .shares(black_box(m), normal)
-                        .color(colors, CAVITY);
+                        .color(&colors, CAVITY);
                 }
             }
             if batch >= 2 {
@@ -59,9 +60,9 @@ fn time_layer_material_update() {
     let mut world = World::new(gpu.renderer());
     let lib = library(&mut world);
     let full = limestone(&lib, WEATHERING[1]);
-    let base = LayeredSurface::new(lib.limestone);
+    let base = LayeredSurface::new(lib.library, lib.limestone);
     let sparse = LayeredSurface {
-        overlays: [None, None, full.overlays[2]],
+        overlays: overlays([None, None, full.overlays[2]]),
         ..base
     };
     for (slots, surface) in [(0, base), (4, sparse), (7, full)] {
