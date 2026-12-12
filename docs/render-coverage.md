@@ -132,6 +132,15 @@ Run `cargo run --release --example retained_instances` and
 `cargo run --release --example emitter_cost -- --saturated` to repeat the workloads. The corresponding Bevy/Hanabi oracle workloads
 are `many_instances`, `particles_fountain` and `particles_100k`.
 
+### Dynamic resolution decisions
+
+`render-scale-decisions` feeds the controller 16, 256 and 4,096 frame times. It observes
+calls to scale quantization at the upper and lower bounds, in the dead band and during
+alternating scale changes. For CPU timings, run
+`cargo test --release --locked --test render_scale time_render_scale_controller -- --exact --ignored --nocapture`.
+The benchmark uses the default smoothing and cooldown with steady and changing load.
+The live timer test in the same suite drives the controller with GPU readbacks.
+
 ### WebGL particle replacement
 
 On an already drawn emitter, `webgl-particle-feed` counts free-stack writes and bytes

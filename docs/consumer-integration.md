@@ -982,8 +982,10 @@ game wires up:
     dead band.
   - **Pacing:** it averages `smoothing_frames` (15) frames and waits `cooldown_frames` (30) after
     each change.
-  - **Steps:** scales are multiples of `step` (0.05). It drops as far as the time asks (cost
-    follows the square of the scale) but rises at most `max_rise` (0.1) at a time.
+  - **Steps:** the controller rounds candidate scales down in increments of `step` (0.05).
+    Configured bounds can fall between steps. A fast frame can raise the scale by up to
+    `max_rise` (0.1) or hold it. A slow frame can drop as far as the measured time asks
+    (cost follows the square of the scale).
   - **Overrides:** `set_fixed(Some(s))` holds a scale and `None` releases it. `reset()` forgets
     the average, which a game calls after a resize or a device pixel ratio change.
 - **`GpuFrameTimer`.** It gives the live GPU time of rendered frames from timestamp queries, read
