@@ -464,3 +464,43 @@ mod per_instance {
         }
     }
 }
+
+/// CPU cost of the public fit and retained-slice checks without a GPU or a counting allocator.
+#[test]
+#[ignore = "release CPU benchmark"]
+fn time_cascade_projection() {
+    use render_engine::renderer::{Cascade, look_at};
+    use std::{hint::black_box, time::Instant};
+
+    let view = look_at(EYE, EYE + Vec3::new(0.0, -6.0, -20.0)).inverse();
+    let sun = Vec3::new(0.5, -1.0, -0.3);
+    let far = 50.0;
+    let fov = 0.9;
+    let aspect = 1.5;
+    let kept = Cascade::fit_with_margin(0.1, far, 2048, sun, fov, aspect, view, STAGGER_MARGIN);
+    assert!(kept.holds_slice(0.1, far, 2048, fov, aspect, view, 8.0));
+    for fitting in [true, false] {
+        let mut times = [0.0; 11];
+        for time in &mut times {
+            let start = Instant::now();
+            for _ in 0..8192 {
+                if fitting {
+                    black_box(Cascade::fit(
+                        0.1,
+                        far,
+                        2048,
+                        black_box(sun),
+                        fov,
+                        aspect,
+                        black_box(view),
+                    ));
+                } else {
+                    black_box(kept.holds_slice(0.1, far, 2048, fov, aspect, black_box(view), 8.0));
+                }
+            }
+            *time = start.elapsed().as_secs_f64() * 1e9 / 8192.0;
+        }
+        times.sort_by(f64::total_cmp);
+        println!("fit={fitting} ns={:.2}", times[5]);
+    }
+}

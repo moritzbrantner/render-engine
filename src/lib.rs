@@ -77,3 +77,7 @@ mod upload;
 pub mod virtual_geometry;
 pub mod wind;
 pub mod world;
+
+#[cfg(test)]
+#[path = "../tests/work/evidence.rs"]
+mod work_evidence;

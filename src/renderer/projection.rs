@@ -42,9 +42,9 @@ pub struct Cascade {
 }
 
 /// The eight view-space corners of the camera frustum slice `near..far`, near ones first.
-fn slice_corners(near: f32, far: f32, fov_y: f32, aspect: f32) -> [Vec3; 8] {
+fn slice_corners(near: f32, far: f32, fov_y: f32, aspect: f32) -> [[Vec3; 4]; 2] {
     let t = (fov_y * 0.5).tan();
-    let corners = [-near, -far].map(|z| {
+    [-near, -far].map(|z| {
         let a = z.abs() * t;
         [
             Vec3::new(a * aspect, -a, z),
@@ -52,8 +52,7 @@ fn slice_corners(near: f32, far: f32, fov_y: f32, aspect: f32) -> [Vec3; 8] {
             Vec3::new(-a * aspect, a, z),
             Vec3::new(-a * aspect, -a, z),
         ]
-    });
-    [corners[0], corners[1]].concat().try_into().unwrap()
+    })
 }
 
 impl Cascade {
@@ -96,12 +95,15 @@ impl Cascade {
     ) -> bool {
         let xy = 1.0 - 2.0 * margin_texels / map_size as f32;
         let z = margin_texels * self.texel_size / self.depth_range;
-        slice_corners(near, far, fov_y, aspect).iter().all(|c| {
-            let p = self
-                .clip_from_world
-                .project_point3(world_from_view.transform_point3(*c));
-            p.x.abs() <= xy && p.y.abs() <= xy && p.z >= z && p.z <= 1.0 - z
-        })
+        slice_corners(near, far, fov_y, aspect)
+            .as_flattened()
+            .iter()
+            .all(|c| {
+                let p = self
+                    .clip_from_world
+                    .project_point3(world_from_view.transform_point3(*c));
+                p.x.abs() <= xy && p.y.abs() <= xy && p.z >= z && p.z <= 1.0 - z
+            })
     }
 
     /// [`Cascade::fit`], widened on every side by `margin_proportion` of its diameter, rounded
@@ -122,9 +124,10 @@ impl Cascade {
         let world_from_light = Mat4::from_mat3(looking_to(sun_direction, Vec3::Y));
         let light_from_view = world_from_light.transpose() * world_from_view;
 
-        let corners = slice_corners(near, far, fov_y, aspect);
+        let planes = slice_corners(near, far, fov_y, aspect);
+        let corners = planes.as_flattened();
         let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        for c in corners {
+        for &c in corners {
             let p = light_from_view.transform_point3(c);
             min = min.min(p);
             max = max.max(p);
@@ -220,6 +223,29 @@ mod tests {
         assert!((down.determinant() - 1.0).abs() < 1e-4);
         // No direction at all looks along −z, as Bevy does.
         assert_eq!(looking_to(Vec3::ZERO, Vec3::Y), Mat3::IDENTITY);
+    }
+
+    #[test]
+    fn cascade_bounds_honor_single_slice_and_overlapping_geometric_splits() {
+        use crate::scene::SunShadows;
+        let settings = SunShadows {
+            min_distance: 0.5,
+            first_cascade_far_bound: 4.0,
+            max_distance: 256.0,
+            overlap_proportion: 0.25,
+            ..SunShadows::default()
+        };
+        assert_eq!(settings.far_bounds(), [4.0, 16.0, 64.0, 256.0]);
+        assert_eq!(
+            settings.cascade_ranges(),
+            [(0.5, 4.0), (3.0, 16.0), (12.0, 64.0), (48.0, 256.0)]
+        );
+        let single = SunShadows {
+            num_cascades: 1,
+            ..settings
+        };
+        assert_eq!(single.far_bounds(), [256.0]);
+        assert_eq!(single.cascade_ranges(), [(0.5, 256.0)]);
     }
 
     #[test]
