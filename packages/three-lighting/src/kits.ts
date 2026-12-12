@@ -264,15 +264,29 @@ export class Kit {
 
   /** `key` and every `<key>-<n>` the kit ships: the individuals of its species, in order. */
   individuals(key: string): string[] {
-    return this.keys()
-      .map((k) => {
-        if (k === key) return [1, k] as [number, string];
-        const rest = k.startsWith(`${key}-`) ? k.slice(key.length + 1) : null;
-        return rest !== null && /^\d+$/.test(rest) ? ([Number(rest), k] as [number, string]) : null;
-      })
-      .filter(Boolean as unknown as (e: [number, string] | null) => e is [number, string])
-      .sort((a, b) => a[0] - b[0])
-      .map(([, k]) => k);
+    const prefix = key + '-';
+    const individuals: [number, string][] = [];
+    for (const candidate of this.entries.keys()) {
+      if (candidate === key) {
+        individuals.push([1, candidate]);
+      } else if (candidate.startsWith(prefix)) {
+        const suffix = candidate.slice(prefix.length);
+        if (/^\d+$/.test(suffix)) {
+          individuals.push([Number(suffix), candidate]);
+        }
+      }
+    }
+    // Equal numeric suffixes (e.g. -2 and -02) used to inherit keys() order.
+    individuals.sort(([a, first], [b, second]) => {
+      if (a !== b) {
+        return a - b;
+      }
+      if (first === second) {
+        return 0;
+      }
+      return first < second ? -1 : 1;
+    });
+    return individuals.map(([, individual]) => individual);
   }
 
   /** The descriptor's species (entries' `kind`), each with its keys, individual 1 first. */
