@@ -2689,6 +2689,15 @@ fn impostor_frame_direction(frame: vec2<f32>) -> vec3<f32> {
     return normalize(d);
 }
 
+// The baker fixes the right axis to +X at either pole.
+fn impostor_frame_right(view: vec3<f32>) -> vec3<f32> {
+    let right = vec3(view.z, 0.0, -view.x);
+    if (dot(right, right) < 1e-18) {
+        return vec3(1.0, 0.0, 0.0);
+    }
+    return normalize(right);
+}
+
 // Where `view` lies on the grid of frames (`OctahedralImpostor::grid`).
 fn impostor_grid(view: vec3<f32>) -> vec2<f32> {
     var d = view;
@@ -2832,7 +2841,7 @@ fn impostor_sample(index: u32, point: vec3<f32>, viewer: vec4<f32>, full: bool) 
     for (var k = 0u; k < 3u; k++) {
         let cell = blend.frames[k];
         let f = impostor_frame_direction(cell);
-        let right = normalize(cross(vec3(0.0, 1.0, 0.0), f));
+        let right = impostor_frame_right(f);
         let up = cross(f, right);
         var denom = dot(ray, f);
         denom = select(denom, -1e-4, abs(denom) < 1e-4);
@@ -2879,7 +2888,7 @@ fn impostor_shadow_coverage(index: u32, point: vec3<f32>, viewer: vec4<f32>) -> 
     }
     let cell = round(impostor_grid(view));
     let f = impostor_frame_direction(cell);
-    let right = normalize(cross(vec3(0.0, 1.0, 0.0), f));
+    let right = impostor_frame_right(f);
     let up = cross(f, right);
     var denom = dot(ray, f);
     denom = select(denom, -1e-4, abs(denom) < 1e-4);
@@ -3991,12 +4000,18 @@ fn mist_depth(i: u32, origin: vec3<f32>, dir: vec3<f32>, length: f32) -> f32 {
     var sum = 0.0;
     for (var j = 0u; j < steps; j++) {
         let inset = select(0.0, edge * (f32(j) + 0.5) / f32(steps), edge > 0.0);
-        let t = mist_slab(origin, dir, a.xyz + inset, b.xyz - inset, length);
-        if (t.y > t.x) {
-            let y0 = origin.y + dir.y * t.x - a.y;
-            let y1 = origin.y + dir.y * t.y - a.y;
-            sum += exponential_height_integral(c.x, y0, y1, t.y - t.x);
+        let lo = a.xyz + inset;
+        let hi = b.xyz - inset;
+        if (any(lo >= hi)) {
+            break;
         }
+        let t = mist_slab(origin, dir, lo, hi, length);
+        if (t.y <= t.x) {
+            break;
+        }
+        let y0 = origin.y + dir.y * t.x - a.y;
+        let y1 = origin.y + dir.y * t.y - a.y;
+        sum += exponential_height_integral(c.x, y0, y1, t.y - t.x);
     }
     return a.w * sum / f32(steps);
 }
@@ -4121,9 +4136,12 @@ fn height_fog_density(p: vec3<f32>) -> f32 {
             let lo = p - a.xyz;
             let hi = b.xyz - p;
             let inside = min(min(min(lo.x, lo.y), lo.z), min(min(hi.x, hi.y), hi.z));
-            var ramp = select(0.0, 1.0, inside > 0.0);
+            if (inside <= 0.0) {
+                continue;
+            }
+            var ramp = 1.0;
             if (c.y > 0.0) {
-                ramp = clamp(inside / c.y, 0.0, 1.0);
+                ramp = min(inside / c.y, 1.0);
             }
             d += a.w * ramp * exp(-c.x * (p.y - a.y));
         }

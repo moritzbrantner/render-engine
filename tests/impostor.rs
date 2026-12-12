@@ -158,7 +158,12 @@ fn bake(atlas: &OctahedralImpostor, shape: &Ellipsoid, texels: u32) -> [TextureD
     for row in 0..atlas.frames {
         for col in 0..atlas.frames {
             let view = atlas.frame_direction(UVec2::new(col, row));
-            let (right, up) = OctahedralImpostor::frame_axes(view);
+            let (right, up) = if view == Vec3::Y {
+                // asset-tooling's frame_basis at the pole, independent of the renderer.
+                (Vec3::X, Vec3::NEG_Z)
+            } else {
+                OctahedralImpostor::frame_axes(view)
+            };
             for j in 0..texels {
                 for i in 0..texels {
                     let s = (i as f32 + 0.5) / texels as f32;
@@ -444,59 +449,114 @@ fn an_impostor_draws_like_the_shape_it_was_baked_from() {
 }
 
 #[test]
+fn the_polar_frame_draws_the_baked_surface_from_above() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let mut viewport = Viewport::new(gpu.renderer(), SIZE, SIZE);
+    let shape = Ellipsoid::TEST;
+    let atlas = OctahedralImpostor::new(
+        ImpostorLayout::Octahedral,
+        15,
+        shape.center,
+        shape.radii.max_element() * 1.02,
+    );
+    let card = world.add_mesh(&atlas.card());
+    let mesh = world.add_mesh(&shape.mesh());
+    let impostor = impostor_material(&mut world, atlas, bake(&atlas, &shape, 64), true);
+    let plain = world.add_material(&StandardMaterial {
+        unlit: true,
+        ..Default::default()
+    });
+    // The polar frame dominates the blend. The small tilt keeps the camera basis well defined.
+    let s = scene_with_fov(
+        view(0.6, 1.565, 40.0, shape.center),
+        shape.center,
+        None,
+        10.0,
+    );
+    let frame = render(
+        &gpu,
+        &mut viewport,
+        &world,
+        &s,
+        &[instance(card, impostor, Mat4::IDENTITY)],
+    );
+    let reference = render(
+        &gpu,
+        &mut viewport,
+        &world,
+        &s,
+        &[instance(mesh, plain, Mat4::IDENTITY)],
+    );
+    let (overlap, difference) = compare(&frame, &reference);
+    assert!(
+        overlap > 0.92 && difference < 2.5,
+        "polar frame overlap {overlap}, colour difference {difference}"
+    );
+}
+
+#[test]
 fn an_impostor_casts_the_shadow_of_its_shape() {
     let gpu = Headless::new().expect("a wgpu adapter");
     let mut world = World::new(gpu.renderer());
     let shape = Ellipsoid::TEST;
     let radius = shape.radii.max_element() * 1.02;
-    let atlas = OctahedralImpostor::new(ImpostorLayout::HemiOctahedral, 16, shape.center, radius);
-    let card = world.add_mesh(&atlas.card());
-    let mesh = world.add_mesh(&shape.mesh());
-    let ground = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(30.0))));
-    let impostor = impostor_material(&mut world, atlas, bake(&atlas, &shape, 64), false);
-    let plain = world.add_material(&StandardMaterial::default());
-    // Looking down on the ground beside the shape, the shape itself out of view.
-    let s = scene(
-        Vec3::new(9.0, 12.0, 1.0),
-        Vec3::new(5.0, 0.0, 0.0),
-        Some(Vec3::new(1.0, -0.9, 0.2)),
-    );
-    let mut viewport = Viewport::new(gpu.renderer(), SIZE, SIZE);
-    let floor = instance(ground, plain, Mat4::IDENTITY);
-    let lit = render(&gpu, &mut viewport, &world, &s, &[floor]);
-    let a = render(
-        &gpu,
-        &mut viewport,
-        &world,
-        &s,
-        &[floor, instance(card, impostor, Mat4::IDENTITY)],
-    );
-    let b = render(
-        &gpu,
-        &mut viewport,
-        &world,
-        &s,
-        &[floor, instance(mesh, plain, Mat4::IDENTITY)],
-    );
-    let shadow = |img: &[u8]| -> Vec<bool> {
-        img.chunks(4)
-            .zip(lit.chunks(4))
-            .map(|(p, l)| u32::from(p[1]) + 20 < u32::from(l[1]))
-            .collect()
-    };
-    let (sa, sb) = (shadow(&a), shadow(&b));
-    let both = sa.iter().zip(&sb).filter(|(x, y)| **x && **y).count();
-    let either = sa.iter().zip(&sb).filter(|(x, y)| **x || **y).count();
-    let shaded = sb.iter().filter(|x| **x).count();
-    eprintln!(
-        "shadow pixels: mesh {shaded}, impostor {}, overlap {both} of {either}",
-        sa.iter().filter(|x| **x).count()
-    );
-    assert!(shaded > 200, "the shape casts a shadow in view: {shaded}");
-    assert!(
-        both as f32 > 0.85 * either as f32,
-        "the shadows overlap {both} of {either}"
-    );
+    let sunlight = Vec3::new(1.0, -0.9, 0.2).normalize();
+    let pole = Mat4::from_translation(shape.center)
+        * Mat4::from_quat(Quat::from_rotation_arc(Vec3::Y, -sunlight))
+        * Mat4::from_translation(-shape.center);
+    // Rotating the odd atlas about its centre makes the shadow view select the polar cell.
+    for (frames, model) in [(16, Mat4::IDENTITY), (15, pole)] {
+        let atlas =
+            OctahedralImpostor::new(ImpostorLayout::HemiOctahedral, frames, shape.center, radius);
+        let card = world.add_mesh(&atlas.card());
+        let mesh = world.add_mesh(&shape.mesh());
+        let ground = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(30.0))));
+        let impostor = impostor_material(&mut world, atlas, bake(&atlas, &shape, 64), false);
+        let plain = world.add_material(&StandardMaterial::default());
+        // Looking down on the ground beside the shape, the shape itself out of view.
+        let s = scene(
+            Vec3::new(9.0, 12.0, 1.0),
+            Vec3::new(5.0, 0.0, 0.0),
+            Some(sunlight),
+        );
+        let mut viewport = Viewport::new(gpu.renderer(), SIZE, SIZE);
+        let floor = instance(ground, plain, Mat4::IDENTITY);
+        let lit = render(&gpu, &mut viewport, &world, &s, &[floor]);
+        let a = render(
+            &gpu,
+            &mut viewport,
+            &world,
+            &s,
+            &[floor, instance(card, impostor, model)],
+        );
+        let b = render(
+            &gpu,
+            &mut viewport,
+            &world,
+            &s,
+            &[floor, instance(mesh, plain, model)],
+        );
+        let shadow = |img: &[u8]| -> Vec<bool> {
+            img.chunks(4)
+                .zip(lit.chunks(4))
+                .map(|(p, l)| u32::from(p[1]) + 20 < u32::from(l[1]))
+                .collect()
+        };
+        let (sa, sb) = (shadow(&a), shadow(&b));
+        let both = sa.iter().zip(&sb).filter(|(x, y)| **x && **y).count();
+        let either = sa.iter().zip(&sb).filter(|(x, y)| **x || **y).count();
+        let shaded = sb.iter().filter(|x| **x).count();
+        eprintln!(
+            "shadow pixels: mesh {shaded}, impostor {}, overlap {both} of {either}",
+            sa.iter().filter(|x| **x).count()
+        );
+        assert!(shaded > 200, "the shape casts a shadow in view: {shaded}");
+        assert!(
+            both as f32 > 0.85 * either as f32,
+            "the shadows overlap {both} of {either}"
+        );
+    }
 }
 
 #[test]
@@ -574,6 +634,38 @@ fn an_impostor_draws_under_every_anti_aliasing_and_ambient_occlusion() {
             assert!(overlap > 0.9 && difference < 8.0, "{overlap} {difference}");
         }
     }
+}
+
+/// Time the fragment projection on a textured impostor, including its sun shadow.
+#[test]
+#[ignore = "hardware GPU timing; run under scripts/gpu-timing.sh"]
+fn time_impostor_frame() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let mut viewport = Viewport::new(gpu.renderer(), 1024, 1024);
+    let shape = Ellipsoid::TEST;
+    let atlas = OctahedralImpostor::new(
+        ImpostorLayout::HemiOctahedral,
+        16,
+        shape.center,
+        shape.radii.max_element() * 1.02,
+    );
+    let card = world.add_mesh(&atlas.card());
+    let material = impostor_material(&mut world, atlas, bake(&atlas, &shape, 64), false);
+    let instances = [instance(card, material, Mat4::IDENTITY)];
+    let s = scene_with_fov(
+        view(0.4, 0.15, 40.0, shape.center),
+        shape.center,
+        Some(Vec3::new(1.0, -0.9, 0.2)),
+        10.0,
+    );
+    gpu.render(&mut viewport, &world, &s, &instances).unwrap();
+    let mut times = gpu
+        .gpu_frame_times(&mut viewport, &mut world, &s, &instances, 200, None)
+        .unwrap()
+        .total;
+    times.sort_by(f64::total_cmp);
+    println!("impostor GPU frame {:.6} ms", times[times.len() / 2]);
 }
 
 /// Bilinear, clamped to the edge, of an RGBA8 map (0–1).

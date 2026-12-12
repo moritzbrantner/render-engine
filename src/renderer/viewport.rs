@@ -1248,7 +1248,9 @@ impl Viewport {
     /// Timestamp queries [`Renderer::encode`] writes for this viewport's last prepared frame: a
     /// begin and an end per pass.
     pub fn timestamp_queries(&self) -> u32 {
-        2 * self.pass_labels().len() as u32
+        let mut count = 0;
+        self.visit_pass_groups(|labels, repetitions| count += labels.len() * repetitions);
+        2 * count as u32
     }
 
     /// One label per timed pass, in the order [`Renderer::encode`] writes their timestamps: the
@@ -1263,24 +1265,34 @@ impl Viewport {
     /// `taa sharpening` while temporal anti-aliasing is on (#356), the bloom's downsamples and
     /// upsamples (one span each) when bloom is on, tone mapping and the blit.
     pub fn pass_labels(&self) -> Vec<&'static str> {
+        let mut labels = Vec::with_capacity(self.timestamp_queries() as usize / 2);
+        self.visit_pass_groups(|group, repetitions| {
+            for _ in 0..repetitions {
+                labels.extend_from_slice(group);
+            }
+        });
+        labels
+    }
+
+    /// The ordered spans of a single frame, before expanding repeated shadow or reflection views.
+    fn visit_pass_groups(&self, mut group: impl FnMut(&[&'static str], usize)) {
         let sky_passes = self.sky.as_ref().map_or(0, |s| s.compute_passes()) as usize;
-        let mut labels = vec!["sky"; sky_passes];
+        group(&["sky"], sky_passes);
         if self.gpu_culling.is_some() {
-            labels.push("gpu culling");
+            group(&["gpu culling"], 1);
         }
         if self.gpu_cut.is_some() {
-            labels.push("gpu cut");
+            group(&["gpu cut"], 1);
         }
-        let grass = self.grass_active();
-        if grass {
-            labels.push("grass");
+        if self.grass_active() {
+            group(&["grass"], 1);
         }
-        labels.extend(self.shadow_passes.iter().map(|_| "shadow"));
+        group(&["shadow"], self.shadow_passes.len());
         if let Some(ssao) = &self.ssao {
-            labels.extend(ssao.pass_labels());
+            group(ssao.pass_labels(), 1);
         }
         if self.mist_grid.is_some() {
-            labels.push("mist grid");
+            group(&["mist grid"], 1);
         }
         if let Some(r) = &self.reflections {
             // With a sky, each plane's haze pass follows it (#272).
@@ -1289,40 +1301,39 @@ impl Viewport {
             } else {
                 &["water reflection"]
             };
-            labels.extend(r.planes.iter().flat_map(|_| per_plane.iter().copied()));
+            group(per_plane, r.planes.len());
         }
         if !self.split_main_pass() {
-            labels.push("lit");
+            group(&["lit"], 1);
         } else {
-            labels.push("lit opaque");
+            group(&["lit opaque"], 1);
             if self.sky.is_some() {
-                labels.push("render sky");
+                group(&["render sky"], 1);
             }
             if self.underwater.is_some() {
-                labels.push("underwater");
+                group(&["underwater"], 1);
             }
             if self.water.is_some() {
-                labels.push("water");
+                group(&["water"], 1);
             }
-            labels.push("lit transparent");
+            group(&["lit transparent"], 1);
         }
         if self.particles.soft() {
-            labels.push("particles");
+            group(&["particles"], 1);
         }
         if self.shafts.is_some() {
-            labels.extend(["light shafts", "light shafts composite"]);
+            group(&["light shafts", "light shafts composite"], 1);
         }
         if let Some(t) = &self.taa {
-            labels.push("taa");
+            group(&["taa"], 1);
             if t.passes() > 1 {
-                labels.push("taa sharpening");
+                group(&["taa sharpening"], 1);
             }
         }
         if self.bloom.is_some() {
-            labels.extend(["bloom downsample", "bloom upsample"]);
+            group(&["bloom downsample", "bloom upsample"], 1);
         }
-        labels.extend(["tonemap", "blit"]);
-        labels
+        group(&["tonemap", "blit"], 1);
     }
 
     /// What this viewport's per-frame state retains at the moment (high-water buffer sizes

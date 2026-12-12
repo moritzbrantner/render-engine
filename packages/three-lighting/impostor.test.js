@@ -13,7 +13,7 @@ const atlas = (layout, frames) => ({ layout, frames, center: [0.5, 6, -0.2], rad
 
 test('every frame lies at its own place on the grid', () => {
   for (const layout of ['hemi-octahedral', 'octahedral']) {
-    for (const frames of [4, 8, 16]) {
+    for (const frames of [4, 5, 8, 15, 16, 31, 32]) {
       const a = atlas(layout, frames);
       for (let col = 0; col < frames; col++) {
         for (let row = 0; row < frames; row++) {
@@ -64,6 +64,63 @@ test('a point projects where its frame shows it, and parallax lands on the surfa
   expect(Math.hypot(got[0] - want[0], got[1] - want[1])).toBeLessThan(1e-6);
 });
 
+test('odd atlas centres project with the baker’s polar right and up axes', () => {
+  for (const layout of ['hemi-octahedral', 'octahedral']) {
+    const a = { layout, frames: 5, center: [0, 0, 0], radius: 2 };
+    const f = impostorFrameDirection(a, 2, 2);
+    expect(f).toEqual([0, 1, 0]);
+    const [right, up] = impostorFrameAxes(f);
+    expect(right).toEqual([1, 0, 0]);
+    expect(up[2]).toBe(-1);
+    // One metre toward +X and +Z is the lower right quarter of the centre frame.
+    expect(impostorFrameUv(a, 2, 2, [1, 0, 1], 32)).toEqual([0.55, 0.55]);
+  }
+});
+
+test('each polar refinement reads the last hit’s UV', () => {
+  const a = { layout: 'octahedral', frames: 5, center: [0, 0, 0], radius: 2, depthRange: [-0.25, 0.75] };
+  let h = 0, reads = 0;
+  const check = (uv) => {
+    expect(uv[0]).toBeCloseTo((2.5 + (1 - 0.2 * (3 - h)) / 4) / 5, 10);
+    expect(uv[1]).toBeCloseTo((2.5 + (1 + 0.1 * (3 - h)) / 4) / 5, 10);
+  };
+  const finalUv = impostorParallaxUv(a, 2, 2, [1, 3, 1], [-0.2, -1, 0.1], 32, 4, (uv) => {
+    check(uv);
+    reads++;
+    const depth = uv[0] * uv[1];
+    h = -0.25 + depth;
+    return depth;
+  });
+  expect(reads).toBe(4);
+  check(finalUv);
+});
+
+test('a parallax ray prepares one frame and samples depth once per step', async () => {
+  const samples = [];
+  for (const frames of [4, 15, 32]) {
+    for (const steps of [0, 2, 16, 32]) {
+      let directions = 0, depthReads = 0;
+      const a = {
+        ...atlas('octahedral', frames),
+        get layout() { directions++; return 'octahedral'; },
+      };
+      const uv = impostorParallaxUv(a, 2, 1, [1, 7, 2], [0, -1, 0], 32, steps, (at) => {
+        depthReads++;
+        return 0.25 + at[0] * 0.5;
+      });
+      expect(uv.every(Number.isFinite)).toBe(true);
+      samples.push({ dimensions: { frames, projections: 1 + steps }, metrics: { frame_directions: directions, depth_reads: depthReads } });
+    }
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'impostor-parallax-js.jsonl'), samples.map(s => JSON.stringify(s)).join('\n'));
+  }
+  for (const { dimensions: { projections }, metrics } of samples) {
+    expect(metrics.frame_directions).toBe(1);
+    expect(metrics.depth_reads).toBe(projections - 1);
+  }
+});
+
 test('impostors cut out, read the layout and make a card over the sphere', () => {
   const map = { isTexture: true };
   const m = new LitMaterial({ impostor: atlas('hemi-octahedral', 16), baseColorTexture: map, normalMapTexture: map });
@@ -97,7 +154,7 @@ const page = String.raw`<!doctype html>
   import { Lighting, LitMaterial, loadToneMappingLuts, impostorBlend, impostorCard, impostorFrameAxes, impostorFrameDirection } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
-  window.run = () => {
+  window.run = (polar) => {
     const [W, H] = [128, 128];
     const renderer = new THREE.WebGLRenderer({ canvas: document.createElement('canvas'), antialias: false });
     const target = new THREE.WebGLRenderTarget(W, H, { type: THREE.UnsignedByteType, colorSpace: THREE.SRGBColorSpace, depthBuffer: true });
@@ -163,12 +220,12 @@ const page = String.raw`<!doctype html>
       const disc = b * b - a * c;
       return disc < 0 ? null : o.map((v, i) => v + d[i] * ((-b - Math.sqrt(disc)) / a));
     };
-    const imp = { layout: 'hemi-octahedral', frames: 16, center: E.c, radius: 2.4 * 1.02 };
-    const T = 32, S = imp.frames * T;
+    const imp = { layout: polar ? 'octahedral' : 'hemi-octahedral', frames: polar ? 15 : 16, center: E.c, radius: 2.4 * 1.02 };
+    const T = polar ? 64 : 32, S = imp.frames * T;
     const [aMap, nMap, dMap] = [new Uint8Array(S * S * 4), new Uint8Array(S * S * 4).fill(128), new Uint8Array(S * S * 4)];
     for (let row = 0; row < imp.frames; row++) for (let col = 0; col < imp.frames; col++) {
       const v = impostorFrameDirection(imp, col, row);
-      const [right, up] = impostorFrameAxes(v);
+      const [right, up] = v[1] === 1 ? [[1, 0, 0], [0, 0, -1]] : impostorFrameAxes(v);
       for (let j = 0; j < T; j++) for (let i = 0; i < T; i++) {
         const s = (i + 0.5) / T, t = (j + 0.5) / T;
         const plane = imp.center.map((c, k) => c + right[k] * (2 * s - 1) * imp.radius + up[k] * (1 - 2 * t) * imp.radius);
@@ -211,7 +268,7 @@ const page = String.raw`<!doctype html>
     for (const unlit of [true, false]) {
       const impostorMaterial = new LitMaterial({ impostor: imp, ...maps, perceptualRoughness: 1, unlit });
       const plain = new LitMaterial({ perceptualRoughness: 0.8, unlit });
-      for (const [yaw, pitch] of [[0.4, 0.15], [2.3, 0.6], [4.1, 1.0]]) {
+      for (const [yaw, pitch] of (polar ? [[0.6, 1.565]] : [[0.4, 0.15], [2.3, 0.6], [4.1, 1.0]])) {
         const eye = view(yaw, pitch, 40, E.c);
         const sun = unlit ? null : [-0.5, -0.8, -0.3];
         const a = frame([new THREE.Mesh(impostorCard(imp), impostorMaterial)], eye, E.c, { fov: 10, sun });
@@ -224,7 +281,18 @@ const page = String.raw`<!doctype html>
     const sunAside = [1, -0.9, 0.2];
     const shadowOf = (o) => frame(o ? [ground, o] : [ground], [9, 12, 1], [5, 0, 0], { sun: sunAside });
     const bare = shadowOf(null);
-    const castBy = (o) => { const img = shadowOf(o); const out = []; for (let i = 0; i < img.length; i += 4) out.push(img[i + 1] + 20 < bare[i + 1]); return out; };
+    const castBy = (o) => {
+      if (polar) {
+        const toSun = new THREE.Vector3(...sunAside).normalize().negate();
+        o.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), toSun);
+        const center = new THREE.Vector3(...E.c);
+        o.position.copy(center).sub(center.clone().applyQuaternion(o.quaternion));
+      }
+      const img = shadowOf(o);
+      const out = [];
+      for (let i = 0; i < img.length; i += 4) out.push(img[i + 1] + 20 < bare[i + 1]);
+      return out;
+    };
     const sa = castBy(new THREE.Mesh(impostorCard(imp), new LitMaterial({ impostor: imp, ...maps })));
     const sb = castBy(new THREE.Mesh(shapeMesh(), new LitMaterial()));
     let both = 0, either = 0, shaded = 0;
@@ -268,15 +336,18 @@ test.skipIf(!browser)('impostors blend their frames as the CPU does and draw and
   tab.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   await tab.goto(`http://127.0.0.1:${server.port}/`);
   await tab.waitForFunction(() => window.ready || null, null, { timeout: 60_000 });
-  const r = await tab.evaluate(() => window.run());
-  console.log(JSON.stringify(r));
-  expect(errors).toEqual([]);
-  expect(r.error).toBe(0);
-  for (const { got, expected } of r.blends) for (let c = 0; c < 3; c++) expect(Math.abs(got[c] - expected[c])).toBeLessThanOrEqual(2);
-  for (const s of r.shapes) {
-    expect(s.overlap).toBeGreaterThan(0.92);
-    expect(s.difference).toBeLessThan(4);
+  for (const polar of [false, true]) {
+    const r = await tab.evaluate(p => window.run(p), polar);
+    console.log(JSON.stringify(r));
+    expect(errors).toEqual([]);
+    expect(r.error).toBe(0);
+    for (const { got, expected } of r.blends) for (let c = 0; c < 3; c++) expect(Math.abs(got[c] - expected[c])).toBeLessThanOrEqual(2);
+    for (const s of r.shapes) {
+      expect(s.overlap).toBeGreaterThan(0.92);
+      expect(s.difference).toBeLessThan(4);
+    }
+    expect(r.shadow.shaded).toBeGreaterThan(200);
+    expect(r.shadow.both).toBeGreaterThan(0.85 * r.shadow.either);
   }
-  expect(r.shadow.shaded).toBeGreaterThan(200);
-  expect(r.shadow.both).toBeGreaterThan(0.85 * r.shadow.either);
+  await tab.close();
 }, 300_000);

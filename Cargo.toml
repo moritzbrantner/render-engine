@@ -66,4 +66,5 @@ naga = { version = "=30.0.2", features = ["wgsl-in", "glsl-out"] }
 # and scatter (worldgen#137, feature `synthetic`). Generation stays in worldgen (D7); followed by
 # branch.
 worldgen-core = { git = "https://github.com/moritzbrantner/worldgen", branch = "main", features = ["synthetic"] }
+# Observe allocations on the calling thread in the frame work contracts.
 allocation-counter = "=0.8.1"

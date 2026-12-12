@@ -9,12 +9,15 @@
 //! `cargo run --release --example foliage [-- --quality low|medium|high] [--wind | --height-fog |
 //! --shafts]` (one JSON line per profile): `--height-fog` (#279) compares the scene with the same
 //! scene in ground fog and mist, `--shafts` (#279) that fog without and with the profile's light
-//! shafts, `--wind` (#273) the still scene with the same scene in a breeze.
+//! shafts, `--wind` (#273) the still scene with the same scene in a breeze. `--fog-rays` times
+//! the CPU point-density and ray-transmittance references on the valley mist without a GPU.
+
+use std::{hint::black_box, time::Instant};
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
     headless::Headless,
-    height_fog::{HeightFog, MistShape, MistVolume},
+    height_fog::{HeightFog, MistShape, MistVolume, density, transmittance},
     material::{AlphaMode, BackFaceNormals, StandardMaterial},
     mesh::{MeshData, Shape},
     quality::QualityProfile,
@@ -254,8 +257,48 @@ fn mist() -> HeightFog {
         })
 }
 
+/// Time the public point and ray references on a cross-section of the shipped valley mist.
+fn fog_rays() {
+    let fog = mist();
+    let points: Vec<_> = (0..4096)
+        .map(|i| {
+            Vec3::new(
+                100.0 * (hash(i, 0) - 0.5),
+                14.0 * hash(i, 1) - 4.0,
+                -90.0 * hash(i, 2),
+            )
+        })
+        .collect();
+    for (name, sample) in [
+        ("density", density as fn(&HeightFog, Vec3) -> f32),
+        ("transmittance", |fog, p| {
+            transmittance(fog, Vec3::new(0.0, 1.7, 0.0), p)
+        }),
+    ] {
+        let timings = (0..11)
+            .map(|_| {
+                let start = Instant::now();
+                for _ in 0..32 {
+                    for &p in black_box(&points) {
+                        black_box(sample(black_box(&fog), p));
+                    }
+                }
+                start.elapsed().as_secs_f64() * 1e9 / (32 * points.len()) as f64
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::json!({"reference": name, "ns_per_point": median(timings)})
+        );
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--fog-rays") {
+        fog_rays();
+        return;
+    }
     let profiles: Vec<QualityProfile> = match args.iter().skip_while(|a| *a != "--quality").nth(1) {
         Some(name) => {
             vec![QualityProfile::from_name(name).expect("--quality low, medium or high")]
@@ -342,6 +385,7 @@ fn main() {
             result[if on { "on" } else { "off" }] = serde_json::json!({
                 "gpu_ms": median(times.total.clone()),
                 "shadow_ms": pass("shadow"),
+                "mist_ms": pass("mist grid"),
                 "lit_ms": pass("lit"),
                 "shafts_ms": pass("light shafts") + pass("light shafts composite"),
             });

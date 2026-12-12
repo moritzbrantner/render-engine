@@ -6,7 +6,7 @@
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
     headless::Headless,
-    height_fog::{HeightFog, LightShafts},
+    height_fog::{HeightFog, LightShafts, MistShape, MistVolume},
     material::*,
     mesh::*,
     renderer::Viewport,
@@ -60,7 +60,13 @@ fn fog() -> HeightFog {
 
 /// A frame of `planes` (unlit black, double-sided, each a `transform`ed 400 m square) in the
 /// fog with `shafts`.
-fn frame(gpu: &Headless, scene: &Scene, planes: &[Mat4], shafts: LightShafts) -> Vec<u8> {
+fn frame(
+    gpu: &Headless,
+    scene: &Scene,
+    planes: &[Mat4],
+    shafts: LightShafts,
+    fog: HeightFog,
+) -> Vec<u8> {
     let mut world = World::new(gpu.renderer());
     let plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(1.0))));
     let material = world.add_material(&StandardMaterial {
@@ -70,7 +76,7 @@ fn frame(gpu: &Headless, scene: &Scene, planes: &[Mat4], shafts: LightShafts) ->
         ..StandardMaterial::default()
     });
     let mut viewport = Viewport::new(gpu.renderer(), SIZE, SIZE);
-    viewport.set_height_fog(Some(fog()));
+    viewport.set_height_fog(Some(fog));
     viewport.set_light_shafts(shafts);
     let instances: Vec<Instance> = planes
         .iter()
@@ -114,10 +120,10 @@ fn unshadowed_shafts_add_up_to_the_analytic_glow() {
     let wall = Mat4::from_translation(Vec3::new(0.0, 1.5, -80.0))
         * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)
         * Mat4::from_scale(Vec3::splat(400.0));
-    let off = mean(&frame(&gpu, &s, &[wall], LightShafts::Off));
+    let off = mean(&frame(&gpu, &s, &[wall], LightShafts::Off, fog()));
     assert!(off[0] > 60.0, "a telling glow: {off:?}");
     for shafts in [LightShafts::Full, LightShafts::Half] {
-        let on = mean(&frame(&gpu, &s, &[wall], shafts));
+        let on = mean(&frame(&gpu, &s, &[wall], shafts, fog()));
         for c in 0..3 {
             assert!(
                 (on[c] - off[c]).abs() < 2.0,
@@ -128,6 +134,31 @@ fn unshadowed_shafts_add_up_to_the_analytic_glow() {
 }
 
 #[test]
+fn a_box_far_above_the_shaft_march_leaves_the_glow_unchanged() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let s = scene(Vec3::new(0.0, -0.3, 1.0), false);
+    let far = fog().with_volume(MistVolume {
+        density: 0.5,
+        shape: MistShape::Box {
+            min: Vec3::new(-100.0, 1000.0, -100.0),
+            max: Vec3::new(100.0, 1010.0, 100.0),
+            edge: 4.0,
+            falloff: 1.0,
+        },
+    });
+    let clear = frame(&gpu, &s, &[], LightShafts::Full, fog());
+    assert!(mean(&clear)[0] > 40.0);
+    let actual = frame(&gpu, &s, &[], LightShafts::Full, far);
+    let largest = actual
+        .iter()
+        .zip(clear)
+        .map(|(a, b)| a.abs_diff(b))
+        .max()
+        .unwrap();
+    assert!(largest <= 1, "largest channel difference: {largest}");
+}
+
+#[test]
 fn a_roof_out_of_view_shadows_the_shafts_and_a_still_view_stays_still() {
     let gpu = Headless::new().expect("a wgpu adapter");
     // The sun high ahead; nothing in view, so only the shafts draw. The roof, 15 m up over the
@@ -135,12 +166,15 @@ fn a_roof_out_of_view_shadows_the_shafts_and_a_still_view_stays_still() {
     let s = scene(Vec3::new(0.0, -1.0, 1.0), true);
     let roof = Mat4::from_translation(Vec3::new(0.0, 15.0, -12.5))
         * Mat4::from_scale(Vec3::new(200.0, 1.0, 65.0));
-    let open = mean(&frame(&gpu, &s, &[], LightShafts::Full));
-    let roofed = frame(&gpu, &s, &[roof], LightShafts::Full);
-    assert_eq!(roofed, frame(&gpu, &s, &[roof], LightShafts::Full));
+    let open = mean(&frame(&gpu, &s, &[], LightShafts::Full, fog()));
+    let roofed = frame(&gpu, &s, &[roof], LightShafts::Full, fog());
+    assert_eq!(roofed, frame(&gpu, &s, &[roof], LightShafts::Full, fog()));
     let roofed = mean(&roofed);
     assert!(open[0] > 40.0, "a telling glow: {open:?}");
     assert!(roofed[0] < 0.6 * open[0], "{roofed:?} vs {open:?}");
     // Without shafts nothing in view takes the glow.
-    assert_eq!(mean(&frame(&gpu, &s, &[], LightShafts::Off)), [0.0; 3]);
+    assert_eq!(
+        mean(&frame(&gpu, &s, &[], LightShafts::Off, fog())),
+        [0.0; 3]
+    );
 }

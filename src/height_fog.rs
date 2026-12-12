@@ -125,10 +125,13 @@ pub fn density(fog: &HeightFog, p: Vec3) -> f32 {
                 edge,
             } => {
                 let inside = (p - min).min(max - p).min_element();
+                if inside <= 0.0 {
+                    continue;
+                }
                 let ramp = if edge > 0.0 {
-                    (inside / edge).clamp(0.0, 1.0)
+                    (inside / edge).min(1.0)
                 } else {
-                    f32::from(u8::from(inside > 0.0))
+                    1.0
                 };
                 v.density * ramp * (-falloff * (p.y - min.y)).exp()
             }
@@ -304,8 +307,13 @@ fn volume_depth(volume: &MistVolume, origin: Vec3, dir: Vec3, length: f32) -> f3
                 } else {
                     0.0
                 };
-                let Some((t0, t1)) = slab(origin, dir, min + inset, max - inset, length) else {
-                    continue;
+                let lo = min + inset;
+                let hi = max - inset;
+                if lo.cmpge(hi).any() {
+                    break;
+                }
+                let Some((t0, t1)) = slab(origin, dir, lo, hi, length) else {
+                    break;
                 };
                 let a = origin + dir * t0;
                 let b = origin + dir * t1;

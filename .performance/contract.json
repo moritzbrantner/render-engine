@@ -13,6 +13,16 @@
   ],
   "operations": [
     {
+      "id": "frame-timestamp-count",
+      "description": "Count timestamps or request all pass labels on a frame prepared with point-light shadows.",
+      "dimensions": {"shadow_passes": {}},
+      "scalePoints": [{"shadow_passes": 6}, {"shadow_passes": 24}, {"shadow_passes": 48}],
+      "metrics": [
+        {"name": "allocations", "unit": "allocations", "signal": "operation-count", "growth": [{"dimension": "shadow_passes", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "named_allocations", "unit": "allocations", "signal": "operation-count", "growth": [{"dimension": "shadow_passes", "bound": "constant"}], "budget": {"max": 1}}
+      ]
+    },
+    {
       "id": "listed-sparse",
       "description": "Prepare two materials with eight visible instances.",
       "dimensions": {"instances": {}},
@@ -172,6 +182,34 @@
         {"name": "surface_relief", "unit": "samples", "signal": "operation-count", "budget": {"max": 1}},
         {"name": "deep_occlusion", "unit": "samples", "signal": "operation-count", "growth": [{"dimension": "layers", "bound": "linear"}, {"dimension": "steps", "bound": "constant"}]},
         {"name": "deep_relief", "unit": "samples", "signal": "operation-count", "growth": [{"dimension": "layers", "bound": "linear"}, {"dimension": "steps", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "impostor-parallax-native",
+      "description": "Project a ray onto one atlas frame at the middle plane, then at each sampled depth.",
+      "dimensions": {"frames": {}, "projections": {}},
+      "scalePoints": [
+        {"frames": 4, "projections": 1}, {"frames": 4, "projections": 3}, {"frames": 4, "projections": 17}, {"frames": 4, "projections": 33},
+        {"frames": 15, "projections": 1}, {"frames": 15, "projections": 3}, {"frames": 15, "projections": 17}, {"frames": 15, "projections": 33},
+        {"frames": 32, "projections": 1}, {"frames": 32, "projections": 3}, {"frames": 32, "projections": 17}, {"frames": 32, "projections": 33}
+      ],
+      "metrics": [
+        {"name": "frame_directions", "unit": "directions", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}, {"dimension": "projections", "bound": "constant"}], "budget": {"max": 1}},
+        {"name": "depth_reads", "unit": "samples", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}, {"dimension": "projections", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "impostor-parallax-js",
+      "description": "Project a ray onto one atlas frame at the middle plane, then at each sampled depth.",
+      "dimensions": {"frames": {}, "projections": {}},
+      "scalePoints": [
+        {"frames": 4, "projections": 1}, {"frames": 4, "projections": 3}, {"frames": 4, "projections": 17}, {"frames": 4, "projections": 33},
+        {"frames": 15, "projections": 1}, {"frames": 15, "projections": 3}, {"frames": 15, "projections": 17}, {"frames": 15, "projections": 33},
+        {"frames": 32, "projections": 1}, {"frames": 32, "projections": 3}, {"frames": 32, "projections": 17}, {"frames": 32, "projections": 33}
+      ],
+      "metrics": [
+        {"name": "frame_directions", "unit": "directions", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}, {"dimension": "projections", "bound": "constant"}], "budget": {"max": 1}},
+        {"name": "depth_reads", "unit": "samples", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}, {"dimension": "projections", "bound": "linear"}]}
       ]
     },
     {
@@ -426,6 +464,36 @@
       ],
       "metrics": [
         {"name": "descriptor_reads", "unit": "entries", "signal": "operation-count", "growth": [{"dimension": "models", "bound": "constant"}, {"dimension": "entries", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "mist-box-wgsl",
+      "description": "Count slab intersections and density integrals in the WGSL mist evaluator as the box and ray length grow together.",
+      "dimensions": {"metres": {}},
+      "scalePoints": [{"metres": 32}, {"metres": 256}, {"metres": 2048}],
+      "metrics": [
+        {"name": "both_slabs", "unit": "slabs", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 2}},
+        {"name": "both_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 2}},
+        {"name": "one_slabs", "unit": "slabs", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 1}},
+        {"name": "one_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 1}},
+        {"name": "empty_slabs", "unit": "slabs", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "empty_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "miss_slabs", "unit": "slabs", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 1}},
+        {"name": "miss_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "metres", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
+      "id": "mist-box-rays-js",
+      "description": "Evaluate four rays through declared mist boxes with two, one or zero contributing insets, or a ray miss.",
+      "dimensions": {"volumes": {}},
+      "scalePoints": [{"volumes": 8}, {"volumes": 64}, {"volumes": 512}],
+      "metrics": [
+        {"name": "volume_visits", "unit": "boxes", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 32}},
+        {"name": "both_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 16}},
+        {"name": "one_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 8}},
+        {"name": "empty_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "miss_slabs", "unit": "slabs", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 8}},
+        {"name": "miss_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 0}}
       ]
     },
     {
