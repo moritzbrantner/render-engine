@@ -289,6 +289,39 @@ Loading and GPU uploads finish before timing.
 | 128 | 37.9–39.4 | 6.84–7.06 |
 | 512 | 618–645 | 29.6–30.9 |
 
+## Native kit model assembly
+
+`Loader::add_scene` gathers each part's bounds and the whole model's bounds while
+visiting its positions once. It preserves vertex order for both reductions. Empty
+models have zero bounds, including models made entirely of empty parts. An empty
+part retains the bounds sentinels used by the loader.
+
+`kit-model-assembly` counts position visits for the loader's bounds and instance
+creation for complete and partially consumed placements. It varies the number
+of four-vertex parts (1, 8, 32) independently of placements (1, 4, 16).
+Loading the 32-part fixture takes 128 bounds visits, down from 384. Constructing
+an iterator emits nothing. Taking one instance per placement emits one regardless
+of the part count. Consuming the full iterator emits one per part and placement.
+The integration test checks the part order, handles, transform and draw defaults.
+
+The release benchmark times `Loader::add_scene` on a real world, then emission
+into a preallocated vector for 128 placements. It drains the queue and removes
+the resources outside both timers. Each range gives the lowest and highest of
+three alternating run medians in microseconds (21 samples per median after
+six warm-ups), against `f395a3b`. The timing lease reported that GNOME Control
+Center shared the GPU.
+
+| Parts × vertices per part | Load before (µs) | Load after (µs) | Emit before (µs) | Emit after (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 × 64 | 17.46–18.28 | 17.57–18.01 | 1.34–1.36 | 1.43–1.45 |
+| 8 × 1,024 | 209.92–212.23 | 205.22–213.34 | 10.06–10.13 | 10.19–10.27 |
+| 32 × 4,096 | 2,097.57–2,123.67 | 2,023.52–2,032.64 | 40.29–40.48 | 40.41–40.53 |
+
+Loading the largest scene was faster in each round. The smaller load ranges
+overlap. The correctness and timing LLVM profiles both entered
+`Loader::add_scene` and `Model::instances`. Reproduce the timing with
+`bash scripts/gpu-timing.sh run -- cargo test --release --locked -p render-engine-kits --test model_assembly -- --ignored --nocapture`.
+
 ## Resident kit scene buffers
 
 `kit-scene-buffers` reads one triangle from a resident glTF external buffer and from
