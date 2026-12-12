@@ -46,6 +46,7 @@ else:
             ["bun", "test", "packages/three-lighting/sampling.test.js", "-t", "GLSL hex projection"],
             ["bun", "test", "packages/three-lighting/impostor.test.js", "-t", "prepares one frame"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "mip_filter_work"],
+            ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "single_source_sky_work"],
             ["bun", "test", "packages/three-lighting/grass.test.js", "-t", "grass ground colour"],
             ["bun", "test", "packages/three-lighting/wind.test.js", "-t", "GLSL foliage gust work"],
             ["bun", "test", "packages/three-lighting/cloud-shadows.test.js", "-t", "GLSL cloud noise work"],
