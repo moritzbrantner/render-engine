@@ -99,7 +99,12 @@ fn hex_projection_reads_only_retained_copies() {
     let hash = section("// sampling-hash-begin", "// sampling-hash-end")
         .replace("var v = v0", "hashes++; var v = v0");
     let maps = section("struct SampledMaps", "fn sampling_project(");
+    // The emissive's slot is a 2D array (#549), read at layer 0.
     let projection = section("fn sampling_gain3(", "fn sampling_weights(")
+        .replace(
+            "emissive_sampler, uv, 0, dx, dy)",
+            "emissive_sampler, uv, dx, dy)",
+        )
         .replace("textureSampleGrad(", "read_map(");
     let kernel = format!("
         {flags}

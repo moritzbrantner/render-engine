@@ -1841,6 +1841,7 @@ const LAYERED_WORLD: u32 = 1u;
 const LAYERED_MASK_TEXTURE: u32 = 2u;
 const LAYERED_SECOND_MASK_TEXTURE: u32 = 4u;
 const LAYERED_CAVITY: u32 = 8u;
+const LAYERED_SECOND_MASK: u32 = 16u;
 const LAYERED_NORMAL: u32 = 256u;
 const LAYERED_OVERLAY_SHIFT: u32 = 16u;
 // `layered_mode.z`.
@@ -1892,25 +1893,85 @@ fn layer_cover(k: u32, masks: LayerMasks, n: vec3<f32>) -> f32 {
     return saturate(w * cover.z);
 }
 
+// The eight layers' shares, base first: layers 0–3 in `lo`, 4–7 in `hi`. Two vectors read at
+// constant components rather than an array indexed in a loop, which a GPU may keep in memory.
+struct LayerShares {
+    lo: vec4<f32>,
+    hi: vec4<f32>,
+}
+
+// Overlay `k` laid on (`layer_shares`): everything below it keeps 1 − w of its share (the layers
+// above are still zero), and layer k + 1 takes w.
+fn lay_over(s: ptr<function, LayerShares>, k: u32, masks: LayerMasks, n: vec3<f32>) {
+    let overlays = material.layered_mode.x >> LAYERED_OVERLAY_SHIFT;
+    if ((overlays & (1u << k)) == 0u) {
+        return;
+    }
+    let w = layer_cover(k, masks, n);
+    (*s).lo *= 1.0 - w;
+    if (overlays >= 8u) {
+        (*s).hi *= 1.0 - w;
+    }
+    switch k {
+        case 0u: { (*s).lo.y = w; }
+        case 1u: { (*s).lo.z = w; }
+        case 2u: { (*s).lo.w = w; }
+        case 3u: { (*s).hi.x = w; }
+        case 4u: { (*s).hi.y = w; }
+        case 5u: { (*s).hi.z = w; }
+        default: { (*s).hi.w = w; }
+    }
+}
+
 // Each layer's share, base first (`layered::LayeredSurface::shares`): an overlay takes its cover
 // of everything below it.
-fn layer_shares(masks: LayerMasks, n: vec3<f32>) -> array<f32, 8> {
-    var shares = array<f32, 8>(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    let overlays = material.layered_mode.x >> LAYERED_OVERLAY_SHIFT;
-    for (var k = 0u; k < 7u; k++) {
-        if ((overlays >> k) == 0u) {
-            break;
-        }
-        if ((overlays & (1u << k)) == 0u) {
-            continue;
-        }
-        let w = layer_cover(k, masks, n);
-        for (var i = 0u; i <= k; i++) {
-            shares[i] *= 1.0 - w;
-        }
-        shares[k + 1u] = w;
+fn layer_shares(masks: LayerMasks, n: vec3<f32>) -> LayerShares {
+    var s = LayerShares(vec4(1.0, 0.0, 0.0, 0.0), vec4(0.0));
+    lay_over(&s, 0u, masks, n);
+    lay_over(&s, 1u, masks, n);
+    lay_over(&s, 2u, masks, n);
+    if ((material.layered_mode.x >> LAYERED_OVERLAY_SHIFT) >= 8u) {
+        lay_over(&s, 3u, masks, n);
+        lay_over(&s, 4u, masks, n);
+        lay_over(&s, 5u, masks, n);
+        lay_over(&s, 6u, masks, n);
     }
-    return shares;
+    return s;
+}
+
+// Layer `k`'s share `share` moved to the layer it is read as (`layered_mode.w`, an earlier one),
+// when that is not itself.
+fn unalias(s: ptr<function, LayerShares>, k: u32, share: f32) {
+    let to = (material.layered_mode.w >> (3u * k)) & 7u;
+    if (to == k) {
+        return;
+    }
+    let lo = vec4(0u, 1u, 2u, 3u);
+    let hi = vec4(4u, 5u, 6u, 7u);
+    (*s).lo = select((*s).lo, vec4(0.0), vec4(k) == lo) + select(vec4(0.0), vec4(share), vec4(to) == lo);
+    (*s).hi = select((*s).hi, vec4(0.0), vec4(k) == hi) + select(vec4(0.0), vec4(share), vec4(to) == hi);
+}
+
+// The layers' colours, normals and shares read so far (`sample_material_layered`).
+struct LayerSum {
+    color: vec3<f32>,
+    normal: vec4<f32>,
+    used: f32,
+}
+
+// Layer `k` added at `share` unless that is below the skip.
+fn add_layer(sum: ptr<function, LayerSum>, k: u32, share: f32, lf: LayerFrame) {
+    if (share <= LAYER_SKIP) {
+        return;
+    }
+    let layer = material.layered_layers[k];
+    // Its colour's and its normal map's array layers.
+    let index = material.layered_index[k / 4u][k % 4u];
+    (*sum).color += share * layer_color(emissive_texture, emissive_sampler, lf, index & 65535u, layer.x);
+    (*sum).normal += share * layer_normal(
+        depth_map_texture, depth_map_sampler, lf, index >> 16u, layer.x, layer.z,
+        (material.layered_mode.x & (LAYERED_NORMAL << k)) != 0u);
+    (*sum).used += share;
 }
 
 // Where the layers are projected: the fragment in the projection frame (the instance's, through
@@ -2022,14 +2083,18 @@ fn layered_masks(in: VertexOut) -> LayerMasks {
     if ((material.layered_mode.x & LAYERED_MASK_TEXTURE) != 0u) {
         let uv = uv_of(MATERIAL_UV1_SURFACE_MASK, in.uv, in.uv1);
         m.first = textureSample(surface_mask_texture, surface_mask_sampler, uv);
-        if ((material.layered_mode.x & LAYERED_SECOND_MASK_TEXTURE) != 0u) {
+        let second = LAYERED_SECOND_MASK | LAYERED_SECOND_MASK_TEXTURE;
+        if ((material.layered_mode.x & second) == second) {
             m.second = textureSample(occlusion_texture, occlusion_sampler, uv);
         }
         return m;
     }
     m.first = in.surface_mask;
-    // The second mask rides in the tangents' interpolant (`lit_vertex`).
-    m.second = in.tangent;
+    // The second mask rides in the tangents' interpolant (`lit_vertex`), read only where a cover
+    // or the cavity reads it.
+    if ((material.layered_mode.x & LAYERED_SECOND_MASK) != 0u) {
+        m.second = in.tangent;
+    }
     return m;
 }
 
@@ -2045,39 +2110,33 @@ fn sample_material_layered(in: VertexOut) -> MaterialSample {
     var shares = layer_shares(masks, n);
     // A layer the same as an earlier one (the grass overlay that is the moss) is read once:
     // `layered_mode.w` names, in 3 bits per layer, the layer each is read as.
-    let read_as = material.layered_mode.w;
-    if (read_as != LAYERS_UNALIASED) {
-        for (var k = 1u; k < 8u; k++) {
-            let to = (read_as >> (3u * k)) & 7u;
-            if (to != k) {
-                shares[to] += shares[k];
-                shares[k] = 0.0;
-            }
-        }
+    if (material.layered_mode.w != LAYERS_UNALIASED) {
+        unalias(&shares, 1u, shares.lo.y);
+        unalias(&shares, 2u, shares.lo.z);
+        unalias(&shares, 3u, shares.lo.w);
+        unalias(&shares, 4u, shares.hi.x);
+        unalias(&shares, 5u, shares.hi.y);
+        unalias(&shares, 6u, shares.hi.z);
+        unalias(&shares, 7u, shares.hi.w);
     }
-    var color = vec3(0.0);
-    var normal = vec4(0.0);
-    var used = 0.0;
-    var roughness = 0.0;
-    for (var k = 0u; k < 8u; k++) {
-        let share = shares[k];
-        let layer = material.layered_layers[k];
-        roughness += share * layer.y;
-        if (share <= LAYER_SKIP) {
-            continue;
-        }
-        // Its colour's and its normal map's array layers.
-        let index = material.layered_index[k / 4u][k % 4u];
-        color += share * layer_color(emissive_texture, emissive_sampler, lf, index & 65535u, layer.x);
-        normal += share * layer_normal(
-            depth_map_texture, depth_map_sampler, lf, index >> 16u, layer.x, layer.z,
-            (bits & (LAYERED_NORMAL << k)) != 0u);
-        used += share;
+    var sum: LayerSum;
+    add_layer(&sum, 0u, shares.lo.x, lf);
+    add_layer(&sum, 1u, shares.lo.y, lf);
+    add_layer(&sum, 2u, shares.lo.z, lf);
+    add_layer(&sum, 3u, shares.lo.w, lf);
+    let l = material.layered_layers;
+    var roughness = dot(shares.lo, vec4(l[0].y, l[1].y, l[2].y, l[3].y));
+    if ((bits >> LAYERED_OVERLAY_SHIFT) >= 8u) {
+        add_layer(&sum, 4u, shares.hi.x, lf);
+        add_layer(&sum, 5u, shares.hi.y, lf);
+        add_layer(&sum, 6u, shares.hi.z, lf);
+        add_layer(&sum, 7u, shares.hi.w, lf);
+        roughness += dot(shares.hi, vec4(l[4].y, l[5].y, l[6].y, l[7].y));
     }
     // The skipped layers' shares go to the others.
-    let k = 1.0 / max(used, 1e-6);
-    color *= k;
-    normal *= k;
+    let k = 1.0 / max(sum.used, 1e-6);
+    var color = sum.color * k;
+    let normal = sum.normal * k;
     if ((bits & LAYERED_CAVITY) != 0u) {
         let cavity = saturate(
             material.layered_cavity.w * layer_channel(masks, material.layered_mode.y >> 28u));

@@ -283,7 +283,23 @@ layered kit, against 12 MB per baked kit.
 filling the frame, every layer covering about half of what is below it and reading its colour and
 a normal map, so each fragment reads every layer (none falls below the skip):
 
-TIMING_TABLE
+| Projections read | Base alone | Four layers | Four, one repeated | Four, mesh with a second stream | Eight layers, both masks |
+| --- | --- | --- | --- | --- | --- |
+| 1 (`main` before #549) | 0.139 ms | 0.187 ms | 0.178 ms | | |
+| 1 | 0.143 ms | 0.194 ms | 0.189 ms | 0.194 ms | 0.263 ms |
+| 3 (`main` before #549) | 0.140 ms | 0.217 ms | 0.195 ms | | |
+| 3 | 0.144 ms | 0.234 ms | 0.215 ms | 0.235 ms | 0.356 ms |
+
+RTX 3060 Ti, median of 100 frames, fastest of three alternated rounds of
+`scripts/gpu-timing.sh ab` against `main`'s same test, which reported no other compute apps
+(spread at most 0.001 ms). Eight layers cost about 0.12 ms more than four here, each extra layer
+reading its colour and normal map in every projection; on real ground most fragments are covered
+by two or three layers, and the skip leaves the rest unread. A second mask stream on the mesh
+costs nothing measurable. Four layers cost 0.007–0.017 ms (4–8 %) more than before #549 in this
+worst case of every fragment reading every layer: the texture-array reads and the eight-layer
+blend's bookkeeping. Their frames are byte-identical to `main`'s, as are those of materials with
+an emissive texture or a depth map, which now read a one-layer array.
+
 
 ## Tests
 

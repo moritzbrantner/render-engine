@@ -145,7 +145,7 @@ fn seven_overlays_pack_their_terms_channels_and_layers() {
     assert!(surface.reads_second_mask());
     let u = uniform(&surface);
     use bits::*;
-    assert_eq!(u.mode[0], CAVITY | NORMAL | (0x7f * OVERLAY));
+    assert_eq!(u.mode[0], CAVITY | SECOND_MASK | NORMAL | (0x7f * OVERLAY));
     assert_eq!(u.mode[1], 0x0876_5312 | 8 << CAVITY_CHANNEL_SHIFT);
     assert_eq!(u.mode[2], SLOPE << 3);
     assert_eq!(u.mode[3], UNALIASED);

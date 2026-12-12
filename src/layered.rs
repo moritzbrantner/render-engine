@@ -385,6 +385,8 @@ pub(crate) mod bits {
     pub const SECOND_MASK_TEXTURE: u32 = 4;
     /// `x`: there is a cavity term.
     pub const CAVITY: u32 = 8;
+    /// `x`: a cover or the cavity reads the second mask (else it is not read).
+    pub const SECOND_MASK: u32 = 16;
     /// `x`: layer `k` (0 the base) has a normal map: bit `NORMAL << k`.
     pub const NORMAL: u32 = 1 << 8;
     /// `x`: overlay `k` is present: bit `OVERLAY << k`.
@@ -411,6 +413,9 @@ pub(crate) fn uniform(l: &LayeredSurface) -> LayeredUniform {
     let (mut mode, mut masks, mut terms_bits) = (0, 0, 0);
     if l.projection == LayerProjection::World {
         mode |= WORLD;
+    }
+    if l.reads_second_mask() {
+        mode |= SECOND_MASK;
     }
     if let LayerMasks::Texture { second } = l.masks {
         mode |= MASK_TEXTURE;

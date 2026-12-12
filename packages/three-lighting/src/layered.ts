@@ -201,6 +201,7 @@ const WORLD = 1;
 const MASK_TEXTURE = 2;
 const SECOND_MASK_TEXTURE = 4;
 const CAVITY = 8;
+const SECOND_MASK = 16;
 const NORMAL = 1 << 8;
 const OVERLAY = 1 << 16;
 // … in `layeredMode.z`.
@@ -242,6 +243,7 @@ export function resolveLayered(surface: LayeredSurface, surfaceMaskTexture: Text
     defines.LIT_LAYERED_WORLD = '';
   }
   const readsSecond = overlays.some((o) => o?.cover.mask && channel(o.cover.mask) >= 4) || (surface.cavity ? channel(surface.cavity.mask) >= 4 : false);
+  if (readsSecond) mode |= SECOND_MASK;
   if (surface.masks === 'texture') {
     mode |= MASK_TEXTURE;
     if (surfaceMaskTexture) {
