@@ -762,3 +762,6 @@ fn the_reference_fixture_matches_the_scatter() {
         assert_eq!(committed["tile"][key], fixture["tile"][key], "{key}");
     }
 }
+
+#[path = "grass_scatter/placement.rs"]
+mod placement;
