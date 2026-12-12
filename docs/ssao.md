@@ -155,12 +155,12 @@ desktop process.
 
 | Workload | Baseline | Revised |
 | --- | ---: | ---: |
-| Held main-pass settings (µs/update) | 0.015 | 0.019–0.020 |
-| Main-pass radius edit (µs/update) | 40.768–48.468 | 0.040–0.042 |
-| Main-pass quality edit (µs/update) | 36.003–38.634 | 0.042–0.043 |
-| Prepass radius edit (µs/update) | 162.625–166.189 | 0.040–0.047 |
-| Shooter tick1422 (ms/frame) | 0.928–2.743 | 0.934–1.029 |
-| Shooter tick1782 (ms/frame) | 1.008–2.748 | 1.003–1.041 |
+| Held main-pass settings (µs/update) | 0.015–0.016 | 0.019 |
+| Main-pass radius edit (µs/update) | 41.383–43.107 | 0.042–0.047 |
+| Main-pass quality edit (µs/update) | 35.536–36.953 | 0.042–0.054 |
+| Prepass radius edit (µs/update) | 162.945–176.595 | 0.043–0.054 |
+| Shooter tick1422 (ms/frame) | 0.910–0.978 | 0.922–2.791 |
+| Shooter tick1782 (ms/frame) | 0.997–1.015 | 0.997–1.617 |
 
 `time_shooter_ssao_look_changes` replays the two recorded game frames at 960×540 with a look
 switch every eight frames. Each baseline replay ran SSAO on 56 of 64 frames, losing the effect
