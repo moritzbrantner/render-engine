@@ -392,6 +392,18 @@
       ]
     },
     {
+      "id": "render-scale-decisions",
+      "description": "Feed valid frame times to the dynamic resolution controller at its limits, within its dead band, and across alternating load.",
+      "dimensions": {"frames": {}},
+      "scalePoints": [{"frames": 16}, {"frames": 256}, {"frames": 4096}],
+      "metrics": [
+        {"name": "upper_quantizations", "unit": "calls", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "lower_quantizations", "unit": "calls", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "in_band_quantizations", "unit": "calls", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "moving_quantizations", "unit": "calls", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "viewport-targets",
       "description": "Resize a square viewport using TAA, SSAO, bloom and planar reflection targets.",
       "dimensions": {"pixels": {}},

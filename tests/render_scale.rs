@@ -229,3 +229,52 @@ fn a_timer_measures_live_frames_and_the_controller_scales_down() {
     assert_eq!(viewport.render_scale(), config.min);
     assert_eq!(viewport.render_size(), (160, 90));
 }
+
+/// CPU time per frame-time sample. The live-frame test above covers GPU submission and readback.
+#[test]
+#[ignore = "release CPU benchmark"]
+fn time_render_scale_controller() {
+    use render_engine::render_scale::{RenderScaleConfig, RenderScaleController};
+    use std::{hint::black_box, time::Instant};
+
+    let config = RenderScaleConfig::default();
+    for (name, fast, slow) in [
+        ("upper", 5.0, 5.0),
+        ("lower", 100.0, 100.0),
+        ("in_band", 14.5, 15.5),
+        ("changing", 5.0, 60.0),
+        ("fixed", 5.0, 60.0),
+    ] {
+        let trace: Vec<_> = (0..4096)
+            .map(|i| if i / 128 % 2 == 0 { fast } else { slow })
+            .collect();
+        let mut controller = RenderScaleController::new(black_box(config));
+        if name == "fixed" {
+            controller.set_fixed(Some(0.75));
+        }
+        if name == "in_band" {
+            for _ in 0..controller.config().smoothing_frames {
+                controller.update(25.0);
+            }
+            assert!(controller.scale() > config.min && controller.scale() < config.max);
+        }
+        for &ms in &trace {
+            controller.update(ms);
+        }
+        let mut batches = [0.0; 15];
+        let mut changes = 0;
+        for batch in &mut batches {
+            let start = Instant::now();
+            let mut last = controller.scale();
+            for &ms in &trace {
+                let scale = black_box(controller.update(black_box(ms)));
+                changes += usize::from(scale != last);
+                last = scale;
+            }
+            *batch = start.elapsed().as_secs_f64() * 1e9 / trace.len() as f64;
+        }
+        assert_eq!(changes > 0, name == "changing");
+        batches.sort_by(f64::total_cmp);
+        println!("trace={name} changes={changes} ns={:.2}", batches[7]);
+    }
+}
