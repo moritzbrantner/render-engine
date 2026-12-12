@@ -13,7 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "scripts/three-coverage"
-BENCHES = ["taa-history.ts", "batch-shadows.mjs", "cloud-shadows.ts", "distance-fog.ts", "foliage-wind.ts", "grass-ground.mjs", "impostor-rays.mjs",
+BENCHES = ["cascades.mjs", "taa-history.ts", "batch-shadows.mjs", "cloud-shadows.ts", "distance-fog.ts", "foliage-wind.ts", "grass-ground.mjs", "impostor-rays.mjs",
            "instanced-shadows.mjs", "kit-species.mjs", "kit-individuals.ts", "kit-lod-bakes.mjs", "particle-feed.mjs", "particle-step.mjs", "foliage-crown.mjs"]
 FRAME_BENCHES = {
     "particle-shader": ("frame-work", "PARTICLE_SHADER_BENCH",

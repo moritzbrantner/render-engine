@@ -52,6 +52,7 @@ else:
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "impostor::tests::parallax_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "render_scale::tests::quantization_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "layered::work::layered_work"],
+            ["bun", "test", "packages/three-lighting/cascades.test.js", "-t", "cascade split work"],
             ["bun", "test", "packages/three-lighting/particles.test.js", "-t", "particle simulation visits live slots"],
             ["bun", "test", "packages/three-lighting/distance-fog.test.js"],
             ["bun", "test", "packages/three-lighting/taa.test.js", "-t", "temporal matrix history copies"],
