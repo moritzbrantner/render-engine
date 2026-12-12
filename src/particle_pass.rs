@@ -475,6 +475,7 @@ pub(crate) struct ParticleFrame {
     /// emitter buffer changes.
     soft_group: Option<wgpu::BindGroup>,
     draws: Vec<EmitterDraw>,
+    has_soft_draw: bool,
 }
 
 impl ParticleFrame {
@@ -490,18 +491,19 @@ impl ParticleFrame {
             group: None,
             soft_group: None,
             draws: Vec::new(),
+            has_soft_draw: false,
         }
     }
 
-    /// Whether this frame draws a soft emitter, and so draws its particles in their own pass
-    /// (`Renderer::encode`).
     /// Whether any emitter draws this frame.
     pub(crate) fn drawing(&self) -> bool {
         !self.draws.is_empty()
     }
 
+    /// Whether this frame draws a soft emitter, and so draws its particles in their own pass
+    /// (`Renderer::encode`).
     pub fn soft(&self) -> bool {
-        self.draws.iter().any(|d| d.variant.soft)
+        self.has_soft_draw
     }
 
     /// Drops the bind group that reads the old depth target (after a resize).
@@ -528,6 +530,7 @@ impl ParticleFrame {
         water: Option<&crate::material::WaterVolume>,
     ) {
         self.draws.clear();
+        self.has_soft_draw = false;
         let forward = -world_from_view.z_axis.truncate();
         let eye = world_from_view.w_axis.truncate();
         // (view depth, draw, uniform); emitters not stepped yet have nothing to draw.
@@ -557,7 +560,8 @@ impl ParticleFrame {
             return;
         }
         let mut uniforms = vec![0u8; emitters.len() * EMITTER_STRIDE as usize];
-        for (i, (_, _, uniform)) in emitters.iter().enumerate() {
+        for (i, (_, draw, uniform)) in emitters.iter().enumerate() {
+            self.has_soft_draw |= draw.variant.soft;
             let at = i * EMITTER_STRIDE as usize;
             uniforms[at..at + std::mem::size_of::<EmitterUniform>()]
                 .copy_from_slice(bytemuck::bytes_of(uniform));

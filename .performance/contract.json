@@ -13,6 +13,16 @@
   ],
   "operations": [
     {
+      "id": "frame-timestamp-count",
+      "description": "Count timestamps or request all pass labels on a frame prepared with point-light shadows.",
+      "dimensions": {"shadow_passes": {}},
+      "scalePoints": [{"shadow_passes": 6}, {"shadow_passes": 24}, {"shadow_passes": 48}],
+      "metrics": [
+        {"name": "allocations", "unit": "allocations", "signal": "operation-count", "growth": [{"dimension": "shadow_passes", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "named_allocations", "unit": "allocations", "signal": "operation-count", "growth": [{"dimension": "shadow_passes", "bound": "constant"}], "budget": {"max": 1}}
+      ]
+    },
+    {
       "id": "listed-sparse",
       "description": "Prepare two materials with eight visible instances.",
       "dimensions": {"instances": {}},

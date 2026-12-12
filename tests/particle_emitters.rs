@@ -413,3 +413,94 @@ fn allocating_particle_slots_scales_with_new_emitters() {
         );
     }
 }
+
+/// CPU bookkeeping on a prepared frame. Scene preparation and GPU work are outside each batch.
+#[test]
+#[ignore = "release CPU benchmark"]
+fn time_frame_timestamp_layout() {
+    use std::{hint::black_box, time::Instant};
+
+    fn ns_per_call<T>(mut query: impl FnMut() -> T) -> f64 {
+        const BATCH: u32 = 16_384;
+        let mut times = [0.0; 11];
+        for time in &mut times {
+            let start = Instant::now();
+            for _ in 0..BATCH {
+                black_box(query());
+            }
+            *time = start.elapsed().as_secs_f64() * 1e9 / f64::from(BATCH);
+        }
+        times.sort_by(f64::total_cmp);
+        times[times.len() / 2]
+    }
+
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut viewport = Viewport::new(gpu.renderer(), 64, 64);
+    let mut timer = render_engine::render_scale::GpuFrameTimer::new(gpu.renderer());
+    for (lights, emitters) in [(0, 0), (1, 0), (8, 0), (0, 256)] {
+        let mut world = World::new(gpu.renderer());
+        let mut s = scene();
+        s.shadow_maps.point = 32;
+        s.point_lights = vec![
+            PointLight {
+                shadows: Some(LightShadows::POINT),
+                ..Default::default()
+            };
+            lights
+        ];
+        let emitter = puffs(Spawner::once(1.0), 10.0, 1, Vec3::ZERO);
+        for _ in 0..emitters {
+            world.add_emitter(&emitter);
+        }
+        step(&gpu, &mut world);
+        gpu.renderer().prepare(&mut viewport, &world, &s, &[]);
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let alive = pollster::block_on(world.read_alive_particles());
+        assert_eq!(alive.len(), emitters);
+        assert!(alive.iter().all(|(_, count)| *count == 1));
+        let passes = viewport.pass_labels().len();
+        assert_eq!(passes, 3 + 6 * lights);
+        let count_ns = ns_per_call(|| black_box(&viewport).timestamp_queries());
+        // Measure begin with a free slot, or its query-limit rejection. Submission and readback
+        // are exercised in the live frame timer test.
+        let begin_ns = timer
+            .as_mut()
+            .map(|t| ns_per_call(|| t.begin(black_box(&viewport)).is_some()));
+        let labels_ns = ns_per_call(|| black_box(&viewport).pass_labels());
+        println!(
+            "passes={passes} emitters={emitters} count_ns={count_ns:.2} labels_ns={labels_ns:.2} begin_ns={begin_ns:?}"
+        );
+    }
+}
+
+#[test]
+fn timestamp_layout_tracks_only_prepared_soft_draws() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let mut viewport = Viewport::new(gpu.renderer(), 64, 64);
+    let s = scene();
+    let mut effect = puffs(Spawner::once(1.0), 10.0, 1, Vec3::ZERO);
+    let hard = world.add_emitter(&effect);
+    step(&gpu, &mut world);
+    effect.depth_fade = 0.5;
+    let soft = world.add_emitter(&effect);
+    let mut check = |world: &World, labels: &[&str]| {
+        gpu.renderer().prepare(&mut viewport, world, &s, &[]);
+        assert_eq!(viewport.pass_labels(), labels);
+        assert_eq!(viewport.timestamp_queries() as usize, labels.len() * 2);
+    };
+    let main = ["lit", "tonemap", "blit"];
+    check(&world, &main); // The soft emitter has no simulation slots yet.
+    step(&gpu, &mut world);
+    check(&world, &["lit", "particles", "tonemap", "blit"]);
+    world.remove_emitter(soft);
+    check(&world, &main);
+    world.remove_emitter(hard);
+    let last = world.add_emitter(&effect);
+    step(&gpu, &mut world);
+    check(&world, &["lit", "particles", "tonemap", "blit"]);
+    world.remove_emitter(last);
+    check(&world, &main);
+}
