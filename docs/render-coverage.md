@@ -11,7 +11,7 @@ workload that exercises each stage through the public renderer or kit reader.
 | Listed and retained preparation, grid maintenance, bounds, cascade fitting, draw grouping and encoding | `tests/work.rs`, `retained_instances.rs`, `shadow_controls.rs`, `renderer::projection`, `renderer::encode` | `examples/retained_instances.rs`, `scale_frame.rs`, `listed-sparse`, `listed-dense`, `retained-edit`, `retained-idle`, `encode-plain` and `encode-skinned` |
 | CPU and GPU culling, cluster hierarchies, LOD cuts and compact geometry | `tests/gpu_culling.rs`, `virtual_geometry.rs`, `compact_vertices.rs`, GPU/CPU cut and image comparisons | `scripts/bench-gpu-driven.sh`, `examples/virtual_geometry.rs`, `terrain_lod.rs`, `indirect-cull` with independently varied instances and views |
 | Local lights, shadow maps, sky LUTs, environment and PBR | `tests/clustered_lighting.rs`, `shadow_controls.rs`, `shooter_frame.rs`, sky unit tests and Bevy scenarios | `scripts/bench-forward-plus.sh`, oracle GPU timestamps, `examples/shooter_frame`, `cluster-lights` for CPU cluster assignment and per-fragment light visits |
-| Material features, texture mapping, foliage, layered surfaces and reflections | Material-specific image and CPU reference tests under `tests/` and `packages/three-lighting/`, with named variants in [AGENTS.md](../AGENTS.md) | `scripts/material-bench.sh`, feature examples (including parallax, sampling, vegetation and water), and the [material benchmark](material-bench.md) |
+| Material features, texture mapping, foliage, layered surfaces and reflections | Material-specific image and CPU reference tests under `tests/` and `packages/three-lighting/`, with named variants in [AGENTS.md](../AGENTS.md) | `scripts/material-bench.sh`, `parallax-wgsl` and `parallax-glsl` for march reads, feature examples (including parallax, sampling, vegetation and water), and the [material benchmark](material-bench.md) |
 | Grass, scatter, impostors and wind | `tests/grass.rs`, `grass_scatter.rs`, `impostor.rs`, `wind.rs`, shared placement fixtures and WebGL counterparts | `examples/grass_field.rs --time`, `vegetation --time`, WebGL grass runner, `grass-placement`, `scatter-draws` and `grass_field --scatter-prepare` |
 | Emitter allocation, simulation, quads and particle lighting | `tests/particle_emitters.rs`, `headless.rs`, `underwater.rs`, three-lighting particle tests and the Hanabi oracle captures | `examples/emitter_cost.rs`, including `--saturated` and `--allocate`, particle oracle timings, `scripts/bench-particle-feed.mjs`, and the `particle-bursts`, `particle-allocation` and `webgl-particle-feed` work bounds |
 | Fog, shafts, water, planar reflections and underwater passes | `tests/height_fog.rs`, `light_shafts.rs`, `water.rs`, `underwater.rs` and `reflections.rs` | `foliage --fog-rays` for CPU density and transmittance, `foliage --height-fog` and `--shafts` for GPU timing, `mist-box-wgsl` and `mist-box-rays-js` for box integration work, `water --time`, `water --time-hidden` and `viewport-targets` for reflection texture bytes |
@@ -167,6 +167,32 @@ inspects one range, and subsequent steps inspect none. Fragmentation still matte
 After freeing alternate four-slot ranges, the work fixture places another four-slot
 emitter in one probe. A five-slot emitter must examine every remaining gap to reach the
 tail. The fixture checks both cases and reads back the surviving emitters’ particle counts.
+
+### Grass tile culling after streaming
+
+The `grass-placement` check leaves one visible tile in a world that held 1, 16 or 128.
+It counts each CPU tile row visited by `Renderer::prepare`. The dense frames visit every
+resident tile once. With the offscreen tiles removed, each frame visits one row, builds
+the same five jobs and schedules the same 69,226 candidates. At `17d3c3f`, the sparse
+frames still visited 1, 16 and 128 slots. Removing the last tile releases the viewport’s
+grass buffers. Tiles keep their GPU header slots when CPU rows move, and equal-distance
+jobs keep GPU slot order after removal and reuse.
+
+Run `cargo run --release --example grass_field -- --tile-prepare` to time full CPU frame
+preparation. All tiles are outside the view. Each case times 100 frames after 20 warm-up
+frames, with the GPU queue drained outside each timed interval.
+
+Three alternating release runs against `17d3c3f` on a Ryzen 7 5700X with an RTX
+3060 Ti gave these ranges of median CPU time. The desktop settings application shared
+the GPU. The dense timing ranges overlap at both 4,096 and 16,384 tiles.
+
+| Peak tiles | Remaining tiles | Before (µs) | After (µs) |
+| ---: | ---: | ---: | ---: |
+| 4,096 | 4,096 | 30.69–31.92 | 31.36–31.65 |
+| 4,096 | 4 | 21.58–24.43 | 16.73–17.17 |
+| 16,384 | 16,384 | 72.97–79.72 | 75.14–75.57 |
+| 16,384 | 4 | 38.12–42.50 | 16.99–17.72 |
+| 16,384 | 0 | 28.96–30.95 | 17.04–18.30 |
 
 ### Grass scatter draw preparation
 

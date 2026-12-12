@@ -2305,8 +2305,9 @@ Parity: the oracle's `baked_maps_uv1` (masonry blocks with a tiling rock colour 
 A normal map changes how a surface is lit, not where its texels appear: cobbles, bricks, bark and
 rock strata read flat at grazing angles. Parallax mapping moves the fragment's UVs along the view
 ray through a height field before any texture is read, so the relief occludes itself. It is
-Bevy's `StandardMaterial::depth_map` with its parameters and `parallax_mapping.wgsl`'s
-`parallaxed_uv`, line for line:
+Bevy's `StandardMaterial::depth_map` with its parameters and march. When the first sample is
+zero, render-engine returns the original UV and zero hit depth immediately. This keeps relief
+mapping on the mesh surface even with zero binary search steps (#430).
 
 ```rust
 let bricks = world.add_material(&StandardMaterial {
@@ -2444,6 +2445,19 @@ same frames, but the shader's march is not free for them: on `examples/transluce
 leaf cards (high) the frame went from 0.644 to 0.651 ms (fastest of three alternated rounds each,
 spread 0.005), and a build with the march compiled out measured as before, so it is the code's
 presence (registers or instruction cache), about 1 %.
+
+For the surface-hit case, run `examples/parallax --quality low --case relief --surface`
+under the timing lease. The flag fills the same depth texture with zero. Three alternating
+runs against `5675e45` measured 0.5007–0.5016 ms before and 0.4443–0.4445 ms after
+(300-frame medians on the RTX 3060 Ti). With the ordinary brick texture, the same relief
+case measured 0.7074–0.7085 ms before and 0.7086–0.7106 ms after. Blender and desktop
+processes shared the GPU.
+
+The runtime checks `parallax-wgsl` and `parallax-glsl` count sampler calls in each
+shader’s march using controlled zero and full depths. They vary the layer limit
+(7, 31, 127) independently of the binary search steps (2, 8, 32). At a surface hit both
+methods use one read. Through full depth at the test angle, layers determine marching
+work and each relief step adds one read. Both CPU references agree with their shader.
 
 ## Baked occlusion (#373)
 

@@ -773,6 +773,10 @@ pub fn parallax_hit(
     if max_layer_count < 1.0 {
         return (uv, 0.0);
     }
+    let mut texture_depth = depth(uv);
+    if texture_depth == 0.0 {
+        return (uv, 0.0);
+    }
     let mut uv = uv;
     let view_steepness = vt.z.abs();
     let layer_count = max_layer_count + (1.0 - max_layer_count) * view_steepness;
@@ -780,7 +784,6 @@ pub fn parallax_hit(
     let mut delta_uv =
         depth_scale * layer_depth * Vec2::new(vt.x, vt.y) * Vec2::new(1.0, -1.0) / view_steepness;
     let mut current_layer_depth = 0.0;
-    let mut texture_depth = depth(uv);
     let mut i = 0;
     while texture_depth > current_layer_depth && i <= layer_count as i32 {
         current_layer_depth += layer_depth;

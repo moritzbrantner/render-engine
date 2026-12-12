@@ -2207,12 +2207,13 @@ fn sample_depth_map(uv: vec2<f32>) -> f32 {
     return textureSampleLevel(depth_map_texture, depth_map_sampler, uv, 0.0).r;
 }
 
-// Bevy `parallaxed_uv`, line for line (`material::parallax_hit` on the CPU): steep parallax
+// Bevy `parallaxed_uv` (`material::parallax_hit` on the CPU): steep parallax
 // mapping through `layer_count` layers (from `max_layer_count` edge-on to one head-on), then
 // relief mapping's binary search (`parallax.w` 1) or parallax occlusion mapping's interpolation.
 // `Vt`: from the camera towards the fragment, in the tangent frame. Beyond Bevy, z is the depth
 // the ray met the depth map at (0 the surface, 1 `depth_scale` below it), for the pixel depth
 // offset (#382).
+// parallax-hit-begin
 fn parallaxed_uv(
     depth_scale: f32,
     max_layer_count: f32,
@@ -2223,13 +2224,17 @@ fn parallaxed_uv(
     if (max_layer_count < 1.0) {
         return vec3(original_uv, 0.0);
     }
+    // A ray starting on the surface has no preceding layer to refine.
+    var texture_depth = sample_depth_map(original_uv);
+    if (texture_depth == 0.0) {
+        return vec3(original_uv, 0.0);
+    }
     var uv = original_uv;
     let view_steepness = abs(Vt.z);
     let layer_count = mix(max_layer_count, 1.0, view_steepness);
     let layer_depth = 1.0 / layer_count;
     var delta_uv = depth_scale * layer_depth * Vt.xy * vec2(1.0, -1.0) / view_steepness;
     var current_layer_depth = 0.0;
-    var texture_depth = sample_depth_map(uv);
     for (var i: i32 = 0; texture_depth > current_layer_depth && i <= i32(layer_count); i++) {
         current_layer_depth += layer_depth;
         uv += delta_uv;
@@ -2260,6 +2265,8 @@ fn parallaxed_uv(
     let weight = next_depth / (next_depth - previous_depth);
     return vec3(mix(uv, previous_uv, weight), current_layer_depth - weight * layer_depth);
 }
+
+// parallax-hit-end
 
 // The fragment as the material's textures see it: with a depth map (Bevy, where the mesh has
 // tangents), its UVs moved where the view ray meets the depth map, in the tangent frame (Bevy
