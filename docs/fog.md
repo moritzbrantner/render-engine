@@ -36,6 +36,12 @@ three-lighting: `lighting.heightFog = { color, density, baseHeight, falloff,
 directionalLightColor, directionalLightExponent, volumes: [{ shape: 'box', min, max, density,
 falloff, edge } | { shape: 'sphere', center, radius, density }] }`.
 
+A soft box uses the mean of the intersections at one quarter and three quarters of its edge
+width. An inset that consumes a whole dimension contributes zero. If only one survives,
+it keeps half weight. `cargo run --release --example foliage -- --fog-rays` measures CPU
+point density and ray transmittance across the meadow. The `--height-fog` workload reports
+the mist grid's GPU time in `mist_ms`.
+
 **Evidence.** No Bevy counterpart: `height_fog::optical_depth` is the CPU reference, checked
 against a fine march of the density field (the layer above, below and across its base, both
 volume shapes, the soft box ramp). `tests/height_fog.rs` renders fogged unlit surfaces on the GPU

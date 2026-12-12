@@ -30,6 +30,52 @@ test('heightFogOpticalDepth matches render-engine’s reference', () => {
   expect(heightFogFrameFields(null).params[3]).toBe(0);
 });
 
+const thinBox = { shape: 'box', min: [-20, 0, -40], max: [20, 4, -10], density: 0.05 };
+
+test('only nonempty soft-box insets contribute to a ray', () => {
+  for (const [edge, y, depth] of [[0, 2, 1.5], [2, 2, 1.4], [4, 2, 0.7], [8, 2, 0], [12, 5, 0]]) {
+    const fog = { volumes: [{ ...thinBox, edge }] };
+    const a = [0, y, 0], b = [0, y, -50];
+    expect(heightFogOpticalDepth(fog, a, b)).toBeCloseTo(depth, 8);
+    expect(heightFogOpticalDepth(fog, b, a)).toBeCloseTo(depth, 8);
+  }
+  expect(heightFogOpticalDepth({ volumes: [{ ...thinBox, edge: 4 }] }, [0, 2, 0], [0, 2, -50], 18)).toBeCloseTo(0.175, 8);
+});
+
+test('mist integration work follows the visible insets and the eight-volume cap', async () => {
+  const samples = [];
+  for (const volumes of [8, 64, 512]) {
+    const metrics = {};
+    for (const [name, edge, y] of [['both', 2, 2], ['one', 4, 2], ['empty', 12, 5], ['miss', 2, 10]]) {
+      let visited = 0, integrals = 0, slabs = 0;
+      // Every slab starts by testing its x interval. The height integral only reads y.
+      const min = [0, ...thinBox.min.slice(1)];
+      Object.defineProperty(min, 0, { get() { slabs++; return thinBox.min[0]; } });
+      const box = {
+        ...thinBox, edge, min,
+        get falloff() { integrals++; return 0; },
+      };
+      const boxes = new Proxy(Array(volumes).fill(box), {
+        get(target, key) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) visited++;
+          return Reflect.get(target, key);
+        },
+      });
+      heightFogOpticalDepth({ volumes: boxes }, [0, y, 0], [0, y, -50]);
+      metrics[name + '_integrals'] = integrals;
+      if (name === 'miss') metrics.miss_slabs = slabs;
+      metrics.volume_visits = (metrics.volume_visits ?? 0) + visited;
+    }
+    samples.push({ dimensions: { volumes }, metrics });
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'mist-box-rays-js.jsonl'), samples.map(s => JSON.stringify(s)).join('\n'));
+  }
+  for (const { metrics } of samples) {
+    expect(metrics).toEqual({ both_integrals: 16, one_integrals: 8, empty_integrals: 0, miss_integrals: 0, miss_slabs: 8, volume_visits: 32 });
+  }
+});
+
 const root = resolve(import.meta.dir, '../..');
 
 const page = String.raw`<!doctype html>
@@ -41,7 +87,7 @@ const page = String.raw`<!doctype html>
   import { Lighting, LitMaterial, heightFogOpticalDepth, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
-  window.run = (fog) => {
+  window.run = (fog, expectedDepth) => {
     const S = 65;
     const renderer = new THREE.WebGLRenderer({ canvas: document.createElement('canvas'), antialias: false });
     const target = new THREE.WebGLRenderTarget(S, S, { type: THREE.UnsignedByteType, colorSpace: THREE.SRGBColorSpace, depthBuffer: true });
@@ -63,7 +109,7 @@ const page = String.raw`<!doctype html>
       return [...pixel];
     };
     const surface = [0.05, 0.4, 0.1];
-    const t = Math.exp(-heightFogOpticalDepth(fog, [0, 12, 0], [0, 0, -15]));
+    const t = Math.exp(-(expectedDepth ?? heightFogOpticalDepth(fog, [0, 12, 0], [0, 0, -15])));
     return {
       t,
       fogged: centre(fog, surface),
@@ -119,4 +165,14 @@ test.skipIf(!browser)('a fogged plane takes the reference’s colour', async () 
   r.fogged.forEach((v, i) => expect(Math.abs(v - r.reference[i])).toBeLessThanOrEqual(1));
   expect(r.clear).toEqual(r.plain);
   expect(Math.abs(r.fogged[0] - r.plain[0])).toBeGreaterThan(10);
+  // The centre ray stays at x=0. Only the outer inset contains it for edge=4;
+  // for edge=12 neither inset exists.
+  for (const [edge, depth] of [[4, 0.025 * Math.hypot(12, 15)], [12, 0]]) {
+    const fog = { color: MISTY.color, volumes: [{ ...thinBox, min: [-2, -50, -50], max: [2, 50, 50], edge }] };
+    const pixel = await tab.evaluate(([f, d]) => window.run(f, d), [fog, depth]);
+    expect(pixel.error).toBe(0);
+    pixel.fogged.forEach((v, i) => expect(Math.abs(v - pixel.reference[i])).toBeLessThanOrEqual(1));
+  }
+  expect(errors).toEqual([]);
+  await tab.close();
 }, 180_000);

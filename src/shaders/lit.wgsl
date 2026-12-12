@@ -3991,12 +3991,18 @@ fn mist_depth(i: u32, origin: vec3<f32>, dir: vec3<f32>, length: f32) -> f32 {
     var sum = 0.0;
     for (var j = 0u; j < steps; j++) {
         let inset = select(0.0, edge * (f32(j) + 0.5) / f32(steps), edge > 0.0);
-        let t = mist_slab(origin, dir, a.xyz + inset, b.xyz - inset, length);
-        if (t.y > t.x) {
-            let y0 = origin.y + dir.y * t.x - a.y;
-            let y1 = origin.y + dir.y * t.y - a.y;
-            sum += exponential_height_integral(c.x, y0, y1, t.y - t.x);
+        let lo = a.xyz + inset;
+        let hi = b.xyz - inset;
+        if (any(lo >= hi)) {
+            break;
         }
+        let t = mist_slab(origin, dir, lo, hi, length);
+        if (t.y <= t.x) {
+            break;
+        }
+        let y0 = origin.y + dir.y * t.x - a.y;
+        let y1 = origin.y + dir.y * t.y - a.y;
+        sum += exponential_height_integral(c.x, y0, y1, t.y - t.x);
     }
     return a.w * sum / f32(steps);
 }
@@ -4121,9 +4127,12 @@ fn height_fog_density(p: vec3<f32>) -> f32 {
             let lo = p - a.xyz;
             let hi = b.xyz - p;
             let inside = min(min(min(lo.x, lo.y), lo.z), min(min(hi.x, hi.y), hi.z));
-            var ramp = select(0.0, 1.0, inside > 0.0);
+            if (inside <= 0.0) {
+                continue;
+            }
+            var ramp = 1.0;
             if (c.y > 0.0) {
-                ramp = clamp(inside / c.y, 0.0, 1.0);
+                ramp = min(inside / c.y, 1.0);
             }
             d += a.w * ramp * exp(-c.x * (p.y - a.y));
         }

@@ -6,7 +6,9 @@
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
     headless::Headless,
-    height_fog::{HeightFog, MistEvaluation, MistShape, MistVolume, optical_depth},
+    height_fog::{
+        HeightFog, MistEvaluation, MistShape, MistVolume, density, optical_depth, transmittance,
+    },
     material::*,
     mesh::*,
     renderer::Viewport,
@@ -160,6 +162,85 @@ fn fogged_surfaces_take_the_references_colour() {
         }
         let fogged = centre(&gpu, Some(fog), &s, transform, surface);
         assert!(!close(fogged, centre(&gpu, None, &s, transform, surface)));
+    }
+}
+
+fn thin_box(edge: f32, falloff: f32) -> HeightFog {
+    HeightFog::new(Vec3::new(0.7, 0.75, 0.8), 0.0, 0.0, 0.0).with_volume(MistVolume {
+        shape: MistShape::Box {
+            min: Vec3::new(-20.0, 0.0, -40.0),
+            max: Vec3::new(20.0, 4.0, -10.0),
+            falloff,
+            edge,
+        },
+        density: 0.05,
+    })
+}
+
+#[test]
+fn thin_box_depth_uses_only_nonempty_insets() {
+    // At y=2 a hard box spans 30 m. With edge=2 both insets survive (29 and 27 m);
+    // with edge=4 only the first spans 28 m. Both still have half weight.
+    for (edge, y, expected) in [
+        (0.0, 2.0, 1.5),
+        (2.0, 2.0, 1.4),
+        (4.0, 2.0, 0.7),
+        (8.0, 2.0, 0.0),
+        (12.0, 5.0, 0.0),
+    ] {
+        let fog = thin_box(edge, 0.0);
+        let a = Vec3::new(0.0, y, 0.0);
+        let b = Vec3::new(0.0, y, -50.0);
+        for (start, end) in [(a, b), (b, a)] {
+            let depth = optical_depth(&fog, start, end, f32::INFINITY);
+            assert!(
+                (depth - expected).abs() < 1e-5,
+                "edge {edge}: {depth} vs {expected}"
+            );
+            assert!((transmittance(&fog, start, end) - (-expected).exp()).abs() < 1e-5);
+        }
+    }
+    let depth = optical_depth(
+        &thin_box(4.0, 0.0),
+        Vec3::Y * 2.0,
+        Vec3::new(0.0, 2.0, -50.0),
+        18.0,
+    );
+    assert!((depth - 0.175).abs() < 1e-5);
+}
+
+#[test]
+fn exterior_box_density_is_finite_far_below_the_floor() {
+    for edge in [0.0, 4.0] {
+        let mut fog = thin_box(edge, 1.0);
+        fog.density = 0.125;
+        assert_eq!(density(&fog, Vec3::new(0.0, -1000.0, -25.0)), fog.density);
+    }
+}
+
+#[test]
+fn thin_box_pixels_match_the_surviving_ray_lengths() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let surface = Vec3::new(0.05, 0.4, 0.1);
+    let wall = Mat4::from_translation(Vec3::new(0.0, 0.0, -50.0))
+        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    for (edge, y, depth) in [(4.0, 2.0, 0.7_f32), (12.0, 5.0, 0.0)] {
+        let s = scene(Vec3::new(0.0, y, 0.0), Vec3::new(0.0, y, -50.0), None);
+        let fog = thin_box(edge, 0.0);
+        let expected = centre(
+            &gpu,
+            None,
+            &s,
+            wall,
+            fog.color.lerp(surface, (-depth).exp()),
+        );
+        for evaluation in [MistEvaluation::Grid, MistEvaluation::PerFragment] {
+            let actual = centre_by(&gpu, Some(fog.clone()), evaluation, &s, wall, surface);
+            assert!(
+                close(actual, expected),
+                "{edge} {evaluation:?}: {actual:?} vs {expected:?}"
+            );
+        }
     }
 }
 
