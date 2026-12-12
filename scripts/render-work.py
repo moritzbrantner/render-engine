@@ -34,6 +34,7 @@ else:
     with tempfile.TemporaryDirectory() as output:
         for command in [
             ["cargo", "test", "--locked", "--test", "work", "--test", "particle_emitters", "--", "--test-threads=1"],
+            ["cargo", "test", "--locked", "--test", "parallax_depth_offset", "covered_depth_offset_fragment_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "stagger::work_tests::cascade_work"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "lod_links_match"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--test", "scene_buffers"],

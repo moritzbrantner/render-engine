@@ -9,6 +9,11 @@
 //! variant (main pass, SSAO prepass, water reflections) compiles. The CPU reference's hit depth
 //! is the field's.
 
+#[path = "work/evidence.rs"]
+mod evidence;
+#[path = "work/fragment_queries.rs"]
+mod fragment_queries;
+
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
     headless::Headless,
@@ -308,6 +313,49 @@ fn multisampled_motion_preserves_coverage_and_displaced_depth() {
     let above = 0.95 * lowered;
     assert_eq!(centre(0.5, true, above), clear);
     assert_eq!(centre(0.5, false, above), edge);
+}
+
+#[test]
+fn covered_depth_offset_fragment_work_follows_the_viewport_area() {
+    let mut s = setup();
+    if !s
+        .gpu
+        .device
+        .features()
+        .contains(wgpu::Features::PIPELINE_STATISTICS_QUERY)
+    {
+        return;
+    }
+    let field = s
+        .world
+        .add_texture(&texture(4, |_, _| [128, 128, 128, 255]));
+    let flat = covered_ground(&mut s, 0.5, false, field);
+    let offset = covered_ground(&mut s, 0.5, true, field);
+    let queries = fragment_queries::FragmentQueries::new(&s.gpu);
+    for size in [64, 128, 256] {
+        let mut view = multisampled_taa(&s, size);
+        view.set_fragment_statistics(Some(queries.set.clone()));
+        let mut measure = |material| {
+            s.gpu
+                .render(
+                    &mut view,
+                    &s.world,
+                    &scene(),
+                    &[instance(s.ground, material, 0.0)],
+                )
+                .unwrap();
+            queries.counts(&s.gpu)
+        };
+        let [_, _, flat_depth] = measure(flat);
+        let [shaded, blended, offset_depth] = measure(offset);
+        assert!(flat_depth > 0 && shaded > 0);
+        assert_eq!([blended, offset_depth], [0, 0]);
+        evidence::record(
+            "temporal-covered-depth",
+            serde_json::json!({ "pixels": size * size }),
+            serde_json::json!({ "shaded": shaded, "depth_prepass": offset_depth }),
+        );
+    }
 }
 
 #[test]
