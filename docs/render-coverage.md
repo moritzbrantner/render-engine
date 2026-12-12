@@ -334,6 +334,37 @@ is outside the timer. A desktop process shared the GPU during these CPU runs.
 | 32 | 14.21–14.53 | 9.95–10.74 | 368.5–368.6 | 163.5–167.4 |
 | 256 | 366.4–375.3 | 89.6–94.5 | 2,453–2,455 | 679–688 |
 
+## Browser kit LOD preparation and selection
+
+The `kit-lod-bakes-js` work check varies mesh levels and baked declarations
+independently at 1, 8 and 64. Resolving a chain reads each baked row at most
+once and stops when the requested levels are known. With both dimensions at
+64 the observed reads fell from 2,080 to 64. Constructing the tier's switch
+table uses one projection for all nonterminal levels, down from 63 in that
+case. The kit tests cover duplicate declarations, missing manifest variants,
+descriptor edits between loads, and switch distances against the Rust fixture.
+
+After `bun run build`, run `node scripts/bench-kit-lod-bakes.mjs`. Optionally
+append an unpacked kit directory and model key. The timer starts with a resident
+descriptor, builds the chain and the switch table for each tier, checks the
+first switch against the single-level query, then selects the scene paths at
+1, 25 and 100 metres. It excludes network access, glTF decoding and drawing.
+
+| CPU time per model (µs), five paired runs against `51d971d` | Before, range of medians | After, range of medians |
+| --- | ---: | ---: |
+| Shared rock fixture | 4.62–4.69 | 4.47–4.73 |
+| Shared tree fixture | 2.58–2.66 | 2.31–2.51 |
+| Extended chain, 64 levels and 32 bakes | 30.52–31.73 | 18.60–18.92 |
+| MMORPG limestone block, three levels | 2.32–2.51 | 2.18–2.31 |
+
+The last row used `limestone-rocks.kit.block-1` from the game's limestone kit
+(manifest SHA-256 `f61c7101e0a150c31b1b61056e8238e8005b4a8fa9f60f2ea52d903de0c36477`).
+It has no explicit baked declarations and exercises the fallback path. The
+timing lease flagged GNOME Control Center on the GPU during these CPU runs.
+A separate comparison on the MMORPG's limestone, river stone and old-growth
+kits matched the full chains, tier boundaries, selected indices and resource
+paths across 1,046 distance queries on 32 models.
+
 ## Linking kit mesh levels
 
 Water reflections follow the mesh links from `LodModel::link_levels`. Each fine part
