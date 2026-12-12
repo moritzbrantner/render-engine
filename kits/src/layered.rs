@@ -149,7 +149,11 @@ impl Loader {
         kit: &Kit<F>,
         weathering: &str,
     ) -> Result<Option<LayeredSurface>, Error> {
-        let Some(block) = kit.surface_block() else {
+        let Some(block) = kit
+            .layered_block
+            .get_or_init(|| kit.surface_block().map(Box::new))
+            .as_deref()
+        else {
             return Ok(None);
         };
         let path = kit
