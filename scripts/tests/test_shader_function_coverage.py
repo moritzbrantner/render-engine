@@ -48,6 +48,18 @@ class ShaderCoverageTest(unittest.TestCase):
         only, = coverage.definitions("module", src)
         self.assertEqual((only.name, only.line, only.text), ("real", 3, src.splitlines()[2]))
 
+    def test_inline_headers_identify_duplicate_names_at_their_rust_source_lines(self):
+        names = ["PREPASS_INPUT", "MAIN_PASS_INPUT", "PREPASS_OUTPUT", "MAIN_PASS_OUTPUT"]
+        src = "fn rust_helper() {}\n" + "".join(
+            f'const {name}: &str = "\nfn shader() -> u32 {{ return {i}u; }}\n";\n'
+            for i, name in enumerate(names)
+        )
+        headers = coverage.ssao_headers(src)
+        defs = list(coverage.definitions("source.rs", headers))
+        self.assertEqual([(d.name, d.line) for d in defs], [("shader", line) for line in [3, 6, 9, 12]])
+        for d in defs:
+            self.assertEqual(src[d.start:d.start + len(d.text)], d.text)
+
     def test_workloads_are_separate_and_only_unique_origins_get_hits(self):
         self.capture("test", "correctness")
         self.capture("bench", "timing")

@@ -81,8 +81,9 @@ python3 "$driver" report --reader target/debug/examples/shader_commands \
   --out target/shader-coverage "$test_run" "$bench_run"
 ```
 
-`functions.csv` lists every tracked WGSL function with its file, line, and the test and
-benchmark workloads that could call it. `commands.jsonl` records submitted draws and
+`functions.csv` lists functions in tracked WGSL files and the four SSAO shader headers
+embedded in Rust. Each row gives the source file, line, and test and benchmark workloads
+that could call the function. `commands.jsonl` records submitted draws and
 dispatches by module, entry point and command kind. It includes the count of commands
 and the source candidates for each reachable helper. `workloads.json` records the
 commands and revisions. The report rejects failed captures and changes to shader source
@@ -115,6 +116,17 @@ The report accepts the markers only when removing them reproduces the observed m
 byte for byte. It also matches unchanged function text, using surrounding source for
 duplicate definitions. Ambiguous and unidentified calls remain in the command details
 and contribute no hit to the inventory.
+
+A sample with seven correctness workloads and three benchmark workloads covered bloom,
+mist, temporal passes, polar impostors, particle bursts, grass scatter, GPU cut selection,
+first draws, shooter bloom and procedural stone generation. The shader sources match
+`4802abd`. Of 478 definitions, 359 were reachable from both kinds of workload, 72 from
+tests alone, and 23 from benchmarks alone. The 24 outside this sample included pixel
+depth offset, emulated shadows and the two-draw underwater fallback. All helpers
+reachable in its 239 stage and command records resolved to one source definition,
+including 21 rewritten function names or bodies. The stone benchmark exercised all
+21 functions in its shader and exposed a mismatch with the version 2 kit's canonical
+texels (issue #475).
 
 ## Function coverage in three-lighting
 

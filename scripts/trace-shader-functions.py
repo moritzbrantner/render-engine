@@ -3,6 +3,7 @@ import argparse
 import csv
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import cache
 import hashlib
 import json
 import os
@@ -19,9 +20,35 @@ BRACE = re.compile(r"[{}]")
 ORIGIN = re.compile(r"/\*render-origin:([a-f0-9]{64})\*/")
 
 
+SSAO = "src/renderer/ssao.rs"
+SSAO_HEADER = re.compile(r'^const ((?:PREPASS|MAIN_PASS)_(?:INPUT|OUTPUT)): &str = "([^"\\]*)";', re.MULTILINE)
+
+
+def ssao_headers(source):
+    """Keep the original file offsets of SSAO's four verbatim shader headers."""
+    masked = list(re.sub(r"[^\n]", " ", source))
+    names = set()
+    for header in SSAO_HEADER.finditer(source):
+        start, end = header.span(2)
+        masked[start:end] = source[start:end]
+        names.add(header[1])
+    if names != {"PREPASS_INPUT", "PREPASS_OUTPUT", "MAIN_PASS_INPUT", "MAIN_PASS_OUTPUT"}:
+        raise ValueError(f"{SSAO}: could not identify the four shader headers")
+    return "".join(masked)
+
+
+@cache
+def historical_headers(revision):
+    # Early captures fingerprinted standalone WGSL and recorded the checkout revision.
+    source = subprocess.check_output(["git", "show", f"{revision}:{SSAO}"], cwd=ROOT).decode()
+    return hashlib.sha256(ssao_headers(source).encode()).hexdigest()
+
+
 def shader_sources():
     paths = subprocess.check_output(["git", "ls-files", "-z", "*.wgsl"], cwd=ROOT).split(b"\0")
-    return {os.fsdecode(p): (ROOT / os.fsdecode(p)).read_bytes().decode("utf-8") for p in paths if p}
+    sources = {os.fsdecode(p): (ROOT / os.fsdecode(p)).read_bytes().decode("utf-8") for p in paths if p}
+    sources[SSAO] = ssao_headers((ROOT / SSAO).read_bytes().decode("utf-8"))
+    return sources
 
 
 def hashes(sources):
@@ -118,13 +145,13 @@ def prepare(args):
         path = os.fsdecode(entry)
         target = dest / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        if path.endswith(".wgsl"):
+        if path.endswith(".wgsl") or path == SSAO:
             src = (ROOT / path).read_bytes().decode("utf-8")
             if ORIGIN.search(src):
                 raise ValueError(f"{path} already contains tracing markers")
             pieces = []
             offset = 0
-            for d in definitions(path, src):
+            for d in definitions(path, ssao_headers(src) if path == SSAO else src):
                 end = d.start + len(d.text)
                 pieces.extend((src[offset:end], f"/*render-origin:{origin_id(d)}*/"))
                 offset = end
@@ -209,7 +236,10 @@ def write_report(args, out):
     with (out / "commands.jsonl").open("w") as detail:
         for directory in args.captures:
             run = json.loads((directory / "run.json").read_text())
-            if run.get("capture_error") or run["returncode"] != 0 or run["sources"] != source_hashes:
+            captured = dict(run["sources"])
+            if SSAO in source_hashes and SSAO not in captured:
+                captured[SSAO] = historical_headers(run["revision"])
+            if run.get("capture_error") or run["returncode"] != 0 or captured != source_hashes:
                 raise ValueError(f"{directory}: unsuccessful run or different WGSL sources")
             count = 0
             label = run["name"]
