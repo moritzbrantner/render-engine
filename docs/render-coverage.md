@@ -318,3 +318,31 @@ to time the update with the unit tests' allocation and range counters linked.
 times the public fit and containment check with the normal allocator. Both CPU benchmarks
 use 11 batches of 8,192 calls. The GPU image comparisons exercise the renderer through
 `shadow_controls` and the Bevy oracle's `sun_shadows` and `sun_cascades` scenes.
+
+## Native function inventory
+
+Run `bash scripts/trace-native-functions.sh` from the repository root with Python 3.11+,
+`cargo-llvm-cov`, the toolchain's `llvm-tools-preview`, a software wgpu adapter for the
+test suite and a GPU for the examples. The script prints the path to `functions.csv`.
+Its directory includes the source revision, separate LLVM exports for tests and each
+benchmark, and the benchmark run logs. Profiling builds use Rust coverage instrumentation.
+Use the release benchmarks for timings.
+
+Each row represents a native function or method with a body in the renderer or kit
+reader's private-item rustdoc JSON. The collector skips compiler-derived methods.
+It matches the first LLVM region by file, line and column so distinct methods with the
+same name stay separate and generic instantiations contribute to the same definition.
+Each column records `entered` when a matching counter ran, `zero` when all matching
+counters were zero, and `unmapped` when the profiles had no matching counter. The
+last columns identify the profiles that observed each function.
+
+Use the CSV to find gaps. A benchmark can enter a function during setup, and a test can
+call a function without asserting its result. Check the measured interval, assertions
+and applicable runtime work bounds when reviewing a row. Local functions inside
+function bodies, closures, GPU shaders and browser-only code have separate coverage
+from the module functions and methods listed here.
+
+To join additional LLVM exports from the same checkout and revision, pass them to
+`scripts/native-function-coverage.py --rustdoc <rustdoc JSON files> --tests <test exports> --benchmarks <benchmark exports>`.
+It writes the CSV to standard output and counts each pair of coverage states on
+standard error.
