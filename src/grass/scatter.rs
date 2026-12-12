@@ -244,8 +244,8 @@ fn voronoi(q: Vec2, salt: u32) -> (f32, IVec2, Vec2) {
 /// blades its coverage and clumps keep there (#340: edge noise, clump cover and tuft, as the
 /// blades' placement has them) times twice a smooth step of its clump's height trait (#341), so
 /// its short clumps hold nothing and its tall ones twice the mean.
-fn lushness(tile: &GrassTile, gs: &GrassSpecies, g: u32, p: Vec2) -> f32 {
-    let cov = tile.coverage_at(p)[g as usize];
+fn lushness(at: &super::TileCell<'_>, gs: &GrassSpecies, g: u32, p: Vec2) -> f32 {
+    let cov = at.bilinear(&at.tile.coverage)[g as usize];
     if cov <= 0.0 {
         return 0.0;
     }
@@ -296,6 +296,8 @@ fn candidate(
     view: &GrassView,
     eye: Vec3,
 ) -> Option<Plant> {
+    #[cfg(test)]
+    super::placement_work::CANDIDATES.set(super::placement_work::CANDIDATES.get() + 1);
     let c = s.cell();
     let block = (1u32 << level) as f32;
     let u = hash3(cell, scatter_salt(k, salt::CANDIDATE));
@@ -307,8 +309,11 @@ fn candidate(
     if p.x < tile.origin.x || p.y < tile.origin.y || p.x >= end.x || p.y >= end.y {
         return None;
     }
-    let cov =
-        tile.scatter_at(p)[s.channel as usize % SCATTER_CHANNELS] * s.coverage.clamp(0.0, 1.0);
+    #[cfg(test)]
+    super::placement_work::IN_TILE.set(super::placement_work::IN_TILE.get() + 1);
+    let at = tile.locate(p);
+    let cov = at.bilinear(&tile.scatter)[s.channel as usize % SCATTER_CHANNELS]
+        * s.coverage.clamp(0.0, 1.0);
     if cov <= 0.0 {
         return None;
     }
@@ -321,10 +326,10 @@ fn candidate(
         .filter(|&g| (g as usize) < grass.len().min(MAX_GRASS_SPECIES))
     {
         let a = s.lushness.clamp(0.0, 1.0);
-        cover *= 1.0 + a * (lushness(tile, &grass[g as usize], g, p) - 1.0);
+        cover *= 1.0 + a * (lushness(&at, &grass[g as usize], g, p) - 1.0);
     }
     let cover = cover.clamp(0.0, 1.0);
-    let ground = Vec3::new(p.x, tile.height_at(p), p.y);
+    let ground = Vec3::new(p.x, at.height(), p.y);
     let d = (ground - eye).length();
     let (keep, reach) = shares(s, view, d, cover);
     let threshold = keep.min(reach);
@@ -338,7 +343,7 @@ fn candidate(
     let w = hash3(cell, scatter_salt(k, salt::TILT));
     let yaw = b.x * std::f32::consts::TAU;
     let scale = s.scale[0] + (s.scale[1] - s.scale[0]) * b.y;
-    let n = tile.normal_at(p);
+    let n = at.normal();
     let lean = s.tilt * w.x;
     let towards = w.y * std::f32::consts::TAU;
     let up = (Vec3::Y.lerp(n, s.align.clamp(0.0, 1.0))
@@ -426,11 +431,13 @@ pub fn scatter(
     eye: Vec3,
 ) -> Vec<Plant> {
     tile.validate();
-    let (lo, hi) = tile.height_range();
+    if tile.scatter.is_empty() || species.is_empty() {
+        return Vec::new();
+    }
+    let nearest = nearest_distance(tile.origin, tile.size, tile.height_range(), eye);
     let end = tile.origin + Vec2::splat(tile.size);
     let mut plants = Vec::new();
     for (k, s) in species.iter().enumerate().take(MAX_SCATTER_SPECIES) {
-        let nearest = nearest_distance(tile.origin, tile.size, (lo, hi), eye);
         for job in scatter_levels(tile.origin, end, s, view, nearest) {
             for i in 0..job.candidates() {
                 let Some(cell) = job.cell(i) else { continue };

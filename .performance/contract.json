@@ -522,6 +522,20 @@
       ]
     },
     {
+      "id": "native-grass-placement",
+      "description": "Place blades and scattered plants on fully covered native tiles, then repeat with absent species or scatter channels.",
+      "dimensions": {"square_metres": {}},
+      "scalePoints": [{"square_metres": 64}, {"square_metres": 256}, {"square_metres": 1024}],
+      "metrics": [
+        {"name": "blade_candidates", "unit": "cells", "signal": "operation-count", "growth": [{"dimension": "square_metres", "bound": "linear"}]},
+        {"name": "plant_candidates", "unit": "cells", "signal": "operation-count", "growth": [{"dimension": "square_metres", "bound": "linear"}]},
+        {"name": "excess_locations", "unit": "lookups", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "excess_heights", "unit": "samples", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "empty_candidates", "unit": "cells", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "empty_range_samples", "unit": "samples", "signal": "operation-count", "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "grass-placement",
       "description": "Prepare one visible meadow tile with increasing numbers of offscreen tiles, then remove every offscreen tile and prepare again.",
       "dimensions": {"resident_tiles": {}},
