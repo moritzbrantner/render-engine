@@ -559,3 +559,81 @@ fn root_grid_storage_grows_with_its_border() {
         );
     }
 }
+
+#[test]
+fn grass_storage_reuses_fragmented_gpu_buffers() {
+    use render_engine::grass::{ScatterLevel, ScatterSpecies};
+
+    let mut f = Fixture::new();
+    assert_eq!(f.world.grass_memory(), 0);
+    f.world.set_grass_species(&[GrassSpecies::MEADOW]);
+    let grass_bytes = f.world.grass_memory();
+    assert!(grass_bytes > 0);
+    f.world.set_grass_scatter(&[ScatterSpecies::stones(
+        vec![ScatterLevel {
+            distance: 32.0,
+            parts: vec![(f.cube, f.materials[0])],
+        }],
+        1.0,
+    )]);
+    let species_bytes = f.world.grass_memory();
+    assert!(species_bytes > grass_bytes);
+    let tile = GrassTile {
+        origin: Vec2::ZERO,
+        size: 2.0,
+        samples: 2,
+        heights: vec![0.0; 4],
+        coverage: vec![[255; 4]; 4],
+        scatter: Vec::new(),
+        split: Default::default(),
+    };
+    let scattered_tile = GrassTile {
+        scatter: vec![[255; 4]; 4],
+        ..tile.clone()
+    };
+    for count in [8, 64, 512] {
+        let ids: Vec<_> = (0..count).map(|_| f.world.add_grass_tile(&tile)).collect();
+        let full = f.world.grass_memory();
+        // Eight data words and a 48-byte GPU header per tile, in power-of-two buffers.
+        let tile_bytes = ((count * 32u64).next_power_of_two().max(256))
+            + (count * 48u64).next_power_of_two().max(256);
+        assert_eq!(full, species_bytes + tile_bytes);
+        for id in ids.iter().step_by(2) {
+            f.world.remove_grass_tile(*id);
+        }
+        let allocations = allocation_counter::measure(|| {
+            assert_eq!(std::hint::black_box(&f.world).grass_memory(), full);
+        })
+        .count_total;
+        let replacements: Vec<_> = (0..count / 2)
+            .map(|_| f.world.add_grass_tile(&tile))
+            .collect();
+        let refilled = f.world.grass_memory();
+        for id in ids.into_iter().chain(replacements) {
+            f.world.remove_grass_tile(id);
+        }
+        let empty = f.world.grass_memory();
+        let scattered_ids: Vec<_> = (0..count)
+            .map(|_| f.world.add_grass_tile(&scattered_tile))
+            .collect();
+        let with_scatter = f.world.grass_memory() - species_bytes;
+        // A scatter channel adds one word per sample. The four-sample data and header
+        // now each occupy 48 bytes per tile before rounding to the buffer capacity.
+        assert_eq!(
+            with_scatter,
+            2 * (count * 48u64).next_power_of_two().max(256)
+        );
+        for id in scattered_ids {
+            f.world.remove_grass_tile(id);
+        }
+        record(
+            "grass-storage-memory",
+            json!({"tile_slots":count}),
+            json!({
+                "scatter_tile_buffer_bytes": with_scatter, "tile_buffer_bytes": full-species_bytes, "reuse_delta":refilled.abs_diff(full),
+                "empty_delta":empty.abs_diff(full), "query_allocations":allocations,
+            }),
+        );
+        assert_eq!((refilled, empty, allocations), (full, full, 0));
+    }
+}

@@ -171,6 +171,8 @@ fn the_gpu_keeps_the_blades_the_reference_keeps() {
     );
     world.add_grass_tile(&left);
     world.add_grass_tile(&right);
+    // The slot has been reused. The old generation cannot remove its new tile.
+    world.remove_grass_tile(gone);
     let wide = Vec3::new(0.0, 80.0, 0.01);
     let both = GrassView {
         max_blades: 2_000_000,
@@ -749,3 +751,6 @@ fn the_reference_fixture_matches_the_placement() {
     assert_eq!(committed["tile"]["coverage"], fixture["tile"]["coverage"]);
     assert_eq!(committed["tile"]["split"], fixture["tile"]["split"]);
 }
+
+#[path = "grass/storage.rs"]
+mod storage;
