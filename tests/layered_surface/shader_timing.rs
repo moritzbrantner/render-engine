@@ -43,7 +43,7 @@ fn time_layered_shader_frames() {
             });
             let instances = [instance(mesh, material, Mat4::IDENTITY)];
             let frame = render(&gpu, &mut viewport, &world, &s, &instances);
-            assert!(frame.chunks_exact(4).any(|p| p[0] > 4));
+            assert!(frame.as_chunks::<4>().0.iter().any(|p| p[0] > 4));
             if case == "distinct" {
                 distinct_image = Some(frame);
             } else if case == "shared" {

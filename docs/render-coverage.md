@@ -153,6 +153,41 @@ On an RTX 3060 Ti, the median of 101 passes was 3.1, 3.1 and 5.1 µs with single
 blending and 3.1, 4.1 and 5.1 µs with dual-source blending. The timing lease detected
 another GPU client. These small differences do not establish a performance advantage.
 
+### Layered material texture reads
+
+The native WGSL and WebGL GLSL probes run the production layer blend on eight shared
+material fixtures. Each checks colour, normal Z, and the number of colour and normal
+reads per sample. The native compute probe supplies fixed gradients and counts logical
+texture calls. WebGL wraps the gradient reads of actual swatch textures. The work
+contract scales both the retained projection axes (1, 2, 3) and samples per fixture
+(1, 8, 64).
+
+With four distinct layers, all normal-mapped, three axes cost 12 colour and 12 normal
+reads per sample. Reusing the second layer as the fourth reduces each count to nine.
+The fixtures also cover absent normal maps, shares at and above the 0.002 cutoff, and two
+small shares that survive the cutoff when combined. Across the eight fixtures with
+three axes and 64 samples each, both backends measured 3,456 colour and 2,112 normal reads.
+Setting the cutoff to zero in a temporary build increased these to 3,648 and 2,304.
+
+The frame benchmarks draw a 768 × 768 lit plane with resident textures. They compare
+the distinct and shared frames within two levels per output channel. Build the browser
+package with `bun run build` first. Run the benchmarks on a hardware adapter with
+
+```sh
+cargo test --release --locked --test layered_surface --no-run
+bash scripts/gpu-timing.sh run -- cargo test --release --locked --test layered_surface time_layered_shader_frames -- --ignored --nocapture
+LAYERED_FRAME_BENCH=1 bash scripts/gpu-timing.sh run -- bun test packages/three-lighting/layered.test.js -t 'time layered shader frames'
+```
+
+With three axes on an RTX 3060 Ti, the range of median GPU frame times across three
+runs was 0.216–0.217 ms for four distinct mapped layers and 0.195–0.196 ms for the
+shared layer in the native renderer (100 frames per median). WebGL measured
+0.165–0.166 ms and 0.143–0.144 ms respectively (31 frames per median). A candidate
+that skipped tangent-frame construction for unused projections increased the shared
+case to 0.200–0.201 ms native and 0.148–0.150 ms WebGL in alternating runs. The
+renderer keeps its existing tangent calculation. A desktop process shared the GPU
+during the comparison.
+
 ## Function coverage in three-lighting
 
 With Node 24, Bun, Chromium for Playwright and the repository's Rust toolchain installed,
