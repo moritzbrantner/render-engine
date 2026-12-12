@@ -1101,7 +1101,7 @@ impl World {
 
     /// Uploads a mesh. Missing uvs and tangents read as zero, missing colours as white.
     pub fn add_mesh(&mut self, mesh: &MeshData) -> MeshId {
-        let gpu = self.gpu_mesh(mesh);
+        let gpu = self.gpu_mesh(mesh, Streams::new(mesh));
         MeshId(self.meshes.insert(gpu))
     }
 
@@ -1127,7 +1127,7 @@ impl World {
                 self.cut_tables.remove(&table.rows);
             }
             self.mesh_pool.free(at, vertices, indices);
-            let mut gpu = self.gpu_mesh(mesh);
+            let mut gpu = self.gpu_mesh(mesh, streams);
             gpu.changed = self.touch_content();
             *self.meshes.get_mut(id.0).expect("checked above") = gpu;
             return;
@@ -1184,8 +1184,7 @@ impl World {
         self.work.upload_bytes += (size_of_val(positions) + size_of_val(normals)) as u64;
     }
 
-    fn gpu_mesh(&mut self, mesh: &MeshData) -> GpuMesh {
-        let streams = Streams::new(mesh);
+    fn gpu_mesh(&mut self, mesh: &MeshData, streams: Streams) -> GpuMesh {
         self.work.mesh_builds += 1;
         self.work.upload_bytes += streams.bytes(mesh);
         let (vertices, indices) = (mesh.positions.len() as u32, mesh.indices.len() as u32);
@@ -1286,7 +1285,7 @@ impl World {
         data: &crate::virtual_geometry::ClusterMeshData,
     ) -> Result<MeshId, crate::virtual_geometry::ClusterError> {
         let table = data.table()?;
-        let gpu = self.gpu_mesh(&data.mesh);
+        let gpu = self.gpu_mesh(&data.mesh, Streams::new(&data.mesh));
         Ok(self.insert_cluster_mesh(gpu, table))
     }
 
@@ -2581,6 +2580,8 @@ impl Streams {
             if skinned { n } else { 0 },
             "mesh weights: one per position with joints, none without"
         );
+        #[cfg(test)]
+        mesh_upload_tests::STREAM_PACKS.set(mesh_upload_tests::STREAM_PACKS.get() + 1);
         Self {
             surface: (0..n)
                 .map(|i| SurfaceVertex {
@@ -2612,17 +2613,19 @@ impl Streams {
 /// Bevy `SkinnedMeshBounds::from_mesh`: per joint, the box around the bind-pose positions it
 /// has a non-zero weight on.
 fn joint_bounds(mesh: &MeshData) -> Vec<(u16, Aabb)> {
-    let mut points: std::collections::BTreeMap<u16, Vec<Vec3>> = Default::default();
+    let mut extrema = std::collections::BTreeMap::new();
     for ((p, j), w) in mesh.positions.iter().zip(&mesh.joints).zip(&mesh.weights) {
         for k in 0..4 {
             if w[k] != 0.0 {
-                points.entry(j[k]).or_default().push(*p);
+                let (min, max) = extrema.entry(j[k]).or_insert((*p, *p));
+                *min = min.min(*p);
+                *max = max.max(*p);
             }
         }
     }
-    points
+    extrema
         .into_iter()
-        .map(|(j, p)| (j, Aabb::from_points(&p)))
+        .map(|(joint, (min, max))| (joint, Aabb::from_min_max(min, max)))
         .collect()
 }
 
@@ -2669,3 +2672,6 @@ mod tests {
         assert!(weak.upgrade().is_none());
     }
 }
+
+#[cfg(test)]
+mod mesh_upload_tests;
