@@ -551,6 +551,34 @@ dropped. So a chunk holds its full depth whenever any part of it is near enough.
 - **100M not measured:** its source cannot be held beside the other paths on this GPU, and its
   cached variants not within this machine's 6 GB a run.
 
+### Streamed hierarchy uploads
+
+A world keeps the group and cluster rows of resident meshes in two GPU storage
+buffers. Removing the last run of rows lets the next hierarchy extend from that
+point. Interior holes remain available to smaller meshes. When a buffer grows,
+`World::work().upload_bytes` includes the old rows written into its replacement.
+
+The `streamed-cluster-tables` work check keeps one mesh resident, adds a
+hierarchy with 4, 16 or 64 rows per table, removes it, then adds a hierarchy
+one row larger. With queue-write accounting corrected on baseline `8416c74`,
+the replacement recopied 240, 816 and 3,120 extra bytes respectively. Reusing the
+tail eliminates those copies. Growth still counts the live mesh’s 48 bytes.
+The persistent-viewport regression test compares GPU selection to the CPU cut as
+four different terrain hierarchies enter and leave the world.
+
+For release timings, run `cargo test --release --test compact_vertices time_streamed_cluster_replacements -- --ignored --nocapture`.
+Over five alternating runs, the 64-row workload took 53.51–63.92 µs per swap
+before and 52.80–60.09 µs after, including submission and the final wait.
+The ranges also overlapped at 4 and 16 rows.
+
+The compact 1M valley route (`--quick --paths cut-1px-gpu-streamed`, 450 frames)
+kept zero holes and all six saved images matched the baseline byte for byte.
+Across three alternating runs on an RTX 3060 Ti, CPU frame p50 was
+1.647–1.988 ms before and 1.561–1.564 ms after. GPU p50 was 0.601–0.608 ms
+before and 0.607–0.608 ms after. The lease reported a desktop process.
+The table copy savings above apply specifically when a larger replacement
+can reuse the vacated tail.
+
 ### Compact vertices on the valley
 
 `valley_route --compact` uploads every mesh in compact vertices: the cluster meshes and the LOD
