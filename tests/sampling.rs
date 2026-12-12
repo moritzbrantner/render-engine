@@ -78,28 +78,30 @@ fn hex_weights_sum_to_one_and_drop_small_copies() {
 }
 
 #[test]
-fn the_default_hex_exponent_preserves_copy_selection_at_the_cutoff() {
+fn hex_copy_selection_handles_the_cutoff_across_supported_exponents() {
     for uv in points().take(512) {
         let bary = tri_grid(uv).0;
         for contrast in [0.01, 0.6, 0.99] {
             let g = gain3(bary, contrast);
-            let powers = Vec3::new(g.x.powf(7.0), g.y.powf(7.0), g.z.powf(7.0));
-            let exact = powers / powers.element_sum();
-            for w in exact
-                .to_array()
-                .into_iter()
-                .filter(|w| (0.0..=0.3).contains(w))
-            {
-                for skip in [w.next_down().max(0.0), w, w.next_up()] {
-                    let kept = Vec3::select(exact.cmpge(Vec3::splat(skip)), exact, Vec3::ZERO);
-                    let want = kept / kept.element_sum();
-                    let got = hex_weights(bary, contrast, 7.0, skip);
-                    assert_eq!(
-                        got.cmpgt(Vec3::ZERO),
-                        want.cmpgt(Vec3::ZERO),
-                        "{uv}, contrast {contrast}, skip {skip}"
-                    );
-                    assert!(got.abs_diff_eq(want, 2e-6));
+            for exponent in [1.0, 3.25, 7.0, 64.0] {
+                let powers = Vec3::new(g.x.powf(exponent), g.y.powf(exponent), g.z.powf(exponent));
+                let exact = powers / powers.element_sum();
+                for w in exact
+                    .to_array()
+                    .into_iter()
+                    .filter(|w| (0.0..=0.3).contains(w))
+                {
+                    for skip in [w.next_down().max(0.0), w, w.next_up()] {
+                        let kept = Vec3::select(exact.cmpge(Vec3::splat(skip)), exact, Vec3::ZERO);
+                        let want = kept / kept.element_sum();
+                        let got = hex_weights(bary, contrast, exponent, skip);
+                        assert_eq!(
+                            got.cmpgt(Vec3::ZERO),
+                            want.cmpgt(Vec3::ZERO),
+                            "{uv}, contrast {contrast}, exponent {exponent}, skip {skip}"
+                        );
+                        assert!(got.abs_diff_eq(want, 2e-6));
+                    }
                 }
             }
         }
