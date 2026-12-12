@@ -4,6 +4,7 @@ use crate::{headless::Headless, material::TextureData, world::World};
 use std::{cell::Cell, hint::black_box, time::Instant};
 
 thread_local! {
+    pub(super) static OWNED_LISTS: Cell<usize> = const { Cell::new(0) };
     pub(super) static COVERS: Cell<usize> = const { Cell::new(0) };
     pub(super) static SMOOTHSTEPS: Cell<usize> = const { Cell::new(0) };
 }
@@ -95,15 +96,25 @@ fn packed_slots_follow_first_equal_layer() {
 
 #[test]
 fn layered_work() {
-    let (_world, handles) = textures();
+    let (mut world, handles) = textures();
     for samples in [8, 64, 512] {
         let mut counts = Vec::new();
         let mut allocations = 0;
+        OWNED_LISTS.set(0);
         for (slots, aliases) in [(0, 0xe4), (4, 0xe4), (7, 0x54)] {
             let surface = surface(handles, slots);
             let prep = allocation_counter::measure(|| {
                 assert_eq!(uniform(black_box(&surface), true).mode[2], aliases);
             });
+            let material = crate::material::StandardMaterial {
+                layered: Some(surface),
+                ..Default::default()
+            };
+            let id = world.add_material(&material);
+            for _ in 0..samples {
+                world.set_material(id, &material);
+            }
+            world.remove_material(id);
             COVERS.set(0);
             SMOOTHSTEPS.set(0);
             let blend = allocation_counter::measure(|| {
@@ -125,11 +136,12 @@ fn layered_work() {
             "native-layer-blend",
             serde_json::json!({"samples": samples}),
             serde_json::json!({
-                "base_covers": counts[0].0, "base_smoothsteps": counts[0].1,
+                "owned_layer_lists": OWNED_LISTS.get(), "base_covers": counts[0].0, "base_smoothsteps": counts[0].1,
                 "sparse_covers": counts[1].0, "sparse_smoothsteps": counts[1].1,
                 "full_covers": counts[2].0, "full_smoothsteps": counts[2].1, "allocations": allocations,
             }),
         );
+        assert_eq!(OWNED_LISTS.get(), 0);
     }
 }
 
@@ -139,15 +151,13 @@ fn time_layer_preparation() {
     let (_world, handles) = textures();
     for slots in [0, 4, 7] {
         let prepared = surface(handles, slots);
-        for phase in ["construct", "layers", "uniform"] {
+        for phase in ["construct", "uniform"] {
             let mut timings = Vec::new();
             for batch in 0..17 {
                 let start = Instant::now();
                 for _ in 0..8192 {
                     if phase == "construct" {
                         black_box(surface(black_box(handles), black_box(slots)));
-                    } else if phase == "layers" {
-                        black_box(black_box(&prepared).layers());
                     } else {
                         black_box(uniform(black_box(&prepared), true));
                     }

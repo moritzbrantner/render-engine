@@ -238,10 +238,13 @@ impl LayeredSurface {
 
     /// The layers in [`LayerShares::shares`]' order.
     pub fn layers(&self) -> [Option<SurfaceLayer>; 4] {
-        self.layer_refs().map(|layer| layer.copied())
+        #[cfg(test)]
+        work::OWNED_LISTS.set(work::OWNED_LISTS.get() + 1);
+        let [a, b, c] = self.overlays.map(|o| o.map(|o| o.layer));
+        [Some(self.base), a, b, c]
     }
 
-    fn layer_refs(&self) -> [Option<&SurfaceLayer>; 4] {
+    pub(crate) fn layer_refs(&self) -> [Option<&SurfaceLayer>; 4] {
         let [a, b, c] = self
             .overlays
             .each_ref()

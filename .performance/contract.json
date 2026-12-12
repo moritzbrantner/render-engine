@@ -801,6 +801,7 @@
       "dimensions": {"samples": {}},
       "scalePoints": [{"samples": 8}, {"samples": 64}, {"samples": 512}],
       "metrics": [
+        {"name": "owned_layer_lists", "unit": "lists", "signal": "operation-count", "budget": {"max": 0}},
         {"name": "base_covers", "unit": "evaluations", "signal": "operation-count", "budget": {"max": 0}},
         {"name": "base_smoothsteps", "unit": "evaluations", "signal": "operation-count", "budget": {"max": 0}},
         {"name": "sparse_covers", "unit": "evaluations", "signal": "operation-count", "growth": [{"dimension": "samples", "bound": "linear"}]},

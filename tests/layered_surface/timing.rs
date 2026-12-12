@@ -50,3 +50,69 @@ fn time_layer_samples() {
         );
     }
 }
+
+/// A consumer changes a layered material's roughness while keeping its textures resident.
+#[test]
+#[ignore = "release CPU benchmark"]
+fn time_layer_material_update() {
+    let gpu = Headless::new().unwrap();
+    let mut world = World::new(gpu.renderer());
+    let lib = library(&mut world);
+    let full = limestone(&lib, WEATHERING[1]);
+    let base = LayeredSurface::new(lib.limestone);
+    let sparse = LayeredSurface {
+        overlays: [None, None, full.overlays[2]],
+        ..base
+    };
+    for (slots, surface) in [(0, base), (4, sparse), (7, full)] {
+        let materials = [0.3, 0.8].map(|roughness| {
+            let mut surface = surface;
+            surface.base.perceptual_roughness = roughness;
+            StandardMaterial {
+                layered: Some(surface),
+                ..Default::default()
+            }
+        });
+        let mut layer_times = Vec::new();
+        for batch in 0..17 {
+            let start = Instant::now();
+            for _ in 0..8192 {
+                black_box(black_box(&surface).layers());
+            }
+            if batch >= 2 {
+                layer_times.push(start.elapsed());
+            }
+        }
+        layer_times.sort_unstable();
+        println!(
+            "slots={slots} layers_ns={:.2}",
+            layer_times[7].as_secs_f64() * 1e9 / 8192.
+        );
+        let id = world.add_material(&materials[0]);
+        let before = world.work();
+        let mut times = Vec::new();
+        for batch in 0..17 {
+            let start = Instant::now();
+            for i in 0..512 {
+                world.set_material(id, &materials[i % 2]);
+            }
+            let elapsed = start.elapsed();
+            gpu.renderer().queue().submit([]);
+            gpu.renderer()
+                .device()
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+            if batch >= 2 {
+                times.push(elapsed);
+            }
+        }
+        let after = world.work();
+        assert_eq!(after.material_rewrites - before.material_rewrites, 17 * 512);
+        assert_eq!(after.material_builds, before.material_builds);
+        times.sort_unstable();
+        println!(
+            "slots={slots} update_ns={:.2}",
+            times[7].as_secs_f64() * 1e9 / 512.
+        );
+    }
+}

@@ -2036,11 +2036,12 @@ impl World {
         // third overlay's normal map's. Not on an impostor (#388), whose atlas needs them.
         let layered = m
             .layered
+            .as_ref()
             .filter(|_| water.is_none() && m.impostor.is_none());
         let layered_detail = m.detail_normal.filter(|d| d.strength > 0.0);
         let textures = if let Some(l) = layered {
             f |= flags::LAYERED;
-            let [_, o1, o2, o3] = l.layers();
+            let [_, o1, o2, o3] = l.layer_refs();
             let third_normal = match layered_detail {
                 Some(d) => {
                     f |= flags::DETAIL_NORMAL;
@@ -2216,7 +2217,7 @@ impl World {
             f |= flags::FOLIAGE_VOLUME;
         }
         let layered_uniform = layered.map_or_else(Default::default, |l| {
-            crate::layered::uniform(&l, layered_detail.is_none())
+            crate::layered::uniform(l, layered_detail.is_none())
         });
         let uniform = MaterialUniform {
             base_color: m.base_color,
