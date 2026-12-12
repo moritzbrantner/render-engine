@@ -18,7 +18,9 @@
   try {
     await init();
     const canvas = document.getElementById('view');
-    const result = JSON.parse(await run(canvas, q.get('mode') ?? 'first-draw', q.get('aa') ?? 'msaa', Number(q.get('frames') ?? 180)));
+    const mode = q.get('mode') ?? 'first-draw';
+    const result = mode === 'tickets' ? await (await import('./tickets.js')).pipelineWork()
+      : JSON.parse(await run(canvas, mode, q.get('aa') ?? 'msaa', Number(q.get('frames') ?? 180)));
     result.userAgent = navigator.userAgent;
     globalThis.result = result;
     out.textContent = JSON.stringify(result, null, 2);

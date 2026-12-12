@@ -327,6 +327,40 @@ fastest medians and ranges. The lease reported another GPU process during the ru
 | 512 px | 0.048 (0.048–0.051) | 0.039 (0.039–0.040) |
 | 1024 px | 0.127 (0.127–0.135) | 0.101 (0.101–0.102) |
 
+## WebGPU pipeline warm-up
+
+Run `bash scripts/web-pipeline-work.sh firefox` or replace `firefox` with `chromium`.
+The browser intercepts the real device's synchronous and asynchronous pipeline creation
+methods as one, two and four renderers each warm seven variants. Tests cover a synchronous
+draw or warm-up with compiles in flight, adoption after the promises settle, a single
+rejected promise, and disposal while another renderer still has queued work.
+The `webgpu-pipeline-tickets` contract counts browser calls and outstanding tickets.
+The number of initially submitted compiles stays bounded by the device concurrency limit.
+
+| Four renderers, 28 variants in Chromium | Before | After |
+| --- | ---: | ---: |
+| Outstanding tickets after synchronous warm-up | 28 | 0 |
+| Queued requests submitted after synchronous warm-up | 24 | 0 |
+| Synchronous compiles after all promises succeeded | 28 | 0 |
+| Synchronous compiles after one promise rejected | 28 | 1 |
+
+A separate queue-length probe after disposal found 3, 10 and 24 descriptors waiting
+for a browser promise to settle. Removing each queued descriptor by ticket at disposal
+released all of them immediately. Already submitted requests can still settle.
+
+For release timings run `MODES=tickets AA=msaa BROWSERS=chromium bash scripts/web-first-draws.sh`.
+Three alternating release runs against the original queue from `54243a5` measured
+the following wall times for four renderers. Each run used a fresh Chromium profile.
+A second process shared the GPU. The pending warm-up spent more time in the synchronous
+call, and the total time through promise settlement overlapped. CI gates the request
+counts above.
+
+| Four-renderer interval | Before, ms (min–max) | After, ms (min–max) |
+| --- | ---: | ---: |
+| Synchronous warm-up call while requests were pending | 0.57–0.76 | 0.91–1.43 |
+| Queue, warm synchronously and drain pending requests | 21.19–27.09 | 17.15–28.16 |
+| Queue, await successful compiles and warm synchronously | 17.94–56.27 | 10.80–11.42 |
+
 ## Procedural stone generation
 
 `tests/procedural_stone.rs` generates both version 2 materials, reads all three textures

@@ -10,6 +10,7 @@
 
 #[path = "../../../examples/first_draws/scene.rs"]
 mod scene;
+mod tickets;
 
 use render_engine::{renderer::Viewport, world::World};
 use render_engine_web::{Canvas, Gpu, Options, now};

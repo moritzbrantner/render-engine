@@ -13,6 +13,22 @@
   ],
   "operations": [
     {
+      "id": "webgpu-pipeline-tickets",
+      "description": "Count real WebGPU compilation requests when renderers synchronously demand, draw with or dispose of asynchronously queued pipelines.",
+      "dimensions": {"renderers": {}},
+      "scalePoints": [{"renderers": 1}, {"renderers": 2}, {"renderers": 4}],
+      "metrics": [
+        {"name": "initial_requests", "unit": "requests", "signal": "operation-count", "budget": {"max": 4}, "growth": [{"dimension": "renderers", "bound": "constant"}]},
+        {"name": "pending_late_requests", "unit": "requests", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "draw_late_requests", "unit": "requests", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "drop_late_requests", "unit": "requests", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "stale_tickets", "unit": "tickets", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "sync_compiles", "unit": "requests", "signal": "operation-count", "growth": [{"dimension": "renderers", "bound": "linear"}]},
+        {"name": "settled_sync_compiles", "unit": "requests", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "rejected_sync_compiles", "unit": "requests", "signal": "operation-count", "budget": {"max": 1}}
+      ]
+    },
+    {
       "id": "frame-timestamp-count",
       "description": "Count timestamps or request all pass labels on a frame prepared with point-light shadows.",
       "dimensions": {"shadow_passes": {}},

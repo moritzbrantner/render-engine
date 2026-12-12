@@ -21,7 +21,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     rc::Rc,
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -44,8 +44,9 @@ pub(super) fn settled(ticket: Ticket) -> bool {
     PENDING.with_borrow(|(_, pending)| pending.get(&ticket.0).is_some_and(|o| o.borrow().is_some()))
 }
 
-/// Drops `ticket`'s compile (its pipelines were dropped before it finished).
+/// Releases a superseded compile's queued descriptor and its registry entry.
 pub(super) fn forget(ticket: Ticket) {
+    WAITING.with_borrow_mut(|waiting| waiting.remove(&ticket.0));
     PENDING.with_borrow_mut(|(_, pending)| pending.remove(&ticket.0));
 }
 
@@ -90,13 +91,15 @@ pub(super) fn start(
         *next
     });
     WAITING.with_borrow_mut(|waiting| {
-        waiting.push_back(Waiting {
+        waiting.insert(
             ticket,
-            gpu,
-            create_async,
-            descriptor,
-            outcome,
-        })
+            Waiting {
+                gpu,
+                create_async,
+                descriptor,
+                outcome,
+            },
+        );
     });
     issue();
     Some(Ticket(ticket))
@@ -105,7 +108,6 @@ pub(super) fn start(
 /// A compile waiting for its turn: the device, its `createRenderPipelineAsync` and wgpu's
 /// descriptor.
 struct Waiting {
-    ticket: u64,
     gpu: JsValue,
     create_async: js_sys::Function,
     descriptor: JsValue,
@@ -113,7 +115,8 @@ struct Waiting {
 }
 
 thread_local! {
-    static WAITING: RefCell<VecDeque<Waiting>> = RefCell::default();
+    // Tickets increase in submission order, so the oldest live descriptor issues first.
+    static WAITING: RefCell<BTreeMap<u64, Waiting>> = RefCell::default();
     /// Compiles handed to the browser and not settled.
     static IN_FLIGHT: Cell<usize> = const { Cell::new(0) };
     /// How many compile at once: a quarter of `navigator.hardwareConcurrency`, 1 to 4 (#335).
@@ -134,12 +137,9 @@ thread_local! {
 /// in flight, in the order they were queued; one forgotten meanwhile is never compiled.
 fn issue() {
     while IN_FLIGHT.get() < CONCURRENCY.with(|c| *c) {
-        let Some(job) = WAITING.with_borrow_mut(VecDeque::pop_front) else {
+        let Some((_, job)) = WAITING.with_borrow_mut(BTreeMap::pop_first) else {
             return;
         };
-        if !PENDING.with_borrow(|(_, pending)| pending.contains_key(&job.ticket)) {
-            continue;
-        }
         let promise = match job.create_async.call1(&job.gpu, &job.descriptor) {
             Ok(promise) => promise.unchecked_into::<js_sys::Promise>(),
             Err(error) => {

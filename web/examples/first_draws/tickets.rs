@@ -1,0 +1,99 @@
+//! Browser work fixture for a renderer whose asynchronously warmed variants are needed now.
+use render_engine::{
+    renderer::{Renderer, Viewport, Warmup},
+    wgpu,
+    world::World,
+};
+use render_engine_web::{Gpu, Options};
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+pub struct PipelineTickets {
+    gpu: Gpu,
+    renderers: Vec<(Renderer, Viewport)>,
+}
+
+#[wasm_bindgen]
+impl PipelineTickets {
+    pub async fn create() -> Result<PipelineTickets, JsValue> {
+        Ok(Self {
+            gpu: Gpu::new(&Options::default()).await?,
+            renderers: Vec::new(),
+        })
+    }
+
+    pub fn reset(&mut self, count: u32) {
+        self.renderers.clear();
+        for _ in 0..count {
+            let renderer = Renderer::new(&self.gpu.device, &self.gpu.queue, self.gpu.color_format);
+            let viewport = Viewport::new(&renderer, 32, 32);
+            self.renderers.push((renderer, viewport));
+        }
+    }
+
+    pub fn drop_first(&mut self) {
+        self.renderers.remove(0);
+    }
+
+    pub fn warm(&self, asynchronous: bool) -> usize {
+        let warmup = Warmup {
+            masked: true,
+            ..Default::default()
+        };
+        self.renderers
+            .iter()
+            .map(|(r, v)| {
+                r.set_async_pipelines(asynchronous);
+                r.warm_up(v, &warmup)
+            })
+            .sum()
+    }
+
+    /// Draw a frame synchronously while some of its pipelines are already queued.
+    pub fn draw(&mut self) -> usize {
+        let target = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("pipeline ticket work target"),
+            size: wgpu::Extent3d {
+                width: 32,
+                height: 32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.gpu.color_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut omitted = 0;
+        for (renderer, viewport) in &mut self.renderers {
+            renderer.set_async_pipelines(false);
+            let mut world = World::new(renderer);
+            let scene = super::scene::build(&mut world);
+            renderer.prepare(
+                viewport,
+                &world,
+                &super::scene::scene(0),
+                &scene.instances(0),
+            );
+            let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+            omitted += renderer
+                .encode(&mut encoder, viewport, &world, &view, None)
+                .compiling as usize;
+            self.gpu.queue.submit([encoder.finish()]);
+        }
+        omitted
+    }
+
+    pub fn pending(&self) -> usize {
+        self.renderers
+            .iter()
+            .map(|(r, _)| r.pipelines_compiling())
+            .sum()
+    }
+
+    pub fn errors(&self) -> u32 {
+        self.gpu.errors().0
+    }
+}
