@@ -337,11 +337,12 @@ impl GrassTile {
         placement_work::LOCATIONS.set(placement_work::LOCATIONS.get() + 1);
         let last = (self.samples - 2) as f32;
         let local = (p - self.origin) / self.spacing();
-        let c = local.floor().clamp(Vec2::ZERO, Vec2::splat(last));
-        let f = (local - c).clamp(Vec2::ZERO, Vec2::ONE);
+        // A clamped coordinate is nonnegative, so truncation gives its cell directly.
+        let cell = local.clamp(Vec2::ZERO, Vec2::splat(last)).as_uvec2();
+        let f = (local - cell.as_vec2()).clamp(Vec2::ZERO, Vec2::ONE);
         TileCell {
             tile: self,
-            base: c.y as usize * self.samples as usize + c.x as usize,
+            base: cell.y as usize * self.samples as usize + cell.x as usize,
             fraction: f,
         }
     }
