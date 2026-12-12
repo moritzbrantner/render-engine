@@ -12,11 +12,11 @@ const direction = [-0.4, -0.8, -0.3];
 for (const count of [1, 3, 4]) {
   const shadows = count === 1 ? singleCascade(160) : { ...DEFAULT_SUN_SHADOWS, numCascades: count, maxDistance: 160 };
   lighting.sun = { direction, illuminance: 10000, color: [1, 1, 1], shadows };
-  for (const mode of ['steady', 'changing', 'peek', 'public']) {
+  for (const mode of ['steady', 'changing', 'reset', 'peek', 'public']) {
     const staggered = new StaggeredCascades();
     const frame = { shadows, mapSize: lighting.shadowMapSize, sunDirection: direction,
       fovY: camera.fov * Math.PI / 180, aspect: camera.aspect, worldFromView: camera.matrixWorld.elements,
-      intervals: [1, 2, 2, 4], peek: mode === 'peek' };
+      intervals: [1, 2, 2, 4].slice(0, count), peek: mode === 'peek' };
     const times = [];
     let last;
     for (let trial = 0; trial < 13; trial++) {
@@ -24,6 +24,7 @@ for (const count of [1, 3, 4]) {
       for (let i = 0; i < 512; i++) {
         camera.matrixWorld.elements[14] = -0.1 * (i % 64);
         shadows.maxDistance = 160 + (mode === 'changing' ? i % 2 : 0);
+        if (mode === 'reset') staggered.reset();
         last = mode === 'public' ? lighting.cascades(camera, camera.aspect) : staggered.update(frame);
       }
       if (trial >= 4) times.push((performance.now() - start) * 1000 / 512);
