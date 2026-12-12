@@ -1,7 +1,8 @@
 // Staggered sun cascades (#149): which cascades a frame redraws, what a kept one holds, and when the
 // view or the sun forces a redraw. Runs without a GPU.
 import { expect, test } from 'bun:test';
-import { PerspectiveCamera } from 'three';
+import { Data3DTexture, PerspectiveCamera } from 'three';
+import { DEFAULT_SUN_SHADOWS, Lighting, singleCascade } from './dist/index.js';
 import { cascadeRanges, fitCascade, sliceInside, STAGGER_MARGIN, StaggeredCascades } from './dist/cascades.js';
 
 const SHADOWS = {
@@ -120,4 +121,96 @@ test('a sun at the zenith fits finite cascades that hold their slice', () => {
   const m = c.clipFromWorld;
   expect(Math.abs(m[0])).toBe(0);
   expect(m[8]).toBeLessThan(0);
+});
+
+test('the public lighting query fits fresh cascades for the camera, including a single map', () => {
+  const lut = new Data3DTexture();
+  const lighting = new Lighting({ tonyMcMapface: lut, agx: lut }, { shadowMapSize: MAP });
+  const camera = new PerspectiveCamera(55, ASPECT, 0.1, 1000);
+  camera.position.set(1, 3, -2);
+  camera.updateMatrixWorld();
+  expect(lighting.cascades(camera, ASPECT)).toEqual([]);
+  const shadows = singleCascade(96);
+  expect(shadows).toEqual({ ...DEFAULT_SUN_SHADOWS, numCascades: 1, maxDistance: 96 });
+  lighting.sun = { direction: SUN, illuminance: 10000, color: [1, 1, 1], shadows };
+  for (const count of [1, 3]) {
+    shadows.numCascades = count;
+    const expected = cascadeRanges(shadows).map(([near, far]) => ({
+      far, ...fitCascade(near, far, MAP, SUN, FOV, ASPECT, camera.matrixWorld.elements),
+    }));
+    expect(lighting.cascades(camera, ASPECT)).toEqual(expected);
+  }
+  lighting.dispose();
+  lut.dispose();
+});
+
+test('peek, in-place settings edits and reset keep fitted ranges and maps in sync', () => {
+  const cascades = new StaggeredCascades();
+  const shadows = { ...SHADOWS };
+  const intervals = [64, 64, 64];
+  const input = { shadows, mapSize: MAP, sunDirection: SUN, fovY: FOV, aspect: ASPECT,
+    worldFromView: view(0, 0), intervals };
+  const first = cascades.update(input);
+  const oldBound = shadows.maxDistance;
+  shadows.maxDistance *= 2;
+  const preview = cascades.update({ ...input, peek: true });
+  expect(preview.at(-1).far).toBeCloseTo(shadows.maxDistance, 3);
+  shadows.maxDistance = oldBound;
+  const kept = cascades.update(input);
+  expect(redraws(kept)).toEqual([false, false, false]);
+  expect(kept[2].clipFromWorld).toBe(first[2].clipFromWorld);
+  intervals[1] = 1;
+  expect(redraws(cascades.update(input))).toEqual([true, true, true]);
+  shadows.normalBias += 1;
+  expect(redraws(cascades.update(input))).toEqual([true, true, true]);
+  cascades.reset();
+  expect(redraws(cascades.update(input))).toEqual([true, true, true]);
+  shadows.numCascades = 5;
+  expect(() => cascades.update(input)).toThrow('numCascades');
+  shadows.numCascades = 1;
+  expect(cascades.update(input).map(c => c.far)).toEqual([oldBound]);
+});
+
+test('cascade split work follows configuration changes across frames', async () => {
+  const samples = [];
+  for (const count of [2, 3, 4]) {
+    for (const frames of [1, 8, 64]) {
+      const cascades = new StaggeredCascades();
+      const shadows = { ...SHADOWS, numCascades: count };
+      const intervals = [1, 2, 2, 4];
+      const input = { shadows, mapSize: MAP, sunDirection: SUN, fovY: FOV, aspect: ASPECT,
+        worldFromView: view(0, 0), intervals };
+      // farBounds uses one power for the base and one per bound. The fits use no powers.
+      const power = Math.pow;
+      let calls = 0;
+      Math.pow = (a, b) => { calls++; return power(a, b); };
+      let cold, steady, changed;
+      try {
+        cascades.update(input);
+        cold = calls;
+        calls = 0;
+        for (let i = 0; i < frames; i++) cascades.update(input);
+        steady = calls;
+        shadows.maxDistance = 320;
+        calls = 0;
+        const result = cascades.update(input);
+        changed = calls;
+        expect(redraws(result)).toEqual(Array(count).fill(true));
+        expect(result.at(-1).far).toBeCloseTo(320, 3);
+      } finally {
+        Math.pow = power;
+      }
+      samples.push({ dimensions: { cascades: count, frames }, metrics: {
+        cold_split_powers: cold, steady_split_powers: steady, changed_split_powers: changed,
+      } });
+    }
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(`${process.env.RENDER_WORK_DIR}/webgl-cascade-splits.jsonl`, samples.map(s => JSON.stringify(s)).join('\n'));
+  }
+  for (const { dimensions: { cascades }, metrics } of samples) {
+    expect(metrics.cold_split_powers).toBeLessThanOrEqual(cascades + 1);
+    expect(metrics.changed_split_powers).toBeLessThanOrEqual(cascades + 1);
+    expect(metrics.steady_split_powers).toBe(0);
+  }
 });
