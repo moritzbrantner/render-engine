@@ -16,7 +16,7 @@ workload that exercises each stage through the public renderer or kit reader.
 | Emitter allocation, simulation, quads and particle lighting | `tests/particle_emitters.rs`, `headless.rs`, `underwater.rs`, three-lighting particle tests and the Hanabi oracle captures | `examples/emitter_cost.rs`, including `--saturated`, `--allocate` and `--feed`, particle oracle timings, `scripts/bench-particle-feed.mjs`, and the `particle-bursts`, `particle-allocation`, `native-particle-feed` and `webgl-particle-feed` work bounds |
 | Fog, shafts, water, planar reflections and underwater passes | `tests/height_fog.rs`, `light_shafts.rs`, `water.rs`, `underwater.rs` and `reflections.rs` | `foliage --fog-rays` for CPU density and transmittance, `foliage --height-fog` and `--shafts` for GPU timing, `mist-box-wgsl` and `mist-box-rays-js` for box integration work, `water --time`, `water --time-hidden` and `viewport-targets` for reflection texture bytes |
 | Bloom, SSAO, TAA, grading, tone mapping, MSAA, resizing and overlay | `tests/bloom.rs`, `ssao.rs`, `temporal_aa.rs`, `color_grading.rs`, `render_scale.rs` and the two HUD oracle frames | Shooter bloom/SSAO runs, `examples/temporal_aa.rs`, `scale_frame --render-scale`, `viewport-targets`, [HUD upload and draw batching](#hud-overlay-quads) |
-| Pipeline construction, warm-up, quality selection, hardware calibration, GPU timing and readback | `tests/warm_up.rs`, `pipeline_cache.rs`, `render_scale.rs`, quality/calibration unit tests, headless readbacks | `examples/first_draws.rs`, `calibrate.rs`, `budget_frame.rs` and `scripts/web-first-draws.sh` |
+| Pipeline construction, warm-up, quality selection, hardware calibration, GPU timing and readback | `tests/warm_up.rs`, `pipeline_cache.rs`, `render_scale.rs`, quality/calibration unit tests, `tests/calibration_schedule.rs`, headless readbacks | `examples/first_draws.rs`, `calibrate.rs`, [calibration schedule setup and traversal](calibration.md#scheduling-cost), `budget_frame.rs` and `scripts/web-first-draws.sh` |
 | Kit decoding and LOD selection | `kits/tests/`, three-lighting kit tests and shared fixture | `kit-textures`, `examples/kit_review.rs`, `kit_showcase.rs` and the vegetation workload |
 | WebGL traversal, shadow caster lists, skeletons and material programs | `packages/three-lighting/frame-work.test.js`, `culling.test.js`, `shadow-casters.test.js`, `prepare.test.js` and WebGL oracle frames | `webgl-frame-walk` counts actual scene and pass traversal and skeleton updates, `webgl-batch-shadow` measures each partial view’s draw-list storage and uploads, plus [browser hardware workloads](../scripts/browser-hardware.sh) |
 | Production WebGPU adapter, canvas, frame loop, resize and device recovery | `scripts/web-lifecycle.sh` checks resize, stop during timing, restart and device recovery on the production crate in Firefox CI. `scripts/web-showcase.sh` also compares native and browser images. | `web/examples/scale_bench`, `budget_bench`, `first_draws` and the shooter showcase timing task |
@@ -153,6 +153,41 @@ On an RTX 3060 Ti, the median of 101 passes was 3.1, 3.1 and 5.1 µs with single
 blending and 3.1, 4.1 and 5.1 µs with dual-source blending. The timing lease detected
 another GPU client. These small differences do not establish a performance advantage.
 
+### Layered material texture reads
+
+The native WGSL and WebGL GLSL probes run the production layer blend on eight shared
+material fixtures. Each checks colour, normal Z, and the number of colour and normal
+reads per sample. The native compute probe supplies fixed gradients and counts logical
+texture calls. WebGL wraps the gradient reads of actual swatch textures. The work
+contract scales both the retained projection axes (1, 2, 3) and samples per fixture
+(1, 8, 64).
+
+With four distinct layers, all normal-mapped, three axes cost 12 colour and 12 normal
+reads per sample. Reusing the second layer as the fourth reduces each count to nine.
+The fixtures also cover absent normal maps, shares at and above the 0.002 cutoff, and two
+small shares that survive the cutoff when combined. Across the eight fixtures with
+three axes and 64 samples each, both backends measured 3,456 colour and 2,112 normal reads.
+Setting the cutoff to zero in a temporary build increased these to 3,648 and 2,304.
+
+The frame benchmarks draw a 768 × 768 lit plane with resident textures. They compare
+the distinct and shared frames within two levels per output channel. Build the browser
+package with `bun run build` first. Run the benchmarks on a hardware adapter with
+
+```sh
+cargo test --release --locked --test layered_surface --no-run
+bash scripts/gpu-timing.sh run -- cargo test --release --locked --test layered_surface time_layered_shader_frames -- --ignored --nocapture
+LAYERED_FRAME_BENCH=1 bash scripts/gpu-timing.sh run -- bun test packages/three-lighting/layered.test.js -t 'time layered shader frames'
+```
+
+With three axes on an RTX 3060 Ti, the range of median GPU frame times across three
+runs was 0.216–0.217 ms for four distinct mapped layers and 0.195–0.196 ms for the
+shared layer in the native renderer (100 frames per median). WebGL measured
+0.165–0.166 ms and 0.143–0.144 ms respectively (31 frames per median). A candidate
+that skipped tangent-frame construction for unused projections increased the shared
+case to 0.200–0.201 ms native and 0.148–0.150 ms WebGL in alternating runs. The
+renderer keeps its existing tangent calculation. A desktop process shared the GPU
+during the comparison.
+
 ## Function coverage in three-lighting
 
 With Node 24, Bun, Chromium for Playwright and the repository's Rust toolchain installed,
@@ -264,6 +299,36 @@ whitespace so its material stays fixed. It allocated 9,505 bytes for JSON and
 9,494 bytes for GLB throughout. On the fixture tree's two actual materials, three
 paired runs took 35.4–54.9 µs before and 32.6–35.4 µs after. Padded-document timings
 varied between runs as the parser scanned the whitespace.
+
+## Layered kit preparation
+
+A kit retains its typed surface descriptor the first time a loader prepares a layered
+surface. The retained block uses memory proportional to the layers and weathering presets
+until the kit is dropped. Each preparation still reads the material library through the
+kit's file provider, so a failed library read can succeed on a later call.
+
+`kit-layered-weathering` prepares 1, 8 and 64 surfaces with four resident textures and
+3, 24 or 192 weathering presets. The allocating thread measured 41,847 bytes per
+preparation at all nine scale points on x86-64. The contract checks constant allocation
+as presets increase and linear allocation as calls increase. Replaying observations from
+the original implementation failed the preset bound at six comparisons. The test also
+checks cavity strength, shared overlay and texture handles across weathering changes.
+
+Run the two release CPU measurements with
+`cargo test --release --locked -p render-engine-kits --test layered -- --ignored --nocapture --test-threads=1`.
+One measures construction and lookup of an owned surface block. The other prepares
+and applies the surface to a fixture model after warming its textures. Independent LLVM
+profiles reached all six functions in `kits/src/layered.rs` under tests and benchmarks.
+
+| Presets | Prepare and apply before (µs) | Prepare and apply after (µs) | Owned block after (µs) |
+| ---: | ---: | ---: | ---: |
+| 3 | 27.2–27.6 | 25.4–25.9 | 0.84–0.90 |
+| 24 | 29.1–29.7 | 25.5–25.9 | 2.44–2.55 |
+| 192 | 45.7–47.5 | 25.5–25.8 | 17.0–17.3 |
+
+These are ranges of three paired release runs on a Ryzen 7 5700X, each reporting the
+median of eleven 96-call batches. The kit files were in memory and wgpu used the fallback
+adapter. GPU frame time and the first texture uploads are outside the measurements.
 
 ## Kit species discovery
 

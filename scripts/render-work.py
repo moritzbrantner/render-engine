@@ -34,11 +34,12 @@ else:
     with tempfile.TemporaryDirectory() as output:
         for command in [
             ["bash", "scripts/web-pipeline-work.sh"],
-            ["cargo", "test", "--locked", "--test", "work", "--test", "particle_emitters", "--", "--test-threads=1"],
+            ["cargo", "test", "--locked", "--test", "work", "--test", "calibration_schedule", "--test", "particle_emitters", "--", "--test-threads=1"],
             ["cargo", "test", "--locked", "--test", "shadow_controls", "emulated_shadow_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "grass::placement_work::native_placement_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "stagger::work_tests::cascade_work"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "lod_links_match"],
+            ["cargo", "test", "--locked", "-p", "render-engine-kits", "--test", "layered", "warm_weathering_work"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--test", "scene_buffers"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "kit::tests::species_"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "mesh_upload_tests::upload_work"],
@@ -52,6 +53,7 @@ else:
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "single_source_sky_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "grass::storage_work::streaming_storage_work"],
             ["bun", "test", "packages/three-lighting/grass.test.js", "-t", "grass ground colour"],
+            ["bun", "test", "packages/three-lighting/layered.test.js", "-t", "GLSL layered texture"],
             ["bun", "test", "packages/three-lighting/wind.test.js", "-t", "GLSL foliage gust work"],
             ["bun", "test", "packages/three-lighting/cloud-shadows.test.js", "-t", "GLSL cloud noise work"],
             ["bun", "test", "packages/three-lighting/frame-work.test.js", "packages/three-lighting/kits.test.js",

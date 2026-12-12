@@ -29,6 +29,19 @@
       ]
     },
     {
+      "id": "calibration-schedule",
+      "description": "Set up mixed CPU-only and GPU-capable calibration workloads before the consumer measures its first frame.",
+      "dimensions": {"workloads": {}, "rounds": {}},
+      "scalePoints": [
+        {"workloads": 4, "rounds": 1}, {"workloads": 4, "rounds": 8}, {"workloads": 4, "rounds": 64},
+        {"workloads": 32, "rounds": 1}, {"workloads": 32, "rounds": 8}, {"workloads": 32, "rounds": 64},
+        {"workloads": 256, "rounds": 1}, {"workloads": 256, "rounds": 8}, {"workloads": 256, "rounds": 64}
+      ],
+      "metrics": [
+        {"name": "allocated_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "workloads", "bound": "linear"}, {"dimension": "rounds", "bound": "constant"}]}
+      ]
+    },
+    {
       "id": "frame-timestamp-count",
       "description": "Count timestamps or request all pass labels on a frame prepared with point-light shadows.",
       "dimensions": {"shadow_passes": {}},
@@ -285,6 +298,34 @@
       "metrics": [
         {"name": "frame_directions", "unit": "directions", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}, {"dimension": "projections", "bound": "constant"}], "budget": {"max": 1}},
         {"name": "depth_reads", "unit": "samples", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}, {"dimension": "projections", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "layered-reads-wgsl",
+      "description": "Count colour and normal samples across eight layered materials with distinct, shared, absent and sub-threshold contributions.",
+      "dimensions": {"axes": {}, "fragments": {}},
+      "scalePoints": [
+        {"axes": 1, "fragments": 1}, {"axes": 1, "fragments": 8}, {"axes": 1, "fragments": 64},
+        {"axes": 2, "fragments": 1}, {"axes": 2, "fragments": 8}, {"axes": 2, "fragments": 64},
+        {"axes": 3, "fragments": 1}, {"axes": 3, "fragments": 8}, {"axes": 3, "fragments": 64}
+      ],
+      "metrics": [
+        {"name": "color_reads", "unit": "samples", "signal": "operation-count", "budget": {"max": 3456}, "growth": [{"dimension": "axes", "bound": "linear"}, {"dimension": "fragments", "bound": "linear"}]},
+        {"name": "normal_reads", "unit": "samples", "signal": "operation-count", "budget": {"max": 2112}, "growth": [{"dimension": "axes", "bound": "linear"}, {"dimension": "fragments", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "layered-reads-glsl",
+      "description": "Count colour and normal samples across eight layered materials with distinct, shared, absent and sub-threshold contributions.",
+      "dimensions": {"axes": {}, "fragments": {}},
+      "scalePoints": [
+        {"axes": 1, "fragments": 1}, {"axes": 1, "fragments": 8}, {"axes": 1, "fragments": 64},
+        {"axes": 2, "fragments": 1}, {"axes": 2, "fragments": 8}, {"axes": 2, "fragments": 64},
+        {"axes": 3, "fragments": 1}, {"axes": 3, "fragments": 8}, {"axes": 3, "fragments": 64}
+      ],
+      "metrics": [
+        {"name": "color_reads", "unit": "samples", "signal": "operation-count", "budget": {"max": 3456}, "growth": [{"dimension": "axes", "bound": "linear"}, {"dimension": "fragments", "bound": "linear"}]},
+        {"name": "normal_reads", "unit": "samples", "signal": "operation-count", "budget": {"max": 2112}, "growth": [{"dimension": "axes", "bound": "linear"}, {"dimension": "fragments", "bound": "linear"}]}
       ]
     },
     {
@@ -731,6 +772,19 @@
           "growth": [{"dimension": "instances", "bound": "constant"}],
           "budget": {"max": 0}
         }
+      ]
+    },
+    {
+      "id": "kit-layered-weathering",
+      "description": "Prepare layered surfaces with resident textures while switching among presets in a kit descriptor.",
+      "dimensions": {"presets": {}, "switches": {}},
+      "scalePoints": [
+        {"presets": 3, "switches": 1}, {"presets": 3, "switches": 8}, {"presets": 3, "switches": 64},
+        {"presets": 24, "switches": 1}, {"presets": 24, "switches": 8}, {"presets": 24, "switches": 64},
+        {"presets": 192, "switches": 1}, {"presets": 192, "switches": 8}, {"presets": 192, "switches": 64}
+      ],
+      "metrics": [
+        {"name": "allocated_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "presets", "bound": "constant"}, {"dimension": "switches", "bound": "linear"}]}
       ]
     },
     {
