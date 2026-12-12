@@ -417,8 +417,25 @@ fn time_bloom_updates() {
         black_box(render(&f, &mut viewport, false));
     }
     println!(
-        "changing preset incl. readback: {:.3} ms/frame, {:?} mips",
-        start.elapsed().as_secs_f64() * 1e3 / 64.0,
-        viewport.bloom_mip_sizes()
+        "changing preset incl. readback: {:.3} ms/frame",
+        start.elapsed().as_secs_f64() * 1e3 / 64.0
     );
+    for dimension in [4, 64, 512] {
+        viewport.set_bloom(
+            renderer,
+            Some(Bloom {
+                max_mip_dimension: dimension,
+                ..Bloom::EMISSIVE
+            }),
+        );
+        let start = Instant::now();
+        for _ in 0..8192 {
+            black_box(viewport.bloom_mip_sizes());
+            black_box(viewport.memory().bloom_texture_bytes);
+        }
+        println!(
+            "{dimension}px mip sizes and viewport memory: {:.3} us/query pair",
+            start.elapsed().as_secs_f64() * 1e6 / 8192.0
+        );
+    }
 }

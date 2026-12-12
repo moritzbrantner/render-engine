@@ -50,6 +50,39 @@ exposure, daylit ground stays below it.
 - **Timing.** `pass_labels()` adds `bloom downsample` and `bloom upsample`, each one timestamp span
   over its passes.
 
+## Viewport updates
+
+The native MMORPG applies bloom when its post-processing settings change. A look can change
+intensity, boost, threshold, softness and composite mode at the same mip dimension. The game
+already skips held settings. [MMORPG native frame](https://github.com/moenarch-games/mmorpg/blob/cded04eafa342b92311bcd44e4c94e02bd3c6137/crates/mmorpg-client/src/graphics/frame.rs#L2170-L2202)
+
+`viewport-bloom-updates` compares live GPU handles across 4, 16 and 64 updates, with one
+threshold edit per four updates. At 64, the previous renderer replaced 48 textures and 240 mip
+bind groups. The revised path retains all of them and replaces the first downsample binding
+16 times. Querying the chain's memory after every update now takes zero heap allocations.
+The output tests compare edits to fresh viewports and exercise an edit between encoding and
+submitting a frame.
+
+Build `cargo test --release --test bloom --no-run`, then run the test executable with
+`time_bloom_updates --exact --ignored --nocapture` under `scripts/gpu-timing.sh`.
+Five alternating release runs on an RTX 3060 Ti (Vulkan), baseline `af8071a`, gave these
+ranges. The GPU lease reported another desktop process. The frame measurement includes
+synchronous readback at 256×144 and varied across runs.
+
+| Operation | Baseline | Revised |
+| --- | ---: | ---: |
+| Apply held settings (µs) | 0.010–0.017 | 0.011–0.012 |
+| Edit intensity (µs) | 28.515–58.315 | 0.087–0.122 |
+| Switch emissive/natural preset (µs) | 28.278–45.584 | 4.304–7.942 |
+| Switch preset, render and read back (ms) | 0.405–0.467 | 0.342–0.694 |
+| Read mip sizes and viewport memory at 512 px (µs) | 0.085–0.109 | 0.053–0.088 |
+
+On the shooter's two recorded 1280×720 frames, all six PNGs (off, emissive and natural)
+matched the baseline byte for byte when changing settings on one viewport. In three alternating
+runs of 600 steady-state frames per case, emissive GPU p50 on tick1422 was 0.369–0.371 ms
+before and 0.369–0.370 ms after. On tick1782 it was 0.445–0.448 ms and 0.445–0.447 ms.
+These captures exercise a game scene. The native MMORPG executable was not timed.
+
 ## Backends
 
 | Backend | Bloom |

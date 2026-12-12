@@ -417,24 +417,20 @@ impl BloomChain {
     }
 
     /// The levels' sizes, finest first.
-    pub(super) fn mip_sizes(&self) -> Vec<(u32, u32)> {
-        (0..self.mips.len() as u32)
-            .map(|mip| {
-                let size = self
-                    .texture
-                    .size()
-                    .mip_level_size(mip, self.texture.dimension());
-                (size.width, size.height)
-            })
-            .collect()
+    fn mip_sizes(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let extent = self.texture.size();
+        let dimension = self.texture.dimension();
+        (0..self.mips.len() as u32).map(move |mip| {
+            let size = extent.mip_level_size(mip, dimension);
+            (size.width, size.height)
+        })
     }
 
     /// Bytes of the chain's texture, every level.
     pub(super) fn memory(&self) -> u64 {
         let texel = u64::from(self.texture.format().block_copy_size(None).unwrap_or(8));
         self.mip_sizes()
-            .iter()
-            .map(|&(w, h)| u64::from(w) * u64::from(h) * texel)
+            .map(|(w, h)| u64::from(w) * u64::from(h) * texel)
             .sum()
     }
 
@@ -584,7 +580,7 @@ impl Viewport {
     pub fn bloom_mip_sizes(&self) -> Vec<(u32, u32)> {
         self.bloom
             .as_ref()
-            .map_or_else(Vec::new, BloomChain::mip_sizes)
+            .map_or_else(Vec::new, |chain| chain.mip_sizes().collect())
     }
 }
 

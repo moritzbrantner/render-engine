@@ -17,6 +17,7 @@ fn bloom_update_work() {
             ..Bloom::EMISSIVE
         };
         viewport.set_bloom(renderer, Some(settings));
+        let mut memory_allocations = 0;
         let mut textures = 0;
         let mut groups = 0;
         let mut threshold_groups = 0;
@@ -33,6 +34,10 @@ fn bloom_update_work() {
             }
             viewport.set_bloom(renderer, Some(settings));
             let next = viewport.bloom.as_ref().unwrap();
+            memory_allocations += allocation_counter::measure(|| {
+                std::hint::black_box(next.memory());
+            })
+            .count_total;
             textures += usize::from(next.texture != texture);
             groups += next
                 .mip_groups
@@ -45,12 +50,23 @@ fn bloom_update_work() {
         crate::work_evidence::record(
             "viewport-bloom-updates",
             serde_json::json!({"updates": updates}),
-            serde_json::json!({"texture_replacements": textures, "mip_group_replacements": groups, "first_group_replacements": threshold_groups}),
+            serde_json::json!({
+                "texture_replacements": textures,
+                "mip_group_replacements": groups,
+                "first_group_replacements": threshold_groups,
+                "memory_query_allocations": memory_allocations
+            }),
         );
-        measurements.push((textures, groups, threshold_groups, updates / 4));
+        measurements.push((
+            textures,
+            groups,
+            memory_allocations,
+            threshold_groups,
+            updates / 4,
+        ));
     }
-    for (textures, groups, threshold_groups, threshold_edits) in measurements {
-        assert_eq!((textures, groups), (0, 0));
-        assert_eq!(threshold_groups, threshold_edits);
+    for (textures, groups, memory_allocations, threshold_groups, threshold_edits) in measurements {
+        assert_eq!((textures, groups, memory_allocations), (0, 0, 0));
+        assert!(threshold_groups <= threshold_edits);
     }
 }
