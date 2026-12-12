@@ -315,9 +315,8 @@ pub struct PrepareWork {
     /// the cells times the views, plus the cells once per shadowed point or spot light.
     pub cell_tests: u64,
     /// Retained instances placed in a grid cell, a draw or a list (#183): those added or moved
-    /// to another cell or draw since the last `prepare`, and every one when the cells are
-    /// rebuilt to tighten their bounds (after removals and moves of about half of them). An
-    /// edit costs itself, not a pass over the world.
+    /// to another cell or draw since the last `prepare`, plus memberships rebuilt to tighten
+    /// the grid after removals and moves. Loose draw keys keep their order during a rebuild.
     pub regrouped: u32,
     /// With [`VirtualGeometry::Cut`](crate::virtual_geometry::VirtualGeometry::Cut) (#165): the
     /// clusters the cut selected, summed over the cluster mesh instances, their triangles, and
