@@ -116,6 +116,17 @@ impl Bloom {
         (self.intensity + lf_boost) * high_pass_lq
     }
 
+    fn threshold_buffer(&self, renderer: &Renderer) -> wgpu::Buffer {
+        use wgpu::util::DeviceExt;
+        renderer
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("bloom threshold"),
+                contents: bytemuck::bytes_of(&self.uniform().map(f32::to_le_bytes)),
+                usage: wgpu::BufferUsages::UNIFORM,
+            })
+    }
+
     /// Bevy's threshold precomputations: threshold, threshold − knee, 2 · knee, 0.25 / knee.
     fn uniform(&self) -> [f32; 4] {
         let knee = self.threshold * self.threshold_softness.clamp(0.0, 1.0);
@@ -160,6 +171,32 @@ pub(super) struct BloomPipelines {
 }
 
 impl BloomPipelines {
+    fn group(
+        &self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+        uniform: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bloom"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: uniform.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
     fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let format = bloom_format(device.features());
         let shader = device.create_shader_module(wgpu::include_wgsl!("../shaders/bloom.wgsl"));
@@ -340,38 +377,8 @@ impl BloomChain {
                 })
             })
             .collect();
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("bloom"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bytes: Vec<u8> = settings
-            .uniform()
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
-        renderer.queue.write_buffer(&uniform, 0, &bytes);
-        let group = |view: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("bloom"),
-                layout: &pipelines.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&pipelines.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: uniform.as_entire_binding(),
-                    },
-                ],
-            })
-        };
+        let uniform = settings.threshold_buffer(renderer);
+        let group = |view| pipelines.group(device, view, &uniform);
         let max_mip = (mip_count - 1) as f32;
         Self {
             first_group: group(hdr_view),
@@ -383,6 +390,26 @@ impl BloomChain {
             texture,
             mips,
         }
+    }
+
+    /// Reuse the mip chain while its dimensions and HDR target still match.
+    fn update(&mut self, renderer: &Renderer, settings: Bloom, hdr_view: &wgpu::TextureView) {
+        if (settings.threshold, settings.threshold_softness)
+            != (self.settings.threshold, self.settings.threshold_softness)
+        {
+            // Only the first downsample reads the threshold. Give it a new binding so an
+            // already encoded frame keeps its original values even if submitted later.
+            self.first_group = renderer.bloom_pipelines().group(
+                &renderer.device,
+                hdr_view,
+                &settings.threshold_buffer(renderer),
+            );
+        }
+        let max_mip = (self.blend.len() - 1) as f32;
+        for (mip, factor) in self.blend.iter_mut().enumerate() {
+            *factor = settings.blend_factor(mip as f32, max_mip);
+        }
+        self.settings = settings;
     }
 
     pub(super) fn settings(&self) -> Bloom {
@@ -524,20 +551,28 @@ impl Viewport {
     /// Turns HDR bloom on with `bloom`'s settings, or off with `None` (the default), freeing its
     /// mip chain (#233). It runs on the resolved HDR frame before tone mapping, at the render
     /// size ([`Viewport::set_render_scale`]); the overlay is drawn after tone mapping at the
-    /// output size and never blooms. Changing the settings rebuilds the chain; takes effect at
-    /// the next [`Renderer::encode`].
+    /// output size and never blooms. Settings take effect at the next [`Renderer::encode`].
+    /// Editing the glow keeps the chain when the effective mip dimension is unchanged.
     pub fn set_bloom(&mut self, renderer: &Renderer, bloom: Option<Bloom>) {
-        if bloom == self.bloom.as_ref().map(BloomChain::settings) {
+        let Some(settings) = bloom else {
+            self.bloom = None;
             return;
+        };
+        if let Some(chain) = &mut self.bloom {
+            if chain.settings == settings {
+                return;
+            }
+            if chain.settings.mip_dimension() == settings.mip_dimension() {
+                chain.update(renderer, settings, &self.targets.hdr_view);
+                return;
+            }
         }
-        self.bloom = bloom.map(|settings| {
-            BloomChain::new(
-                renderer,
-                settings,
-                &self.targets.hdr_view,
-                (self.render_width, self.render_height),
-            )
-        });
+        self.bloom = Some(BloomChain::new(
+            renderer,
+            settings,
+            &self.targets.hdr_view,
+            (self.render_width, self.render_height),
+        ));
     }
 
     /// The bloom [`Viewport::set_bloom`] set.
@@ -705,6 +740,30 @@ mod tests {
             halo(&natural)
         );
 
+        // A consumer can record a frame and change the look before submitting the encoder.
+        // Both thresholds use the same shader, but only the first lets this quad bloom.
+        let low_threshold = Bloom {
+            threshold: 0.01,
+            ..Bloom::EMISSIVE
+        };
+        let expected = frame(Some(low_threshold));
+        assert!(expected != frame(Some(Bloom::EMISSIVE)));
+        let mut viewport = Viewport::new(renderer, 192, 192);
+        viewport.set_bloom(renderer, Some(low_threshold));
+        renderer.prepare(&mut viewport, &world, &scene, &instances);
+        let target = gpu.target(192, 192).create_view(&Default::default());
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        renderer.encode(&mut encoder, &mut viewport, &world, &target, None);
+        viewport.set_bloom(renderer, Some(Bloom::EMISSIVE));
+        gpu.queue.submit([encoder.finish()]);
+        let recorded = super::super::test_readback::hdr_pixels(&gpu, &viewport);
+        assert!(
+            recorded
+                .iter()
+                .zip(expected)
+                .all(|(c, l)| c.dot(Vec3::new(0.2126, 0.7152, 0.0722)) == l)
+        );
+
         let additive = |intensity| {
             frame(Some(Bloom {
                 intensity,
@@ -720,3 +779,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod update_work;

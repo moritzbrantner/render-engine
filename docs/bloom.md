@@ -43,7 +43,9 @@ exposure, daylit ground stays below it.
   (`ViewportMemory::bloom_texture_bytes`). `max_mip_dimension` is the quality control: 256 drops a
   level and quarters it.
 - **Lifetime.** The chain lives in the viewport. A resize or a `set_render_scale` change rebuilds
-  it with the scene's targets, and `set_bloom(None)` frees it. The pipelines compile when a
+  it with the scene's targets, and `set_bloom(None)` frees it. Look edits retain the texture
+  and mip bindings at the same effective mip dimension. A threshold edit replaces the first
+  downsample binding so a previously encoded frame keeps its threshold. The pipelines compile when a
   viewport first turns bloom on.
 - **Timing.** `pass_labels()` adds `bloom downsample` and `bloom upsample`, each one timestamp span
   over its passes.
@@ -133,8 +135,6 @@ the threshold's knee starts. `NATURAL` lays a faint haze over the whole frame.
 
 ## Not covered
 
-- **Adoption.** No game turns it on yet; the mmorpg's spells and torches and the shooter's glowing
-  parts are the candidates, adopted on their own evidence.
 - **Temporal stability.** Not measured beyond the deterministic frames: Bevy's Karis average and
   13-tap filter are what keep it stable, and a moving one-pixel highlight can still shimmer
   slightly.

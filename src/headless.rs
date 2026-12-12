@@ -280,7 +280,7 @@ impl Headless {
         &self.renderer
     }
 
-    fn target(&self, width: u32, height: u32) -> wgpu::Texture {
+    pub(crate) fn target(&self, width: u32, height: u32) -> wgpu::Texture {
         self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen target"),
             size: wgpu::Extent3d {

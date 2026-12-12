@@ -319,3 +319,106 @@ fn without_rg11b10_renderable_the_chain_falls_back_to_rgba16float() {
         .sum();
     assert_eq!(viewport.memory().bloom_texture_bytes, bytes);
 }
+
+fn next_look(i: usize) -> Bloom {
+    let preset = if i.is_multiple_of(2) {
+        Bloom::EMISSIVE
+    } else {
+        Bloom::NATURAL
+    };
+    Bloom {
+        max_mip_dimension: 128,
+        ..preset
+    }
+}
+
+#[test]
+fn edited_looks_match_fresh_viewports() {
+    let Some(f) = fixture() else { return };
+    let renderer = f.gpu.renderer();
+    let mut edited = Viewport::new(renderer, SIZE.0, SIZE.1);
+    let mut previous = Vec::new();
+    for look in [
+        Some(next_look(0)),
+        Some(next_look(1)),
+        Some(Bloom {
+            intensity: 0.4,
+            ..next_look(1)
+        }),
+        Some(Bloom {
+            threshold: 1.8,
+            ..next_look(0)
+        }),
+        Some(Bloom {
+            max_mip_dimension: 129,
+            ..next_look(0)
+        }),
+        None,
+        Some(next_look(0)),
+    ] {
+        edited.set_bloom(renderer, look);
+        let mut fresh = Viewport::new(renderer, SIZE.0, SIZE.1);
+        fresh.set_bloom(renderer, look);
+        assert_eq!(edited.bloom(), look);
+        assert_eq!(edited.bloom_mip_sizes(), fresh.bloom_mip_sizes());
+        let frame = render(&f, &mut edited, false);
+        assert!(
+            frame.rgba != previous,
+            "the transition should change this scene"
+        );
+        assert!(
+            frame.rgba == render(&f, &mut fresh, false).rgba,
+            "edited and fresh differ for {look:?}"
+        );
+        previous = frame.rgba;
+    }
+}
+
+#[test]
+#[ignore = "release bloom settings and rendered-frame benchmark"]
+fn time_bloom_updates() {
+    use std::{hint::black_box, time::Instant};
+    let f = fixture().expect("benchmark needs a GPU");
+    let renderer = f.gpu.renderer();
+    let mut viewport = Viewport::new(renderer, SIZE.0, SIZE.1);
+    viewport.set_bloom(renderer, Some(next_look(0)));
+    black_box(render(&f, &mut viewport, false));
+    for (name, look) in [
+        ("held", (|_| next_look(0)) as fn(usize) -> Bloom),
+        ("intensity", |i| Bloom {
+            intensity: 0.15 + (i % 2) as f32 * 0.1,
+            ..next_look(0)
+        }),
+        ("preset", next_look),
+    ] {
+        let mut elapsed = std::time::Duration::ZERO;
+        for _ in 0..16 {
+            let start = Instant::now();
+            for i in 0..32 {
+                viewport.set_bloom(renderer, Some(black_box(look(i))));
+                black_box(viewport.bloom());
+            }
+            elapsed += start.elapsed();
+            // Submit queued uploads and release completed resources between batches.
+            renderer.queue().submit([]);
+            renderer
+                .device()
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+        }
+        println!(
+            "{name}: {:.3} us/update",
+            elapsed.as_secs_f64() * 1e6 / 512.0
+        );
+    }
+    let start = Instant::now();
+    for i in 0..64 {
+        viewport.set_bloom(renderer, Some(next_look(i)));
+        black_box(render(&f, &mut viewport, false));
+    }
+    println!(
+        "changing preset incl. readback: {:.3} ms/frame, {:?} mips",
+        start.elapsed().as_secs_f64() * 1e3 / 64.0,
+        viewport.bloom_mip_sizes()
+    );
+}
