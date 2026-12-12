@@ -38,9 +38,13 @@ mod reflection;
 mod retained;
 mod scatter;
 mod shafts;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod sky_tests;
 mod ssao;
 mod stagger;
 mod taa;
+#[cfg(test)]
+mod test_readback;
 mod textures;
 mod viewport;
 mod warm_up;

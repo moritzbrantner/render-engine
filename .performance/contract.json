@@ -94,6 +94,16 @@
       ]
     },
     {
+      "id": "sky-alpha-blend",
+      "description": "Draw the sky with scalar atmospheric transmittance into a single-sampled HDR frame.",
+      "dimensions": {"pixels": {}},
+      "scalePoints": [{"pixels": 4096}, {"pixels": 16384}, {"pixels": 65536}],
+      "metrics": [
+        {"name": "fragments", "unit": "invocations", "signal": "operation-count", "growth": [{"dimension": "pixels", "bound": "linear"}]},
+        {"name": "draws", "unit": "draws", "signal": "operation-count", "growth": [{"dimension": "pixels", "bound": "constant"}], "budget": {"max": 1}}
+      ]
+    },
+    {
       "id": "retained-idle",
       "description": "Prepare an unchanged retained world.",
       "dimensions": {"instances": {}},
