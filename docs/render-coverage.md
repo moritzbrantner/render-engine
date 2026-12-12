@@ -27,6 +27,19 @@ in calm, steady and gusting wind. Run `bun scripts/bench-foliage-wind.ts` after
 `bun run build` to time the JavaScript reference. The release `foliage` example takes
 `--steady-wind` and `--wind` to time the corresponding native draws.
 
+For foliage crowns, `foliage-crown-queries` counts radius reads in four public
+geometry queries at 1, 16 and 256 points. Each query reads the three axes once.
+Run `bun run build` and `node scripts/bench-foliage-crown.mjs` to time the
+queries and the kit's leaf-material setup separately. Against `51d971d`, three
+paired runs gave 1.118–1.168 µs per four-query set before reusing the clamped
+radii and 0.976–0.994 µs afterwards, with identical checksums. The kit workload
+alternates a declared crown and one fitted from bounds, constructs a lit material
+through the foliage preset, reads its uniform and disposes it. Its times overlapped
+(17.44–17.88 µs before, 17.40–17.89 µs after). These CPU measurements exclude
+drawing. The native and WebGL foliage-volume tests check rendered crowns.
+Run `cargo test --release --locked --test foliage_volume time_crown_queries -- --ignored --nocapture`
+for the native geometry benchmark, which also evaluates the interior light term.
+
 The shared checker consumes the observed counters in the [work contract](../.performance/contract.json).
 For example, the indirect-cull fixture varies the number of views independently of scene
 size. The grass fixture holds the visible tiles fixed while resident tiles grow. Its counters

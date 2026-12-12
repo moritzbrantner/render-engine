@@ -29,6 +29,54 @@ test('reference geometry', () => {
   expect(fit.radii).toEqual([1, 2, 3]);
 });
 
+test('diagonal light crosses two radii and flat axes are clamped for queries and material packing', () => {
+  const v = crownVolume([0, 0, 0], [2, 4, 0.5]);
+  const local = [1.2, 3.2, 0];
+  expect(crownGradient(v, local)).toEqual([0.3, 0.2, 0]);
+  expect(crownDepth(v, local)).toBeCloseTo(0, 12);
+  expect(crownLightPath(v, local, [-1.2, -3.2, 0])).toBeCloseTo(2, 12);
+  expect(crownLightPath(v, local, [0, 0, 0])).toBe(0);
+  v.radii = [0, -2, 2];
+  const flat = [0.0005, -0.0005, 0];
+  expect(crownGradient(v, flat)).toEqual([500, -500, 0]);
+  expect(crownDepth(v, flat)).toBeCloseTo(1 - Math.SQRT1_2, 12);
+  expect(crownLightPath(v, flat, [0, 0, 3])).toBeCloseTo(Math.SQRT1_2, 12);
+  const material = new LitMaterial({ foliageVolume: v });
+  expect(material.uniforms.foliageVolume.value[1].toArray()).toEqual([1e-3, 1e-3, 2, v.farShare]);
+  material.dispose();
+});
+
+test('each crown query reads the three half-axes once per point', async () => {
+  const samples = [];
+  for (const points of [1, 16, 256]) {
+    const v = crownVolume([0, 2, 0], [3, 2, 1]);
+    let reads = 0;
+    v.radii = new Proxy(v.radii, { get(target, key) {
+      if (key === '0' || key === '1' || key === '2') reads++;
+      return Reflect.get(target, key);
+    } });
+    let total = 0, maxReads = 0;
+    const measure = query => {
+      const before = reads;
+      total += query();
+      maxReads = Math.max(maxReads, reads - before);
+    };
+    for (let i = 0; i < points; i++) {
+      const local = [i % 4, 1, 0];
+      measure(() => crownGradient(v, local)[0]);
+      measure(() => crownDepth(v, local));
+      measure(() => crownShare(v, i, local));
+      measure(() => crownLightPath(v, local, [1, 2, 0]));
+    }
+    expect(total).toBeGreaterThan(0);
+    samples.push({ dimensions: { points }, metrics: { radius_reads: reads, max_reads_per_query: maxReads } });
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'foliage-crown-queries.jsonl'), samples.map(s => JSON.stringify(s)).join('\n'));
+  }
+  for (const s of samples) expect(s.metrics.max_reads_per_query).toBeLessThanOrEqual(3);
+});
+
 test('the volume defines only on lit materials', () => {
   const crown = { centre: [0, 0, 0], radii: [2, 2, 2] };
   expect(new LitMaterial({ foliageVolume: crown }).defines.LIT_FOLIAGE_VOLUME).toBe('');
