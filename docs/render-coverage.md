@@ -582,6 +582,33 @@ the GPU. The dense timing ranges overlap at both 4,096 and 16,384 tiles.
 | 16,384 | 4 | 38.12–42.50 | 16.99–17.72 |
 | 16,384 | 0 | 28.96–30.95 | 17.04–18.30 |
 
+### Releasing grass tile storage
+
+When a streamed tile leaves, the world coalesces its data range with adjacent holes.
+The `grass-tile-release` check starts with 8, 64 or 512 alternating holes. Bridging
+the first two holes moves zero unrelated ranges and allocates nothing. Trimming
+the tail and extending the first hole both take zero binary-search probes. An
+interior release takes logarithmically many comparisons and can still move a
+linear number of records. A separate first-fit reference checks 4,096 mixed-size
+allocations and releases.
+
+The `grass-storage-memory` check queries public GPU residency at 8, 64 and 512
+tiles. It verifies the 48-byte header and the 8 bytes per sample (12 with scatter),
+including capacity rounding. Queries allocate nothing. Refilling holes and
+removing every tile preserve capacity for the next streaming cycle.
+
+Run `cargo test --release --locked --test grass time_streaming_storage -- --ignored --nocapture`.
+Starting with 4,096 tiles and removing every other tile first, three alternating
+release comparisons against `16a867e` on a Ryzen 7 5700X gave the following
+median CPU times. GPU submission and waiting occur outside the timer.
+
+| Operation | Before (ns) | After (ns) |
+| --- | ---: | ---: |
+| Remove one remaining tile from the front | 538.80–543.98 | 40.98–42.18 |
+| Remove one from the tail | 53.93–59.78 | 33.00–37.12 |
+| Remove one in permuted order | 325.13–327.44 | 127.34–128.63 |
+| Read GPU residency | 2.09 | 2.68 |
+
 ### Grass scatter draw preparation
 
 Run `cargo run --release --example grass_field -- --scatter-prepare`. The benchmark varies

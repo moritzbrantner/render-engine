@@ -47,6 +47,7 @@ pub(crate) use scatter::{ScatterList, ScatterStore, scatter_levels};
 use crate::material::sampling::hash3;
 use crate::world::{Key, Slots};
 use glam::{IVec2, Vec2, Vec3, Vec4};
+use std::collections::VecDeque;
 
 /// How many species a world's grass has at most: one coverage channel each.
 pub const MAX_GRASS_SPECIES: usize = 4;
@@ -1305,7 +1306,7 @@ pub(crate) struct GrassStore {
     /// Packed CPU culling rows. The GPU tile header stays at its handle's slot.
     tiles: Vec<TileMeta>,
     slots: Slots<TileAllocation>,
-    free_ranges: Vec<(usize, usize)>,
+    free_ranges: VecDeque<(usize, usize)>,
     headers: Vec<TileUniform>,
     data: Vec<u32>,
     pub header_buffer: Option<wgpu::Buffer>,
@@ -1322,7 +1323,7 @@ impl GrassStore {
             scatter: ScatterStore::default(),
             tiles: Vec::new(),
             slots: Slots::new(),
-            free_ranges: Vec::new(),
+            free_ranges: VecDeque::new(),
             headers: Vec::new(),
             data: Vec::new(),
             header_buffer: None,
@@ -1456,29 +1457,48 @@ impl GrassStore {
         if words == 0 {
             return;
         }
-        let i = self
-            .free_ranges
-            .partition_point(|&(start, _)| start < first);
-        self.free_ranges.insert(i, (first, words));
-        if i + 1 < self.free_ranges.len() {
-            let (start, len) = self.free_ranges[i + 1];
-            if first + words == start {
-                self.free_ranges[i].1 += len;
-                self.free_ranges.remove(i + 1);
+        let end = first + words;
+        if end == self.data.len() {
+            let mut keep = first;
+            if let Some(&(start, len)) = self.free_ranges.back()
+                && start + len == first
+            {
+                keep = start;
+                self.free_ranges.pop_back();
             }
+            self.data.truncate(keep);
+            return;
         }
-        if i > 0 {
-            let (start, len) = self.free_ranges[i - 1];
-            if start + len == first {
-                self.free_ranges[i - 1].1 += self.free_ranges[i].1;
+
+        // Streaming out in address order keeps extending the first free run.
+        let i = if self
+            .free_ranges
+            .front()
+            .is_some_and(|&(start, len)| start + len == first)
+        {
+            1
+        } else {
+            self.free_ranges.partition_point(|&(start, _)| {
+                #[cfg(test)]
+                storage_work::SEARCH_PROBES.set(storage_work::SEARCH_PROBES.get() + 1);
+                start < first
+            })
+        };
+        let right = self
+            .free_ranges
+            .get(i)
+            .copied()
+            .filter(|&(start, _)| start == end);
+        if i > 0 && self.free_ranges[i - 1].0 + self.free_ranges[i - 1].1 == first {
+            self.free_ranges[i - 1].1 += words;
+            if let Some((_, len)) = right {
+                self.free_ranges[i - 1].1 += len;
                 self.free_ranges.remove(i);
             }
-        }
-        if let Some(&(start, len)) = self.free_ranges.last()
-            && start + len == self.data.len()
-        {
-            self.data.truncate(start);
-            self.free_ranges.pop();
+        } else if let Some((_, len)) = right {
+            self.free_ranges[i] = (first, words + len);
+        } else {
+            self.free_ranges.insert(i, (first, words));
         }
     }
 
@@ -1553,3 +1573,7 @@ impl GrassStore {
             .fold(0.0, f32::max)
     }
 }
+
+#[cfg(test)]
+#[path = "grass/storage_work.rs"]
+mod storage_work;

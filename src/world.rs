@@ -1766,8 +1766,9 @@ impl World {
         &self.grass
     }
 
-    /// GPU bytes the grass species and tiles hold (#298): 8 bytes per tile sample, a header per
-    /// tile slot and the species.
+    /// GPU buffer capacity reserved for grass and scatter species, tile headers and sample data.
+    /// Each sample uses 8 bytes plus 4 when its tile has scatter coverage. Removing tiles
+    /// leaves the buffers available for later uploads.
     pub fn grass_memory(&self) -> u64 {
         self.grass.memory()
     }
