@@ -18,6 +18,22 @@ pub const WARMUP: std::time::Duration = std::time::Duration::from_millis(500);
 /// Frames submitted back to back between timestamp readbacks.
 const BATCH_FRAMES: u32 = 64;
 
+/// Trace configuration for native workload captures, shared with examples that request a device
+/// directly. With `RENDER_SHADER_TRACE_DIR` set, reserve a directory per device under that path.
+#[cfg(feature = "shader-trace")]
+pub fn shader_trace() -> wgpu::Trace {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static NEXT_DEVICE: AtomicUsize = AtomicUsize::new(0);
+    let Some(parent) = std::env::var_os("RENDER_SHADER_TRACE_DIR") else {
+        return wgpu::Trace::Off;
+    };
+    let id = NEXT_DEVICE.fetch_add(1, Ordering::Relaxed);
+    let path = std::path::PathBuf::from(parent).join(format!("device-{}-{id}", std::process::id()));
+    std::fs::create_dir(&path).expect("create a fresh shader trace device directory");
+    wgpu::Trace::Directory(path)
+}
+
 #[derive(Debug)]
 pub enum Error {
     NoAdapter(String),
@@ -214,6 +230,8 @@ impl Headless {
         let offered = adapter.features() - features;
         let timestamps = offered.contains(wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            #[cfg(feature = "shader-trace")]
+            trace: shader_trace(),
             label: Some("render-engine headless"),
             // Unclipped shadow-map depth, the sky's dual-source blend and filterable float
             // LUTs (see `Renderer::new`) where the adapter has them, as Bevy enables them, and
