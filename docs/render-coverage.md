@@ -331,6 +331,29 @@ Run `cargo run --release --example retained_instances` and
 `cargo run --release --example emitter_cost -- --saturated` to repeat the workloads. The corresponding Bevy/Hanabi oracle workloads
 are `many_instances`, `particles_fountain` and `particles_100k`.
 
+### Multisampled temporal parallax depth
+
+With four samples and temporal anti-aliasing, a half-covered red material over a green quad
+contributes both colours. Moving the quad from 5% below the displaced surface to 5% above it
+makes it fully visible. Disabling the depth offset restores partial coverage. Submitted draws in
+both the test and the timing workload used `lit_coverage_depth_offset_fs` from the motion shader.
+
+For a fixed field of view, the `temporal-covered-depth` work check counted 4,152, 16,226
+and 64,106 shaded fragment invocations at 64², 128² and 256² on lavapipe. The displaced
+material skipped the masked depth prepass at every size. The same geometry with depth offset
+disabled produced nonzero prepass invocations. The separate `parallax-wgsl` operation checks
+texture reads inside the march as layers and refinement steps vary.
+
+```sh
+cargo test --release --locked --test parallax_depth_offset --no-run
+bash scripts/gpu-timing.sh run -- cargo test --release --locked --test parallax_depth_offset time_multisampled_motion_depth_offset -- --ignored --nocapture
+```
+
+The median of 101 opaque passes on an RTX 3060 Ti was 0.0676/0.0553 ms at 64²,
+0.0123/0.0102 ms at 128² and 0.0276/0.0256 ms at 256² (offset off/on). The timing
+lease detected another GPU client. These measurements include the masked depth prepass
+where the renderer uses it.
+
 ### Material texture uploads and region updates
 
 `texture-region` writes 1, 16 and 64 RGBA8 texels on already bound atlases from

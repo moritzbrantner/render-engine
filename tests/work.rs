@@ -5,6 +5,8 @@
 
 #[path = "work/clouds.rs"]
 mod clouds;
+#[path = "work/fragment_queries.rs"]
+mod fragment_queries;
 #[path = "work/impostor.rs"]
 mod impostor;
 #[path = "work/mist.rs"]

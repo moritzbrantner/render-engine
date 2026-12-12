@@ -195,6 +195,16 @@
       ]
     },
     {
+      "id": "temporal-covered-depth",
+      "description": "Count fragment invocations for multisampled alpha-to-coverage parallax with temporal anti-aliasing and displaced depth.",
+      "dimensions": {"pixels": {}},
+      "scalePoints": [{"pixels": 4096}, {"pixels": 16384}, {"pixels": 65536}],
+      "metrics": [
+        {"name": "shaded", "unit": "invocations", "signal": "operation-count", "growth": [{"dimension": "pixels", "bound": "linear"}]},
+        {"name": "depth_prepass", "unit": "invocations", "signal": "operation-count", "growth": [{"dimension": "pixels", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "parallax-wgsl",
       "description": "Count calls to the wgsl parallax depth sampler for surface and full-depth rays.",
       "dimensions": {"layers": {}, "steps": {}},
