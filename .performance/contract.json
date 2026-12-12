@@ -577,6 +577,20 @@
       ]
     },
     {
+      "id": "webgl-particle-step",
+      "description": "Simulate one warmed particle step at fixed occupancy, including advancing the effect seed.",
+      "dimensions": {"capacity": {}, "live": {}},
+      "scalePoints": [
+        {"capacity": 64, "live": 1}, {"capacity": 64, "live": 8}, {"capacity": 64, "live": 64},
+        {"capacity": 1024, "live": 1}, {"capacity": 1024, "live": 8}, {"capacity": 1024, "live": 64},
+        {"capacity": 65536, "live": 1}, {"capacity": 65536, "live": 8}, {"capacity": 65536, "live": 64}
+      ],
+      "metrics": [
+        {"name": "state_reads", "unit": "reads", "signal": "operation-count", "growth": [{"dimension": "capacity", "bound": "constant"}, {"dimension": "live", "bound": "linear"}]},
+        {"name": "temporary_u32_bytes", "unit": "bytes", "signal": "memory", "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "webgl-particle-feed",
       "description": "Empty a warmed WebGL emitter and refill it with live states while varying its reserved capacity.",
       "dimensions": {"capacity": {}, "live": {}},

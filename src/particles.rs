@@ -662,6 +662,10 @@ mod tests {
         for (seed, next) in vectors {
             assert_eq!(next_seed(seed), next, "next_seed({seed})");
         }
+        for (start, expected) in [(7, 3_326_461_986), (u32::MAX, 1_394_480_626)] {
+            let seed = (0..256).fold(start, |seed, _| next_seed(seed));
+            assert_eq!(seed, expected);
+        }
     }
 
     #[test]
