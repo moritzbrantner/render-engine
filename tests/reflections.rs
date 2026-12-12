@@ -598,8 +598,27 @@ fn reflections_draw_coarser_levels() {
     assert_ne!(as_tall, as_short, "the levels reflect apart");
     assert_ne!(as_tall, without);
 
-    world.set_coarser_level(tall, Some(CoarserLevel::Mesh(short)));
-    world.set_coarser_level(short, Some(CoarserLevel::Mesh(thin)));
+    // The kit loader declares these links from the material name shared across levels.
+    let levels = [tall, short, thin].map(|mesh| render_engine_kits::Model {
+        parts: vec![render_engine_kits::ModelPart {
+            name: "figure".into(),
+            mesh,
+            material: figure,
+            standard: StandardMaterial::default(),
+            wind_weights: false,
+            min: Vec3::ZERO,
+            max: Vec3::ONE,
+        }],
+        min: Vec3::ZERO,
+        max: Vec3::ONE,
+        triangles: 12,
+    });
+    let lod = render_engine_kits::LodModel {
+        chain: None,
+        levels: Vec::from(levels),
+        variants: Vec::new(),
+    };
+    lod.link_levels(&mut world);
     assert_eq!(render(&world, &down, Some(tall), 0), as_tall, "bias 0");
     assert_eq!(render(&world, &down, Some(tall), 1), as_short, "one level");
     assert_eq!(render(&world, &down, Some(tall), 2), as_thin, "two levels");
