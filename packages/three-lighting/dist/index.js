@@ -487,6 +487,14 @@ export function textureFromData({ width, height, srgb, levels, sampler = DEFAULT
     texture.mipmaps = mipmapped
         ? levels.map((data, i) => ({ data, width: Math.max(1, width >> i), height: Math.max(1, height >> i) }))
         : [];
+    return applySampler(texture, { srgb, sampler, mipmapped, anisotropy });
+}
+/**
+ * Samples `texture` as render-engine samples a texture uploaded with `sampler` (`textureFromData`'s
+ * settings, for any texture with its mip chain in place): wrapping, filters, anisotropy at the
+ * page's level `anisotropy`, colour space, no generated mipmaps, rows as stored.
+ */
+export function applySampler(texture, { srgb, sampler = DEFAULT_SAMPLER, mipmapped, anisotropy = 1 }) {
     Object.assign(texture, {
         wrapS: WRAP[sampler.addressModeU],
         wrapT: WRAP[sampler.addressModeV],
@@ -597,7 +605,7 @@ const TEXTURE_DEFINES = {
  * The parameters are fixed at construction.
  */
 export class LitMaterial extends ShaderMaterial {
-    constructor({ baseColor = [1, 1, 1], alpha = 1, metallic = 0, perceptualRoughness = 0.5, reflectance = 0.5, emissive = [0, 0, 0], baseColorTexture = null, baseColorChannel = 'uv0', emissiveTexture = null, emissiveChannel = 'uv0', metallicRoughnessTexture = null, metallicRoughnessChannel = 'uv0', normalMapTexture = null, normalMapSpace = 'tangent', normalMapChannel = 'uv0', occlusionTexture = null, occlusionChannel = 'uv0', depthMap = null, depthMapChannel = 'uv0', parallaxDepthScale = 0.1, parallaxMappingMethod = 'occlusion', maxReliefMappingSearchSteps = 5, maxParallaxLayerCount = 16, parallaxFade = null, parallaxDepthOffset = false, alphaMode = 'opaque', alphaCutoff = 0.5, doubleSided = false, backFaceNormals = 'flip', unlit = false, wear = null, sampling = null, specularAntiAliasing = null, bakedOcclusion = null, instanceFade = false, wind = null, translucency = null, cardFade = null, detailNormal = null, moss = null, wetness = null, surfaceMaskTexture = null, surfaceMaskChannel = 'uv0', foliageVolume = null, impostor = null, layered = null, } = {}) {
+    constructor({ baseColor = [1, 1, 1], alpha = 1, metallic = 0, perceptualRoughness = 0.5, reflectance = 0.5, emissive = [0, 0, 0], baseColorTexture = null, baseColorChannel = 'uv0', emissiveTexture = null, emissiveChannel = 'uv0', metallicRoughnessTexture = null, metallicRoughnessChannel = 'uv0', normalMapTexture = null, normalMapSpace = 'tangent', normalMapChannel = 'uv0', occlusionTexture = null, occlusionChannel = 'uv0', depthMap = null, depthMapChannel = 'uv0', parallaxDepthScale = 0.1, parallaxMappingMethod = 'occlusion', maxReliefMappingSearchSteps = 5, maxParallaxLayerCount = 16, parallaxFade = null, parallaxDepthOffset = false, alphaMode = 'opaque', alphaCutoff = 0.5, blendShadowAlphaCutoff = 0.05, doubleSided = false, backFaceNormals = 'flip', unlit = false, wear = null, sampling = null, specularAntiAliasing = null, bakedOcclusion = null, instanceFade = false, wind = null, translucency = null, cardFade = null, detailNormal = null, moss = null, wetness = null, surfaceMaskTexture = null, surfaceMaskChannel = 'uv0', foliageVolume = null, impostor = null, layered = null, } = {}) {
         // An impostor always cuts out (#388).
         if (impostor && (alphaMode === 'opaque' || alphaMode === 'blend')) {
             alphaMode = 'mask';
@@ -745,9 +753,9 @@ export class LitMaterial extends ShaderMaterial {
                 metallic: { value: metallic },
                 perceptualRoughness: { value: perceptualRoughness },
                 reflectance: { value: reflectance },
-                // Masked: the material's cutoff. Blended: the shadow pass's (Bevy's 0.05).
+                // Masked: the material's cutoff. Blended: the shadow pass's (Bevy's 0.05 by default).
                 // Alpha-to-coverage: Bevy's 0.5 (its shadows cut out at 0.05, `#shadowMaterial`).
-                alphaCutoff: { value: alphaMode === 'blend' ? 0.05 : alphaMode === 'mask' ? alphaCutoff : alphaMode === 'alphaToCoverage' ? 0.5 : 0 },
+                alphaCutoff: { value: alphaMode === 'blend' ? blendShadowAlphaCutoff : alphaMode === 'mask' ? alphaCutoff : alphaMode === 'alphaToCoverage' ? 0.5 : 0 },
                 ...Object.fromEntries(Object.entries(textures).map(([name, t]) => [name, { value: t }])),
                 // Wear (#215): the mask, as data (no sRGB decode), and the draw's wear in [0, 1].
                 ...(wear ? { wearMask: { value: wear.mask }, wearAmount: { value: wear.amount ?? 0 } } : {}),

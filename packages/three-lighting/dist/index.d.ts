@@ -282,6 +282,11 @@ export interface LitMaterialParameters {
     alphaMode?: AlphaMode;
     /** glTF `alphaCutoff` for 'mask' (default 0.5). */
     alphaCutoff?: number;
+    /**
+     * Where a 'blend' material's shadows cut out (render-engine `blend_shadow_alpha_cutoff`, default
+     * Bevy's 0.05; 1 casts none). The main pass blends whatever the alpha.
+     */
+    blendShadowAlphaCutoff?: number;
     /** Draws back faces too, with the normal flipped (glTF `doubleSided`). */
     doubleSided?: boolean;
     /**
@@ -524,6 +529,17 @@ export declare function samplerAnisotropy(sampler: Readonly<Sampler>, level?: nu
  * (`quality.js`) changes it later.
  */
 export declare function textureFromData({ width, height, srgb, levels, sampler, anisotropy }: TextureData): DataTexture;
+/**
+ * Samples `texture` as render-engine samples a texture uploaded with `sampler` (`textureFromData`'s
+ * settings, for any texture with its mip chain in place): wrapping, filters, anisotropy at the
+ * page's level `anisotropy`, colour space, no generated mipmaps, rows as stored.
+ */
+export declare function applySampler<T extends Texture>(texture: T, { srgb, sampler, mipmapped, anisotropy }: {
+    srgb: boolean;
+    sampler?: Readonly<Sampler>;
+    mipmapped: boolean;
+    anisotropy?: number;
+}): T;
 /** Geometric specular anti-aliasing's defaults (render-engine `SpecularAntiAliasing::default`, #264). */
 export declare const SPECULAR_AA_DEFAULTS: Readonly<SpecularAntiAliasing>;
 /** Baked occlusion's defaults (render-engine `BakedOcclusion::default`, #373): both terms. */
@@ -609,7 +625,7 @@ export declare class LitMaterial extends ShaderMaterial {
     readonly impostor: ResolvedImpostor['impostor'];
     /** The layered surface (#393), or null without one. */
     readonly layered: Readonly<LayeredSurface> | null;
-    constructor({ baseColor, alpha, metallic, perceptualRoughness, reflectance, emissive, baseColorTexture, baseColorChannel, emissiveTexture, emissiveChannel, metallicRoughnessTexture, metallicRoughnessChannel, normalMapTexture, normalMapSpace, normalMapChannel, occlusionTexture, occlusionChannel, depthMap, depthMapChannel, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset, alphaMode, alphaCutoff, doubleSided, backFaceNormals, unlit, wear, sampling, specularAntiAliasing, bakedOcclusion, instanceFade, wind, translucency, cardFade, detailNormal, moss, wetness, surfaceMaskTexture, surfaceMaskChannel, foliageVolume, impostor, layered, }?: LitMaterialParameters);
+    constructor({ baseColor, alpha, metallic, perceptualRoughness, reflectance, emissive, baseColorTexture, baseColorChannel, emissiveTexture, emissiveChannel, metallicRoughnessTexture, metallicRoughnessChannel, normalMapTexture, normalMapSpace, normalMapChannel, occlusionTexture, occlusionChannel, depthMap, depthMapChannel, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset, alphaMode, alphaCutoff, blendShadowAlphaCutoff, doubleSided, backFaceNormals, unlit, wear, sampling, specularAntiAliasing, bakedOcclusion, instanceFade, wind, translucency, cardFade, detailNormal, moss, wetness, surfaceMaskTexture, surfaceMaskChannel, foliageVolume, impostor, layered, }?: LitMaterialParameters);
     /**
      * The LitMaterial for a material three's GLTFLoader made: `MeshStandardMaterial` (or
      * `MeshPhysicalMaterial`, whose extensions are dropped) or, for `KHR_materials_unlit`,
