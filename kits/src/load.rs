@@ -71,14 +71,18 @@ impl Model {
 
     /// An instance of each part at `world_from_local`, with its kit material.
     pub fn instances(&self, world_from_local: Mat4) -> impl Iterator<Item = Instance> + '_ {
-        self.parts.iter().map(move |p| Instance {
-            mesh: p.mesh,
-            material: p.material,
-            world_from_local,
-            skin: None,
-            shadow: ShadowCasting::ALL,
-            appearance: Default::default(),
-            previous_world_from_local: None,
+        self.parts.iter().map(move |p| {
+            #[cfg(test)]
+            assembly_tests::INSTANCES.set(assembly_tests::INSTANCES.get() + 1);
+            Instance {
+                mesh: p.mesh,
+                material: p.material,
+                world_from_local,
+                skin: None,
+                shadow: ShadowCasting::ALL,
+                appearance: Default::default(),
+                previous_world_from_local: None,
+            }
         })
     }
 }
@@ -223,24 +227,42 @@ impl Loader {
         scene: &Scene,
     ) -> Result<Model, Error> {
         let mut parts = Vec::with_capacity(scene.parts.len());
+        let (mut min, mut max) = (Vec3::MAX, Vec3::MIN);
+        let mut has_positions = false;
+        let mut triangles = 0;
         for p in &scene.parts {
             let standard = self.material(world, kit, &p.material)?;
+            let (mut part_min, mut part_max) = (Vec3::MAX, Vec3::MIN);
+            for &position in &p.mesh.positions {
+                #[cfg(test)]
+                assembly_tests::BOUNDS_POSITIONS.set(assembly_tests::BOUNDS_POSITIONS.get() + 1);
+                part_min = part_min.min(position);
+                part_max = part_max.max(position);
+                min = min.min(position);
+                max = max.max(position);
+            }
+            has_positions |= !p.mesh.positions.is_empty();
+            triangles += p.mesh.indices.len() / 3;
             parts.push(ModelPart {
                 mesh: world.add_mesh(&p.mesh),
                 material: world.add_material(&standard),
                 standard,
                 name: p.material.name.clone(),
                 wind_weights: !p.mesh.wind.is_empty(),
-                min: p.mesh.positions.iter().fold(Vec3::MAX, |a, b| a.min(*b)),
-                max: p.mesh.positions.iter().fold(Vec3::MIN, |a, b| a.max(*b)),
+                min: part_min,
+                max: part_max,
             });
         }
-        let (min, max) = scene.bounds().unwrap_or((Vec3::ZERO, Vec3::ZERO));
+        let (min, max) = if has_positions {
+            (min, max)
+        } else {
+            (Vec3::ZERO, Vec3::ZERO)
+        };
         Ok(Model {
             parts,
             min,
             max,
-            triangles: scene.triangles(),
+            triangles,
         })
     }
 
@@ -303,3 +325,7 @@ impl Loader {
 #[cfg(test)]
 #[path = "load_link_tests.rs"]
 mod link_tests;
+
+#[cfg(test)]
+#[path = "load_assembly_tests.rs"]
+pub(crate) mod assembly_tests;
