@@ -84,10 +84,10 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { Lighting, LitMaterial, heightFogOpticalDepth, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
+  import { FogFalloff, Lighting, LitMaterial, heightFogOpticalDepth, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
-  window.run = (fog, expectedDepth) => {
+  function plane() {
     const S = 65;
     const renderer = new THREE.WebGLRenderer({ canvas: document.createElement('canvas'), antialias: false });
     const target = new THREE.WebGLRenderTarget(S, S, { type: THREE.UnsignedByteType, colorSpace: THREE.SRGBColorSpace, depthBuffer: true });
@@ -99,15 +99,20 @@ const page = String.raw`<!doctype html>
     camera.position.set(0, 12, 0);
     camera.lookAt(0, 0, -15);
     const geometry = new THREE.PlaneGeometry(400, 400).rotateX(-Math.PI / 2);
-    const centre = (heightFog, color) => {
+    const centre = (heightFog, color, distanceFog = null) => {
       const scene = new THREE.Scene();
       scene.add(new THREE.Mesh(geometry, new LitMaterial({ baseColor: color, unlit: true, doubleSided: true })));
       lighting.heightFog = heightFog;
+      lighting.fog = distanceFog;
       lighting.render(renderer, scene, camera, target);
       const pixel = new Uint8Array(4);
       renderer.readRenderTargetPixels(target, (S - 1) / 2, (S - 1) / 2, 1, 1, pixel);
       return [...pixel];
     };
+    return { centre, renderer };
+  }
+  window.run = (fog, expectedDepth) => {
+    const { centre, renderer } = plane();
     const surface = [0.05, 0.4, 0.1];
     const t = Math.exp(-(expectedDepth ?? heightFogOpticalDepth(fog, [0, 12, 0], [0, 0, -15])));
     return {
@@ -118,6 +123,26 @@ const page = String.raw`<!doctype html>
       plain: centre(null, surface),
       error: renderer.getContext().getError(),
     };
+  };
+  window.distanceModes = () => {
+    const { centre, renderer } = plane();
+    const surface = [0.25, 0.4, 0.1], color = [0.7, 0.3, 0.6, 0.8];
+    const distance = Math.hypot(12, 15);
+    const cases = [
+      [FogFalloff.linear(2, 45), (distance - 2) / 43],
+      [FogFalloff.exponential(0.03), 1 - Math.exp(-distance * 0.03)],
+      [FogFalloff.exponentialSquared(0.06), 1 - Math.exp(-((distance * 0.06) ** 2))],
+    ];
+    const pixels = cases.map(([falloff, factor]) => {
+      const expected = surface.map((s, i) => s + (color[i] - s) * color[3] * factor);
+      return [centre(null, surface, { color, falloff }), centre(null, expected)];
+    });
+    const extinction = [0.06, 0.01, 0.04], inscattering = [0.02, 0.04, 0.01];
+    const falloff = FogFalloff.atmospheric(extinction, inscattering);
+    const expected = surface.map((s, i) => s * (1 - (1 - Math.exp(-distance * extinction[i])) * color[3])
+      + color[i] * (1 - Math.exp(-distance * inscattering[i])) * color[3]);
+    pixels.push([centre(null, surface, { color, falloff }), centre(null, expected)]);
+    return { pixels, error: renderer.getContext().getError() };
   };
   window.ready = true;
 </script>`;
@@ -176,3 +201,18 @@ test.skipIf(!browser)('a fogged plane takes the reference’s colour', async () 
   expect(errors).toEqual([]);
   await tab.close();
 }, 180_000);
+
+test.skipIf(!browser)('all four distance fog modes shade the plane at its camera distance', async () => {
+  const tab = await browser.newPage();
+  try {
+    await tab.goto(`http://127.0.0.1:${server.port}/`);
+    await tab.waitForFunction(() => window.ready);
+    const { pixels, error } = await tab.evaluate(() => window.distanceModes());
+    expect(error).toBe(0);
+    for (const [actual, reference] of pixels) {
+      actual.forEach((v, i) => expect(Math.abs(v - reference[i])).toBeLessThanOrEqual(1));
+    }
+  } finally {
+    await tab.close();
+  }
+}, 60_000);

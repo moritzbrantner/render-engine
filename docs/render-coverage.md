@@ -317,6 +317,33 @@ Use the normal release benchmarks for timings and the runtime-complexity contrac
 for growth bounds. Shader strings in these modules execute on the GPU and require
 separate evidence.
 
+## WebGL distance fog
+
+The frame writes the active falloff directly into its existing fog uniforms.
+`distance-fog.test.js` checks mode changes, sun glow defaults, disabling fog and
+the visibility constructors' transmission at the visibility distance. The
+Chromium plane in `height-fog.test.js` compares the rendered pixel for each of
+the four falloffs with an analytically shaded reference. The targeted function
+trace reached all 11 definitions in `distance-fog.js` in tests and benchmarks.
+
+The `distance-fog-js` work check repeats four mode updates and one colored
+visibility conversion 1, 8 and 64 times. At 64 repetitions, inactive falloff
+field reads went from 192 to zero and alpha reads from 384 to 128. Each color's
+alpha power is now computed once and used for all three channels.
+
+Run `bun run build` then `node scripts/bench-distance-fog.ts` for the CPU timing.
+The table gives the fastest and slowest of three alternating run medians in
+nanoseconds per update on Node 24.16.0 and a Ryzen 7 5700X. The baseline uses
+the packing code from `f395a3b` extracted into the same callable function.
+Each run measures 11 batches of 100,000 updates after seven warm-up batches.
+The timing lease reported GNOME Control Center sharing the GPU.
+
+| CPU workload | Before (ns) | After (ns) |
+| --- | ---: | ---: |
+| Pack prebuilt fog settings, cycling all constructors and fog off | 172.76–179.13 | 19.85–20.98 |
+| Construct and pack, cycling all seven constructors | 286.96–299.52 | 85.89–87.02 |
+| Construct atmospheric coefficients from visibility and colors | 331.17–337.84 | 267.76–270.73 |
+
 ## WebGL batched shadow views
 
 `webgl-batch-shadow` draws a partial batch in Chromium, compares its pixels with the
