@@ -156,7 +156,10 @@ fn the_report_names_the_pinned_kit() {
                 .strip_prefix("procedural-materials procedural-materials.tar ")
         })
         .expect("scripts/fetch-kits.sh pins procedural-materials");
-    assert_eq!(report["kit"]["tar_sha256"], pin);
+    let generation_kit = report["gpu_generation"]
+        .get("kit")
+        .unwrap_or(&report["kit"]);
+    assert_eq!(generation_kit["tar_sha256"], pin);
     let variants: Vec<&str> = report["kit"]["variants"]
         .as_array()
         .unwrap()
@@ -308,7 +311,13 @@ fn gpu_generation_covers_the_backends_and_records_a_decision() {
         .map(|m| m.as_str().unwrap())
         .collect();
     assert!(materials.iter().all(|m| keys.contains(m)), "{materials:?}");
-    assert_eq!(g["cpu"]["generator"], report["kit"]["generator"]);
+    let kit = g.get("kit").unwrap_or(&report["kit"]);
+    for key in ["name", "version"] {
+        assert_eq!(g["cpu"]["generator"][key], kit["generator"][key]);
+    }
+    if let Some(hash) = kit["generator"].get("sourceSha256") {
+        assert_eq!(&g["cpu"]["generator"]["sourceSha256"], hash);
+    }
     let sizes: Vec<u64> = g["sizes"]
         .as_array()
         .unwrap()

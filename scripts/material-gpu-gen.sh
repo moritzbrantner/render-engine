@@ -33,14 +33,16 @@ attempt() {
   local name=$1 fallback=$2
   shift 2
   echo "== $name"
-  local before why
+  local before why contaminated
   before=$(load)
-  if "$@" >"$out/$name.raw" 2>"$out/$name.err" && jq -e 'has("results")' "$out/$name.raw" >/dev/null; then
-    jq -c --arg id "$name" --arg load "$before" --argjson fallback "$fallback" \
-      '{id: $id, fallback: $fallback, load_before: $load} + del(.page_errors, .user_agent)' "$out/$name.raw" >"$out/$name.json"
+  if bash scripts/gpu-timing.sh run -- "$@" >"$out/$name.raw" 2>"$out/$name.err" && jq -e 'has("results")' "$out/$name.raw" >/dev/null; then
+    contaminated=false
+    if grep -q '^gpu-timing: CONTAMINATED' "$out/$name.err"; then contaminated=true; fi
+    jq -c --argjson contaminated "$contaminated" --arg id "$name" --arg load "$before" --argjson fallback "$fallback" \
+      '{id: $id, fallback: $fallback, load_before: $load, timing_contaminated: $contaminated} + del(.page_errors, .user_agent)' "$out/$name.raw" >"$out/$name.json"
   else
-    why=$(jq -r '.error // empty' "$out/$name.raw" 2>/dev/null | head -1)
-    [[ -n "$why" ]] || why=$(grep -v '^\s*$' "$out/$name.err" | tail -1)
+    why=$(jq -r '.error // empty' "$out/$name.raw" 2>/dev/null || true)
+    [[ -n "$why" ]] || why=$(awk 'NF && !/^gpu-timing:/ { last=$0 } END {print last}' "$out/$name.err")
     jq -n --arg id "$name" --arg reason "${why:-no output}" '{id: $id, reason: $reason}' \
       >"$out/$name.unmeasured"
     echo "   not measured: ${why:-no output}"
@@ -52,6 +54,12 @@ if [[ -z "${MATERIAL_GPU_GEN_RECORD_ONLY:-}" ]]; then
   git rev-parse HEAD >"$out/commit"
   date -u +%Y-%m-%d >"$out/date"
   bash scripts/fetch-kits.sh procedural-materials
+  jq -n --arg tar "$(cat "$kit/.sha256")" \
+    --arg descriptor "$(sha256sum "$descriptor" | cut -d' ' -f1)" \
+    --slurpfile kit "$descriptor" \
+    '{tar_sha256:$tar, descriptor_sha256:$descriptor, generator:$kit[0].generator}' >"$out/kit.json"
+  printf '%s\n' "$generator_commit" >"$out/generator_commit"
+  grep -cv '^\s*\(//.*\)\?$' examples/material_bench/stone.wgsl >"$out/wgsl_lines"
   for file in procedural-materials.ts hash-kernels.ts normal-from-height.ts material-sampling.ts; do
     gh api "repos/moritzbrantner/asset-tooling/contents/src/$file?ref=$generator_commit" \
       -H 'Accept: application/vnd.github.raw' >"$out/$file"
@@ -89,12 +97,11 @@ meta=$(
     "verdict": "keep-prebuilt-ktx2",
     "summary": "Keep shipping asset-tooling's prebuilt KTX2 maps; do not adopt GPU-side generation or per-pixel evaluation of procedural materials now.",
     "reasons": [
-      "Generation is fast but saves little that matters: on the RTX 3060 Ti a 2048 px material generates in about 2 ms of GPU time against about 0.1 s to transcode its KTX2 maps on the CPU, yet the KTX2 path loads once per material and its transcode can run off the main thread.",
-      "Residency is worse: the GPU writes uncompressed RGBA8 (4 bytes a texel) where the KTX2 path uploads BC7 (1 byte a texel), and getting back to BC7 would need a GPU BC7 encoder, another implementation to own.",
-      "The download saving is real (a few hundred bytes of parameters against 1–4 MiB of KTX2 per material), but the kit's whole default variant is 7.7 MiB and is not the bottleneck any consumer has reported.",
-      "Per-pixel evaluation is the expensive form: about 1.1 ms a 1280 x 720 layer for the stone function with its normal, against about 0.12 ms for the whole lit opaque pass sampling the baked maps, and it would need its own filtering against aliasing in the distance.",
-      "Determinism does not survive the GPU: the port's maps differ from asset-tooling's canonical bytes by one step in a few texels on every backend, and from one backend to another (Chromium's Tint against wgpu's naga, lavapipe against NVIDIA), so the descriptor's canonical SHA-256 pins, which the kit and its consumers rely on, cannot hold for GPU-generated maps.",
-      "A second implementation of the generator (WGSL, plus naga's GLSL for WebGL 2) must track every kernel change in asset-tooling's TypeScript, whose contract is bit-identical output in Bun and the browser; the stone family alone is close to 300 lines of WGSL (port.wgsl_lines), and every kernel change or generator version bump would have to be made in both."
+      "Prebuilt maps load once per material, and consumers can transcode them off the main thread. The recorded generation, transcode and upload times quantify that trade-off for each size and backend.",
+      "GPU generation uses RGBA8 at four bytes per texel. The KTX2 path can keep BC7 at one byte per texel. A GPU BC7 encoder would add another implementation to maintain.",
+      "A few hundred bytes of generator parameters save a KTX2 download, while evaluating the stone function and its normal per screen pixel adds work on every frame.",
+      "GPU-generated maps differ from the canonical CPU bytes on the tested adapters. The per-map equivalence results and hashes record the differences.",
+      "The WGSL implementation and its translated WebGL shader must track the asset-tooling generator and its height packing across kit revisions."
     ],
     "revisit_when": [
       "A consumer needs materials whose parameters change at run time (per-instance wear, seeded variety without new downloads) or a download budget the KTX2 kit cannot meet.",
@@ -125,14 +132,16 @@ section=$(
   jq -n \
     --arg commit "$(cat "$out/commit")" \
     --arg date "$(cat "$out/date")" \
-    --arg generator_commit "$generator_commit" \
+    --arg generator_commit "$(cat "$out/generator_commit")" \
+    --slurpfile kit "$out/kit.json" \
     --slurpfile cpu "$out/cpu.json" \
     --slurpfile runs <(cat "${runs[@]}" /dev/null) \
     --slurpfile unmeasured <(cat "${unmeasured[@]}" /dev/null) \
     --argjson meta "$meta" \
-    --argjson wgsl_lines "$(grep -cv '^\s*\(//.*\)\?$' examples/material_bench/stone.wgsl)" \
+    --argjson wgsl_lines "$(cat "$out/wgsl_lines")" \
     '{
       issue: 214,
+      kit: $kit[0],
       commit: $commit,
       date: $date,
       materials: ["procedural.stone.rock", "procedural.stone.cobble"],
