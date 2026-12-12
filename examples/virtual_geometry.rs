@@ -16,8 +16,11 @@
 //! from the CPU run's frame (`differsFromCpu`).
 //!
 //! `cargo run --release --example virtual_geometry [-- --levels N]` (default 7: 1024 × 1024
-//! quads, 2.1 M source triangles, over 512 m).
+//! quads, 2.1 M source triangles, over 512 m). Use `--grid-build` for CPU timings of full
+//! and truncated grid hierarchies.
 
+#[path = "virtual_geometry/grid_build.rs"]
+mod grid_build;
 #[path = "virtual_geometry/heightfield.rs"]
 mod heightfield;
 #[path = "virtual_geometry/views.rs"]
@@ -56,6 +59,10 @@ fn difference(a: &Frame, b: &Frame) -> (f64, f64) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--grid-build") {
+        grid_build::run();
+        return;
+    }
     let levels = args
         .iter()
         .position(|a| a == "--levels")

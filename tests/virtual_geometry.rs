@@ -199,6 +199,69 @@ fn holes(frame: &Frame) -> usize {
 }
 
 #[test]
+fn streamed_grid_draws_the_same_uv1_texture_as_the_original_root() {
+    use render_engine::material::{TextureData, UvChannel};
+    use render_engine::virtual_geometry::{ClusterMeshData, GridClusters};
+    let Some(mut f) = fixture() else { return };
+    let full = heightfield::build(4, 3, 0.5);
+    let mut mesh = full.mesh;
+    mesh.uvs_1 = mesh
+        .positions
+        .iter()
+        .map(|p| glam::Vec2::new(p.x, p.z) / 16.0)
+        .collect();
+    let root = full.clusters.last().unwrap().indices.clone();
+    mesh.indices = mesh.indices[root.start as usize..root.end as usize].to_vec();
+    let reference = f.world.add_mesh(&mesh);
+    let lod = ClusterMeshData::from_grid(
+        mesh,
+        32,
+        GridClusters {
+            cluster_cells: 4,
+            drop_levels: u32::MAX,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let streamed = f.world.add_cluster_mesh(&lod).unwrap();
+    let texture = f.world.add_texture(&TextureData {
+        width: 2,
+        height: 1,
+        format: render_engine::wgpu::TextureFormat::Rgba8UnormSrgb,
+        levels: vec![vec![255, 0, 0, 255, 0, 255, 0, 255]],
+        sampler: Default::default(),
+    });
+    let painted = StandardMaterial {
+        base_color_texture: Some(texture),
+        base_color_channel: UvChannel::Uv1,
+        unlit: true,
+        ..Default::default()
+    };
+    let uv1 = f.world.add_material(&painted);
+    let uv0 = f.world.add_material(&StandardMaterial {
+        base_color_channel: UvChannel::Uv0,
+        ..painted
+    });
+    let view = scene(Vec3::new(0.0, 22.0, 5.0), Vec3::ZERO);
+    let draw = |mesh, material| {
+        render(
+            &f,
+            VirtualGeometry::Off,
+            &view,
+            &[Instance {
+                mesh,
+                material,
+                ..terrain(&f, Vec3::ZERO)
+            }],
+        )
+        .0
+    };
+    let original = draw(reference, uv1);
+    assert_eq!(differing(&original, &draw(streamed, uv1)), 0);
+    assert!(differing(&original, &draw(streamed, uv0)) > 100);
+}
+
+#[test]
 fn off_draws_the_source_as_an_ordinary_mesh_and_a_zero_budget_the_same() {
     let Some(f) = fixture() else { return };
     let view = scene(Vec3::new(0.0, 30.0, 18.0), Vec3::ZERO);

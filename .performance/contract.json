@@ -329,6 +329,16 @@
       ]
     },
     {
+      "id": "grid-root-storage",
+      "description": "Build a grid retaining just its root, with four coarse cells per side and a full-resolution border.",
+      "dimensions": {"cells_per_side": {}},
+      "scalePoints": [{"cells_per_side": 16}, {"cells_per_side": 64}, {"cells_per_side": 256}],
+      "metrics": [
+        {"name": "index_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "cells_per_side", "bound": "linear"}]},
+        {"name": "cluster_slots", "unit": "clusters", "signal": "memory", "growth": [{"dimension": "cells_per_side", "bound": "constant"}], "budget": {"max": 1}}
+      ]
+    },
+    {
       "id": "indirect-cull",
       "description": "Prepare opaque indirect culling for a camera and zero, one or four shadow cascades.",
       "dimensions": {"instances": {}, "views": {}},
