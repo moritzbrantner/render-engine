@@ -89,11 +89,11 @@ function quarter(x, a, b, c, d) {
  */
 export function nextSeed(seed) {
     const state = { v: BigInt(seed >>> 0) };
-    const input = new Uint32Array(16);
-    input.set([0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]);
+    // Work directly in the first block. The feed-forward for word zero only needs its constant.
+    const firstWord = 0x61707865;
+    const x = [firstWord, 0x3320646e, 0x79622d32, 0x6b206574, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     for (let i = 0; i < 8; i++)
-        input[4 + i] = pcg32(state);
-    const x = Array.from(input);
+        x[4 + i] = pcg32(state);
     for (let round = 0; round < 6; round++) {
         quarter(x, 0, 4, 8, 12);
         quarter(x, 1, 5, 9, 13);
@@ -104,7 +104,7 @@ export function nextSeed(seed) {
         quarter(x, 2, 7, 8, 13);
         quarter(x, 3, 4, 9, 14);
     }
-    return (x[0] + input[0]) >>> 0;
+    return (x[0] + firstWord) >>> 0;
 }
 // ---------------------------------------------------------------------------------------------
 // Description.
