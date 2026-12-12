@@ -1518,43 +1518,67 @@ them. Only the world's constructor and the frame's last step differ between the 
 
 ```rust
 // The page's wasm: one composition for both lanes.
-fn compose(world: &mut World, game: &Game) { /* add_mesh, add_material, add_instance, … */ }
+fn compose(world: &mut World, game: &Game) { /* add_mesh, add_material, add_instance, set_grass_species, add_grass_tile, … */ }
+// The viewport's settings, composed once too (#551, slice 4): wind, grass view, water effects,
+// height fog, cloud shadows, colour grading, dither.
+fn view(game: &Game, quality: &ResolvedQuality) -> ViewSettings {
+    let mut view = ViewSettings { wind: Some(Wind::default()), grass: Some(GrassView::MEDIUM), ..ViewSettings::default() };
+    quality.apply_view(&mut view); // the profile's water effects, light shafts and cloud shadows
+    view
+}
 
 // WebGPU (render-engine-web's App::init / frame, as above)
 let mut world = World::new(&gpu.renderer);
 compose(&mut world, &game);
+let quality = profile.resolve(&gpu.renderer.capabilities());
+viewport.set_view_settings(&view(&game, &quality));
+quality.apply(&mut scene);
 gpu.renderer.prepare(&mut viewport, &world, &scene, &listed);
 
-// WebGL 2: the same world, mirrored; each frame its changes and the Scene go to the page.
+// WebGL 2: the same world, mirrored; each frame its changes, the Scene and the settings go to
+// the page. The profile resolves against three-lighting's `webgl2Capabilities(gl)`, which the page
+// hands over once.
 let mut world = World::mirrored();
 compose(&mut world, &game);
+let quality = profile.resolve(&render_engine_web::mirror::capabilities(&webgl2_capabilities));
 #[wasm_bindgen]
 pub fn frame(&mut self) -> js_sys::Object {
-    let changes = render_engine_web::mirror::changes(&mut self.world, &self.listed); // { commands, data, work }
-    js_sys::Reflect::set(&changes, &"scene".into(), &render_engine_web::mirror::scene(&self.scene).into()).unwrap();
-    changes
+    self.quality.apply(&mut self.scene);
+    // { commands, data, work }: the world's changes, then the scene's environment maps (once)
+    // and the frame (the scene, and the view settings when they changed).
+    render_engine_web::mirror::frame(&mut self.world, &self.scene, &view(&self.game, &self.quality), &self.listed)
 }
 ```
 
 ```js
 import { Lighting, loadToneMappingLuts } from '@moritzbrantner/three-lighting';
-import { WorldMirror, applyScene, sceneCamera, sceneLightingOptions } from '@moritzbrantner/three-lighting/world';
+import { webgl2Capabilities } from '@moritzbrantner/three-lighting/quality';
+import { WorldMirror, sceneCamera, sceneLightingOptions } from '@moritzbrantner/three-lighting/world';
+
+const game = new Game(webgl2Capabilities(renderer.getContext())); // the wasm above
 
 const mirror = new WorldMirror();
 scene.add(mirror.root); // the page's own three.js scene, beside anything else it draws
+let lighting = null;
 function frame() {
-  const changes = game.frame(); // the wasm above
-  mirror.apply(changes); // resources, batches, rows, counts, removals
-  const s = applyScene(lighting, changes.scene); // lights, sky, fog, exposure, tone mapping, time
-  sceneCamera(camera, s, width / height); // or the page's own camera
+  mirror.apply(game.frame()); // resources, batches, rows, counts, grass, removals, the frame
+  lighting ??= new Lighting(luts, sceneLightingOptions(mirror.scene)); // the profile's shadow map sizes
+  sceneCamera(camera, mirror.scene, width / height); // or the page's own camera
+  mirror.prepare(lighting, camera, height); // the scene, its environment and the view settings onto Lighting; the grass for the camera
   lighting.render(renderer, scene, camera);
 }
 ```
 
-`lighting` is created with the scene's shadow map sizes (`new Lighting(luts,
-sceneLightingOptions(s))`); a page with its own camera, input and UI keeps them (worldgen's React
-Three Fiber loop does). The showcase's WebGL 2 lane (`web/showcase/webgl2.js`) is a complete
-page.
+`mirror.prepare` is this lane's `Renderer::prepare`: it sets `Lighting` to the frame's scene
+(`applyScene`: lights, sky, fog, exposure, tone mapping, time), the scene's environment cube maps
+at its intensity, and the view settings (`applyView`: `wind`, `waterEffects`, `heightFog`,
+`cloudShadows`, `colorGrading`, `debandDither`), then updates the grass field for the camera
+drawing `height` pixels high at the view's `GrassView` (hidden without one). A page with its own
+camera, input and UI keeps them (worldgen's React Three Fiber loop does). `Lighting`'s shadow map
+sizes are constructor options: a page that changes profile makes a new `Lighting` from
+`sceneLightingOptions(mirror.scene)`. `World::mirror_changes` with `render_engine_web::mirror::scene`
+and `applyScene` remain for a page that sets `Lighting` itself (the showcase's WebGL 2 lane,
+`web/showcase/webgl2.js`, does; the oracle's three.js side too).
 
 **What stays in Rust.** The world's bookkeeping runs once, in `src/mirror.rs`, for both drawers:
 handles and their lifetimes (a removed texture stays alive while a material binds it, #397), and
@@ -1592,23 +1616,39 @@ uses it beside the world (an emitter's, until emitters are mirrored).
 | `add_water_material`, `set_water_material` | `WaterMaterial`; casts no shadow |
 | `add_skin`, `set_skin`, `remove_skin` | A `Skeleton` per skin whose palette is the engine's |
 | `add_instance`, `set_instance`, `remove_instance`, listed instances | Batches as above: transform, tint, fade, shadow casting and proxies |
-| `Scene` (`mirror::scene_json`) | `applyScene`: camera, exposure, tone mapping, shadow filter, clear colour, sun and cascades (`min_caster_texels`, `cascade_update_intervals`), moon, sky, point and spot lights, ambient light, fog, time |
+| `set_grass_species`, `add_grass_tile`, `remove_grass_tile` (#551, slice 2) | One `GrassField` under `WorldMirror.root` (`mirror.grass`), made with the first grass command (`new WorldMirror({ grass: { workers, budgetMs } })` sets its options); the species as `GrassSpeciesParams`, each tile's heights and coverage crossing once. Tiles are checked as on a device; their handles stay in Rust. The field places its blades on the CPU, in workers (#304, #333), as three-lighting's own field does |
+| `set_grass_scatter` | `GrassField.setScatter` with each part's mirrored geometry and its material's `instanceFade` variant (every placement dithers, as the engine draws them through its masked pipelines); set again when one of its meshes or materials is replaced. Checked as on a device (full, unskinned meshes; neither blended nor water materials) |
+| `Scene` (`World::mirror_frame`, or `mirror::scene_json`) | `prepare` (or `applyScene`): camera, exposure, tone mapping, shadow filter, clear colour, sun and cascades (`min_caster_texels`, `cascade_update_intervals`), moon, sky, point and spot lights, ambient light, fog, time |
+| `Scene::environment` (`World::mirror_frame`, slice 4) | Its two cube maps (`Rgb9e5Ufloat` or `Rgba16Float`) cross once, when the scene's `Arc`s change, as `CubeTexture`s (`cubemapFromImage`, `loadCubemap`'s builder); `prepare` sets them on `Lighting.environment` at the scene's intensity |
+| `ViewSettings` (`Viewport::set_view_settings`; `World::mirror_frame`, slice 4) | `prepare` (`applyView`): `wind` → `Lighting.wind`, `water_effects` → `waterEffects`, `height_fog` → `heightFog`, `cloud_shadows` → `cloudShadows`, `color_grading` → `colorGrading`, `deband_dither` → `debandDither`, `grass` → the grass field's `view` (`None` hides it). They cross when they change |
+| `QualityProfile::resolve` against `render_engine_web::mirror::capabilities(webgl2Capabilities(gl))` | The profile resolves in Rust as on WebGPU (the same `Degradation`s): `ResolvedQuality::apply` limits the scene (shadow maps, cascades, intervals, filter, shadowed-light budgets) and `apply_view` the settings (water effects, light shafts, cloud shadows), `apply_textures` the world's anisotropy; all of it crosses with the frame |
 
-**Not yet, and the gaps.** The mirror is the first of a series (#551): grass (`set_grass_species`,
-`set_grass_scatter`, `add_grass_tile`) and particle emitters (`add_emitter`) panic on a mirrored
-world until their slices land (three-lighting's `GrassField` and `ParticleEmitter` already draw
-them on WebGL 2); then the viewport's settings (wind, water effects, cloud shadows, height fog,
-the quality profile's lighting options), which a page still sets on `Lighting` itself. Where
-WebGPU does what WebGL 2 cannot, three-lighting keeps its fallback ([WebGL 2
+**Not yet, and the gaps.** Particle emitters (`add_emitter`) still panic on a mirrored world until
+their slice (#551, part 3; three-lighting's `ParticleEmitter` already draws them on WebGL 2).
+Where WebGPU does what WebGL 2 cannot, three-lighting keeps its fallback ([WebGL 2
 fallback](webgl2-fallback.md)): lights per fragment, no water reflections, underwater view, bloom
 or SSAO, CPU culling. Also:
 
 - Tint and fade do not apply to skinned instances (a `SkinnedMesh` has no instance attributes),
   and a skinned instance is never culled (its pose may leave its bind pose's sphere).
-- The environment map's cube maps are the page's (`loadCubemap`); `applyScene` keeps them at the
-  scene's intensity. The HUD overlay is not drawn on WebGL 2 (D8).
+- The HUD overlay is not drawn on WebGL 2 (D8).
 - Instances are culled by their cell's sphere on the camera; the engine culls each instance.
+  At worldgen's scale (below) 684 batches of 64 m cells cost 0.1 ms to keep and three.js's
+  culling and drawing of them is `Lighting.render`'s share; per-instance culling in JavaScript
+  would cost more than it saves there, so it stays out (measure a denser scene before adding it).
 - The world's coarser levels are kept but not used: water reflections are not on WebGL 2.
+- Not in `ViewSettings`, so still per lane: temporal anti-aliasing and MSAA
+  (`Viewport::set_temporal_anti_aliasing` needs the renderer and `Msaa::Off`; on WebGL 2
+  `Lighting.temporalAntiAliasing`), render scale, bloom and ambient occlusion (WebGPU only), water
+  reflections and the water volume (WebGPU only), and the mist evaluation (WebGL 2 integrates per
+  fragment). `light_shafts` is in `ViewSettings` but not drawn on WebGL 2 (the profile resolved
+  against `webgl2Capabilities` turns it off with a `NoLightShafts` degradation).
+- `Lighting`'s shadow map sizes are constructor options: a profile change makes a new `Lighting`
+  (`sceneLightingOptions(mirror.scene)`).
+- The grass is placed on the CPU (#304): `GrassView::max_blades` thins each list as on the
+  engine, but blades placed by workers appear a few frames after their squares come into view.
+- three.js draws opaque objects in material order: a page's materials are made when they cross,
+  the grass field's with the first grass command, so a world draws in the order it was built.
 
 **Evidence.**
 
@@ -1618,12 +1658,24 @@ or SSAO, CPU culling. Also:
   instances crossing only when they change, determinism, and the committed fixture
   (`tests/fixtures/mirror/`: a courtyard with each kind of thing, a frame of edits and the same
   end state built at once). `kits/tests/mirrored.rs`: the kit reader fills a mirrored world
-  unchanged.
+  unchanged. Slices 2 and 4: grass species, tiles (bytes and order) and removals crossing once,
+  the scatter's parts as page ids, the device's checks (blended materials, compact meshes, short
+  tiles), the frame after the world's changes, the environment's maps crossing once by `Arc`,
+  the view settings when they change and in `Lighting`'s names, a new viewport's settings being
+  `ViewSettings::default()`, and `ResolvedQuality::apply_view` limiting them as `apply_water`,
+  `apply_light_shafts` and `apply_cloud_shadows` limit a viewport, per profile (on a device). The
+  fixture's courtyard now has a two-species grass field with scattered stones on two tiles (one
+  replaced by the edits), an environment map and view settings with wind, height fog with a mist
+  volume, cloud shadows, water effects and colour grading, each frame through `mirror_frame`.
 - `packages/three-lighting/world-mirror.test.js` replays the fixture: the materials, textures and
-  batches it describes; edits applied in place give what the end state built at once gives; and
-  in headless Chromium the mirror's frame equals, to the pixel, three-lighting's frame of the same
-  content composed directly (`fixtures/direct-scene.js`: one `InstancedMesh` per instance, as a
-  page builds it by hand), and the edited world's frame equals the end state's.
+  batches it describes, the grass field, its species and its scatter, the environment's cube
+  maps, the scene and view settings; edits applied in place give what the end state built at once
+  gives (batches, blades and stones placed for the same camera, the frame); and in headless
+  Chromium the mirror's frame through `prepare` equals, to the pixel, three-lighting's frame of
+  the same content composed directly (`fixtures/direct-scene.js`: one `InstancedMesh` per
+  instance, a `GrassField` from the species, scatter and tiles, the cube maps from
+  `cubemapFromImage`, `Lighting`'s fields set by hand), with the grass (3 859 pixels) and the
+  frame's settings (every pixel) showing, and the edited world's frame equals the end state's.
 - The oracle's three.js side now builds every scenario through `content::fill` into a mirrored
   world, the function the engine side fills its world with, and `applyScene`: every lighting
   scenario is gated against Bevy through the mirror on CI.
@@ -1665,8 +1717,37 @@ first `mirror_changes` with 64 m cells (7 329 batches, 1.8 MB of commands) and 5
 mesh and material alone (`set_mirror_cell(f32::INFINITY)`, 32 batches, 13 KB); 1.7 MB of rows
 either way. An unchanged frame takes 1–40 µs; moving 200 of them 0.09–0.26 ms and 2 000 0.24–1.3 ms
 (the cells' bounds are recomputed over their rows). Fine cells cull closer and draw more batches:
-pick the cell from the scene's density, not the default. The page's `apply` of such a frame was
-not measured.
+pick the cell from the scene's density, not the default.
+
+**At worldgen's scale, on the page** (#551, slices 2 and 4; `cargo run --release --example
+mirror_bench -- target/mirror-bench 1300`, then `bash scripts/gpu-timing.sh run -- node
+scripts/mirror-bench.mjs target/mirror-bench`): a 7 × 7 ring of 64 m chunks (65 × 65 terrain
+lattices), 300 two-part trees, 160 rocks and 4 two-part buildings a chunk (37 681 retained
+instances in 684 batches), a three-species grass field on every chunk (`GrassView::MEDIUM`, four
+placing workers), sky, three sun cascades, wind and cloud shadows, the camera walking 12 m/s and
+the ring streaming a column of 7 chunks out and in every 64 m; every frame through `mirror_frame`
+and, on the page, `apply`, `prepare` and `Lighting.render` once per animation frame at 1280 × 720.
+RTX 3060 Ti through ANGLE on Vulkan, Playwright's Chromium 159, three rounds under the lease;
+fastest round and the spread. **Contaminated**: Blender and another session's wasm build shared
+the GPU. Chromium's `performance.now()` is coarsened to 0.1 ms.
+
+| Main thread (ms) | p50 | p95 |
+| --- | ---: | ---: |
+| Steady frame (1 295 a round): `apply` (the frame's JSON) | 0.0 (0.0–0.0) | 0.1 (0.1–0.1) |
+| `prepare`: scene, view settings, grass field update | 0.4 (0.4–0.5) | 0.9 (0.9–1.0) |
+| of which the grass field's update | 0.4 (0.4–0.5) | 0.9 (0.9–1.0) |
+| `Lighting.render` (849 draw calls, about 435 000 blades) | 6.2 (6.2–7.9) | 10.2 (10.2–16.8) |
+| Streaming frame (4 a round): `apply` (5 383 rows, 7 terrain meshes, 7 grass tiles, 14 drops of each) | 11.1 (11.1–13.4) | 15.3 (15.3–21.9) |
+| `prepare` | 0.3 (0.3–0.4) | 0.5 (0.5–0.7) |
+
+The first frame's `apply` (13.1 MB of meshes, rows and tiles, 37 681 rows) takes 60–118 ms and its
+`prepare` 14–27 ms, and the workers place the first view's grass in 2.0–4.1 s (6–8 frames apart).
+On the Rust side (`mirror_bench`'s own output) a steady frame's `mirror_frame` takes 11 µs and a
+streaming frame's 10–14 ms with the chunks' building included. So a still or walking view costs the
+mirror about 0.5 ms of JavaScript a frame, nearly all of it the grass field's update (as a page's
+own `GrassField` costs); the frame's draw is three.js's and `Lighting`'s, the same either way. A
+streaming frame's `apply` (rows written into instanced buffers, new geometries and tiles) is the
+cost to watch: spread a column's chunks over several frames where it shows.
 
 ## Web client (three.js)
 

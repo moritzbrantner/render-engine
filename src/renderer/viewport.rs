@@ -1068,6 +1068,35 @@ impl Viewport {
         self.cloud_shadows
     }
 
+    /// Sets every [`ViewSettings`](super::ViewSettings) field through its setter (#551): the
+    /// value a consumer composes once for both browser lanes, which a mirrored world hands to
+    /// three-lighting with its frame ([`World::mirror_frame`](crate::world::World::mirror_frame)).
+    pub fn set_view_settings(&mut self, settings: &super::ViewSettings) {
+        let s = settings.clone();
+        self.set_wind(s.wind);
+        self.set_grass(s.grass);
+        self.set_water_effects(s.water_effects);
+        self.set_height_fog(s.height_fog);
+        self.set_cloud_shadows(s.cloud_shadows);
+        self.set_light_shafts(s.light_shafts);
+        self.set_color_grading(s.color_grading);
+        self.set_deband_dither(s.deband_dither);
+    }
+
+    /// The settings [`Viewport::set_view_settings`] (or each setter) set.
+    pub fn view_settings(&self) -> super::ViewSettings {
+        super::ViewSettings {
+            wind: self.wind,
+            grass: self.grass_view,
+            water_effects: self.water_effects,
+            height_fog: self.height_fog.clone(),
+            cloud_shadows: self.cloud_shadows,
+            light_shafts: self.light_shafts,
+            color_grading: self.color_grading,
+            deband_dither: self.deband_dither,
+        }
+    }
+
     /// Volumetric light shafts through the height fog's sun glow (#279,
     /// [`LightShafts`](crate::height_fog::LightShafts)): `Off` (the default) leaves the glow
     /// analytic, `Half` and `Full` march it through the sun's shadow cascades at half or full

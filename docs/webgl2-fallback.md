@@ -111,7 +111,9 @@ Limitations: it is a second implementation of the shading, so a shading change i
 ported by hand (the D8 rule), and its CPU cost is three.js's.
 
 **One World for both lanes (#551).** The scene need not be composed twice: a wasm consumer builds
-its `World` once, on a device for WebGPU or `World::mirrored()` for this fallback, whose changes
+its `World` once, on a device for WebGPU or `World::mirrored()` for this fallback, whose changes,
+grass and per-frame settings (`World::mirror_frame`: the scene, its environment maps and the
+`ViewSettings` with wind, water effects, height fog, cloud shadows and grading)
 three-lighting's `WorldMirror` draws ([consumer guide](consumer-integration.md#one-world-on-webgl-2-551):
 what it covers, what not yet, and its costs). The showcase (`web/showcase/`) has both lanes, and
 the oracle's three.js side builds every scenario through it.

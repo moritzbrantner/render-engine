@@ -1027,11 +1027,12 @@ impl World {
 
     /// An empty world without a device, which three-lighting draws on WebGL 2 (#551): a page
     /// whose browser has no WebGPU builds the same world it would build on a device, takes its
-    /// [`World::mirror_changes`] each frame and applies them to three-lighting's `WorldMirror`
-    /// ([`crate::mirror`]). Meshes (compact and cluster ones at full precision, cluster meshes at
-    /// their source clusters), textures, materials, water materials, skins, coarser levels and
-    /// retained and listed instances are mirrored; grass and particle emitters are not yet, and
-    /// panic. [`Renderer`] calls with it panic: it has no GPU resources.
+    /// [`World::mirror_frame`] (or [`World::mirror_changes`]) each frame and applies them to
+    /// three-lighting's `WorldMirror` ([`crate::mirror`]). Meshes (compact and cluster ones at
+    /// full precision, cluster meshes at their source clusters), textures, materials, water
+    /// materials, skins, coarser levels, retained and listed instances and grass (species,
+    /// scatter and tiles) are mirrored; particle emitters are not yet, and panic. [`Renderer`]
+    /// calls with it panic: it has no GPU resources.
     pub fn mirrored() -> Self {
         Self::with(None, Some(Box::default()))
     }
@@ -1055,7 +1056,33 @@ impl World {
             .mirror
             .as_deref_mut()
             .expect("mirror_changes of a World on a device: World::mirrored makes one to mirror");
-        mirror.changes(&self.instances, &self.skins, listed)
+        mirror.changes(&self.instances, &self.skins, listed, None)
+    }
+
+    /// [`World::mirror_changes`] with the frame (#551): after the world's changes, the scene's
+    /// environment cube maps when they are not those the page has (by `Arc` identity: they cross
+    /// once), and `scene` and `view` (the settings the WebGPU lane sets with
+    /// [`Viewport::set_view_settings`](crate::renderer::Viewport::set_view_settings)), which
+    /// three-lighting's `WorldMirror.prepare` sets on `Lighting` and the mirror's grass field.
+    /// The view settings cross when they changed. The WebGL 2 lane's counterpart of
+    /// [`Renderer::prepare`]: a page calls one or the other each frame, with the same world,
+    /// scene, settings and listed instances.
+    ///
+    /// # Panics
+    ///
+    /// As [`World::mirror_changes`], and on environment cube maps in a format other than
+    /// `Rgb9e5Ufloat` or `Rgba16Float`.
+    pub fn mirror_frame(
+        &mut self,
+        scene: &crate::scene::Scene,
+        view: &crate::renderer::ViewSettings,
+        listed: &[Instance],
+    ) -> crate::mirror::MirrorChanges {
+        let mirror = self
+            .mirror
+            .as_deref_mut()
+            .expect("mirror_frame of a World on a device: World::mirrored makes one to mirror");
+        mirror.changes(&self.instances, &self.skins, listed, Some((scene, view)))
     }
 
     /// The id a mirrored world's texture has on the page (`WorldMirror.texture(id)`), for page
@@ -1442,7 +1469,8 @@ impl World {
         if let Some(m) = self.mirror.as_deref_mut() {
             crate::compact::encode(mesh, quantum)?;
             self.work.mesh_builds += 1;
-            return Ok(m.add_mesh(mesh, &mesh.indices));
+            let id = m.add_mesh(mesh, &mesh.indices);
+            return Ok(m.mark_compact(id));
         }
         let gpu = self.gpu_compact_mesh(mesh, quantum)?;
         Ok(MeshId(self.meshes.insert(gpu)))
@@ -1460,10 +1488,11 @@ impl World {
         if let Some(m) = self.mirror.as_deref_mut() {
             let table = data.table()?;
             self.work.mesh_builds += 1;
-            return Ok(m.add_mesh(
+            let id = m.add_mesh(
                 &data.mesh,
                 &data.mesh.indices[..table.source_indices as usize],
-            ));
+            );
+            return Ok(m.mark_compact(id));
         }
         let table = data.table()?;
         let gpu = self.gpu_mesh(&data.mesh, Streams::new(&data.mesh));
@@ -1482,10 +1511,11 @@ impl World {
             crate::compact::encode(&data.mesh, quantum)
                 .map_err(crate::virtual_geometry::ClusterError::Compact)?;
             self.work.mesh_builds += 1;
-            return Ok(m.add_mesh(
+            let id = m.add_mesh(
                 &data.mesh,
                 &data.mesh.indices[..table.source_indices as usize],
-            ));
+            );
+            return Ok(m.mark_compact(id));
         }
         let table = data.table()?;
         let gpu = self
@@ -2039,8 +2069,8 @@ impl World {
     /// species `k` grows where a [`GrassTile`]'s coverage channel `k` is above zero. Replaces the
     /// previous set; every viewport draws them from its next frame.
     pub fn set_grass_species(&mut self, species: &[GrassSpecies]) {
-        if self.mirror.is_some() {
-            not_mirrored("World::set_grass_species: grass");
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return m.set_grass_species(species);
         }
         self.grass
             .set_species(&gpu!(self).device, &gpu!(self).queue, species);
@@ -2060,27 +2090,31 @@ impl World {
     /// more than [`MAX_SCATTER_PARTS`](crate::grass::MAX_SCATTER_PARTS), a skinned, compact or
     /// cluster mesh, or a blended or water material.
     pub fn set_grass_scatter(&mut self, species: &[crate::grass::ScatterSpecies]) {
-        if self.mirror.is_some() {
-            not_mirrored("World::set_grass_scatter: grass");
-        }
         use crate::grass::{MAX_SCATTER_LEVELS, MAX_SCATTER_PARTS, MAX_SCATTER_SPECIES};
         assert!(
             species.len() <= MAX_SCATTER_SPECIES,
             "a world scatters at most {MAX_SCATTER_SPECIES} species"
         );
-        let mut bounds = Vec::with_capacity(species.len());
-        let mut tangents = Vec::new();
         for s in species {
             assert!(
                 (1..=MAX_SCATTER_LEVELS).contains(&s.levels.len()),
                 "a scatter species has 1 to {MAX_SCATTER_LEVELS} levels"
             );
-            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
             for level in &s.levels {
                 assert!(
                     (1..=MAX_SCATTER_PARTS).contains(&level.parts.len()),
                     "a scatter level has 1 to {MAX_SCATTER_PARTS} parts"
                 );
+            }
+        }
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return m.set_grass_scatter(species);
+        }
+        let mut bounds = Vec::with_capacity(species.len());
+        let mut tangents = Vec::new();
+        for s in species {
+            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for level in &s.levels {
                 for &(mesh, material) in &level.parts {
                     let m = self.mesh(mesh);
                     assert!(
@@ -2116,8 +2150,8 @@ impl World {
     /// Adds a square of ground the grass grows on (#298); the engine generates its blades each
     /// frame (`grass`). Tiles may have different sample counts.
     pub fn add_grass_tile(&mut self, tile: &GrassTile) -> GrassTileId {
-        if self.mirror.is_some() {
-            not_mirrored("World::add_grass_tile: grass");
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return GrassTileId(m.add_grass_tile(tile));
         }
         GrassTileId(
             self.grass
@@ -2128,6 +2162,9 @@ impl World {
     /// Removes a grass tile: its blades are gone from the next frame. A removed tile's handle
     /// removes nothing, even once a newer tile took its slot.
     pub fn remove_grass_tile(&mut self, id: GrassTileId) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return m.remove_grass_tile(id.0);
+        }
         self.grass.remove_tile(id.0);
     }
 

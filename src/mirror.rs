@@ -2,16 +2,22 @@
 //! [`World::mirrored`](crate::world::World::mirrored) keeps no GPU resources and is drawn on
 //! WebGL 2 by three-lighting's `WorldMirror` (`packages/three-lighting/src/world-mirror.ts`).
 //! The consumer builds it exactly as a world on a device (meshes, textures, materials, water,
-//! skins, retained and listed instances; `render-engine-kits`' `Loader` fills it unchanged), and
-//! hands what changed to the page once per frame:
-//! [`World::mirror_changes`](crate::world::World::mirror_changes) returns the [`MirrorChanges`]
-//! the page applies before it renders with `Lighting`. [`scene_json`] gives the frame's
-//! [`Scene`] as `Lighting`'s fields (`applyScene` on the page).
+//! skins, retained and listed instances, grass; `render-engine-kits`' `Loader` fills it
+//! unchanged), and hands what changed to the page once per frame:
+//! [`World::mirror_frame`](crate::world::World::mirror_frame) returns the [`MirrorChanges`]
+//! the page applies before it renders with `Lighting`, the world's changes followed by the
+//! frame's [`Scene`] and [`ViewSettings`](crate::renderer::ViewSettings) (`WorldMirror.prepare`
+//! sets them on `Lighting`): the WebGL 2 lane's `Renderer::prepare`.
+//! [`World::mirror_changes`](crate::world::World::mirror_changes) is the world's part alone, and
+//! [`scene_json`] the frame's [`Scene`] as `Lighting`'s fields (`applyScene` on the page).
 //!
 //! The CPU work is done here, once, for both drawers: handles and their lifetimes, the batches
 //! the instances draw in (per mesh, material, fade, shadow casting and [`MIRROR_CELL`] cell),
-//! their dense rows and bounding spheres. The page writes the rows it is sent; three.js culls a
-//! batch by its sphere, three-lighting's `ShadowCulling` its instances per shadow view.
+//! their dense rows and bounding spheres, the grass's species, scatter and tiles (checked as on a
+//! device), and which of the frame's environment maps and settings the page has. The page writes
+//! the rows it is sent; three.js culls a batch by its sphere, three-lighting's `ShadowCulling`
+//! its instances per shadow view; three-lighting's `GrassField` places the grass on the CPU
+//! (#304) from the tiles that crossed once.
 //!
 //! # Changes
 //!
@@ -19,7 +25,8 @@
 //! [`MirrorChanges::data`] the bytes they point into as `[offset, count]` (elements of the
 //! attribute's type, 4-byte aligned). Ids are serials, never reused. Resource commands come
 //! first, in the order the world was edited, then the batches the instances need, their rows,
-//! counts and spheres, then the removals, so nothing is removed while a batch still uses it.
+//! counts and spheres, then the removals, so nothing is removed while a batch still uses it, and
+//! with [`World::mirror_frame`](crate::world::World::mirror_frame) the frame last.
 //!
 //! | `op` | Fields |
 //! | --- | --- |
@@ -30,10 +37,15 @@
 //! | `anisotropy` | `level`: the world's texture anisotropy |
 //! | `material` | `id` and `lit` (`LitMaterialParameters`, textures as `{"$texture": id}`) or `water` (`WaterParameters`); an existing id replaces it |
 //! | `skin` | `id`, `joints` (f32 × 16 per joint, the palette) |
+//! | `grassSpecies` | `species`: `GrassSpeciesParams` (`World::set_grass_species`) |
+//! | `grassScatter` | `species`: `ScatterSpeciesParams`, each level's `parts` as `[mesh, material]` ids (`World::set_grass_scatter`) |
+//! | `grassTile` | `id`, `origin` `[x, z]`, `size`, `samples`, `heights` (f32), `coverage`, `scatter` (u8 × 4, or `null`), `split` (`mainDiagonal`, `antiDiagonal`) |
 //! | `batch` | `id`, `kind` (`instanced`, `single`, `skinned`), `mesh`, `material`, `skin`, `fade`, `mirrored` (its object mirrors in x and its rows are in that frame, so three.js turns the winding), `shadow` (`casts`, `cascades`, `proxies`: a mesh id per cascade or `null`) |
 //! | `rows` | `rows` (u32 × 22 per row: batch id, row, then as f32 the matrix, the tint and the fade) |
 //! | `count` | `id`, `count`, `sphere` (the batch's, in its object's frame) |
-//! | `dropBatch`, `dropMesh`, `dropTexture`, `dropMaterial`, `dropSkin` | `id` |
+//! | `dropBatch`, `dropMesh`, `dropTexture`, `dropMaterial`, `dropSkin`, `dropGrassTile` | `id` |
+//! | `environment` | `diffuse`, `specular`: the scene's cube maps (`size`, `format` `rgb9e5ufloat` or `rgba16float`, `levels` as bytes, six faces each), or `null` for none; sent when the scene's maps (by `Arc`) are not those last sent |
+//! | `frame` | `scene` ([`scene_json`]'s fields), `view` (`wind`, `grass`, `waterEffects`, `heightFog`, `cloudShadows`, `colorGrading`, `debandDither`, as `Lighting` names them), or `null` when unchanged since the last frame |
 //!
 //! A `single` or `skinned` batch holds one instance; its row's matrix is the object's.
 
@@ -41,6 +53,7 @@ pub(crate) mod json;
 mod material;
 mod scene;
 pub(crate) mod store;
+mod view;
 
 use crate::scene::Scene;
 
@@ -73,10 +86,12 @@ impl MirrorChanges {
 pub struct MirrorWork {
     /// Vertex and index bytes of meshes added or set.
     pub mesh_bytes: u64,
-    /// Texel bytes of textures added or written.
+    /// Texel bytes of textures added or written, and of environment cube maps sent.
     pub texture_bytes: u64,
     /// Palette bytes of skins added or set.
     pub skin_bytes: u64,
+    /// Height and coverage bytes of grass tiles added.
+    pub grass_bytes: u64,
     /// Instance rows written.
     pub rows: u64,
     /// Batches created.

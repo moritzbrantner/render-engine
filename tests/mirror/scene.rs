@@ -2,21 +2,31 @@
 //! API, as a consumer composes one, touching each kind of thing the WebGL 2 World mirrors:
 //! textures with mip chains and samplers, a normal-mapped mesh with tangents, an instanced field
 //! with tints, a fading instance, a shadow proxy, a blended sphere, a double-sided masked card
-//! with wind, water, and a scene with a shadowed sun, a point light and fog.
+//! with wind, water, a grass field with scattered stones (#551, slice 2), and a scene with a
+//! shadowed sun, a point light, fog and an environment map, and view settings with wind, height
+//! fog, cloud shadows, water effects and colour grading (slice 4).
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
+    cloud_shadows::CloudShadows,
+    grading::ColorGrading,
+    grass::{GrassSpecies, GrassTile, GrassView, ScatterLevel, ScatterSpecies, TileSplit},
+    height_fog::{HeightFog, MistShape, MistVolume},
     layered::{Cover, LayerChannel, LayerLibrary, LayeredSurface, Overlay, SurfaceLayer},
-    material::{AlphaMode, StandardMaterial, TextureData, WaterMaterial},
+    material::{AlphaMode, StandardMaterial, TextureData, WaterEffects, WaterMaterial},
     mesh::{MeshData, Shape},
+    renderer::ViewSettings,
     scene::{
-        Ambient, Camera, Fog, FogFalloff, PointLight, Scene, ShadowFilter, ShadowMapSizes, Sun,
-        SunShadows, Tonemapping,
+        Ambient, Camera, Cubemap, EnvironmentMap, Fog, FogFalloff, PointLight, Scene, ShadowFilter,
+        ShadowMapSizes, Sun, SunShadows, Tonemapping,
     },
     wgpu,
-    wind::FoliageWind,
-    world::{Appearance, Instance, InstanceId, MaterialId, MeshId, ShadowCasting, World},
+    wind::{FoliageWind, Wind},
+    world::{
+        Appearance, GrassTileId, Instance, InstanceId, MaterialId, MeshId, ShadowCasting, World,
+    },
 };
+use std::sync::Arc;
 
 /// An `n` × `n` RGBA8 texture and its mip chain, texel `(x, y)` from `f`.
 fn texture(n: u32, srgb: bool, f: impl Fn(u32, u32) -> [u8; 4]) -> TextureData {
@@ -80,6 +90,31 @@ pub struct Built {
     glass: MaterialId,
     ground: MeshId,
     foliage: MaterialId,
+    meadow: GrassTileId,
+}
+
+/// A flat `size` m tile of grass at `origin` (x, z) on the ground: species 0 in a disc around
+/// its centre, species 1 around it, and scatter channel 0 (the stones) along one side.
+pub fn grass_tile(origin: Vec2, size: f32, split: TileSplit) -> GrassTile {
+    let samples = 9u32;
+    let n = (samples * samples) as usize;
+    let (mut coverage, mut scatter) = (Vec::with_capacity(n), Vec::with_capacity(n));
+    for i in 0..n as u32 {
+        let (x, z) = (i % samples, i / samples);
+        let p = Vec2::new(x as f32, z as f32) / (samples - 1) as f32 - 0.5;
+        let disc = (255.0 * (1.0 - 2.5 * p.length()).clamp(0.0, 1.0)) as u8;
+        coverage.push([disc, 200 - (disc as u32 * 200 / 255) as u8, 0, 0]);
+        scatter.push([if x < 3 { 255 } else { 0 }, 0, 0, 0]);
+    }
+    GrassTile {
+        origin,
+        size,
+        samples,
+        heights: vec![0.0; n],
+        coverage,
+        scatter,
+        split,
+    }
 }
 
 pub fn build(world: &mut World) -> Built {
@@ -255,6 +290,38 @@ pub fn build(world: &mut World) -> Built {
     });
     world.add_instance(instance(water_plane, water, at(Vec3::new(-4.0, 0.05, 6.0))));
     world.add_instance(instance(patch, layered, at(Vec3::new(5.0, 0.02, 5.0))));
+
+    // A grass field of two species with stones scattered through it (#551, slice 2).
+    world.set_grass_species(&[
+        GrassSpecies {
+            density: 300.0,
+            ..GrassSpecies::MEADOW
+        },
+        GrassSpecies {
+            density: 400.0,
+            ..GrassSpecies::SHORT
+        },
+    ]);
+    world.set_grass_scatter(&[ScatterSpecies {
+        scale: [0.12, 0.25],
+        ..ScatterSpecies::stones(
+            vec![ScatterLevel {
+                parts: vec![(cube, stone)],
+                distance: 40.0,
+            }],
+            3.0,
+        )
+    }]);
+    let meadow = world.add_grass_tile(&grass_tile(
+        Vec2::new(-1.0, 3.0),
+        6.0,
+        TileSplit::MainDiagonal,
+    ));
+    world.add_grass_tile(&grass_tile(
+        Vec2::new(-9.0, -10.0),
+        5.0,
+        TileSplit::AntiDiagonal,
+    ));
     Built {
         stones,
         faded,
@@ -262,6 +329,7 @@ pub fn build(world: &mut World) -> Built {
         glass,
         ground,
         foliage,
+        meadow,
     }
 }
 
@@ -325,6 +393,113 @@ pub fn edit(world: &mut World, built: &Built) {
     world.remove_texture(autumn);
     world.remove_instance(built.lamp.0);
     world.remove_material(built.lamp.1);
+    // The meadow's tile replaced by a smaller one beside it.
+    world.remove_grass_tile(built.meadow);
+    world.add_grass_tile(&grass_tile(
+        Vec2::new(1.0, 5.0),
+        4.0,
+        TileSplit::AntiDiagonal,
+    ));
+}
+
+/// An f16's bits for `v` (normal values and zero only).
+fn half(v: f32) -> u16 {
+    if v == 0.0 {
+        return 0;
+    }
+    let bits = v.to_bits();
+    let exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
+    ((bits >> 16) & 0x8000) as u16 | ((exponent as u16) << 10) | ((bits >> 13) & 0x3ff) as u16
+}
+
+/// A cube map of `levels` levels from `size` texels a side, face `f` coloured `colors[f]`
+/// (Rgba16Float, linear).
+fn cubemap(size: u32, levels: u32, colors: [[f32; 3]; 6]) -> Cubemap {
+    Cubemap {
+        size,
+        format: wgpu::TextureFormat::Rgba16Float,
+        levels: (0..levels)
+            .map(|l| {
+                let side = (size >> l).max(1);
+                colors
+                    .iter()
+                    .flat_map(|c| {
+                        let texel: Vec<u8> = [c[0], c[1], c[2], 1.0]
+                            .iter()
+                            .flat_map(|&v| half(v).to_le_bytes())
+                            .collect();
+                        std::iter::repeat_n(texel, (side * side) as usize).flatten()
+                    })
+                    .collect()
+            })
+            .collect(),
+    }
+}
+
+/// A sky-blue above, earth-brown below environment (#551, slice 4: its maps cross once).
+pub fn environment() -> EnvironmentMap {
+    let colors = [
+        [0.5, 0.55, 0.6],
+        [0.45, 0.5, 0.55],
+        [0.6, 0.75, 1.0],
+        [0.25, 0.2, 0.15],
+        [0.5, 0.55, 0.6],
+        [0.45, 0.5, 0.55],
+    ];
+    EnvironmentMap {
+        diffuse: Arc::new(cubemap(2, 1, colors)),
+        specular: Arc::new(cubemap(8, 4, colors)),
+        intensity: 600.0,
+    }
+}
+
+/// The fixture's view settings (#551, slice 4): every one three-lighting draws.
+pub fn view() -> ViewSettings {
+    let mut grading = ColorGrading::default();
+    grading.global.post_saturation = 1.2;
+    grading.global.temperature = 0.1;
+    grading.shadows.lift = 0.02;
+    ViewSettings {
+        wind: Some(Wind {
+            strength: 0.8,
+            ..Wind::default()
+        }),
+        grass: Some(GrassView::MEDIUM),
+        water_effects: WaterEffects {
+            caustics: false,
+            ..WaterEffects::ALL
+        },
+        height_fog: Some(
+            HeightFog::new(Vec3::new(0.6, 0.65, 0.7), 0.02, 0.0, 0.3).with_volume(MistVolume {
+                shape: MistShape::Sphere {
+                    center: Vec3::new(-4.0, 0.5, -4.0),
+                    radius: 3.0,
+                },
+                density: 0.2,
+            }),
+        ),
+        cloud_shadows: Some(CloudShadows {
+            scale: 20.0,
+            ..CloudShadows::default()
+        }),
+        color_grading: grading,
+        deband_dither: true,
+        ..ViewSettings::default()
+    }
+}
+
+/// The view settings after [`edit`]: a stronger wind, the high grass view and no height fog.
+pub fn edited_view() -> ViewSettings {
+    ViewSettings {
+        wind: Some(Wind {
+            strength: 1.0,
+            direction: Vec2::new(0.6, 0.8),
+            ..Wind::default()
+        }),
+        grass: Some(GrassView::HIGH),
+        height_fog: None,
+        ..view()
+    }
 }
 
 pub fn scene() -> Scene {
@@ -375,8 +550,8 @@ pub fn scene() -> Scene {
         moon: None,
         sky: None,
         spot_lights: Vec::new(),
-        environment: None,
+        environment: Some(environment()),
         overlay: Vec::new(),
-        time: 0.0,
+        time: 1.5,
     }
 }
