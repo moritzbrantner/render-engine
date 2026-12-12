@@ -149,6 +149,18 @@ blend in the shadow maps too (far +0.34 ms, shadows +0.24 ms); a shadow needs ne
 parallax, so the shadow cut-out now reads the frame nearest the light's view once (shadows
 +0.07 ms).
 
+The runtime work check runs the WGSL frame selection and projection with counted atlas
+reads. On both atlas layouts, with directional and perspective views, each fragment used
+15 reads for full shading, nine for coverage and one for the shadow at 4, 15 and 32 frames
+per side. A UV-dependent atlas checks the projected hit and blended coverage against the
+Rust reference. The image tests exercise the actual sampled textures and render passes.
+[Work check](../tests/work/impostor.rs)
+
+`cargo run --release --example impostor_rays` also times the complete CPU projections
+from 4,096 view and ray pairs. On a Ryzen 7 5700X, medians of 15 batches ranged from
+262 to 271 ns per ray for the three blended frames with two depth refinements and 65 to
+68 ns for the nearest-frame shadow across the same layouts and sizes.
+
 The impostor code is a branch of the lit shader, not a pipeline variant: no new pipelines, but
 every lit, masked, prepass and shadow pipeline carries it. On lavapipe a pipeline's compiled code
 grew with it (`tests/warm_up.rs` under TAA: 3.6 → 4.5 GB resident for the same pipelines). The

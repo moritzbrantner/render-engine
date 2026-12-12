@@ -227,6 +227,17 @@
       ]
     },
     {
+      "id": "impostor-atlas-wgsl",
+      "description": "Count texture samples per fragment in the lit, coverage-only and nearest-frame shadow projections over increasing atlas grid sizes.",
+      "dimensions": {"frames": {}},
+      "scalePoints": [{"frames": 4}, {"frames": 15}, {"frames": 32}],
+      "metrics": [
+        {"name": "lit_reads", "unit": "samples", "signal": "operation-count", "budget": {"max": 15}, "growth": [{"dimension": "frames", "bound": "constant"}]},
+        {"name": "coverage_reads", "unit": "samples", "signal": "operation-count", "budget": {"max": 9}, "growth": [{"dimension": "frames", "bound": "constant"}]},
+        {"name": "shadow_reads", "unit": "samples", "signal": "operation-count", "budget": {"max": 1}, "growth": [{"dimension": "frames", "bound": "constant"}]}
+      ]
+    },
+    {
       "id": "impostor-parallax-native",
       "description": "Project a ray onto one atlas frame at the middle plane, then at each sampled depth.",
       "dimensions": {"frames": {}, "projections": {}},

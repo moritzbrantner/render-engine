@@ -372,6 +372,21 @@ mod tests {
     }
 
     #[test]
+    fn ray_hit_uses_the_translated_plane_and_guards_grazing_rays() {
+        let a = atlas(ImpostorLayout::Octahedral, 8);
+        let origin = a.center + Vec3::new(1.0, 3.0, -2.0);
+        for (ray, offset, t) in [
+            (Vec3::new(2.0, -1.0, 0.5), 1.0, 2.0),
+            (Vec3::new(2.0, 1.0, 0.5), -1.0, -4.0),
+            (Vec3::X, 2.0, 10_000.0),
+            (Vec3::new(1.0, 0.00005, 0.0), 2.0, 10_000.0),
+        ] {
+            let hit = a.ray_hit(origin, ray, Vec3::Y, offset);
+            assert!(hit.abs_diff_eq(origin + ray * t, 1e-5), "{ray}: {hit}");
+        }
+    }
+
+    #[test]
     fn each_polar_refinement_reads_the_last_hits_uv() {
         let mut a = OctahedralImpostor::new(ImpostorLayout::Octahedral, 5, Vec3::ZERO, 2.0);
         a.depth_range = Vec2::new(-0.25, 0.75);

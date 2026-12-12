@@ -5,6 +5,8 @@
 
 #[path = "work/clouds.rs"]
 mod clouds;
+#[path = "work/impostor.rs"]
+mod impostor;
 #[path = "work/mist.rs"]
 mod mist;
 #[path = "work/probe.rs"]
