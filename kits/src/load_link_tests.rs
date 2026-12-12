@@ -5,9 +5,6 @@ use std::cell::Cell;
 
 thread_local! { pub(super) static NAME_READS: Cell<usize> = const { Cell::new(0) }; }
 
-#[path = "../../tests/work/evidence.rs"]
-mod evidence;
-
 #[test]
 fn lod_links_match_the_first_name_and_skip_the_impostor() {
     let kit = Kit::open(Dir(concat!(
@@ -84,7 +81,7 @@ fn lod_links_match_the_first_name_and_skip_the_impostor() {
         let visits = NAME_READS.get();
         assert_eq!(links, expected);
         if n >= 32 {
-            evidence::record(
+            crate::evidence::record(
                 "kit-lod-links",
                 serde_json::json!({"parts":n}),
                 serde_json::json!({"name_reads":visits, "links":links.len()}),

@@ -581,6 +581,20 @@
       ]
     },
     {
+      "id": "kit-texture-mips",
+      "description": "Filter batches of resident RGBA8 colour and data maps after the first colour mip chain.",
+      "dimensions": {"map_pairs": {}, "output_texels": {}},
+      "scalePoints": [
+        {"map_pairs": 1, "output_texels": 1}, {"map_pairs": 1, "output_texels": 21}, {"map_pairs": 1, "output_texels": 341},
+        {"map_pairs": 8, "output_texels": 1}, {"map_pairs": 8, "output_texels": 21}, {"map_pairs": 8, "output_texels": 341},
+        {"map_pairs": 32, "output_texels": 1}, {"map_pairs": 32, "output_texels": 21}, {"map_pairs": 32, "output_texels": 341}
+      ],
+      "metrics": [
+        {"name": "transfer_entries", "unit": "entries", "signal": "operation-count", "growth": [{"dimension": "map_pairs", "bound": "constant"}, {"dimension": "output_texels", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "filtered_texels", "unit": "texels", "signal": "operation-count", "growth": [{"dimension": "map_pairs", "bound": "linear"}, {"dimension": "output_texels", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "kit-species-native",
       "description": "Group the kit manifest's models by species through the native kit reader.",
       "dimensions": {"models": {}, "entries": {}},
@@ -634,6 +648,18 @@
         {"name": "empty_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 0}},
         {"name": "miss_slabs", "unit": "slabs", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 8}},
         {"name": "miss_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
+      "id": "kit-scene-buffers",
+      "description": "Read the same triangle from progressively larger resident external and embedded binary buffers.",
+      "dimensions": {"buffer_bytes": {}},
+      "scalePoints": [{"buffer_bytes": 16384}, {"buffer_bytes": 131072}, {"buffer_bytes": 1048576}],
+      "metrics": [
+        {"name": "external_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "buffer_bytes", "bound": "constant"}]},
+        {"name": "embedded_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "buffer_bytes", "bound": "constant"}]},
+        {"name": "material_json_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "buffer_bytes", "bound": "constant"}]},
+        {"name": "material_glb_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "buffer_bytes", "bound": "constant"}]}
       ]
     },
     {

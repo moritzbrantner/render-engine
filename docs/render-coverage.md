@@ -114,6 +114,36 @@ Loading and GPU uploads finish before timing.
 | 128 | 37.9–39.4 | 6.84–7.06 |
 | 512 | 618–645 | 29.6–30.9 |
 
+## Resident kit scene buffers
+
+`kit-scene-buffers` reads one triangle from a resident glTF external buffer and from
+a GLB binary chunk. Its accessors stay fixed while the binary payload grows from
+16 KiB through 128 KiB to 1 MiB. The scene reader allocated 15,513 bytes for the
+external format and 15,422 bytes for GLB at each size on this machine. The test
+also checks the mesh, bounds and material for both borrowed and owned file providers.
+
+Run `cargo test --release --locked -p render-engine-kits --test scene_buffers -- --ignored --nocapture --test-threads=1`.
+The table gives median CPU times across five alternating pairs of release runs against
+`05cc0e8`, pinned to one logical CPU. Each scene has a resident 1 MiB binary buffer.
+The timer covers parsing and building the selected mesh.
+
+| Selected geometry | Format | Before | After |
+| --- | --- | ---: | ---: |
+| 1 triangle (36 bytes) | glTF + external buffer | 43.4 µs | 12.3 µs |
+| 1 triangle (36 bytes) | GLB | 3.24 ms | 11.5 µs |
+| 29,127 triangles (nearly the whole buffer) | glTF + external buffer | 5.90 ms | 5.06 ms |
+| 29,127 triangles (nearly the whole buffer) | GLB | 8.67 ms | 3.57 ms |
+
+Other work shared the machine. For the dense mesh, the external-buffer ranges
+were 4.67–7.75 ms before and 3.44–5.99 ms after. GLB ranged from 8.51–16.83 ms
+before and 3.53–11.17 ms after.
+
+The material-only check reads a swatch with 16 KiB to 1 MiB of JSON, padded with
+whitespace so its material stays fixed. It allocated 9,505 bytes for JSON and
+9,494 bytes for GLB throughout. On the fixture tree's two actual materials, three
+paired runs took 35.4–54.9 µs before and 32.6–35.4 µs after. Padded-document timings
+varied between runs as the parser scanned the whitespace.
+
 ## Kit species discovery
 
 Both kit readers group the manifest’s models by the species in their descriptor. The
@@ -136,6 +166,23 @@ reverse order in a nested descriptor list. File I/O and parsing finish before ti
 These are the ranges of three alternating runs on a Ryzen 7 5700X with Node 24.16.0.
 Each run reports the median of 25 calls after warm-up. At eight models the ranges overlap
 on both ports.
+
+## Kit PNG mip generation
+
+`kit-texture-mips` counts filtered texels and sRGB transfer-table entries initialized
+after the first colour mip chain. Each of 1, 8 and 32 pairs of colour and data maps
+generates 1, 21 or 341 texels per map across its mip levels. The filter visits each
+output texel once. Warm batches build zero table entries. Before the change the
+first pair rebuilt 512 entries. The KTX2 reader keeps the mip chain supplied by the
+file. The encoding tests cover RGBA8 and BC7, device feature checks, colour and data
+formats, and PNG's RGBA8 output with either encoding selected.
+
+Run `cargo test --release --locked -p render-engine-kits --test texture_mips -- --ignored --nocapture`.
+On the fixture's 2×2 PNG with BC7 selected, three paired runs measured 6.05–6.22 µs
+per decode before and 2.69–2.73 µs after. Generating the 2×2 colour mip chain alone
+took 3.59–3.60 µs before and 0.239–0.242 µs after. The isolated filter timing includes
+copying its owned RGBA input. For a 257×129 colour texture, filtering dominated and
+the ranges overlapped. All measurements used the same release harness against `05cc0e8`.
 
 ## WebGL temporal history resets
 
