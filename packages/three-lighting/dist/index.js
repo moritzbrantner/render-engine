@@ -708,7 +708,7 @@ export class LitMaterial extends ShaderMaterial {
         const layers = layered ? resolveLayered(layered, surfaceMaskTexture) : null;
         if (layers)
             Object.assign(defines, layers.defines);
-        const maskTexture = surface.defines.LIT_SURFACE_MASK !== undefined || layers?.defines.LIT_LAYERED_MASK_TEXTURE !== undefined;
+        const maskTexture = surface.defines.LIT_SURFACE_MASK !== undefined || layers?.defines.LIT_LAYERED_MASK_TEXTURE !== undefined || layers?.defines.LIT_LAYERED_SECOND_MASK_TEXTURE !== undefined;
         if (maskTexture && surfaceMaskChannel === 'uv1')
             defines.LIT_SURFACE_MASK_UV1 = '';
         // Parallax mapping (#362), unlit materials too (Bevy parallaxes before it reads any texture).
@@ -790,6 +790,7 @@ export class LitMaterial extends ShaderMaterial {
             instanceFade: [1],
             _wind: [0, 0, 0, 0],
             _surface_mask: [0, 0, 0, 0],
+            _surface_mask_1: [0, 0, 0, 0],
             uv1: [UV1_ABSENT, 0],
         };
         this.isLitMaterial = true;

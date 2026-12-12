@@ -371,9 +371,10 @@ export interface LitMaterialParameters {
      */
     impostor?: OctahedralImpostor | null;
     /**
-     * A layered surface (render-engine `LayeredSurface`, #393): a base layer and up to three overlays
-     * of tiling materials blended by masks (the geometry's `_surface_mask`, or `surfaceMaskTexture`),
-     * slope and aspect, read triplanar without UVs or tangents, darkened in the cavities. The
+     * A layered surface (render-engine `LayeredSurface`, #393, #549): a base layer and up to seven
+     * overlays of tiling materials, layers of its library's array textures, blended by masks (the
+     * geometry's `_surface_mask` and `_surface_mask_1`, or `surfaceMaskTexture` and the surface's
+     * `secondMask`), slope and aspect, read triplanar without UVs or tangents, darkened in the cavities. The
      * material's own maps, sampling, wear and depth map are then not read; `baseColor` and the vertex
      * colour tint it, its layers set the roughness. None by default.
      */

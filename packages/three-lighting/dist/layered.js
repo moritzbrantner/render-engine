@@ -1,13 +1,19 @@
-// Layered surfaces (render-engine `layered::LayeredSurface`, #393): rock and ground blended from a
-// small library of tiling materials by masks, as asset-tooling's layered kits ship them (pieces
-// without UVs or tangents, their masks in `_SURFACE_MASK`: R soil, G moss, B grass, A cavity). A
-// base layer and up to three overlays, each laid over the ones before it by its cover (a mask
-// channel through a threshold, times slope and aspect terms), read triplanar in the object's frame
-// or the world, then darkened in the cavities: what `lit.wgsl`'s `sample_material_layered`
-// computes. `layerShares` is the CPU reference of the weights, checked against render-engine's
-// (`tests/fixtures/layered/shares.json`).
-import { Vector4 } from 'three';
-const CHANNELS = { r: 0, g: 1, b: 2, a: 3 };
+// Layered surfaces (render-engine `layered::LayeredSurface`, #393, #549): rock and ground blended
+// from a small library of tiling materials by masks, as asset-tooling's layered kits ship them
+// (pieces without UVs or tangents, their masks in `_SURFACE_MASK`: R soil, G moss, B grass, A
+// cavity). A base layer and up to seven overlays, each laid over the ones before it by its cover (a
+// mask channel through a threshold, times slope and aspect terms), read triplanar in the object's
+// frame or the world, then darkened in the cavities: what `lit.wgsl`'s `sample_material_layered`
+// computes. The layers' colours are layers of one 2D array texture and their normal maps of
+// another (`LayerLibrary`, `layerArray`); the masks come from two RGBA8 attributes
+// (`_surface_mask`, `_surface_mask_1`) or two mask textures. `layerShares` is the CPU reference of
+// the weights, checked against render-engine's (`tests/fixtures/layered/shares.json`).
+import { DataArrayTexture, LinearFilter, LinearMipmapLinearFilter, NoColorSpace, RepeatWrapping, RGBAFormat, SRGBColorSpace, UnsignedByteType, Vector4 } from 'three';
+/** The most layers a surface blends: a base and `MAX_OVERLAYS` overlays (render-engine `MAX_LAYERS`). */
+export const MAX_LAYERS = 8;
+/** The most overlays over the base. */
+export const MAX_OVERLAYS = MAX_LAYERS - 1;
+const CHANNELS = { r: 0, g: 1, b: 2, a: 3, r1: 4, g1: 5, b1: 6, a1: 7 };
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 /** GLSL's smoothstep. */
 const smoothstep = (e0, e1, x) => {
@@ -19,9 +25,16 @@ function channel(name) {
         throw new Error(`unknown mask channel ${name}`);
     return CHANNELS[name];
 }
-/** An overlay's cover at the masks `mask` (RGBA in [0, 1]) and the unit world vertex normal `normal` (render-engine `Cover::weight`). */
+/** The overlays as `MAX_OVERLAYS` entries. */
+function overlaysOf(surface) {
+    const overlays = surface.overlays ?? [];
+    if (overlays.length > MAX_OVERLAYS)
+        throw new Error(`a layered surface has at most ${MAX_OVERLAYS} overlays`);
+    return Array.from({ length: MAX_OVERLAYS }, (_, k) => overlays[k] ?? null);
+}
+/** An overlay's cover at the masks `mask` (first RGBA, then second, in [0, 1]; missing ones 0) and the unit world vertex normal `normal` (render-engine `Cover::weight`). */
 export function coverWeight(cover, mask, normal) {
-    let w = cover.mask ? mask[channel(cover.mask)] : 1;
+    let w = cover.mask ? (mask[channel(cover.mask)] ?? 0) : 1;
     if (cover.threshold)
         w = smoothstep(cover.threshold.start, cover.threshold.start + Math.max(cover.threshold.width, 1e-3), w);
     if (cover.slope) {
@@ -37,10 +50,14 @@ export function coverWeight(cover, mask, normal) {
     }
     return clamp(w * clamp(cover.amount ?? 1, 0, 1), 0, 1);
 }
-/** Each layer's share where the masks are `mask` and the world vertex normal `normal` (render-engine `LayeredSurface::shares`). */
+/**
+ * Each layer's share where the masks are `mask` (the first mask's RGBA, then the second's, in
+ * [0, 1]; missing entries 0) and the world vertex normal `normal` (render-engine `LayeredSurface::shares`).
+ */
 export function layerShares(surface, mask, normal) {
-    const shares = [1, 0, 0, 0];
-    (surface.overlays ?? []).slice(0, 3).forEach((overlay, k) => {
+    const shares = new Array(MAX_LAYERS).fill(0);
+    shares[0] = 1;
+    overlaysOf(surface).forEach((overlay, k) => {
         if (!overlay)
             return;
         const w = coverWeight(overlay.cover, mask, normal);
@@ -48,10 +65,10 @@ export function layerShares(surface, mask, normal) {
             shares[i] *= 1 - w;
         shares[k + 1] = w;
     });
-    const cavity = surface.cavity ? clamp(Math.max(surface.cavity.strength, 0) * mask[channel(surface.cavity.mask)], 0, 1) : 0;
+    const cavity = surface.cavity ? clamp(Math.max(surface.cavity.strength, 0) * (mask[channel(surface.cavity.mask)] ?? 0), 0, 1) : 0;
     return { shares, cavity };
 }
-/** The blended colour of layers whose linear colours are `colors` (base first), darkened in the cavity. */
+/** The blended colour of layers whose linear colours are `colors` (base first; missing ones black), darkened in the cavity. */
 export function layeredColor(s, colors, cavityColor) {
     return [0, 1, 2].map((c) => s.shares.reduce((sum, share, k) => sum + share * (colors[k]?.[c] ?? 0), 0) * (1 + (cavityColor[c] - 1) * s.cavity));
 }
@@ -63,36 +80,59 @@ function sameLayer(a, b) {
         (a.perceptualRoughness ?? 0.95) === (b.perceptualRoughness ?? 0.95) &&
         (a.normalStrength ?? 1) === (b.normalStrength ?? 1));
 }
-// render-engine `layered::bits`.
+// render-engine `layered::bits`: in `layeredMode.x` …
 const WORLD = 1;
 const MASK_TEXTURE = 2;
-const OVERLAY = 4;
-const NORMAL = 1 << 5;
-const SLOPE = 1 << 9;
-const ASPECT = 1 << 12;
-const THRESHOLD = 1 << 15;
-const CAVITY = 1 << 18;
+const SECOND_MASK_TEXTURE = 4;
+const CAVITY = 8;
+const SECOND_MASK = 16;
+const NORMAL = 1 << 8;
+const OVERLAY = 1 << 16;
+// … in `layeredMode.z`.
+const SLOPE = 1;
+const ASPECT = 1 << 8;
+const THRESHOLD = 1 << 16;
+const CAVITY_CHANNEL_SHIFT = 28;
+/** The layers an array texture holds, where three knows it (`image.depth`). */
+function layerCount(t) {
+    const depth = t.image?.depth;
+    return typeof depth === 'number' ? depth : null;
+}
+function checkLayer(t, layer, what) {
+    if (!Number.isInteger(layer) || layer < 0 || layer > 0xffff)
+        throw new Error(`${what} layer ${layer} is not an array layer`);
+    const count = layerCount(t);
+    if (count !== null && layer >= count)
+        throw new Error(`${what} layer ${layer} is past the array's ${count} layers`);
+}
 /**
  * A LitMaterial's layered surface, packed as render-engine's `layered::uniform` packs it: the
- * defines (LIT_LAYERED, which layers and normal maps are bound, the projection, the mask source)
- * and uniforms. `surfaceMaskTexture` is the material's mask texture, for `masks: 'texture'`.
+ * defines (LIT_LAYERED, the projection, the mask sources, whether the library has normal maps) and
+ * uniforms. `surfaceMaskTexture` is the material's mask texture, for `masks: 'texture'`.
  */
 export function resolveLayered(surface, surfaceMaskTexture = null) {
-    if (!surface.base?.color)
+    if (!surface.base)
         throw new Error('a layered surface needs its base layer');
-    const overlays = (surface.overlays ?? []).slice(0, 3);
-    const layers = [surface.base, ...[0, 1, 2].map((k) => overlays[k]?.layer ?? null)];
+    if (!surface.library?.colors)
+        throw new Error('a layered surface needs its library of colours');
+    const { colors, normals = null } = surface.library;
+    const overlays = overlaysOf(surface);
+    const layers = [surface.base, ...overlays.map((o) => o?.layer ?? null)];
     const defines = { LIT_LAYERED: '' };
-    const uniforms = {};
+    const uniforms = { layerColors: { value: colors } };
     let mode = 0;
     let masks = 0;
+    let terms = 0;
     if (surface.projection === 'world') {
         mode |= WORLD;
         defines.LIT_LAYERED_WORLD = '';
     }
+    const readsSecond = overlays.some((o) => o?.cover.mask && channel(o.cover.mask) >= 4) || (surface.cavity ? channel(surface.cavity.mask) >= 4 : false);
+    if (readsSecond)
+        mode |= SECOND_MASK;
     if (surface.masks === 'texture') {
+        mode |= MASK_TEXTURE;
         if (surfaceMaskTexture) {
-            mode |= MASK_TEXTURE;
             defines.LIT_LAYERED_MASK_TEXTURE = '';
             uniforms.layerMaskTexture = { value: surfaceMaskTexture };
         }
@@ -100,88 +140,175 @@ export function resolveLayered(surface, surfaceMaskTexture = null) {
             // No mask texture: every mask reads 1, as an unbound slot's white texel.
             defines.LIT_LAYERED_MASK_WHITE = '';
         }
+        if (surface.secondMask) {
+            mode |= SECOND_MASK_TEXTURE;
+            if (readsSecond) {
+                defines.LIT_LAYERED_SECOND_MASK_TEXTURE = '';
+                uniforms.layerSecondMaskTexture = { value: surface.secondMask };
+            }
+        }
     }
-    const tiles = [0, 0, 0, 0];
-    const roughness = [0, 0, 0, 0];
-    const strength = [0, 0, 0, 0];
+    else if (surface.masks !== undefined && surface.masks !== 'attribute') {
+        throw new Error(`unknown layered masks ${surface.masks}`);
+    }
+    else if (readsSecond) {
+        // The geometry's `_surface_mask_1`: only surfaces that read it carry its varying.
+        defines.LIT_LAYERED_SECOND_MASK = '';
+    }
+    if (normals) {
+        defines.LIT_LAYERED_NORMALS = '';
+        uniforms.layerNormals = { value: normals };
+    }
+    const perLayer = layers.map(() => new Vector4());
+    const index = new Uint32Array(MAX_LAYERS);
     layers.forEach((layer, k) => {
         if (!layer)
             return;
-        if (!layer.color)
-            throw new Error(`layer ${k} needs its colour texture`);
-        defines[`LIT_LAYER${k}`] = '';
-        uniforms[`layerColor${k}`] = { value: layer.color };
+        checkLayer(colors, layer.color, `layer ${k}'s colour`);
         const s = Math.max(layer.normalStrength ?? 1, 0);
-        if (layer.normal && s > 0) {
+        const normal = layer.normal ?? null;
+        if (normal !== null && normals)
+            checkLayer(normals, normal, `layer ${k}'s normal map`);
+        if (normal !== null && normals && s > 0)
             mode |= NORMAL << k;
-            defines[`LIT_LAYER_NORMAL${k}`] = '';
-            uniforms[`layerNormal${k}`] = { value: layer.normal };
-        }
-        tiles[k] = 1 / Math.max(layer.metresPerTile, 1e-4);
-        roughness[k] = clamp(layer.perceptualRoughness ?? 0.95, 0, 1);
-        strength[k] = s;
+        perLayer[k].set(1 / Math.max(layer.metresPerTile, 1e-4), clamp(layer.perceptualRoughness ?? 0.95, 0, 1), s, 0);
+        index[k] = (layer.color | ((normal ?? 0) << 16)) >>> 0;
     });
-    const cover = [0, 1, 2].map(() => new Vector4());
-    const terms = [0, 1, 2].map(() => new Vector4());
-    const aspect = [0, 1, 2].map(() => new Vector4());
+    const cover = overlays.map(() => new Vector4());
+    const coverTerms = overlays.map(() => new Vector4());
+    const aspect = overlays.map(() => new Vector4());
     overlays.forEach((overlay, k) => {
         if (!overlay)
             return;
         mode |= OVERLAY << k;
         const c = overlay.cover;
-        masks |= (c.mask ? 1 + channel(c.mask) : 0) << (3 * k);
+        masks |= (c.mask ? 1 + channel(c.mask) : 0) << (4 * k);
         cover[k].set(0, 0, clamp(c.amount ?? 1, 0, 1), 0);
         if (c.threshold) {
-            mode |= THRESHOLD << k;
+            terms |= THRESHOLD << k;
             cover[k].x = c.threshold.start;
             cover[k].y = Math.max(c.threshold.width, 1e-3);
         }
         if (c.slope) {
-            mode |= SLOPE << k;
-            terms[k].x = c.slope.facing;
-            terms[k].y = Math.max(c.slope.softness, 1e-3);
+            terms |= SLOPE << k;
+            coverTerms[k].x = c.slope.facing;
+            coverTerms[k].y = Math.max(c.slope.softness, 1e-3);
         }
         if (c.aspect) {
-            mode |= ASPECT << k;
-            terms[k].z = c.aspect.facing;
-            terms[k].w = Math.max(c.aspect.softness, 1e-3);
+            terms |= ASPECT << k;
+            coverTerms[k].z = c.aspect.facing;
+            coverTerms[k].w = Math.max(c.aspect.softness, 1e-3);
             const [x, z] = c.aspect.direction;
             const length = Math.hypot(x, z);
             aspect[k].set(length > 0 ? x / length : 0, length > 0 ? z / length : 0, 0, 0);
         }
     });
-    // A layer the same as an earlier one is read as that one (render-engine `layered::uniform`).
-    let alias = 0;
-    layers.forEach((layer, k) => {
-        const first = layer ? layers.slice(0, k).findIndex((l) => l !== null && sameLayer(l, layer)) : -1;
-        alias |= (first < 0 ? k : first) << (2 * k);
-    });
     const cavity = new Vector4();
     if (surface.cavity) {
         mode |= CAVITY;
-        masks |= (1 + channel(surface.cavity.mask)) << 9;
+        masks |= (1 + channel(surface.cavity.mask)) << CAVITY_CHANNEL_SHIFT;
         const [r, g, b] = surface.cavity.color;
         cavity.set(Math.max(r, 0), Math.max(g, 0), Math.max(b, 0), Math.max(surface.cavity.strength, 0));
     }
+    // A layer the same as an earlier one is read as that one (render-engine `layered::uniform`): 3
+    // bits per layer.
+    let alias = 0;
+    layers.forEach((layer, k) => {
+        const first = layer ? layers.slice(0, k).findIndex((l) => l !== null && sameLayer(l, layer)) : -1;
+        alias |= (first < 0 ? k : first) << (3 * k);
+    });
     Object.assign(uniforms, {
-        layeredMode: { value: [mode >>> 0, masks >>> 0, alias >>> 0] },
-        layeredTiles: { value: new Vector4(...tiles) },
-        layeredRoughness: { value: new Vector4(...roughness) },
-        layeredNormal: { value: new Vector4(...strength) },
+        layeredMode: { value: [mode >>> 0, masks >>> 0, terms >>> 0, alias >>> 0] },
+        layeredLayers: { value: perLayer },
+        layeredIndex: { value: index },
         layeredCover: { value: cover },
-        layeredTerms: { value: terms },
+        layeredTerms: { value: coverTerms },
         layeredAspect: { value: aspect },
         layeredCavity: { value: cavity },
         layeredProjection: { value: new Vector4(clamp(surface.sharpness ?? 4, 1, 64), clamp(surface.skipBelow ?? 0.05, 0, 0.3), 0, 0) },
     });
     return { surface: Object.freeze({ ...surface }), defines, uniforms };
 }
+/**
+ * Every texture of `textures` as one layer of a repeating RGBA8 `DataArrayTexture`, in order: the
+ * library array a `LayerLibrary` takes. Image-backed textures (a GLTFLoader's, a TextureLoader's)
+ * are drawn through a canvas at the array's size; data textures (`DataTexture`, RGBA8) are copied
+ * and must have its size. Rows follow each texture's `flipY`, so a layer reads as the texture
+ * did. Its filters and anisotropy are the first texture's; mipmaps are generated where its
+ * minification filter uses them.
+ */
+export function layerArray(textures, options = {}) {
+    if (textures.length === 0)
+        throw new Error('a layer array needs a texture');
+    const dims = textures.map((t) => {
+        const image = t.image;
+        const width = image?.width ?? 0;
+        const height = image?.height ?? 0;
+        if (!(width > 0 && height > 0))
+            throw new Error('a layer texture without a size (not loaded yet?)');
+        return [width, height];
+    });
+    const [width, height] = options.size ?? [Math.max(...dims.map((d) => d[0])), Math.max(...dims.map((d) => d[1]))];
+    const bytes = width * height * 4;
+    const data = new Uint8Array(bytes * textures.length);
+    let canvas = null;
+    textures.forEach((t, layer) => {
+        const image = t.image;
+        let texels;
+        if (image.data) {
+            if (dims[layer][0] !== width || dims[layer][1] !== height)
+                throw new Error(`layer ${layer}'s data texture is ${dims[layer][0]}×${dims[layer][1]}, not the array's ${width}×${height}`);
+            if (!(image.data instanceof Uint8Array || image.data instanceof Uint8ClampedArray) || image.data.length !== bytes)
+                throw new Error(`layer ${layer}'s data texture is not RGBA8`);
+            texels = image.data;
+            // A data texture's first row is v = 0 unless it flips.
+            if (t.flipY)
+                texels = flipRows(texels, width, height);
+        }
+        else {
+            canvas ??= typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(width, height) : Object.assign(document.createElement('canvas'), { width, height });
+            const context = canvas.getContext('2d', { willReadFrequently: true });
+            context.clearRect(0, 0, width, height);
+            context.drawImage(image, 0, 0, width, height);
+            texels = context.getImageData(0, 0, width, height).data;
+            // A canvas's first row is the image's top, which a flipped texture reads at v = 1.
+            if (t.flipY)
+                texels = flipRows(texels, width, height);
+        }
+        data.set(texels, layer * bytes);
+    });
+    const first = textures[0];
+    const array = new DataArrayTexture(data, width, height, textures.length);
+    array.format = RGBAFormat;
+    array.type = UnsignedByteType;
+    array.wrapS = array.wrapT = RepeatWrapping;
+    array.colorSpace = options.srgb ?? first.colorSpace === SRGBColorSpace ? SRGBColorSpace : NoColorSpace;
+    array.magFilter = (first.magFilter ?? LinearFilter);
+    array.minFilter = (first.minFilter ?? LinearMipmapLinearFilter);
+    array.anisotropy = first.anisotropy ?? 1;
+    array.generateMipmaps = ![1003, 1006].includes(array.minFilter); // NearestFilter, LinearFilter
+    array.needsUpdate = true;
+    return array;
+}
+function flipRows(texels, width, height) {
+    const out = new Uint8Array(texels.length);
+    const row = width * 4;
+    for (let y = 0; y < height; y++)
+        out.set(texels.subarray((height - 1 - y) * row, (height - y) * row), y * row);
+    return out;
+}
+// ---------------------------------------------------------------- shaders
 // The vertex stage's part: the masks, and the object's frame for its projection.
 export const layeredVertexDeclarations = /* glsl */ `
 #ifdef LIT_LAYERED
 // _SURFACE_MASK (render-engine MeshData::surface_mask): zero where the geometry has none.
 in vec4 _surface_mask;
 out vec4 vSurfaceMask;
+#ifdef LIT_LAYERED_SECOND_MASK
+// _SURFACE_MASK_1 (render-engine MeshData::surface_mask_1): zero where the geometry has none.
+in vec4 _surface_mask_1;
+out vec4 vSurfaceMask1;
+#endif
 #ifndef LIT_LAYERED_WORLD
 // The object's (instance's) frame: the position in it and its linear part.
 out vec3 vLayerPosition;
@@ -192,92 +319,72 @@ flat out mat3 vLayerLinear;
 export const layeredVertexMain = /* glsl */ `
 #ifdef LIT_LAYERED
     vSurfaceMask = _surface_mask;
+#ifdef LIT_LAYERED_SECOND_MASK
+    vSurfaceMask1 = _surface_mask_1;
+#endif
 #ifndef LIT_LAYERED_WORLD
     vLayerPosition = position;
     vLayerLinear = mat3(litObjectMatrix());
 #endif
 #endif
 `;
-const layerSamplers = [0, 1, 2, 3]
-    .map((k) => `#ifdef LIT_LAYER${k}\nuniform sampler2D layerColor${k};\n#endif\n#ifdef LIT_LAYER_NORMAL${k}\nuniform sampler2D layerNormal${k};\n#endif\n`)
-    .join('');
-const layerReads = ['x', 'y', 'z', 'w']
-    .map((c, k) => `#ifdef LIT_LAYER${k}
-    if (shares.${c} > LAYER_SKIP) {
-        color += shares.${c} * layerColor(layerColor${k}, f, layeredTiles.${c});
-#ifdef LIT_LAYER_NORMAL${k}
-        normal += shares.${c} * layerNormal(layerNormal${k}, f, layeredTiles.${c}, layeredNormal.${c});
-#else
-        normal += shares.${c} * vec4(0.0, 0.0, 0.0, 1.0);
-#endif
-        used += shares.${c};
-    }
-#endif
-`)
-    .join('');
 // The fragment stage's part, after MaterialSample: `layeredSample`, which `sampleMaterial` returns
 // under LIT_LAYERED (render-engine sample_material_layered).
 export const layeredShading = /* glsl */ `
 #ifdef LIT_LAYERED
-${layerSamplers}#ifdef LIT_LAYERED_MASK_TEXTURE
+uniform highp sampler2DArray layerColors;
+#ifdef LIT_LAYERED_NORMALS
+uniform highp sampler2DArray layerNormals;
+#endif
+#ifdef LIT_LAYERED_MASK_TEXTURE
 uniform sampler2D layerMaskTexture;
 #endif
-// render-engine layered::uniform: the mode bits and mask channels; per layer 1 / metres per tile,
-// roughness, normal strength; per overlay its cover, slope and aspect terms, aspect direction; the
-// cavity colour and strength; the triplanar sharpness and skip.
-uniform uvec3 layeredMode;
-uniform vec4 layeredTiles;
-uniform vec4 layeredRoughness;
-uniform vec4 layeredNormal;
-uniform vec4 layeredCover[3];
-uniform vec4 layeredTerms[3];
-uniform vec4 layeredAspect[3];
+#ifdef LIT_LAYERED_SECOND_MASK_TEXTURE
+uniform sampler2D layerSecondMaskTexture;
+#endif
+// render-engine layered::uniform: the mode bits, mask channels, cover terms and aliases; per layer
+// 1 / metres per tile, roughness, normal strength, and its array layers (colour | normal << 16);
+// per overlay its cover, slope and aspect terms, aspect direction; the cavity colour and strength;
+// the triplanar sharpness and skip.
+uniform highp uvec4 layeredMode;
+uniform vec4 layeredLayers[8];
+uniform highp uvec4 layeredIndex[2];
+uniform vec4 layeredCover[7];
+uniform vec4 layeredTerms[7];
+uniform vec4 layeredAspect[7];
 uniform vec4 layeredCavity;
 uniform vec4 layeredProjection;
 in vec4 vSurfaceMask;
+#ifdef LIT_LAYERED_SECOND_MASK
+in vec4 vSurfaceMask1;
+#endif
 #ifndef LIT_LAYERED_WORLD
 in vec3 vLayerPosition;
 flat in mat3 vLayerLinear;
 #endif
 #define LAYER_SKIP 0.002
 
-float layerChannel(vec4 mask, uint code) {
-    return code == 0u ? 1.0 : mask[int((code - 1u) & 3u)];
+// A mask channel (layeredMode.y's 4-bit codes): 1 for none, else R–A of the first mask, R1–A1 of the second.
+float layerChannel(vec4 mask, vec4 mask1, uint code) {
+    if (code == 0u) return 1.0;
+    uint c = code - 1u;
+    return c < 4u ? mask[int(c)] : mask1[int(c & 3u)];
 }
 
 // render-engine layer_cover.
-float layerCover(int k, vec4 mask, vec3 n) {
-    uint bits = layeredMode.x;
+float layerCover(int k, vec4 mask, vec4 mask1, vec3 n) {
+    uint bits = layeredMode.z;
     uint shift = uint(k);
-    float w = layerChannel(mask, (layeredMode.y >> (3u * shift)) & 7u);
+    float w = layerChannel(mask, mask1, (layeredMode.y >> (4u * shift)) & 15u);
     vec4 cover = layeredCover[k];
-    if ((bits & (32768u << shift)) != 0u) w = smoothstep(cover.x, cover.x + cover.y, w);
+    if ((bits & (${THRESHOLD}u << shift)) != 0u) w = smoothstep(cover.x, cover.x + cover.y, w);
     vec4 terms = layeredTerms[k];
-    if ((bits & (512u << shift)) != 0u) w *= smoothstep(terms.x - terms.y, terms.x + terms.y, n.y);
-    if ((bits & (4096u << shift)) != 0u) {
+    if ((bits & (${SLOPE}u << shift)) != 0u) w *= smoothstep(terms.x - terms.y, terms.x + terms.y, n.y);
+    if ((bits & (${ASPECT}u << shift)) != 0u) {
         vec2 d = layeredAspect[k].xy;
         w *= smoothstep(terms.z - terms.w, terms.z + terms.w, n.x * d.x + n.z * d.y);
     }
     return clamp(w * cover.z, 0.0, 1.0);
-}
-
-// render-engine layer_shares: an overlay takes its cover of everything below it.
-vec4 layerShares(vec4 mask, vec3 n) {
-    uint bits = layeredMode.x;
-    vec4 shares = vec4(1.0, 0.0, 0.0, 0.0);
-    if ((bits & 4u) != 0u) {
-        float w = layerCover(0, mask, n);
-        shares = vec4(shares.x * (1.0 - w), w, 0.0, 0.0);
-    }
-    if ((bits & 8u) != 0u) {
-        float w = layerCover(1, mask, n);
-        shares = vec4(shares.xy * (1.0 - w), w, 0.0);
-    }
-    if ((bits & 16u) != 0u) {
-        float w = layerCover(2, mask, n);
-        shares = vec4(shares.xyz * (1.0 - w), w);
-    }
-    return shares;
 }
 
 vec2 layerProject(vec3 p, int k) {
@@ -326,28 +433,31 @@ LayerFrame layerFrame(vec3 worldNormal) {
     return f;
 }
 
-vec3 layerColor(sampler2D t, LayerFrame f, float perMetre) {
+// A layer's colour: array layer 'layer' of layerColors, triplanar at 'perMetre' repeats a metre.
+vec3 layerColor(LayerFrame f, uint layer, float perMetre) {
     vec3 c = vec3(0.0);
     for (int k = 0; k < 3; k++) {
         float w = f.weights[k];
         if (w <= 0.0) continue;
-        c += w * textureGrad(t, layerProject(f.p, k) * perMetre, layerProject(f.dx, k) * perMetre, layerProject(f.dy, k) * perMetre).rgb;
+        c += w * textureGrad(layerColors, vec3(layerProject(f.p, k) * perMetre, float(layer)), layerProject(f.dx, k) * perMetre, layerProject(f.dy, k) * perMetre).rgb;
     }
     return c;
 }
 
-// xyz the map's slopes in the world along the surface (the map's +Y towards decreasing v, glTF's
-// frame), w its normal part.
-vec4 layerNormal(sampler2D t, LayerFrame f, float perMetre, float strength) {
+#ifdef LIT_LAYERED_NORMALS
+// A layer's normal map (array layer 'layer' of layerNormals): xyz its slopes in the world along the
+// surface (the map's +Y towards decreasing v, glTF's frame), w its normal part.
+vec4 layerNormal(LayerFrame f, uint layer, float perMetre, float strength) {
     vec4 acc = vec4(0.0);
     for (int k = 0; k < 3; k++) {
         float w = f.weights[k];
         if (w <= 0.0) continue;
-        vec3 n = textureGrad(t, layerProject(f.p, k) * perMetre, layerProject(f.dx, k) * perMetre, layerProject(f.dy, k) * perMetre).rgb * 2.0 - 1.0;
+        vec3 n = textureGrad(layerNormals, vec3(layerProject(f.p, k) * perMetre, float(layer)), layerProject(f.dx, k) * perMetre, layerProject(f.dy, k) * perMetre).rgb * 2.0 - 1.0;
         acc += w * vec4(strength * (n.x * f.u[k] - n.y * f.v[k]), n.z);
     }
     return acc;
 }
+#endif
 
 MaterialSample layeredSample() {
     vec3 n = vNormal * inversesqrt(max(dot(vNormal, vNormal), 1e-20));
@@ -359,12 +469,26 @@ MaterialSample layeredSample() {
 #else
     vec4 mask = vSurfaceMask;
 #endif
-    vec4 shares = layerShares(mask, n);
+#if defined(LIT_LAYERED_SECOND_MASK_TEXTURE)
+    vec4 mask1 = texture(layerSecondMaskTexture, LIT_SURFACE_MASK_UV);
+#elif defined(LIT_LAYERED_SECOND_MASK)
+    vec4 mask1 = vSurfaceMask1;
+#else
+    vec4 mask1 = vec4(0.0);
+#endif
+    // render-engine layer_shares: an overlay takes its cover of everything below it.
+    float shares[8] = float[8](1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for (int k = 0; k < 7; k++) {
+        if ((layeredMode.x & (${OVERLAY}u << uint(k))) == 0u) continue;
+        float w = layerCover(k, mask, mask1, n);
+        for (int i = 0; i <= k; i++) shares[i] *= 1.0 - w;
+        shares[k + 1] = w;
+    }
     // A layer the same as an earlier one (the grass overlay that is the moss) is read once
-    // (render-engine's layered_mode.z: the layer each is read as, 2 bits each).
-    if (layeredMode.z != 228u) {
-        for (int k = 1; k < 4; k++) {
-            int to = int((layeredMode.z >> (2u * uint(k))) & 3u);
+    // (render-engine's layered_mode.w: the layer each is read as, 3 bits each).
+    if (layeredMode.w != ${0o76543210}u) {
+        for (int k = 1; k < 8; k++) {
+            int to = int((layeredMode.w >> (3u * uint(k))) & 7u);
             if (to != k) {
                 shares[to] += shares[k];
                 shares[k] = 0.0;
@@ -374,18 +498,34 @@ MaterialSample layeredSample() {
     vec3 color = vec3(0.0);
     vec4 normal = vec4(0.0);
     float used = 0.0;
-${layerReads}    float k = 1.0 / max(used, 1e-6);
+    float roughness = 0.0;
+    for (int k = 0; k < 8; k++) {
+        float s = shares[k];
+        roughness += s * layeredLayers[k].y;
+        if (s <= LAYER_SKIP) continue;
+        vec4 l = layeredLayers[k];
+        uint index = layeredIndex[k / 4][k % 4];
+        color += s * layerColor(f, index & 65535u, l.x);
+#ifdef LIT_LAYERED_NORMALS
+        if ((layeredMode.x & (${NORMAL}u << uint(k))) != 0u) normal += s * layerNormal(f, index >> 16u, l.x, l.z);
+        else normal += s * vec4(0.0, 0.0, 0.0, 1.0);
+#else
+        normal += s * vec4(0.0, 0.0, 0.0, 1.0);
+#endif
+        used += s;
+    }
+    float k = 1.0 / max(used, 1e-6);
     color *= k;
     normal *= k;
     if ((layeredMode.x & ${CAVITY}u) != 0u) {
-        float cavity = clamp(layeredCavity.w * layerChannel(mask, (layeredMode.y >> 9u) & 7u), 0.0, 1.0);
+        float cavity = clamp(layeredCavity.w * layerChannel(mask, mask1, layeredMode.y >> ${CAVITY_CHANNEL_SHIFT}u), 0.0, 1.0);
         color *= mix(vec3(1.0), layeredCavity.rgb, cavity);
     }
     MaterialSample m;
     m.baseColor = vColor * baseColor * vec4(color, 1.0);
     m.emissive = emissive;
     m.metallic = metallic;
-    m.perceptualRoughness = dot(shares, layeredRoughness);
+    m.perceptualRoughness = roughness;
     m.diffuseOcclusion = 1.0;
     m.Nw = normal.xyz;
     m.Nt = vec3(0.0, 0.0, normal.w);
@@ -424,25 +564,56 @@ function channelOf(block, what) {
     return ['r', 'g', 'b', 'a'].find((c) => block.channels[c] === what) ?? null;
 }
 /**
- * The LayeredSurface a layered kit's blend describes at `weathering` (render-engine-kits
- * `Loader::layered_surface`): the base layer the channels do not name (limestone, by name order);
- * over it moss by its channel through the weathering's threshold, soil by its, the grass layer
- * (moss without one) by its; the cavity by its channel. `library(material)` gives a library
- * material's colour and normal textures and roughness (three's GLTFLoader material: `map`,
- * `normalMap`, `roughness`).
+ * A layered kit's library (render-engine-kits `Loader::layered_surface`'s upload) as a
+ * `LayerLibrary`: every layer's colour, by layer name order, one layer of a colour array, and the
+ * normal maps of those that have one of a normal array (a texture two layers share is stored
+ * once). `library(material)` gives a library material's colour and normal textures and roughness
+ * (three's GLTFLoader material: `map`, `normalMap`, `roughness`); `toArray` builds an array
+ * (`layerArray` by default). Build it once per kit: every weathering shares it.
  */
-export function kitLayeredSurface(block, weathering, library) {
+export function kitLayerLibrary(block, library, toArray = layerArray) {
+    const colors = [];
+    const normals = [];
+    const indexOf = (list, t) => {
+        const i = list.indexOf(t);
+        return i >= 0 ? i : list.push(t) - 1;
+    };
+    const layers = {};
+    for (const name of Object.keys(block.layers).sort()) {
+        const l = block.layers[name];
+        const m = library(l.material);
+        if (!m)
+            throw new Error(`the library has no material ${l.material}`);
+        layers[name] = {
+            color: indexOf(colors, m.color),
+            normal: m.normal ? indexOf(normals, m.normal) : null,
+            metresPerTile: l.tileMetres,
+            perceptualRoughness: m.perceptualRoughness ?? 0.95,
+        };
+    }
+    if (colors.length === 0)
+        throw new Error('the library has no layers');
+    return {
+        library: { colors: toArray(colors, { srgb: true }), normals: normals.length > 0 ? toArray(normals, { srgb: false }) : null },
+        layers,
+    };
+}
+/**
+ * The LayeredSurface a layered kit's blend describes at `weathering` (render-engine-kits
+ * `Loader::layered_surface`), over its library `kit` (`kitLayerLibrary`): the base layer the
+ * channels do not name (limestone, by name order); over it moss by its channel through the
+ * weathering's threshold, soil by its, the grass layer (moss without one) by its; the cavity by its
+ * channel.
+ */
+export function kitLayeredSurface(block, weathering, kit) {
     const w = block.weathering[weathering];
     if (!w)
         throw new Error(`no weathering ${weathering}`);
     const layer = (name) => {
-        const l = block.layers[name];
+        const l = kit.layers[name];
         if (!l)
             throw new Error(`the library has no layer ${name}`);
-        const m = library(l.material);
-        if (!m)
-            throw new Error(`the library has no material ${l.material}`);
-        return { color: m.color, normal: m.normal ?? null, metresPerTile: l.tileMetres, perceptualRoughness: m.perceptualRoughness ?? 0.95 };
+        return l;
     };
     const base = Object.keys(block.layers).sort().find((name) => !channelOf(block, name));
     if (!base)
@@ -460,5 +631,5 @@ export function kitLayeredSurface(block, weathering, library) {
     if (grass && b)
         overlays[2] = { layer: grass, cover: { mask: b } };
     const a = channelOf(block, 'cavity');
-    return { base: layer(base), overlays, cavity: a ? { mask: a, strength: w.cavity, color: LAYERED_CAVITY_COLOR } : null };
+    return { library: kit.library, base: layer(base), overlays, cavity: a ? { mask: a, strength: w.cavity, color: LAYERED_CAVITY_COLOR } : null };
 }
