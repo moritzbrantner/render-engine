@@ -67,6 +67,8 @@ impl OctahedralImpostor {
     /// The unit direction (towards the viewer, mesh frame) frame `(col, row)` was baked from:
     /// asset-tooling's view rule.
     pub fn frame_direction(&self, frame: UVec2) -> Vec3 {
+        #[cfg(test)]
+        tests::FRAME_DIRECTIONS.set(tests::FRAME_DIRECTIONS.get() + 1);
         let n = self.frames as f32;
         let u = 2.0 * (frame.x as f32 + 0.5) / n - 1.0;
         let v = 2.0 * (frame.y as f32 + 0.5) / n - 1.0;
@@ -248,6 +250,50 @@ impl OctahedralImpostor {
 mod tests {
     use super::*;
 
+    use std::cell::Cell;
+
+    thread_local! { pub(super) static FRAME_DIRECTIONS: Cell<u32> = const { Cell::new(0) }; }
+
+    #[test]
+    fn parallax_work_follows_the_refinements() {
+        let mut samples = Vec::new();
+        for frames in [4, 15, 32] {
+            let a = atlas(ImpostorLayout::Octahedral, frames);
+            for steps in [0, 2, 16, 32] {
+                FRAME_DIRECTIONS.set(0);
+                let reads = Cell::new(0);
+                let uv = a.parallax_uv(
+                    UVec2::new(2, 1),
+                    Vec3::new(1.0, 7.0, 2.0),
+                    Vec3::NEG_Y,
+                    32.0,
+                    steps,
+                    |uv| {
+                        reads.set(reads.get() + 1);
+                        0.25 + 0.5 * uv.x
+                    },
+                );
+                assert!(uv.is_finite());
+                let directions = FRAME_DIRECTIONS.get();
+                samples.push(
+                    serde_json::json!({
+                        "dimensions": {"frames": frames, "projections": steps + 1},
+                        "metrics": {"frame_directions": directions, "depth_reads": reads.get()}
+                    })
+                    .to_string(),
+                );
+                assert_eq!((directions, reads.get()), (1, steps));
+            }
+        }
+        if let Some(dir) = std::env::var_os("RENDER_WORK_DIR") {
+            std::fs::write(
+                std::path::Path::new(&dir).join("impostor-parallax-native.jsonl"),
+                samples.join("\n"),
+            )
+            .unwrap();
+        }
+    }
+
     fn atlas(layout: ImpostorLayout, frames: u32) -> OctahedralImpostor {
         OctahedralImpostor::new(layout, frames, Vec3::new(0.5, 6.0, -0.2), 7.0)
     }
@@ -333,8 +379,8 @@ mod tests {
         let uv_at = |h: f32| {
             (Vec2::splat(2.5) + Vec2::new(1.0 - 0.2 * (3.0 - h), 1.0 + 0.1 * (3.0 - h)) / 4.0) / 5.0
         };
-        let h = std::cell::Cell::new(0.0);
-        let reads = std::cell::Cell::new(0);
+        let h = Cell::new(0.0);
+        let reads = Cell::new(0);
         let uv = a.parallax_uv(
             UVec2::splat(2),
             Vec3::new(1.0, 3.0, 1.0),

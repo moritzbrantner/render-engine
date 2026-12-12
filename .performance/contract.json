@@ -162,6 +162,20 @@
       ]
     },
     {
+      "id": "impostor-parallax-native",
+      "description": "Project a ray onto one atlas frame at the middle plane, then at each sampled depth.",
+      "dimensions": {"frames": {}, "projections": {}},
+      "scalePoints": [
+        {"frames": 4, "projections": 1}, {"frames": 4, "projections": 3}, {"frames": 4, "projections": 17}, {"frames": 4, "projections": 33},
+        {"frames": 15, "projections": 1}, {"frames": 15, "projections": 3}, {"frames": 15, "projections": 17}, {"frames": 15, "projections": 33},
+        {"frames": 32, "projections": 1}, {"frames": 32, "projections": 3}, {"frames": 32, "projections": 17}, {"frames": 32, "projections": 33}
+      ],
+      "metrics": [
+        {"name": "frame_directions", "unit": "directions", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}, {"dimension": "projections", "bound": "constant"}], "budget": {"max": 1}},
+        {"name": "depth_reads", "unit": "samples", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}, {"dimension": "projections", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "impostor-parallax-js",
       "description": "Project a ray onto one atlas frame at the middle plane, then at each sampled depth.",
       "dimensions": {"frames": {}, "projections": {}},
