@@ -13,6 +13,16 @@
   ],
   "operations": [
     {
+      "id": "distance-fog-js",
+      "description": "Count inactive falloff field reads across all four frame modes and alpha reads per visibility-color conversion.",
+      "dimensions": {"updates": {}},
+      "scalePoints": [{"updates": 1}, {"updates": 8}, {"updates": 64}],
+      "metrics": [
+        {"name": "inactive_reads", "unit": "reads", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "alpha_reads", "unit": "reads", "signal": "operation-count", "budget": {"max": 128}, "growth": [{"dimension": "updates", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "webgpu-pipeline-tickets",
       "description": "Count real WebGPU compilation requests when renderers synchronously demand, draw with or dispose of asynchronously queued pipelines.",
       "dimensions": {"renderers": {}},
@@ -815,6 +825,22 @@
       ],
       "metrics": [
         {"name": "allocated_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "presets", "bound": "constant"}, {"dimension": "switches", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "kit-model-assembly",
+      "description": "Count positions read for loader bounds on four-vertex parts and instances emitted by full, partial and unconsumed placement iterators.",
+      "dimensions": {"parts": {}, "placements": {}},
+      "scalePoints": [
+        {"parts": 1, "placements": 1}, {"parts": 1, "placements": 4}, {"parts": 1, "placements": 16},
+        {"parts": 8, "placements": 1}, {"parts": 8, "placements": 4}, {"parts": 8, "placements": 16},
+        {"parts": 32, "placements": 1}, {"parts": 32, "placements": 4}, {"parts": 32, "placements": 16}
+      ],
+      "metrics": [
+        {"name": "bounds_positions", "unit": "positions", "signal": "operation-count", "budget": {"max": 128}, "growth": [{"dimension": "parts", "bound": "linear"}, {"dimension": "placements", "bound": "constant"}]},
+        {"name": "unconsumed", "unit": "instances", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "first", "unit": "instances", "signal": "operation-count", "budget": {"max": 16}, "growth": [{"dimension": "parts", "bound": "constant"}, {"dimension": "placements", "bound": "linear"}]},
+        {"name": "emitted", "unit": "instances", "signal": "operation-count", "budget": {"max": 512}, "growth": [{"dimension": "parts", "bound": "linear"}, {"dimension": "placements", "bound": "linear"}]}
       ]
     },
     {

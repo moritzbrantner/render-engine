@@ -75,6 +75,7 @@ import { resolveLayered } from './layered.js';
 import type { LayeredSurface, ResolvedLayered } from './layered.js';
 import { DEFAULT_COLOR_GRADING, gradingFlags, resolveColorGrading, whiteBalance } from './grading.js';
 import { resolveWind, windFrameFields, windMaterialFields } from './wind.js';
+import { writeDistanceFog, type Fog } from './distance-fog.js';
 import { heightFogFrameFields } from './height-fog.js';
 import { cloudShadowFrameFields } from './cloud-shadows.js';
 import type { CloudShadows } from './cloud-shadows.js';
@@ -148,6 +149,7 @@ export * from './layered.js';
 export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
+export { FogFalloff, KOSCHMIEDER_CONTRAST_THRESHOLD, type Fog, type FogFalloffValue } from './distance-fog.js';
 export * from './height-fog.js';
 export * from './cloud-shadows.js';
 export * from './grass.js';
@@ -252,22 +254,6 @@ export interface EnvironmentMap {
   specular: CubeTexture;
   /** cd/m² scale. */
   intensity: number;
-}
-
-export type FogFalloffValue =
-  | { type: 'linear'; start: number; end: number }
-  | { type: 'exponential'; density: number }
-  | { type: 'exponentialSquared'; density: number }
-  | { type: 'atmospheric'; extinction: Vec3; inscattering: Vec3 };
-
-/** Bevy `DistanceFog`. */
-export interface Fog {
-  /** Linear RGBA; alpha scales how much fog is blended in. */
-  color: Vec4;
-  /** Sun inscattering colour, alpha its strength (0 = off). */
-  directionalLightColor?: Vec4;
-  directionalLightExponent?: number;
-  falloff: FogFalloffValue;
 }
 
 export type ToneMapping = 'tonyMcMapface' | 'agx' | 'acesFitted';
@@ -632,8 +618,6 @@ type MeshLike = Object3D & {
   _colorsTexture?: unknown;
 };
 type AnyObject = MeshLike & { material: Material | Material[] };
-/** A fog falloff with every variant's fields, read by its `type`. */
-type AnyFogFalloff = { type: FogFalloffValue['type']; start: number; end: number; density: number; extinction: Vec3; inscattering?: Vec3 };
 type ShaderQuad = FullScreenQuad & { material: ShaderMaterial };
 /** `EXT_clip_control`. */
 interface ClipControlExtension {
@@ -735,43 +719,6 @@ export class DayCycle {
     return 6 + (12 * (Math.PI - Math.asin(s))) / Math.PI;
   }
 }
-
-/** Bevy `REVISED_KOSCHMIEDER_CONTRAST_THRESHOLD`. */
-export const KOSCHMIEDER_CONTRAST_THRESHOLD = 0.05;
-
-const koschmieder = (visibility: number, threshold: number): number => -Math.log(threshold) / visibility;
-
-/** Fog falloffs (Bevy `FogFalloff`). */
-export const FogFalloff: {
-  linear(start: number, end: number): FogFalloffValue;
-  exponential(density: number): FogFalloffValue;
-  exponentialSquared(density: number): FogFalloffValue;
-  atmospheric(extinction: Vec3, inscattering: Vec3): FogFalloffValue;
-  fromVisibility(visibility: number): FogFalloffValue;
-  fromVisibilitySquared(visibility: number): FogFalloffValue;
-  fromVisibilityColors(visibility: number, extinction: Readonly<Vec4>, inscattering: Readonly<Vec4>): FogFalloffValue;
-} = {
-  linear: (start, end) => ({ type: 'linear', start, end }),
-  exponential: (density) => ({ type: 'exponential', density }),
-  exponentialSquared: (density) => ({ type: 'exponentialSquared', density }),
-  /** @param {number[]} extinction linear RGB @param {number[]} inscattering linear RGB */
-  atmospheric: (extinction, inscattering) => ({ type: 'atmospheric', extinction, inscattering }),
-  fromVisibility: (visibility) =>
-    FogFalloff.exponential(koschmieder(visibility, KOSCHMIEDER_CONTRAST_THRESHOLD)),
-  fromVisibilitySquared: (visibility) =>
-    FogFalloff.exponentialSquared(
-      Math.sqrt(koschmieder(visibility, KOSCHMIEDER_CONTRAST_THRESHOLD) / visibility),
-    ),
-  /** @param {number[]} extinction linear RGBA @param {number[]} inscattering linear RGBA */
-  fromVisibilityColors: (visibility, extinction, inscattering) => {
-    const k = koschmieder(visibility, KOSCHMIEDER_CONTRAST_THRESHOLD);
-    const E = Math.E;
-    return FogFalloff.atmospheric(
-      [0, 1, 2].map((i) => Math.pow(1 - extinction[i], E) * k * Math.pow(extinction[3], E)) as Vec3,
-      [0, 1, 2].map((i) => Math.pow(inscattering[i], E) * k * Math.pow(inscattering[3], E)) as Vec3,
-    );
-  },
-};
 
 const TONEMAPPING: Record<ToneMapping, number> = { acesFitted: 0, tonyMcMapface: 1, agx: 2 };
 
@@ -2336,28 +2283,7 @@ export class Lighting {
     u.environment.value.set(env ? env.intensity : 0, mips - 1, env ? 1 : 0);
     u.diffuseEnvironmentMap.value = env?.diffuse ?? null;
     u.specularEnvironmentMap.value = env?.specular ?? null;
-    const fog = this.fog;
-    if (fog) {
-      const fl = fog.falloff as AnyFogFalloff;
-      const be = {
-        linear: () => [fl.start, fl.end, 0],
-        exponential: () => [fl.density, 0, 0],
-        exponentialSquared: () => [fl.density, 0, 0],
-        atmospheric: () => fl.extinction,
-      }[fl.type]();
-      const bi = ({
-        linear: [0, 0, 0, 1],
-        exponential: [0, 0, 0, 2],
-        exponentialSquared: [0, 0, 0, 3],
-        atmospheric: [...(fl.inscattering ?? [0, 0, 0]), 4],
-      } as Record<FogFalloffValue['type'], Vec4>)[fl.type];
-      u.fogColor.value.set(...fog.color);
-      u.fogDirectionalLightColor.value.set(...(fog.directionalLightColor ?? [0, 0, 0, 0]));
-      u.fogBe.value.set(be[0], be[1], be[2], fog.directionalLightExponent ?? 8);
-      u.fogBi.value.set(...bi);
-    } else {
-      u.fogBi.value.set(0, 0, 0, 0);
-    }
+    writeDistanceFog(this.#values, this.fog);
     this.#block.write(this.#values, this.#localLights);
   }
 

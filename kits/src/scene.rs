@@ -43,6 +43,9 @@ impl Scene {
         let mut points = self.parts.iter().flat_map(|p| &p.mesh.positions).peekable();
         points.peek()?;
         Some(points.fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| {
+            #[cfg(test)]
+            crate::load::assembly_tests::BOUNDS_POSITIONS
+                .set(crate::load::assembly_tests::BOUNDS_POSITIONS.get() + 1);
             (lo.min(*p), hi.max(*p))
         }))
     }

@@ -238,6 +238,33 @@ Use the normal release benchmarks for timings and the runtime-complexity contrac
 for growth bounds. Shader strings in these modules execute on the GPU and require
 separate evidence.
 
+## WebGL distance fog
+
+The frame writes the active falloff directly into its existing fog uniforms.
+`distance-fog.test.js` checks mode changes, sun glow defaults, disabling fog and
+the visibility constructors' transmission at the visibility distance. The
+Chromium plane in `height-fog.test.js` compares the rendered pixel for each of
+the four falloffs with an analytically shaded reference. The targeted function
+trace reached all 11 definitions in `distance-fog.js` in tests and benchmarks.
+
+The `distance-fog-js` work check repeats four mode updates and one colored
+visibility conversion 1, 8 and 64 times. At 64 repetitions, inactive falloff
+field reads went from 192 to zero and alpha reads from 384 to 128. Each color's
+alpha power is now computed once and used for all three channels.
+
+Run `bun run build` then `node scripts/bench-distance-fog.ts` for the CPU timing.
+The table gives the fastest and slowest of three alternating run medians in
+nanoseconds per update on Node 24.16.0 and a Ryzen 7 5700X. The baseline uses
+the packing code from `f395a3b` extracted into the same callable function.
+Each run measures 11 batches of 100,000 updates after seven warm-up batches.
+The timing lease reported GNOME Control Center sharing the GPU.
+
+| CPU workload | Before (ns) | After (ns) |
+| --- | ---: | ---: |
+| Pack prebuilt fog settings, cycling all constructors and fog off | 172.76–179.13 | 19.85–20.98 |
+| Construct and pack, cycling all seven constructors | 286.96–299.52 | 85.89–87.02 |
+| Construct atmospheric coefficients from visibility and colors | 331.17–337.84 | 267.76–270.73 |
+
 ## WebGL batched shadow views
 
 `webgl-batch-shadow` draws a partial batch in Chromium, compares its pixels with the
@@ -317,6 +344,39 @@ Loading and GPU uploads finish before timing.
 | 32 | 2.38–2.65 | 1.70–1.72 |
 | 128 | 37.9–39.4 | 6.84–7.06 |
 | 512 | 618–645 | 29.6–30.9 |
+
+## Native kit model assembly
+
+`Loader::add_scene` gathers each part's bounds and the whole model's bounds while
+visiting its positions once. It preserves vertex order for both reductions. Empty
+models have zero bounds, including models made entirely of empty parts. An empty
+part retains the bounds sentinels used by the loader.
+
+`kit-model-assembly` counts position visits for the loader's bounds and instance
+creation for complete and partially consumed placements. It varies the number
+of four-vertex parts (1, 8, 32) independently of placements (1, 4, 16).
+Loading the 32-part fixture takes 128 bounds visits, down from 384. Constructing
+an iterator emits nothing. Taking one instance per placement emits one regardless
+of the part count. Consuming the full iterator emits one per part and placement.
+The integration test checks the part order, handles, transform and draw defaults.
+
+The release benchmark times `Loader::add_scene` on a real world, then emission
+into a preallocated vector for 128 placements. It drains the queue and removes
+the resources outside both timers. Each range gives the lowest and highest of
+three alternating run medians in microseconds (21 samples per median after
+six warm-ups), against `f395a3b`. The timing lease reported that GNOME Control
+Center shared the GPU.
+
+| Parts × vertices per part | Load before (µs) | Load after (µs) | Emit before (µs) | Emit after (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 × 64 | 17.46–18.28 | 17.57–18.01 | 1.34–1.36 | 1.43–1.45 |
+| 8 × 1,024 | 209.92–212.23 | 205.22–213.34 | 10.06–10.13 | 10.19–10.27 |
+| 32 × 4,096 | 2,097.57–2,123.67 | 2,023.52–2,032.64 | 40.29–40.48 | 40.41–40.53 |
+
+Loading the largest scene was faster in each round. The smaller load ranges
+overlap. The correctness and timing LLVM profiles both entered
+`Loader::add_scene` and `Model::instances`. Reproduce the timing with
+`bash scripts/gpu-timing.sh run -- cargo test --release --locked -p render-engine-kits --test model_assembly -- --ignored --nocapture`.
 
 ## Resident kit scene buffers
 
