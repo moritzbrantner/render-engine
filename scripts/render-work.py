@@ -34,7 +34,7 @@ else:
     with tempfile.TemporaryDirectory() as output:
         for command in [
             ["bash", "scripts/web-pipeline-work.sh"],
-            ["cargo", "test", "--locked", "--test", "work", "--test", "calibration_schedule", "--test", "particle_emitters", "--", "--test-threads=1"],
+            ["cargo", "test", "--locked", "--test", "work", "--test", "calibration_schedule", "--test", "day_cycle", "--test", "particle_emitters", "--", "--test-threads=1"],
             ["cargo", "test", "--locked", "--test", "shadow_controls", "emulated_shadow_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "grass::placement_work::native_placement_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "stagger::work_tests::cascade_work"],
@@ -50,6 +50,7 @@ else:
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "impostor::tests::parallax_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "render_scale::tests::quantization_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "layered::work::layered_work"],
+            ["bun", "test", "packages/three-lighting/day-cycle.test.js"],
             ["bun", "test", "packages/three-lighting/taa.test.js", "-t", "temporal matrix history copies"],
             ["bun", "test", "packages/three-lighting/sampling.test.js", "-t", "GLSL hex projection"],
             ["bun", "test", "packages/three-lighting/impostor.test.js", "-t", "prepares one frame"],

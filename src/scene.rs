@@ -381,17 +381,27 @@ impl Default for DayCycle {
     }
 }
 
+// Keep the clock and the moon's lag small before subtracting them or converting to radians.
+fn day_hours(hours: f32) -> f32 {
+    if hours.abs() <= 24.0 {
+        hours
+    } else {
+        hours % 24.0
+    }
+}
+
 impl DayCycle {
     /// Unit direction towards the sun at `hours` (any value; the path repeats every 24 h).
     pub fn to_sun(&self, hours: f32) -> Vec3 {
-        let angle = (hours - 6.0) / 12.0 * std::f32::consts::PI;
-        let noon = Vec3::new(0.0, self.noon_elevation.sin(), self.noon_elevation.cos());
-        Vec3::X * angle.cos() + noon * angle.sin()
+        let angle = (day_hours(hours) - 6.0) / 12.0 * std::f32::consts::PI;
+        let (s, c) = angle.sin_cos();
+        let (noon_sin, noon_cos) = self.noon_elevation.sin_cos();
+        Vec3::new(c, noon_sin * s, noon_cos * s)
     }
 
     /// Unit direction towards the moon at `hours`.
     pub fn to_moon(&self, hours: f32) -> Vec3 {
-        self.to_sun(hours - self.moon_lag_hours)
+        self.to_sun(day_hours(hours) - day_hours(self.moon_lag_hours))
     }
 
     /// The hour between noon and midnight at which the sun stands `elevation` radians above

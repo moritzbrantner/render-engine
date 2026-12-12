@@ -63,6 +63,85 @@ Use `bash scripts/web-showcase.sh chromium` to exercise those paths and time the
 production WASM frame loop. Function entry counts alone cannot establish branch
 coverage or a time bound for a shader helper.
 
+## Consumer frame measurements
+
+A function benchmark measures the work in its timer. To assess a change in a
+game, first check where the game calls the function, at what frequency and with
+which inputs. Compare the same consumer scene and inputs on both builds. A
+cache can move work into loading, invalidation or teardown and increase retained
+memory. Those changes need measurements in the affected phases. The day-cycle
+comparison below covers steady frames in the MMORPG's Ranger loader.
+
+## Sun and moon day cycle
+
+The game owns its clock. Native and three-lighting now reduce a clock outside
+one day before converting it to radians, and reduce the moon lag before
+subtracting it. Shared signed-hour cases check both directions against an orbit
+starting at midnight, including fractional and very large lags. The native
+implementation previously missed the direction tolerance after 1,024 days and
+three-lighting lost the lag on a clock of 2⁶⁰ hours. Both ports also check the
+afternoon inverse and its limits.
+
+`day-cycle-native` measures heap allocations for the two directions and an
+inverse query. `day-cycle-js` observes calls to sine, cosine and arcsine, and
+counts arguments larger than 3π. At 64 frames and 1,048,576 elapsed days the
+native path allocated nothing. JavaScript made 704 trig calls on both versions.
+Calls with large arguments fell from 256 to zero.
+
+Run `cargo test --release --locked --test day_cycle -- --ignored --nocapture`
+and, after `bun run build`, `node scripts/bench-day-cycle.ts`. Each timed query
+set evaluates the sun, moon and one changing elevation. The table gives ranges
+of three alternating run medians in ns per set against `1e6142d` on a Ryzen 7
+5700X and Node 24.16.0. Each median covers eleven batches of 65,536 query sets
+after seven warm-up batches.
+
+| Elapsed days | Native before | Native after | Node before | Node after |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 41.36–41.90 | 35.91–36.00 | 115.65–115.85 | 86.12–87.01 |
+| 1,024 | 44.83–45.02 | 46.17–46.23 | 148.69–152.06 | 151.87–152.02 |
+| 1,048,576 | 44.83–44.94 | 46.41–46.70 | 513.60–516.33 | 113.83–114.17 |
+
+### MMORPG lighting and rendered frames
+
+The MMORPG presentation clock already emits hours within a day. On consumer
+revision `760291c95`, the Outpost lighting workload `largestSceneLightReply`
+passes sun elevation to the game's real WASM lighting binding. In isolated
+web checkouts using each engine build, a 256-frame lap made 256 sun queries
+and the largest reply was 504 bytes on both. Across three alternating runs the
+median time per frame in this workload was 1.860–1.883 µs before and
+1.883–1.930 µs after. This measurement excludes drawing.
+
+To repeat the rendered comparison, build the MMORPG's `ranger-loader.html` in
+two separate checkouts with the same game sources, WASM and character bundles.
+Resolve the three-lighting dependency to the baseline and candidate builds
+respectively and serve the two production builds locally. Run:
+
+```sh
+bash scripts/gpu-timing.sh ab --rounds 3 \
+  --a 'node scripts/bench-mmorpg-ranger.mjs http://localhost:8001/ranger-loader.html' \
+  --b 'node scripts/bench-mmorpg-ranger.mjs http://localhost:8002/ranger-loader.html'
+```
+
+The driver runs the game's own frame callback at a fixed animation pose and
+waits for the character and equipment to appear. It measures 60 frames after
+20 warm-ups, reporting CPU submission and elapsed time through a one-pixel
+synchronous readback. A separate frame supplies draw calls and a pixel digest.
+The measurements exclude asset loading, RAF sleep and presentation.
+
+On an RTX 3060 Ti in Chromium (ANGLE Vulkan), all six runs drew the same
+320 × 216 image with 20 draws and identical RGBA bytes (SHA-256
+`f4bfeffec6870b4048846b9f10cfe3224aa425488177eaadd650b3fae5064426`). The table gives the range
+of each run's percentile across the three alternating rounds. The GPU lease
+reported GNOME Control Center sharing the device. These measurements do not
+establish an improvement in game frame time.
+
+| Ranger frame (ms) | Before | After |
+| --- | ---: | ---: |
+| CPU submission p50 | 0.6 | 0.7 |
+| CPU submission p95 | 0.8–0.9 | 0.9–1.1 |
+| Through readback p50 | 1.4 | 1.5 |
+| Through readback p95 | 1.5–1.6 | 1.6–1.7 |
+
 ## Native WGSL function coverage
 
 Capture a test and a benchmark separately from the repository root. Each command prints
