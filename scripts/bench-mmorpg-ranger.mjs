@@ -6,21 +6,38 @@ url.searchParams.set('time', '0.625');
 const browser = await chromium.launch({ args: ['--use-angle=vulkan', '--enable-features=Vulkan', '--ignore-gpu-blocklist'] });
 try {
   const page = await browser.newPage({ viewport: { width: 320, height: 240 } });
-  page.on('pageerror', error => console.error(error.message));
+  const pageFailure = new Promise((_, reject) => page.once('pageerror', reject));
+  await Promise.race([pageFailure, measure(page)]);
+} finally {
+  await browser.close();
+}
+
+async function measure(page) {
   // Take over the demo's self-scheduling frame callback once its posed Ranger has loaded.
   // Leave the browser event loop free while streaming the character and its equipment.
   await page.addInitScript(() => {
     const schedule = window.requestAnimationFrame.bind(window);
-    let running, drew;
+    let running, garmentFrame;
     const gl = WebGL2RenderingContext.prototype;
-    const draw = gl.drawElements;
+    const shaders = new WeakSet(), programs = new WeakSet();
+    const { shaderSource, attachShader, drawElements } = gl;
+    gl.shaderSource = function (shader, source) {
+      if (source.includes('uniform highp sampler2DArray normalMapTexture;') && source.includes('vGarmentLayer')) shaders.add(shader);
+      return shaderSource.call(this, shader, source);
+    };
+    gl.attachShader = function (program, shader) {
+      if (shaders.has(shader)) programs.add(program);
+      return attachShader.call(this, program, shader);
+    };
     gl.drawElements = function (...args) {
-      if (running) drew = running;
-      return draw.apply(this, args);
+      const result = drawElements.apply(this, args);
+      if (running && programs.has(this.getParameter(this.CURRENT_PROGRAM))) garmentFrame = running;
+      return result;
     };
     window.requestAnimationFrame = callback => {
-      if (running === callback && drew === callback && document.querySelector('#status')?.textContent?.startsWith('Default Ranger:')) {
-        gl.drawElements = draw;
+      if (running === callback && garmentFrame === callback && document.querySelector('#status')?.textContent?.startsWith('Default Ranger:')) {
+        Object.assign(gl, { shaderSource, attachShader, drawElements });
+        window.rangerGarmentPrograms = programs;
         window.rangerBenchmarkFrame = callback;
         return 0;
       }
@@ -35,7 +52,7 @@ try {
   try {
     await page.waitForFunction(() => window.rangerBenchmarkFrame !== undefined, null, { polling: 100, timeout: 60_000 });
   } catch (error) {
-    throw new Error('Ranger frame unavailable: ' + await page.locator('#status').textContent(), { cause: error });
+    throw new Error('Ranger garment draw unavailable: ' + await page.locator('#status').textContent(), { cause: error });
   }
   const result = await page.evaluate(async () => {
     const canvas = document.querySelector('#ranger');
@@ -68,15 +85,19 @@ try {
       }
     }
     // Count a separate frame so the interception and full-image read stay outside both timers.
-    let draws = 0;
+    let draws = 0, garmentDraws = 0;
     for (const name of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced']) {
       const draw = gl[name].bind(gl);
-      gl[name] = (...args) => { draws++; return draw(...args); };
+      gl[name] = (...args) => {
+        draws++;
+        if (window.rangerGarmentPrograms.has(gl.getParameter(gl.CURRENT_PROGRAM))) garmentDraws++;
+        return draw(...args);
+      };
     }
     window.rangerBenchmarkFrame(performance.now());
     const pixels = readImage();
     const colors = new Set(new Uint32Array(pixels.buffer)).size;
-    if (gl.getError() || !draws || colors < 20) throw new Error('Expected a rendered Ranger');
+    if (gl.getError() || !garmentDraws || colors < 20) throw new Error('Expected a drawn Ranger garment');
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', pixels));
     const hash = Array.from(digest, v => v.toString(16).padStart(2, '0')).join('');
     const percentiles = times => {
@@ -85,10 +106,8 @@ try {
     };
     const info = gl.getExtension('WEBGL_debug_renderer_info');
     return { gpu: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
-      isolated: crossOriginIsolated, width: canvas.width, height: canvas.height, draws, colors, hash,
+      isolated: crossOriginIsolated, width: canvas.width, height: canvas.height, draws, garmentDraws, colors, hash,
       submitMs: percentiles(cpu), completeMs: percentiles(complete) };
   });
   console.log(JSON.stringify(result));
-} finally {
-  await browser.close();
 }

@@ -108,11 +108,14 @@ revision `760291c95`, the Outpost lighting workload `largestSceneLightReply`
 passes sun elevation to the game's real WASM lighting binding. In isolated
 web checkouts using each engine build, a 256-frame lap made 256 sun queries
 and the largest reply was 504 bytes on both. Across three alternating runs the
-median time per frame in this workload was 1.860–1.883 µs before and
-1.883–1.930 µs after. This measurement excludes drawing.
+median time per frame in this workload was 1.858–1.964 µs on the baseline
+(`cc058ca`) and 1.845–1.912 µs with the day-cycle change. This measurement
+includes the game’s lighting calculation and excludes drawing.
 
 To repeat the rendered comparison, build the MMORPG's `ranger-loader.html` in
 two separate checkouts with the same game sources, WASM and character bundles.
+These runs used the wardrobe adapter from [MMORPG #1903](https://github.com/moenarch-games/mmorpg/pull/1903)
+on both sides. The older adapter fails to compile a streamed garment on the baseline renderer.
 Resolve the three-lighting dependency to the baseline and candidate builds
 respectively and serve the two production builds locally. Run:
 
@@ -122,25 +125,27 @@ bash scripts/gpu-timing.sh ab --rounds 3 \
   --b 'node scripts/bench-mmorpg-ranger.mjs http://localhost:8002/ranger-loader.html'
 ```
 
-The driver runs the game's own frame callback at a fixed animation pose and
-waits for the character and equipment to appear. It measures 60 frames after
-20 warm-ups, reporting CPU submission and elapsed time through a one-pixel
-synchronous readback. A separate frame supplies draw calls and a pixel digest.
-The measurements exclude asset loading, RAF sleep and presentation.
+The Ranger loader sets its lighting once at hour 15. It exercises shader
+compatibility and the resulting image. The Outpost workload above exercises
+changing the lighting every frame. The Ranger driver waits for an indexed
+draw with the garment normal-array program, then runs the game's frame callback
+at a fixed animation pose. After 20 warm-ups, it measures 60 frames from CPU
+submission through a one-pixel synchronous readback. A separate frame supplies
+draw counts and a pixel digest. Timings exclude loading and display presentation.
 
-On an RTX 3060 Ti in Chromium (ANGLE Vulkan), all six runs drew the same
-320 × 216 image with 20 draws and identical RGBA bytes (SHA-256
-`f4bfeffec6870b4048846b9f10cfe3224aa425488177eaadd650b3fae5064426`). The table gives the range
-of each run's percentile across the three alternating rounds. The GPU lease
-reported GNOME Control Center sharing the device. These measurements do not
-establish an improvement in game frame time.
+All six runs drew 34 calls, including six garment draws, on an RTX 3060 Ti
+in Chromium (ANGLE Vulkan). The 320 × 216 RGBA readbacks were byte-identical
+(SHA-256 `540cfaa62ee1337cd4154ac05ab523f76017c963b44821c61cbe07e297dabd7a`).
+The table gives the range across three alternating rounds. The GPU lease
+reported GNOME Control Center sharing the device. Run-to-run variation was
+large, and the measurements establish no game frame-time improvement.
 
 | Ranger frame (ms) | Before | After |
 | --- | ---: | ---: |
-| CPU submission p50 | 0.6 | 0.7 |
-| CPU submission p95 | 0.8–0.9 | 0.9–1.1 |
-| Through readback p50 | 1.4 | 1.5 |
-| Through readback p95 | 1.5–1.6 | 1.6–1.7 |
+| CPU submission p50 | 0.78–0.89 | 0.81–0.88 |
+| CPU submission p95 | 0.87–1.24 | 0.97–1.03 |
+| Through readback p50 | 1.53–2.33 | 1.58–3.58 |
+| Through readback p95 | 1.63–2.43 | 1.71–3.80 |
 
 ## Native WGSL function coverage
 
