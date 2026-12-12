@@ -117,14 +117,13 @@ impl Bloom {
     }
 
     fn threshold_buffer(&self, renderer: &Renderer) -> wgpu::Buffer {
-        use wgpu::util::DeviceExt;
-        renderer
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("bloom threshold"),
-                contents: bytemuck::bytes_of(&self.uniform().map(f32::to_le_bytes)),
-                usage: wgpu::BufferUsages::UNIFORM,
-            })
+        crate::upload::buffer(
+            &renderer.device,
+            &renderer.queue,
+            "bloom threshold",
+            bytemuck::bytes_of(&self.uniform().map(f32::to_le_bytes)),
+            wgpu::BufferUsages::UNIFORM,
+        )
     }
 
     /// Bevy's threshold precomputations: threshold, threshold − knee, 2 · knee, 0.25 / knee.
