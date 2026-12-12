@@ -242,7 +242,10 @@ const server = Bun.serve({
 // CI installs Chromium for this test; elsewhere it is skipped without one.
 let browser = null;
 try {
-  browser = await chromium.launch({ headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-gl=angle'] });
+  const args = process.env.LAYERED_FRAME_BENCH === '1'
+    ? ['--enable-gpu', '--ignore-gpu-blocklist', '--use-angle=vulkan', '--enable-features=Vulkan', '--use-vulkan=native']
+    : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-gl=angle'];
+  browser = await chromium.launch({ headless: true, args });
 } catch (error) {
   if (process.env.CI) throw error;
   console.warn(`layered.test.js skipped: no Playwright Chromium (${error.message.split('\n')[0]})`);
@@ -275,4 +278,117 @@ test.skipIf(!browser)('layered surfaces on WebGL 2', async () => {
     expect(t.away).toBeLessThan(t.flat - 5);
   }
   expect(r.detail).toBeGreaterThan(10);
+}, 180_000);
+
+test.skipIf(!browser)('GLSL layered texture reads follow retained layers and axes', async () => {
+  const cases = JSON.parse(readFileSync(resolve(root, 'tests/fixtures/layered/read-work.json'), 'utf8'));
+  const tab = await browser.newPage();
+  const errors = [];
+  tab.on('pageerror', e => errors.push(e.message));
+  tab.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  let results;
+  try {
+    await tab.goto(`http://127.0.0.1:${server.port}/`);
+    results = await tab.evaluate(async cases => {
+      const THREE = await import('three');
+      const { layeredShading, resolveLayered } = await import('/packages/three-lighting/dist/layered.js');
+      const renderer = new THREE.WebGLRenderer();
+      const target = new THREE.WebGLRenderTarget(64, 3);
+      renderer.setRenderTarget(target);
+      const geometry = new THREE.PlaneGeometry(2, 2);
+      const tex = rgba => {
+        const t = new THREE.DataTexture(new Uint8Array(rgba), 1, 1);
+        t.needsUpdate = true;
+        return t;
+      };
+      const colors = [32, 96, 160, 224].map(r => tex([r, r, r, 255]));
+      const normal = tex([230, 128, 204, 255]);
+      const split = layeredShading.indexOf('vec4 layerNormal(');
+      if (split < 0) throw new Error('missing layerNormal');
+      const shading = layeredShading.slice(0, split).replaceAll('textureGrad(', 'readColor(')
+        + layeredShading.slice(split).replaceAll('textureGrad(', 'readNormal(');
+      const rows = [];
+      for (const c of cases) {
+        const layers = c.layers.map((source, i) => ({
+          color: colors[source], normal: (c.normals & (1 << i)) ? normal : null, metresPerTile: 1,
+        }));
+        const surface = resolveLayered({ base: layers[0], projection: 'world', sharpness: 1, skipBelow: 0.05,
+          overlays: layers.slice(1).map((layer, i) => ({ layer, cover: { mask: ['r', 'g', 'b'][i] } })),
+        });
+        const material = new THREE.RawShaderMaterial({
+          glslVersion: THREE.GLSL3, defines: surface.defines,
+          uniforms: { ...surface.uniforms, mask: { value: new THREE.Vector4(...c.mask, 0) } },
+          vertexShader: `in vec3 position; uniform vec4 mask; out vec4 vSurfaceMask;
+            void main() { gl_Position = vec4(position,1); vSurfaceMask = mask; }`,
+          fragmentShader: `precision highp float; precision highp int;
+            struct MaterialSample { vec4 baseColor; vec3 emissive; float metallic; float perceptualRoughness;
+              float diffuseOcclusion; vec3 Nw; vec3 Nt; };
+            const vec4 baseColor = vec4(1), vColor = vec4(1);
+            const vec3 emissive = vec3(0); const float metallic = 0.0;
+            vec3 vNormal, vWorld; int colorsRead, normalsRead; out vec4 result;
+            vec4 readColor(sampler2D t,vec2 uv,vec2 dx,vec2 dy) { colorsRead++; return textureGrad(t,uv,dx,dy); }
+            vec4 readNormal(sampler2D t,vec2 uv,vec2 dx,vec2 dy) { normalsRead++; return textureGrad(t,uv,dx,dy); }
+            ${shading}
+            void main() {
+              vNormal = vec3[3](vec3(1,.01,.02),vec3(1,1,.01),vec3(1))[int(gl_FragCoord.y)];
+              vWorld = vec3(gl_FragCoord.xy,0.3); colorsRead = 0; normalsRead = 0;
+              MaterialSample m = layeredSample();
+              result = vec4(float(colorsRead)/255.0,float(normalsRead)/255.0,m.baseColor.r,m.Nt.z);
+            }`,
+        });
+        const scene = new THREE.Scene();
+        scene.add(new THREE.Mesh(geometry, material));
+        renderer.render(scene, new THREE.Camera());
+        const bytes = new Uint8Array(64 * 3 * 4);
+        renderer.readRenderTargetPixels(target, 0, 0, 64, 3, bytes);
+        rows.push(Array.from(bytes));
+        material.dispose();
+      }
+      for (const resource of [...colors, normal, geometry, target, renderer]) resource.dispose();
+      return rows;
+    }, cases);
+  } finally {
+    await tab.close();
+  }
+  expect(errors).toEqual([]);
+  const samples = [];
+  for (const axes of [1, 2, 3]) {
+    for (const fragments of [1, 8, 64]) {
+      const metrics = { color_reads: 0, normal_reads: 0 };
+      for (const [i, c] of cases.entries()) {
+        const [colors, normals, red, z] = c.expected;
+        for (let x = 0; x < fragments; x++) {
+          const index = 4 * (64 * (axes - 1) + x);
+          const [cr, nr, r, nz] = results[i].slice(index, index + 4);
+          expect([cr, nr], c.name).toEqual([colors * axes, normals * axes]);
+          expect(Math.abs(r - red), c.name).toBeLessThanOrEqual(1);
+          expect(Math.abs(nz - z), c.name).toBeLessThanOrEqual(1);
+          metrics.color_reads += cr;
+          metrics.normal_reads += nr;
+        }
+      }
+      samples.push({ dimensions: { axes, fragments }, metrics });
+    }
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'layered-reads-glsl.jsonl'), samples.map(s => JSON.stringify(s)).join('\n'));
+  }
+}, 180_000);
+
+test.skipIf(!browser || process.env.LAYERED_FRAME_BENCH !== '1')('time layered shader frames', async () => {
+  const tab = await browser.newPage();
+  const errors = [];
+  tab.on('pageerror', e => errors.push(e.message));
+  tab.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  try {
+    await tab.goto(`http://127.0.0.1:${server.port}/`);
+    const result = await tab.evaluate(async () => {
+      const { timeLayeredFrames } = await import('/packages/three-lighting/fixtures/time-layered.js');
+      return timeLayeredFrames();
+    });
+    expect(errors).toEqual([]);
+    console.log(JSON.stringify(result));
+  } finally {
+    await tab.close();
+  }
 }, 180_000);
