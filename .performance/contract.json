@@ -107,6 +107,21 @@
       ]
     },
     {
+      "id": "webgl-cascade-splits",
+      "description": "Count split powers on the first frame, on steady frames and after the shadow configuration changes.",
+      "dimensions": {"cascades": {}, "frames": {}},
+      "scalePoints": [
+        {"cascades": 2, "frames": 1}, {"cascades": 2, "frames": 8}, {"cascades": 2, "frames": 64},
+        {"cascades": 3, "frames": 1}, {"cascades": 3, "frames": 8}, {"cascades": 3, "frames": 64},
+        {"cascades": 4, "frames": 1}, {"cascades": 4, "frames": 8}, {"cascades": 4, "frames": 64}
+      ],
+      "metrics": [
+        {"name": "cold_split_powers", "unit": "powers", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "linear"}]},
+        {"name": "changed_split_powers", "unit": "powers", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "linear"}]},
+        {"name": "steady_split_powers", "unit": "powers", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "sun-cascade-update",
       "description": "Fit or reuse the sun's shadow cascades during frame preparation.",
       "dimensions": {"cascades": {}},

@@ -329,6 +329,13 @@ before each frame, so its blended scene can skip the copy. The corresponding
 work bounds are `webgl-taa-snapshot`, `webgl-particle-shading` and
 `layered-reads-glsl` in the performance contract.
 
+At `64edf16`, 36 test files and 14 benchmark workloads traced 721 definitions
+in 29 modules. Of these, 451 ran in both groups, 246 only in tests, three only
+in benchmarks and 21 in neither. Rejoining all 50 workload logs reproduced the
+CSV. The public single-cascade constructor and camera fit query were among the
+21 missing entries. The focused cascade capture below exercises both. The
+full-run counts describe the baseline before that addition.
+
 A function may run during setup. Inspect the test's assertions and the benchmark's
 timed interval before attributing correctness or performance coverage to a row.
 Use the normal release benchmarks for timings and the runtime-complexity contract
@@ -1268,6 +1275,32 @@ to time the update with the unit tests' allocation and range counters linked.
 times the public fit and containment check with the normal allocator. Both CPU benchmarks
 use 11 batches of 8,192 calls. The GPU image comparisons exercise the renderer through
 `shadow_controls` and the Bevy oracle's `sun_shadows` and `sun_cascades` scenes.
+
+The WebGL renderer also reuses its split distances while its shadow settings,
+map size, intervals and scene remain the same. Each frame still checks the
+camera, sun direction and staggered redraw schedule. Previews fit fresh ranges
+and leave the retained maps alone. Tests cover a single shadow map, the public
+`Lighting.cascades` camera query, in-place settings changes, previews and
+reset. A focused function trace reached all 22 definitions in `cascades.js` in
+both the tests and the benchmark.
+
+`webgl-cascade-splits` counts powers evaluated to compute the split distances.
+For four cascades the first fit used five powers, and changing the maximum
+distance used five more. Across 64 steady frames this fell from 320 to zero.
+Build three-lighting and run `node scripts/bench-cascades.mjs` to time the
+moving camera with one, three and four maps. With three maps at intervals
+`[1, 2, 2]`, median CPU time per steady update across three alternating runs
+was 5.83–6.11 µs before and 4.64–5.70 µs after. When the maximum distance
+changed every frame it was 6.39–6.47 and 5.55–5.82 µs, respectively.
+
+The MMORPG Ranger loader at game revision `760291c95`, with the wardrobe fix
+from [MMORPG #1903](https://github.com/moenarch-games/mmorpg/pull/1903) on
+both sides, exercised three 2,048-pixel maps at intervals `[1, 2, 2]`. On an
+RTX 3060 Ti, all six Chromium runs drew 34 calls, including six garment draws,
+and produced identical RGBA bytes at the fixed pose. Frame medians through
+synchronous readback ranged from 1.60–2.40 ms before and 1.57–3.15 ms after.
+GNOME Control Center shared the GPU. These runs establish image equality at
+this pose and leave the effect on whole-frame time unresolved.
 
 ## Native function inventory
 
