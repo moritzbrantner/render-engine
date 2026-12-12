@@ -740,3 +740,6 @@ fn gpu_draws_with_ssao_taa_and_detail() {
         }
     }
 }
+
+#[path = "layered_surface/timing.rs"]
+mod timing;

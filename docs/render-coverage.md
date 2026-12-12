@@ -425,6 +425,36 @@ The median of 101 opaque passes on an RTX 3060 Ti was 0.0676/0.0553 ms at 64²,
 lease detected another GPU client. These measurements include the masked depth prepass
 where the renderer uses it.
 
+### Native layered material preparation and blending
+
+`native-layer-blend` exercises base-only materials, a single overlay in the third slot,
+and all three overlays at 8, 64 and 512 samples. Each active cover in the work test
+uses a threshold, slope and aspect. Each sample evaluates zero, one or three covers
+and zero, three or nine smoothsteps, respectively. Uniform packing and reference
+blending allocate nothing. Preparing and updating the materials now borrows the
+layer descriptors. The previous implementation requested 57, 393 and 3,081 owned
+layer lists across those three workloads. A separate test checks the public layer
+list and packed texture aliases across 64 combinations of holes, repeated layers
+and layers that share a colour texture but have different normals.
+
+Three alternating release runs against `5777708` on a Ryzen 7 5700X measured the
+following ranges of median CPU time. Each run used 15 batches after two warm-ups.
+The public update alternates base roughness on resident materials, checks that
+each call rewrites the uniform without rebuilding the material, and drains the
+queue outside the timer. The RTX 3060 Ti shared the desktop settings application.
+
+| Layout | Pack uniform before (ns) | After (ns) | Update material before (ns) | After (ns) |
+| --- | ---: | ---: | ---: | ---: |
+| Base only | 39.88–41.75 | 31.32–31.44 | 1,685.29–1,729.29 | 1,673.41–1,678.61 |
+| Third overlay only | 55.28–55.71 | 36.79–37.11 | 1,691.06–1,724.07 | 1,684.38–1,696.36 |
+| Three overlays | 85.18–85.45 | 57.65–57.90 | 1,749.18–1,802.34 | 1,698.77–1,710.57 |
+
+Run `cargo test --release --locked -p render-engine --lib time_layer_preparation -- --ignored --nocapture`
+for construction and uniform packing. Run `cargo test --release --locked --test layered_surface time_layer_ -- --ignored --test-threads=1 --nocapture`
+for layer enumeration, public material updates and per-sample blend timing. The blend
+uses the limestone test masks and all configurations produced identical colour
+checksums before and after the preparation change.
+
 ### Material texture uploads and region updates
 
 `texture-region` writes 1, 16 and 64 RGBA8 texels on already bound atlases from

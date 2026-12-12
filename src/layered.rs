@@ -191,6 +191,8 @@ impl LayerShares {
 
 /// WGSL's `smoothstep`.
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    #[cfg(test)]
+    work::SMOOTHSTEPS.set(work::SMOOTHSTEPS.get() + 1);
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -236,14 +238,26 @@ impl LayeredSurface {
 
     /// The layers in [`LayerShares::shares`]' order.
     pub fn layers(&self) -> [Option<SurfaceLayer>; 4] {
+        #[cfg(test)]
+        work::OWNED_LISTS.set(work::OWNED_LISTS.get() + 1);
         let [a, b, c] = self.overlays.map(|o| o.map(|o| o.layer));
         [Some(self.base), a, b, c]
+    }
+
+    pub(crate) fn layer_refs(&self) -> [Option<&SurfaceLayer>; 4] {
+        let [a, b, c] = self
+            .overlays
+            .each_ref()
+            .map(|o| o.as_ref().map(|o| &o.layer));
+        [Some(&self.base), a, b, c]
     }
 }
 
 impl Cover {
     /// Its weight in [0, 1] (`lit.wgsl`'s `layer_cover`).
     pub fn weight(&self, mask: Vec4, normal: Vec3) -> f32 {
+        #[cfg(test)]
+        work::COVERS.set(work::COVERS.get() + 1);
         let mut w = self.mask.map_or(1.0, |c| channel(mask, c));
         if let Some(t) = self.threshold {
             w = smoothstep(t.start, t.start + t.width.max(1e-3), w);
@@ -300,7 +314,7 @@ pub(crate) fn uniform(l: &LayeredSurface, normal_slot_free: bool) -> LayeredUnif
     if l.masks == LayerMasks::Texture {
         mode |= MASK_TEXTURE;
     }
-    let layers = l.layers();
+    let layers = l.layer_refs();
     for (k, layer) in layers.iter().enumerate() {
         let Some(layer) = layer else { continue };
         let has_normal = layer.normal.is_some() && (k < 3 || normal_slot_free);
@@ -376,3 +390,6 @@ pub(crate) struct LayeredUniform {
     pub cavity: Vec4,
     pub projection: Vec4,
 }
+
+#[cfg(test)]
+mod work;
