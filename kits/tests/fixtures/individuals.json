@@ -1,0 +1,5 @@
+{
+  "keys": ["oak-10", "oak-2", "oak-01", "oak-0", "oak-1", "oak", "oak-002", "oak-", "oak-+3", "oak-3a", "oak-３", "oak-2-extra", "oak.2", "oak-4294967295", "oak-4294967296", "oak-2-4", "pine-2", "oak-01"],
+  "native": ["oak-0", "oak", "oak-01", "oak-1", "oak-002", "oak-2", "oak-10", "oak-4294967295"],
+  "js": ["oak-0", "oak", "oak-01", "oak-1", "oak-002", "oak-2", "oak-10", "oak-4294967295", "oak-4294967296"]
+}

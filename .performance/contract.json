@@ -894,6 +894,33 @@
       ]
     },
     {
+      "id": "kit-individuals-native",
+      "description": "Count keys delivered for suffix inspection after seeking the numeric range of one kit species.",
+      "dimensions": {"unrelated": {}, "matches": {}},
+      "scalePoints": [
+        {"unrelated": 16, "matches": 1}, {"unrelated": 16, "matches": 8}, {"unrelated": 16, "matches": 32},
+        {"unrelated": 256, "matches": 1}, {"unrelated": 256, "matches": 8}, {"unrelated": 256, "matches": 32},
+        {"unrelated": 4096, "matches": 1}, {"unrelated": 4096, "matches": 8}, {"unrelated": 4096, "matches": 32}
+      ],
+      "metrics": [
+        {"name": "keys_yielded", "unit": "keys", "signal": "operation-count", "budget": {"max": 32}, "growth": [{"dimension": "unrelated", "bound": "constant"}, {"dimension": "matches", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "kit-individuals-js",
+      "description": "Count the lengths of arrays sorted when selecting one species from a mutable kit manifest.",
+      "dimensions": {"unrelated": {}, "matches": {}},
+      "scalePoints": [
+        {"unrelated": 16, "matches": 1}, {"unrelated": 16, "matches": 8}, {"unrelated": 16, "matches": 32},
+        {"unrelated": 256, "matches": 1}, {"unrelated": 256, "matches": 8}, {"unrelated": 256, "matches": 32},
+        {"unrelated": 4096, "matches": 1}, {"unrelated": 4096, "matches": 8}, {"unrelated": 4096, "matches": 32}
+      ],
+      "metrics": [
+        {"name": "keys_yielded", "unit": "keys", "signal": "operation-count", "budget": {"max": 4128}, "growth": [{"dimension": "unrelated", "bound": "linear"}, {"dimension": "matches", "bound": "linear"}]},
+        {"name": "sorted_keys", "unit": "keys", "signal": "operation-count", "budget": {"max": 32}, "growth": [{"dimension": "unrelated", "bound": "constant"}, {"dimension": "matches", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "kit-species-native",
       "description": "Group the kit manifest's models by species through the native kit reader.",
       "dimensions": {"models": {}, "entries": {}},
