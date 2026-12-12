@@ -576,8 +576,10 @@ kept zero holes and all six saved images matched the baseline byte for byte.
 Across three alternating runs on an RTX 3060 Ti, CPU frame p50 was
 1.647–1.988 ms before and 1.561–1.564 ms after. GPU p50 was 0.601–0.608 ms
 before and 0.607–0.608 ms after. The lease reported a desktop process.
-The table copy savings above apply specifically when a larger replacement
-can reuse the vacated tail.
+A separate replay fixed warm-up at 180 frames on each build and used the
+corrected byte counter on both. All 450 per-frame upload totals matched
+(10,069,888 bytes in total). The measured copy savings apply to the larger
+replacement in the work check; this route had identical upload traffic.
 
 ### Compact vertices on the valley
 
