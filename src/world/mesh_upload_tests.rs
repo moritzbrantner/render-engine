@@ -124,9 +124,6 @@ fn time_mesh_replacement() {
     }
 }
 
-#[path = "../../tests/work/evidence.rs"]
-mod evidence;
-
 thread_local! {
     pub(super) static STREAM_PACKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -160,7 +157,7 @@ fn upload_work_tracks_vertices_and_active_joints() {
                 heap.bytes_total <= 1024 + active as u64 * 128,
                 "{vertices} vertices, {active} joints: {heap:?}"
             );
-            evidence::record(
+            crate::work_evidence::record(
                 "mesh-upload-preparation",
                 serde_json::json!({"vertices": vertices, "active_joints": active}),
                 serde_json::json!({"joint_heap_bytes":heap.bytes_total, "add_packs":added, "rewrite_packs":rewritten, "replace_packs":replaced}),
