@@ -130,6 +130,13 @@ const page = String.raw`<!doctype html>
       m.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0.1, 0, 0));
       m.instanceMatrix.needsUpdate = true;
     });
+    motion('batch', (s) => {
+      const g = plane();
+      const mesh = new THREE.BatchedMesh(1, g.attributes.position.count, g.index.count, material);
+      const id = mesh.addInstance(mesh.addGeometry(g));
+      s.add(mesh);
+      return { mesh, id };
+    }, ({ mesh, id }) => mesh.setMatrixAt(id, new THREE.Matrix4().makeTranslation(0.1, 0, 0)));
     motion('bone', (s) => {
       const g = plane();
       const n = g.attributes.position.count;
@@ -222,7 +229,7 @@ test.skipIf(!browser)('motion vectors, convergence and an unchanged frame withou
   expect(r.error).toBe(0);
   // Bevy's (clip − previous clip) · (0.5, −0.5) for a 0.1 m move across a plane 5 m away: the
   // camera's moves the scene left, an object's right; nothing moves the frame after.
-  for (const [name, sign] of [['camera', -1], ['mesh', 1], ['instance', 1], ['bone', 1]]) {
+  for (const [name, sign] of [['camera', -1], ['mesh', 1], ['instance', 1], ['batch', 1], ['bone', 1]]) {
     const m = r.motion[name];
     const want = (sign * 0.1 * m.p00) / 5 / 2;
     expect(m.moved[0]).toBeCloseTo(want, 3);
