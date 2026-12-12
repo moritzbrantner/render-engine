@@ -278,17 +278,26 @@ export const GrassView: Readonly<{
   LOW: Object.freeze({ distance: 60, near: 6, density: 0.45, lodDistance: 10, maxBlades: 120_000, scatterDensity: 0.45, maxScatter: 8_192 }),
 });
 
-const lerp3 = (a: readonly number[], b: readonly number[], t: number) => a.map((v, i) => v + (b[i] - v) * t);
-
 /**
  * The colour the ground under dense grass of `species` should have, so the grass hands over to
  * the terrain beyond the view's distance without a line (render-engine
  * `GrassSpecies::ground_color`).
  */
 export function grassGroundColor(species: Partial<GrassSpeciesParams>): [number, number, number] {
-  const s = resolveSpecies(species);
-  const green = lerp3(s.rootColor, s.tipColor, 0.72).map((v) => v * (1 - 0.25 * s.rootOcclusion));
-  return lerp3(green, s.dryColor.map((v) => v * 0.9), s.dryness * 0.5) as [number, number, number];
+  const {
+    rootColor = GrassSpecies.MEADOW.rootColor,
+    tipColor = GrassSpecies.MEADOW.tipColor,
+    dryColor = GrassSpecies.MEADOW.dryColor,
+    rootOcclusion = GrassSpecies.MEADOW.rootOcclusion,
+    dryness = GrassSpecies.MEADOW.dryness,
+  } = species;
+  const light = 1 - 0.25 * rootOcclusion;
+  const dry = dryness * 0.5;
+  const channel = (i: 0 | 1 | 2): number => {
+    const green = (rootColor[i] + (tipColor[i] - rootColor[i]) * 0.72) * light;
+    return green + (dryColor[i] * 0.9 - green) * dry;
+  };
+  return [channel(0), channel(1), channel(2)];
 }
 
 /** A species with its defaults (MEADOW's) filled in. */
