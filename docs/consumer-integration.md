@@ -1597,10 +1597,11 @@ uses it beside the world (an emitter's, until emitters are mirrored).
 **Not yet, and the gaps.** The mirror is the first of a series (#551): grass (`set_grass_species`,
 `set_grass_scatter`, `add_grass_tile`) and particle emitters (`add_emitter`) panic on a mirrored
 world until their slices land (three-lighting's `GrassField` and `ParticleEmitter` already draw
-them on WebGL 2); then the viewport's settings (`Viewport::set_wind`, `set_grass`, quality
-profiles). Where WebGPU does what WebGL 2 cannot,
-three-lighting keeps its fallback ([WebGL 2 fallback](webgl2-fallback.md)): lights per fragment,
-no water reflections, underwater view, bloom or SSAO, CPU culling. Also:
+them on WebGL 2); then the viewport's settings (wind, water effects, cloud shadows, height fog,
+the quality profile's lighting options), which a page still sets on `Lighting` itself. Where
+WebGPU does what WebGL 2 cannot, three-lighting keeps its fallback ([WebGL 2
+fallback](webgl2-fallback.md)): lights per fragment, no water reflections, underwater view, bloom
+or SSAO, CPU culling. Also:
 
 - Tint and fade do not apply to skinned instances (a `SkinnedMesh` has no instance attributes),
   and a skinned instance is never culled (its pose may leave its bind pose's sphere).
