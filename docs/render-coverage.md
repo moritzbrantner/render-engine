@@ -612,6 +612,13 @@ LLVM exports reproduced all four counts. The benchmark-only definition was
 compile-time vertex layout helper. Use the revision in each new capture to compare
 results as those paths change.
 
+A second complete capture used the renderer and kit sources from `f77ee9f` (audit
+checkout `0338ed9`). Its 53 test binaries and 32 timing workloads reached 820 of
+1,133 definitions in both groups, 271 in tests alone and one in benchmarks alone.
+The other 41 had zero counts in both. The tests and first 24 benchmark workloads ran
+on lavapipe. The final eight workloads, from the grass field through retained
+instances, ran on the hardware adapter.
+
 To join additional LLVM exports from the same checkout and revision, pass them to
 `scripts/native-function-coverage.py --rustdoc <rustdoc JSON files> --tests <test exports> --benchmarks <benchmark exports>`.
 It writes the CSV to standard output and counts each pair of coverage states on
