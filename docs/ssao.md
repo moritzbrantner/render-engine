@@ -145,7 +145,8 @@ the viewport targets starts a fresh history. [MMORPG native frame](https://githu
 handles after preparing 4, 16 and 64 updates per depth mode. At 64 the baseline replaced 96
 output views and 288 texture bind groups across both modes. The revised path replaced zero of
 either. The 32 actual quality changes still selected the corresponding pipelines. The
-moving-camera test compares every edited frame to a reference warmed at its new settings.
+moving-camera test compares every edited frame to a reference warmed at its new settings,
+including when a camera prepared in between never draws.
 
 Five alternating release runs against `8416c74` on an RTX 3060 Ti gave the following ranges.
 `time_ssao_updates` measures the public setter and getter in isolation. Each rendered benchmark

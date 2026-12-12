@@ -540,6 +540,10 @@ fn edited_look_uses_the_same_depth_as_a_warmed_reference() {
             let mut reference = Viewport::new(r, SIZE.0, SIZE.1);
             reference.set_ambient_occlusion(r, Some(settings)).unwrap();
             render(&f, &mut reference, last);
+            // Preparing a camera that never draws must not make it the source of the depth.
+            let mut skipped = still.clone();
+            skipped.camera.eye.x += 3.0;
+            r.prepare(&mut viewport, &f.world, &skipped, &f.instances);
             // Several menu/look edits can arrive before the next prepared frame.
             viewport
                 .set_ambient_occlusion(

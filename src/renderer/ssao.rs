@@ -763,7 +763,9 @@ pub(super) struct SsaoTargets {
     ssao_pipeline: wgpu::ComputePipeline,
     /// [`AmbientOcclusionDepth::MainPass`]: the camera of the frame whose main-pass depth the
     /// next frame's passes read.
-    previous_camera: Option<(Mat4, Mat4)>,
+    depth_camera: Option<(Mat4, Mat4)>,
+    /// Becomes the depth camera only if the consumer encodes this prepared frame.
+    prepared_camera: Option<(Mat4, Mat4)>,
     /// The camera the AO texture of the prepared frame is computed for, `None` when the frame
     /// has none (the first frame from the main pass's depth).
     pub(super) ao_clip_from_world: Option<Mat4>,
@@ -940,7 +942,8 @@ impl SsaoTargets {
             ssao_group,
             denoise_group,
             ssao_pipeline: p.ssao_pipeline(device, settings.quality, main_pass.is_some()),
-            previous_camera: None,
+            depth_camera: None,
+            prepared_camera: None,
             ao_clip_from_world: None,
             memory,
         }
@@ -1010,6 +1013,7 @@ impl SsaoTargets {
         renderer: &Renderer,
         clip_from_view: Mat4,
         view_from_world: Mat4,
+        last_frame_encoded: bool,
     ) {
         if let Some((settings, pipeline)) = self.pending.take() {
             self.settings = settings;
@@ -1021,8 +1025,11 @@ impl SsaoTargets {
         let camera = if self.prepass.is_some() {
             Some((clip_from_view, view_from_world))
         } else {
-            self.previous_camera
-                .replace((clip_from_view, view_from_world))
+            if last_frame_encoded {
+                self.depth_camera = self.prepared_camera;
+            }
+            self.prepared_camera = Some((clip_from_view, view_from_world));
+            self.depth_camera
         };
         self.ao_clip_from_world = camera.map(|(clip_from_view, view_from_world)| {
             let uniform = ViewUniform {
