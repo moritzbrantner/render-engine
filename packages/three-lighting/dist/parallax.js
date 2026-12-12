@@ -71,13 +71,15 @@ export function parallaxHit(depth, depthScale, maxLayerCount, method, maxSteps, 
     if (maxLayerCount < 1)
         return [uv[0], uv[1], 0];
     let [u, v] = uv;
+    let texture = depth([u, v]);
+    if (texture === 0)
+        return [u, v, 0];
     const steepness = Math.abs(vt[2]);
     const layerCount = maxLayerCount + (1 - maxLayerCount) * steepness;
     const layerDepth = 1 / layerCount;
     let du = (depthScale * layerDepth * vt[0]) / steepness;
     let dv = (-depthScale * layerDepth * vt[1]) / steepness;
     let current = 0;
-    let texture = depth([u, v]);
     for (let i = 0; texture > current && i <= Math.trunc(layerCount); i++) {
         current += layerDepth;
         u += du;
@@ -145,17 +147,19 @@ float sampleDepthMap(vec2 uv) {
 
 // Bevy parallaxed_uv; Vt from the camera towards the fragment, in the tangent frame. Beyond Bevy,
 // z is the depth the ray met the depth map at (#382).
+// parallax-hit-begin
 vec3 parallaxedUv(float depthScale, float maxLayerCount, vec2 originalUv, vec3 Vt) {
     if (maxLayerCount < 1.0) {
         return vec3(originalUv, 0.0);
     }
+    float textureDepth = sampleDepthMap(originalUv);
+    if (textureDepth == 0.0) return vec3(originalUv, 0.0);
     vec2 uv = originalUv;
     float viewSteepness = abs(Vt.z);
     float layerCount = mix(maxLayerCount, 1.0, viewSteepness);
     float layerDepth = 1.0 / layerCount;
     vec2 deltaUv = depthScale * layerDepth * Vt.xy * vec2(1.0, -1.0) / viewSteepness;
     float currentLayerDepth = 0.0;
-    float textureDepth = sampleDepthMap(uv);
     for (int i = 0; textureDepth > currentLayerDepth && i <= int(layerCount); i++) {
         currentLayerDepth += layerDepth;
         uv += deltaUv;
@@ -188,6 +192,8 @@ vec3 parallaxedUv(float depthScale, float maxLayerCount, vec2 originalUv, vec3 V
     return vec3(mix(uv, previousUv, weight), currentLayerDepth - weight * layerDepth);
 #endif
 }
+
+// parallax-hit-end
 
 void litParallax() {
     vec2 uv0 = litVertexUv();
