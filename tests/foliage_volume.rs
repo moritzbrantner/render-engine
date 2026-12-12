@@ -53,6 +53,67 @@ fn reference_geometry() {
     assert_eq!(fit.radii, Vec3::new(1.0, 2.0, 3.0));
 }
 
+#[test]
+fn diagonal_light_and_flat_axes_follow_the_unit_sphere() {
+    let v = FoliageVolume::crown(Vec3::ZERO, Vec3::new(2.0, 4.0, 0.5));
+    let local = Vec3::new(1.2, 3.2, 0.0);
+    assert!(
+        v.gradient(local)
+            .abs_diff_eq(Vec3::new(0.3, 0.2, 0.0), 1e-6)
+    );
+    assert!(v.depth(local) < 1e-6);
+    assert!((v.light_path(local, -local) - 2.0).abs() < 1e-6);
+    assert_eq!(v.light_path(local, Vec3::ZERO), 0.0);
+
+    let flat = FoliageVolume::crown(Vec3::ZERO, Vec3::new(0.0, -2.0, 2.0));
+    let point = Vec3::new(0.0005, -0.0005, 0.0);
+    let half_chord = std::f32::consts::FRAC_1_SQRT_2;
+    assert!(
+        flat.gradient(point)
+            .abs_diff_eq(Vec3::new(500.0, -500.0, 0.0), 1e-4)
+    );
+    assert!((flat.depth(point) - (1.0 - half_chord)).abs() < 1e-6);
+    assert!((flat.light_path(point, Vec3::Z * 3.0) - half_chord).abs() < 1e-6);
+}
+
+#[test]
+#[ignore = "release CPU benchmark"]
+fn time_crown_queries() {
+    use std::{hint::black_box, time::Instant};
+
+    let crown = FoliageVolume::from_bounds(Vec3::new(-3.5, 3.5, -3.55), Vec3::new(3.5, 9.5, 3.95));
+    let points: Vec<_> = (0..256)
+        .map(|i| {
+            crown.centre
+                + Vec3::new(
+                    ((i % 16) as f32 - 8.0) * 0.6,
+                    ((i / 16) as f32 - 8.0) * 0.55,
+                    ((i % 5) as f32 - 2.0) * 0.8,
+                )
+        })
+        .collect();
+    let mut samples = Vec::new();
+    for trial in 0..18 {
+        let start = Instant::now();
+        let mut sum = 0.0;
+        for i in 0..32768 {
+            let p = black_box(points[i % points.len()]);
+            sum += crown.gradient(p).element_sum()
+                + crown.depth(p)
+                + crown.interior(p)
+                + crown.share((i % 64) as f32, p)
+                + crown.light_path(p, Vec3::new(1.0, 2.0, -1.0));
+        }
+        let ns = start.elapsed().as_secs_f64() * 1e9 / 32768.0;
+        assert!(black_box(sum).is_finite() && sum > 0.0);
+        if trial >= 7 {
+            samples.push(ns);
+        }
+    }
+    samples.sort_by(f64::total_cmp);
+    println!("Crown geometry: {:.2} ns per query set", samples[5]);
+}
+
 /// A card `2 h` m wide facing +z at `at` (mesh frame), its normals towards the camera.
 fn card_of(at: Vec3, h: f32) -> MeshData {
     MeshData {
