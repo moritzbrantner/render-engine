@@ -594,6 +594,32 @@
       ]
     },
     {
+      "id": "grass-tile-release",
+      "description": "Release a tile bridging the first two free runs, truncate the tail and coalesce an interior hole in fragmented tile storage.",
+      "dimensions": {"free_runs": {}},
+      "scalePoints": [{"free_runs": 8}, {"free_runs": 64}, {"free_runs": 512}],
+      "metrics": [
+        {"name": "front_search_probes", "unit": "comparisons", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "tail_search_probes", "unit": "comparisons", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "middle_search_probes", "unit": "comparisons", "signal": "operation-count", "growth": [{"dimension": "free_runs", "bound": "logarithmic"}]},
+        {"name": "displaced_runs", "unit": "runs", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "merge_allocations", "unit": "allocations", "signal": "operation-count", "budget": {"max": 0}}
+      ]
+    },
+    {
+      "id": "grass-storage-memory",
+      "description": "Query grass GPU capacity at peak residency, after reusing fragmented slots and after streaming out all tiles.",
+      "dimensions": {"tile_slots": {}},
+      "scalePoints": [{"tile_slots": 8}, {"tile_slots": 64}, {"tile_slots": 512}],
+      "metrics": [
+        {"name": "tile_buffer_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "tile_slots", "bound": "linear"}]},
+        {"name": "scatter_tile_buffer_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "tile_slots", "bound": "linear"}]},
+        {"name": "reuse_delta", "unit": "bytes", "signal": "memory", "budget": {"max": 0}},
+        {"name": "empty_delta", "unit": "bytes", "signal": "memory", "budget": {"max": 0}},
+        {"name": "query_allocations", "unit": "allocations", "signal": "operation-count", "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "scatter-draws",
       "description": "Prepare visible scatter before and after camera, material, mesh and capacity changes.",
       "dimensions": {"lists": {}},
