@@ -1029,6 +1029,17 @@
       ]
     },
     {
+      "id": "viewport-ssao-updates",
+      "description": "Change radius, thickness and quality and reapply held settings in both SSAO depth modes. Compare GPU handles after preparation.",
+      "dimensions": {"updates": {}},
+      "scalePoints": [{"updates": 4}, {"updates": 16}, {"updates": 64}],
+      "metrics": [
+        {"name": "output_view_replacements", "unit": "views", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "texture_group_replacements", "unit": "bind groups", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "quality_pipeline_changes", "unit": "pipelines", "signal": "operation-count", "growth": [{"dimension": "updates", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "kit-scene-buffers",
       "description": "Read the same triangle from progressively larger resident external and embedded binary buffers.",
       "dimensions": {"buffer_bytes": {}},

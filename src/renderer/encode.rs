@@ -444,7 +444,7 @@ impl Renderer {
             );
         }
         viewport
-            .shadows_drawn
+            .frame_encoded
             .store(true, std::sync::atomic::Ordering::Relaxed);
 
         // Screen-space ambient occlusion (#232): the camera's opaque and alpha-masked draws into
