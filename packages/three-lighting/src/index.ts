@@ -423,6 +423,11 @@ export interface LitMaterialParameters {
   alphaMode?: AlphaMode;
   /** glTF `alphaCutoff` for 'mask' (default 0.5). */
   alphaCutoff?: number;
+  /**
+   * Where a 'blend' material's shadows cut out (render-engine `blend_shadow_alpha_cutoff`, default
+   * Bevy's 0.05; 1 casts none). The main pass blends whatever the alpha.
+   */
+  blendShadowAlphaCutoff?: number;
   /** Draws back faces too, with the normal flipped (glTF `doubleSided`). */
   doubleSided?: boolean;
   /**
@@ -1125,6 +1130,18 @@ export function textureFromData({ width, height, srgb, levels, sampler = DEFAULT
   texture.mipmaps = mipmapped
     ? levels.map((data, i) => ({ data, width: Math.max(1, width >> i), height: Math.max(1, height >> i) }))
     : [];
+  return applySampler(texture, { srgb, sampler, mipmapped, anisotropy });
+}
+
+/**
+ * Samples `texture` as render-engine samples a texture uploaded with `sampler` (`textureFromData`'s
+ * settings, for any texture with its mip chain in place): wrapping, filters, anisotropy at the
+ * page's level `anisotropy`, colour space, no generated mipmaps, rows as stored.
+ */
+export function applySampler<T extends Texture>(
+  texture: T,
+  { srgb, sampler = DEFAULT_SAMPLER, mipmapped, anisotropy = 1 }: { srgb: boolean; sampler?: Readonly<Sampler>; mipmapped: boolean; anisotropy?: number },
+): T {
   Object.assign(texture, {
     wrapS: WRAP[sampler.addressModeU],
     wrapT: WRAP[sampler.addressModeV],
@@ -1316,6 +1333,7 @@ export class LitMaterial extends ShaderMaterial {
     parallaxDepthOffset = false,
     alphaMode = 'opaque',
     alphaCutoff = 0.5,
+    blendShadowAlphaCutoff = 0.05,
     doubleSided = false,
     backFaceNormals = 'flip',
     unlit = false,
@@ -1451,9 +1469,9 @@ export class LitMaterial extends ShaderMaterial {
         metallic: { value: metallic },
         perceptualRoughness: { value: perceptualRoughness },
         reflectance: { value: reflectance },
-        // Masked: the material's cutoff. Blended: the shadow pass's (Bevy's 0.05).
+        // Masked: the material's cutoff. Blended: the shadow pass's (Bevy's 0.05 by default).
         // Alpha-to-coverage: Bevy's 0.5 (its shadows cut out at 0.05, `#shadowMaterial`).
-        alphaCutoff: { value: alphaMode === 'blend' ? 0.05 : alphaMode === 'mask' ? alphaCutoff : alphaMode === 'alphaToCoverage' ? 0.5 : 0 },
+        alphaCutoff: { value: alphaMode === 'blend' ? blendShadowAlphaCutoff : alphaMode === 'mask' ? alphaCutoff : alphaMode === 'alphaToCoverage' ? 0.5 : 0 },
         ...Object.fromEntries(Object.entries(textures).map(([name, t]) => [name, { value: t }])),
         // Wear (#215): the mask, as data (no sRGB decode), and the draw's wear in [0, 1].
         ...(wear ? { wearMask: { value: wear.mask }, wearAmount: { value: wear.amount ?? 0 } } : {}),

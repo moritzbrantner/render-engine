@@ -397,3 +397,119 @@ fn adapter_label(info: &wgpu::AdapterInfo) -> String {
         info.name.clone()
     }
 }
+
+/// The showcase's WebGL 2 lane (#551): the same frames built by the same `fixture::build` into a
+/// mirrored `World`, which the page's three-lighting `WorldMirror` draws. No per-lane scene code:
+/// only the world's constructor differs from [`Showcase::build`].
+#[wasm_bindgen]
+pub struct ShooterMirror {
+    frames: Vec<(String, String)>,
+    selected: usize,
+    built: Option<usize>,
+    world: World,
+    scene: Option<Scene>,
+    instances: usize,
+    fixed: Option<View>,
+    orbit_degrees: f32,
+    world_ms: f64,
+    /// The last `frame`'s `mirror_changes` time (ms).
+    changes_ms: f64,
+}
+
+#[wasm_bindgen]
+impl ShooterMirror {
+    /// The frames `names[i]` → `frames[i]` (shooter frame JSON), mirrored.
+    #[wasm_bindgen(constructor)]
+    pub fn new(names: Vec<String>, frames: Vec<String>) -> Result<ShooterMirror, JsValue> {
+        std::panic::set_hook(Box::new(|info| {
+            web_sys::console::error_1(&JsValue::from_str(&info.to_string()))
+        }));
+        if names.is_empty() || names.len() != frames.len() {
+            return Err(JsValue::from_str("one name per frame, at least one frame"));
+        }
+        Ok(Self {
+            frames: names.into_iter().zip(frames).collect(),
+            selected: 0,
+            built: None,
+            world: World::mirrored(),
+            scene: None,
+            instances: 0,
+            fixed: None,
+            orbit_degrees: 0.0,
+            world_ms: 0.0,
+            changes_ms: 0.0,
+        })
+    }
+
+    /// Shows frame `index` (rebuilt by the next `frame`).
+    pub fn select(&mut self, index: usize) {
+        if index < self.frames.len() {
+            self.selected = index;
+        }
+    }
+
+    /// As `ShooterShowcase::set_view`.
+    pub fn set_view(&mut self, view: &str) -> Result<(), JsValue> {
+        self.fixed = match view {
+            "orbit" => None,
+            other => Some(View::parse(other).ok_or_else(|| format!("unknown view {other}"))?),
+        };
+        Ok(())
+    }
+
+    /// The next frame after `dt_ms` at `aspect` (width / height): `{ commands, data, work }` for
+    /// `WorldMirror.apply` and `scene`, the frame's `Scene` for `applyScene`. A newly selected
+    /// frame is built into a new mirrored world; the page then starts a new `WorldMirror`
+    /// (`rebuilt` is true).
+    pub fn frame(&mut self, dt_ms: f64, aspect: f32) -> js_sys::Object {
+        let rebuilt = self.built != Some(self.selected);
+        if rebuilt {
+            let start = now();
+            self.world = World::mirrored();
+            let frame = fixture::build(
+                &mut self.world,
+                &self.frames[self.selected].1,
+                view::BUILD_ASPECT,
+            );
+            self.world_ms = now() - start;
+            self.scene = Some(frame.scene);
+            self.instances = frame.instances;
+            self.built = Some(self.selected);
+        }
+        if self.fixed.is_none() {
+            let degrees_per_ms = 360.0 / (view::ORBIT_PERIOD_S * 1e3);
+            self.orbit_degrees =
+                ((f64::from(self.orbit_degrees) + dt_ms * degrees_per_ms) % 360.0) as f32;
+        }
+        let view = self.fixed.unwrap_or(View::Orbit(self.orbit_degrees));
+        let recorded = self.scene.as_ref().expect("built above");
+        let mut scene = recorded.clone();
+        scene.camera = view.camera(&recorded.camera, aspect);
+        let start = now();
+        let out = render_engine_web::mirror::changes(&mut self.world, &[]);
+        self.changes_ms = now() - start;
+        let set = |key: &str, value: JsValue| {
+            js_sys::Reflect::set(&out, &key.into(), &value).expect("a plain object");
+        };
+        set(
+            "scene",
+            JsValue::from_str(&render_engine_web::mirror::scene(&scene)),
+        );
+        set("rebuilt", JsValue::from_bool(rebuilt));
+        out
+    }
+
+    /// The frame, view, counts and the last `frame`'s Rust times, as JSON.
+    pub fn stats(&self) -> String {
+        json!({
+            "frame": self.frames[self.selected].0,
+            "view": self.fixed.unwrap_or(View::Orbit(self.orbit_degrees)).tag(),
+            "instances": self.instances,
+            "batches": self.world.mirror_batches(),
+            "pointLights": self.scene.as_ref().map_or(0, |s| s.point_lights.len()),
+            "worldMs": self.world_ms,
+            "changesMs": self.changes_ms,
+        })
+        .to_string()
+    }
+}

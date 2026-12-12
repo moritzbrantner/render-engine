@@ -24,6 +24,10 @@
       "types": "./packages/three-lighting/dist/quality.d.ts",
       "import": "./packages/three-lighting/dist/quality.js"
     },
+    "./world": {
+      "types": "./packages/three-lighting/dist/world-mirror.d.ts",
+      "import": "./packages/three-lighting/dist/world-mirror.js"
+    },
     "./kits": {
       "types": "./packages/three-lighting/dist/kits.d.ts",
       "import": "./packages/three-lighting/dist/kits.js"

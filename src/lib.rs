@@ -64,6 +64,7 @@ pub mod layered;
 pub mod material;
 pub mod mesh;
 mod mesh_pool;
+pub mod mirror;
 mod particle_pass;
 mod particle_sim;
 pub mod particles;

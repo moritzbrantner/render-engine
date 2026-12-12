@@ -3,7 +3,11 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>render-engine: shooter frames on WebGPU</title>
+    <title>render-engine: shooter frames on WebGPU and WebGL 2</title>
+    <!-- three.js for the WebGL 2 lane (#551), from the repository's node_modules. -->
+    <script type="importmap">
+      { "imports": { "three": "../../node_modules/three/build/three.module.js", "three/addons/": "../../node_modules/three/examples/jsm/" } }
+    </script>
     <style>
       html,
       body {
@@ -57,7 +61,7 @@
   <body>
     <canvas id="view"></canvas>
     <div id="panel">
-      <h1>Shooter frames on render-engine (WebGPU)</h1>
+      <h1>Shooter frames on render-engine (WebGPU, or WebGL 2 through three-lighting)</h1>
       <p id="status" role="status">Starting…</p>
       <div id="controls" hidden>
         <label>Frame <select id="frame"></select></label>
