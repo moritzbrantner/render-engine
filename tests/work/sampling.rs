@@ -61,3 +61,117 @@ fn time_hex_projection_reference() {
         );
     }
 }
+
+/// Sample both triangles in cells on either side of the origin. At the default cutoff the
+/// three sets of barycentric coordinates retain one, two and three copies respectively.
+fn projection_uv(index: u32, retained: usize) -> Vec2 {
+    let fraction = [
+        Vec2::new(0.08, 0.05),
+        Vec2::new(0.48, 0.04),
+        Vec2::splat(1.0 / 3.0),
+    ][retained - 1];
+    let cell = Vec2::new((index % 8) as f32 - 4.0, (index / 8) as f32 - 4.0);
+    let skew = cell
+        + if index % 2 == 0 {
+            fraction
+        } else {
+            Vec2::ONE - fraction
+        };
+    let y = skew.y / 1.154_700_5;
+    Vec2::new(skew.x + 0.577_350_3 * y, y) / 3.464_101_6
+}
+
+#[test]
+fn hex_projection_reads_only_retained_copies() {
+    use super::{probe, record};
+    use serde_json::json;
+
+    let source = include_str!("../../src/shaders/lit.wgsl");
+    let section = |start: &str, end: &str| {
+        let s = &source[source.find(start).unwrap()..];
+        &s[..s.find(end).unwrap()]
+    };
+    let flags = source
+        .lines()
+        .filter(|l| l.starts_with("const MATERIAL_") || l.starts_with("const SAMPLING_"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let hash = section("// sampling-hash-begin", "// sampling-hash-end")
+        .replace("var v = v0", "hashes++; var v = v0");
+    let maps = section("struct SampledMaps", "fn sampling_project(");
+    let projection = section("fn sampling_gain3(", "fn sampling_weights(")
+        .replace("textureSampleGrad(", "read_map(");
+    let kernel = format!("
+        {flags}
+        struct Material {{ flags: u32, uv_channels: u32, sampling_mode: vec4u, sampling: array<vec4f,3> }}
+        var<private> material: Material;
+        var<private> reads: u32;
+        var<private> hashes: u32;
+        const base_color_texture = 0u; const base_color_sampler = 0u;
+        const normal_map_texture = 1u; const normal_map_sampler = 0u;
+        const metallic_roughness_texture = 2u; const metallic_roughness_sampler = 0u;
+        const emissive_texture = 3u; const emissive_sampler = 0u;
+        const occlusion_texture = 4u; const occlusion_sampler = 0u;
+        fn read_map(map: u32, samp: u32, uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {{
+            reads++;
+            if (map == normal_map_texture) {{ return vec4f(0.7,0.4,1.0,1.0); }}
+            return vec4f(fract(uv), 0.25, 1.0);
+        }}
+        {hash}
+        {maps}
+        {projection}
+        @group(0) @binding(0) var<storage, read_write> results: array<vec4u>;
+        @compute @workgroup_size(1)
+        fn main(@builtin(global_invocation_id) id: vec3u) {{
+            let f = array(vec2f(0.08,0.05), vec2f(0.48,0.04), vec2f(1.0 / 3.0))[id.y % 3u];
+            let cell = vec2f(f32(id.x % 8u) - 4.0, f32(id.x / 8u) - 4.0);
+            let skew = cell + select(f, 1.0 - f, id.x % 2u != 0u);
+            let y = skew.y / 1.1547005;
+            let uv = vec2f(skew.x + 0.5773503*y, y) / 3.4641016;
+            material.flags = MATERIAL_TEXTURE_FLAGS;
+            material.sampling_mode = vec4u(SAMPLING_HEX, 7u, 0u, 0u);
+            material.sampling[0] = vec4f(1.0, 1.0, 7.0, 0.6);
+            material.sampling[1].x = 0.001;
+            let maps = sampling_projection(uv,vec2f(0.01,0),vec2f(0,0.01),0u,id.y < 3u);
+            results[id.y * 64u + id.x] = vec4u(hashes, reads, pack4x8unorm(maps.base),
+                pack4x8unorm(vec4f(0.5 * maps.Nt + 0.5, 1.0)));
+        }}");
+    let rows = probe::run("hex projection work", kernel, 64, 6);
+    for retained in 1..=3 {
+        for projections in [1, 8, 64] {
+            let mut hashes = 0;
+            let mut base_reads = 0;
+            let mut full_reads = 0;
+            for x in 0..projections {
+                let (color, normal, copies) = reference(projection_uv(x as u32, retained), 0.001);
+                assert_eq!(copies, retained as u32);
+                let base = rows[(retained - 1) * 64 + x];
+                let full = rows[(retained + 2) * 64 + x];
+                assert_eq!(
+                    [base[0], full[0], base[1], full[1]],
+                    [copies, copies, copies, 5 * copies]
+                );
+                hashes += full[0];
+                base_reads += base[1];
+                full_reads += full[1];
+                let close = |packed: u32, expected: Vec3| {
+                    let bytes = packed.to_le_bytes();
+                    let actual =
+                        Vec3::new(bytes[0] as f32, bytes[1] as f32, bytes[2] as f32) / 255.0;
+                    assert!(
+                        actual.abs_diff_eq(expected, 1.0 / 255.0),
+                        "sample {x}: {actual} vs {expected}"
+                    );
+                };
+                close(base[2], color);
+                close(full[2], color);
+                close(full[3], 0.5 * normal + 0.5);
+            }
+            record(
+                "hex-projection-wgsl",
+                json!({"copies":retained,"projections":projections}),
+                json!({"hashes":hashes,"base_reads":base_reads,"full_reads":full_reads}),
+            );
+        }
+    }
+}

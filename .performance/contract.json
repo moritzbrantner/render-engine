@@ -251,6 +251,21 @@
       ]
     },
     {
+      "id": "hex-projection-wgsl",
+      "description": "Count lattice hashes and texture reads when one to three hex copies survive per projected point in base-only and full shading.",
+      "dimensions": {"copies": {}, "projections": {}},
+      "scalePoints": [
+        {"copies": 1, "projections": 1}, {"copies": 1, "projections": 8}, {"copies": 1, "projections": 64},
+        {"copies": 2, "projections": 1}, {"copies": 2, "projections": 8}, {"copies": 2, "projections": 64},
+        {"copies": 3, "projections": 1}, {"copies": 3, "projections": 8}, {"copies": 3, "projections": 64}
+      ],
+      "metrics": [
+        {"name": "hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "copies", "bound": "linear"}, {"dimension": "projections", "bound": "linear"}]},
+        {"name": "base_reads", "unit": "samples", "signal": "operation-count", "growth": [{"dimension": "copies", "bound": "linear"}, {"dimension": "projections", "bound": "linear"}]},
+        {"name": "full_reads", "unit": "samples", "signal": "operation-count", "growth": [{"dimension": "copies", "bound": "linear"}, {"dimension": "projections", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "impostor-parallax-js",
       "description": "Project a ray onto one atlas frame at the middle plane, then at each sampled depth.",
       "dimensions": {"frames": {}, "projections": {}},
