@@ -194,9 +194,15 @@ With Node 24, Bun, Chromium for Playwright and the repository's Rust toolchain i
 run `bun install --frozen-lockfile`. Generate the WebGL grass benchmark's scene with
 `cargo run --release --locked --example grass_field`. Run
 `python3 scripts/trace-three-functions.py` for the package's test files, the listed
-CPU benchmarks and the grass placement benchmark on the main thread and its workers.
+CPU benchmarks, the grass placement benchmark on the main thread and its workers,
+and the opt-in WebGL particle-shader, temporal-reset and layered frame benchmarks.
 To run a subset, repeat `--test` or `--bench`, e.g.
 `python3 scripts/trace-three-functions.py --test grass --bench grass-web`.
+
+Use `--bench particle-shader`, `--bench taa-reset` or `--bench layered-frames` to
+trace an individual frame benchmark. The collector enables its timing flag for that
+workload only and requires a function entry from the Chromium page. The temporal
+and layered timings require WebGL 2 GPU timer queries.
 
 The script copies tracked working-tree files to a temporary checkout. It parses the
 compiled ES modules with Acorn and instruments each function, method and arrow callback
@@ -210,8 +216,21 @@ The full run at `40cfe2d` (renderer baseline `f77ee9f`) found 727 definitions in
 28 modules. Across 35 test files and eight benchmark workloads, 394 functions ran
 in both, 296 in tests alone, four in benchmarks alone and 33 in neither. The
 placement worker's `run` executed during the grass tests in both Bun and Chromium
-and during the WebGL grass benchmark in Chromium. The unobserved definitions include
-the temporal pass's history reset and opaque snapshot copy.
+and during the WebGL grass benchmark in Chromium. That run missed both the temporal pass's history reset and its opaque snapshot copy.
+
+With the package at `11dec55` and the collector at `6e453d5`, the 35 test files
+and 12 benchmark workloads reached 437 of 724 definitions in both groups, 253
+in tests alone and three in benchmarks alone. Both groups missed 31, including
+the sun and moon direction helpers and several fog constructors. Among the
+test-only definitions, 41 were in `kits.js` and 36 in `particles.js`.
+
+The three frame workloads supplied the only benchmark entry for 40 definitions
+in this run, including 17 in `taa.js` and 12 in `layered.js`. Chromium entered
+`TemporalPass.resetHistory` in the frame-work test and the reset benchmark.
+The opaque snapshot copy ran only in the test. The benchmark resets history
+before each frame, so its blended scene can skip the copy. The corresponding
+work bounds are `webgl-taa-snapshot`, `webgl-particle-shading` and
+`layered-reads-glsl` in the performance contract.
 
 A function may run during setup. Inspect the test's assertions and the benchmark's
 timed interval before attributing correctness or performance coverage to a row.
