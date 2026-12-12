@@ -18,7 +18,17 @@ description = "Lighting and particle renderer for the owner's games, measured ag
 name = "kit_review"
 test = true
 
+[[example]]
+name = "shader_commands"
+path = "scripts/shader-trace/commands.rs"
+required-features = ["shader-trace"]
+
+[features]
+shader-trace = ["wgpu/trace", "dep:wgpu-core", "dep:ron"]
+
 [dependencies]
+wgpu-core = { version = "=30.0.2", features = ["replay"], optional = true }
+ron = { version = "0.12", optional = true }
 # Same wgpu major as the mmorpg native client (crates/mmorpg-client) and Bevy 0.20.
 wgpu = "30.0.1"
 glam = { version = "0.34.1", features = ["bytemuck"] }
