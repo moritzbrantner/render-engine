@@ -265,6 +265,36 @@ whitespace so its material stays fixed. It allocated 9,505 bytes for JSON and
 paired runs took 35.4–54.9 µs before and 32.6–35.4 µs after. Padded-document timings
 varied between runs as the parser scanned the whitespace.
 
+## Layered kit preparation
+
+A kit retains its typed surface descriptor the first time a loader prepares a layered
+surface. The retained block uses memory proportional to the layers and weathering presets
+until the kit is dropped. Each preparation still reads the material library through the
+kit's file provider, so a failed library read can succeed on a later call.
+
+`kit-layered-weathering` prepares 1, 8 and 64 surfaces with four resident textures and
+3, 24 or 192 weathering presets. The allocating thread measured 41,847 bytes per
+preparation at all nine scale points on x86-64. The contract checks constant allocation
+as presets increase and linear allocation as calls increase. Replaying observations from
+the original implementation failed the preset bound at six comparisons. The test also
+checks cavity strength, shared overlay and texture handles across weathering changes.
+
+Run the two release CPU measurements with
+`cargo test --release --locked -p render-engine-kits --test layered -- --ignored --nocapture --test-threads=1`.
+One measures construction and lookup of an owned surface block. The other prepares
+and applies the surface to a fixture model after warming its textures. Independent LLVM
+profiles reached all six functions in `kits/src/layered.rs` under tests and benchmarks.
+
+| Presets | Prepare and apply before (µs) | Prepare and apply after (µs) | Owned block after (µs) |
+| ---: | ---: | ---: | ---: |
+| 3 | 27.2–27.6 | 25.4–25.9 | 0.84–0.90 |
+| 24 | 29.1–29.7 | 25.5–25.9 | 2.44–2.55 |
+| 192 | 45.7–47.5 | 25.5–25.8 | 17.0–17.3 |
+
+These are ranges of three paired release runs on a Ryzen 7 5700X, each reporting the
+median of eleven 96-call batches. The kit files were in memory and wgpu used the fallback
+adapter. GPU frame time and the first texture uploads are outside the measurements.
+
 ## Kit species discovery
 
 Both kit readers group the manifest’s models by the species in their descriptor. The

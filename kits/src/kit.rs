@@ -21,6 +21,8 @@ pub struct Kit<F> {
     /// Entry key → variant → its scene and the resources it reads.
     entries: BTreeMap<String, BTreeMap<String, Entry>>,
     descriptor: Option<Json>,
+    // The descriptor is immutable. Only a kit used for layered rendering needs this index.
+    pub(crate) layered_block: std::sync::OnceLock<Option<Box<crate::layered::SurfaceBlock>>>,
 }
 
 struct Entry {
@@ -83,6 +85,7 @@ impl<F: Files> Kit<F> {
             id: IDS.fetch_add(1, Ordering::Relaxed),
             entries,
             descriptor,
+            layered_block: Default::default(),
         })
     }
 
