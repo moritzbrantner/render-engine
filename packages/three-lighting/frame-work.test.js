@@ -177,7 +177,10 @@ const server = Bun.serve({
 // CI installs Chromium for this test; elsewhere it is skipped without one.
 let browser = null;
 try {
-  browser = await chromium.launch({ headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-gl=angle'] });
+  const args = process.env.TAA_RESET_BENCH === '1'
+    ? ['--enable-gpu', '--ignore-gpu-blocklist', '--use-angle=vulkan', '--enable-features=Vulkan', '--use-vulkan=native']
+    : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-gl=angle'];
+  browser = await chromium.launch({ headless: true, args });
 } catch (error) {
   if (process.env.CI) throw error;
   console.warn(`frame-work.test.js skipped: no Playwright Chromium (${error.message.split('\n')[0]})`);
@@ -313,6 +316,129 @@ test.skipIf(!browser)('instanced shadow matrices follow visible rows across edit
     expect(metrics).toEqual({ sphere_bytes: 128 * 16, first_bytes: 64 * visible, steady_bytes: 0, offscreen_bytes: 0, changed_bytes: 64, pending_bytes: 128 });
   }
 }, 60_000);
+
+test.skipIf(!browser)('particle shading changes bind only the resources each fragment shader reads', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  const result = await tab.evaluate(async () => {
+    const THREE = await import('three');
+    const { Lighting, LitMaterial, loadToneMappingLuts } = await import('/packages/three-lighting/dist/index.js');
+    const { ParticleEmitter, Spawner } = await import('/packages/three-lighting/dist/particles.js');
+    const lighting = new Lighting(await loadToneMappingLuts());
+    const renderer = new THREE.WebGLRenderer();
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 20);
+    camera.position.z = 3;
+    const target = new THREE.WebGLRenderTarget(32, 32);
+    const background = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), new LitMaterial({ unlit: true, baseColor: [0, 0, 0] }));
+    const desc = { capacity: 1, spawner: Spawner.once(1) };
+    const emitter = new ParticleEmitter(desc);
+    scene.add(background, emitter);
+    const rows = [];
+    for (const [mode, settings] of [
+      ['plain', {}], ['soft', { depthFade: 1 }], ['lit soft', { lighting: { perceptualRoughness: 0.5, metallic: 0, reflectance: 0.5 }, depthFade: 1 }],
+      ['soft again', { depthFade: 1 }], ['fogged', { fog: true }], ['plain again', {}],
+    ]) {
+      emitter.setEmitter({ ...desc, ...settings });
+      emitter.setParticles([{ position: [0, 0, 0.02], size: 1, color: [1, 1, 1, 1] }]);
+      lighting.render(renderer, scene, camera, target);
+      const rgba = new Uint8Array(4);
+      renderer.readRenderTargetPixels(target, 16, 16, 1, 1, rgba);
+      rows.push({ mode, red: rgba[0], blocks: emitter.material.uniformsGroups.length, error: renderer.getContext().getError() });
+    }
+    emitter.geometry.dispose();
+    emitter.material.dispose();
+    background.geometry.dispose();
+    background.material.dispose();
+    lighting.dispose();
+    target.dispose();
+    renderer.dispose();
+    return rows;
+  });
+  await tab.close();
+  expect(result.map(r => [r.mode, r.error])).toEqual(result.map(r => [r.mode, 0]));
+  expect(result.map(r => r.blocks)).toEqual([0, 0, 1, 0, 1, 0]);
+  expect(result[0].red).toBeGreaterThan(50);
+  expect(result[1].red).toBeLessThan(result[0].red / 2);
+  expect(result[3].red).toBe(result[1].red);
+  expect(result[5].red).toBe(result[0].red);
+}, 60_000);
+
+test.skipIf(!browser)('only shaded particle materials update their shaders when lights change', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  const result = await tab.evaluate(async (timing) => {
+    const THREE = await import('three');
+    const { Lighting, loadToneMappingLuts } = await import('/packages/three-lighting/dist/index.js');
+    const { ParticleEmitter, Spawner } = await import('/packages/three-lighting/dist/particles.js');
+    const renderer = new THREE.WebGLRenderer();
+    const lighting = new Lighting(await loadToneMappingLuts());
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 20);
+    camera.position.z = 3;
+    const target = new THREE.WebGLRenderTarget(32, 32);
+    const lights = [{ position: [1, 2, 1], color: [1, 1, 1], intensity: 500, range: 8, radius: 0, shadows: null }];
+    const samples = [];
+    for (const count of [2, 16, 64]) {
+      const scene = new THREE.Scene();
+      const emitters = [];
+      const add = settings => {
+        const emitter = new ParticleEmitter({ capacity: 1, spawner: Spawner.once(1), ...settings });
+        emitter.setParticles([{ size: 0.2 }]);
+        scene.add(emitter);
+        emitters.push(emitter);
+        return emitter;
+      };
+      for (let i = 0; i < count; i++) add({ depthFade: i % 2 });
+      const shaded = add({ lighting: { perceptualRoughness: 0.5, metallic: 0, reflectance: 0.5 } });
+      const frame = points => {
+        lighting.pointLights = points;
+        lighting.render(renderer, scene, camera, target);
+      };
+      frame([]);
+      const before = emitters.map(e => e.material.version);
+      frame(lights);
+      const unlit = emitters.slice(0, count);
+      const metrics = {
+        unlit_shader_updates: unlit.reduce((sum, e, i) => sum + e.material.version - before[i], 0),
+        unlit_frame_blocks: unlit.reduce((sum, e) => sum + e.material.uniformsGroups.length, 0),
+        shaded_shader_updates: shaded.material.version - before[count],
+      };
+      let submitMs;
+      if (timing) {
+        const trials = [];
+        for (let batch = 0; batch < 12; batch++) {
+          const start = performance.now();
+          for (let i = 0; i < 8; i++) frame(i % 2 ? lights : []);
+          const elapsed = (performance.now() - start) / 8;
+          // Drain the submitted work between batches, outside the CPU timer.
+          renderer.readRenderTargetPixels(target, 16, 16, 1, 1, new Uint8Array(4));
+          if (batch > 0) trials.push(elapsed);
+        }
+        submitMs = trials.sort((a, b) => a - b)[5];
+      }
+      samples.push({ dimensions: { unlit_emitters: count }, metrics, submitMs });
+      for (const emitter of emitters) {
+        emitter.geometry.dispose();
+        emitter.material.dispose();
+      }
+    }
+    const error = renderer.getContext().getError();
+    lighting.dispose();
+    target.dispose();
+    renderer.dispose();
+    return { samples, error };
+  }, process.env.PARTICLE_SHADER_BENCH === '1');
+  await tab.close();
+  if (process.env.PARTICLE_SHADER_BENCH === '1') console.log(JSON.stringify(result.samples));
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'webgl-particle-shading.jsonl'),
+      result.samples.map(({ dimensions, metrics }) => JSON.stringify({ dimensions, metrics })).join('\n'));
+  }
+  expect(result.error).toBe(0);
+  for (const { metrics } of result.samples) {
+    expect(metrics).toEqual({ unlit_shader_updates: 0, unlit_frame_blocks: 0, shaded_shader_updates: 1 });
+  }
+}, 120_000);
 
 afterAll(async () => {
   await browser?.close();
@@ -557,3 +683,170 @@ test.skipIf(!browser)('feeding a warmed particle emitter touches only its live r
     expect(sample.metrics).toEqual({ stack_writes: 0, empty_upload_bytes: 0, live_upload_bytes: 52 * sample.dimensions.live });
   }
 }, 60_000);
+
+test.skipIf(!browser)('TAA snapshots follow depth readers and valid reactive history', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  const result = await tab.evaluate(async () => {
+    const THREE = await import('three');
+    const { DEFAULT_SKY, Lighting, LitMaterial, WaterMaterial, loadToneMappingLuts } = await import('/packages/three-lighting/dist/index.js');
+    const { taaCopyFragment } = await import('/packages/three-lighting/dist/taa.js');
+    const { ParticleEmitter, Spawner } = await import('/packages/three-lighting/dist/particles.js');
+    const luts = await loadToneMappingLuts();
+    const renderer = new THREE.WebGLRenderer();
+    const target = new THREE.WebGLRenderTarget();
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 10);
+    camera.position.z = 3;
+    const geometry = new THREE.PlaneGeometry(10, 10);
+    const glass = new LitMaterial({ unlit: true, baseColor: [0.8, 0.3, 0.1], alphaMode: 'blend', alpha: 0.7 });
+    const water = new WaterMaterial();
+    const soft = new ParticleEmitter({
+      capacity: 1, spawner: Spawner.once(1), depthFade: 0.2,
+      lighting: { perceptualRoughness: 0.5, metallic: 0, reflectance: 0.5 },
+    });
+    soft.step(1 / 60);
+    const mesh = new THREE.Mesh(geometry, glass);
+    scene.add(mesh);
+    let copies = 0;
+    const draw = renderer.renderBufferDirect.bind(renderer);
+    renderer.renderBufferDirect = (camera, scene, geometry, material, ...rest) => {
+      if (material.fragmentShader === taaCopyFragment) copies++;
+      return draw(camera, scene, geometry, material, ...rest);
+    };
+    const samples = [];
+    for (const side of [32, 64, 128]) {
+      target.setSize(side, side);
+      const lighting = new Lighting(luts);
+      lighting.temporalAntiAliasing = true;
+      const frame = (phase) => {
+        copies = 0;
+        lighting.render(renderer, scene, camera, target);
+        const error = renderer.getContext().getError();
+        if (error) throw new Error(`${phase} frame at ${side}px gave WebGL error ${error}`);
+        return copies;
+      };
+      const read = () => {
+        const pixels = new Uint8Array(target.width * target.height * 4);
+        renderer.readRenderTargetPixels(target, 0, 0, target.width, target.height, pixels);
+        return pixels;
+      };
+      mesh.visible = false;
+      frame('empty');
+      const empty = read();
+      mesh.visible = true;
+      lighting.resetTemporalHistory();
+      const reset = frame('reset');
+      const image = read();
+      const steady = frame('steady');
+      const fresh = new Lighting(luts);
+      fresh.temporalAntiAliasing = true;
+      copies = 0;
+      fresh.render(renderer, scene, camera, target);
+      const first = copies;
+      const firstImage = read();
+      fresh.dispose();
+      target.setSize(side + 1, side);
+      const resized = frame('resized');
+      mesh.material = water;
+      lighting.resetTemporalHistory();
+      const waterReset = frame('waterReset');
+      mesh.material = glass;
+      scene.add(soft);
+      lighting.resetTemporalHistory();
+      const softReset = frame('softReset');
+      scene.remove(soft);
+      lighting.sky = DEFAULT_SKY;
+      lighting.resetTemporalHistory();
+      const skyReset = frame('skyReset');
+      const skySteady = frame('skySteady');
+      samples.push({
+        dimensions: { pixels: side * side },
+        metrics: { first, reset, steady, resized, water_reset: waterReset, soft_reset: softReset, sky_reset: skyReset, sky_steady: skySteady },
+        matches: image.every((v, i) => v === firstImage[i]),
+        visible: image.some((v, i) => v !== empty[i]),
+      });
+      lighting.dispose();
+    }
+    const error = renderer.getContext().getError();
+    geometry.dispose();
+    glass.dispose();
+    water.dispose();
+    soft.geometry.dispose();
+    soft.material.dispose();
+    target.dispose();
+    renderer.dispose();
+    return { samples, error };
+  });
+  await tab.close();
+  expect(result.error).toBe(0);
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'webgl-taa-snapshot.jsonl'),
+      result.samples.map(({ dimensions, metrics }) => JSON.stringify({ dimensions, metrics })).join('\n'));
+  }
+  for (const row of result.samples) {
+    expect(row.visible).toBe(true);
+    expect(row.matches).toBe(true);
+    expect(row.metrics).toEqual({ first: 0, reset: 0, steady: 1, resized: 0, water_reset: 1, soft_reset: 1, sky_reset: 1, sky_steady: 2 });
+  }
+}, 180_000);
+
+test.skipIf(!browser || process.env.TAA_RESET_BENCH !== '1')('time WebGL frames after a temporal reset', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  const result = await tab.evaluate(async () => {
+    const THREE = await import('three');
+    const { Lighting, LitMaterial, loadToneMappingLuts } = await import('/packages/three-lighting/dist/index.js');
+    const renderer = new THREE.WebGLRenderer();
+    const gl = renderer.getContext();
+    const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    if (!timer) throw new Error('WebGL GPU timer queries are required for this benchmark');
+    const debug = gl.getExtension('WEBGL_debug_renderer_info');
+    const adapter = gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
+    const lighting = new Lighting(await loadToneMappingLuts());
+    lighting.temporalAntiAliasing = true;
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 10);
+    camera.position.z = 3;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), new LitMaterial({ unlit: true, alphaMode: 'blend', alpha: 0.7 }));
+    scene.add(mesh);
+    const target = new THREE.WebGLRenderTarget();
+    const samples = [];
+    for (const side of [256, 512, 1024]) {
+      target.setSize(side, side);
+      const frame = () => {
+        lighting.resetTemporalHistory();
+        lighting.render(renderer, scene, camera, target);
+      };
+      for (let i = 0; i < 12; i++) frame();
+      const queries = [];
+      for (let i = 0; i < 31; i++) {
+        const query = gl.createQuery();
+        gl.beginQuery(timer.TIME_ELAPSED_EXT, query);
+        frame();
+        gl.endQuery(timer.TIME_ELAPSED_EXT);
+        queries.push(query);
+      }
+      gl.flush();
+      const deadline = performance.now() + 30000;
+      while (!gl.getQueryParameter(queries.at(-1), gl.QUERY_RESULT_AVAILABLE)) {
+        if (gl.isContextLost() || performance.now() > deadline) throw new Error('WebGL timer queries did not complete');
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      if (gl.getParameter(timer.GPU_DISJOINT_EXT)) throw new Error('Disjoint WebGL timer results');
+      const times = queries.map(q => gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6);
+      for (const q of queries) gl.deleteQuery(q);
+      samples.push({ side, medianGpuMs: times.sort((a, b) => a - b)[15] });
+    }
+    const error = gl.getError();
+    lighting.dispose();
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+    target.dispose();
+    renderer.dispose();
+    return { adapter, samples, error };
+  });
+  await tab.close();
+  expect(result.error).toBe(0);
+  console.log(JSON.stringify(result));
+}, 180_000);

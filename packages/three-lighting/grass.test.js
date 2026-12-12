@@ -45,6 +45,39 @@ test('placeGrass keeps the blades render-engine’s reference keeps', () => {
   expect(worst.shape).toBeLessThan(1e-3);
 });
 
+test('grass ground colour combines the three channels after root occlusion', () => {
+  const colors = { rootColor: [0.2, 0.5, 0.9], tipColor: [0.7, 0.25, 0.4], dryColor: [0.4, 0.8, 0.3] };
+  for (const [rootOcclusion, dryness, expected] of [
+    [0, 0, [0.56, 0.32, 0.54]],
+    [0.5, 0, [0.49, 0.28, 0.4725]],
+    [0.5, 0.8, [0.438, 0.456, 0.3915]],
+  ]) {
+    const actual = grassGroundColor({ ...colors, rootOcclusion, dryness });
+    actual.forEach((v, i) => expect(v).toBeCloseTo(expected[i], 12));
+  }
+  expect(grassGroundColor({})).toEqual(grassGroundColor(GrassSpecies.MEADOW));
+});
+
+test('grass ground colour reads only its palette properties', async () => {
+  const samples = [];
+  for (const metadata of [0, 32, 256]) {
+    const input = { ...GrassSpecies.MEADOW };
+    for (let i = 0; i < metadata; i++) input['tag' + i] = i;
+    const metrics = { reads: 0, enumerations: 0 };
+    const counted = new Proxy(input, {
+      get(target, key) { metrics.reads++; return Reflect.get(target, key); },
+      ownKeys(target) { metrics.enumerations++; return Reflect.ownKeys(target); },
+    });
+    expect(grassGroundColor(counted)).toEqual(grassGroundColor(GrassSpecies.MEADOW));
+    samples.push({ dimensions: { properties: Object.keys(input).length }, metrics });
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'webgl-grass-ground-color.jsonl'),
+      samples.map(s => JSON.stringify(s)).join('\n'));
+  }
+  for (const row of samples) expect(row.metrics).toEqual({ reads: 5, enumerations: 0 });
+});
+
 test('presets and helpers follow render-engine', () => {
   expect(GrassView.HIGH).toEqual({ distance: 120, near: 12, density: 1, lodDistance: 24, maxBlades: 400_000, scatterDensity: 1, maxScatter: 32_768 });
   expect(GrassView.LOW.density).toBe(0.45);
@@ -250,6 +283,27 @@ test('the workers draw what the main thread draws', async () => {
   for (const [key, packed] of blades[0]) expect(blades[1].get(key)).toBe(packed);
   console.log(JSON.stringify({ blades: blades[0].size, meshes: fields.map((f) => f.children.filter((m) => m.visible).length) }));
   for (const f of fields) f.dispose();
+});
+
+test('a worker cancels only the named queued job and keeps the remaining order', async () => {
+  const worker = new Worker(new URL('./fixtures/grass-worker-queue.js', import.meta.url), { type: 'module' });
+  const place = job => ({ type: 'place', job, squares: [] });
+  const cancel = job => ({ type: 'cancel', job });
+  const replies = [];
+  try {
+    await new Promise((resolve, reject) => {
+      worker.onerror = event => reject(new Error(event.message));
+      worker.onmessage = ({ data }) => {
+        replies.push([data.type, data.job]);
+        if (data.job === 3) worker.postMessage([cancel(1), place(4)]);
+        if (data.job === 4) resolve();
+      };
+      worker.postMessage([place(1), place(2), place(3), cancel(2), cancel(2), cancel(99)]);
+    });
+    expect(replies).toEqual([['cancelled', 2], ['placed', 1], ['placed', 3], ['placed', 4]]);
+  } finally {
+    worker.terminate();
+  }
 });
 
 test('a field places on the main thread when its workers fail', async () => {

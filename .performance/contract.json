@@ -367,6 +367,17 @@
       ]
     },
     {
+      "id": "webgl-particle-shading",
+      "description": "Change the local light count in a frame with one lit emitter and varying numbers of unlit and soft emitters.",
+      "dimensions": {"unlit_emitters": {}},
+      "scalePoints": [{"unlit_emitters": 2}, {"unlit_emitters": 16}, {"unlit_emitters": 64}],
+      "metrics": [
+        {"name": "unlit_shader_updates", "unit": "updates", "signal": "operation-count", "growth": [{"dimension": "unlit_emitters", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "unlit_frame_blocks", "unit": "groups", "signal": "operation-count", "growth": [{"dimension": "unlit_emitters", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "shaded_shader_updates", "unit": "updates", "signal": "operation-count", "growth": [{"dimension": "unlit_emitters", "bound": "constant"}], "budget": {"max": 1}}
+      ]
+    },
+    {
       "id": "webgl-particle-feed",
       "description": "Empty a warmed WebGL emitter and refill it with live states while varying its reserved capacity.",
       "dimensions": {"capacity": {}, "live": {}},
@@ -396,6 +407,22 @@
           "growth": [{"dimension": "extra_nodes", "bound": "constant"}],
           "budget": {"max": 1}
         }
+      ]
+    },
+    {
+      "id": "webgl-taa-snapshot",
+      "description": "Count full-resolution opaque snapshot draws for blended WebGL frames with temporal anti-aliasing.",
+      "dimensions": {"pixels": {}},
+      "scalePoints": [{"pixels": 1024}, {"pixels": 4096}, {"pixels": 16384}],
+      "metrics": [
+        {"name": "first", "unit": "draws", "signal": "operation-count", "growth": [{"dimension": "pixels", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "reset", "unit": "draws", "signal": "operation-count", "growth": [{"dimension": "pixels", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "steady", "unit": "draws", "signal": "operation-count", "growth": [{"dimension": "pixels", "bound": "constant"}], "budget": {"max": 1}},
+        {"name": "resized", "unit": "draws", "signal": "operation-count", "growth": [{"dimension": "pixels", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "water_reset", "unit": "draws", "signal": "operation-count", "growth": [{"dimension": "pixels", "bound": "constant"}], "budget": {"max": 1}},
+        {"name": "soft_reset", "unit": "draws", "signal": "operation-count", "growth": [{"dimension": "pixels", "bound": "constant"}], "budget": {"max": 1}},
+        {"name": "sky_reset", "unit": "draws", "signal": "operation-count", "growth": [{"dimension": "pixels", "bound": "constant"}], "budget": {"max": 1}},
+        {"name": "sky_steady", "unit": "draws", "signal": "operation-count", "growth": [{"dimension": "pixels", "bound": "constant"}], "budget": {"max": 2}}
       ]
     },
     {
@@ -440,6 +467,16 @@
           "growth": [{"dimension": "bursts", "bound": "constant"}],
           "budget": {"max": 2}
         }
+      ]
+    },
+    {
+      "id": "webgl-grass-ground-color",
+      "description": "Evaluate a grass ground colour for a palette entry with extra consumer metadata.",
+      "dimensions": {"properties": {}},
+      "scalePoints": [{"properties": 19}, {"properties": 51}, {"properties": 275}],
+      "metrics": [
+        {"name": "reads", "unit": "properties", "signal": "operation-count", "growth": [{"dimension": "properties", "bound": "constant"}], "budget": {"max": 5}},
+        {"name": "enumerations", "unit": "enumerations", "signal": "operation-count", "budget": {"max": 0}}
       ]
     },
     {
@@ -565,6 +602,20 @@
       ]
     },
     {
+      "id": "kit-texture-mips",
+      "description": "Filter batches of resident RGBA8 colour and data maps after the first colour mip chain.",
+      "dimensions": {"map_pairs": {}, "output_texels": {}},
+      "scalePoints": [
+        {"map_pairs": 1, "output_texels": 1}, {"map_pairs": 1, "output_texels": 21}, {"map_pairs": 1, "output_texels": 341},
+        {"map_pairs": 8, "output_texels": 1}, {"map_pairs": 8, "output_texels": 21}, {"map_pairs": 8, "output_texels": 341},
+        {"map_pairs": 32, "output_texels": 1}, {"map_pairs": 32, "output_texels": 21}, {"map_pairs": 32, "output_texels": 341}
+      ],
+      "metrics": [
+        {"name": "transfer_entries", "unit": "entries", "signal": "operation-count", "growth": [{"dimension": "map_pairs", "bound": "constant"}, {"dimension": "output_texels", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "filtered_texels", "unit": "texels", "signal": "operation-count", "growth": [{"dimension": "map_pairs", "bound": "linear"}, {"dimension": "output_texels", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "kit-species-native",
       "description": "Group the kit manifest's models by species through the native kit reader.",
       "dimensions": {"models": {}, "entries": {}},
@@ -618,6 +669,18 @@
         {"name": "empty_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 0}},
         {"name": "miss_slabs", "unit": "slabs", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 8}},
         {"name": "miss_integrals", "unit": "integrals", "signal": "operation-count", "growth": [{"dimension": "volumes", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
+      "id": "kit-scene-buffers",
+      "description": "Read the same triangle from progressively larger resident external and embedded binary buffers.",
+      "dimensions": {"buffer_bytes": {}},
+      "scalePoints": [{"buffer_bytes": 16384}, {"buffer_bytes": 131072}, {"buffer_bytes": 1048576}],
+      "metrics": [
+        {"name": "external_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "buffer_bytes", "bound": "constant"}]},
+        {"name": "embedded_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "buffer_bytes", "bound": "constant"}]},
+        {"name": "material_json_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "buffer_bytes", "bound": "constant"}]},
+        {"name": "material_glb_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "buffer_bytes", "bound": "constant"}]}
       ]
     },
     {

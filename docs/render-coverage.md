@@ -63,6 +63,37 @@ Use `bash scripts/web-showcase.sh chromium` to exercise those paths and time the
 production WASM frame loop. Function entry counts alone cannot establish branch
 coverage or a time bound for a shader helper.
 
+## Function coverage in three-lighting
+
+With Node 24, Bun, Chromium for Playwright and the repository's Rust toolchain installed,
+run `bun install --frozen-lockfile`. Generate the WebGL grass benchmark's scene with
+`cargo run --release --locked --example grass_field`. Run
+`python3 scripts/trace-three-functions.py` for the package's test files, the listed
+CPU benchmarks and the grass placement benchmark on the main thread and its workers.
+To run a subset, repeat `--test` or `--bench`, e.g.
+`python3 scripts/trace-three-functions.py --test grass --bench grass-web`.
+
+The script copies tracked working-tree files to a temporary checkout. It parses the
+compiled ES modules with Acorn and instruments each function, method and arrow callback
+at entry. The CSV keeps every definition with its module, line and UTF-16 offsets,
+and lists the successful workloads in which it ran, distinguishing the host, page,
+Bun workers and browser workers. An empty field means that none of the selected
+workloads recorded that entry. Module hashes, uninstrumented module text, the Git
+revision and workload logs are beside the CSV under `target/three-functions.*`.
+
+The full run at `40cfe2d` (renderer baseline `f77ee9f`) found 727 definitions in
+28 modules. Across 35 test files and eight benchmark workloads, 394 functions ran
+in both, 296 in tests alone, four in benchmarks alone and 33 in neither. The
+placement worker's `run` executed during the grass tests in both Bun and Chromium
+and during the WebGL grass benchmark in Chromium. The unobserved definitions include
+the temporal pass's history reset and opaque snapshot copy.
+
+A function may run during setup. Inspect the test's assertions and the benchmark's
+timed interval before attributing correctness or performance coverage to a row.
+Use the normal release benchmarks for timings and the runtime-complexity contract
+for growth bounds. Shader strings in these modules execute on the GPU and require
+separate evidence.
+
 ## WebGL batched shadow views
 
 `webgl-batch-shadow` draws a partial batch in Chromium, compares its pixels with the
@@ -114,6 +145,36 @@ Loading and GPU uploads finish before timing.
 | 128 | 37.9–39.4 | 6.84–7.06 |
 | 512 | 618–645 | 29.6–30.9 |
 
+## Resident kit scene buffers
+
+`kit-scene-buffers` reads one triangle from a resident glTF external buffer and from
+a GLB binary chunk. Its accessors stay fixed while the binary payload grows from
+16 KiB through 128 KiB to 1 MiB. The scene reader allocated 15,513 bytes for the
+external format and 15,422 bytes for GLB at each size on this machine. The test
+also checks the mesh, bounds and material for both borrowed and owned file providers.
+
+Run `cargo test --release --locked -p render-engine-kits --test scene_buffers -- --ignored --nocapture --test-threads=1`.
+The table gives median CPU times across five alternating pairs of release runs against
+`05cc0e8`, pinned to one logical CPU. Each scene has a resident 1 MiB binary buffer.
+The timer covers parsing and building the selected mesh.
+
+| Selected geometry | Format | Before | After |
+| --- | --- | ---: | ---: |
+| 1 triangle (36 bytes) | glTF + external buffer | 43.4 µs | 12.3 µs |
+| 1 triangle (36 bytes) | GLB | 3.24 ms | 11.5 µs |
+| 29,127 triangles (nearly the whole buffer) | glTF + external buffer | 5.90 ms | 5.06 ms |
+| 29,127 triangles (nearly the whole buffer) | GLB | 8.67 ms | 3.57 ms |
+
+Other work shared the machine. For the dense mesh, the external-buffer ranges
+were 4.67–7.75 ms before and 3.44–5.99 ms after. GLB ranged from 8.51–16.83 ms
+before and 3.53–11.17 ms after.
+
+The material-only check reads a swatch with 16 KiB to 1 MiB of JSON, padded with
+whitespace so its material stays fixed. It allocated 9,505 bytes for JSON and
+9,494 bytes for GLB throughout. On the fixture tree's two actual materials, three
+paired runs took 35.4–54.9 µs before and 32.6–35.4 µs after. Padded-document timings
+varied between runs as the parser scanned the whitespace.
+
 ## Kit species discovery
 
 Both kit readers group the manifest’s models by the species in their descriptor. The
@@ -136,6 +197,45 @@ reverse order in a nested descriptor list. File I/O and parsing finish before ti
 These are the ranges of three alternating runs on a Ryzen 7 5700X with Node 24.16.0.
 Each run reports the median of 25 calls after warm-up. At eight models the ranges overlap
 on both ports.
+
+## Kit PNG mip generation
+
+`kit-texture-mips` counts filtered texels and sRGB transfer-table entries initialized
+after the first colour mip chain. Each of 1, 8 and 32 pairs of colour and data maps
+generates 1, 21 or 341 texels per map across its mip levels. The filter visits each
+output texel once. Warm batches build zero table entries. Before the change the
+first pair rebuilt 512 entries. The KTX2 reader keeps the mip chain supplied by the
+file. The encoding tests cover RGBA8 and BC7, device feature checks, colour and data
+formats, and PNG's RGBA8 output with either encoding selected.
+
+Run `cargo test --release --locked -p render-engine-kits --test texture_mips -- --ignored --nocapture`.
+On the fixture's 2×2 PNG with BC7 selected, three paired runs measured 6.05–6.22 µs
+per decode before and 2.69–2.73 µs after. Generating the 2×2 colour mip chain alone
+took 3.59–3.60 µs before and 0.239–0.242 µs after. The isolated filter timing includes
+copying its owned RGBA input. For a 257×129 colour texture, filtering dominated and
+the ranges overlapped. All measurements used the same release harness against `05cc0e8`.
+
+## WebGL temporal history resets
+
+`webgl-taa-snapshot` counts full-screen opaque colour and depth copies issued by
+`Lighting.render` at 32², 64² and 128² pixels. A blended frame needs the reactive
+mask only while its resolve reads history. The first frame, an explicit history
+reset and the frame after resizing can skip that copy. The test compares reset
+pixels against a fresh viewport and checks the independent snapshot draws for
+water, soft particles and the sky. A steady blended frame with a sky needs two
+copies, one before and one after drawing the sky.
+
+Time frames with `bash scripts/gpu-timing.sh run -- env TAA_RESET_BENCH=1 bun test ./packages/three-lighting/frame-work.test.js -t 'time WebGL frames'`.
+The benchmark takes the median of 31 WebGL GPU timer queries after 12 warm-up
+frames at each size, resetting history before every render. On an RTX 3060 Ti
+through ANGLE Vulkan, three alternating rounds against `f77ee9f` gave these
+fastest medians and ranges. The lease reported another GPU process during the run.
+
+| Square target | Before, ms (range) | After, ms (range) |
+| --- | --- | --- |
+| 256 px | 0.028 (0.028–0.029) | 0.023 (0.023–0.580) |
+| 512 px | 0.048 (0.048–0.051) | 0.039 (0.039–0.040) |
+| 1024 px | 0.127 (0.127–0.135) | 0.101 (0.101–0.102) |
 
 ## Release measurements
 
@@ -224,6 +324,32 @@ At capacity 16 the medians overlapped (0.53–0.58 µs and 0.52–0.54 µs). The
 the ranges of three alternating runs, each reporting the median of 11 warmed batches
 of 2,048 replacements. The timed calls exclude drawing and buffer allocation.
 
+### WebGL particle shader updates
+
+An unlit, unfogged particle shader has no lighting uniform block. A soft emitter
+still reads scene depth. The pixel test changes one emitter through plain, soft,
+lit, soft again, fogged and plain modes against an opaque surface. It checks the
+WebGL error state, the bound blocks and the loss and recovery of particle opacity.
+
+`webgl-particle-shading` changes the local light count around one shaded emitter
+and 2, 16 or 64 unlit emitters, half of them soft. Only the shaded material
+increments its three.js shader version. On `f77ee9f`, each unlit material also
+incremented its version and held a frame block.
+
+To time CPU submission, run
+`bash scripts/gpu-timing.sh run -- env PARTICLE_SHADER_BENCH=1 bun test ./packages/three-lighting/frame-work.test.js -t 'only shaded particle'`.
+The timer spans eight frames alternating between zero and one point light.
+Readback drains work outside each batch. Three alternating runs in Chromium on
+SwiftShader gave the following fastest medians and ranges in milliseconds per
+frame (11 batches after warm-up). The baseline includes the invalid WebGL binds
+this change removes. The lease reported another GPU process.
+
+| Unlit emitters | Before, ms (range) | After, ms (range) |
+| --- | --- | --- |
+| 2 | 0.375 (0.375–0.525) | 0.313 (0.313–0.363) |
+| 16 | 0.425 (0.425–0.438) | 0.275 (0.275–0.338) |
+| 64 | 0.963 (0.963–1.013) | 0.400 (0.400–0.588) |
+
 ### Particle slot allocation
 
 `emitter_cost --allocate` measures the CPU's first simulation step and removal of each
@@ -282,6 +408,28 @@ With four coarse cells per side, the runtime fixture’s 256-cell root keeps 12,
 bytes and one cluster slot. The original build kept 3,133,248 bytes and 5,461 slots.
 These counts cover returned index and cluster storage. The builder still reads all input
 vertices to measure the error and bounds of the hierarchy.
+
+### Grass terrain colours
+
+Native and WebGL tests check each RGB channel against fixed values as root occlusion
+and dryness change. The meadow and valley examples calculate the three species'
+ground colours once per ground mesh, then blend them by coverage per vertex.
+`grass_field --time-ground` times construction of the 257 × 257 meadow mesh.
+Three alternating release runs against `f77ee9f` produced the same vertex-colour
+checksum (`10f07d7f35ba0dbf`); the median times overlapped at 6.473–6.649 ms
+before and 6.386–6.482 ms after.
+
+The WebGL helper reads five properties from a species. `webgl-grass-ground-color`
+checks that count and zero property enumerations on entries with 19, 51 and 275
+properties. Run `bun run build` then `node scripts/bench-grass-ground.mjs` to time
+ordinary palette objects. Three alternating Node 24.16.0 runs, each taking the
+median of 11 batches of 8,192 calls, produced identical RGB checksums.
+
+| Extra palette properties | Before (ns/call) | After (ns/call) |
+| ---: | ---: | ---: |
+| 0 | 766–819 | 123–127 |
+| 32 | 1,651–1,698 | 101–108 |
+| 256 | 13,903–15,918 | 92–96 |
 
 ### Grass tile culling after streaming
 

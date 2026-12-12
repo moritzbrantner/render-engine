@@ -259,6 +259,7 @@ fn scatter() -> Scatter {
 fn ground() -> MeshData {
     let n = (TILES as u32) * (SAMPLES - 1) + 1;
     let first = Vec2::splat(-(TILES as f32) * TILE / 2.0);
+    let ground_colors = SPECIES.map(|species| species.ground_color() * 0.85);
     let mut m = MeshData::default();
     for r in 0..n {
         for c in 0..n {
@@ -270,8 +271,8 @@ fn ground() -> MeshData {
             m.normals.push(Vec3::new(-dx, 1.0, -dz).normalize());
             let k = coverage(p);
             let mut color = SOIL;
-            for (s, species) in SPECIES.iter().enumerate() {
-                color = color.lerp(species.ground_color() * 0.85, f32::from(k[s]) / 255.0);
+            for (s, &ground_color) in ground_colors.iter().enumerate() {
+                color = color.lerp(ground_color, f32::from(k[s]) / 255.0);
             }
             m.colors.push(color.extend(1.0));
         }
@@ -576,7 +577,40 @@ fn time_tile_prepare() {
     }
 }
 
+/// Time the consumer-side ground mesh built before uploading the meadow to the renderer.
+fn time_ground() {
+    use std::{hint::black_box, time::Instant};
+
+    let mut timings = Vec::new();
+    let mut checksum = 0u64;
+    for trial in 0..14 {
+        let start = Instant::now();
+        let mesh = black_box(ground());
+        let elapsed = start.elapsed();
+        if trial >= 3 {
+            timings.push(elapsed);
+        }
+        checksum = mesh
+            .colors
+            .iter()
+            .flat_map(|v| v.to_array())
+            .fold(0u64, |sum, value| {
+                sum.wrapping_mul(31)
+                    .wrapping_add(u64::from(value.to_bits()))
+            });
+    }
+    timings.sort();
+    println!(
+        "meadow ground median {:.3} ms, colour checksum {checksum:016x}",
+        timings[5].as_secs_f64() * 1e3
+    );
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--time-ground") {
+        time_ground();
+        return;
+    }
     if std::env::args().any(|a| a == "--tile-prepare") {
         time_tile_prepare();
         return;
