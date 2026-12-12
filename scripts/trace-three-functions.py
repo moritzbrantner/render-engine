@@ -14,7 +14,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "scripts/three-coverage"
 BENCHES = ["taa-history.ts", "batch-shadows.mjs", "cloud-shadows.ts", "distance-fog.ts", "foliage-wind.ts", "grass-ground.mjs", "impostor-rays.mjs",
-           "instanced-shadows.mjs", "kit-species.mjs", "particle-feed.mjs"]
+           "instanced-shadows.mjs", "kit-species.mjs", "particle-feed.mjs", "particle-step.mjs"]
 FRAME_BENCHES = {
     "particle-shader": ("frame-work", "PARTICLE_SHADER_BENCH",
                         "only shaded particle materials update their shaders when lights change"),
