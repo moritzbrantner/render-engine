@@ -784,6 +784,33 @@ Replacing the mesh under the same handle with a different index count took
 three alternating release runs. The replacement timer covers the CPU call and
 excludes submission and the GPU wait. GNOME Control Center shared the RTX 3060 Ti.
 
+### Compact vertex and cluster uploads
+
+A compact upload takes the unrounded position bounds once. Rounding the minimum on
+each axis gives the grid origin because the quantum is positive. Both ordinary and
+cluster meshes reuse those bounds for culling. `compact-quantization` counts one
+grid conversion per vertex plus one for the origin, down from two per vertex.
+
+`compact-index-writes` measures odd index lists at 65,536 vertices and again at
+65,537. For 3, 9 and 99 indices, the narrow writes take 8, 20 and 200 bytes after
+padding. The wide writes take 12, 36 and 396 bytes. The counter now records the
+byte length at the index write. Previously it overreported each odd wide write by
+four bytes.
+
+Run `cargo test --release --locked --test compact_vertices --no-run` and then
+`bash scripts/gpu-timing.sh run -- cargo test --release --locked --test compact_vertices time_compact_uploads -- --ignored --nocapture`.
+The benchmark measures the public upload call on coloured terrain. Mesh removal,
+queue submission and waiting for the GPU take place outside the timer. The ranges
+below are median CPU microseconds per upload across three alternating runs against
+`98da494` on a Ryzen 7 5700X and RTX 3060 Ti. The timing lease detected a desktop
+process on the GPU. The smallest mesh's ranges overlap.
+
+| Vertices | Plain before (µs) | Plain after (µs) | Clustered before (µs) | Clustered after (µs) |
+| ---: | ---: | ---: | ---: | ---: |
+| 289 | 21.55–22.04 | 19.67–23.28 | 26.31–30.72 | 24.66–28.99 |
+| 4,225 | 240–244 | 210–217 | 253–255 | 224–229 |
+| 66,049 | 3,400–3,422 | 2,903–2,933 | 3,537–3,600 | 3,034–3,081 |
+
 ### Streamed terrain hierarchy builds
 
 Run `cargo run --release --example virtual_geometry -- --grid-build`. The timer covers
