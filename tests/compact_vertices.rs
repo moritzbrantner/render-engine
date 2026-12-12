@@ -412,3 +412,6 @@ fn sixteen_bit_indices_draw_what_thirty_two_bit_ones_do() {
         assert!(share < 0.01, "{name}: {:.3} % of pixels off", share * 100.0);
     }
 }
+
+#[path = "compact_vertices/upload.rs"]
+mod upload;

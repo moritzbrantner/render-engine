@@ -434,9 +434,9 @@ impl MeshPool {
         }
     }
 
-    pub fn write_indices(&self, queue: &wgpu::Queue, at: Placement, indices: &[u32]) {
+    pub fn write_indices(&self, queue: &wgpu::Queue, at: Placement, indices: &[u32]) -> u64 {
         if indices.is_empty() {
-            return;
+            return 0;
         }
         let slab = self.slab(at.slab);
         if slab.index_format == wgpu::IndexFormat::Uint16 {
@@ -453,12 +453,14 @@ impl MeshPool {
                 u64::from(at.first_index) * INDEX16,
                 bytemuck::cast_slice(&narrow),
             );
+            std::mem::size_of_val(narrow.as_slice()) as u64
         } else {
             queue.write_buffer(
                 &slab.indices,
                 u64::from(at.first_index) * INDEX,
                 bytemuck::cast_slice(indices),
             );
+            std::mem::size_of_val(indices) as u64
         }
     }
 }
