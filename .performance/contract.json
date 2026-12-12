@@ -589,6 +589,7 @@
       "dimensions": {"references": {}},
       "scalePoints": [{"references": 2}, {"references": 32}, {"references": 1024}],
       "metrics": [
+        {"name": "hit_allocations", "unit": "allocations", "signal": "operation-count", "growth": [{"dimension": "references", "bound": "constant"}], "budget": {"max": 0}},
         {"name": "file_reads", "unit": "reads", "signal": "operation-count", "growth": [{"dimension": "references", "bound": "constant"}], "budget": {"max": 2}},
         {"name": "texture_uploads", "unit": "uploads", "signal": "operation-count", "growth": [{"dimension": "references", "bound": "constant"}], "budget": {"max": 2}}
       ]

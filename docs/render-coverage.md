@@ -49,7 +49,11 @@ For example, `cluster-lights` counts both the fragments shaded and their light-l
 iterations using the GPU diagnostic buffer. With 1, 4 and 16 translucent layers,
 `fragment-overdraw` checks that blended fragment invocations grow with coverage while
 the opaque shading and masked depth counters stay fixed. `kit-textures` counts reads at the kit file
-provider and uploads in the renderer while the number of references increases.
+provider and uploads in the renderer while the number of references increases. After
+the first colour and data uploads, the kit loader borrows the image path for cache
+lookups. The fixture measures zero heap allocations across the remaining references.
+Run `cargo test --release --locked -p render-engine-kits --test load time_cached_kit_textures -- --ignored --nocapture`
+to time warm lookups across 1, 64 and 1,024 images with both colour spaces resident.
 A deliberate replay with the largest sparse edit examining all 22,400 slots fails both
 the constant-growth check and the one-slot budget.
 
