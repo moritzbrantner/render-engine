@@ -90,6 +90,30 @@ edit. When the main list’s texture version advances, validation reads the inst
 IDs and checks each distinct geometry’s range and sphere once. This accounts for the
 extra cost after a sorted main draw. All four shadow views share that validation.
 
+## Linking kit mesh levels
+
+Water reflections follow the mesh links from `LodModel::link_levels`. Each fine part
+uses the first part with the same material name in the next mesh level. A missing
+name drops the part, and the final mesh level keeps itself when an impostor follows.
+The `kit-lod-links` work check counts names read across two transitions with reversed
+names, misses and a duplicate. At 32, 128 and 512 parts it reads 131, 515 and 2,051
+names and emits 65, 257 and 1,025 links. The reflection image test also exercises
+the public linking method at several LOD biases.
+
+Run `cargo test --release --locked -p render-engine-kits --test load time_lod_links -- --ignored --nocapture`
+for warm CPU time per call. Three paired release runs against `e2da0a3` used the same
+two-level model with a quarter of its fine parts missing from the coarser level.
+Loading and GPU uploads finish before timing.
+
+| Parts per level | Before (µs) | After (µs) |
+| ---: | ---: | ---: |
+| 2 | 0.0206–0.0214 | 0.0221–0.0236 |
+| 8 | 0.168–0.180 | 0.174–0.177 |
+| 16 | 0.609–0.659 | 0.619–0.642 |
+| 32 | 2.38–2.65 | 1.70–1.72 |
+| 128 | 37.9–39.4 | 6.84–7.06 |
+| 512 | 618–645 | 29.6–30.9 |
+
 ## Kit species discovery
 
 Both kit readers group the manifest’s models by the species in their descriptor. The
