@@ -961,6 +961,7 @@ dependencies = [
  "bevy_mikktspace",
  "bytemuck",
  "glam",
+ "hash-kernels",
  "image",
  "js-sys",
  "ktx2",

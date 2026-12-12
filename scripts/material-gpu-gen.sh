@@ -4,8 +4,7 @@
 # Pages site serves as materials/report.json; schema docs/material-bench.schema.json). Evidence,
 # not a gate; docs/material-bench.md has the results and the decision.
 #
-# 1. asset-tooling's generator (`src/procedural-materials.ts` at the commit below, checked against
-#    the source hash the pinned kit's descriptor records) runs in Bun on the kit's two stone
+# 1. asset-tooling's generator and height packing at the commit below run in Bun on the two stone
 #    presets at 1024 and 2048 px (web/materials/cpu-reference.ts): the CPU time and the reference
 #    texels, checked against the descriptor's canonical RGBA8 SHA-256.
 # 2. The WGSL port (examples/material_bench/stone.wgsl) generates the same maps natively on the
@@ -18,8 +17,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # The asset-tooling commit whose src/procedural-materials.ts built the pinned kit (generator
-# version 1, source SHA-256 in the kit's descriptor).
-generator_commit=15a5c612fb01931159e00f58b4e5fb1e7428b683
+# version 2, canonical map hashes in the kit's descriptor).
+generator_commit=2101a98d2f0848903c8834419e9cfa1491805458
 out="$PWD/target/material-gpu-gen"
 pkg=web/materials/pkg
 kit=target/kits/procedural-materials
@@ -53,14 +52,10 @@ if [[ -z "${MATERIAL_GPU_GEN_RECORD_ONLY:-}" ]]; then
   git rev-parse HEAD >"$out/commit"
   date -u +%Y-%m-%d >"$out/date"
   bash scripts/fetch-kits.sh procedural-materials
-  gh api "repos/moritzbrantner/asset-tooling/contents/src/procedural-materials.ts?ref=$generator_commit" \
-    -H 'Accept: application/vnd.github.raw' >"$out/procedural-materials.ts"
-  want=$(jq -r .generator.sourceSha256 "$descriptor")
-  got=$(sha256sum "$out/procedural-materials.ts" | cut -d' ' -f1)
-  if [[ "$want" != "$got" ]]; then
-    echo "asset-tooling $generator_commit's generator is $got; the pinned kit was built by $want" >&2
-    exit 1
-  fi
+  for file in procedural-materials.ts hash-kernels.ts normal-from-height.ts material-sampling.ts; do
+    gh api "repos/moritzbrantner/asset-tooling/contents/src/$file?ref=$generator_commit" \
+      -H 'Accept: application/vnd.github.raw' >"$out/$file"
+  done
   echo "== cpu reference"
   bun web/materials/cpu-reference.ts "$out/procedural-materials.ts" "$descriptor" "$out/cpu" 5 >"$out/cpu.json"
 

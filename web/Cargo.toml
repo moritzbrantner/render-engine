@@ -74,6 +74,8 @@ path = "examples/first_draws/main.rs"
 crate-type = ["cdylib"]
 
 [dev-dependencies]
+# Derive the procedural stone benchmark's material stream with the kit generator's key function.
+hash-kernels = { git = "https://github.com/moritzbrantner/rust-kernels", branch = "main" }
 glam = "=0.34.3"
 serde_json = "=1.0.157"
 # `material_bench` only: the kit read and its KTX2 maps transcoded as the native example does,

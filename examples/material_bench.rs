@@ -395,21 +395,6 @@ fn ms(since: Instant) -> f64 {
 }
 
 /// Maps a buffer queued for reading and returns its bytes.
-fn read_buffer(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
-    buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, |r| r.expect("map"));
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .expect("device poll");
-    let bytes = buffer
-        .slice(..)
-        .get_mapped_range()
-        .expect("mapped")
-        .to_vec();
-    buffer.unmap();
-    bytes
-}
 
 /// Timestamp spans of one generation (or evaluation), in milliseconds.
 struct Stamps {
@@ -455,7 +440,7 @@ impl Stamps {
 
     /// The spans of the first `queries` (pairs of begin and end).
     fn spans(&self, device: &wgpu::Device, queries: u32) -> Vec<f64> {
-        let ticks: Vec<u64> = read_buffer(device, &self.readback)
+        let ticks: Vec<u64> = gpu_gen::read_buffer(device, &self.readback)
             .as_chunks::<8>()
             .0
             .iter()
@@ -558,7 +543,7 @@ fn gpu_generation(
                 .map(|levels| {
                     levels
                         .iter()
-                        .map(|r| r.texels(&read_buffer(device, &r.buffer)))
+                        .map(|r| r.texels(&gpu_gen::read_buffer(device, &r.buffer)))
                         .collect()
                 })
                 .collect();

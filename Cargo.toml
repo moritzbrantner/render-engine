@@ -49,6 +49,8 @@ unsafe_code = "deny"
 all = { level = "warn", priority = -1 }
 
 [dev-dependencies]
+# Derive the procedural stone benchmark's material stream with the kit generator's key function.
+hash-kernels = { git = "https://github.com/moritzbrantner/rust-kernels", branch = "main" }
 # The examples that draw asset-tooling's kits read them through the kit reader (#347), a crate of
 # this workspace that depends on the engine, never the other way round (D7).
 render-engine-kits = { path = "kits" }

@@ -374,6 +374,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "hash-kernels"
+version = "0.1.0"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#41a91aec07d1cbadea8dad59f4ec1f5cdfd3494f"
+
+[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -924,6 +929,7 @@ name = "render-engine-web"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "hash-kernels",
  "js-sys",
  "render-engine",
  "render-engine-kits",

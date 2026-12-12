@@ -1,5 +1,5 @@
 // asset-tooling's `stone` material family (`src/procedural-materials.ts`, generator
-// `asset-tooling/procedural-materials` version 1: cobble, rock and slate) ported to WGSL for the
+// `asset-tooling/procedural-materials` version 2: cobble, rock and slate) ported to WGSL for the
 // GPU generation evaluation (#214, `examples/material_gpu_gen.rs`, `docs/material-bench.md`).
 // Evidence, not an engine shader: the engine never compiles it.
 //
@@ -15,7 +15,7 @@
 // no integer `%` on negative operands (GLSL leaves those undefined).
 
 struct Params {
-    // size (texels a side), seed, pattern (0 cobble, 1 rock, 2 slate), unused
+    // size (texels a side), material stream, pattern (0 cobble, 1 rock, 2 slate), low height percentile
     ints: vec4<u32>,
     // cells, gap, rounding, cracks
     shape: vec4<f32>,
@@ -23,7 +23,7 @@ struct Params {
     more: vec4<f32>,
     // colour (sRGB 0..1), normalStrength
     colour: vec4<f32>,
-    // gap colour (sRGB 0..1), unused
+    // gap colour (sRGB 0..1), span between height percentiles
     gap_colour: vec4<f32>,
 }
 
@@ -68,17 +68,21 @@ fn imod(a: i32, m: i32) -> i32 {
     return i32(bitcast<u32>(a + m * 1024) % bitcast<u32>(m));
 }
 
-// `hash3`: Math.imul is the low 32 bits of the product, as u32 multiplication wraps.
-fn hash3(x: i32, y: i32, s: u32) -> u32 {
-    var h = (bitcast<u32>(x) * 0x27d4eb2du) ^ ((bitcast<u32>(y) + 0x632be5abu) * 0x165667b1u)
-        ^ ((s ^ 0x5bd1e995u) * 0x9e3779b1u);
-    h = (h ^ (h >> 15u)) * 0x85ebca6bu;
-    h = (h ^ (h >> 13u)) * 0xc2b2ae35u;
-    return h ^ (h >> 16u);
+// The kit's pcg3d lattice returns three lanes. Worley uses all three from a single hash.
+fn cell(x: i32, y: i32, stream: u32) -> vec3<u32> {
+    var v = vec3<u32>(bitcast<u32>(x), bitcast<u32>(y), stream) * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v = v ^ (v >> vec3<u32>(16u));
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
 }
 
 fn rnd(x: i32, y: i32, s: u32) -> f32 {
-    return f32(hash3(x, y, s)) / 4294967296.0;
+    return f32(cell(x, y, s).x >> 8u) / 16777216.0;
 }
 
 const S: f32 = 0.7071067811865476;
@@ -114,8 +118,8 @@ fn gradient_noise(x: f32, y: f32, px: i32, py: i32, s: u32) -> f32 {
     let y1 = imod(iy + 1, py);
     let u = fade(fx);
     let v = fade(fy);
-    let a = mixf(grad(hash3(x0, y0, s) & 7u, fx, fy), grad(hash3(x1, y0, s) & 7u, fx - 1.0, fy), u);
-    let b = mixf(grad(hash3(x0, y1, s) & 7u, fx, fy - 1.0), grad(hash3(x1, y1, s) & 7u, fx - 1.0, fy - 1.0), u);
+    let a = mixf(grad(cell(x0, y0, s).x >> 29u, fx, fy), grad(cell(x1, y0, s).x >> 29u, fx - 1.0, fy), u);
+    let b = mixf(grad(cell(x0, y1, s).x >> 29u, fx, fy - 1.0), grad(cell(x1, y1, s).x >> 29u, fx - 1.0, fy - 1.0), u);
     return mixf(a, b, v) * 1.4142135623730951;
 }
 
@@ -155,16 +159,16 @@ fn worley(u: f32, v: f32, nx: i32, ny: i32, jitter: f32, s: u32) -> Worley {
         for (var i = -1; i <= 1; i += 1) {
             let gx = imod(i32(cx) + i, nx);
             let gy = imod(i32(cy) + j, ny);
-            let h = hash3(gx, gy, s);
-            let px = cx + f32(i) + 0.5 + jitter * (f32(h & 0xffffu) / 65536.0 - 0.5);
-            let py = cy + f32(j) + 0.5 + jitter * (f32(h >> 16u) / 65536.0 - 0.5);
+            let h = cell(gx, gy, s);
+            let px = cx + f32(i) + 0.5 + jitter * (f32(h.x >> 16u) / 65536.0 - 0.5);
+            let py = cy + f32(j) + 0.5 + jitter * (f32(h.y >> 16u) / 65536.0 - 0.5);
             let dx = px - x;
             let dy = py - y;
             let d = sqrt(dx * dx + dy * dy);
             if d < w.f1 {
                 w.f2 = w.f1;
                 w.f1 = d;
-                w.id = hash3(gx, gy, s + 7u);
+                w.id = h.z;
             } else if d < w.f2 {
                 w.f2 = d;
             }
@@ -206,7 +210,7 @@ fn stone(u: f32, v: f32) -> Texel {
         let gw = 0.04 + gap * 0.3;
         let inside = smoothstep_js(gw, gw + 0.04 + rounding * 0.35, edge);
         let dome = 1.0 - (1.0 - inside) * (1.0 - inside);
-        let tilt = (f32(id & 255u) / 255.0 - 0.5) * 0.12;
+        let tilt = (f32(id >> 24u) / 255.0 - 0.5) * 0.12;
         let surface = 0.06 * fbm(u, v, C * 4, C * 4, 3, seed + 1u);
         let dirt = 0.1 + 0.08 * fbm(u, v, C * 3, C * 3, 2, seed + 2u);
         let stone_h = 0.35 + 0.5 * dome + tilt + surface;
@@ -215,11 +219,11 @@ fn stone(u: f32, v: f32) -> Texel {
             k = smoothstep_js(gw, gw + 0.03, edge);
         }
         h = mixf(dirt, stone_h, k);
-        let tone = 1.0 + variation * 0.4 * (f32((id >> 8u) & 255u) / 255.0 - 0.5);
+        let tone = 1.0 + variation * 0.4 * (f32((id >> 16u) & 255u) / 255.0 - 0.5);
         shade = tone * (0.75 + 0.3 * dome) * (1.0 + surface);
         let earth = 0.8 + 0.3 * fbm01(u, v, C * 2, 2, seed + 3u);
         for (var j = 0u; j < 3u; j += 1u) {
-            let speck = f32((id >> (16u + 4u * j)) & 15u) / 15.0 - 0.5;
+            let speck = f32((id >> (12u - 4u * j)) & 15u) / 15.0 - 0.5;
             rgb[j] = mixf(
                 p.gap_colour[j] * earth / max(shade, 0.2),
                 rgb[j] * (1.0 + variation * 0.12 * speck),
@@ -302,7 +306,10 @@ fn fs_generate(@builtin(position) at: vec4<f32>) -> Generated {
     let size = f32(p.ints.x);
     let t = stone(at.x / size, at.y / size);
     var out: Generated;
-    out.base_color = vec4<f32>(quantise(t.rgb.x), quantise(t.rgb.y), quantise(t.rgb.z), 1.0);
+    // The shipped colour alpha packs the height byte between the kit's measured percentiles.
+    let height_byte = floor(clamp01(t.h) * 255.0 + 0.5);
+    let alpha = quantise(0.5 + 0.5 * clamp01((height_byte - f32(p.ints.w)) / p.gap_colour.w));
+    out.base_color = vec4<f32>(quantise(t.rgb.x), quantise(t.rgb.y), quantise(t.rgb.z), alpha);
     out.orm = vec4<f32>(1.0, quantise(t.rough), 0.0, 1.0);
     // The CPU keeps its fields in a Float32Array: the height is an f32 on both sides.
     out.height = vec4<f32>(t.h, 0.0, 0.0, 1.0);

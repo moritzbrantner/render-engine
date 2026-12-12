@@ -51,10 +51,18 @@ pub fn params(descriptor: &Json, key: &str, size: u32) -> Vec<u8> {
         other => panic!("{key}: pattern {other:?}"),
     };
     let seed = preset["seed"].as_u64().expect("seed") as u32;
+    let stream =
+        hash_kernels::derive_key(seed.into(), b"asset-tooling/procedural-materials", b"stone")
+            as u32;
+    let percentiles = &m["heightPercentiles"][size.to_string()];
+    let low = percentiles["low"].as_u64().expect("low height percentile") as u32;
+    let high = percentiles["high"]
+        .as_u64()
+        .expect("high height percentile") as u32;
     let [r, g, b] = rgb("colour");
     let [gr, gg, gb] = rgb("gapColour");
     let mut out = Vec::with_capacity(80);
-    for v in [size, seed, pattern, 0] {
+    for v in [size, stream, pattern, low] {
         out.extend_from_slice(&v.to_le_bytes());
     }
     for v in [
@@ -73,7 +81,7 @@ pub fn params(descriptor: &Json, key: &str, size: u32) -> Vec<u8> {
         gr,
         gg,
         gb,
-        0.0,
+        high.saturating_sub(low).max(1) as f32,
     ] {
         out.extend_from_slice(&v.to_le_bytes());
     }
@@ -513,6 +521,23 @@ pub fn eval_target(device: &wgpu::Device) -> wgpu::Texture {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     })
+}
+
+/// Read a staging buffer after its copy was submitted.
+pub fn read_buffer(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("device poll");
+    let bytes = buffer
+        .slice(..)
+        .get_mapped_range()
+        .expect("mapped")
+        .to_vec();
+    buffer.unmap();
+    bytes
 }
 
 /// A level of a generated RGBA8 map being copied out.
