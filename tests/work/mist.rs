@@ -1,6 +1,5 @@
 //! Exercise the mist shader on progressively longer boxes and count slab tests and integrals.
 use super::record;
-use render_engine::{headless::Headless, wgpu};
 use serde_json::json;
 
 #[test]
@@ -39,49 +38,7 @@ fn mist_integration_work_is_bounded_along_the_ray() {
             results[4u * id.x + id.y] = vec4u(slabs, integrals, bitcast<u32>(depth), 0u);
         }}"
     );
-    let gpu = Headless::new().unwrap();
-    let device = &gpu.device;
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("mist work probe"),
-        source: wgpu::ShaderSource::Wgsl(kernel.into()),
-    });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: None,
-        layout: None,
-        module: &module,
-        entry_point: Some("main"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
-    let output = device.create_buffer(&wgpu::BufferDescriptor {
-        label: None,
-        size: 3 * 4 * 16,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: output.as_entire_binding(),
-        }],
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    {
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(3, 4, 1);
-    }
-    gpu.queue.submit([encoder.finish()]);
-    let (tx, rx) = std::sync::mpsc::channel();
-    wgpu::util::DownloadBuffer::read_buffer(device, &gpu.queue, &output.slice(..), move |bytes| {
-        tx.send(bytes.unwrap()).unwrap();
-    });
-    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    let bytes = rx.recv().unwrap();
-    let rows: &[[u32; 4]] = bytemuck::cast_slice(&bytes);
+    let rows = super::probe::run("mist work probe", kernel, 3, 4);
     for (i, metres) in [32, 256, 2048].into_iter().enumerate() {
         let cases = &rows[i * 4..i * 4 + 4];
         record(

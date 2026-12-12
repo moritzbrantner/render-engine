@@ -101,7 +101,7 @@ struct Frame {
     temporal: vec4<f32>,
     previous_eye: vec4<f32>,
     // Cloud shadows (#374, `cloud_shadows.rs`): x the layer's height (m), y 1 / scale, z shade,
-    // w 1 when on; x the coverage's bias, y 1 / softness; each octave's drift (coarsest-octave
+    // w 1 when on; x the coverage's bias, y 1 / softness, z coverage; each octave's drift (coarsest-octave
     // cells): octaves 0 and 1, then 2.
     clouds: vec4<f32>,
     cloud_cover: vec4<f32>,
@@ -3891,6 +3891,7 @@ fn cloud_noise(q: vec2<f32>, mask: u32, salt: u32) -> f32 {
 
 // How thick the cloud is over the layer point `q` (coarsest-octave cells), 0 to 1.
 fn cloud_cover_at(q: vec2<f32>) -> f32 {
+    if frame.cloud_cover.z == 1.0 { return 1.0; }
     var n = 0.55 * cloud_noise(q + frame.cloud_drift[0].xy, CLOUD_PERIOD - 1u, 0x2c1b3c6du);
     n += 0.3 * cloud_noise((q + frame.cloud_drift[0].zw) * 2.0, 2u * CLOUD_PERIOD - 1u, 0x297a2d39u);
     n += 0.15 * cloud_noise((q + frame.cloud_drift[1].xy) * 4.0, 4u * CLOUD_PERIOD - 1u, 0x632be5abu);
@@ -3904,6 +3905,7 @@ fn cloud_cover_at(q: vec2<f32>) -> f32 {
 fn cloud_shadow(p: vec3<f32>) -> f32 {
     let L = frame.direction_to_light.xyz;
     let rise = frame.clouds.x - p.y;
+    if rise <= 0.0 { return 1.0; }
     let q = (p.xz + L.xz * (rise / max(L.y, CLOUD_MIN_SUN_HEIGHT))) * frame.clouds.y;
     return 1.0 - frame.clouds.z * cloud_cover_at(q) * saturate(rise / CLOUD_FADE_BELOW);
 }

@@ -3,8 +3,12 @@
 //! `World::work`, over a small matrix of instance counts and sparse or dense visibility.
 //! Exact counts, not timings: a change that adds hidden, repeated or unrelated work fails here.
 
+#[path = "work/clouds.rs"]
+mod clouds;
 #[path = "work/mist.rs"]
 mod mist;
+#[path = "work/probe.rs"]
+mod probe;
 
 #[path = "work/evidence.rs"]
 mod evidence;
