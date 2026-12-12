@@ -46,6 +46,7 @@ else:
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "impostor::tests::parallax_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "render_scale::tests::quantization_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "layered::work::layered_work"],
+            ["bun", "test", "packages/three-lighting/taa.test.js", "-t", "temporal matrix history copies"],
             ["bun", "test", "packages/three-lighting/sampling.test.js", "-t", "GLSL hex projection"],
             ["bun", "test", "packages/three-lighting/impostor.test.js", "-t", "prepares one frame"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "mip_filter_work"],

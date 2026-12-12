@@ -526,6 +526,17 @@
       ]
     },
     {
+      "id": "webgl-taa-matrix-history",
+      "description": "Count host matrix bytes copied while preparing WebGL temporal motion for a changed instance palette, a repeated draw and an unchanged frame.",
+      "dimensions": {"matrices": {}},
+      "scalePoints": [{"matrices": 3}, {"matrices": 257}, {"matrices": 4097}],
+      "metrics": [
+        {"name": "changed_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 262208}, "growth": [{"dimension": "matrices", "bound": "linear"}]},
+        {"name": "repeat_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 0}, "growth": [{"dimension": "matrices", "bound": "constant"}]},
+        {"name": "unchanged_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 0}, "growth": [{"dimension": "matrices", "bound": "constant"}]}
+      ]
+    },
+    {
       "id": "webgl-taa-snapshot",
       "description": "Count full-resolution opaque snapshot draws for blended WebGL frames with temporal anti-aliasing.",
       "dimensions": {"pixels": {}},
