@@ -590,6 +590,36 @@ median of 11 batches of 8,192 calls, produced identical RGB checksums.
 | 32 | 1,651–1,698 | 101–108 |
 | 256 | 13,903–15,918 | 92–96 |
 
+### Native grass and scatter placement
+
+The public CPU references `grass::place` and `grass::scatter` locate each in-bounds
+candidate once and share its cell between coverage, height and ground-normal sampling.
+A surviving blade also reuses its height for its root. With no species, or with no
+scatter channels for plant placement, the validated tile needs no height scan or
+candidate traversal. An explicitly supplied zero-filled channel is a sampled field.
+
+The `native-grass-placement` work check uses 8, 16 and 32 m squares at four candidates
+per square metre. Each species visited 289, 1,089 and 4,225 lattice cells, including
+the border candidates. On fully covered tiles each in-bounds candidate needed one
+location and one height. At 32 m the previous implementation performed 18,316 extra
+locations and 2,955 extra height interpolations across the two references. It visited
+4,225 candidates on the tile without scatter channels. The corresponding counts are
+now zero. The public sampler tests check triangle height, bilinear slope, grass and
+scatter channel order, and clamping beyond the tile edge. The committed placement
+fixtures and GPU comparisons exercise the resulting blades and plants.
+
+Run `cargo test --release --locked --test grass_scatter placement::time_ -- --ignored --nocapture --test-threads=1`.
+Three alternating CPU release runs against `16a867e` gave these ranges of batch medians
+on the same machine. The 32 m meadow produced 462,074 blades and 1,552 plants in both
+versions. The timing lease reported another process using the GPU.
+
+| CPU operation | Before | After |
+| --- | ---: | ---: |
+| Place blades on a 32 m tile | 200.7–203.7 ms | 172.2–174.0 ms |
+| Place two scatter species on the same tile | 1.379–1.394 ms | 1.164–1.166 ms |
+| Request scatter on a tile without scatter channels | 62.9–63.5 µs | 0.006 µs |
+| Query height, normal and both coverage maps through the public samplers | 89.2–90.4 ns/point | 79.9–80.4 ns/point |
+
 ### Grass tile culling after streaming
 
 The `grass-placement` check leaves one visible tile in a world that held 1, 16 or 128.

@@ -36,6 +36,8 @@
 //! Small meshes grow through the grass on the same lattice (#368, [`scatter()`]): flowers, ferns,
 //! stones, whatever the consumer's [`ScatterSpecies`] name, by the tiles' scatter coverage.
 
+#[cfg(test)]
+mod placement_work;
 mod scatter;
 
 pub use scatter::{
@@ -261,6 +263,53 @@ pub enum TileSplit {
     AntiDiagonal,
 }
 
+/// A world point located on the tile lattice. All terrain fields share these four corners.
+struct TileCell<'a> {
+    tile: &'a GrassTile,
+    base: usize,
+    fraction: Vec2,
+}
+
+impl TileCell<'_> {
+    fn corners<T: Copy>(&self, samples: &[T]) -> [T; 4] {
+        let i = self.base;
+        let j = i + self.tile.samples as usize;
+        [samples[i], samples[i + 1], samples[j], samples[j + 1]]
+    }
+
+    fn height(&self) -> f32 {
+        #[cfg(test)]
+        placement_work::HEIGHTS.set(placement_work::HEIGHTS.get() + 1);
+        let [h00, h10, h01, h11] = self.corners(&self.tile.heights);
+        let f = self.fraction;
+        match self.tile.split {
+            TileSplit::MainDiagonal if f.x >= f.y => h00 + (h10 - h00) * f.x + (h11 - h10) * f.y,
+            TileSplit::MainDiagonal => h00 + (h11 - h01) * f.x + (h01 - h00) * f.y,
+            TileSplit::AntiDiagonal if f.x + f.y <= 1.0 => {
+                h00 + (h10 - h00) * f.x + (h01 - h00) * f.y
+            }
+            TileSplit::AntiDiagonal => h11 + (h01 - h11) * (1.0 - f.x) + (h10 - h11) * (1.0 - f.y),
+        }
+    }
+
+    fn normal(&self) -> Vec3 {
+        let [h00, h10, h01, h11] = self.corners(&self.tile.heights);
+        let f = self.fraction;
+        let s = self.tile.spacing();
+        let dx = ((h10 - h00) * (1.0 - f.y) + (h11 - h01) * f.y) / s;
+        let dz = ((h01 - h00) * (1.0 - f.x) + (h11 - h10) * f.x) / s;
+        Vec3::new(-dx, 1.0, -dz).normalize()
+    }
+
+    fn bilinear(&self, channels: &[[u8; 4]]) -> Vec4 {
+        let [a, b, c, d] = self
+            .corners(channels)
+            .map(|k| Vec4::from_array(k.map(f32::from)) / 255.0);
+        let f = self.fraction;
+        a.lerp(b, f.x).lerp(c.lerp(d, f.x), f.y)
+    }
+}
+
 impl GrassTile {
     /// The lattice spacing (m).
     pub fn spacing(&self) -> f32 {
@@ -283,45 +332,34 @@ impl GrassTile {
     }
 
     /// The lattice cell `p` (world x, z) falls in, clamped to the tile, and where in it.
-    fn locate(&self, p: Vec2) -> (usize, usize, Vec2) {
+    fn locate(&self, p: Vec2) -> TileCell<'_> {
+        #[cfg(test)]
+        placement_work::LOCATIONS.set(placement_work::LOCATIONS.get() + 1);
         let last = (self.samples - 2) as f32;
         let local = (p - self.origin) / self.spacing();
-        let c = local.floor().clamp(Vec2::ZERO, Vec2::splat(last));
-        let f = (local - c).clamp(Vec2::ZERO, Vec2::ONE);
-        (c.x as usize, c.y as usize, f)
+        // A clamped coordinate is nonnegative, so truncation gives its cell directly.
+        let cell = local.clamp(Vec2::ZERO, Vec2::splat(last)).as_uvec2();
+        let f = (local - cell.as_vec2()).clamp(Vec2::ZERO, Vec2::ONE);
+        TileCell {
+            tile: self,
+            base: cell.y as usize * self.samples as usize + cell.x as usize,
+            fraction: f,
+        }
     }
 
     /// The ground height at `p` (world x, z), on the lattice's triangles.
     pub fn height_at(&self, p: Vec2) -> f32 {
-        let (c, r, f) = self.locate(p);
-        let n = self.samples as usize;
-        let h = |dc: usize, dr: usize| self.heights[(r + dr) * n + c + dc];
-        let (h00, h10, h01, h11) = (h(0, 0), h(1, 0), h(0, 1), h(1, 1));
-        match self.split {
-            TileSplit::MainDiagonal if f.x >= f.y => h00 + (h10 - h00) * f.x + (h11 - h10) * f.y,
-            TileSplit::MainDiagonal => h00 + (h11 - h01) * f.x + (h01 - h00) * f.y,
-            TileSplit::AntiDiagonal if f.x + f.y <= 1.0 => {
-                h00 + (h10 - h00) * f.x + (h01 - h00) * f.y
-            }
-            TileSplit::AntiDiagonal => h11 + (h01 - h11) * (1.0 - f.x) + (h10 - h11) * (1.0 - f.y),
-        }
+        self.locate(p).height()
     }
 
     /// The smooth ground normal at `p`: the gradient of the bilinear heights.
     pub fn normal_at(&self, p: Vec2) -> Vec3 {
-        let (c, r, f) = self.locate(p);
-        let n = self.samples as usize;
-        let h = |dc: usize, dr: usize| self.heights[(r + dr) * n + c + dc];
-        let (h00, h10, h01, h11) = (h(0, 0), h(1, 0), h(0, 1), h(1, 1));
-        let s = self.spacing();
-        let dx = ((h10 - h00) * (1.0 - f.y) + (h11 - h01) * f.y) / s;
-        let dz = ((h01 - h00) * (1.0 - f.x) + (h11 - h10) * f.x) / s;
-        Vec3::new(-dx, 1.0, -dz).normalize()
+        self.locate(p).normal()
     }
 
     /// The coverage of every species at `p`, 0 to 1.
     pub fn coverage_at(&self, p: Vec2) -> Vec4 {
-        self.bilinear(&self.coverage, p)
+        self.locate(p).bilinear(&self.coverage)
     }
 
     /// The coverage of every scatter channel at `p`, 0 to 1 (#368; 0 without scatter).
@@ -329,26 +367,18 @@ impl GrassTile {
         if self.scatter.is_empty() {
             return Vec4::ZERO;
         }
-        self.bilinear(&self.scatter, p)
-    }
-
-    fn bilinear(&self, channels: &[[u8; 4]], p: Vec2) -> Vec4 {
-        let (c, r, f) = self.locate(p);
-        let n = self.samples as usize;
-        let v = |dc: usize, dr: usize| {
-            let k = channels[(r + dr) * n + c + dc];
-            Vec4::new(k[0] as f32, k[1] as f32, k[2] as f32, k[3] as f32) / 255.0
-        };
-        let bottom = v(0, 0).lerp(v(1, 0), f.x);
-        let top = v(0, 1).lerp(v(1, 1), f.x);
-        bottom.lerp(top, f.y)
+        self.locate(p).bilinear(&self.scatter)
     }
 
     /// The lowest and highest sample.
     pub(crate) fn height_range(&self) -> (f32, f32) {
         self.heights
             .iter()
-            .fold((f32::MAX, f32::MIN), |(lo, hi), &h| (lo.min(h), hi.max(h)))
+            .fold((f32::MAX, f32::MIN), |(lo, hi), &h| {
+                #[cfg(test)]
+                placement_work::RANGE_SAMPLES.set(placement_work::RANGE_SAMPLES.get() + 1);
+                (lo.min(h), hi.max(h))
+            })
     }
 
     /// The tile in up to 4 × 4 squares of whole lattice cells, partitioning it exactly: their
@@ -631,6 +661,8 @@ fn candidate(
     view: &GrassView,
     eye: Vec3,
 ) -> Option<Blade> {
+    #[cfg(test)]
+    placement_work::CANDIDATES.set(placement_work::CANDIDATES.get() + 1);
     let c = s.cell();
     let block = (1u32 << level) as f32;
     let u = hash3(cell, species_salt(species, salt::CANDIDATE));
@@ -642,7 +674,10 @@ fn candidate(
     if p.x < tile.origin.x || p.y < tile.origin.y || p.x >= end.x || p.y >= end.y {
         return None;
     }
-    let cov = tile.coverage_at(p)[species as usize];
+    #[cfg(test)]
+    placement_work::IN_TILE.set(placement_work::IN_TILE.get() + 1);
+    let at = tile.locate(p);
+    let cov = at.bilinear(&tile.coverage)[species as usize];
     if cov <= 0.0 {
         return None;
     }
@@ -672,7 +707,8 @@ fn candidate(
     let t = hash3(clump, species_salt(species, salt::CLUMP_TRAITS));
     let cover = clump_cover(cov, t.z, d2, s.cover_clumping.clamp(0.0, 1.0));
     let tuft = 1.0 - 0.5 * s.clumping * edge_share;
-    let eye_distance = (Vec3::new(p.x, tile.height_at(p), p.y) - eye).length();
+    let root = Vec3::new(p.x, at.height(), p.y);
+    let eye_distance = (root - eye).length();
     let threshold = cover * tuft * distance_density(view, eye_distance);
     let g = rank(level, u.z);
     if g > threshold {
@@ -715,7 +751,7 @@ fn candidate(
     Some(Blade {
         species,
         cell,
-        root: Vec3::new(p.x, tile.height_at(p), p.y),
+        root,
         rank: g,
         threshold,
         height,
@@ -808,6 +844,9 @@ pub fn place(
     eye: Vec3,
 ) -> Vec<Blade> {
     tile.validate();
+    if species.is_empty() {
+        return Vec::new();
+    }
     let (lo, hi) = tile.height_range();
     let mut blades = Vec::new();
     for (k, s) in species.iter().enumerate().take(MAX_GRASS_SPECIES) {
