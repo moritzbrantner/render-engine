@@ -53,6 +53,7 @@ else:
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "mesh_upload_tests::upload_work"],
             ["cargo", "test", "--locked", "--test", "parallax_depth_offset", "covered_depth_offset_fragment_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "impostor::tests::parallax_work"],
+            ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "timer_readback_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "render_scale::tests::quantization_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "layered::work::layered_work"],
             ["bun", "test", "packages/three-lighting/cascades.test.js", "-t", "cascade split work"],

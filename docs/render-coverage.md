@@ -892,6 +892,29 @@ alternating scale changes. For CPU timings, run
 The benchmark uses the default smoothing and cooldown with steady and changing load.
 The live timer test in the same suite drives the controller with GPU readbacks.
 
+`gpu-frame-timer-readback` measures pass spans summed by `GpuFrameTimer::poll` with
+1, 2 and 4 completed buffers of 1, 8 and 32 passes. With four 32-pass frames
+ready, the timer summed 128 spans on `151fdc6` and now sums 32. The test puts the
+newest sample in every possible slot, checks its duration, and checks that every
+completed slot can be reused. Independent LLVM profiles of the live controller
+test and the release benchmark both exercised `new`, `begin`, `end`, `submitted` and `poll`.
+
+The release benchmark draws 240 frames at 320×180 for each polling cadence. Run
+`cargo test --release --test render_scale time_live_frame_timer -- --exact --ignored --nocapture`
+under the GPU timing lease. Across five alternating runs on an RTX 3060 Ti,
+polling four completed frames took 2.04–2.26 µs on the baseline and 1.51–1.61 µs
+afterwards. With a nonblocking poll every frame, elapsed render and submission
+time including the final GPU wait was 0.148–0.152 and 0.147–0.161 ms/frame,
+respectively. These overlapping ranges leave the ordinary frame-time effect unresolved.
+
+For a consumer run, build the WebGPU showcase and run
+`SMOKE_DEV=1 node oracle/webgpu-smoke/run.mjs target/showcase showcase tick1422 task=live-timer view=eye`.
+The harness enables automatic resolution and observes successful GPU buffer reads
+and unmaps in the shooter's animation loop. Three alternating Chromium runs per
+build reached 120 rendered frames at 1280×720, full scale, without GPU errors.
+The revised runs each read 117 completed buffers and unmapped 119. Both native
+and browser timing leases reported a shared GPU (Nautilus).
+
 ### Native particle replacement
 
 `native-particle-feed` measures staging writes from `World::set_particles` at capacities

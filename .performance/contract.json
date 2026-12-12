@@ -817,6 +817,19 @@
       ]
     },
     {
+      "id": "gpu-frame-timer-readback",
+      "description": "Poll completed frame timestamp buffers and sum the newest readable frame's pass durations.",
+      "dimensions": {"ready": {}, "passes": {}},
+      "scalePoints": [
+        {"ready": 1, "passes": 1}, {"ready": 1, "passes": 8}, {"ready": 1, "passes": 32},
+        {"ready": 2, "passes": 1}, {"ready": 2, "passes": 8}, {"ready": 2, "passes": 32},
+        {"ready": 4, "passes": 1}, {"ready": 4, "passes": 8}, {"ready": 4, "passes": 32}
+      ],
+      "metrics": [
+        {"name": "summed_spans", "unit": "pass spans", "signal": "operation-count", "growth": [{"dimension": "ready", "bound": "constant"}, {"dimension": "passes", "bound": "linear"}], "budget": {"max": 32}}
+      ]
+    },
+    {
       "id": "render-scale-decisions",
       "description": "Feed valid frame times to the dynamic resolution controller at its limits, within its dead band, and across alternating load.",
       "dimensions": {"frames": {}},

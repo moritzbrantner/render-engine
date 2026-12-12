@@ -342,40 +342,40 @@ impl GpuFrameTimer {
     pub fn poll(&mut self, device: &wgpu::Device) -> Option<f32> {
         use std::sync::atomic::Ordering;
         let _ = device.poll(wgpu::PollType::Poll);
-        let mut newest: Option<(u64, f32)> = None;
-        for slot in &mut self.slots {
+        let mut ready = arrayvec::ArrayVec::<_, TIMER_SLOTS>::new();
+        for slot in &self.slots {
             match slot.state.load(Ordering::Acquire) {
-                READY => {
-                    let range = ..u64::from(slot.queries) * 8;
-                    let ms = slot
-                        .readback
-                        .slice(range)
-                        .get_mapped_range()
-                        .ok()
-                        .map(|bytes| {
-                            let ticks: &[u64] = bytemuck::cast_slice(&bytes);
-                            ticks
-                                .as_chunks::<2>()
-                                .0
-                                .iter()
-                                .map(|[begin, end]| end.saturating_sub(*begin) as f32)
-                                .sum::<f32>()
-                                * self.period
-                                / 1e6
-                        });
-                    slot.readback.unmap();
-                    slot.state.store(FREE, Ordering::Release);
-                    if let Some(ms) = ms
-                        && newest.is_none_or(|(f, _)| slot.frame > f)
-                    {
-                        newest = Some((slot.frame, ms));
-                    }
-                }
+                READY => ready.push(slot),
                 FAILED => slot.state.store(FREE, Ordering::Release),
                 _ => {}
             }
         }
-        newest.map(|(_, ms)| ms)
+        // Recycle every completed mapping, but read older timestamps only if a newer
+        // mapping could not be read. Completions need not follow the physical slot order.
+        ready.sort_unstable_by_key(|slot| std::cmp::Reverse(slot.frame));
+        let mut newest = None;
+        for slot in ready {
+            if newest.is_none() {
+                let range = ..u64::from(slot.queries) * 8;
+                if let Ok(bytes) = slot.readback.slice(range).get_mapped_range() {
+                    let ticks: &[u64] = bytemuck::cast_slice(&bytes);
+                    let total: f32 = ticks
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|[begin, end]| {
+                            #[cfg(test)]
+                            timer_work::SPANS.set(timer_work::SPANS.get() + 1);
+                            end.saturating_sub(*begin) as f32
+                        })
+                        .sum();
+                    newest = Some(total * self.period / 1e6);
+                }
+            }
+            slot.readback.unmap();
+            slot.state.store(FREE, Ordering::Release);
+        }
+        newest
     }
 }
 
@@ -617,3 +617,6 @@ mod tests {
         assert_eq!(control.scale(), 1.0);
     }
 }
+
+#[cfg(test)]
+mod timer_work;

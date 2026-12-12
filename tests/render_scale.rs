@@ -168,12 +168,31 @@ fn the_scale_is_clamped_and_survives_a_resize() {
     assert_eq!((frame.width, frame.height), (640, 360));
 }
 
+fn timer_target(device: &render_engine::wgpu::Device) -> render_engine::wgpu::TextureView {
+    use render_engine::wgpu;
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: SIZE.0,
+                height: SIZE.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: render_engine::headless::COLOR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
 /// The live loop: a `GpuFrameTimer` reads real frames' GPU time back without waiting, and a
 /// controller with a target no frame can meet drives the viewport down to its minimum.
 #[test]
 fn a_timer_measures_live_frames_and_the_controller_scales_down() {
     use render_engine::{
-        headless::COLOR_FORMAT,
         render_scale::{GpuFrameTimer, RenderScaleConfig, RenderScaleController},
         wgpu,
     };
@@ -192,22 +211,7 @@ fn a_timer_measures_live_frames_and_the_controller_scales_down() {
     let mut control = RenderScaleController::new(config);
     let mut viewport = Viewport::new(renderer, SIZE.0, SIZE.1);
     let device = renderer.device();
-    let target = device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d {
-                width: SIZE.0,
-                height: SIZE.1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: COLOR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        })
-        .create_view(&Default::default());
+    let target = timer_target(device);
     let scene = scene();
     let mut measured = 0;
     for _ in 0..120 {
@@ -276,5 +280,75 @@ fn time_render_scale_controller() {
         assert_eq!(changes > 0, name == "changing");
         batches.sort_by(f64::total_cmp);
         println!("trace={name} changes={changes} ns={:.2}", batches[7]);
+    }
+}
+
+/// Live timestamp writes, queue submission and mapping, both at normal client cadence and
+/// after delayed polling lets several readbacks finish together.
+#[test]
+#[ignore = "release GPU frame-timer benchmark"]
+fn time_live_frame_timer() {
+    use render_engine::{render_scale::GpuFrameTimer, wgpu};
+    use std::time::{Duration, Instant};
+    let f = fixture().expect("benchmark needs a GPU");
+    let r = f.gpu.renderer();
+    let mut timer = GpuFrameTimer::new(r).expect("benchmark needs timestamp queries");
+    let mut viewport = Viewport::new(r, SIZE.0, SIZE.1);
+    let target = timer_target(r.device());
+    let scene = scene();
+    for batch in [0, 1, 4] {
+        let mut submit_frame = |timer: &mut GpuFrameTimer| {
+            r.prepare(&mut viewport, &f.world, &scene, &f.instances);
+            let mut encoder = r.device().create_command_encoder(&Default::default());
+            r.encode(
+                &mut encoder,
+                &viewport,
+                &f.world,
+                &target,
+                timer.begin(&viewport),
+            );
+            timer.end(&mut encoder);
+            r.queue().submit([encoder.finish()]);
+            timer.submitted();
+        };
+        for _ in 0..4 {
+            submit_frame(&mut timer);
+        }
+        r.device()
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        assert!(timer.poll(r.device()).is_some());
+        let start = Instant::now();
+        let mut poll_time = Duration::ZERO;
+        let mut polls = 0;
+        let mut samples = 0;
+        for i in 1..=240 {
+            submit_frame(&mut timer);
+            if batch > 0 && i % batch != 0 {
+                continue;
+            }
+            if batch > 0 {
+                r.device()
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+            }
+            let start_poll = Instant::now();
+            let newest = timer.poll(r.device());
+            poll_time += start_poll.elapsed();
+            samples += usize::from(newest.is_some());
+            polls += 1;
+        }
+        r.device()
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let _ = timer.poll(r.device());
+        if batch > 0 {
+            assert_eq!(samples, polls);
+        }
+        println!(
+            "batch={batch} polls={polls} samples={samples} {:.2} us/poll {:.3} ms/frame",
+            poll_time.as_secs_f64() * 1e6 / polls as f64,
+            start.elapsed().as_secs_f64() * 1000. / 240.
+        );
     }
 }
