@@ -8,18 +8,19 @@ use super::{
     gpu_culling::GpuCulling,
     gpu_cut::{GpuCut, GpuCutUnsupported},
     retained::RetainedInstances,
+    textures::UploadedEnvironment,
 };
 use crate::{
     cull::Frustum,
     mesh_pool::VertexKind,
     particle_pass::ParticleFrame,
-    scene::{Cubemap, Tonemapping},
+    scene::Tonemapping,
     sky::SkyTargets,
     virtual_geometry::CutSelection,
     world::{MaterialId, MeshId, TextureId, World},
 };
 use glam::Vec3;
-use std::{ops::Range, sync::Arc};
+use std::ops::Range;
 
 /// One instanced HUD rectangle. The vertex shader selects a corner of the clip and UV bounds.
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -534,13 +535,6 @@ impl ShadowArray {
                 .collect(),
         }
     }
-}
-
-pub(super) struct UploadedEnvironment {
-    pub(super) diffuse: Arc<Cubemap>,
-    pub(super) specular: Arc<Cubemap>,
-    pub(super) diffuse_view: wgpu::TextureView,
-    pub(super) specular_view: wgpu::TextureView,
 }
 
 /// One depth-only pass into a shadow-map layer.

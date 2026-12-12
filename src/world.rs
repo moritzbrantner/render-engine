@@ -1546,7 +1546,7 @@ impl World {
             extent.width,
             extent.height
         );
-        self.work.upload_bytes += write_texture_blocks(
+        self.work.upload_bytes += crate::upload::write_texture_blocks(
             &self.queue,
             wgpu::TexelCopyTextureInfo {
                 origin: wgpu::Origin3d {
@@ -2395,50 +2395,6 @@ impl World {
     }
 }
 
-/// Writes tightly packed block rows of one material mip or subregion.
-fn write_texture_blocks(
-    queue: &wgpu::Queue,
-    dest: wgpu::TexelCopyTextureInfo<'_>,
-    extent: wgpu::Extent3d,
-    pixels: &[u8],
-) -> u64 {
-    if extent.width == 0 || extent.height == 0 {
-        assert!(pixels.is_empty(), "pixels for an empty texture region");
-        return 0;
-    }
-    let format = dest.texture.format();
-    let (bw, bh) = format.block_dimensions();
-    assert!(
-        dest.origin.x.is_multiple_of(bw)
-            && dest.origin.y.is_multiple_of(bh)
-            && extent.width.is_multiple_of(bw)
-            && extent.height.is_multiple_of(bh),
-        "texture region must be aligned to {bw}×{bh} blocks of {format:?}"
-    );
-    let block_bytes = format
-        .block_copy_size(None)
-        .expect("a texture format with a copy size");
-    let row_bytes = (extent.width / bw) * block_bytes;
-    let rows = extent.height / bh;
-    let bytes = u64::from(row_bytes) * u64::from(rows);
-    assert_eq!(
-        pixels.len() as u64,
-        bytes,
-        "pixels for {extent:?} of {format:?}"
-    );
-    queue.write_texture(
-        dest,
-        pixels,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(row_bytes),
-            rows_per_image: Some(rows),
-        },
-        extent,
-    );
-    bytes
-}
-
 fn upload_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -2461,25 +2417,7 @@ fn upload_texture(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     };
-    let texture = device.create_texture(&descriptor);
-    let mut bytes = 0;
-    for (mip, pixels) in t.levels.iter().enumerate() {
-        let mip_level = mip as u32;
-        // The last compressed mips still occupy at least one full block.
-        let extent = descriptor
-            .size
-            .mip_level_size(mip_level, descriptor.dimension)
-            .physical_size(t.format);
-        bytes += write_texture_blocks(
-            queue,
-            wgpu::TexelCopyTextureInfo {
-                mip_level,
-                ..texture.as_image_copy()
-            },
-            extent,
-            pixels,
-        );
-    }
+    let (texture, bytes) = crate::upload::texture_levels(device, queue, &descriptor, &t.levels);
     let view = texture.create_view(&Default::default());
     let anisotropy = t.sampler.anisotropy(level);
     let sampler = device.create_sampler(&t.sampler.descriptor(level));

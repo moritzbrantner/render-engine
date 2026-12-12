@@ -1064,6 +1064,20 @@
       ]
     },
     {
+      "id": "environment-cube-edits",
+      "description": "Replace a 1px diffuse map with increasingly large resident specular maps, then swap, share, clear and reload them.",
+      "dimensions": {"resident_side": {}},
+      "scalePoints": [{"resident_side": 8}, {"resident_side": 32}, {"resident_side": 128}],
+      "metrics": [
+        {"name": "edited_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "resident_side", "bound": "constant"}], "budget": {"max": 24}},
+        {"name": "edited_textures", "unit": "textures", "signal": "operation-count", "budget": {"max": 1}},
+        {"name": "held_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "swapped_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "aliased_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "cold_shared_textures", "unit": "textures", "signal": "operation-count", "budget": {"max": 1}}
+      ]
+    },
+    {
       "id": "viewport-ssao-updates",
       "description": "Change radius, thickness and quality and reapply held settings in both SSAO depth modes. Compare GPU handles after preparation.",
       "dimensions": {"updates": {}},
