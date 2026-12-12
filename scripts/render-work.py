@@ -34,6 +34,7 @@ else:
     with tempfile.TemporaryDirectory() as output:
         for command in [
             ["cargo", "test", "--locked", "--test", "work", "--test", "particle_emitters", "--", "--test-threads=1"],
+            ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "stagger::work_tests::cascade_work"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "kit::tests::species_"],
             ["bun", "test", "packages/three-lighting/frame-work.test.js", "packages/three-lighting/kits.test.js",
              "packages/three-lighting/parallax.test.js"],

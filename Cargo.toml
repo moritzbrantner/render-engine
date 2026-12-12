@@ -29,6 +29,8 @@ ruzstd = "0.9.1"
 bevy_mikktspace = "1.0.0"
 # hanabi's per-frame effect seed chain (`StdRng::seed_from_u64`), replayed for parity (D9).
 rand = { version = "0.10.3", default-features = false, features = ["std_rng"] }
+# A prepared frame has at most MAX_CASCADES shadow slices.
+arrayvec = { version = "0.7.9", default-features = false }
 
 # The browser: material pipelines compiled with `createRenderPipelineAsync` (#322) through the
 # GPUDevice wgpu exposes. wgpu already builds these on wasm32; no versions of their own.
@@ -64,3 +66,4 @@ naga = { version = "=30.0.2", features = ["wgsl-in", "glsl-out"] }
 # and scatter (worldgen#137, feature `synthetic`). Generation stays in worldgen (D7); followed by
 # branch.
 worldgen-core = { git = "https://github.com/moritzbrantner/worldgen", branch = "main", features = ["synthetic"] }
+allocation-counter = "=0.8.1"

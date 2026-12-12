@@ -14,6 +14,7 @@
 
 use super::projection::Cascade;
 use crate::scene::{MAX_CASCADES, STAGGER_MARGIN, SunShadows};
+use arrayvec::ArrayVec;
 use glam::{Mat4, Vec3};
 
 /// A kept cascade follows a sun that turned less than this since it was drawn (cos 0.5°).
@@ -35,6 +36,7 @@ pub(super) struct FrameCascade {
 pub(super) struct StaggeredCascades {
     /// What the kept cascades were fitted for: the settings, the map size and the world.
     key: Option<(SunShadows, u32, u64)>,
+    ranges: ArrayVec<(f32, f32), MAX_CASCADES>,
     /// Per cascade its last fit and the sun's direction then.
     kept: [Option<(Cascade, Vec3)>; MAX_CASCADES],
     /// The cascades the last frame was to redraw: their maps hold that fit only once the frame
@@ -72,19 +74,20 @@ impl StaggeredCascades {
         aspect: f32,
         world_from_view: Mat4,
         world: u64,
-    ) -> Vec<FrameCascade> {
+    ) -> ArrayVec<FrameCascade, MAX_CASCADES> {
         let key = (*shadows, map_size, world);
         if self.key != Some(key) {
             self.reset();
+            self.ranges = shadows.iter_cascade_ranges().collect();
             self.key = Some(key);
         }
         let sun = sun_direction.normalize();
         let frame = self.frame;
         self.frame += 1;
         self.redrawn = [false; MAX_CASCADES];
-        shadows
-            .cascade_ranges()
-            .into_iter()
+        self.ranges
+            .iter()
+            .copied()
             .enumerate()
             .map(|(i, (near, far))| {
                 let interval = u64::from(shadows.cascade_update_intervals[i].max(1));
@@ -231,6 +234,30 @@ mod tests {
         assert_eq!(frame(&mut staggered, &finer, far, turned, 2), [true; 4]);
     }
 
+    #[test]
+    fn changing_the_split_distances_replaces_cached_ranges_with_the_same_count() {
+        let mut state = StaggeredCascades::default();
+        let initial = SunShadows {
+            cascade_update_intervals: [u32::MAX; MAX_CASCADES],
+            ..SunShadows::default()
+        };
+        let view = Mat4::from_translation(Vec3::new(1.0, 3.0, 5.0));
+        state.update(&initial, 2048, SUN, 0.9, 1.5, view, 1);
+        let changed = SunShadows {
+            max_distance: 250.0,
+            overlap_proportion: 0.35,
+            ..initial
+        };
+        let updated = state.update(&changed, 2048, SUN, 0.9, 1.5, view, 1);
+        for (row, (near, far)) in updated.iter().zip(changed.cascade_ranges()) {
+            let fit =
+                Cascade::fit_with_margin(near, far, 2048, SUN, 0.9, 1.5, view, STAGGER_MARGIN);
+            assert!(row.redraw);
+            assert_eq!(row.far, far);
+            assert_eq!(row.cascade.clip_from_world, fit.clip_from_world);
+        }
+    }
+
     /// A frame prepared but never encoded drew no map: what it was to redraw is redrawn by the
     /// next frame, and what it kept stays kept.
     #[test]
@@ -250,3 +277,7 @@ mod tests {
         assert_eq!(frame(&mut staggered, &shadows, eye, SUN, 1), [false; 4]);
     }
 }
+
+#[cfg(test)]
+#[path = "stagger_work.rs"]
+mod work_tests;
