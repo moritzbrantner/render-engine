@@ -421,20 +421,23 @@ fn repeated_kit_texture_references_read_and_upload_each_color_space_once() {
         let color_id = loader.texture(&mut f.world, &kit, color).unwrap();
         let data_id = loader.texture(&mut f.world, &kit, &data).unwrap();
         assert_ne!(color_id, data_id);
-        for i in 2..references {
-            let (texture, id) = if i % 2 == 0 {
-                (color, color_id)
-            } else {
-                (&data, data_id)
-            };
-            assert_eq!(loader.texture(&mut f.world, &kit, texture).unwrap(), id);
-        }
+        let hits = allocation_counter::measure(|| {
+            for i in 2..references {
+                let (texture, id) = if i % 2 == 0 {
+                    (color, color_id)
+                } else {
+                    (&data, data_id)
+                };
+                assert_eq!(loader.texture(&mut f.world, &kit, texture).unwrap(), id);
+            }
+        });
         let uploads = (f.world.work() - before).texture_uploads;
         assert_eq!((reads.get(), uploads), (2, 2));
+        assert_eq!(hits.count_total, 0, "warm references allocate");
         record(
             "kit-textures",
             json!({ "references": references }),
-            json!({ "file_reads": reads.get(), "texture_uploads": uploads }),
+            json!({ "file_reads": reads.get(), "texture_uploads": uploads, "hit_allocations": hits.count_total }),
         );
     }
 }

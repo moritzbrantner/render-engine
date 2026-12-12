@@ -10,13 +10,14 @@ use render_engine::{
     scene::MAX_CASCADES,
     world::{CoarserLevel, Instance, MaterialId, MeshId, ShadowCasting, TextureId, World},
 };
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 /// Kits in a [`World`]: each texture uploaded once (per kit, image and colour space, whichever
 /// material names it first sets its sampler), meshes and materials as scenes are added.
 #[derive(Debug, Default)]
 pub struct Loader {
-    textures: HashMap<(u64, String, bool), TextureId>,
+    // Stored paths are owned; a lookup borrows the path from the incoming reference.
+    textures: HashMap<(u64, Cow<'static, str>, bool), TextureId>,
     /// What KTX2 maps are transcoded to (RGBA8 by default).
     pub encoding: Encoding,
 }
@@ -156,14 +157,15 @@ impl Loader {
         kit: &Kit<F>,
         t: &TextureRef,
     ) -> Result<TextureId, Error> {
-        let key = (kit.id, t.path.clone(), t.srgb);
+        let key = (kit.id, Cow::Borrowed(t.path.as_str()), t.srgb);
         if let Some(&id) = self.textures.get(&key) {
             return Ok(id);
         }
         let data = texture::decode(&kit.read(&t.path)?, t.srgb, t.sampler, self.encoding)
             .map_err(|e| Error::new(t.path.clone(), e))?;
         let id = world.add_texture(&data);
-        self.textures.insert(key, id);
+        self.textures
+            .insert((kit.id, Cow::Owned(t.path.clone()), t.srgb), id);
         Ok(id)
     }
 
