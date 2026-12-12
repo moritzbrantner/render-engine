@@ -167,6 +167,101 @@ fn a_surface_detail_set_resolves_its_swatch_and_applies_the_kit_fields() {
     );
 }
 
+#[test]
+fn texture_lookup_retries_and_keeps_kit_image_and_colour_space_distinct() {
+    use render_engine::wgpu::AddressMode;
+    use render_engine_kits::{FromFn, scene::TextureRef};
+    use std::{cell::Cell, collections::HashSet};
+
+    let available = Cell::new(false);
+    let files = FromFn(|path: &str| match path {
+        "manifest.json" => Some(br#"{"assets":[]}"#.to_vec()),
+        "first.png" | "second.png" if available.get() => {
+            Some(include_bytes!("fixtures/kit/resources/white.png").to_vec())
+        }
+        _ => None,
+    });
+    let kit = Kit::open(&files).unwrap();
+    let other_kit = Kit::open(&files).unwrap();
+    let gpu = Headless::new().unwrap();
+    let mut world = World::new(gpu.renderer());
+    let mut loader = Loader::default();
+    let mut texture = TextureRef {
+        path: "first.png".into(),
+        srgb: true,
+        sampler: Default::default(),
+    };
+
+    assert!(loader.texture(&mut world, &kit, &texture).is_err());
+    assert_eq!(loader.texture_count(), 0);
+    available.set(true);
+    let first = loader.texture(&mut world, &kit, &texture).unwrap();
+    texture.sampler.address_mode_u = AddressMode::ClampToEdge;
+    assert_eq!(loader.texture(&mut world, &kit, &texture).unwrap(), first);
+    let other = loader.texture(&mut world, &other_kit, &texture).unwrap();
+    texture.srgb = false;
+    let data = loader.texture(&mut world, &kit, &texture).unwrap();
+    texture.srgb = true;
+    texture.path = "second.png".into();
+    let second = loader.texture(&mut world, &kit, &texture).unwrap();
+    assert_eq!(HashSet::from([first, other, data, second]).len(), 4);
+    assert_eq!(loader.texture_count(), 4);
+}
+
+/// Time warm lookups through the public loader. Cold PNG decoding and GPU uploads are outside
+/// the timed loop. The input paths have the same shape as content-addressed kit resources.
+#[test]
+#[ignore = "CPU benchmark"]
+fn time_cached_kit_textures() {
+    use render_engine_kits::scene::TextureRef;
+    use std::{collections::HashMap, hint::black_box, time::Instant};
+
+    let gpu = Headless::new().unwrap();
+    let mut world = World::new(gpu.renderer());
+    for images in [1, 64, 1024] {
+        let mut files = HashMap::from([("manifest.json".to_owned(), br#"{"assets":[]}"#.to_vec())]);
+        let mut textures = Vec::new();
+        for i in 0..images {
+            let path = format!("resources/{i:064x}.png");
+            files.insert(
+                path.clone(),
+                include_bytes!("fixtures/kit/resources/white.png").to_vec(),
+            );
+            for srgb in [false, true] {
+                textures.push(TextureRef {
+                    path: path.clone(),
+                    srgb,
+                    sampler: Default::default(),
+                });
+            }
+        }
+        let kit = Kit::open(files).unwrap();
+        let mut loader = Loader::default();
+        for texture in &textures {
+            loader.texture(&mut world, &kit, texture).unwrap();
+        }
+        let mut times = Vec::new();
+        const LOOKUPS: usize = 131_072;
+        for batch in 0..12 {
+            let start = Instant::now();
+            for n in 0..LOOKUPS {
+                let texture = &textures[(n * 97) % textures.len()];
+                black_box(
+                    loader
+                        .texture(&mut world, &kit, black_box(texture))
+                        .unwrap(),
+                );
+            }
+            if batch > 0 {
+                times.push(start.elapsed().as_nanos() as f64 / LOOKUPS as f64);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        println!("{images} images, {:.2} ns/cached lookup", times[5]);
+        assert_eq!(loader.texture_count(), images * 2);
+    }
+}
+
 /// Time links between two mesh levels. Loading, cloning the material and uploading the
 /// distinct mesh handles happen before the timer, as they do before linking a loaded kit.
 #[test]

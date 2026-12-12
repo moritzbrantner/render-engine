@@ -41,6 +41,7 @@ else:
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "impostor::tests::parallax_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "render_scale::tests::quantization_work"],
             ["bun", "test", "packages/three-lighting/impostor.test.js", "-t", "prepares one frame"],
+            ["bun", "test", "packages/three-lighting/wind.test.js", "-t", "GLSL foliage gust work"],
             ["bun", "test", "packages/three-lighting/cloud-shadows.test.js", "-t", "GLSL cloud noise work"],
             ["bun", "test", "packages/three-lighting/frame-work.test.js", "packages/three-lighting/kits.test.js",
              "packages/three-lighting/parallax.test.js", "packages/three-lighting/height-fog.test.js"],

@@ -85,6 +85,18 @@ for `Attribute`, that a card moves in all three exactly as the same card with th
 its colour under `VertexColor` while keeping its tint, and stays on the main bend without the
 attribute. `wind.test.js` checks the same on WebGL 2.
 
+A partial three-lighting wind takes the default breeze strength of 0.5. Set `gustStrength: 0`
+(`Wind::gust_strength` in Rust) for a steady breeze. The foliage still bends and flutters
+while its vertex shader skips both gust-noise octaves. The separate gust field remains
+available to consumers such as procedural grass.
+
+On Bun 1.4.5, the steady-wind CPU reference went from 2.17–2.27 to 0.64–0.69 µs per
+vertex across five alternating runs of `scripts/bench-foliage-wind.ts`. Gusting wind went
+from 2.15–2.22 to 1.65–1.71 µs. Both produced identical displacement sums before and
+after. The low-profile GPU meadow also produced byte-identical images in both modes.
+Three steady-wind runs took 0.798–0.801 ms before and 0.794–0.799 ms after on the
+RTX 3060 Ti. The ranges overlap and GNOME Control Center shared the GPU.
+
 Cost, `cargo run --release --example foliage -- --wind` (30 000 grass tufts and 60 trees with
 9 600 leaf cards at 1920×1080, RTX 3060 Ti, median GPU ms over 300 frames):
 

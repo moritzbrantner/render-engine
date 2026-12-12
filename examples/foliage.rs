@@ -2,15 +2,14 @@
 //! crossed double-sided blade cards each, authored normals up) around 60 trees (a trunk and a
 //! canopy of 160 leaf cards with branch and leaf weights in their vertex colours), lit by a low
 //! sun with the profile's cascades, at 1920×1080. Per quality profile it renders the frame to
-//! `target/foliage/<profile>[-wind|-height-fog|-shafts].png` and times it (median GPU ms over 300
-//! frames, all passes and the shadow, main and light-shaft passes alone) without and with the
-//! feature under test. Evidence, not a gate.
+//! `target/foliage/<profile>[-wind|-steady-wind|-height-fog|-shafts].png` and times 300 frames,
+//! reporting median GPU ms for all passes and for the shadow, main and light-shaft passes alone.
 //!
-//! `cargo run --release --example foliage [-- --quality low|medium|high] [--wind | --height-fog |
-//! --shafts]` (one JSON line per profile): `--height-fog` (#279) compares the scene with the same
-//! scene in ground fog and mist, `--shafts` (#279) that fog without and with the profile's light
-//! shafts, `--wind` (#273) the still scene with the same scene in a breeze. `--fog-rays` times
-//! the CPU point-density and ray-transmittance references on the valley mist without a GPU.
+//! `cargo run --release --example foliage -- --quality low|medium|high` writes one JSON line
+//! per profile. Add `--wind` (#273) for a gusting breeze or `--steady-wind` for one without
+//! gusts. `--height-fog` (#279) compares the scene with ground fog and mist, and `--shafts`
+//! compares that fog without and with the profile's light shafts. `--fog-rays` times the
+//! CPU point-density and ray-transmittance references on the valley mist without a GPU.
 
 use std::{hint::black_box, time::Instant};
 
@@ -305,7 +304,8 @@ fn main() {
         }
         None => QualityProfile::ALL.to_vec(),
     };
-    let wind = args.iter().any(|a| a == "--wind");
+    let steady_wind = args.iter().any(|a| a == "--steady-wind");
+    let wind = steady_wind || args.iter().any(|a| a == "--wind");
     let shafts = args.iter().any(|a| a == "--shafts");
     let grove = args.iter().any(|a| a == "--grove");
     let fog = shafts || args.iter().any(|a| a == "--height-fog");
@@ -314,6 +314,8 @@ fn main() {
         "-shafts"
     } else if fog {
         "-height-fog"
+    } else if steady_wind {
+        "-steady-wind"
     } else {
         "-wind"
     };
@@ -333,6 +335,11 @@ fn main() {
                 viewport.set_wind(Some(Wind {
                     direction: Vec2::new(1.0, -0.4),
                     strength: 0.8,
+                    gust_strength: if steady_wind {
+                        0.0
+                    } else {
+                        Wind::default().gust_strength
+                    },
                     ..Wind::default()
                 }));
             }
