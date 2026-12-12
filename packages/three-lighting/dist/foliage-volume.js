@@ -36,16 +36,13 @@ const smoothstep = (e0, e1, x) => {
     return t * t * (3 - 2 * t);
 };
 const radiiOf = (v) => v.radii.map((r) => Math.max(r, 1e-3));
-const unit = (v, local) => {
-    const r = radiiOf(v);
-    return local.map((p, i) => (p - v.centre[i]) / r[i]);
-};
+const unit = (v, local, radii = radiiOf(v)) => local.map((p, i) => (p - v.centre[i]) / radii[i]);
 const length = (a) => Math.hypot(...a);
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 /** The crown's outward normal at `local` (object frame; not normalised), render-engine `FoliageVolume::gradient`. */
 export function crownGradient(volume, local) {
     const r = radiiOf(volume);
-    return unit(volume, local).map((q, i) => q / r[i]);
+    return unit(volume, local, r).map((q, i) => q / r[i]);
 }
 /** How deep `local` lies in the crown, 0 at its shell (and outside) to 1 at its centre (`FoliageVolume::depth`). */
 export function crownDepth(volume, local) {
@@ -61,8 +58,8 @@ export function crownShare(volume, distance, local) {
  * `local` (`FoliageVolume::light_path`).
  */
 export function crownLightPath(volume, local, towardsLight) {
-    const q = unit(volume, local);
     const r = radiiOf(volume);
+    const q = unit(volume, local, r);
     const d0 = towardsLight.map((v, i) => v / r[i]);
     const len = length(d0);
     if (!(len > 0))
