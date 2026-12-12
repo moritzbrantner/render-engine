@@ -740,7 +740,8 @@ export class TemporalPass {
 
   /** Whether `copy` should take the colour for the reactive mask this frame. */
   wantsSnapshot(blended: boolean): boolean {
-    return this.settings.reactive && blended;
+    // Reset frames initialize history entirely from the current sample.
+    return !this.reset && this.settings.reactive && blended;
   }
 
   /**
