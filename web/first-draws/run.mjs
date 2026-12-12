@@ -7,7 +7,7 @@
 //   node web/first-draws/run.mjs [chromium|firefox] [rounds] [modes,…] [msaa,taa]
 
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,12 +68,15 @@ const runs = [];
 for (let round = 0; round < Number(rounds); round++) {
   for (const variant of variants) {
     const result = await once(variant);
+    if (variant.mode === 'tickets' && !result.error && result.pageErrors.length === 0 && process.env.RENDER_WORK_DIR) {
+      writeFileSync(join(process.env.RENDER_WORK_DIR, 'webgpu-pipeline-tickets.jsonl'), result.samples.map(s => JSON.stringify(s)).join('\n'));
+    }
     runs.push(result);
     console.log(JSON.stringify({ round, ...result }));
   }
 }
 const summary = Object.fromEntries(
-  variants.map(({ mode, aa }) => {
+  variants.filter(v => v.mode !== 'tickets').map(({ mode, aa }) => {
     const of = runs.filter((r) => r.mode === mode && r.aa === aa && !r.error);
     const max = (key) => Math.max(...of.map((r) => r[key] ?? NaN));
     const values = (key) => of.map((r) => r[key]);
@@ -93,4 +96,4 @@ const summary = Object.fromEntries(
 );
 console.log(JSON.stringify({ browser: which, summary }));
 server.close();
-process.exit(runs.some((r) => r.error) ? 1 : 0);
+process.exit(runs.some((r) => r.error || r.pageErrors.length) ? 1 : 0);
