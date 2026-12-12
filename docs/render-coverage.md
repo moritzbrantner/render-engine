@@ -90,6 +90,21 @@ edit. When the main list’s texture version advances, validation reads the inst
 IDs and checks each distinct geometry’s range and sphere once. This accounts for the
 extra cost after a sorted main draw. All four shadow views share that validation.
 
+## Resident kit scene buffers
+
+`kit-scene-buffers` reads one triangle from a resident glTF external buffer and from
+a GLB binary chunk. Its accessors stay fixed while the binary payload grows from
+16 KiB through 128 KiB to 1 MiB. The scene reader allocated 15,513 bytes for the
+external format and 15,422 bytes for GLB at each size on this machine. The test
+also checks the mesh, bounds and material for both borrowed and owned file providers.
+
+Run `cargo test --release --locked -p render-engine-kits --test scene_buffers time_resident_scene_decode -- --ignored --nocapture`.
+Three paired CPU runs against `05cc0e8` measured 35.9–36.4 µs before and 6.83–7.14 µs
+after for the 1 MiB external buffer. For the 1 MiB GLB, 1.79–1.95 ms fell to
+6.45–6.75 µs. The timer includes parsing and building the selected mesh. The files
+are already in memory, and only 36 bytes of each binary payload hold vertex data
+for the selected scene.
+
 ## Kit species discovery
 
 Both kit readers group the manifest’s models by the species in their descriptor. The
