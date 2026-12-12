@@ -104,19 +104,26 @@ pub fn decode(
     })
 }
 
-/// A full mip chain of RGBA8 `rgba` (`width` × `height`), each level the 2 × 2 box average of
-/// the one before, level 0 first. `srgb` colour is averaged as light (decoded, averaged, encoded
-/// again), as the sampler filters it: the mean of the encoded values would darken every level a
-/// little more. Alpha and data average as they are.
-pub fn box_mips(rgba: Vec<u8>, width: u32, height: u32, srgb: bool) -> Vec<Vec<u8>> {
-    let decode: [f32; 256] = std::array::from_fn(|c| {
+static SRGB_TO_LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|c| {
+        #[cfg(test)]
+        mip_work::TRANSFER_ENTRIES.set(mip_work::TRANSFER_ENTRIES.get() + 1);
         let c = c as f32 / 255.0;
         if c <= 0.040_45 {
             c / 12.92
         } else {
             ((c + 0.055) / 1.055).powf(2.4)
         }
-    });
+    })
+});
+
+/// A full mip chain of RGBA8 `rgba` (`width` × `height`), each level the 2 × 2 box average of
+/// the one before, level 0 first. `srgb` colour is averaged as light (decoded, averaged, encoded
+/// again), as the sampler filters it: the mean of the encoded values would darken every level a
+/// little more. Alpha and data average as they are.
+pub fn box_mips(rgba: Vec<u8>, width: u32, height: u32, srgb: bool) -> Vec<Vec<u8>> {
+    let decode =
+        (srgb && (width > 1 || height > 1)).then(|| std::sync::LazyLock::force(&SRGB_TO_LINEAR));
     let encode = |light: f32| {
         let c = if light <= 0.003_130_8 {
             light * 12.92
@@ -133,6 +140,8 @@ pub fn box_mips(rgba: Vec<u8>, width: u32, height: u32, srgb: bool) -> Vec<Vec<u
         let mut next = vec![0u8; nw * nh * 4];
         for y in 0..nh {
             for x in 0..nw {
+                #[cfg(test)]
+                mip_work::FILTERED_TEXELS.set(mip_work::FILTERED_TEXELS.get() + 1);
                 let texels = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| {
                     let sx = (x * 2 + dx).min(w - 1);
                     let sy = (y * 2 + dy).min(h - 1);
@@ -140,8 +149,10 @@ pub fn box_mips(rgba: Vec<u8>, width: u32, height: u32, srgb: bool) -> Vec<Vec<u
                 });
                 for c in 0..4 {
                     let values = texels.map(|t| prev[t + c]);
-                    next[(y * nw + x) * 4 + c] = if srgb && c < 3 {
-                        encode(values.iter().map(|&v| decode[usize::from(v)]).sum::<f32>() / 4.0)
+                    next[(y * nw + x) * 4 + c] = if let Some(table) = decode
+                        && c < 3
+                    {
+                        encode(values.iter().map(|&v| table[usize::from(v)]).sum::<f32>() / 4.0)
                     } else {
                         ((values.iter().map(|&v| u32::from(v)).sum::<u32>() + 2) / 4) as u8
                     };
@@ -201,3 +212,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "texture_mip_work.rs"]
+mod mip_work;

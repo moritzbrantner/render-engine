@@ -29,6 +29,7 @@ use render_engine::{
     wgpu,
 };
 use serde_json::Value as Json;
+use std::borrow::Cow;
 
 /// A glTF scene of a kit: its triangle primitives in the scene's frame.
 #[derive(Clone, Debug, Default)]
@@ -111,21 +112,23 @@ pub fn read(files: &(impl Files + ?Sized), path: &str) -> Result<Scene, Error> {
     let fail = |message: String| Error::new(path, message);
     let (json_bytes, blob) = if bytes.starts_with(b"glTF") {
         let glb = gltf::binary::Glb::from_slice(&bytes).map_err(|e| fail(format!("GLB: {e}")))?;
-        (glb.json.into_owned(), glb.bin.map(|b| b.into_owned()))
+        (glb.json, glb.bin)
     } else {
-        (bytes.to_vec(), None)
+        (Cow::Borrowed(bytes.as_ref()), None)
     };
     // Extensions the gltf crate does not model (`KHR_texture_basisu`) and the extras are read
     // from the JSON itself.
     let json: Json = serde_json::from_slice(&json_bytes).map_err(|e| fail(format!("JSON: {e}")))?;
-    let gltf = gltf::Gltf::from_slice_without_validation(&bytes)
+    // The binary chunk is already available to the accessors. Parse only the document here.
+    let gltf = gltf::Gltf::from_slice_without_validation(&json_bytes)
         .map_err(|e| fail(format!("glTF: {e}")))?;
     let mut buffers = Vec::new();
     for b in gltf.buffers() {
         buffers.push(match b.source() {
-            gltf::buffer::Source::Uri(uri) => files.read(&resolve(path, uri)?)?.into_owned(),
+            gltf::buffer::Source::Uri(uri) => files.read(&resolve(path, uri)?)?,
             gltf::buffer::Source::Bin => blob
-                .clone()
+                .as_deref()
+                .map(Cow::Borrowed)
                 .ok_or_else(|| fail("a buffer without a URI outside a GLB".into()))?,
         });
     }
@@ -164,9 +167,8 @@ pub fn read_materials(
         gltf::binary::Glb::from_slice(&bytes)
             .map_err(|e| Error::new(path, format!("GLB: {e}")))?
             .json
-            .into_owned()
     } else {
-        bytes.to_vec()
+        bytes
     };
     let json: Json =
         serde_json::from_slice(&json_bytes).map_err(|e| Error::new(path, format!("JSON: {e}")))?;
@@ -179,11 +181,11 @@ pub fn read_materials(
 fn read_primitive(
     json: &Json,
     path: &str,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
     primitive: &gltf::Primitive,
     local: Mat4,
 ) -> Result<Option<Part>, Error> {
-    let reader = primitive.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
+    let reader = primitive.reader(|b| buffers.get(b.index()).map(AsRef::as_ref));
     let Some(positions) = reader.read_positions() else {
         return Ok(None);
     };
@@ -297,13 +299,13 @@ pub fn impostor(layout: &Json, local: Mat4) -> Option<OctahedralImpostor> {
 fn read_unorm4(
     name: &str,
     accessor: gltf::Accessor,
-    buffers: &[Vec<u8>],
+    buffers: &[Cow<'_, [u8]>],
 ) -> Result<Vec<[u8; 4]>, String> {
     use gltf::accessor::{DataType, Dimensions, Iter};
     if accessor.dimensions() != Dimensions::Vec4 {
         return Err(format!("{name} is not a VEC4"));
     }
-    let data = |b: gltf::Buffer| buffers.get(b.index()).map(Vec::as_slice);
+    let data = |b: gltf::Buffer| buffers.get(b.index()).map(AsRef::as_ref);
     let missing = || format!("{name} has no data");
     Ok(match accessor.data_type() {
         DataType::U8 => Iter::<[u8; 4]>::new(accessor, data)

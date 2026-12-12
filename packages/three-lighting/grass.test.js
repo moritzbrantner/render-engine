@@ -69,7 +69,7 @@ test('grass ground colour reads only its palette properties', async () => {
       ownKeys(target) { metrics.enumerations++; return Reflect.ownKeys(target); },
     });
     expect(grassGroundColor(counted)).toEqual(grassGroundColor(GrassSpecies.MEADOW));
-    samples.push({ dimensions: { metadata }, metrics });
+    samples.push({ dimensions: { properties: Object.keys(input).length }, metrics });
   }
   if (process.env.RENDER_WORK_DIR) {
     await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'webgl-grass-ground-color.jsonl'),

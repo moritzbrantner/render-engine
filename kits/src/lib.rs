@@ -33,6 +33,10 @@
 //! three-lighting's `kits` module reads the same descriptors the same way; both are checked
 //! against `kits/tests/fixtures/` (`kits/tests/fixture.rs`, `packages/three-lighting/kits.test.js`).
 
+#[cfg(test)]
+#[path = "../../tests/work/evidence.rs"]
+mod evidence;
+
 mod error;
 mod files;
 mod kit;
