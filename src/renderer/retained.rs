@@ -298,27 +298,42 @@ impl RetainedInstances {
     /// Puts a live slot (its key set) into `cell` (as `Grid::insert` returned it, or
     /// [`NO_CELL`]), its draw and its lists.
     fn join(&mut self, slot: u32, cell: u32) {
-        let s = slot as usize;
+        let key = self.key(slot);
         self.regrouped += 1;
-        let key = self.keys[s].expect("a live slot");
-        self.cells[s] = cell;
         if cell != NO_CELL {
-            let draw = self.draw_id(&key);
-            self.draws[draw as usize].count += 1;
-            self.slot_draws[s] = draw;
-            self.positions[s] = self.grid.push(cell, Member { draw, slot });
-        } else if key.phase.sorted() {
-            self.blended.push(slot);
-        } else {
+            self.join_cell(slot, cell, &key);
+        } else if !key.phase.sorted() {
             let at = self.loose.partition_point(|k| k.draw_order(&key).is_lt());
             self.loose.insert(at, key);
         }
-        if key.vertex.skinned() {
+        self.list_pass_slot(slot, &key);
+    }
+
+    fn join_cell(&mut self, slot: u32, cell: u32, key: &DrawKey) {
+        let s = slot as usize;
+        let draw = self.draw_id(key);
+        self.draws[draw as usize].count += 1;
+        self.cells[s] = cell;
+        self.slot_draws[s] = draw;
+        self.positions[s] = self.grid.push(cell, Member { draw, slot });
+    }
+
+    /// Adds the slot to the blending, skinning and water lists it participates in.
+    /// These lists follow slot order after a rebuild.
+    fn list_pass_slot(&mut self, slot: u32, key: &DrawKey) -> bool {
+        let blended = key.phase.sorted();
+        let skinned = key.vertex.skinned();
+        let water = key.phase == Phase::Water;
+        if blended {
+            self.blended.push(slot);
+        }
+        if skinned {
             self.skinned.push(slot);
         }
-        if key.phase == Phase::Water {
+        if water {
             self.water.push(slot);
         }
+        blended || skinned || water
     }
 
     /// The id of `key`'s draw among those in cells, added in draw order when new.
@@ -345,28 +360,35 @@ impl RetainedInstances {
         id
     }
 
-    /// Builds the grid, the draws and the lists again from the live slots: tight cells, no
-    /// empty draws.
+    /// Tightens the grid and drops empty draws. The loose draw list is already up to
+    /// date and sorted; it does not depend on the grid's cell or draw IDs.
     fn rebuild(&mut self) {
         self.grid.clear();
         self.draws.clear();
         self.draw_order.clear();
         self.draw_ids.clear();
-        self.loose.clear();
+        let rebuild_pass_lists =
+            !(self.blended.is_empty() && self.skinned.is_empty() && self.water.is_empty());
         self.blended.clear();
         self.skinned.clear();
         self.water.clear();
         self.churn = 0;
-        self.cells.fill(NO_CELL);
-        for slot in 0..self.keys.len() {
-            let Some(key) = self.keys[slot] else { continue };
-            let cell = if gridded(&key, &self.shadows[slot]) {
-                let caster = caster(self.radii[slot], &self.shadows[slot]);
-                self.grid.insert(&self.obbs[slot], caster)
-            } else {
-                NO_CELL
-            };
-            self.join(slot as u32, cell);
+        for i in 0..self.cells.len() {
+            // sync has already moved edited boxes to their current cell or loose draw.
+            // Rebuilding tightens cell bounds and renumbers cells; membership stays valid.
+            let in_grid = self.cells[i] != NO_CELL;
+            if !in_grid && !rebuild_pass_lists {
+                continue;
+            }
+            let Some(key) = self.keys[i] else { continue };
+            let slot = i as u32;
+            if in_grid {
+                let caster = caster(self.radii[i], &self.shadows[i]);
+                let cell = self.grid.insert(&self.obbs[i], caster);
+                self.join_cell(slot, cell, &key);
+            }
+            let listed = rebuild_pass_lists && self.list_pass_slot(slot, &key);
+            self.regrouped += u32::from(in_grid || listed);
         }
     }
 
