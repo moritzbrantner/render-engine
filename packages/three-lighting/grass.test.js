@@ -45,6 +45,39 @@ test('placeGrass keeps the blades render-engine’s reference keeps', () => {
   expect(worst.shape).toBeLessThan(1e-3);
 });
 
+test('grass ground colour combines the three channels after root occlusion', () => {
+  const colors = { rootColor: [0.2, 0.5, 0.9], tipColor: [0.7, 0.25, 0.4], dryColor: [0.4, 0.8, 0.3] };
+  for (const [rootOcclusion, dryness, expected] of [
+    [0, 0, [0.56, 0.32, 0.54]],
+    [0.5, 0, [0.49, 0.28, 0.4725]],
+    [0.5, 0.8, [0.438, 0.456, 0.3915]],
+  ]) {
+    const actual = grassGroundColor({ ...colors, rootOcclusion, dryness });
+    actual.forEach((v, i) => expect(v).toBeCloseTo(expected[i], 12));
+  }
+  expect(grassGroundColor({})).toEqual(grassGroundColor(GrassSpecies.MEADOW));
+});
+
+test('grass ground colour reads only its palette properties', async () => {
+  const samples = [];
+  for (const metadata of [0, 32, 256]) {
+    const input = { ...GrassSpecies.MEADOW };
+    for (let i = 0; i < metadata; i++) input['tag' + i] = i;
+    const metrics = { reads: 0, enumerations: 0 };
+    const counted = new Proxy(input, {
+      get(target, key) { metrics.reads++; return Reflect.get(target, key); },
+      ownKeys(target) { metrics.enumerations++; return Reflect.ownKeys(target); },
+    });
+    expect(grassGroundColor(counted)).toEqual(grassGroundColor(GrassSpecies.MEADOW));
+    samples.push({ dimensions: { metadata }, metrics });
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'webgl-grass-ground-color.jsonl'),
+      samples.map(s => JSON.stringify(s)).join('\n'));
+  }
+  for (const row of samples) expect(row.metrics).toEqual({ reads: 5, enumerations: 0 });
+});
+
 test('presets and helpers follow render-engine', () => {
   expect(GrassView.HIGH).toEqual({ distance: 120, near: 12, density: 1, lodDistance: 24, maxBlades: 400_000, scatterDensity: 1, maxScatter: 32_768 });
   expect(GrassView.LOW.density).toBe(0.45);

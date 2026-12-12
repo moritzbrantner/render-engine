@@ -252,6 +252,7 @@ impl Valley {
     pub fn ground_mesh(&self, c0: usize, r0: usize) -> MeshData {
         let tile = self.tile(c0, r0);
         let n = tile.samples as usize;
+        let ground_colors = SPECIES.map(|species| species.ground_color() * 0.85);
         let mut m = MeshData::default();
         for r in 0..n {
             for c in 0..n {
@@ -266,9 +267,9 @@ impl Valley {
                 let soil = self.soil.get(i).copied().unwrap_or(0.5);
                 let mut color = rock.lerp(humus, (soil * 1.6 - 0.3).clamp(0.0, 1.0));
                 color = color.lerp(litter, self.canopy.get(i).copied().unwrap_or(0.0));
-                for (s, species) in SPECIES.iter().enumerate() {
+                for (s, &ground_color) in ground_colors.iter().enumerate() {
                     let w = tile.coverage[k][s] as f32 / 255.0;
-                    color = color.lerp(species.ground_color() * 0.85, w);
+                    color = color.lerp(ground_color, w);
                 }
                 if self.water[i] {
                     color = Vec3::new(0.03, 0.035, 0.03);

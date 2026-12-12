@@ -443,6 +443,16 @@
       ]
     },
     {
+      "id": "webgl-grass-ground-color",
+      "description": "Evaluate a grass ground colour for a palette entry with extra consumer metadata.",
+      "dimensions": {"metadata": {}},
+      "scalePoints": [{"metadata": 0}, {"metadata": 32}, {"metadata": 256}],
+      "metrics": [
+        {"name": "reads", "unit": "properties", "signal": "operation-count", "growth": [{"dimension": "metadata", "bound": "constant"}], "budget": {"max": 5}},
+        {"name": "enumerations", "unit": "enumerations", "signal": "operation-count", "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "grass-placement",
       "description": "Prepare one visible meadow tile with increasing numbers of offscreen tiles, then remove every offscreen tile and prepare again.",
       "dimensions": {"resident_tiles": {}},
