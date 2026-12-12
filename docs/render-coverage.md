@@ -620,3 +620,54 @@ to time the update with the unit tests' allocation and range counters linked.
 times the public fit and containment check with the normal allocator. Both CPU benchmarks
 use 11 batches of 8,192 calls. The GPU image comparisons exercise the renderer through
 `shadow_controls` and the Bevy oracle's `sun_shadows` and `sun_cascades` scenes.
+
+## Native function inventory
+
+Run `bash scripts/trace-native-functions.sh` from the repository root with Python 3.11+,
+`cargo-llvm-cov`, the toolchain's `llvm-tools-preview`, a software wgpu adapter for the
+test suite and a GPU for the examples. The script prints the path to `functions.csv`.
+Its directory includes the source revision, a separate LLVM export and log per test
+binary, and one per timing workload. Cargo runs each test suite from its package
+directory. Each ignored `time_*` test then runs in isolation under the GPU timing lease,
+as do the timing examples. The suite, benchmark and test-discovery counters stay
+separate. Profiling builds use Rust coverage instrumentation.
+Use the release benchmarks for timings.
+
+Each row represents a native function or method with a body in the renderer or kit
+reader's private-item rustdoc JSON. The collector skips compiler-derived methods.
+It matches the first LLVM region by file, line and column so distinct methods with the
+same name stay separate and generic instantiations contribute to the same definition.
+Each column records `entered` when a matching counter ran, `zero` when all matching
+counters were zero, and `unmapped` when the profiles had no matching counter. The
+last columns identify the profiles that observed each function. The `const fn` column
+flags definitions that can also execute at compile time. For example, the vertex layout
+helper `with_uv1_alias` builds constants, so its work happens before runtime counters
+start. Other const functions can also have runtime callers.
+
+Use the CSV to find gaps. A benchmark can enter a function during setup, and a test can
+call a function without asserting its result. Check the measured interval, assertions
+and applicable runtime work bounds when reviewing a row. Local functions inside
+function bodies, closures, GPU shaders and browser-only code have separate coverage
+from the module functions and methods listed here.
+
+The complete baseline used renderer and kit sources from `05cc0e8` with the collector
+at `f2682fe`. Across 53 test binaries and 30 benchmark workloads (21 examples and
+9 ignored timing tests), 797 of 1,130 definitions ran under both, 291 under tests
+alone, one under benchmarks alone and 41 under neither. Rejoining the independent
+LLVM exports reproduced all four counts. The benchmark-only definition was
+`grass::ground_color`, subsequently tested in #474. The 41 include
+`impostor::ray_hit`, kit texture encoding selection, error formatting and the
+compile-time vertex layout helper. Use the revision in each new capture to compare
+results as those paths change.
+
+A second complete capture used the renderer and kit sources from `f77ee9f` (audit
+checkout `0338ed9`). Its 53 test binaries and 32 timing workloads reached 820 of
+1,133 definitions in both groups, 271 in tests alone and one in benchmarks alone.
+The other 41 had zero counts in both. The tests and first 24 benchmark workloads ran
+on lavapipe. The final eight workloads, from the grass field through retained
+instances, ran on the hardware adapter.
+
+To join additional LLVM exports from the same checkout and revision, pass them to
+`scripts/native-function-coverage.py --rustdoc <rustdoc JSON files> --tests <test exports> --benchmarks <benchmark exports>`.
+It writes the CSV to standard output and counts each pair of coverage states on
+standard error.
