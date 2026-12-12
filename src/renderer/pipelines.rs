@@ -1101,7 +1101,7 @@ impl Renderer {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let no_environment = upload_cube(
+        let (no_environment, _) = upload_cube(
             device,
             queue,
             &Cubemap {

@@ -209,13 +209,39 @@ fn environment_map_lights_a_sphere_without_sun_or_ambient() {
     let mut viewport = Viewport::new(gpu.renderer(), w, h);
     let dark = gpu.render(&mut viewport, &world, &s, &instances).unwrap();
     s.environment = Some(EnvironmentMap {
-        diffuse,
-        specular,
+        diffuse: diffuse.clone(),
+        specular: specular.clone(),
         intensity: 2000.0,
     });
     let lit = gpu.render(&mut viewport, &world, &s, &instances).unwrap();
     let (unlit, bright) = (pixel(&dark, w / 2, h / 2)[1], pixel(&lit, w / 2, h / 2)[1]);
     assert!(unlit < 5 && bright > 60, "sphere centre {unlit} → {bright}");
+
+    // Changing the diffuse map, swapping the two maps, and aliasing them exercise
+    // different resident views. Compare each transition to an independent cold upload.
+    let mut black = (*diffuse).clone();
+    black.levels[0].fill(0);
+    let black = std::sync::Arc::new(black);
+    let mut previous = lit;
+    for (d, spec) in [(&black, &specular), (&specular, &black), (&black, &black)] {
+        s.environment = Some(EnvironmentMap {
+            diffuse: d.clone(),
+            specular: spec.clone(),
+            intensity: 2000.0,
+        });
+        let cached = gpu.render(&mut viewport, &world, &s, &instances).unwrap();
+        let mut fresh = Viewport::new(gpu.renderer(), w, h);
+        let reference = gpu.render(&mut fresh, &world, &s, &instances).unwrap();
+        assert!(
+            reference.rgba != previous.rgba,
+            "edit must change visible lighting"
+        );
+        assert!(
+            cached.rgba == reference.rgba,
+            "resident map selection changed the image"
+        );
+        previous = cached;
+    }
 }
 
 /// A quad textured half transparent (alpha-masked away) and half red, seen from above, then
@@ -1169,5 +1195,67 @@ fn the_atmospheres_luts_stand_until_the_ground_albedo_changes() {
     for albedo in [0.1, 0.1, 0.1, 0.9, 0.1, 0.1, 0.9, 0.9, 0.9] {
         let expected = if albedo < 0.5 { &dark } else { &bright };
         assert!(frame(albedo) == *expected, "albedo {albedo}");
+    }
+}
+
+#[test]
+#[ignore = "release IBL decoding and rendered environment edits"]
+fn time_environment_cube_updates() {
+    use std::{hint::black_box, sync::Arc, time::Instant};
+    let diffuse_bytes = include_bytes!("../assets/ibl/tiergarten_diffuse.ktx2");
+    let specular_bytes = include_bytes!("../assets/ibl/tiergarten_specular.ktx2");
+    for (name, bytes) in [
+        ("diffuse", diffuse_bytes.as_slice()),
+        ("specular", specular_bytes.as_slice()),
+    ] {
+        let start = Instant::now();
+        for _ in 0..16 {
+            black_box(Cubemap::from_ktx2(black_box(bytes)).unwrap());
+        }
+        println!(
+            "{name} KTX2 decode {:.3} ms/map",
+            start.elapsed().as_secs_f64() * 1000.0 / 16.0
+        );
+    }
+    let diffuse = Arc::new(Cubemap::from_ktx2(diffuse_bytes).unwrap());
+    let specular = Arc::new(Cubemap::from_ktx2(specular_bytes).unwrap());
+    let diffuse_edits = [diffuse.clone(), Arc::new((*diffuse).clone())];
+    let specular_edits = [specular.clone(), Arc::new((*specular).clone())];
+    let gpu = Headless::new().expect("benchmark needs a GPU");
+    let r = gpu.renderer();
+    let mut w = World::new(r);
+    let mesh = w.add_mesh(&MeshData::shape(Shape::Sphere {
+        radius: 1.0,
+        sectors: 32,
+        stacks: 16,
+    }));
+    let material = w.add_material(&StandardMaterial::default());
+    let instances = [at(mesh, material, Vec3::ZERO)];
+    let mut v = Viewport::new(r, 320, 180);
+    let mut s = scene(false, Tonemapping::TonyMcMapface);
+    s.sun = None;
+    for (kind, change_diffuse, change_specular) in [
+        ("held", false, false),
+        ("diffuse edit", true, false),
+        ("pair edit", true, true),
+    ] {
+        let set = |scene: &mut Scene, i: usize| {
+            scene.environment = Some(EnvironmentMap {
+                diffuse: diffuse_edits[usize::from(change_diffuse) * (i % 2)].clone(),
+                specular: specular_edits[usize::from(change_specular) * (i % 2)].clone(),
+                intensity: 2000.0,
+            });
+        };
+        set(&mut s, 1);
+        black_box(gpu.render(&mut v, &w, &s, &instances).unwrap());
+        let start = Instant::now();
+        for i in 0..48 {
+            set(&mut s, i);
+            black_box(gpu.render(&mut v, &w, &s, &instances).unwrap());
+        }
+        println!(
+            "{kind} {:.3} ms/frame including readback",
+            start.elapsed().as_secs_f64() * 1000.0 / 48.0
+        );
     }
 }

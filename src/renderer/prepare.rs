@@ -11,10 +11,10 @@ use super::{
     projection::{look_at, looking_to, perspective_infinite_reverse},
     retained::RetainedInstances,
     stagger::FrameCascade,
-    textures::upload_cube,
+    textures::UploadedEnvironment,
     viewport::{
         CutDraw, Draw, DrawKey, OverlayBatch, OverlayInstance, Phase, PrepareWork,
-        SHADOW_VIEW_STRIDE, ShadowArray, ShadowPass, UploadedEnvironment, Viewport, WaterTargets,
+        SHADOW_VIEW_STRIDE, ShadowArray, ShadowPass, Viewport, WaterTargets,
     },
 };
 use crate::{
@@ -28,7 +28,7 @@ use crate::{
 };
 use bytemuck::Zeroable;
 use glam::{Mat3, Mat4, UVec4, Vec2, Vec3, Vec4};
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{collections::HashMap, ops::Range};
 
 impl Renderer {
     /// Writes one frame's camera, lights and instances into `viewport`. The frame draws the
@@ -318,28 +318,21 @@ impl Renderer {
             gpu.invalidate_bind_group();
         }
 
-        // Environment maps are uploaded once per distinct pair of cube maps.
+        // Intensity is in the frame uniform; only changed views need new lighting bindings.
         let cached = match (&scene.environment, &viewport.environment) {
-            (Some(e), Some(u)) => {
-                Arc::ptr_eq(&e.diffuse, &u.diffuse) && Arc::ptr_eq(&e.specular, &u.specular)
-            }
+            (Some(e), Some(u)) => u.matches(e),
             (None, None) => true,
             _ => false,
         };
         if !cached {
-            if let Some(e) = &scene.environment {
-                viewport.work.allocations += 2;
-                viewport.work.upload_bytes += [&e.diffuse, &e.specular]
-                    .iter()
-                    .flat_map(|c| &c.levels)
-                    .map(|l| l.len() as u64)
-                    .sum::<u64>();
-            }
-            viewport.environment = scene.environment.as_ref().map(|e| UploadedEnvironment {
-                diffuse: e.diffuse.clone(),
-                specular: e.specular.clone(),
-                diffuse_view: upload_cube(device, queue, &e.diffuse),
-                specular_view: upload_cube(device, queue, &e.specular),
+            viewport.environment = scene.environment.as_ref().map(|e| {
+                UploadedEnvironment::new(
+                    device,
+                    queue,
+                    e,
+                    viewport.environment.as_ref(),
+                    &mut viewport.work,
+                )
             });
             lighting_dirty = true;
         }
@@ -696,7 +689,7 @@ impl Renderer {
         extra: &[wgpu::BindGroupEntry<'_>],
     ) -> wgpu::BindGroup {
         let (diffuse_view, specular_view) = match (&viewport.environment, &viewport.sky) {
-            (Some(e), _) => (&e.diffuse_view, &e.specular_view),
+            (Some(e), _) => e.views(),
             (None, Some(sky)) => (&sky.diffuse_view, &sky.specular_view),
             (None, None) => (&self.no_environment, &self.no_environment),
         };

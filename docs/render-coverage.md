@@ -538,6 +538,36 @@ These are the ranges of three alternating runs on a Ryzen 7 5700X with Node 24.1
 Each run reports the median of 25 calls after warm-up. At eight models the ranges overlap
 on both ports.
 
+## Native environment lighting uploads
+
+A viewport keeps its two current environment cube maps. Replacing the diffuse map
+uploads only its mip levels. Swapping the maps or assigning a resident map to
+both slots reuses their views. Clearing the environment releases both entries.
+Each mip upload takes the six packed faces directly from the decoded map.
+
+The `environment-cube-edits` work check changes a 1×1 diffuse map alongside
+8, 32 and 128 px specular maps with full mip chains. At `8416c74` the edit
+uploaded 2,064, 32,784 and 524,304 bytes. It now allocates one texture and
+uploads 24 bytes at each size. Holding the pair, changing intensity, swapping
+maps and aliasing a resident map each upload zero bytes. The headless sphere
+test compares transitions to fresh viewports. GPU readback checks each row of
+all six faces at each mip, including odd widths.
+
+Run `cargo test --release --test headless time_environment_cube_updates -- --ignored --nocapture`
+for KTX2 decoding and synchronous 320×180 sphere frames using the shipped
+Tiergarten diffuse and specular maps. Five alternating release runs on an RTX
+3060 Ti gave these ranges across runs (48 frames per case, including readback).
+
+| Maps per frame | Baseline ms/frame | Revised ms/frame |
+| --- | ---: | ---: |
+| Held | 0.216–0.247 | 0.219–0.285 |
+| Diffuse replaced | 0.741–0.812 | 0.240–0.277 |
+| Both replaced | 0.754–0.966 | 0.514–0.658 |
+
+The GPU lease reported a desktop process. The held ranges overlap. The decode
+runs on the revision took 0.195–0.207 ms per diffuse map and 19.321–20.540 ms
+per specular map. These measurements cover the native environment-lit sphere.
+
 ## Kit PNG mip generation
 
 `kit-texture-mips` counts filtered texels and sRGB transfer-table entries initialized

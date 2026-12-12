@@ -18,6 +18,8 @@ mod probe;
 #[path = "work/wind.rs"]
 mod wind;
 
+#[path = "work/environment.rs"]
+mod environment;
 #[path = "work/evidence.rs"]
 mod evidence;
 #[path = "work/overlay.rs"]
