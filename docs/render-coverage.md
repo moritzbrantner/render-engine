@@ -378,6 +378,39 @@ These are ranges of three paired release runs on a Ryzen 7 5700X, each reporting
 median of eleven 96-call batches. The kit files were in memory and wgpu used the fallback
 adapter. GPU frame time and the first texture uploads are outside the measurements.
 
+## Looking up the individuals of one kit species
+
+`Kit::individuals` looks up the base key and seeks the range of its digit-prefixed
+suffixes in the manifest's ordered map. It parses each candidate and sorts the
+valid matches by numeric suffix and then key. A suffix such as `-2-extra` is a
+candidate that fails parsing. Three-lighting reads its mutable manifest map
+once and sorts the matches with the same tie order. The shared fixture covers
+the base key, leading zeros, malformed suffixes and the native `u32` limit.
+
+`kit-individuals-native` counts keys the map yields for suffix inspection after
+the seek. It excludes comparisons inside the tree. `kit-individuals-js` counts
+keys the iterator yields and keys passed to sort. With 4,096 unrelated keys and
+32 matches the native loop examined 32 keys, down from 4,128. JavaScript still
+visited 4,128 keys and passed 32 to sort, down from 4,160 across two sorts.
+
+The benchmarks query an opened kit for eight individuals. The table gives the
+lowest and highest of three alternating run medians against `64852d3` on a
+Ryzen 7 5700X (release Rust and Node 24.16.0). Each run warmed up for seven
+batches and measured eleven batches of 256 queries. The lease reported GNOME
+Control Center sharing the GPU during these CPU measurements.
+
+| Unrelated models | Rust before (µs) | Rust after (µs) | Node before (µs) | Node after (µs) |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 0.282–0.284 | 0.294–0.299 | 2.682–2.763 | 1.325–1.379 |
+| 256 | 1.981–2.168 | 0.287–0.293 | 18.445–18.819 | 2.595–2.615 |
+| 4,096 | 36.543–40.394 | 0.305–0.310 | 248.451–253.595 | 31.484–32.436 |
+
+At 16 unrelated keys the native range lookup cost slightly more than the scan.
+Run the native workload with
+`cargo test --release --locked -p render-engine-kits --test individuals -- --ignored --nocapture`
+and the JavaScript workload with `node scripts/bench-kit-individuals.ts` after
+`bun run build`.
+
 ## Kit species discovery
 
 Both kit readers group the manifest’s models by the species in their descriptor. The

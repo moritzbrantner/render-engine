@@ -182,17 +182,19 @@ impl<F: Files> Kit<F> {
     /// The individuals of `key`'s species (asset-tooling#987): `key` itself (individual 1) and
     /// every `<key>-<n>` the kit ships, in order. Each has its own silhouette; mix them.
     pub fn individuals(&self, key: &str) -> Vec<&str> {
-        let mut out: Vec<(u32, &str)> = self
-            .keys()
-            .filter_map(|k| {
-                if k == key {
-                    return Some((1, k));
-                }
-                let n = k.strip_prefix(key)?.strip_prefix('-')?;
-                (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-                    .then(|| Some((n.parse().ok()?, k)))?
-            })
-            .collect();
+        let mut out = Vec::new();
+        if let Some((base, _)) = self.entries.get_key_value(key) {
+            out.push((1u32, base.as_str()));
+        }
+        // ':' follows '9' in ASCII. Only suffixes starting with a digit can be individuals.
+        let numeric = format!("{key}-0")..format!("{key}-:");
+        for (candidate, _) in self.entries.range(numeric) {
+            #[cfg(test)]
+            tests::INDIVIDUAL_VISITS.set(tests::INDIVIDUAL_VISITS.get() + 1);
+            if let Ok(number) = candidate[key.len() + 1..].parse::<u32>() {
+                out.push((number, candidate.as_str()));
+            }
+        }
         out.sort_unstable();
         out.into_iter().map(|(_, k)| k).collect()
     }
@@ -352,6 +354,30 @@ mod tests {
     use std::{cell::Cell, collections::HashMap};
 
     thread_local! { pub(super) static ENTRY_VISITS: Cell<usize> = const { Cell::new(0) }; }
+
+    thread_local! { pub(super) static INDIVIDUAL_VISITS: Cell<usize> = const { Cell::new(0) }; }
+
+    #[test]
+    fn individual_lookup_work() {
+        for unrelated in [16, 256, 4096] {
+            for matches in [1, 8, 32] {
+                let keys: Vec<_> = (0..unrelated)
+                    .map(|i| json!(format!("other-{i}")))
+                    .chain((1..=matches).map(|i| json!(format!("oak-{i}"))))
+                    .collect();
+                let kit = species_kit(&keys, &json!({}));
+                INDIVIDUAL_VISITS.set(0);
+                assert_eq!(kit.individuals("oak").len(), matches);
+                let keys_yielded = INDIVIDUAL_VISITS.get();
+                assert_eq!(keys_yielded, matches);
+                crate::evidence::record(
+                    "kit-individuals-native",
+                    json!({"unrelated": unrelated, "matches": matches}),
+                    json!({"keys_yielded": keys_yielded}),
+                );
+            }
+        }
+    }
 
     fn species_kit(keys: &[Json], descriptor: &Json) -> Kit<HashMap<String, Vec<u8>>> {
         let mut assets: Vec<_> = keys

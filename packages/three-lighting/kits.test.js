@@ -224,3 +224,59 @@ test('species visits each descriptor entry at most once as the manifest grows', 
   }
   for (const { dimensions: { entries }, metrics } of samples) expect(metrics.descriptor_reads).toBe(entries);
 });
+
+test('individual lookup orders numeric suffixes and observes manifest map edits', () => {
+  const cases = json('individuals.json');
+  const kit = new Kit({ assets: cases.keys.map(key => ({ key, path: 'model.gltf', variant: 'default' })) });
+  expect(kit.individuals('oak')).toEqual(cases.js);
+  expect(kit.individuals('oak-2')).toEqual(['oak-2', 'oak-2-4']);
+  expect(kit.individuals('pine')).toEqual(['pine-2']);
+  expect(kit.individuals('absent')).toEqual([]);
+  const huge = 'pine-' + '9'.repeat(310);
+  kit.entries.set(huge + '0', new Map());
+  kit.entries.set(huge, new Map());
+  expect(kit.individuals('pine')).toEqual(['pine-2', huge, huge + '0']);
+  kit.entries.delete(huge);
+  kit.entries.delete(huge + '0');
+  kit.entries.delete('pine-2');
+  kit.entries.set('pine-3', new Map());
+  expect(kit.individuals('pine')).toEqual(['pine-3']);
+});
+
+test('individual lookup sorts only the matching models', async () => {
+  const samples = [];
+  for (const unrelated of [16, 256, 4096]) {
+    for (const matches of [1, 8, 32]) {
+      const keys = [...Array.from({ length: unrelated }, (_, i) => 'other-' + i),
+        ...Array.from({ length: matches }, (_, i) => 'oak-' + (matches - i))];
+      const kit = new Kit({ assets: keys.map(key => ({ key, variant: 'default', path: 'model.gltf' })) });
+      const sort = Array.prototype.sort;
+      let sorted = 0, visited = 0, found;
+      const manifestKeys = kit.entries.keys.bind(kit.entries);
+      kit.entries.keys = function* () {
+        for (const key of manifestKeys()) {
+          visited++;
+          yield key;
+        }
+      };
+      try {
+        Array.prototype.sort = function (compare) {
+          sorted += this.length;
+          return sort.call(this, compare);
+        };
+        found = kit.individuals('oak');
+      } finally {
+        Array.prototype.sort = sort;
+      }
+      expect(found.length).toBe(matches);
+      samples.push({ dimensions: { unrelated, matches }, metrics: { sorted_keys: sorted, keys_yielded: visited } });
+    }
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'kit-individuals-js.jsonl'), samples.map(s => JSON.stringify(s)).join('\n'));
+  }
+  for (const { dimensions, metrics } of samples) {
+    expect(metrics.sorted_keys).toBeLessThanOrEqual(dimensions.matches);
+    expect(metrics.keys_yielded).toBeLessThanOrEqual(dimensions.unrelated + dimensions.matches);
+  }
+});
