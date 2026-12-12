@@ -133,6 +133,40 @@ as the prepass does (within 0.5 levels on average) and that a sidestep keeps it.
 - **Limits, quality levels, noise table.** `renderer_limits` asks for 5 storage textures only
   where the adapter has them; the quality levels are Bevy's; the Hilbert table is a permutation.
 
+## Changing an active look
+
+The native MMORPG applies a look's radius and thickness to its preset, then skips held
+post-processing settings. When the depth source stays the same, the viewport keeps its textures,
+bindings and previous depth camera. It selects the quality pipeline during configuration and
+applies the last requested look during preparation. Changing the depth source or recreating
+the viewport targets starts a fresh history. [MMORPG native frame](https://github.com/moenarch-games/mmorpg/blob/cded04eafa342b92311bcd44e4c94e02bd3c6137/crates/mmorpg-client/src/graphics/frame.rs#L2170-L2203)
+
+`viewport-ssao-updates` compares live output views, texture bind groups and quality pipeline
+handles after preparing 4, 16 and 64 updates per depth mode. At 64 the baseline replaced 96
+output views and 288 texture bind groups across both modes. The revised path replaced zero of
+either. The 32 actual quality changes still selected the corresponding pipelines. The
+moving-camera test compares every edited frame to a reference warmed at its new settings.
+
+Five alternating release runs against `8416c74` on an RTX 3060 Ti gave the following ranges.
+`time_ssao_updates` measures the public setter and getter in isolation. Each rendered benchmark
+also includes preparation, submission and synchronous readback. The GPU lease reported another
+desktop process.
+
+| Workload | Baseline | Revised |
+| --- | ---: | ---: |
+| Held main-pass settings (µs/update) | 0.015 | 0.019–0.020 |
+| Main-pass radius edit (µs/update) | 40.768–48.468 | 0.040–0.042 |
+| Main-pass quality edit (µs/update) | 36.003–38.634 | 0.042–0.043 |
+| Prepass radius edit (µs/update) | 162.625–166.189 | 0.040–0.047 |
+| Shooter tick1422 (ms/frame) | 0.928–2.743 | 0.934–1.029 |
+| Shooter tick1782 (ms/frame) | 1.008–2.748 | 1.003–1.041 |
+
+`time_shooter_ssao_look_changes` replays the two recorded game frames at 960×540 with a look
+switch every eight frames. Each baseline replay ran SSAO on 56 of 64 frames, losing the effect
+at each switch. The revised renderer ran it on all 64. Frame-time ranges overlapped. These
+measurements cover the recorded shooter scenes and the renderer API called by the MMORPG.
+The native MMORPG executable was not timed.
+
 ## Evidence
 
 RTX 3060 Ti, Vulkan, driver 595.99. The CPU is held below 80 °C by a thermal guard and other jobs
