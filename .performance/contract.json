@@ -855,6 +855,22 @@
       ]
     },
     {
+      "id": "kit-model-assembly",
+      "description": "Count positions read for loader bounds on four-vertex parts and instances emitted by full, partial and unconsumed placement iterators.",
+      "dimensions": {"parts": {}, "placements": {}},
+      "scalePoints": [
+        {"parts": 1, "placements": 1}, {"parts": 1, "placements": 4}, {"parts": 1, "placements": 16},
+        {"parts": 8, "placements": 1}, {"parts": 8, "placements": 4}, {"parts": 8, "placements": 16},
+        {"parts": 32, "placements": 1}, {"parts": 32, "placements": 4}, {"parts": 32, "placements": 16}
+      ],
+      "metrics": [
+        {"name": "bounds_positions", "unit": "positions", "signal": "operation-count", "budget": {"max": 128}, "growth": [{"dimension": "parts", "bound": "linear"}, {"dimension": "placements", "bound": "constant"}]},
+        {"name": "unconsumed", "unit": "instances", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "first", "unit": "instances", "signal": "operation-count", "budget": {"max": 16}, "growth": [{"dimension": "parts", "bound": "constant"}, {"dimension": "placements", "bound": "linear"}]},
+        {"name": "emitted", "unit": "instances", "signal": "operation-count", "budget": {"max": 512}, "growth": [{"dimension": "parts", "bound": "linear"}, {"dimension": "placements", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "kit-lod-chain",
       "description": "Count baked descriptor rows read at setup, tier entries visited by near and far selection, and projected radius evaluations when gathering switch distances.",
       "dimensions": {"levels": {}},
