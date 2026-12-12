@@ -24,7 +24,7 @@ impl Aabb {
         Self::from_min_max(min, max)
     }
 
-    fn from_min_max(min: Vec3, max: Vec3) -> Self {
+    pub(crate) fn from_min_max(min: Vec3, max: Vec3) -> Self {
         Self {
             center: 0.5 * (min + max),
             half_extents: 0.5 * (max - min),

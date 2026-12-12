@@ -7,7 +7,7 @@ workload that exercises each stage through the public renderer or kit reader.
 
 | Render stage | Correctness evidence | Benchmark and scaling evidence |
 | --- | --- | --- |
-| Mesh, texture, material and skin uploads, pool growth and binding lifetime | `tests/texture_ownership.rs`, `compact_vertices.rs`, `anisotropy.rs`, `work.rs`, mesh and pool unit tests | `examples/mesh_upload.rs`, material benchmark, `edit-resources` and `stream-resources` |
+| Mesh, texture, material and skin uploads, pool growth and binding lifetime | `tests/texture_ownership.rs`, `compact_vertices.rs`, `anisotropy.rs`, `work.rs`, mesh and pool unit tests | `examples/mesh_upload.rs`, material benchmark, `mesh-upload-preparation`, `edit-resources` and `stream-resources` |
 | Listed and retained preparation, grid maintenance, bounds, cascade fitting, draw grouping and encoding | `tests/work.rs`, `retained_instances.rs`, `shadow_controls.rs`, `renderer::projection`, `renderer::encode` | `examples/retained_instances.rs`, `scale_frame.rs`, `listed-sparse`, `listed-dense`, `retained-edit`, `retained-idle`, `encode-plain` and `encode-skinned` |
 | CPU and GPU culling, cluster hierarchies, LOD cuts and compact geometry | `tests/gpu_culling.rs`, `virtual_geometry.rs`, `compact_vertices.rs`, GPU/CPU cut and image comparisons | `scripts/bench-gpu-driven.sh`, `examples/virtual_geometry.rs`, `terrain_lod.rs`, `indirect-cull` with independently varied instances and views, and `grid-root-storage` for streamed terrain |
 | Local lights, shadow maps, sky LUTs, environment and PBR | `tests/clustered_lighting.rs`, `shadow_controls.rs`, `shooter_frame.rs`, sky unit tests and Bevy scenarios | `scripts/bench-forward-plus.sh`, oracle GPU timestamps, `examples/shooter_frame`, `cluster-lights` for CPU cluster assignment and per-fragment light visits |
@@ -176,6 +176,24 @@ inspects one range, and subsequent steps inspect none. Fragmentation still matte
 After freeing alternate four-slot ranges, the work fixture places another four-slot
 emitter in one probe. A five-slot emitter must examine every remaining gap to reach the
 tail. The fixture checks both cases and reads back the surviving emitters’ particle counts.
+
+### Skinned mesh upload preparation
+
+`mesh-upload-preparation` counts vertex stream packing during `add_mesh` and both
+paths through `set_mesh`. Each packs once. It also measures all Rust heap bytes
+allocated while computing the joint boxes, including the returned boxes. Across
+256, 4,096 and 65,536 vertices this took 416 bytes for four active joints and
+4,928 bytes for 64, including when joint indices reach 65,535. The reference test
+builds each box from its influenced positions. The offscreen test moves the bind
+positions outside the frustum, then checks the pixels after the skin brings them back.
+
+Run `cargo test --release -p render-engine --lib mesh_upload_tests::time_ -- --ignored --nocapture --test-threads=1`
+under the GPU timing lease. At 65,536 vertices with 64 joints, joint bounds took
+3.31–3.38 ms on `70319a1` and 1.70–1.71 ms when accumulating extrema directly.
+Replacing the mesh under the same handle with a different index count took
+6.76–6.99 ms and 2.47 ms respectively. These are ranges of per-run medians from
+three alternating release runs. The replacement timer covers the CPU call and
+excludes submission and the GPU wait. GNOME Control Center shared the RTX 3060 Ti.
 
 ### Streamed terrain hierarchy builds
 

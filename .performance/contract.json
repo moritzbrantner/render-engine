@@ -116,6 +116,21 @@
       ]
     },
     {
+      "id": "mesh-upload-preparation",
+      "description": "Build joint bounds and pack vertex streams for a new mesh, an in-place edit and an edit that changes the allocation.",
+      "dimensions": {"vertices": {}, "active_joints": {}},
+      "scalePoints": [
+        {"vertices": 256, "active_joints": 4}, {"vertices": 4096, "active_joints": 4}, {"vertices": 65536, "active_joints": 4},
+        {"vertices": 256, "active_joints": 64}, {"vertices": 4096, "active_joints": 64}, {"vertices": 65536, "active_joints": 64}
+      ],
+      "metrics": [
+        {"name": "joint_heap_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "vertices", "bound": "constant"}, {"dimension": "active_joints", "bound": "linear"}]},
+        {"name": "add_packs", "unit": "passes", "signal": "operation-count", "budget": {"max": 1}},
+        {"name": "rewrite_packs", "unit": "passes", "signal": "operation-count", "budget": {"max": 1}},
+        {"name": "replace_packs", "unit": "passes", "signal": "operation-count", "budget": {"max": 1}}
+      ]
+    },
+    {
       "id": "edit-resources",
       "description": "Rewrite one mesh, one pose and one material uniform in an otherwise unchanged world.",
       "dimensions": {"resources_per_kind": {}},
