@@ -13,7 +13,7 @@ use super::{
     stagger::FrameCascade,
     textures::upload_cube,
     viewport::{
-        CutDraw, Draw, DrawKey, OverlayBatch, OverlayVertex, Phase, PrepareWork,
+        CutDraw, Draw, DrawKey, OverlayBatch, OverlayInstance, Phase, PrepareWork,
         SHADOW_VIEW_STRIDE, ShadowArray, ShadowPass, UploadedEnvironment, Viewport, WaterTargets,
     },
 };
@@ -1616,8 +1616,7 @@ fn write_shadow_views(
     }
 }
 
-/// Turns the scene's overlay quads (pixels from the top-left corner) into two clip-space
-/// triangles each, in runs that share an image, and uploads them.
+/// Uploads one instance per overlay rectangle and groups adjacent ones sharing an image.
 fn prepare_overlay(
     viewport: &mut Viewport,
     device: &wgpu::Device,
@@ -1629,65 +1628,41 @@ fn prepare_overlay(
         let ndc = p / size * 2.0 - 1.0;
         [ndc.x, -ndc.y]
     };
-    let mut data = std::mem::take(&mut viewport.overlay_data);
+    let data = &mut viewport.overlay_data;
     data.clear();
     viewport.overlay_batches.clear();
     for q in quads {
-        let texture = q.image.map(|image| image.texture);
         let start = data.len() as u32;
+        let texture = q.image.map(|image| image.texture);
         match viewport.overlay_batches.last_mut() {
-            Some(batch) if batch.texture == texture => {}
+            Some(batch) if batch.texture == texture => batch.instances.end += 1,
             _ => viewport.overlay_batches.push(OverlayBatch {
                 texture,
-                vertices: start..start,
+                instances: start..start + 1,
             }),
         }
         let (min, max) = (clip(q.position), clip(q.position + q.size));
         let half = q.size / 2.0;
-        let color = q.color.to_array();
-        // Bevy clamps the radius to half the shorter side.
         let radius = q.corner_radius.clamp(0.0, half.x.min(half.y));
-        let shape = [half.x, half.y, radius, 0.0];
         let (uv_min, uv_max) = q
             .image
             .map_or((Vec2::ZERO, Vec2::ZERO), |i| (i.uv_min, i.uv_max));
-        // Corner (0 or 1 on each axis, y down) to vertex.
-        let v = |cx: f32, cy: f32| OverlayVertex {
-            position: [
-                min[0] + (max[0] - min[0]) * cx,
-                min[1] + (max[1] - min[1]) * cy,
-            ],
-            color,
-            local: [(cx - 0.5) * q.size.x, (cy - 0.5) * q.size.y],
-            shape,
-            uv: [
-                uv_min.x + (uv_max.x - uv_min.x) * cx,
-                uv_min.y + (uv_max.y - uv_min.y) * cy,
-            ],
-        };
-        data.extend([
-            v(0.0, 0.0),
-            v(0.0, 1.0),
-            v(1.0, 0.0),
-            v(1.0, 0.0),
-            v(0.0, 1.0),
-            v(1.0, 1.0),
-        ]);
-        if let Some(batch) = viewport.overlay_batches.last_mut() {
-            batch.vertices.end = data.len() as u32;
-        }
+        data.push(OverlayInstance {
+            clip: [min[0], min[1], max[0], max[1]],
+            color: q.color.to_array(),
+            shape: [half.x, half.y, radius],
+            uv: [uv_min.x, uv_min.y, uv_max.x, uv_max.y],
+        });
     }
-    viewport.overlay_vertices = data.len() as u32;
     if !data.is_empty() {
         write_growable(
             &mut viewport.overlay_buffer,
             &mut viewport.work,
             device,
             queue,
-            bytemuck::cast_slice(&data),
+            bytemuck::cast_slice(data),
         );
     }
-    viewport.overlay_data = data;
 }
 
 /// Writes a per-frame buffer, counting the bytes and a replacement. Returns whether the buffer

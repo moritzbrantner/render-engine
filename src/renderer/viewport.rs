@@ -21,25 +21,22 @@ use crate::{
 use glam::Vec3;
 use std::{ops::Range, sync::Arc};
 
-/// One corner of an overlay quad: clip-space position, linear RGBA (straight alpha), the corner's
-/// offset from the quad's centre in pixels, the quad's half size and corner radius in pixels
-/// (for its signed distance), and the image coordinate.
+/// One instanced HUD rectangle. The vertex shader selects a corner of the clip and UV bounds.
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
-pub(super) struct OverlayVertex {
-    pub(super) position: [f32; 2],
+pub(super) struct OverlayInstance {
+    pub(super) clip: [f32; 4],
     pub(super) color: [f32; 4],
-    pub(super) local: [f32; 2],
-    /// Half width, half height, corner radius, unused.
-    pub(super) shape: [f32; 4],
-    pub(super) uv: [f32; 2],
+    /// Half width, half height and clamped corner radius, in pixels.
+    pub(super) shape: [f32; 3],
+    pub(super) uv: [f32; 4],
 }
 
-/// A run of overlay vertices drawn with one image (white for none), in list order.
+/// A run of overlay rectangles drawn with one image (white for none), in list order.
 #[derive(Clone, Debug)]
 pub(super) struct OverlayBatch {
     pub(super) texture: Option<TextureId>,
-    pub(super) vertices: Range<u32>,
+    pub(super) instances: Range<u32>,
 }
 
 /// Stride of the per-view shadow uniforms (dynamic-offset alignment).
@@ -172,13 +169,12 @@ pub struct Viewport {
     pub(super) clear_color: wgpu::Color,
     pub(super) tonemapping: Tonemapping,
     pub(super) particles: ParticleFrame,
-    /// The scene's overlay quads, six [`OverlayVertex`]es each, and how many vertices to draw.
+    /// The scene's overlay rectangles, one instance per quad.
     pub(super) overlay_buffer: Growable,
-    pub(super) overlay_vertices: u32,
     /// The overlay's draws, one per run of quads with the same image.
     pub(super) overlay_batches: Vec<OverlayBatch>,
-    /// Scratch for the overlay's vertices, kept between frames with its allocation.
-    pub(super) overlay_data: Vec<OverlayVertex>,
+    /// Scratch for the overlay's instances, kept between frames with its allocation.
+    pub(super) overlay_data: Vec<OverlayInstance>,
     /// What the last `prepare` did (see [`PrepareWork`]).
     pub(super) work: PrepareWork,
     /// The opt-in GPU compaction path's state; `None` is the reference CPU path.
@@ -742,7 +738,6 @@ impl Viewport {
             tonemapping: Tonemapping::default(),
             particles: ParticleFrame::new(device),
             overlay_buffer: Growable::new(device, "overlay", wgpu::BufferUsages::VERTEX),
-            overlay_vertices: 0,
             overlay_batches: Vec::new(),
             overlay_data: Vec::new(),
             work: PrepareWork::default(),
@@ -1358,7 +1353,7 @@ impl Viewport {
                 + self.instance_data.capacity() * std::mem::size_of::<InstanceData>()
                 + self.draws.capacity() * std::mem::size_of::<Draw>()
                 + self.shadow_passes.capacity() * std::mem::size_of::<ShadowPass>()
-                + self.overlay_data.capacity() * std::mem::size_of::<OverlayVertex>())
+                + self.overlay_data.capacity() * std::mem::size_of::<OverlayInstance>())
                 as u64
                 + self.grouped.memory()
                 + self.cull_scratch.memory()

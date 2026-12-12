@@ -419,6 +419,20 @@
       ]
     },
     {
+      "id": "hud-overlay",
+      "description": "Draw a grid of HUD rectangles while varying the total quads and consecutive image runs independently.",
+      "dimensions": {"quads": {}, "image_runs": {}},
+      "scalePoints": [
+        {"quads": 16, "image_runs": 1}, {"quads": 16, "image_runs": 4}, {"quads": 16, "image_runs": 16},
+        {"quads": 64, "image_runs": 1}, {"quads": 64, "image_runs": 4}, {"quads": 64, "image_runs": 16},
+        {"quads": 256, "image_runs": 1}, {"quads": 256, "image_runs": 4}, {"quads": 256, "image_runs": 16}
+      ],
+      "metrics": [
+        {"name": "upload_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 15360}, "growth": [{"dimension": "quads", "bound": "linear"}, {"dimension": "image_runs", "bound": "constant"}]},
+        {"name": "draws", "unit": "draws", "signal": "operation-count", "growth": [{"dimension": "quads", "bound": "constant"}, {"dimension": "image_runs", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "encode-plain",
       "description": "Encode 64 visible instances sharing plain vertex slabs.",
       "dimensions": {"meshes": {}},

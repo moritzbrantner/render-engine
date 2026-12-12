@@ -871,13 +871,13 @@ impl Renderer {
         pass.draw(0..3, 0..1);
         // The screen-space overlay over the tone-mapped frame, before the blit, like Bevy UI
         // over its main texture: blended in Rgba16Float, unexposed and not tone mapped.
-        if viewport.overlay_vertices > 0 {
+        if !viewport.overlay_batches.is_empty() {
             pass.pipeline(&self.overlay_pipeline);
             pass.vertex_buffer(0, viewport.overlay_buffer.buffer.slice(..));
             // One draw per run of quads with the same image, in list order.
             for batch in &viewport.overlay_batches {
                 pass.bind_group(0, Some(world.particle_texture(batch.texture)), &[]);
-                pass.draw(batch.vertices.clone(), 0..1);
+                pass.draw(0..4, batch.instances.clone());
             }
         }
         drop(pass);
