@@ -30,8 +30,8 @@ use wgpu::util::DeviceExt;
 /// (#397). Removing an item frees its slot for the next one, which gets the next generation, so
 /// an old handle never names the newer item: using it panics like any removed handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-struct Key {
-    index: u32,
+pub(crate) struct Key {
+    pub(crate) index: u32,
     generation: u32,
 }
 
@@ -702,21 +702,21 @@ pub(crate) struct GpuMaterial {
 
 /// Slot storage with stable, dense indices; removed slots are reused under a new generation
 /// ([`Key`]), so lookups by an old key find nothing.
-struct Slots<T> {
+pub(crate) struct Slots<T> {
     /// Per slot, the generation of its current (or next) item, and the item.
     slots: Vec<(u32, Option<T>)>,
     free: Vec<u32>,
 }
 
 impl<T> Slots<T> {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             slots: Vec::new(),
             free: Vec::new(),
         }
     }
 
-    fn insert(&mut self, item: T) -> Key {
+    pub(crate) fn insert(&mut self, item: T) -> Key {
         let index = if let Some(i) = self.free.pop() {
             self.slots[i as usize].1 = Some(item);
             i
@@ -730,7 +730,7 @@ impl<T> Slots<T> {
         }
     }
 
-    fn remove(&mut self, key: Key) -> Option<T> {
+    pub(crate) fn remove(&mut self, key: Key) -> Option<T> {
         let (generation, item) = self.slots.get_mut(key.index as usize)?;
         if *generation != key.generation || item.is_none() {
             return None;
@@ -757,6 +757,11 @@ impl<T> Slots<T> {
     /// The item in slot `index`, whatever its generation.
     fn at(&self, index: u32) -> Option<&T> {
         self.slots.get(index as usize)?.1.as_ref()
+    }
+
+    /// The live item at a known slot, for updating a moved row's storage location.
+    pub(crate) fn at_mut(&mut self, index: u32) -> Option<&mut T> {
+        self.slots.get_mut(index as usize)?.1.as_mut()
     }
 
     /// Slots, the empty ones included.
@@ -1760,16 +1765,15 @@ impl World {
     }
 
     /// Adds a square of ground the grass grows on (#298); the engine generates its blades each
-    /// frame (`grass`). Every tile of a world has the same [`GrassTile::samples`].
+    /// frame (`grass`). Tiles may have different sample counts.
     pub fn add_grass_tile(&mut self, tile: &GrassTile) -> GrassTileId {
-        let (index, generation) = self.grass.add_tile(&self.device, &self.queue, tile);
-        GrassTileId(Key { index, generation })
+        GrassTileId(self.grass.add_tile(&self.device, &self.queue, tile))
     }
 
     /// Removes a grass tile: its blades are gone from the next frame. A removed tile's handle
     /// removes nothing, even once a newer tile took its slot.
     pub fn remove_grass_tile(&mut self, id: GrassTileId) {
-        self.grass.remove_tile(id.0.index, id.0.generation);
+        self.grass.remove_tile(id.0);
     }
 
     pub(crate) fn grass(&self) -> &crate::grass::GrassStore {

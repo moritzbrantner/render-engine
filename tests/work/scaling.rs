@@ -61,7 +61,7 @@ fn indirect_culling_dispatches_one_box_per_opaque_instance_and_view() {
 fn adding_grass_outside_the_view_adds_no_placement_work() {
     let mut f = Fixture::new();
     f.world.set_grass_species(&[GrassSpecies::MEADOW]);
-    let mut tile = GrassTile {
+    let tile = GrassTile {
         origin: Vec2::new(-4.0, -16.0),
         size: 8.0,
         samples: 2,
@@ -70,36 +70,56 @@ fn adding_grass_outside_the_view_adds_no_placement_work() {
         scatter: Vec::new(),
         split: Default::default(),
     };
-    f.world.add_grass_tile(&tile);
+    let mut offscreen = tile.clone();
+    offscreen.origin.x = 1000.0;
     let s = scene(Lights::None);
     let mut v = f.viewport();
     v.set_grass(Some(GrassView {
         max_blades: 4096,
         ..GrassView::HIGH
     }));
-    let mut resident = 1;
     let mut visible_work = None;
     let mut previous_bytes = 0;
+    let mut last_visible = None;
     for n in [1, 16, 128] {
-        while resident < n {
-            tile.origin.x = 1000.0 + 8.0 * resident as f32;
-            f.world.add_grass_tile(&tile);
-            resident += 1;
+        let hidden: Vec<_> = (1..n).map(|_| f.world.add_grass_tile(&offscreen)).collect();
+        let visible = f.world.add_grass_tile(&tile);
+        if let Some(stale) = last_visible {
+            f.world.remove_grass_tile(stale);
         }
         f.prepare(&mut v, &s, &[]);
-        let w = v.grass_work();
+        let dense = v.grass_work();
         let bytes = f.world.grass_memory();
         assert!(bytes > previous_bytes);
         previous_bytes = bytes;
         assert!(v.memory().grass_bytes > 0);
-        assert_eq!(w.tiles, 1);
-        assert!(w.candidates > 0 && w.jobs > 0);
-        assert_eq!(w, *visible_work.get_or_insert(w));
+        assert_eq!(dense.tiles, 1);
+        assert!(dense.candidates > 0 && dense.jobs > 0);
+        let placement = (dense.jobs, dense.candidates);
+        assert_eq!(placement, *visible_work.get_or_insert(placement));
+
+        for id in hidden {
+            f.world.remove_grass_tile(id);
+        }
+        f.prepare(&mut v, &s, &[]);
+        let sparse = v.grass_work();
+        assert_eq!(
+            (sparse.tiles, sparse.jobs, sparse.candidates),
+            (1, dense.jobs, dense.candidates)
+        );
         record(
             "grass-placement",
             json!({ "resident_tiles": n }),
-            json!({ "jobs": w.jobs, "candidates": w.candidates }),
+            json!({ "jobs": dense.jobs, "candidates": dense.candidates,
+                "resident_slots": dense.tile_slots_examined, "remaining_slots": sparse.tile_slots_examined }),
         );
+        assert_eq!(dense.tile_slots_examined, n);
+        assert_eq!(sparse.tile_slots_examined, 1);
+        last_visible = Some(visible);
+        f.world.remove_grass_tile(visible);
+        f.prepare(&mut v, &s, &[]);
+        assert_eq!(v.grass_work(), Default::default());
+        assert_eq!(v.memory().grass_bytes, 0);
     }
 }
 
