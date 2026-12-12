@@ -648,6 +648,39 @@ Run `cargo run --release --example retained_instances` and
 `cargo run --release --example emitter_cost -- --saturated` to repeat the workloads. The corresponding Bevy/Hanabi oracle workloads
 are `many_instances`, `particles_fountain` and `particles_100k`.
 
+### Unloading retained scenery
+
+`retained-grid-rebuild` removes 1,536 small props before preparing the next frame.
+The work test varies the surviving grid members (8, 128, 512) independently of
+oversized structures outside the grid (1, 128, 1,024). Those structures keep
+their sorted draw keys through a grid rebuild. At 512 survivors and 1,024 structures,
+the regrouped count fell from 1,536 to 512. The rebuild still checks slot membership
+and reconstructs the blending, skinning and water lists in slot order when present.
+Frame preparation still culls the oversized structures.
+
+The mixed-scene test in `tests/retained_instances.rs` compares pixels and draw
+counts against the listed reference after unloading and reusing a slot. It exercises
+opaque, masked, blended, skinned and water draws, including GPU culling where
+supported and a separate comparison with planar reflections on CPU culling.
+
+Run `cargo test --release --locked --test work time_retained_grid_rebuild -- --ignored --nocapture`
+under the timing lease. The fixture keeps 128 grid members and streams a region in
+and out through the public world and renderer. Successive trials alternate CPU preparation
+samples with unloads rendered through encode, submit and 64 × 64
+readback. Five paired runs against `53493c0` on an RTX 3060 Ti gave these ranges
+of medians. GNOME Control Center shared the GPU during the runs.
+
+| Oversized structures | Remove and prepare before → after (µs) | Unload through readback before → after (ms) |
+| ---: | --- | --- |
+| 0 | 86.3–89.1 → 87.0–87.8 | 0.35–0.36 → 0.35–0.36 |
+| 128 | 102.3–105.0 → 94.9–95.5 | 0.38–0.40 → 0.38 |
+| 4,096 | 1,912.6–1,921.8 → 378.4–385.8 | 2.23–2.25 → 0.70–0.71 |
+
+At 4,096 structures, region creation and preparation measured 663–667 µs before
+and 661–668 µs after. Eight further unchanged preparations averaged 301–306 µs
+before and 302–304 µs after. These are renderer fixture timings. Game simulation,
+asset streaming I/O and window presentation are outside the measurement.
+
 ### HUD overlay quads
 
 `hud-overlay` draws a grid of 16, 64 or 256 rounded rectangles, with 1, 4 or 16

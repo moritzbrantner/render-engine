@@ -143,6 +143,19 @@
       ]
     },
     {
+      "id": "retained-grid-rebuild",
+      "description": "Rebuild retained grid membership after unloading 1536 scenery instances beside oversized loose structures.",
+      "dimensions": {"gridded": {}, "loose": {}},
+      "scalePoints": [
+        {"gridded": 8, "loose": 1}, {"gridded": 8, "loose": 128}, {"gridded": 8, "loose": 1024},
+        {"gridded": 128, "loose": 1}, {"gridded": 128, "loose": 128}, {"gridded": 128, "loose": 1024},
+        {"gridded": 512, "loose": 1}, {"gridded": 512, "loose": 128}, {"gridded": 512, "loose": 1024}
+      ],
+      "metrics": [
+        {"name": "regrouped", "unit": "instances", "signal": "operation-count", "budget": {"max": 512}, "growth": [{"dimension": "gridded", "bound": "linear"}, {"dimension": "loose", "bound": "constant"}]}
+      ]
+    },
+    {
       "id": "retained-idle",
       "description": "Prepare an unchanged retained world.",
       "dimensions": {"instances": {}},
