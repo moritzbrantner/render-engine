@@ -504,3 +504,9 @@ fn time_cascade_projection() {
         println!("fit={fitting} ns={:.2}", times[5]);
     }
 }
+
+#[path = "shadow_controls/depth_clamp.rs"]
+mod depth_clamp;
+
+#[path = "work/evidence.rs"]
+mod evidence;
