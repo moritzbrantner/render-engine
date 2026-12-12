@@ -71,11 +71,11 @@ synchronous readback at 256×144 and varied across runs.
 
 | Operation | Baseline | Revised |
 | --- | ---: | ---: |
-| Apply held settings (µs) | 0.010–0.017 | 0.011–0.012 |
-| Edit intensity (µs) | 28.515–58.315 | 0.087–0.122 |
-| Switch emissive/natural preset (µs) | 28.278–45.584 | 4.304–7.942 |
-| Switch preset, render and read back (ms) | 0.405–0.467 | 0.342–0.694 |
-| Read mip sizes and viewport memory at 512 px (µs) | 0.085–0.109 | 0.053–0.088 |
+| Apply held settings (µs) | 0.010–0.011 | 0.011–0.013 |
+| Edit intensity (µs) | 29.583–30.874 | 0.087–0.090 |
+| Switch emissive/natural preset (µs) | 29.985–32.221 | 3.837–4.037 |
+| Switch preset, render and read back (ms) | 0.417–0.465 | 0.344–0.361 |
+| Read mip sizes and viewport memory at 512 px (µs) | 0.068–0.070 | 0.053–0.054 |
 
 On the shooter's two recorded 1280×720 frames, all six PNGs (off, emissive and natural)
 matched the baseline byte for byte when changing settings on one viewport. In three alternating
