@@ -154,7 +154,9 @@ fn worley(u: f32, v: f32, nx: i32, ny: i32, jitter: f32, s: u32) -> Worley {
     let y = v * f32(ny);
     let cx = floor(x);
     let cy = floor(y);
-    let local = vec2(x - cx, y - cy);
+    // Express neighbouring features relative to this texel, before adding their random offsets.
+    let origin = vec2(0.5 * (1.0 - jitter)) - vec2(x - cx, y - cy);
+    let cell_scale = jitter / 65536.0;
     var nearest = 1e9;
     var second = 1e9;
     var id = 0u;
@@ -163,9 +165,7 @@ fn worley(u: f32, v: f32, nx: i32, ny: i32, jitter: f32, s: u32) -> Worley {
             let gx = imod(i32(cx) + i, nx);
             let gy = imod(i32(cy) + j, ny);
             let h = cell(gx, gy, s);
-            // Keep the displacement in cell coordinates to retain precision at a cell boundary.
-            let jitter_xy = vec2<f32>(h.xy >> vec2u(16u)) / 65536.0 - 0.5;
-            let delta = (vec2<f32>(f32(i), f32(j)) - local) + (0.5 + jitter * jitter_xy);
+            let delta = (origin + vec2<f32>(f32(i), f32(j))) + cell_scale * vec2<f32>(h.xy >> vec2u(16u));
             let distance_squared = dot(delta, delta);
             if distance_squared < nearest {
                 second = nearest;
