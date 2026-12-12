@@ -6,9 +6,6 @@ thread_local! {
     pub(super) static FILTERED_TEXELS: Cell<usize> = const { Cell::new(0) };
 }
 
-#[path = "../../tests/work/evidence.rs"]
-mod evidence;
-
 #[test]
 fn mip_filter_work_follows_output_texels() {
     // All subsequent images share the initialized sRGB transfer table.
@@ -28,7 +25,7 @@ fn mip_filter_work_follows_output_texels() {
                     );
                 }
             }
-            evidence::record(
+            crate::evidence::record(
                 "kit-texture-mips",
                 serde_json::json!({"map_pairs": maps, "output_texels": output_texels}),
                 serde_json::json!({"transfer_entries":TRANSFER_ENTRIES.get(), "filtered_texels":FILTERED_TEXELS.get()}),
