@@ -232,6 +232,7 @@ impl Headless {
                     | wgpu::Features::SHADER_EARLY_DEPTH_TEST
                     | wgpu::Features::RG11B10UFLOAT_RENDERABLE
                     | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+                    | wgpu::Features::TEXTURE_COMPRESSION_BC
                     | wgpu::Features::PIPELINE_CACHE),
             required_limits: crate::renderer::renderer_limits(&adapter.limits()),
             ..Default::default()
