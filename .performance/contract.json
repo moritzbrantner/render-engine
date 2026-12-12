@@ -200,6 +200,30 @@
       ]
     },
     {
+      "id": "cloud-shadow-wgsl",
+      "description": "Evaluate cloud visibility for receivers below, at or above the layer.",
+      "dimensions": {"receivers": {}},
+      "scalePoints": [{"receivers": 1}, {"receivers": 8}, {"receivers": 64}],
+      "metrics": [
+        {"name": "partial_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "linear"}]},
+        {"name": "overcast_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "layer_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "above_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
+      "id": "cloud-shadow-glsl",
+      "description": "Evaluate cloud visibility for receivers below, at or above the layer.",
+      "dimensions": {"receivers": {}},
+      "scalePoints": [{"receivers": 1}, {"receivers": 8}, {"receivers": 64}],
+      "metrics": [
+        {"name": "partial_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "linear"}]},
+        {"name": "overcast_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "layer_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "above_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "cluster-lights",
       "description": "Assign co-located point lights to a fixed cluster grid.",
       "dimensions": {"lights": {}},

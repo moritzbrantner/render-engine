@@ -95,6 +95,12 @@ const page = String.raw`<!doctype html>
       const v = cloudShadowVisibility(DEFAULT_CLOUD_SHADOWS, p, toSun, TIME);
       out.push({ v, shaded: centre(p, 20000, DEFAULT_CLOUD_SHADOWS), want: centre(p, 20000 * v, null) });
     }
+    for (const [coverage, height, v] of [[0.5, 0, 1], [0.5, -1, 1], [1, 50, 0.625], [1.2, 100, 0.25]]) {
+      const p = [0, 0, 0];
+      const clouds = { coverage, height, shade: 0.75 };
+      if (cloudShadowVisibility(clouds, p, toSun, TIME) !== v) throw new Error('cloud layer fade');
+      out.push({ v, shaded: centre(p, 20000, clouds), want: centre(p, 20000 * v, null) });
+    }
     return { out, error: renderer.getContext().getError() };
   };
 
@@ -209,7 +215,7 @@ test.skipIf(!browser)('a lit plane takes the reference’s share of the sun', as
   for (const p of r.out) {
     p.shaded.forEach((v, i) => expect(Math.abs(v - p.want[i]), JSON.stringify(p)).toBeLessThanOrEqual(1));
   }
-  const vs = r.out.map((p) => p.v);
+  const vs = r.out.slice(0, 14).map((p) => p.v);
   expect(Math.min(...vs)).toBeLessThan(0.6);
   expect(Math.max(...vs)).toBeGreaterThan(0.99);
 }, 180_000);
@@ -225,4 +231,79 @@ test.skipIf(!browser)('an overcast dims the sun once and nothing else', async ()
   expect(r.changed).toBeGreaterThan(r.total / 3);
   expect(r.sunless).toBe(true);
   expect(r.off).toBe(true);
+}, 180_000);
+
+test.skipIf(!browser)('GLSL cloud noise work follows receivers below a partial layer', async () => {
+  const { tab, errors } = await open();
+  let cases;
+  try {
+    cases = await tab.evaluate(async () => {
+      const THREE = await import('three');
+      const { cloudShadowFrameFields, cloudShadowShading } = await import('/packages/three-lighting/dist/cloud-shadows.js');
+      const renderer = new THREE.WebGLRenderer();
+      const target = new THREE.WebGLRenderTarget(64, 1);
+      const geometry = new THREE.PlaneGeometry(2, 2);
+      const shader = cloudShadowShading.replace('uint v =', 'hashes++; uint v =');
+      const material = new THREE.RawShaderMaterial({
+        glslVersion: THREE.GLSL3,
+        uniforms: { cloudParams: { value: new THREE.Vector4() }, cloudCover: { value: new THREE.Vector4() } },
+        vertexShader: 'in vec3 position; void main() { gl_Position = vec4(position, 1); }',
+        fragmentShader: `precision highp float; precision highp int;
+          uniform vec4 cloudParams, cloudCover;
+          const vec4 directionToLight = vec4(0, 1, 0, 0);
+          const vec4 cloudDrift[2] = vec4[2](vec4(0), vec4(0));
+          int hashes; out vec4 result;
+          ${shader}
+          void main() {
+            hashes = 0;
+            float k = floor(gl_FragCoord.x);
+            float visibility = cloudShadow(vec3(k * 211.0, 0.0, k * 89.0));
+            result = vec4(float(hashes) / 255.0, visibility, 0, 1);
+          }`,
+      });
+      const scene = new THREE.Scene();
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.frustumCulled = false;
+      scene.add(mesh);
+      renderer.setRenderTarget(target);
+      const rows = [];
+      for (const [coverage, height] of [[0.5, 100], [1, 50], [0.5, 0], [0.5, -10]]) {
+        const f = cloudShadowFrameFields({ coverage, height, shade: 0.75, softness: 0.25 }, 0);
+        material.uniforms.cloudParams.value.fromArray(f.params);
+        material.uniforms.cloudCover.value.fromArray(f.cover);
+        renderer.render(scene, new THREE.Camera());
+        const bytes = new Uint8Array(64 * 4);
+        renderer.readRenderTargetPixels(target, 0, 0, 64, 1, bytes);
+        rows.push(Array.from(bytes));
+      }
+      material.dispose();
+      geometry.dispose();
+      target.dispose();
+      renderer.dispose();
+      return rows;
+    });
+  } finally {
+    await tab.close();
+  }
+  expect(errors).toEqual([]);
+  const samples = [];
+  for (const receivers of [1, 8, 64]) {
+    const metrics = {};
+    for (const [c, [name, coverage, height]] of [
+      ['partial', 0.5, 100], ['overcast', 1, 50], ['layer', 0.5, 0], ['above', 0.5, -10],
+    ].entries()) {
+      let hashes = 0;
+      for (let k = 0; k < receivers; k++) {
+        hashes += cases[c][4 * k];
+        const expected = cloudShadowVisibility({ coverage, height, shade: 0.75, softness: 0.25 }, [k * 211, 0, k * 89], [0, 1, 0], 0);
+        expect(Math.abs(cases[c][4 * k + 1] - Math.round(expected * 255))).toBeLessThanOrEqual(1);
+      }
+      metrics[name + '_hashes'] = hashes;
+      expect(hashes).toBe(c === 0 ? 12 * receivers : 0);
+    }
+    samples.push({ dimensions: { receivers }, metrics });
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'cloud-shadow-glsl.jsonl'), samples.map(s => JSON.stringify(s)).join('\n'));
+  }
 }, 180_000);

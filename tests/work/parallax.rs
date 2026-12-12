@@ -2,11 +2,7 @@
 //! controlled field for each invocation. tests/parallax.rs renders actual depth textures.
 use super::record;
 use glam::{Vec2, Vec3};
-use render_engine::{
-    headless::Headless,
-    material::{ParallaxMappingMethod, parallax_hit},
-    wgpu,
-};
+use render_engine::material::{ParallaxMappingMethod, parallax_hit};
 use serde_json::json;
 use std::cell::Cell;
 
@@ -39,49 +35,7 @@ fn parallax_reads_follow_the_hit_and_refinement() {
             results[id.y * 3u + id.x] = counts;
         }}"
     );
-    let gpu = Headless::new().unwrap();
-    let device = &gpu.device;
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("parallax read probe"),
-        source: wgpu::ShaderSource::Wgsl(kernel.into()),
-    });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: None,
-        layout: None,
-        module: &module,
-        entry_point: Some("main"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
-    let output = device.create_buffer(&wgpu::BufferDescriptor {
-        label: None,
-        size: 9 * 16,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: output.as_entire_binding(),
-        }],
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    {
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(3, 3, 1);
-    }
-    gpu.queue.submit([encoder.finish()]);
-    let (tx, rx) = std::sync::mpsc::channel();
-    wgpu::util::DownloadBuffer::read_buffer(device, &gpu.queue, &output.slice(..), move |bytes| {
-        tx.send(bytes.unwrap()).unwrap();
-    });
-    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    let bytes = rx.recv().unwrap();
-    let rows: &[[u32; 4]] = bytemuck::cast_slice(&bytes);
+    let rows = super::probe::run("parallax read probe", kernel, 3, 3);
     for (y, steps) in [2, 8, 32].into_iter().enumerate() {
         for (x, layers) in [7u32, 31, 127].into_iter().enumerate() {
             let counts = rows[3 * y + x];

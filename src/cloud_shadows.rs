@@ -76,7 +76,7 @@ impl Default for CloudShadows {
 }
 
 /// The frame's cloud shadows as `lit.wgsl` reads them: x height, y 1 / scale, z shade, w 1 when
-/// on; x the coverage's bias, y 1 / softness; then each octave's drift (in coarsest-octave cells,
+/// on; x the coverage's bias, y 1 / softness, z the clamped coverage; then each octave's drift (in coarsest-octave cells,
 /// wrapped into the period): octaves 0 and 1, then 2.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct FrameFields {
@@ -104,7 +104,12 @@ pub(crate) fn frame_fields(clouds: Option<&CloudShadows>, time: f32) -> FrameFie
     });
     FrameFields {
         params: Vec4::new(c.height, 1.0 / scale, c.shade.min(1.0), 1.0),
-        cover: Vec4::new(coverage * (1.0 + softness) - 1.0, 1.0 / softness, 0.0, 0.0),
+        cover: Vec4::new(
+            coverage * (1.0 + softness) - 1.0,
+            1.0 / softness,
+            coverage,
+            0.0,
+        ),
         drift: [
             Vec4::new(drift[0].x, drift[0].y, drift[1].x, drift[1].y),
             Vec4::new(drift[2].x, drift[2].y, 0.0, 0.0),
@@ -141,6 +146,9 @@ fn noise(q: Vec2, mask: u32, salt: u32) -> f32 {
 /// How thick the cloud is over the layer point `q` (in coarsest-octave cells): `lit.wgsl`'s
 /// `cloud_cover_at`.
 fn cover_at(f: &FrameFields, q: Vec2) -> f32 {
+    if f.cover.z == 1.0 {
+        return 1.0;
+    }
     let drift = [f.drift[0].xy(), f.drift[0].zw(), f.drift[1].xy()];
     let mut n = 0.0;
     for (k, &(weight, _, _, salt)) in OCTAVES.iter().enumerate() {
@@ -166,17 +174,17 @@ pub fn cover(clouds: &CloudShadows, p: Vec2, time: f32) -> f32 {
 /// thickest cloud. The reference of `lit.wgsl`'s `cloud_shadow` and three-lighting's
 /// `cloudShadowVisibility`; 1 everywhere without coverage or shade.
 pub fn visibility(clouds: &CloudShadows, world: Vec3, to_sun: Vec3, time: f32) -> f32 {
-    visibility_with(&frame_fields(Some(clouds), time), world, to_sun)
-}
-
-fn visibility_with(f: &FrameFields, world: Vec3, to_sun: Vec3) -> f32 {
+    let rise = clouds.height - world.y;
+    if rise <= 0.0 {
+        return 1.0;
+    }
+    let f = frame_fields(Some(clouds), time);
     if f.params.w <= 0.0 {
         return 1.0;
     }
-    let rise = f.params.x - world.y;
     let along = Vec2::new(to_sun.x, to_sun.z) * (rise / to_sun.y.max(MIN_SUN_HEIGHT));
     let q = (Vec2::new(world.x, world.z) + along) * f.params.y;
-    1.0 - f.params.z * cover_at(f, q) * (rise / FADE_BELOW).clamp(0.0, 1.0)
+    1.0 - f.params.z * cover_at(&f, q) * (rise / FADE_BELOW).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
