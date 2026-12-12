@@ -46,7 +46,7 @@ else:
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "kit::tests::individual_lookup_work"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "kit::tests::species_"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "compact_quantization_follows_vertices"],
-            ["cargo", "test", "--locked", "--test", "compact_vertices", "compact_index_writes"],
+            ["cargo", "test", "--locked", "--test", "compact_vertices", "upload::"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "mesh_upload_tests::upload_work"],
             ["cargo", "test", "--locked", "--test", "parallax_depth_offset", "covered_depth_offset_fragment_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "impostor::tests::parallax_work"],

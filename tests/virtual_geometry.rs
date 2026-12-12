@@ -649,3 +649,45 @@ fn a_retained_cluster_mesh_replaced_by_set_mesh_draws_as_an_ordinary_mesh() {
     let (fresh, _) = render(&f, mode, &view, &[]);
     assert_eq!(differing(&frame, &fresh), 0);
 }
+
+#[test]
+fn streamed_tables_keep_resident_and_replacement_meshes_visible() {
+    let Some(mut f) = fixture() else { return };
+    let renderer = f.gpu.renderer();
+    let mut viewport = Viewport::new(renderer, SIZE, SIZE);
+    let cut = VirtualGeometry::Cut { pixels: 1.0 };
+    viewport.set_virtual_geometry(cut);
+    if viewport
+        .set_cut_selection(renderer, CutSelection::Gpu)
+        .is_err()
+    {
+        assert!(!renderer.supports_gpu_cut());
+        return;
+    }
+    let scene = scene(Vec3::new(0.0, 22.0, 52.0), Vec3::ZERO);
+    let resident = terrain(&f, Vec3::new(-12.0, 0.0, 0.0));
+    let resident_only = f
+        .gpu
+        .render(&mut viewport, &f.world, &scene, &[resident])
+        .unwrap();
+    for levels in [2, 4, 1, 3] {
+        let data = heightfield::build(8, levels, 0.5);
+        let mesh = f.world.add_cluster_mesh(&data).unwrap();
+        let added = Instance {
+            mesh,
+            ..terrain(&f, Vec3::new(14.0, 0.0, 0.0))
+        };
+        let instances = [resident, added];
+        let (reference, _) = render(&f, cut, &scene, &instances);
+        assert!(
+            differing(&reference, &resident_only) > 0,
+            "replacement must be visible"
+        );
+        let frame = f
+            .gpu
+            .render(&mut viewport, &f.world, &scene, &instances)
+            .unwrap();
+        assert_eq!(differing(&frame, &reference), 0, "{levels} levels");
+        f.world.remove_mesh(mesh);
+    }
+}
