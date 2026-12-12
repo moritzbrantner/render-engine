@@ -63,6 +63,56 @@ Use `bash scripts/web-showcase.sh chromium` to exercise those paths and time the
 production WASM frame loop. Function entry counts alone cannot establish branch
 coverage or a time bound for a shader helper.
 
+## Native WGSL function coverage
+
+Capture a test and a benchmark separately from the repository root. Each command prints
+the directory containing its device traces and workload log.
+
+```bash
+cargo build --locked --features shader-trace --example shader_commands --example first_draws
+driver=scripts/trace-shader-functions.py
+test_run=$(python3 "$driver" record test bloom-threshold -- cargo test --locked \
+  --features shader-trace --test bloom a_threshold_leaves_a_scene_without_bright_light_alone -- --exact)
+bench_run=$(python3 "$driver" record bench first-draws -- bash scripts/gpu-timing.sh run -- \
+  target/debug/examples/first_draws --mode warm-up --frames 45 --aa taa)
+python3 "$driver" report --reader target/debug/examples/shader_commands \
+  --out target/shader-coverage "$test_run" "$bench_run"
+```
+
+`functions.csv` lists every tracked WGSL function with its file, line, and the test and
+benchmark workloads that could call it. `commands.jsonl` records submitted draws and
+dispatches by module, entry point and command kind. It includes the count of commands
+and the source candidates for each reachable helper. `workloads.json` records the
+commands and revisions. The report rejects failed captures and changes to shader source
+hashes. Choose a fresh output directory for each report.
+
+The reader follows the active pipeline at submission and the Naga call graph for that
+stage of the assembled shader. A direct draw or dispatch with zero work contributes
+nothing. Indirect commands have a separate label because their GPU counts can be zero.
+A conditional call can appear when its branch never runs. Inspect the workload's output
+assertions, GPU work counters and timed interval to establish correctness, growth and
+cost. Use ordinary release builds for performance measurements.
+
+Some pipelines rewrite shader function bodies and entry-point names. To identify these
+variants, `prepare` copies tracked sources to a fresh directory and marks each WGSL
+definition there. Run the relevant workload in that copy, then pass its trace directory
+as additional source information when reporting the original workloads.
+
+```bash
+copy=$(mktemp -d)/source
+python3 "$driver" prepare "$copy"
+mkdir "$copy/origins"
+(cd "$copy" && RENDER_SHADER_TRACE_DIR="$copy/origins" cargo test --locked \
+  --features shader-trace --test bloom a_threshold_leaves_a_scene_without_bright_light_alone -- --exact)
+python3 "$driver" report --reader target/debug/examples/shader_commands --origins "$copy/origins" \
+  --out target/shader-coverage-origins "$test_run" "$bench_run"
+```
+
+The report accepts the markers only when removing them reproduces the observed module
+byte for byte. It also matches unchanged function text, using surrounding source for
+duplicate definitions. Ambiguous and unidentified calls remain in the command details
+and contribute no hit to the inventory.
+
 ## Function coverage in three-lighting
 
 With Node 24, Bun, Chromium for Playwright and the repository's Rust toolchain installed,
