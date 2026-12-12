@@ -2689,6 +2689,15 @@ fn impostor_frame_direction(frame: vec2<f32>) -> vec3<f32> {
     return normalize(d);
 }
 
+// The baker fixes the right axis to +X at either pole.
+fn impostor_frame_right(view: vec3<f32>) -> vec3<f32> {
+    let right = vec3(view.z, 0.0, -view.x);
+    if (dot(right, right) < 1e-18) {
+        return vec3(1.0, 0.0, 0.0);
+    }
+    return normalize(right);
+}
+
 // Where `view` lies on the grid of frames (`OctahedralImpostor::grid`).
 fn impostor_grid(view: vec3<f32>) -> vec2<f32> {
     var d = view;
@@ -2832,7 +2841,7 @@ fn impostor_sample(index: u32, point: vec3<f32>, viewer: vec4<f32>, full: bool) 
     for (var k = 0u; k < 3u; k++) {
         let cell = blend.frames[k];
         let f = impostor_frame_direction(cell);
-        let right = normalize(cross(vec3(0.0, 1.0, 0.0), f));
+        let right = impostor_frame_right(f);
         let up = cross(f, right);
         var denom = dot(ray, f);
         denom = select(denom, -1e-4, abs(denom) < 1e-4);
@@ -2879,7 +2888,7 @@ fn impostor_shadow_coverage(index: u32, point: vec3<f32>, viewer: vec4<f32>) -> 
     }
     let cell = round(impostor_grid(view));
     let f = impostor_frame_direction(cell);
-    let right = normalize(cross(vec3(0.0, 1.0, 0.0), f));
+    let right = impostor_frame_right(f);
     let up = cross(f, right);
     var denom = dot(ray, f);
     denom = select(denom, -1e-4, abs(denom) < 1e-4);

@@ -35,6 +35,8 @@ else:
         for command in [
             ["cargo", "test", "--locked", "--test", "work", "--test", "particle_emitters", "--", "--test-threads=1"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "kit::tests::species_"],
+            ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "impostor::tests::parallax_work"],
+            ["bun", "test", "packages/three-lighting/impostor.test.js", "-t", "prepares one frame"],
             ["bun", "test", "packages/three-lighting/frame-work.test.js", "packages/three-lighting/kits.test.js",
              "packages/three-lighting/parallax.test.js", "packages/three-lighting/height-fog.test.js"],
         ]:
