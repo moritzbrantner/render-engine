@@ -259,10 +259,12 @@
     },
     {
       "id": "grass-placement",
-      "description": "Prepare one visible meadow tile while offscreen resident tiles grow.",
+      "description": "Prepare one visible meadow tile with increasing numbers of offscreen tiles, then remove every offscreen tile and prepare again.",
       "dimensions": {"resident_tiles": {}},
       "scalePoints": [{"resident_tiles": 1}, {"resident_tiles": 16}, {"resident_tiles": 128}],
       "metrics": [
+        {"name": "resident_slots", "unit": "slots", "signal": "operation-count", "growth": [{"dimension": "resident_tiles", "bound": "linear"}]},
+        {"name": "remaining_slots", "unit": "slots", "signal": "operation-count", "growth": [{"dimension": "resident_tiles", "bound": "constant"}], "budget": {"max": 1}},
         {"name": "jobs", "unit": "jobs", "signal": "operation-count", "growth": [{"dimension": "resident_tiles", "bound": "constant"}]},
         {"name": "candidates", "unit": "blades", "signal": "operation-count", "growth": [{"dimension": "resident_tiles", "bound": "constant"}]}
       ]

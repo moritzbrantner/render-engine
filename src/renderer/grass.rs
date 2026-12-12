@@ -142,6 +142,8 @@ pub struct GrassCounts {
 /// What a frame's grass placement did on the CPU.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GrassWork {
+    /// Tile slots visited while culling the world for this view.
+    pub tile_slots_examined: u32,
     /// Tiles in the frustum and within the view's distance.
     pub tiles: u32,
     /// Jobs (tile, species, level) dispatched.
@@ -718,7 +720,8 @@ impl Renderer {
         // roughly front to back (workgroups run about in dispatch order), so the near ones
         // hide the farther ones from early depth testing.
         let mut squares: Vec<(f32, u32, crate::grass::TilePart)> = Vec::new();
-        for (slot, tile) in store.tiles() {
+        for tile in store.tiles() {
+            work.tile_slots_examined += 1;
             let (lo, hi) = (tile.heights.0 - 0.05, tile.heights.1 + tallest + 0.05);
             let min = Vec3::new(tile.origin.x, lo, tile.origin.y);
             let max = Vec3::new(tile.origin.x + tile.size, hi, tile.origin.y + tile.size);
@@ -733,11 +736,12 @@ impl Renderer {
                 let max = Vec3::new(part.max.x, hi, part.max.y);
                 let nearest = (eye.clamp(min, max) - eye).length();
                 if nearest < view.distance && box_in(&planes, min, max) {
-                    squares.push((nearest, slot, *part));
+                    squares.push((nearest, tile.slot, *part));
                 }
             }
         }
-        squares.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Preserve GPU slot order for equal distances when a removal moved a CPU row.
+        squares.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         for &(nearest, slot, part) in &squares {
             if distance_density(&view, nearest) <= 0.0 {
                 continue;
@@ -1072,6 +1076,51 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_removal_and_reuse_preserve_the_job_order_at_equal_distance() {
+        use crate::grass::{GrassSpecies, GrassTile};
+        let gpu = crate::headless::Headless::new().expect("a wgpu adapter");
+        let renderer = gpu.renderer();
+        let mut world = World::new(renderer);
+        world.set_grass_species(&[GrassSpecies::MEADOW]);
+        let tile = GrassTile {
+            origin: glam::Vec2::new(-1.0, -4.0),
+            size: 2.0,
+            samples: 2,
+            heights: vec![0.0; 4],
+            coverage: vec![[255, 0, 0, 0]; 4],
+            scatter: Vec::new(),
+            split: Default::default(),
+        };
+        let first = world.add_grass_tile(&tile);
+        world.add_grass_tile(&tile);
+        world.add_grass_tile(&tile);
+        world.remove_grass_tile(first);
+        let mut v = Viewport::new(renderer, 64, 64);
+        v.set_grass(Some(GrassView {
+            max_blades: 512,
+            ..GrassView::HIGH
+        }));
+        let projection = crate::renderer::perspective_infinite_reverse(1.0, 1.0, 0.1);
+        let mut job_slots = |world: &World| {
+            renderer.prepare_grass(&mut v, world, projection, Vec3::ZERO, 0.0, 1.0, None);
+            let mut slots: Vec<_> = v
+                .grass
+                .as_ref()
+                .unwrap()
+                .jobs_cpu
+                .iter()
+                .map(|j| j.tile)
+                .collect();
+            slots.dedup();
+            slots
+        };
+        assert_eq!(job_slots(&world), [1, 2]);
+        world.add_grass_tile(&tile);
+        world.remove_grass_tile(first);
+        assert_eq!(job_slots(&world), [0, 1, 2]);
+    }
 
     #[test]
     fn idle_grass_memory_includes_both_indirect_argument_buffers() {
