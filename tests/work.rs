@@ -12,6 +12,8 @@ mod evidence;
 mod parallax;
 #[path = "work/scaling.rs"]
 mod scaling;
+#[path = "work/timestamps.rs"]
+mod timestamps;
 
 use evidence::record;
 use glam::{Mat4, Vec3};
