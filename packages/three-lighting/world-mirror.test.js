@@ -25,7 +25,7 @@ test('the fixture builds its resources and batches', () => {
   const work = mirror.apply(changes);
   const batches = commands.filter((c) => c.op === 'batch');
   expect(mirror.batchCount).toBe(batches.length);
-  expect(work.rows).toBe(17);
+  expect(work.rows).toBe(18);
   expect(work.uploadBytes).toBeGreaterThan(10_000);
 
   const textures = commands.filter((c) => c.op === 'texture');
@@ -47,6 +47,12 @@ test('the fixture builds its resources and batches', () => {
   expect(foliage.wind).not.toBeNull();
   expect(lamp.uniforms.emissive.value.toArray()).toEqual([4000, 3000, 1500]);
   expect(mirror.material(materials.find((m) => m.water).id)).toBeInstanceOf(WaterMaterial);
+  // The layered patch (#549): its library a 2D texture array of both layers, built from level 0.
+  const layered = lit.find((m) => m.layered);
+  expect(layered.layered.library.colors.isDataArrayTexture).toBe(true);
+  expect(layered.layered.library.colors.image.depth).toBe(2);
+  expect(layered.layered.library.colors.generateMipmaps).toBe(true);
+  expect(layered.layered.overlays.filter(Boolean).length).toBe(1);
 
   // The stones' field is an InstancedMesh per 64 m cell (it straddles x = 0 and z = 0) and the
   // mirrored stone one of its own, each

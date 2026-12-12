@@ -1573,7 +1573,7 @@ sends `[]`; a moved instance its row and its batch's count and sphere.
 
 **What crosses.** `MirrorChanges::commands` is a JSON array, `data` the bytes it points into
 (`src/mirror.rs` lists every command). Meshes cross with every vertex stream they have (positions,
-normals, both UV sets, tangents, colours, joints and weights, `_WIND` and `_SURFACE_MASK` as
+normals, both UV sets, tangents, colours, joints and weights, `_WIND` and both `_SURFACE_MASK` streams as
 normalized bytes), textures with their mip chain and sampler, materials as `LitMaterialParameters`
 and `WaterParameters`, field for field (`StandardMaterial` and `WaterMaterial`), with each texture
 as `{"$texture": id}`. `World::mirror_texture_id` gives a texture's page id for page code that
@@ -1587,7 +1587,8 @@ uses it beside the world (an emitter's, until emitters are mirrored).
 | `add_compact_mesh`, `add_cluster_mesh`, `add_compact_cluster_mesh` | Validated as on a device, then drawn at full precision (cluster meshes at their source clusters): no compact vertices or virtual geometry on WebGL 2 |
 | `set_coarser_level` | Kept; the water reflections that follow it are WebGPU only (below) |
 | `add_texture`, `remove_texture`, `write_texture`, `set_texture_anisotropy` | `textureFromData` (RGBA8, sRGB or linear) or a BC7 `CompressedTexture` (`EXT_texture_compression_bptc`); anything else is refused |
-| `add_material`, `set_material`, `remove_material` | `LitMaterial` with every `StandardMaterial` field (textures and UV channels, normal map space, baked occlusion, parallax and its depth offset, alpha modes and `blend_shadow_alpha_cutoff`, double-sided back faces, unlit, wear, sampling, specular AA, wind, translucency, card fade, detail normal, moss, wetness, foliage volume, impostor, layered surface) |
+| `add_texture_array` (a layered surface's `LayerLibrary`, #549) | A `DataArrayTexture` of its layers (RGBA8), crossing at level 0: WebGL 2 builds its mips, as `layerArray` does, so they are box-filtered rather than the consumer's |
+| `add_material`, `set_material`, `remove_material` | `LitMaterial` with every `StandardMaterial` field (textures and UV channels, normal map space, baked occlusion, parallax and its depth offset, alpha modes and `blend_shadow_alpha_cutoff`, double-sided back faces, unlit, wear, sampling, specular AA, wind, translucency, card fade, detail normal, moss, wetness, foliage volume, impostor, layered surface with its library arrays and second mask) |
 | `add_water_material`, `set_water_material` | `WaterMaterial`; casts no shadow |
 | `add_skin`, `set_skin`, `remove_skin` | A `Skeleton` per skin whose palette is the engine's |
 | `add_instance`, `set_instance`, `remove_instance`, listed instances | Batches as above: transform, tint, fade, shadow casting and proxies |
@@ -1597,7 +1598,7 @@ uses it beside the world (an emitter's, until emitters are mirrored).
 `set_grass_scatter`, `add_grass_tile`) and particle emitters (`add_emitter`) panic on a mirrored
 world until their slices land (three-lighting's `GrassField` and `ParticleEmitter` already draw
 them on WebGL 2); then the viewport's settings (`Viewport::set_wind`, `set_grass`, quality
-profiles) and layered surfaces from texture arrays (#549). Where WebGPU does what WebGL 2 cannot,
+profiles). Where WebGPU does what WebGL 2 cannot,
 three-lighting keeps its fallback ([WebGL 2 fallback](webgl2-fallback.md)): lights per fragment,
 no water reflections, underwater view, bloom or SSAO, CPU culling. Also:
 

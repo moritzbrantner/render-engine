@@ -4,7 +4,7 @@
 // reference `WorldMirror`'s frames and costs are compared with (`world-mirror.test.js`, the
 // showcase's WebGL 2 `task=time`). Batches of the mirror, skins and later edits are not read.
 import * as THREE from 'three';
-import { LitMaterial, WaterMaterial, textureFromData } from '../dist/index.js';
+import { LitMaterial, WaterMaterial, layerArray, textureFromData } from '../dist/index.js';
 
 /** `{ scene, objects }` for `changes` (`{ commands, data }`). */
 export function directScene({ commands, data }) {
@@ -44,9 +44,21 @@ export function directScene({ commands, data }) {
       if (c.tangents) g.setAttribute('tangent', new THREE.BufferAttribute(f32(c.tangents, 4), 4));
       if (c.colors) g.setAttribute('color', new THREE.BufferAttribute(f32(c.colors, 4), 4));
       if (c.wind) g.setAttribute('_wind', new THREE.BufferAttribute(bytes.slice(c.wind[0], c.wind[0] + c.wind[1] * 4), 4, true));
+      if (c.surfaceMask) g.setAttribute('_surface_mask', new THREE.BufferAttribute(bytes.slice(c.surfaceMask[0], c.surfaceMask[0] + c.surfaceMask[1] * 4), 4, true));
+      if (c.surfaceMask1) g.setAttribute('_surface_mask_1', new THREE.BufferAttribute(bytes.slice(c.surfaceMask1[0], c.surfaceMask1[0] + c.surfaceMask1[1] * 4), 4, true));
       const [o, n] = c.indices;
       g.setIndex(new THREE.BufferAttribute(new Uint32Array(bytes.buffer, bytes.byteOffset + o, n).slice(), 1));
       meshes.set(c.id, g);
+    } else if (c.op === 'texture' && c.layers > 1) {
+      // A layered surface's library: its layers as layerArray builds one, mips by WebGL.
+      const layers = Array.from({ length: c.layers }, (_, i) => {
+        const n = c.width * c.height * 4;
+        const [o] = c.levels[0];
+        return textureFromData({ width: c.width, height: c.height, srgb: c.format.endsWith('srgb'), levels: [bytes.slice(o + i * n, o + (i + 1) * n)], sampler: c.sampler });
+      });
+      // A page's layer textures carry their mips: the array filters through mips WebGL builds.
+      if (c.mipmapped) for (const t of layers) t.minFilter = THREE.LinearMipmapLinearFilter;
+      textures.set(c.id, layerArray(layers, { srgb: c.format.endsWith('srgb') }));
     } else if (c.op === 'texture') {
       textures.set(
         c.id,

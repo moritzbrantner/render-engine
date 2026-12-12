@@ -6,6 +6,7 @@
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
+    layered::{Cover, LayerChannel, LayerLibrary, LayeredSurface, Overlay, SurfaceLayer},
     material::{AlphaMode, StandardMaterial, TextureData, WaterMaterial},
     mesh::{MeshData, Shape},
     scene::{
@@ -163,6 +164,46 @@ pub fn build(world: &mut World) -> Built {
         ..StandardMaterial::default()
     });
     let water = world.add_water_material(&WaterMaterial::default());
+    // A layered patch (#549): two colour layers in a texture array, the second over the first
+    // where the second mask stream's red is high.
+    let colors = world.add_texture_array(&[
+        texture(16, true, |x, y| {
+            [120 + (x * 4) as u8, 100, 70 + (y * 4) as u8, 255]
+        }),
+        texture(16, true, |x, _| [60, 140 + (x * 5) as u8, 60, 255]),
+    ]);
+    let mut patch = MeshData::shape(Shape::Plane(Vec2::new(4.0, 4.0)));
+    patch.surface_mask = vec![[0, 0, 0, 0]; patch.positions.len()];
+    patch.surface_mask_1 = patch
+        .positions
+        .iter()
+        .map(|p| [if p.x > 0.0 { 255 } else { 0 }, 0, 0, 0])
+        .collect();
+    let patch = world.add_mesh(&patch);
+    let layered = world.add_material(&StandardMaterial {
+        layered: Some(LayeredSurface {
+            overlays: [
+                Some(Overlay {
+                    layer: SurfaceLayer::new(1, 1.0),
+                    cover: Cover::mask(LayerChannel::R1),
+                }),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
+            ..LayeredSurface::new(
+                LayerLibrary {
+                    colors,
+                    normals: None,
+                },
+                SurfaceLayer::new(0, 1.5),
+            )
+        }),
+        ..StandardMaterial::default()
+    });
 
     world.add_instance(instance(ground, ground_material, Mat4::IDENTITY));
     let mut stones = Vec::new();
@@ -213,6 +254,7 @@ pub fn build(world: &mut World) -> Built {
         ..instance(small, lamp, at(Vec3::new(-1.5, 2.5, -1.0)))
     });
     world.add_instance(instance(water_plane, water, at(Vec3::new(-4.0, 0.05, 6.0))));
+    world.add_instance(instance(patch, layered, at(Vec3::new(5.0, 0.02, 5.0))));
     Built {
         stones,
         faded,
