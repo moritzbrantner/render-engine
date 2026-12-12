@@ -811,6 +811,41 @@ At capacity 16 the medians overlapped (0.53–0.58 µs and 0.52–0.54 µs). The
 the ranges of three alternating runs, each reporting the median of 11 warmed batches
 of 2,048 replacements. The timed calls exclude drawing and buffer allocation.
 
+### WebGL particle simulation
+
+`ParticleEmitter.step` advances the effect seed even when an emitter is inactive.
+The WebGL seed calculation now fills the ChaCha12 working block directly. It
+formerly allocated a 64-byte u32 block and copied it into a JavaScript array
+every step. Two interleaved streams replay the native Rust result after 256
+frames. The ranged cone test checks the speed and angle of the particles the
+step produces.
+
+`webgl-particle-step` observes indexed simulation-state reads and temporary u32
+buffers during a warmed step. At 1, 8 and 64 live particles, it recorded 26,
+208 and 1,664 reads respectively at all three capacities (64, 1,024 and
+65,536). Temporary u32 storage fell from 64 bytes to zero per step. The counter
+covers this buffer type only. Run `bun run build` then
+`node scripts/bench-particle-step.mjs` to time idle and spawning emitters. At
+capacity 64, median CPU time fell from 2.99–3.00 to 1.96–1.98 µs idle and
+from 6.52–6.54 to 5.49–5.52 µs with 29 live particles. The function trace
+included the spawner, random streams, initialization, gradients and quad writes.
+
+In the MMORPG at `760291c95`, the ambient-life update chose 12 emitters at
+the origin at hour 14. It advanced them once per update using the game's WASM
+site selection, settings and sprite data. In three alternating pairs of
+production Chromium builds, median CPU time per update was 44.04–44.41 µs on
+the baseline and 34.22–34.57 µs with this change. All six runs produced the
+same seeds and live position, velocity, size, colour and sprite bytes at every
+sampled batch boundary. This times simulation and site management, excluding
+drawing and presentation. The lease reported GNOME Control Center on the GPU.
+
+For a headless CPU replay of the same workload, run
+`bun scripts/bench-mmorpg-ambient.mjs /path/to/mmorpg` with the game's
+generated WASM and installed three-lighting. Compare the reported engine paths
+and digests across checkouts. On Bun, the same three alternating pairs measured
+45.43–45.67 and 40.09–40.82 µs. Both consumer timings exclude the initial
+asset setup and use 11 batches of 256 frames after seven warm-up batches.
+
 ### WebGL particle shader updates
 
 An unlit, unfogged particle shader has no lighting uniform block. A soft emitter
