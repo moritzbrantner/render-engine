@@ -9,17 +9,18 @@
 //! the cubes meet the ground along its relief, at the cost of early depth testing). Renders
 //! `target/parallax/<profile>-<case>.png`. Evidence, not a gate.
 //!
-//! `cargo run --release --example parallax [-- --quality low|medium|high] [--case <name>]`
+//! `cargo run --release --example parallax [-- --quality low|medium|high] [--case <name>] [--surface]`
+//! Add `--surface` to replace the brick depth values with zero at the same texture resolution.
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
     headless::Headless,
-    material::{ParallaxFade, ParallaxMappingMethod, Sampler, StandardMaterial},
+    material::{ParallaxFade, ParallaxMappingMethod, Sampler, StandardMaterial, TextureData},
     mesh::{MeshData, Shape},
     quality::QualityProfile,
     renderer::Viewport,
     scene::*,
-    world::{Instance, TextureId, World},
+    world::{Instance, World},
 };
 use render_engine_kits::texture::{Encoding, decode};
 
@@ -40,11 +41,10 @@ fn hash(i: u32, stream: u32) -> f32 {
     ((v ^ (v >> 16)) >> 8) as f32 / 16_777_216.0
 }
 
-fn texture(world: &mut World, map: &str, srgb: bool) -> TextureId {
+fn texture(map: &str, srgb: bool) -> TextureData {
     let path = format!("assets/parallax/bricks.{map}.png");
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let data = decode(&bytes, srgb, Sampler::default(), Encoding::Rgba8).expect("a PNG");
-    world.add_texture(&data)
+    decode(&bytes, srgb, Sampler::default(), Encoding::Rgba8).expect("a PNG")
 }
 
 /// The ground, its UVs in metres (one repeat a metre), with tangents.
@@ -81,16 +81,26 @@ fn cube() -> MeshData {
     mesh
 }
 
-fn build(world: &mut World, parallax: impl Fn(StandardMaterial) -> StandardMaterial) {
+fn build(
+    world: &mut World,
+    surface: bool,
+    parallax: impl Fn(StandardMaterial) -> StandardMaterial,
+) {
     let bricks = StandardMaterial {
         base_color: Vec4::ONE,
         perceptual_roughness: 1.0,
-        base_color_texture: Some(texture(world, "baseColor", true)),
-        metallic_roughness_texture: Some(texture(world, "orm", false)),
-        normal_map_texture: Some(texture(world, "normal", false)),
+        base_color_texture: Some(world.add_texture(&texture("baseColor", true))),
+        metallic_roughness_texture: Some(world.add_texture(&texture("orm", false))),
+        normal_map_texture: Some(world.add_texture(&texture("normal", false))),
         ..StandardMaterial::default()
     };
-    let depth = texture(world, "depth", false);
+    let mut field = texture("depth", false);
+    if surface {
+        for level in &mut field.levels {
+            level.fill(0);
+        }
+    }
+    let depth = world.add_texture(&field);
     let material = world.add_material(&parallax(StandardMaterial {
         depth_map: Some(depth),
         ..bricks
@@ -118,6 +128,7 @@ fn build(world: &mut World, parallax: impl Fn(StandardMaterial) -> StandardMater
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let surface = args.iter().any(|arg| arg == "--surface");
     let profiles: Vec<QualityProfile> = match args.iter().skip_while(|a| *a != "--quality").nth(1) {
         Some(name) => {
             vec![QualityProfile::from_name(name).expect("--quality low, medium or high")]
@@ -202,7 +213,12 @@ fn main() {
         let mut result = serde_json::json!({ "profile": profile.name() });
         for &(name, parallax) in &cases {
             let mut world = World::new(renderer);
-            build(&mut world, parallax);
+            build(&mut world, surface, parallax);
+            let name = if surface {
+                format!("{name}_surface")
+            } else {
+                name.to_owned()
+            };
             resolved.apply_textures(&mut world);
             let mut viewport = Viewport::new(renderer, 1920, 1080);
             let frame = gpu

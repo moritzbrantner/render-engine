@@ -35,7 +35,8 @@ else:
         for command in [
             ["cargo", "test", "--locked", "--test", "work", "--test", "particle_emitters", "--", "--test-threads=1"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "kit::tests::species_"],
-            ["bun", "test", "packages/three-lighting/frame-work.test.js", "packages/three-lighting/kits.test.js"],
+            ["bun", "test", "packages/three-lighting/frame-work.test.js", "packages/three-lighting/kits.test.js",
+             "packages/three-lighting/parallax.test.js"],
         ]:
             subprocess.run(command, cwd=root, env={**os.environ, "RENDER_WORK_DIR": output},
                            stdout=sys.stderr, check=True)
