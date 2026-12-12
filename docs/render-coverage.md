@@ -137,6 +137,28 @@ These are the ranges of three alternating runs on a Ryzen 7 5700X with Node 24.1
 Each run reports the median of 25 calls after warm-up. At eight models the ranges overlap
 on both ports.
 
+## WebGL temporal history resets
+
+`webgl-taa-snapshot` counts full-screen opaque colour and depth copies issued by
+`Lighting.render` at 32², 64² and 128² pixels. A blended frame needs the reactive
+mask only while its resolve reads history. The first frame, an explicit history
+reset and the frame after resizing can skip that copy. The test compares reset
+pixels against a fresh viewport and checks the independent snapshot draws for
+water, soft particles and the sky. A steady blended frame with a sky needs two
+copies, one before and one after drawing the sky.
+
+Time frames with `bash scripts/gpu-timing.sh run -- env TAA_RESET_BENCH=1 bun test ./packages/three-lighting/frame-work.test.js -t 'time WebGL frames'`.
+The benchmark takes the median of 31 WebGL GPU timer queries after 12 warm-up
+frames at each size, resetting history before every render. On an RTX 3060 Ti
+through ANGLE Vulkan, three alternating rounds against `f77ee9f` gave these
+fastest medians and ranges. The lease reported another GPU process during the run.
+
+| Square target | Before, ms (range) | After, ms (range) |
+| --- | --- | --- |
+| 256 px | 0.028 (0.028–0.029) | 0.023 (0.023–0.580) |
+| 512 px | 0.048 (0.048–0.051) | 0.039 (0.039–0.040) |
+| 1024 px | 0.127 (0.127–0.135) | 0.101 (0.101–0.102) |
+
 ## Release measurements
 
 Compared with `213fd97` on an RTX 3060 Ti using Vulkan driver 595.112.07. The
