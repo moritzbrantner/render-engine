@@ -13,7 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "scripts/three-coverage"
-BENCHES = ["taa-history.ts", "batch-shadows.mjs", "cloud-shadows.ts", "color-grading.mjs", "distance-fog.ts", "foliage-wind.ts", "grass-ground.mjs", "impostor-rays.mjs",
+BENCHES = ["cascades.mjs", "taa-history.ts", "batch-shadows.mjs", "cloud-shadows.ts", "color-grading.mjs", "distance-fog.ts", "foliage-wind.ts", "grass-ground.mjs", "impostor-rays.mjs",
            "instanced-shadows.mjs", "kit-species.mjs", "kit-individuals.ts", "kit-lod-bakes.mjs", "particle-feed.mjs", "particle-step.mjs", "foliage-crown.mjs"]
 FRAME_BENCHES = {
     "grading-frames": ("frame-work", "GRADING_FRAME_BENCH", "time WebGL grading transitions"),
