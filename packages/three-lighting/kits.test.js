@@ -12,6 +12,7 @@ import {
   foliage,
   kitMaterialConventions,
   leafWind,
+  levelEnd,
   lodSwitches,
   plantWind,
   screenSize,
@@ -278,5 +279,77 @@ test('individual lookup sorts only the matching models', async () => {
   for (const { dimensions, metrics } of samples) {
     expect(metrics.sorted_keys).toBeLessThanOrEqual(dimensions.matches);
     expect(metrics.keys_yielded).toBeLessThanOrEqual(dimensions.unrelated + dimensions.matches);
+  }
+});
+
+test('baked levels use the first declaration and the current manifest on every load', () => {
+  const descriptor = json('kit/attachments/descriptor.json');
+  const current = new Kit(manifest, descriptor);
+  const key = 'fixture.kit.rock';
+  const rows = current.piece(key).lodBake.levels;
+  const read = () => current.lodChain(key).levels.find(l => l.level === 'lod3').baked;
+  rows.unshift({ level: 'lod3', variant: 'unshipped' });
+  current.entries.get(key).set('lod3.atlas', { scene: 'listed.gltf', resources: [] });
+  expect(read()).toBe('lod3.baked');
+  current.entries.get(key).delete('lod3.baked');
+  expect(read()).toBe(null);
+  rows.shift();
+  expect(read()).toBe('lod3.atlas');
+});
+
+test('a short chain stops at its first matching bake', () => {
+  const descriptor = json('kit/attachments/descriptor.json');
+  const current = new Kit(manifest, descriptor);
+  const piece = current.piece('fixture.kit.rock');
+  piece.lodChain.levels = [{ level: 'lod2', variant: 'lod2' }, { level: 'lod2', variant: 'lod2' }];
+  let reads = 0;
+  piece.lodBake.levels = Array.from({ length: 64 }, (_, i) => ({
+    get level() { reads++; return i === 0 ? 'lod2' : 'unused'; },
+    variant: 'lod2.baked',
+  }));
+  expect(current.lodChain(piece.key).levels.map(l => l.baked)).toEqual(['lod2.baked', 'lod2.baked']);
+  expect(reads).toBe(1);
+});
+
+test('resolving a kit chain visits baked declarations at most once per row', async () => {
+  const samples = [];
+  for (const levels of [1, 8, 64]) {
+    for (const bakes of [1, 8, 64]) {
+      let reads = 0;
+      const key = 'model';
+      const source = Array.from({ length: levels }, (_, i) => ({ variant: 'lod' + i }));
+      const rows = Array.from({ length: bakes }, (_, i) => ({
+        get level() { reads++; return 'lod' + (bakes - i - 1); },
+        variant: 'bake' + (bakes - i - 1),
+      }));
+      const assets = rows.map(({ variant }) => ({ key, variant, path: variant + '.gltf' }));
+      const kit = new Kit({ assets }, { pieces: [{ key, lods: { levels: source,
+        boundingSphere: { center: [0, 0, 0], radius: 2 } }, lodBake: { levels: rows } }] });
+      const chain = kit.lodChain(key);
+      expect(chain.levels.map(l => l.baked)).toEqual(source.map((_, i) => i < bakes ? 'bake' + i : null));
+      let projections = 0;
+      const model = { ...chain, get radius() { projections++; return chain.radius; } };
+      expect(lodSwitches(model)).toHaveLength(levels);
+      samples.push({ dimensions: { levels, bakes }, metrics: { baked_row_reads: reads, switch_projections: projections } });
+    }
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'kit-lod-bakes-js.jsonl'), samples.map(s => JSON.stringify(s)).join('\n'));
+  }
+  for (const sample of samples) {
+    expect(sample.metrics.baked_row_reads).toBeLessThanOrEqual(sample.dimensions.bakes);
+    expect(sample.metrics.switch_projections).toBeLessThanOrEqual(1);
+  }
+});
+
+test('each switch matches the individually queried level end', () => {
+  const chain = kit.lodChain('fixture.kit.rock');
+  for (const tier of LOD_TIERS) {
+    for (const scale of [0.25, 1, 4]) {
+      const view = { tier, scale, fovY: 0.9 };
+      for (const [index, end] of lodSwitches(chain, view)) {
+        expect(levelEnd(chain, index, view)).toBe(end);
+      }
+    }
   }
 });
