@@ -587,8 +587,9 @@ and keeps them; a failed library read uploads nothing, so a later call can succe
 
 `kit-layered-weathering` prepares 1, 8 and 64 surfaces with the library's two resident arrays and
 3, 24 or 192 weathering presets. The allocating thread measured 47 bytes per preparation
-(41,847 before #549, which read the library on every call) at all nine scale points on x86-64. The contract checks constant allocation
-as presets increase and linear allocation as calls increase. Replaying observations from
+(41,847 before #549, which read the library on every call) at all nine scale points on
+x86-64. The contract checks constant allocation as presets increase and linear allocation as
+calls increase. Replaying observations from
 the original implementation failed the preset bound at six comparisons. The test also
 checks cavity strength, shared overlay and texture handles across weathering changes.
 
