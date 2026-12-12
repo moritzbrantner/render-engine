@@ -1920,9 +1920,12 @@ export class Lighting {
         const take = (m, o) => {
             sceneMaterials.add(m);
             drawsBlended ||= Boolean(m.transparent && o.visible);
+            if (m.readsSceneDepth) {
+                readsSceneDepth ||= o.visible;
+                m.uniforms.sceneDepth = this.uniforms.sceneDepth;
+            }
             if (!m.isLitMaterial && !m.usesLighting)
                 return;
-            readsSceneDepth ||= Boolean(m.readsSceneDepth && o.visible);
             drawsWater ||= Boolean(m.isWaterMaterial && o.visible);
             // Temporal anti-aliasing (#360): motion vectors, the mip bias and moving dither patterns.
             if (m.isLitMaterial)
