@@ -238,3 +238,90 @@ test.skipIf(!browser)('sampled LitMaterials draw, and offset copies leave consta
   expect(r.offsetMax).toBeLessThanOrEqual(1);
   expect(r.changed * 4).toBeGreaterThan(r.pixels);
 }, 180_000);
+
+test.skipIf(!browser)('GLSL hex projection reads only retained copies', async () => {
+  const { tab, errors } = await open();
+  let pixels;
+  try {
+    pixels = await tab.evaluate(async () => {
+      const THREE = await import('three');
+      const { samplingShading, samplingValues, resolveSampling } = await import('/packages/three-lighting/dist/sampling.js');
+      const renderer = new THREE.WebGLRenderer();
+      const target = new THREE.WebGLRenderTarget(64, 6);
+      const geometry = new THREE.PlaneGeometry(2, 2);
+      const tile = new THREE.DataTexture(new Uint8Array([128, 96, 255, 255]), 1, 1);
+      tile.needsUpdate = true;
+      const sampled = samplingValues(resolveSampling({ hex: { seed: 7 } }));
+      const shader = samplingShading.replace('v = v * 1664525u', 'hashes++; v = v * 1664525u')
+        .replaceAll('textureGrad(', 'countedGrad(');
+      const material = new THREE.RawShaderMaterial({
+        glslVersion: THREE.GLSL3,
+        defines: { LIT_SAMPLING: 1, LIT_SAMPLING_MAPPING: 0, LIT_SAMPLING_HEX: 1, LIT_SAMPLING_ROTATION: 0,
+          LIT_BASE_COLOR_TEXTURE: 1, LIT_NORMAL_MAP: 1, LIT_EMISSIVE_TEXTURE: 1, LIT_METALLIC_ROUGHNESS_TEXTURE: 1,
+          LIT_OCCLUSION_TEXTURE: 1 },
+        uniforms: { samplingParams: { value: sampled.params.map(p => new THREE.Vector4(...p)) },
+          samplingSeed: { value: sampled.seed }, tile: { value: tile } },
+        vertexShader: 'in vec3 position; void main() { gl_Position = vec4(position, 1); }',
+        fragmentShader: `precision highp float; precision highp int;
+          uniform sampler2D tile;
+          #define baseColorTexture tile
+          #define emissiveTexture tile
+          #define metallicRoughnessTexture tile
+          #define occlusionTexture tile
+          #define normalMapTexture tile
+          int reads, hashes; out vec4 result;
+          vec4 countedGrad(sampler2D t, vec2 uv, vec2 dx, vec2 dy) {
+            reads++; return textureGrad(t, uv, dx, dy);
+          }
+          ${shader}
+          void main() {
+            hashes = 0; reads = 0;
+            ivec2 id = ivec2(gl_FragCoord.xy);
+            vec2 f = vec2[3](vec2(0.08,0.05), vec2(0.48,0.04), vec2(1.0/3.0))[id.y % 3];
+            vec2 cell = vec2(id.x % 8 - 4, id.x / 8 - 4);
+            vec2 skew = cell + (id.x % 2 == 0 ? f : 1.0 - f);
+            float y = skew.y / 1.1547005;
+            vec2 uv = vec2(skew.x + 0.5773503*y, y) / 3.4641016;
+            SampledMaps maps = samplingProjection(uv,vec2(0.01,0),vec2(0,0.01),0,id.y < 3);
+            result = vec4(float(hashes)/255.0, float(reads)/255.0, maps.base.r, 1.0);
+          }`,
+      });
+      const scene = new THREE.Scene();
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.frustumCulled = false;
+      scene.add(mesh);
+      renderer.setRenderTarget(target);
+      renderer.render(scene, new THREE.Camera());
+      const bytes = new Uint8Array(64 * 6 * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, 64, 6, bytes);
+      tile.dispose();
+      material.dispose();
+      geometry.dispose();
+      target.dispose();
+      renderer.dispose();
+      return Array.from(bytes);
+    });
+  } finally {
+    await tab.close();
+  }
+  expect(errors).toEqual([]);
+  const samples = [];
+  for (const copies of [1, 2, 3]) {
+    for (const projections of [1, 8, 64]) {
+      const metrics = { hashes: 0, base_reads: 0, full_reads: 0 };
+      for (let x = 0; x < projections; x++) {
+        const base = 4 * (64 * (copies - 1) + x);
+        const full = base + 4 * 3 * 64;
+        expect(pixels.slice(base, base + 3)).toEqual([copies, copies, 128]);
+        expect(pixels.slice(full, full + 3)).toEqual([copies, 5 * copies, 128]);
+        metrics.hashes += pixels[full];
+        metrics.base_reads += pixels[base + 1];
+        metrics.full_reads += pixels[full + 1];
+      }
+      samples.push({ dimensions: { copies, projections }, metrics });
+    }
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'hex-projection-glsl.jsonl'), samples.map(s => JSON.stringify(s)).join('\n'));
+  }
+}, 180_000);
