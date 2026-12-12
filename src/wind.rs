@@ -8,7 +8,7 @@
 //! per vertex. [`displace`] is the reference both `lit.wgsl` and three-lighting compute; the
 //! clock is `Scene::time`.
 
-use glam::{Vec2, Vec3, Vec4};
+use glam::{Vec2, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles};
 
 /// The scene's wind, per viewport. `None` (the default) draws every material still, frames
 /// byte-identical to a build without wind.
@@ -211,14 +211,10 @@ pub fn displace(
     let dir = Vec3::new(frame.x, 0.0, frame.y);
     // Each plant's own phase, from its origin; gusts travel downwind ([`gust`]).
     let phase = (origin.x * 0.1031 + origin.z * 0.1137).rem_euclid(1.0) * TAU;
-    let g = gust_at(
-        Vec2::new(origin.x, origin.z),
-        time,
-        Vec2::new(frame.x, frame.y),
-        gust.x,
-        gust.y,
-    );
-    let strength = frame.z * (1.0 + frame.w * g);
+    let mut strength = frame.z;
+    if frame.w > 0.0 {
+        strength *= 1.0 + frame.w * gust_at(origin.xz(), time, frame.xy(), gust.x, gust.y);
+    }
 
     let h = ((world.y - origin.y).max(0.0) / m.y).min(1.0);
     let (branch_w, flutter_w, offset) = match plant.weights {

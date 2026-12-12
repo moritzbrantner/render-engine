@@ -465,8 +465,10 @@ fn wind_displace_at(
     let dir = vec3(frame.wind.x, 0.0, frame.wind.y);
     // Each plant's own phase, from its origin; gusts travel downwind (`wind_gust_at`).
     let phase = fract(origin.x * 0.1031 + origin.z * 0.1137) * TAU;
-    let g = wind_gust_at(origin.xz, time, frame.wind.xy, frame.wind_gust.x, frame.wind_gust.y);
-    let strength = frame.wind.z * (1.0 + frame.wind.w * g);
+    var strength = frame.wind.z;
+    if (frame.wind.w > 0.0) {
+        strength *= 1.0 + frame.wind.w * wind_gust_at(origin.xz, time, frame.wind.xy, frame.wind_gust.x, frame.wind_gust.y);
+    }
 
     let h = min(max(world.y - origin.y, 0.0) / m.y, 1.0);
     var branch_w = h;

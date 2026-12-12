@@ -21,6 +21,12 @@ workload that exercises each stage through the public renderer or kit reader.
 | WebGL traversal, shadow caster lists, skeletons and material programs | `packages/three-lighting/frame-work.test.js`, `culling.test.js`, `shadow-casters.test.js`, `prepare.test.js` and WebGL oracle frames | `webgl-frame-walk` counts actual scene and pass traversal and skeleton updates, `webgl-batch-shadow` measures each partial view’s draw-list storage and uploads, plus [browser hardware workloads](../scripts/browser-hardware.sh) |
 | Production WebGPU adapter, canvas, frame loop, resize and device recovery | `scripts/web-lifecycle.sh` checks resize, stop during timing, restart and device recovery on the production crate in Firefox CI. `scripts/web-showcase.sh` also compares native and browser images. | `web/examples/scale_bench`, `budget_bench`, `first_draws` and the shooter showcase timing task |
 
+The foliage wind probes execute the native and WebGL displacement shaders on 1, 8 and
+64 vertices. They check tip motion against the CPU references and count lattice hashes
+in calm, steady and gusting wind. Run `bun scripts/bench-foliage-wind.ts` after
+`bun run build` to time the JavaScript reference. The release `foliage` example takes
+`--steady-wind` and `--wind` to time the corresponding native draws.
+
 The shared checker consumes the observed counters in the [work contract](../.performance/contract.json).
 For example, the indirect-cull fixture varies the number of views independently of scene
 size. The grass fixture holds the visible tiles fixed while resident tiles grow. Its counters

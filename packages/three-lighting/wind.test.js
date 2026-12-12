@@ -5,6 +5,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
+import { sampleWindVertices } from './wind-work.ts';
 import { LitMaterial, windDisplace, windGust } from './dist/index.js';
 
 test('windDisplace matches render-engine’s reference', () => {
@@ -32,6 +33,20 @@ test('windDisplace matches render-engine’s reference', () => {
   // Still air and the origin stay put.
   expect(windDisplace({ ...wind, strength: 0 }, tree, 1, [1, 2, 3], [0, 0, 0], [1, 0, 0], [1, 1, 1, 1])).toEqual([1, 2, 3]);
   expect(windDisplace(wind, { ...tree, weights: 'height' }, 1, [0, 0, 0], [0, 0, 0], [1, 0, 0], [1, 1, 1, 1])).toEqual([0, 0, 0]);
+});
+
+test('partial wind uses the default breeze and zero gust strength keeps the steady bend', () => {
+  const tip = [0, 2, 0];
+  const move = wind => windDisplace(wind, { sway: 1, height: 2 }, 3.25, tip, [0, 0, 0], [0, 1, 0]);
+  expect(move({})).toEqual(move({ strength: 0.5 }));
+  expect(move({ direction: undefined, gustStrength: undefined, gustSpacing: undefined, gustSpeed: undefined })).toEqual(move({}));
+  const steady = move({ direction: [0, 1], gustStrength: 0 });
+  expect(steady).toEqual(move({ direction: [0, 1], strength: 0.5, gustStrength: 0 }));
+  expect(steady[2]).toBeGreaterThan(0);
+  expect(move({ strength: 0 })).toEqual(tip);
+  const field = windGust({ strength: 0.5 }, [3, -2], 3.25);
+  expect(field).toBeGreaterThan(0);
+  expect(windGust({ gustStrength: 0 }, [3, -2], 3.25)).toBe(field);
 });
 
 test('wind defines and validates', () => {
@@ -107,6 +122,11 @@ const page = String.raw`<!doctype html>
       const stillSwaying = diff(frame(swaying, x), reference);
       lighting.wind = { direction: [0, 1], strength: 1 };
       out[x] = { stillSwaying, windyStill: diff(frame(still, x), reference), windy: diff(frame(swaying, x), reference) };
+      lighting.wind = { direction: [0, 1], gustStrength: 0 };
+      const steady = frame(swaying, x);
+      lighting.wind = { ...lighting.wind, strength: 0.5 };
+      out[x].defaultStrengthMatches = frame(swaying, x).every((v, i) => v === steady[i]);
+      out[x].steadyMotion = diff(steady, reference);
     }
     // _wind (#312): branch, flutter, phase and a spare byte per corner (top left, top right, bottom
     // left, bottom right) in their own attribute, against the same weights in the colour.
@@ -196,6 +216,8 @@ test.skipIf(!browser)('wind moves the main pass and the shadows, still air chang
     expect(r[x].stillSwaying).toBe(0);
     expect(r[x].windyStill).toBe(0);
     expect(r[x].windy).toBeGreaterThan(200);
+    expect(r[x].defaultStrengthMatches).toBe(true);
+    expect(r[x].steadyMotion).toBeGreaterThan(0);
   }
   // _wind (#312): moves as the colour's weights, the main bend alone without it, the tint kept.
   for (const x of [0, -7]) {
@@ -209,4 +231,41 @@ test.skipIf(!browser)('wind moves the main pass and the shadows, still air chang
   expect(r.tint.attribute).toBeGreaterThan(300);
   expect(r.tint.untinted).toBe(0);
   expect(r.tint.vertexColor).toBe(0);
+}, 180_000);
+
+test.skipIf(!browser)('GLSL foliage gust work follows the wind at each vertex', async () => {
+  const tab = await browser.newPage();
+  let rows;
+  try {
+    await tab.goto(`http://127.0.0.1:${server.port}/`);
+    rows = await sampleWindVertices(tab);
+  } finally {
+    await tab.close();
+  }
+  const samples = [];
+  for (const [size, vertices] of [1, 8, 64].entries()) {
+    const metrics = {};
+    for (const [mode, [name, strength, gustStrength]] of [
+      ['calm', 0, 0.6], ['steady', 0.5, 0], ['gusting', 0.5, 0.6],
+    ].entries()) {
+      const row = rows[size * 3 + mode];
+      let hashes = 0;
+      for (let k = 0; k < vertices; k++) {
+        const origin = [k * 0.7, 0, k * -0.5];
+        const world = [origin[0] + 0.1, 2, origin[2]];
+        const moved = windDisplace({ strength, gustStrength }, { sway: 0.4, height: 2, flutter: 0.04 },
+          3.25, world, origin, [0, 1, 0]);
+        for (let axis = 0; axis < 3; axis++) {
+          expect(Math.abs(row[k * 4 + axis] - (moved[axis] - world[axis]))).toBeLessThan(1e-4);
+        }
+        hashes += row[k * 4 + 3];
+      }
+      expect(hashes).toBe(mode === 2 ? 8 * vertices : 0);
+      metrics[name + '_hashes'] = hashes;
+    }
+    samples.push({ dimensions: { vertices }, metrics });
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'foliage-wind-glsl.jsonl'), samples.map(s => JSON.stringify(s)).join('\n'));
+  }
 }, 180_000);
