@@ -67,15 +67,18 @@ export function impostorBlend(impostor, view) {
 }
 /** A frame's right and up axes for its direction `view` (`OctahedralImpostor::frame_axes`). */
 export function impostorFrameAxes(view) {
-    const right = normalize(cross([0, 1, 0], view));
+    const length = Math.hypot(view[0], view[2]);
+    const right = length < 1e-9 ? [1, 0, 0] : [view[2] / length, 0, -view[0] / length];
     return [right, cross(view, right)];
 }
 /** Where `point` (mesh frame) lies in frame `(col, row)`, as atlas texture coordinates, half a texel inside the frame (`OctahedralImpostor::frame_uv`; v from the top, as glTF and render-engine read it). */
 export function impostorFrameUv(impostor, col, row, point, texels) {
     const view = impostorFrameDirection(impostor, col, row);
     const [right, up] = impostorFrameAxes(view);
+    return projectFrame(impostor, col, row, point, right, up, 0.5 / Math.max(texels, 1));
+}
+function projectFrame(impostor, col, row, point, right, up, inset) {
     const q = [point[0] - impostor.center[0], point[1] - impostor.center[1], point[2] - impostor.center[2]];
-    const inset = 0.5 / Math.max(texels, 1);
     const s = clamp(0.5 + dot(q, right) / (2 * impostor.radius), inset, 1 - inset);
     const t = clamp(0.5 - dot(q, up) / (2 * impostor.radius), inset, 1 - inset);
     return [(col + s) / impostor.frames, (row + t) / impostor.frames];
@@ -91,13 +94,16 @@ export function impostorParallaxUv(impostor, col, row, origin, ray, texels, step
     if (Math.abs(denom) < 1e-4)
         denom = -1e-4;
     const plane = dot([origin[0] - impostor.center[0], origin[1] - impostor.center[1], origin[2] - impostor.center[2]], view);
-    const hit = (offset) => {
+    const [right, up] = impostorFrameAxes(view);
+    const inset = 0.5 / Math.max(texels, 1);
+    const uvAt = (offset) => {
         const t = (offset - plane) / denom;
-        return [origin[0] + ray[0] * t, origin[1] + ray[1] * t, origin[2] + ray[2] * t];
+        const point = [origin[0] + ray[0] * t, origin[1] + ray[1] * t, origin[2] + ray[2] * t];
+        return projectFrame(impostor, col, row, point, right, up, inset);
     };
-    let uv = impostorFrameUv(impostor, col, row, hit(0), texels);
+    let uv = uvAt(0);
     for (let s = 0; s < steps; s++)
-        uv = impostorFrameUv(impostor, col, row, hit(lo + depth(uv) * (hi - lo)), texels);
+        uv = uvAt(lo + depth(uv) * (hi - lo));
     return uv;
 }
 /**
@@ -194,6 +200,11 @@ vec3 impostorFrameDirection(vec2 frame) {
     return normalize(vec3(x, 1.0 - abs(x) - abs(z), z));
 #endif
 }
+// The baker fixes the right axis to +X at either pole.
+vec3 impostorFrameRight(vec3 view) {
+    vec3 right = vec3(view.z, 0.0, -view.x);
+    return dot(right, right) < 1e-18 ? vec3(1.0, 0.0, 0.0) : normalize(right);
+}
 vec2 impostorGridOf(vec3 view) {
     vec3 d = view;
 #ifndef LIT_IMPOSTOR_OCTAHEDRAL
@@ -259,7 +270,7 @@ ImpostorSample impostorSample(vec3 point, vec3 origin, mat3 normalMatrix, vec4 v
     for (int k = 0; k < 3; k++) {
         vec2 cell = frames[k];
         vec3 fd = impostorFrameDirection(cell);
-        vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), fd));
+        vec3 right = impostorFrameRight(fd);
         vec3 up = cross(fd, right);
         float denom = dot(ray, fd);
         denom = abs(denom) < 1e-4 ? -1e-4 : denom;
@@ -408,7 +419,7 @@ float impostorCoverage(mat4 clip) {
     }
     vec2 cell = floor(impostorGridOf(view) + 0.5);
     vec3 fd = impostorFrameDirection(cell);
-    vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), fd));
+    vec3 right = impostorFrameRight(fd);
     vec3 up = cross(fd, right);
     float denom = dot(ray, fd);
     denom = abs(denom) < 1e-4 ? -1e-4 : denom;
