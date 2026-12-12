@@ -18,8 +18,10 @@ pub const WARMUP: std::time::Duration = std::time::Duration::from_millis(500);
 /// Frames submitted back to back between timestamp readbacks.
 const BATCH_FRAMES: u32 = 64;
 
+/// Trace configuration for native workload captures, shared with examples that request a device
+/// directly. With `RENDER_SHADER_TRACE_DIR` set, reserve a directory per device under that path.
 #[cfg(feature = "shader-trace")]
-fn shader_trace() -> wgpu::Trace {
+pub fn shader_trace() -> wgpu::Trace {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT_DEVICE: AtomicUsize = AtomicUsize::new(0);

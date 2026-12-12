@@ -66,7 +66,9 @@ coverage or a time bound for a shader helper.
 ## Native WGSL function coverage
 
 Capture a test and a benchmark separately from the repository root. Each command prints
-the directory containing its device traces and workload log.
+the directory containing its device traces and workload log. The material benchmark's own
+device also supports capture. Use `record --parent <directory>` to store large traces
+on another volume.
 
 ```bash
 cargo build --locked --features shader-trace --example shader_commands --example first_draws
@@ -96,13 +98,14 @@ cost. Use ordinary release builds for performance measurements.
 Some pipelines rewrite shader function bodies and entry-point names. To identify these
 variants, `prepare` copies tracked sources to a fresh directory and marks each WGSL
 definition there. Run the relevant workload in that copy, then pass its trace directory
-as additional source information when reporting the original workloads.
+as additional source information when reporting the original workloads. Give that build
+its own Cargo target directory to keep its annotated binaries separate.
 
 ```bash
 copy=$(mktemp -d)/source
 python3 "$driver" prepare "$copy"
 mkdir "$copy/origins"
-(cd "$copy" && RENDER_SHADER_TRACE_DIR="$copy/origins" cargo test --locked \
+(cd "$copy" && CARGO_TARGET_DIR="$copy/target" RENDER_SHADER_TRACE_DIR="$copy/origins" cargo test --locked \
   --features shader-trace --test bloom a_threshold_leaves_a_scene_without_bright_light_alone -- --exact)
 python3 "$driver" report --reader target/debug/examples/shader_commands --origins "$copy/origins" \
   --out target/shader-coverage-origins "$test_run" "$bench_run"

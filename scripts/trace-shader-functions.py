@@ -34,8 +34,8 @@ def capture(args):
         command = command[1:]
     if not command:
         raise ValueError("supply the workload command after --")
-    target = ROOT / "target"
-    target.mkdir(exist_ok=True)
+    target = args.parent.resolve()
+    target.mkdir(parents=True, exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix="shader-work.", dir=target))
     print(out, flush=True)
     meta = {"category": args.category, "name": args.name, "command": command,
@@ -45,11 +45,15 @@ def capture(args):
         proc = subprocess.run(command, cwd=ROOT, env={**os.environ, "RENDER_SHADER_TRACE_DIR": str(out)},
                               stdout=log, stderr=subprocess.STDOUT)
     meta["returncode"] = proc.returncode
-    (out / "run.json").write_text(json.dumps(meta, indent=2))
     if proc.returncode:
-        raise RuntimeError(f"workload exited with {proc.returncode}, see {out / 'workload.log'}")
-    if not list(out.glob("device-*/trace.ron")):
-        raise RuntimeError(f"no device recorded in {out}; build the workload with --features shader-trace")
+        meta["capture_error"] = f"workload exited with {proc.returncode}, see {out / 'workload.log'}"
+    elif not any(out.glob("device-*/trace.ron")):
+        meta["capture_error"] = f"no device recorded in {out}; build the workload with --features shader-trace"
+    elif any(b"/*render-origin:" in p.read_bytes() for p in out.glob("device-*/*.wgsl")):
+        meta["capture_error"] = "workload contains provenance markers; use separate Cargo target directories"
+    (out / "run.json").write_text(json.dumps(meta, indent=2))
+    if "capture_error" in meta:
+        raise RuntimeError(meta["capture_error"])
 
 
 def mask_comments(source):
@@ -205,7 +209,7 @@ def write_report(args, out):
     with (out / "commands.jsonl").open("w") as detail:
         for directory in args.captures:
             run = json.loads((directory / "run.json").read_text())
-            if run["returncode"] != 0 or run["sources"] != source_hashes:
+            if run.get("capture_error") or run["returncode"] != 0 or run["sources"] != source_hashes:
                 raise ValueError(f"{directory}: unsuccessful run or different WGSL sources")
             count = 0
             label = run["name"]
@@ -256,6 +260,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     modes = cli.add_subparsers(dest="mode", required=True)
     rec = modes.add_parser("record")
+    rec.add_argument("--parent", type=Path, default=ROOT / "target", help="parent directory for the trace")
     rec.add_argument("category", choices=["test", "bench"])
     rec.add_argument("name")
     rec.add_argument("command", nargs=argparse.REMAINDER)

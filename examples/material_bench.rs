@@ -103,6 +103,8 @@ fn gpu() -> Gpu {
         | wgpu::Features::SHADER_EARLY_DEPTH_TEST
         | wgpu::Features::TEXTURE_COMPRESSION_BC;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        #[cfg(feature = "shader-trace")]
+        trace: render_engine::headless::shader_trace(),
         label: Some("material bench"),
         required_features: adapter.features() & wanted,
         ..Default::default()
