@@ -97,8 +97,6 @@ pub(super) struct MistGrid {
     pub(super) view: wgpu::TextureView,
     /// Tiles across and down.
     columns: (u32, u32),
-    /// The render size it covers.
-    size: (u32, u32),
     frame_group: wgpu::BindGroup,
     grid_group: wgpu::BindGroup,
 }
@@ -145,8 +143,8 @@ impl Renderer {
     }
 
     /// The mist grid (#301) for a frame seen from `eye`: while the viewport's height fog has
-    /// mist volumes and [`MistEvaluation::Grid`], its grid at the render size (built, or rebuilt
-    /// after a resize, with the frame group then rebuilt too) and the frame's `mist_grid`
+    /// mist volumes and [`MistEvaluation::Grid`], its grid (rebuilt when the tile dimensions
+    /// change, with the frame group then rebuilt too) and the frame's `mist_grid`
     /// fields; else none, the grid dropped.
     pub(super) fn prepare_mist_grid(&self, viewport: &mut Viewport, eye: Vec3) -> Option<Vec4> {
         let range = viewport
@@ -160,11 +158,14 @@ impl Renderer {
             }
             return None;
         };
-        let size = (viewport.render_width, viewport.render_height);
-        if viewport.mist_grid.as_ref().is_none_or(|g| g.size != size) {
+        let columns = columns((viewport.render_width, viewport.render_height));
+        if viewport
+            .mist_grid
+            .as_ref()
+            .is_none_or(|g| g.columns != columns)
+        {
             let device = &self.device;
             let p = self.mist_grid_pipeline();
-            let columns = columns(size);
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("mist grid"),
                 size: wgpu::Extent3d {
@@ -204,12 +205,10 @@ impl Renderer {
                 ),
                 view,
                 columns,
-                size,
             });
             // The frame group binds the grid.
             viewport.frame_group = None;
         }
-        let columns = columns(size);
         Some(Vec4::new(
             near,
             far.max(near + 0.01),
@@ -233,3 +232,6 @@ impl Viewport {
         self.mist_evaluation
     }
 }
+
+#[cfg(test)]
+mod resize_work;

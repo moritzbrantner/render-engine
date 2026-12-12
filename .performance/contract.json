@@ -999,6 +999,16 @@
       ]
     },
     {
+      "id": "mist-grid-resizes",
+      "description": "Count replaced mist texture views and compute bind groups when alternating render scales with the same tile dimensions.",
+      "dimensions": {"changes": {}},
+      "scalePoints": [{"changes": 4}, {"changes": 16}, {"changes": 64}],
+      "metrics": [
+        {"name": "view_replacements", "unit": "views", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "group_replacements", "unit": "bind groups", "signal": "operation-count", "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "mist-box-wgsl",
       "description": "Count slab intersections and density integrals in the WGSL mist evaluator as the box and ray length grow together.",
       "dimensions": {"metres": {}},
