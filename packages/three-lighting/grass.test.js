@@ -252,6 +252,27 @@ test('the workers draw what the main thread draws', async () => {
   for (const f of fields) f.dispose();
 });
 
+test('a worker cancels only the named queued job and keeps the remaining order', async () => {
+  const worker = new Worker(new URL('./fixtures/grass-worker-queue.js', import.meta.url), { type: 'module' });
+  const place = job => ({ type: 'place', job, squares: [] });
+  const cancel = job => ({ type: 'cancel', job });
+  const replies = [];
+  try {
+    await new Promise((resolve, reject) => {
+      worker.onerror = event => reject(new Error(event.message));
+      worker.onmessage = ({ data }) => {
+        replies.push([data.type, data.job]);
+        if (data.job === 3) worker.postMessage([cancel(1), place(4)]);
+        if (data.job === 4) resolve();
+      };
+      worker.postMessage([place(1), place(2), place(3), cancel(2), cancel(2), cancel(99)]);
+    });
+    expect(replies).toEqual([['cancelled', 2], ['placed', 1], ['placed', 3], ['placed', 4]]);
+  } finally {
+    worker.terminate();
+  }
+});
+
 test('a field places on the main thread when its workers fail', async () => {
   const view = { ...fixture.view, maxBlades: 1e9 };
   const cam = camera(fixture.eye, [0, 0, 0]);
