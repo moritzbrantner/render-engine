@@ -116,6 +116,40 @@ fn the_shade_follows_the_reference() {
         );
         seen.push(v);
     }
+    // Move the layer across the plane. An overcast still fades over its last 100 m.
+    for (coverage, height, expected) in [
+        (0.5, 0.0, 1.0),
+        (0.5, -1.0, 1.0),
+        (1.0, 50.0, 0.625),
+        (1.2, 100.0, 0.25),
+    ] {
+        let c = CloudShadows {
+            coverage,
+            height,
+            shade: 0.75,
+            ..clouds
+        };
+        let p = Vec3::ZERO;
+        assert_eq!(visibility(&c, p, to_sun(), TIME), expected);
+        let at = scene(Vec3::new(0.0, 30.0, 20.0), p, Some(sun(20_000.0)));
+        viewport.set_cloud_shadows(Some(c));
+        let shaded = centre(
+            &gpu.render(&mut viewport, &world, &at, &instances)
+                .unwrap()
+                .rgba,
+        );
+        viewport.set_cloud_shadows(None);
+        let dimmed = scene(at.camera.eye, p, Some(sun(20_000.0 * expected)));
+        let want = centre(
+            &gpu.render(&mut viewport, &world, &dimmed, &instances)
+                .unwrap()
+                .rgba,
+        );
+        assert!(
+            shaded.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1),
+            "{c:?} {shaded:?} {want:?}"
+        );
+    }
     let lo = seen.iter().copied().fold(1.0, f32::min);
     let hi = seen.iter().copied().fold(0.0, f32::max);
     assert!(
@@ -255,5 +289,65 @@ fn an_overcast_dims_the_sun_once_and_nothing_else() {
         },
     ] {
         assert_eq!(render(Some(off), Some(sun(30_000.0))), clear);
+    }
+}
+
+/// CPU reference cost per point and GPU lit-pass time on a full-screen plane.
+#[test]
+#[ignore = "release benchmark under the GPU timing lease"]
+fn time_cloud_visibility() {
+    use std::{hint::black_box, time::Instant};
+
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(800.0))));
+    let material = world.add_material(&StandardMaterial::color(Vec3::splat(0.5)));
+    let draws = [instance(plane, material, Mat4::IDENTITY)];
+    let mut viewport = Viewport::new(gpu.renderer(), 960, 540);
+    let mut light = sun(20_000.0);
+    light.shadows = None;
+    let scene = scene(Vec3::new(0.0, 40.0, 2.0), Vec3::ZERO, Some(light));
+    for (name, coverage, height) in [
+        ("partial", 0.5, 1200.0),
+        ("overcast", 1.0, 50.0),
+        ("above", 0.5, -1.0),
+    ] {
+        let c = CloudShadows {
+            coverage,
+            height,
+            ..Default::default()
+        };
+        let median_ns = |sample: &mut dyn FnMut(Vec3) -> f32| {
+            let mut cpu = [0.0; 9];
+            for ns in &mut cpu {
+                let start = Instant::now();
+                for i in 0..8192 {
+                    let p = Vec3::new(i as f32 * 0.7, 0.0, i as f32 * -0.3);
+                    black_box(sample(p));
+                }
+                *ns = start.elapsed().as_secs_f64() * 1e9 / 8192.0;
+            }
+            cpu.sort_by(f64::total_cmp);
+            cpu[4]
+        };
+        let visibility_ns = median_ns(&mut |p| visibility(black_box(&c), p, to_sun(), TIME));
+        let cover_ns = median_ns(&mut |p| {
+            render_engine::cloud_shadows::cover(black_box(&c), Vec2::new(p.x, p.z), TIME)
+        });
+        viewport.set_cloud_shadows(Some(c));
+        let times = gpu
+            .gpu_frame_times(&mut viewport, &mut world, &scene, &draws, 60, None)
+            .unwrap();
+        let lit = viewport
+            .pass_labels()
+            .iter()
+            .position(|name| *name == "lit")
+            .unwrap();
+        let mut ms: Vec<_> = times.passes.iter().map(|frame| frame[lit]).collect();
+        ms.sort_by(f64::total_cmp);
+        println!(
+            "case={name} visibility_ns={visibility_ns:.2} cover_ns={cover_ns:.2} lit_ms={:.4}",
+            ms[ms.len() / 2]
+        );
     }
 }

@@ -41,6 +41,19 @@
       ]
     },
     {
+      "id": "sun-cascade-update",
+      "description": "Fit or reuse the sun's shadow cascades during frame preparation.",
+      "dimensions": {"cascades": {}},
+      "scalePoints": [{"cascades": 1}, {"cascades": 2}, {"cascades": 3}, {"cascades": 4}],
+      "metrics": [
+        {"name": "cold_bounds", "unit": "bounds", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "linear"}]},
+        {"name": "steady_bounds", "unit": "bounds", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "cold_allocations", "unit": "allocations", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "kept_allocations", "unit": "allocations", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "redraw_allocations", "unit": "allocations", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "listed-dense",
       "description": "Prepare two materials with every instance visible.",
       "dimensions": {"instances": {}},
@@ -197,6 +210,30 @@
       "metrics": [
         {"name": "frame_directions", "unit": "directions", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}, {"dimension": "projections", "bound": "constant"}], "budget": {"max": 1}},
         {"name": "depth_reads", "unit": "samples", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}, {"dimension": "projections", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "cloud-shadow-wgsl",
+      "description": "Evaluate cloud visibility for receivers below, at or above the layer.",
+      "dimensions": {"receivers": {}},
+      "scalePoints": [{"receivers": 1}, {"receivers": 8}, {"receivers": 64}],
+      "metrics": [
+        {"name": "partial_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "linear"}]},
+        {"name": "overcast_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "layer_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "above_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
+      "id": "cloud-shadow-glsl",
+      "description": "Evaluate cloud visibility for receivers below, at or above the layer.",
+      "dimensions": {"receivers": {}},
+      "scalePoints": [{"receivers": 1}, {"receivers": 8}, {"receivers": 64}],
+      "metrics": [
+        {"name": "partial_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "linear"}]},
+        {"name": "overcast_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "layer_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "above_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "receivers", "bound": "constant"}], "budget": {"max": 0}}
       ]
     },
     {
@@ -366,6 +403,18 @@
         {"name": "material_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "lists", "bound": "constant"}], "budget": {"max": 0}},
         {"name": "mesh_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "lists", "bound": "constant"}], "budget": {"max": 20}},
         {"name": "extra_capacity_bytes", "unit": "bytes", "signal": "memory", "growth": [{"dimension": "lists", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "render-scale-decisions",
+      "description": "Feed valid frame times to the dynamic resolution controller at its limits, within its dead band, and across alternating load.",
+      "dimensions": {"frames": {}},
+      "scalePoints": [{"frames": 16}, {"frames": 256}, {"frames": 4096}],
+      "metrics": [
+        {"name": "upper_quantizations", "unit": "calls", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "lower_quantizations", "unit": "calls", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "in_band_quantizations", "unit": "calls", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "moving_quantizations", "unit": "calls", "signal": "operation-count", "growth": [{"dimension": "frames", "bound": "linear"}]}
       ]
     },
     {

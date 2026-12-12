@@ -39,7 +39,7 @@ pub struct RenderScaleConfig {
     /// Frames the average of frame times spans (an exponential average of that length), and
     /// how many it waits for after a start or a change before acting.
     pub smoothing_frames: u32,
-    /// Scales are multiples of this, so small swings in frame time do not reallocate targets.
+    /// Quantization step for candidate scales. Bounds may fall between steps.
     pub step: f32,
     /// The largest rise per change: it drops as far as the frame time asks but climbs back in
     /// steps of at most this.
@@ -73,7 +73,14 @@ pub struct RenderScaleController {
     /// The average frame time at the current scale, and how many frames it holds.
     average: f32,
     samples: u32,
+    /// Exponential averaging weight for the configured smoothing window.
+    weight: f32,
     cooldown: u32,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static QUANTIZATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl RenderScaleController {
@@ -92,6 +99,7 @@ impl RenderScaleController {
             fixed: None,
             average: 0.0,
             samples: 0,
+            weight: 2.0 / (config.smoothing_frames.max(1) as f32 + 1.0),
             cooldown: 0,
         }
     }
@@ -126,13 +134,12 @@ impl RenderScaleController {
             return self.scale();
         }
         let c = self.config;
-        let weight = 2.0 / (c.smoothing_frames.max(1) as f32 + 1.0);
         self.average = if self.samples == 0 {
             frame_ms
         } else {
-            self.average + weight * (frame_ms - self.average)
+            self.average + self.weight * (frame_ms - self.average)
         };
-        self.samples += 1;
+        self.samples = self.samples.saturating_add(1);
         if self.cooldown > 0 {
             self.cooldown -= 1;
             return self.scale;
@@ -140,14 +147,27 @@ impl RenderScaleController {
         if self.samples < c.smoothing_frames {
             return self.scale;
         }
+        let over_budget = self.average > c.target_ms * (1.0 + c.hysteresis);
+        let can_change = if over_budget {
+            self.scale > c.min
+        } else {
+            self.scale < c.max && self.average < c.target_ms * (1.0 - c.hysteresis)
+        };
+        if !can_change {
+            return self.scale;
+        }
         // A frame's cost follows its pixels: the square of the scale.
         let wanted = self.scale * (c.target_ms / self.average).sqrt();
-        let next = if self.average > c.target_ms * (1.0 + c.hysteresis) {
+        let next = if over_budget {
             self.quantize(wanted).min(self.scale - c.step)
-        } else if self.average < c.target_ms * (1.0 - c.hysteresis) {
-            self.quantize(wanted.min(self.scale + c.max_rise))
         } else {
-            self.scale
+            let rise = wanted.min(self.scale + c.max_rise);
+            if rise >= c.max {
+                c.max
+            } else {
+                // A drop from an unaligned maximum can leave the current scale between steps.
+                self.quantize(rise).max(self.scale)
+            }
         }
         .clamp(c.min, c.max);
         if (next - self.scale).abs() >= c.step * 0.5 {
@@ -160,6 +180,8 @@ impl RenderScaleController {
 
     /// `scale` down to a multiple of the step (with a little slack for rounding).
     fn quantize(&self, scale: f32) -> f32 {
+        #[cfg(test)]
+        QUANTIZATIONS.set(QUANTIZATIONS.get() + 1);
         let step = self.config.step;
         (scale / step + 1e-4).floor() * step
     }
@@ -389,6 +411,47 @@ mod tests {
     }
 
     #[test]
+    fn quantization_work_follows_available_scale_changes() {
+        use serde_json::json;
+        let config = RenderScaleConfig {
+            step: 0.125,
+            max_rise: 0.5,
+            smoothing_frames: 1,
+            cooldown_frames: 0,
+            ..Default::default()
+        };
+        for frames in [16, 256, 4096] {
+            let count = |prime: f32, trace: [f32; 2]| {
+                let mut control = RenderScaleController::new(config);
+                control.update(prime);
+                QUANTIZATIONS.set(0);
+                let mut changes = 0;
+                for sample in trace.into_iter().cycle().take(frames) {
+                    let before = control.scale();
+                    changes += usize::from(control.update(sample) != before);
+                }
+                (QUANTIZATIONS.get(), changes)
+            };
+            let upper = count(5.0, [5.0; 2]);
+            let lower = count(60.0, [60.0; 2]);
+            let band = count(25.0, [14.5, 15.5]);
+            let moving = count(15.0, [60.0, 6.0]);
+            crate::work_evidence::record(
+                "render-scale-decisions",
+                json!({"frames":frames}),
+                json!({
+                    "upper_quantizations":upper.0, "lower_quantizations":lower.0,
+                    "in_band_quantizations":band.0, "moving_quantizations":moving.0,
+                }),
+            );
+            assert_eq!(upper, (0, 0));
+            assert_eq!(lower, (0, 0));
+            assert_eq!(band, (0, 0));
+            assert_eq!(moving, (frames, frames));
+        }
+    }
+
+    #[test]
     fn a_heavy_scene_drops_to_the_target_and_settles() {
         let mut control = RenderScaleController::new(RenderScaleConfig::default());
         // 25 ms at full resolution: about 0.75 holds 15 ms.
@@ -448,6 +511,83 @@ mod tests {
         // 14–16 ms at full resolution, within ±10 % of 15.
         let scales = run(&mut control, 500, 0.0, |_| 15.0, 1.0);
         assert!(scales.iter().all(|&s| s == 1.0));
+    }
+
+    #[test]
+    fn config_reports_the_bounds_and_step_used_for_decisions() {
+        let control = RenderScaleController::new(RenderScaleConfig {
+            min: 0.0,
+            max: 2.0,
+            step: 0.0,
+            ..Default::default()
+        });
+        let config = control.config();
+        assert_eq!(config.min, crate::renderer::MIN_RENDER_SCALE);
+        assert_eq!(config.max, control.scale());
+        assert_eq!(config.max, 1.0);
+        assert_eq!(config.step, 0.001);
+    }
+
+    #[test]
+    fn invalid_and_fixed_samples_do_not_advance_the_adaptive_trace() {
+        let config = RenderScaleConfig {
+            smoothing_frames: 2,
+            cooldown_frames: 3,
+            step: 0.125,
+            max_rise: 0.25,
+            ..Default::default()
+        };
+        let mut controller = RenderScaleController::new(config);
+        for (ms, scale) in [
+            (60.0, 1.0),
+            (f32::NAN, 1.0),
+            (60.0, 0.5),
+            (5.0, 0.5),
+            (5.0, 0.5),
+            (5.0, 0.5),
+            (5.0, 0.75),
+        ] {
+            assert_eq!(controller.update(ms), scale);
+        }
+        controller.set_fixed(Some(0.0));
+        controller.reset();
+        assert_eq!(controller.update(60.0), config.min);
+        controller.set_fixed(None);
+        assert_eq!(controller.scale(), 0.75);
+        assert_eq!(controller.update(5.0), 0.75);
+        assert_eq!(controller.update(5.0), 1.0);
+    }
+
+    #[test]
+    fn fast_frames_never_round_an_unaligned_scale_down() {
+        let config = RenderScaleConfig {
+            min: 0.25,
+            max: 0.94,
+            step: 0.25,
+            max_rise: 0.25,
+            cooldown_frames: 0,
+            smoothing_frames: 1,
+            ..Default::default()
+        };
+        let mut controller = RenderScaleController::new(config);
+        assert_eq!(controller.config(), config);
+        assert_eq!(controller.update(13.4), config.max);
+        let reduced = controller.update(17.0);
+        assert_eq!(reduced, config.max - config.step);
+        assert_eq!(controller.update(13.4), reduced);
+        assert_eq!(controller.update(6.0), config.max);
+    }
+
+    #[test]
+    fn a_long_steady_trace_stays_warm() {
+        let mut controller = RenderScaleController::new(RenderScaleConfig {
+            smoothing_frames: 4,
+            ..Default::default()
+        });
+        controller.update(15.0);
+        controller.samples = u32::MAX;
+        assert_eq!(controller.update(15.0), 1.0);
+        assert!(controller.update(60.0) < 1.0);
     }
 
     #[test]

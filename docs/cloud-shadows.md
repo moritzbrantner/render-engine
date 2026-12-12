@@ -143,3 +143,15 @@ evidence.
 - The height fog's sun glow and light shafts keep the clear sun: mist under a cloud still glows.
 - One layer, one field, no precipitation or weather transitions beyond what the consumer does
   with `coverage`, `shade` and `velocity` over time.
+
+## Cloud visibility work
+
+Below the layer, partial coverage uses three noise octaves and twelve lattice hashes per
+receiver. An overcast needs only the height fade. At and above the layer there is full
+sun. The `cloud-shadow-wgsl` and `cloud-shadow-glsl` work contracts count the hashes in
+the shaders for 1, 8 and 64 receivers and compare visibility with the CPU references.
+
+Run `cargo test --release --locked --test cloud_shadows time_cloud_visibility -- --ignored --nocapture`
+under the GPU timing lease for the Rust reference costs and the lit pass on a 960 × 540
+plane. After `bun run build`, `bun scripts/bench-cloud-shadows.ts` measures three-lighting's
+frame setup, cover and visibility on the same partial, overcast and above-layer cases.

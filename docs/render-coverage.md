@@ -132,6 +132,15 @@ Run `cargo run --release --example retained_instances` and
 `cargo run --release --example emitter_cost -- --saturated` to repeat the workloads. The corresponding Bevy/Hanabi oracle workloads
 are `many_instances`, `particles_fountain` and `particles_100k`.
 
+### Dynamic resolution decisions
+
+`render-scale-decisions` feeds the controller 16, 256 and 4,096 frame times. It observes
+calls to scale quantization at the upper and lower bounds, in the dead band and during
+alternating scale changes. For CPU timings, run
+`cargo test --release --locked --test render_scale time_render_scale_controller -- --exact --ignored --nocapture`.
+The benchmark uses the default smoothing and cooldown with steady and changing load.
+The live timer test in the same suite drives the controller with GPU readbacks.
+
 ### Native particle replacement
 
 `native-particle-feed` measures staging writes from `World::set_particles` at capacities
@@ -266,3 +275,18 @@ runs against `41a57ea`, each reporting the median of 25 warmed trials. Each sour
 | First preparation, 128 active and 8 visible per view | 3,453–4,039 | 44–49 |
 | Moving views, 4,096 active and 2,048 visible per view | 467–525 | 141–169 |
 | Moving views, 4,096 active and 8 visible per view | 79–80 | 73–87 |
+
+### Directional shadow cascade preparation
+
+`sun-cascade-update` measures the CPU work that fits or retains the sun's shadow maps for
+one through four cascades. It checks the returned matrices and clip distances against a
+fresh fit for every row. The first update evaluates one far bound per cascade. Later
+updates with the same settings reuse those distances, including frames that redraw every
+map. The first fit, steady redraw and retained-slice checks each allocate zero times.
+
+Run `cargo test --release --locked -p render-engine --lib time_cascade_update -- --ignored --nocapture`
+to time the update with the unit tests' allocation and range counters linked.
+`cargo test --release --locked --test shadow_controls time_cascade_projection -- --ignored --nocapture`
+times the public fit and containment check with the normal allocator. Both CPU benchmarks
+use 11 batches of 8,192 calls. The GPU image comparisons exercise the renderer through
+`shadow_controls` and the Bevy oracle's `sun_shadows` and `sun_cascades` scenes.

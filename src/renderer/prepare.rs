@@ -8,7 +8,7 @@ use super::{
     grid::{Member, Side, ViewKind},
     lights::LocalLights,
     pipelines::face_variant,
-    projection::{Cascade, look_at, looking_to, perspective_infinite_reverse},
+    projection::{look_at, looking_to, perspective_infinite_reverse},
     retained::RetainedInstances,
     stagger::FrameCascade,
     textures::upload_cube,
@@ -98,11 +98,9 @@ impl Renderer {
             ),
             None => {
                 viewport.staggered.reset();
-                Vec::new()
+                Default::default()
             }
         };
-        let cascades: Vec<(f32, Cascade)> =
-            frame_cascades.iter().map(|c| (c.far, c.cascade)).collect();
         let min_caster_texels = shadows.map_or(0.0, |(_, cfg)| cfg.min_caster_texels);
 
         assert!(
@@ -115,7 +113,7 @@ impl Renderer {
             scene,
             clip_from_view * view_from_world,
             view_from_world,
-            &cascades,
+            &frame_cascades,
             &lights,
             moon_first,
             viewport.water_effects,
@@ -802,7 +800,7 @@ fn frame_uniform(
     scene: &Scene,
     clip_from_world: Mat4,
     view_from_world: Mat4,
-    cascades: &[(f32, Cascade)],
+    cascades: &[FrameCascade],
     lights: &LocalLights,
     moon_first: bool,
     water_effects: crate::material::WaterEffects,
@@ -812,9 +810,9 @@ fn frame_uniform(
     let sky_environment = scene.sky.and_then(|s| s.environment_intensity);
     let mut cascade_clip_from_world = [Mat4::IDENTITY; MAX_CASCADES];
     let mut cascade_params = [Vec4::ZERO; MAX_CASCADES];
-    for (i, (far, c)) in cascades.iter().enumerate() {
-        cascade_clip_from_world[i] = c.clip_from_world;
-        cascade_params[i] = Vec4::new(*far, c.texel_size, 0.0, 0.0);
+    for (i, c) in cascades.iter().enumerate() {
+        cascade_clip_from_world[i] = c.cascade.clip_from_world;
+        cascade_params[i] = Vec4::new(c.far, c.cascade.texel_size, 0.0, 0.0);
     }
 
     let sun = scene.sun;
