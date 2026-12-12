@@ -55,6 +55,8 @@ def run(label, category, command, checkout, out, marker, observations, env):
             realm, index = match.groups()
             hits.add((realm, int(index)))
             observations[int(index)][category].add(f"{label} ({realm})")
+    if not hits:
+        raise RuntimeError(f"{label}: no three-lighting function entries observed. See {log}")
     return hits
 
 
@@ -73,7 +75,8 @@ def main():
     out = Path(tempfile.mkdtemp(prefix="three-functions.", dir=target))
     print(f"Writing function coverage to {out}", flush=True)
     marker = "three-function-" + secrets.token_hex(12)
-    env = {**os.environ, "THREE_TRACE_MARKER": marker}
+    # A missing browser must fail the audit, including when tracing just one test.
+    env = {**os.environ, "CI": "1", "THREE_TRACE_MARKER": marker}
     (out / "revision").write_bytes(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT))
     with tempfile.TemporaryDirectory(prefix="three-function-checkout-") as directory:
         checkout = Path(directory)
