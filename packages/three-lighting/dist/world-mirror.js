@@ -10,9 +10,12 @@
 // it is sent; `Lighting`'s `ShadowCulling` culls its instances per shadow view.
 //
 // Commands (`src/mirror.rs` documents each): mesh, setMesh, positionsNormals, texture,
-// writeTexture, anisotropy, material, skin, batch, rows, count, and the drops.
+// writeTexture, anisotropy, material, skin, batch, rows, count, the grass (grassSpecies,
+// grassScatter, grassTile; #551 slice 2: a `GrassField` places and draws it, #304), the drops,
+// and with `World::mirror_frame` the scene's environment and the frame (scene and view settings,
+// slice 4), which `prepare` sets on `Lighting` and the grass field.
 import { Bone, BufferAttribute, BufferGeometry, CompressedTexture, DataArrayTexture, DetachedBindMode, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, RGBA_BPTC_Format, RGBAFormat, Skeleton, SkinnedMesh, Sphere, UnsignedByteType, Vector3, } from 'three';
-import { LitMaterial, WaterMaterial, applySampler, samplerAnisotropy, textureFromData, } from './index.js';
+import { GrassField, LitMaterial, WaterMaterial, applySampler, cubemapFromImage, samplerAnisotropy, textureFromData, } from './index.js';
 const ROW_WORDS = 22;
 /** render-engine's `MAX_CASCADES`. */
 const MAX_CASCADES = 4;
@@ -38,9 +41,65 @@ export class WorldMirror {
     #batches = new Map();
     #anisotropy = 1;
     #data = new Uint8Array(0);
-    constructor() {
+    // The grass (slice 2): the field, made with the first grass command; the page's tile handles by
+    // the world's ids; the scatter as it crossed, set again when a mesh or material it draws is.
+    #grassOptions;
+    #grass = null;
+    #tiles = new Map();
+    #scatter = null;
+    #scatterStale = false;
+    // The frame (slice 4): the scene's environment maps, the last scene and view settings.
+    #environment = null;
+    #scene = null;
+    #view = null;
+    constructor({ grass = {} } = {}) {
         this.root.name = 'WorldMirror';
         this.root.matrixAutoUpdate = false;
+        this.#grassOptions = grass;
+    }
+    /** The world's grass field, once it has grass (species or tiles). */
+    get grass() {
+        return this.#grass;
+    }
+    /** The last frame's scene (`World::mirror_frame`), as `applyScene` takes it. */
+    get scene() {
+        return this.#scene;
+    }
+    /** The view settings the frames last carried. */
+    get view() {
+        return this.#view;
+    }
+    /** The scene's environment cube maps, when the frames carried them. */
+    get environment() {
+        return this.#environment;
+    }
+    /**
+     * Sets `lighting` to the last frame (`World::mirror_frame`): the scene (`applyScene`), its
+     * environment cube maps at the scene's intensity, and the view settings (`applyView`: wind,
+     * water effects, height fog, cloud shadows, colour grading and dither); then updates the grass
+     * field for `camera` drawing `height` pixels high, at the view's `GrassView` (hidden when it
+     * has none). The WebGL 2 lane's `Renderer::prepare`: call it after `apply`, with the camera the
+     * frame renders with (`sceneCamera` or the page's own), then `lighting.render`.
+     */
+    prepare(lighting, camera, height) {
+        const s = this.#scene;
+        if (s) {
+            applyScene(lighting, s);
+            if (s.environment && this.#environment)
+                lighting.environment = { ...this.#environment, intensity: s.environment.intensity };
+        }
+        if (this.#view)
+            applyView(lighting, this.#view);
+        const field = this.#grass;
+        if (!field)
+            return;
+        if (this.#view) {
+            field.visible = this.#view.grass !== null;
+            if (this.#view.grass)
+                field.view = this.#view.grass;
+        }
+        if (field.visible)
+            field.update(camera, height);
     }
     /** Batches drawn now. */
     get batchCount() {
@@ -121,10 +180,38 @@ export class WorldMirror {
                 case 'dropSkin':
                     this.#skins.delete(c.id);
                     break;
+                case 'grassSpecies':
+                    this.#field().setSpecies(c.species);
+                    break;
+                case 'grassScatter':
+                    // Its meshes and materials came before it.
+                    this.#scatter = c.species;
+                    this.#setScatter();
+                    break;
+                case 'grassTile':
+                    work.uploadBytes += this.#grassTile(c);
+                    break;
+                case 'dropGrassTile': {
+                    const handle = this.#tiles.get(c.id);
+                    if (handle !== undefined)
+                        this.#grass?.removeTile(handle);
+                    this.#tiles.delete(c.id);
+                    break;
+                }
+                case 'environment':
+                    work.uploadBytes += this.#setEnvironment(c);
+                    break;
+                case 'frame':
+                    this.#scene = c.scene;
+                    if (c.view)
+                        this.#view = c.view;
+                    break;
                 default:
                     throw new Error(`WorldMirror: unknown command ${c.op}`);
             }
         }
+        if (this.#scatterStale)
+            this.#setScatter();
         this.#data = new Uint8Array(0);
         work.ms = performance.now() - start;
         return work;
@@ -145,6 +232,82 @@ export class WorldMirror {
         this.#meshes.clear();
         this.#textures.clear();
         this.#skins.clear();
+        this.#grass?.removeFromParent();
+        this.#grass?.dispose();
+        this.#grass = null;
+        this.#tiles.clear();
+        this.#scatter = null;
+        this.#environment?.diffuse.dispose();
+        this.#environment?.specular.dispose();
+        this.#environment = null;
+    }
+    // Grass.
+    /** The grass field, made on first use. */
+    #field() {
+        if (!this.#grass) {
+            this.#grass = new GrassField(this.#grassOptions);
+            this.#grass.name = 'grass';
+            this.root.add(this.#grass);
+        }
+        return this.#grass;
+    }
+    #grassTile(c) {
+        const heights = this.#floats(c.heights, 1);
+        const coverage = this.#bytes(c.coverage, 4);
+        const scatter = c.scatter ? this.#bytes(c.scatter, 4) : null;
+        const handle = this.#field().addTile({ origin: c.origin, size: c.size, samples: c.samples, heights, coverage, scatter, split: c.split });
+        this.#tiles.set(c.id, handle);
+        return heights.byteLength + coverage.byteLength + (scatter?.byteLength ?? 0);
+    }
+    /** The scatter with its parts' geometries and fading materials (as the engine draws every placement dithering). */
+    #setScatter() {
+        this.#scatterStale = false;
+        const species = this.#scatter ?? [];
+        const resolved = species.map((s) => ({
+            ...s,
+            levels: s.levels.map((l) => ({
+                distance: l.distance,
+                parts: l.parts.map(([mesh, material]) => {
+                    const geometry = this.#meshes.get(mesh)?.geometry;
+                    const m = this.#materials.get(material);
+                    if (!geometry || !m)
+                        throw new Error(`WorldMirror: the scatter draws mesh ${mesh} with material ${material}, which are not in the world`);
+                    return { geometry, material: this.#fading(m) };
+                }),
+            })),
+        }));
+        if (resolved.length > 0 || this.#grass)
+            this.#field().setScatter(resolved);
+    }
+    /** Whether the scatter draws mesh or material `id`. */
+    #scatterUses(key, id) {
+        return this.#scatter?.some((s) => s.levels.some((l) => l.parts.some((p) => p[key] === id))) ?? false;
+    }
+    // The frame.
+    #setEnvironment(c) {
+        this.#environment?.diffuse.dispose();
+        this.#environment?.specular.dispose();
+        this.#environment = null;
+        if (!c.diffuse || !c.specular)
+            return 0;
+        let bytes = 0;
+        const cube = (m) => {
+            const rgb9e5 = m.format === 'rgb9e5ufloat';
+            const levels = m.levels.map((span, i) => {
+                const data = this.#bytes(span);
+                bytes += data.byteLength;
+                const side = Math.max(1, m.size >> i);
+                const face = data.byteLength / 6;
+                const faces = Array.from({ length: 6 }, (_, f) => {
+                    const slice = data.slice(f * face, (f + 1) * face);
+                    return rgb9e5 ? new Uint32Array(slice.buffer) : new Uint16Array(slice.buffer);
+                });
+                return { width: side, height: side, depth: 1, faces };
+            });
+            return cubemapFromImage({ vkFormat: rgb9e5 ? 123 : 97, faceCount: 6, levels });
+        };
+        this.#environment = { diffuse: cube(c.diffuse), specular: cube(c.specular) };
+        return bytes;
     }
     // Data views (copied: the changes' bytes are not kept).
     /** `count` elements of `width` floats each. */
@@ -197,6 +360,8 @@ export class WorldMirror {
             for (const b of old.batches)
                 this.#fit(b);
             previous.dispose();
+            if (this.#scatterUses(0, c.id))
+                this.#scatterStale = true;
         }
         let bytes = 0;
         for (const a of Object.values(g.attributes))
@@ -335,12 +500,18 @@ export class WorldMirror {
             for (const b of entry.batches)
                 b.object.material = this.#batchMaterial(b);
             this.#freeMaterial(old);
+            if (this.#scatterUses(1, c.id))
+                this.#scatterStale = true;
         }
     }
     #batchMaterial(b) {
         const m = this.#materials.get(b.material);
         if (!b.fade || m.water)
             return m.base;
+        return this.#fading(m);
+    }
+    /** The variant fading instances draw with (`instanceFade`). */
+    #fading(m) {
         m.fading ??= new LitMaterial({ ...m.params, instanceFade: true });
         return m.fading;
     }
@@ -614,6 +785,20 @@ export function applyScene(lighting, scene) {
     else if (lighting.environment)
         lighting.environment = { ...lighting.environment, intensity: s.environment.intensity };
     return s;
+}
+/**
+ * Sets `lighting` to render-engine's view settings (`ViewSettings`, as `World::mirror_frame`
+ * sends them): `wind`, `waterEffects`, `heightFog`, `cloudShadows`, `colorGrading` and
+ * `debandDither`. The grass view is the grass field's (`WorldMirror.prepare`); a quality profile
+ * resolved in Rust (`ResolvedQuality::apply_view`) has limited them already.
+ */
+export function applyView(lighting, view) {
+    lighting.wind = view.wind;
+    lighting.waterEffects = view.waterEffects;
+    lighting.heightFog = view.heightFog;
+    lighting.cloudShadows = view.cloudShadows;
+    lighting.colorGrading = view.colorGrading;
+    lighting.debandDither = view.debandDither;
 }
 /** `Lighting`'s constructor options for `scene`'s shadow maps. */
 export function sceneLightingOptions(scene) {

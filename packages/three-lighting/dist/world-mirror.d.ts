@@ -1,6 +1,6 @@
 import { BufferGeometry, Group, InstancedMesh, SkinnedMesh } from 'three';
-import type { Material, PerspectiveCamera, Texture } from 'three';
-import { type Lighting, type Sampler, type WaterParameters } from './index.js';
+import type { Camera, CubeTexture, Material, PerspectiveCamera, Texture } from 'three';
+import { GrassField, type GrassSpeciesParams, type GrassViewParams, type Lighting, type Sampler, type ScatterSpeciesParams, type WaterParameters } from './index.js';
 /** `[offset, count]` into the changes' data, in elements of the attribute's type. */
 type Span = [number, number];
 type Sphere4 = [number, number, number, number];
@@ -81,9 +81,67 @@ export type MirrorCommand = {
     count: number;
     sphere: Sphere4;
 } | {
-    op: 'dropBatch' | 'dropMesh' | 'dropTexture' | 'dropMaterial' | 'dropSkin';
+    op: 'grassSpecies';
+    species: GrassSpeciesParams[];
+} | {
+    op: 'grassScatter';
+    species: MirrorScatterSpecies[];
+} | {
+    op: 'grassTile';
+    id: number;
+    origin: [number, number];
+    size: number;
+    samples: number;
+    /** f32, `samples²`. */
+    heights: Span;
+    /** u8 × 4 a sample. */
+    coverage: Span;
+    scatter: Span | null;
+    split: 'mainDiagonal' | 'antiDiagonal';
+} | {
+    op: 'environment';
+    diffuse: MirrorCubemap | null;
+    specular: MirrorCubemap | null;
+} | {
+    op: 'frame';
+    scene: MirrorScene;
+    view: MirrorView | null;
+} | {
+    op: 'dropBatch' | 'dropMesh' | 'dropTexture' | 'dropMaterial' | 'dropSkin' | 'dropGrassTile';
     id: number;
 };
+/** A scatter species as it crosses: each level's parts as `[mesh, material]` ids. */
+export type MirrorScatterSpecies = ScatterSpeciesParams<{
+    distance: number;
+    parts: [number, number][];
+}>;
+/** One of the scene's environment cube maps: its levels' six faces each, in order. */
+export interface MirrorCubemap {
+    size: number;
+    format: 'rgb9e5ufloat' | 'rgba16float';
+    levels: Span[];
+}
+/**
+ * render-engine's `ViewSettings` (`Viewport::set_view_settings`) as `Lighting`'s fields and the
+ * grass field's view (`null`: no grass drawn). Light shafts do not cross (none on WebGL 2).
+ */
+export interface MirrorView {
+    wind: Lighting['wind'];
+    grass: GrassViewParams | null;
+    waterEffects: Lighting['waterEffects'];
+    heightFog: Lighting['heightFog'];
+    cloudShadows: Lighting['cloudShadows'];
+    colorGrading: Lighting['colorGrading'];
+    debandDither: boolean;
+}
+/** `WorldMirror`'s options. */
+export interface WorldMirrorOptions {
+    /** The grass field's (`GrassFieldOptions`): its placing workers and main-thread budget. */
+    grass?: {
+        workers?: number;
+        budgetMs?: number;
+    };
+}
 /** What `World::mirror_changes` returns, as the page receives it. */
 export interface MirrorChanges {
     /** The JSON array of commands, or the parsed array. */
@@ -111,7 +169,27 @@ export declare class WorldMirror {
     #private;
     /** Every batch of the world, as three.js objects. */
     readonly root: Group<import("three").Object3DEventMap>;
-    constructor();
+    constructor({ grass }?: WorldMirrorOptions);
+    /** The world's grass field, once it has grass (species or tiles). */
+    get grass(): GrassField | null;
+    /** The last frame's scene (`World::mirror_frame`), as `applyScene` takes it. */
+    get scene(): MirrorScene | null;
+    /** The view settings the frames last carried. */
+    get view(): MirrorView | null;
+    /** The scene's environment cube maps, when the frames carried them. */
+    get environment(): {
+        diffuse: CubeTexture;
+        specular: CubeTexture;
+    } | null;
+    /**
+     * Sets `lighting` to the last frame (`World::mirror_frame`): the scene (`applyScene`), its
+     * environment cube maps at the scene's intensity, and the view settings (`applyView`: wind,
+     * water effects, height fog, cloud shadows, colour grading and dither); then updates the grass
+     * field for `camera` drawing `height` pixels high, at the view's `GrassView` (hidden when it
+     * has none). The WebGL 2 lane's `Renderer::prepare`: call it after `apply`, with the camera the
+     * frame renders with (`sceneCamera` or the page's own), then `lighting.render`.
+     */
+    prepare(lighting: Lighting, camera: Camera, height: number): void;
     /** Batches drawn now. */
     get batchCount(): number;
     /** The geometry of mesh `id`, the texture or material of `id` (for tests and tools). */
@@ -163,6 +241,13 @@ export interface MirrorScene {
  * `lighting.environment`'s maps at the scene's intensity, one without clears it.
  */
 export declare function applyScene(lighting: Lighting, scene: MirrorScene | string): MirrorScene;
+/**
+ * Sets `lighting` to render-engine's view settings (`ViewSettings`, as `World::mirror_frame`
+ * sends them): `wind`, `waterEffects`, `heightFog`, `cloudShadows`, `colorGrading` and
+ * `debandDither`. The grass view is the grass field's (`WorldMirror.prepare`); a quality profile
+ * resolved in Rust (`ResolvedQuality::apply_view`) has limited them already.
+ */
+export declare function applyView(lighting: Lighting, view: MirrorView): void;
 /** `Lighting`'s constructor options for `scene`'s shadow maps. */
 export declare function sceneLightingOptions(scene: MirrorScene): {
     shadowMapSize: number;

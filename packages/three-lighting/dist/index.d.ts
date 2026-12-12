@@ -494,6 +494,12 @@ export declare function loadLut(url: string): Promise<Data3DTexture>;
  */
 export declare function loadCubemap(url: string): Promise<CubeTexture>;
 /**
+ * A prefiltered cube map from decoded levels (`decodeKtx2`'s shape: `vkFormat` 123 for
+ * `E5B9G9R9_UFLOAT_PACK32`, else `R16G16B16A16_SFLOAT`; six faces a level), as `loadCubemap`
+ * builds it: a mirrored world's scene environment (render-engine#551) crosses this way.
+ */
+export declare function cubemapFromImage({ vkFormat, levels }: Ktx2Image): CubeTexture;
+/**
  * Bevy's tone-mapping LUTs, shipped with this package (`src/luts`). Bundlers that move the
  * package's files can pass the URLs they serve the two KTX2 files at.
  */
