@@ -125,3 +125,123 @@ fn identity_changes_nothing_and_a_grade_and_dither_do() {
     viewport.set_color_grading(ColorGrading::default());
     assert_eq!(frame(&mut viewport), plain);
 }
+
+fn night_grade() -> ColorGrading {
+    ColorGrading::with_identical_sections(
+        ColorGradingGlobal {
+            temperature: -0.035,
+            tint: 0.008,
+            exposure: -1.0,
+            post_saturation: 0.85,
+            ..Default::default()
+        },
+        ColorGradingSection {
+            lift: 0.05,
+            gamma: 1.1,
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn a_blended_night_grade_draws_like_the_explicit_intermediate_grade() {
+    let gpu = Headless::new().unwrap();
+    let world = World::new(gpu.renderer());
+    let mut viewport = Viewport::new(gpu.renderer(), 64, 64);
+    let mut frame = |grade| {
+        viewport.set_color_grading(grade);
+        gpu.render(&mut viewport, &world, &scene(), &[])
+            .unwrap()
+            .rgba
+    };
+    let plain = frame(ColorGrading::default());
+    let blended = frame(ColorGrading::default().lerp(&night_grade(), 0.5));
+    let explicit = frame(ColorGrading::with_identical_sections(
+        ColorGradingGlobal {
+            temperature: -0.0175,
+            tint: 0.004,
+            exposure: -0.5,
+            post_saturation: 0.925,
+            ..Default::default()
+        },
+        ColorGradingSection {
+            lift: 0.025,
+            gamma: 1.05,
+            ..Default::default()
+        },
+    ));
+    assert_ne!(blended, plain);
+    assert_eq!(blended, explicit);
+}
+
+#[test]
+#[ignore = "release color grading benchmark"]
+fn time_color_grading_transitions() {
+    use std::{hint::black_box, time::Instant};
+    let day = ColorGrading::default();
+    let night = night_grade();
+    let mut samples = Vec::new();
+    for trial in 0..18 {
+        let start = Instant::now();
+        for i in 0..32768 {
+            let grade = black_box(&day).lerp(black_box(&night), (i % 256) as f32 / 255.0);
+            black_box((grade.white_balance(), grade));
+        }
+        if trial >= 7 {
+            samples.push(start.elapsed());
+        }
+    }
+    samples.sort_unstable();
+    println!(
+        "grade and balance {:.1} ns/update",
+        samples[5].as_secs_f64() * 1e9 / 32768.0
+    );
+
+    let gpu = Headless::new().unwrap();
+    let world = World::new(gpu.renderer());
+    let mut viewport = Viewport::new(gpu.renderer(), 64, 64);
+    let scene = scene();
+    let mut samples = Vec::new();
+    for i in 0..40 {
+        let start = Instant::now();
+        viewport.set_color_grading(day.lerp(&night, (i % 8) as f32 / 7.0));
+        viewport.set_deband_dither(i % 2 == 0);
+        let frame = gpu.render(&mut viewport, &world, &scene, &[]).unwrap();
+        if i >= 9 {
+            samples.push(start.elapsed());
+        }
+        black_box(frame.rgba);
+    }
+    samples.sort_unstable();
+    println!(
+        "transition and 64x64 readback {:.3} ms/frame",
+        samples[15].as_secs_f64() * 1e3
+    );
+}
+
+#[test]
+fn interpolation_keeps_the_three_grading_sections_independent() {
+    fn section(k: f32) -> ColorGradingSection {
+        ColorGradingSection {
+            saturation: k,
+            contrast: k + 1.0,
+            gamma: k + 2.0,
+            gain: k + 3.0,
+            lift: k + 4.0,
+        }
+    }
+    let grade = |k| ColorGrading {
+        global: ColorGradingGlobal {
+            exposure: k,
+            temperature: k + 1.0,
+            tint: k + 2.0,
+            hue: k + 3.0,
+            post_saturation: k + 4.0,
+            midtones_range: Vec2::new(k + 5.0, k + 6.0),
+        },
+        shadows: section(k + 7.0),
+        midtones: section(k + 12.0),
+        highlights: section(k + 17.0),
+    };
+    assert_eq!(grade(1.0).lerp(&grade(5.0), 0.25), grade(2.0));
+}

@@ -48,7 +48,12 @@ impl Runs {
             }
             !touches
         });
-        self.free.push(joined);
+        if joined.end == self.len {
+            // The next hierarchy can extend this run even if it is larger than the removed one.
+            self.len = joined.start;
+        } else {
+            self.free.push(joined);
+        }
     }
 }
 
@@ -80,29 +85,29 @@ impl<T: Pod> Rows<T> {
     }
 
     /// Places and uploads `rows`. Returns where they are, and whether the buffer was replaced
-    /// by a larger one.
+    /// by a larger one, and how many bytes the queue wrote.
     fn add(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         rows: &[T],
-    ) -> (Range<u32>, bool) {
+    ) -> (Range<u32>, bool, u64) {
         let at = self.runs.add(rows.len() as u32);
         self.rows.resize(self.runs.len as usize, T::zeroed());
         self.rows[at.start as usize..at.end as usize].copy_from_slice(rows);
         let grown = size_of_val(self.rows.as_slice()) as u64 > self.buffer.size();
-        if grown {
+        let (offset, upload) = if grown {
             let capacity = self.rows.len().next_power_of_two();
             self.buffer = Self::buffer(device, self.label, capacity);
-            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.rows));
-        } else if !rows.is_empty() {
-            queue.write_buffer(
-                &self.buffer,
-                u64::from(at.start) * size_of::<T>() as u64,
-                bytemuck::cast_slice(rows),
-            );
+            (0, self.rows.as_slice())
+        } else {
+            (u64::from(at.start) * size_of::<T>() as u64, rows)
+        };
+        let bytes = bytemuck::cast_slice(upload);
+        if !bytes.is_empty() {
+            queue.write_buffer(&self.buffer, offset, bytes);
         }
-        (at, grown)
+        (at, grown, bytes.len() as u64)
     }
 }
 
@@ -131,11 +136,10 @@ impl CutTables {
         table: &ClusterTable,
     ) -> (TableRows, u64) {
         let (groups, clusters) = table.gpu_rows();
-        let bytes = (size_of_val(groups.as_slice()) + size_of_val(clusters.as_slice())) as u64;
-        let (groups, grown_groups) = self.groups.add(device, queue, &groups);
-        let (clusters, grown_clusters) = self.clusters.add(device, queue, &clusters);
+        let (groups, grown_groups, group_bytes) = self.groups.add(device, queue, &groups);
+        let (clusters, grown_clusters, cluster_bytes) = self.clusters.add(device, queue, &clusters);
         self.generation += u64::from(grown_groups || grown_clusters);
-        (TableRows { groups, clusters }, bytes)
+        (TableRows { groups, clusters }, group_bytes + cluster_bytes)
     }
 
     /// Frees a removed mesh's rows for the next one.
@@ -160,6 +164,18 @@ impl CutTables {
 #[cfg(test)]
 mod tests {
     use super::Runs;
+
+    #[test]
+    fn coalescing_the_tail_keeps_live_and_interior_runs_in_place() {
+        let mut runs = Runs::default();
+        let [first, hole, middle, left, right] = std::array::from_fn(|_| runs.add(3));
+        runs.remove(hole.clone());
+        runs.remove(left);
+        runs.remove(right);
+        assert_eq!(runs.add(7), middle.end..middle.end + 7);
+        assert_eq!(runs.add(3), hole);
+        assert_eq!(first, 0..3);
+    }
 
     #[test]
     fn a_removed_run_is_reused_and_joins_its_neighbours() {
