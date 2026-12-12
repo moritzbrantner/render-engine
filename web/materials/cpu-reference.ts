@@ -1,5 +1,5 @@
 // The CPU side of the GPU generation evaluation (#214): asset-tooling's own generator
-// (`src/procedural-materials.ts` at the source hash the pinned kit's descriptor records) run in
+// and the kit's height packing at the pinned asset-tooling commit run in
 // Bun on the evaluated presets at each size, timed, checked against the descriptor's canonical
 // RGBA8 SHA-256 and written as raw RGBA8 (`<key>.<size>.<map>.rgba`, rows top first) for
 // `examples/material_gpu_gen.rs` and the browser pages to compare their output with.
@@ -10,13 +10,18 @@
 
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const [generator, descriptorPath, out, runsArg = '3'] = process.argv.slice(2);
 if (!generator || !descriptorPath || !out) throw new Error('usage: cpu-reference.ts <generator.ts> <descriptor.json> <out dir> [runs]');
 const runs = Number(runsArg);
 const gen = await import(resolve(generator));
+const { withHeightAlpha } = await import(join(dirname(resolve(generator)), 'material-sampling.ts'));
 const descriptor = JSON.parse(readFileSync(descriptorPath, 'utf8'));
+if (gen.PROCEDURAL_MATERIALS_GENERATOR !== descriptor.generator.name ||
+    gen.PROCEDURAL_MATERIALS_VERSION !== descriptor.generator.version) {
+  throw new Error('the CPU generator does not match the pinned kit descriptor');
+}
 mkdirSync(out, { recursive: true });
 
 // The materials the GPU port covers and the kit variant whose maps are all at each size.
@@ -40,6 +45,7 @@ for (const key of KEYS) {
     for (let r = 0; r < runs; r += 1) {
       const t0 = performance.now();
       maps = gen.generateMaterial(preset);
+      maps.baseColor = withHeightAlpha(maps.baseColor, maps.height).pixels;
       times.push(performance.now() - t0);
     }
     const canonical = material.variants[variant].canonicalRgba8Sha256;

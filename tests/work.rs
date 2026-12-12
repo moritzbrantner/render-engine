@@ -22,6 +22,8 @@ mod parallax;
 mod sampling;
 #[path = "work/scaling.rs"]
 mod scaling;
+#[path = "work/stone.rs"]
+mod stone;
 #[path = "work/textures.rs"]
 mod textures;
 #[path = "work/timestamps.rs"]

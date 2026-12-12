@@ -51,10 +51,18 @@ pub fn params(descriptor: &Json, key: &str, size: u32) -> Vec<u8> {
         other => panic!("{key}: pattern {other:?}"),
     };
     let seed = preset["seed"].as_u64().expect("seed") as u32;
+    let stream =
+        hash_kernels::derive_key(seed.into(), b"asset-tooling/procedural-materials", b"stone")
+            as u32;
+    let percentiles = &m["heightPercentiles"][size.to_string()];
+    let low = percentiles["low"].as_u64().expect("low height percentile") as u32;
+    let high = percentiles["high"]
+        .as_u64()
+        .expect("high height percentile") as u32;
     let [r, g, b] = rgb("colour");
     let [gr, gg, gb] = rgb("gapColour");
     let mut out = Vec::with_capacity(80);
-    for v in [size, seed, pattern, 0] {
+    for v in [size, stream, pattern, low] {
         out.extend_from_slice(&v.to_le_bytes());
     }
     for v in [
@@ -73,7 +81,7 @@ pub fn params(descriptor: &Json, key: &str, size: u32) -> Vec<u8> {
         gr,
         gg,
         gb,
-        0.0,
+        high.saturating_sub(low).max(1) as f32,
     ] {
         out.extend_from_slice(&v.to_le_bytes());
     }
@@ -515,6 +523,23 @@ pub fn eval_target(device: &wgpu::Device) -> wgpu::Texture {
     })
 }
 
+/// Read a staging buffer after its copy was submitted.
+pub fn read_buffer(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("device poll");
+    let bytes = buffer
+        .slice(..)
+        .get_mapped_range()
+        .expect("mapped")
+        .to_vec();
+    buffer.unmap();
+    bytes
+}
+
 /// A level of a generated RGBA8 map being copied out.
 pub struct Readback {
     pub buffer: wgpu::Buffer,
@@ -604,12 +629,16 @@ pub fn texture_data(levels: Vec<Vec<u8>>, size: u32, srgb: bool) -> TextureData 
 
 /// How far `a` is from `b` (RGBA8 texels of the same image), over the colour channels: mean and
 /// largest absolute difference in 8-bit steps, the share of channel values that differ at all,
-/// and the PSNR (null when equal).
+/// and the PSNR (null when equal). Report alpha separately because the kit packs height there.
 pub fn diff(a: &[u8], b: &[u8]) -> Json {
     assert_eq!(a.len(), b.len(), "images of one size");
     let (mut sum, mut max, mut differ, mut sq) = (0u64, 0u8, 0u64, 0u64);
+    let (mut alpha_sum, mut alpha_max) = (0u64, 0u8);
     let mut n = 0u64;
     for (x, y) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0) {
+        let alpha = x[3].abs_diff(y[3]);
+        alpha_sum += u64::from(alpha);
+        alpha_max = alpha_max.max(alpha);
         for c in 0..3 {
             let d = x[c].abs_diff(y[c]);
             sum += u64::from(d);
@@ -623,6 +652,8 @@ pub fn diff(a: &[u8], b: &[u8]) -> Json {
     json!({
         "mean_abs": (sum as f64 / n as f64 * 1e5).round() / 1e5,
         "max_abs": max,
+        "alpha_mean_abs": (alpha_sum as f64 / (n / 3) as f64 * 1e5).round() / 1e5,
+        "alpha_max_abs": alpha_max,
         "differing": (differ as f64 / n as f64 * 1e6).round() / 1e6,
         "psnr_db": if mse == 0.0 { Json::Null } else { json!(((10.0 * (255.0f64.powi(2) / mse).log10()) * 100.0).round() / 100.0) },
     })

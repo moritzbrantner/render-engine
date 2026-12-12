@@ -21,7 +21,7 @@
         "descriptor_sha256": { "$ref": "#/$defs/sha256" },
         "generator": {
           "type": "object",
-          "required": ["name", "version", "sourceSha256"],
+          "required": ["name", "version"],
           "properties": { "name": { "type": "string" }, "version": { "type": "integer" }, "sourceSha256": { "$ref": "#/$defs/sha256" } }
         },
         "materials": {
@@ -91,6 +91,15 @@
       "description": "Added for #214 (scripts/material-gpu-gen.sh): the kit's stone presets generated on the GPU by a WGSL port of asset-tooling's generator, against its CPU output and the prebuilt KTX2 maps, with the recorded decision",
       "required": ["issue", "commit", "date", "materials", "sizes", "port", "cpu", "runs", "unmeasured", "decision", "limitations"],
       "properties": {
+        "kit": {
+          "type": "object",
+          "required": ["tar_sha256", "descriptor_sha256", "generator"],
+          "properties": {
+            "tar_sha256": { "$ref": "#/$defs/sha256" },
+            "descriptor_sha256": { "$ref": "#/$defs/sha256" },
+            "generator": { "type": "object", "required": ["name", "version"], "properties": { "name": { "type": "string" }, "version": { "type": "integer" } } }
+          }
+        },
         "issue": { "const": 214 },
         "commit": { "type": "string", "minLength": 40 },
         "date": { "type": "string", "minLength": 10 },
@@ -167,6 +176,7 @@
         "platform": { "enum": ["native", "webgpu", "webgl2"] },
         "browser": { "type": "string" },
         "fallback": { "type": "boolean" },
+        "timing_contaminated": { "type": "boolean" },
         "load_before": { "type": "string" },
         "adapter": { "type": "string" },
         "backend": { "type": "string" },
@@ -249,6 +259,8 @@
       "properties": {
         "mean_abs": { "type": "number", "minimum": 0 },
         "max_abs": { "type": "integer", "minimum": 0 },
+        "alpha_mean_abs": { "type": "number", "minimum": 0, "description": "Mean absolute difference in the alpha channel, including packed height." },
+        "alpha_max_abs": { "type": "integer", "minimum": 0, "description": "Largest absolute difference in the alpha channel in 8-bit steps." },
         "differing": { "type": "number", "minimum": 0 },
         "psnr_db": { "type": ["number", "null"], "minimum": 0 }
       }

@@ -334,7 +334,11 @@ function combos(report) {
 
 // GPU generation against prebuilt KTX2 (#214, scripts/material-gpu-gen.sh): the report's
 // `gpu_generation` section, with its decision first.
-const db = d => (d == null ? '–' : d.psnr_db == null ? 'identical' : `${d.psnr_db} dB<br><span class="cap">${(d.differing * 100).toPrecision(2)} % differ, max ${d.max_abs}</span>`);
+function db(diff) {
+  if (diff == null) return '–';
+  const rgb = diff.psnr_db == null ? 'RGB identical' : `${esc(diff.psnr_db)} dB<br><span class="cap">${(diff.differing * 100).toPrecision(2)} % differ, max ${esc(diff.max_abs)}</span>`;
+  return diff.alpha_max_abs == null ? rgb : `${rgb}<br><span class="cap">alpha max ${esc(diff.alpha_max_abs)}</span>`;
+}
 
 function gpuGeneration(g) {
   const cases = g.runs[0]?.results.map(r => [r.material, r.size]) ?? [];
@@ -346,14 +350,14 @@ function gpuGeneration(g) {
       <h2>GPU generation against prebuilt KTX2 (#214)</h2>
       <p><strong>${esc(g.decision.verdict)}</strong>: ${esc(g.decision.summary)}</p>
       <ul>${g.decision.reasons.map(r => `<li>${esc(r)}</li>`).join('')}</ul>
-      <p>asset-tooling's ${esc(g.port.family)} generator ported to WGSL (<a href="${REPO}/blob/main/${esc(g.port.shader)}">${esc(g.port.shader)}</a>, ${g.port.wgsl_lines} lines; WebGL 2: ${esc(g.port.webgl2)}), against the same generator in ${esc(g.cpu.runtime)}. Recorded ${esc(g.date)} at <a href="${REPO}/commit/${esc(g.commit)}">${esc(g.commit.slice(0, 7))}</a>.</p>
+      <p>asset-tooling's ${esc(g.port.family)} generator (version ${esc(g.cpu.generator.version)}) ported to WGSL (<a href="${REPO}/blob/main/${esc(g.port.shader)}">${esc(g.port.shader)}</a>, ${g.port.wgsl_lines} lines; WebGL 2: ${esc(g.port.webgl2)}), against the same generator in ${esc(g.cpu.runtime)}. Recorded ${esc(g.date)} at <a href="${REPO}/commit/${esc(g.commit)}">${esc(g.commit.slice(0, 7))}</a>.</p>
       <div class="table-wrap"><table>
-        <thead><tr><th>Material</th><th>CPU (Bun)</th>${g.runs.map(r => `<th>${runLabel(r)}<br>GPU / cold</th>`).join('')}${native ? '<th>KTX2 download / transcode RGBA8 / BC7</th>' : ''}</tr></thead>
+        <thead><tr><th>Material</th><th>CPU (Bun)</th>${g.runs.map(r => `<th>${runLabel(r)}<br>GPU / cold${r.timing_contaminated ? '<br><span class="cap">shared GPU</span>' : ''}</th>`).join('')}${native ? '<th>KTX2 download / transcode RGBA8 / BC7</th>' : ''}</tr></thead>
         <tbody>${cases.map(([m, s]) => { const n = native && result(native, m, s); return `<tr><td>${short(m)} ${s}</td><td>${ms(cpu(m, s)?.warm_ms)}</td>
           ${g.runs.map(r => { const x = result(r, m, s); return `<td>${x ? `${ms(x.generated.gpu_ms)}<br><span class="cap">cold ${ms(x.generated.cold_ms)}</span>` : '–'}</td>`; }).join('')}
           ${native ? `<td>${n ? `${mib(n.ktx2.download_bytes)}<br><span class="cap">${ms(n.ktx2.transcode_rgba8_ms)} / ${ms(n.ktx2.transcode_bc7_ms)}</span>` : '–'}</td>` : ''}</tr>`; }).join('')}</tbody>
       </table></div>
-      <p>Level 0 against asset-tooling's CPU texels (PSNR over the colour channels), generated on each backend and, natively, the shipped KTX2 maps transcoded.</p>
+      <p>Level 0 against asset-tooling's CPU texels (RGB PSNR and maximum alpha difference in 8-bit steps where recorded), generated on each backend and, natively, the shipped KTX2 maps transcoded.</p>
       <div class="table-wrap"><table>
         <thead><tr><th>Material</th><th>Map</th>${g.runs.map(r => `<th>${runLabel(r)}</th>`).join('')}${native ? '<th>KTX2</th>' : ''}</tr></thead>
         <tbody>${cases.flatMap(([m, s]) => ['baseColor', 'normal', 'orm'].map(map => `<tr><td>${short(m)} ${s}</td><td>${map}</td>

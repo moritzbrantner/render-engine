@@ -29,10 +29,10 @@ The report site serves the latest committed run at stable URLs:
   (`render-engine-material-bench-v1`); fields are only ever added within a version.
 - <https://moritzbrantner.github.io/render-engine/materials.html>: the same as tables.
 
-A consumer can match a report to its own release without rendering anything: `kit.tar_sha256` is
-the pinned tar (as `scripts/fetch-kits.sh` pins it), `kit.descriptor_sha256` the release's
-descriptor, and `kit.materials[].preset_sha256` each preset's hash from that descriptor. Results
-are keyed by the kit's own names: `variant` (`default`, `2048-normal`, `1024`) and, for the
+The top-level `kit` identifies the release measured for the prebuilt-map benchmarks. Its
+`tar_sha256`, `descriptor_sha256` and per-material `preset_sha256` identify the archive,
+descriptor and presets. The later GPU generation measurements identify their own release
+in `gpu_generation.kit`. Results use the kit's `variant` and, for the
 per-material `swatch` workload, `material` (the entry key, `procedural.<preset id>`). Native runs
 list every map as transcoded under `runs[].transcodes[].maps` (size, mip levels, format, KTX2 and
 GPU bytes). render-engine owns the rendering and the measurement; asset-tooling links or reads
@@ -127,20 +127,55 @@ bash scripts/material-gpu-gen.sh   # CPU reference, then every backend → gpu_g
 cargo run --release --example material_bench -- --gpu-gen --reference target/material-gpu-gen/cpu
 ```
 
-The prototype is a WGSL port of asset-tooling's `stone` family
-([`stone.wgsl`](../examples/material_bench/stone.wgsl), generator version 1, the kit's rock and
-cobble): a fragment pass writes the base colour and ORM quantised as the CPU's `byte()` does and
-an f32 height, a second takes the normal by the same wrapped central differences, and 2 × 2 box
-passes build the mip chains. WebGL 2 runs the same WGSL translated by naga to GLSL ES 3.00
-(`material_bench --emit-glsl`). The reference is asset-tooling's own generator at the commit the
-kit was built from (its source hash checked against the descriptor), run in Bun by
-`web/materials/cpu-reference.ts`, whose texels match the descriptor's canonical RGBA8 SHA-256.
-Each material is generated at 1024 px (the `1024` variant) and 2048 px (`2048-normal`), timed
-cold and warm, read back and compared texel by texel with the reference; natively also the KTX2
-path for the same maps (download, transcode, upload), the swatch drawn with each set of maps, and
-the function evaluated per pixel instead of baked (1280 × 720, height three times for the normal).
+The stone generation benchmark covers rock and cobble at 1024 and 2048 px. The first
+fragment pass writes base colour, packed height, ORM and a separate floating-point height.
+A second pass computes normals from wrapped central differences. Box filters build the mip
+chains. WebGL 2 uses the same WGSL translated by naga. The native run also times KTX2
+transcoding and upload, draws swatches with each set of maps, and times per-pixel evaluation
+at 1280 × 720. [Stone shader](../examples/material_bench/stone.wgsl)
 
-### Results (RTX 3060 Ti, 2026-12-02)
+The CPU reference runs asset-tooling's generator and height-packing code at the commit in
+`gpu_generation.port.generator_commit`. It checks all twelve level-zero RGBA8 hashes against
+the pinned kit descriptor before starting a GPU run. The report records the kit archive and
+descriptor hashes alongside these measurements. Per-map comparisons report RGB and alpha
+errors separately so changes to packing height into base-colour alpha are visible.
+[Reference generator](../web/materials/cpu-reference.ts)
+
+### Generator version 2 (RTX 3060 Ti and lavapipe, 2026-12-12)
+
+All twelve CPU map hashes matched the kit descriptor. Across all five backends and every
+level-zero texel, the largest RGB difference was one 8-bit step. The largest difference in
+packed height was two steps for rock and one for cobble. Comparing squared distances in
+local cell coordinates fixed a cobble discontinuity on lavapipe. With absolute coordinates,
+the 2048 px material had a 13-step height error and an 89-step normal error. The regression
+test reads the affected texel at (403, 1239) and its four neighbours.
+
+Median generation time in milliseconds, including the normal pass and mips, over 20 runs.
+
+| Material and size | Native Vulkan | Chromium WebGPU | Firefox WebGPU | Chromium WebGL 2 | lavapipe |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rock 1024 | 0.648 | 0.578 | 0.651 | 0.524 | 30.262 |
+| Rock 2048 | 2.141 | 2.058 | 20.865 | 1.752 | 108.498 |
+| Cobble 1024 | 0.537 | 0.436 | 5.291 | 0.424 | 24.434 |
+| Cobble 2048 | 1.920 | 1.528 | 19.357 | 1.398 | 103.582 |
+
+In Firefox, delays between buffer mappings let GPU clocks drop between samples.
+All five runs recorded a shared GPU.
+Three additional alternating release runs compared only the first Vulkan pass of the
+version 2 generator on the RTX 3060 Ti. Moving the shared cell origin and jitter scale
+outside the neighbour loop and taking square roots only for the two nearest cells gave
+the ranges below. A desktop process shared the GPU during these runs.
+
+| Material and size | Original version 2, ms | Local distances and two roots, ms |
+| --- | ---: | ---: |
+| Rock 1024 | 0.494–0.543 | 0.488–0.493 |
+| Rock 2048 | 1.947–1.952 | 1.926–1.931 |
+| Cobble 1024 | 0.436–0.438 | 0.429–0.430 |
+| Cobble 2048 | 1.725–1.731 | 1.696–1.701 |
+
+### Generator version 1 (RTX 3060 Ti, 2026-12-02)
+
+The following measurements used the version 1 stone algorithm and compared the RGB channels.
 
 Load 4–11 while recording (each run's own figure is in the report); GPU times are medians of 20
 generations.
