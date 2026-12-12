@@ -337,7 +337,10 @@ It matches the first LLVM region by file, line and column so distinct methods wi
 same name stay separate and generic instantiations contribute to the same definition.
 Each column records `entered` when a matching counter ran, `zero` when all matching
 counters were zero, and `unmapped` when the profiles had no matching counter. The
-last columns identify the profiles that observed each function.
+last columns identify the profiles that observed each function. The `const fn` column
+flags definitions that can also execute at compile time. For example, the vertex layout
+helper `with_uv1_alias` builds constants, so its work happens before runtime counters
+start. Other const functions can also have runtime callers.
 
 Use the CSV to find gaps. A benchmark can enter a function during setup, and a test can
 call a function without asserting its result. Check the measured interval, assertions

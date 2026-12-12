@@ -17,7 +17,7 @@ class NativeFunctionCoverage(unittest.TestCase):
             def method(line):
                 return {"name": "read", "crate_id": 0, "attrs": [],
                         "span": {"filename": str(source), "begin": [line, 5]},
-                        "inner": {"function": {"has_body": True}}}
+                        "inner": {"function": {"has_body": True, "header": {"is_const": line == 30}}}}
 
             index = {str(i): method(i * 10) for i in [1, 2, 3, 4]}
             index["5"] = {"attrs": ["automatically_derived"], "crate_id": 0, "span": None,
@@ -26,6 +26,7 @@ class NativeFunctionCoverage(unittest.TestCase):
             doc.write_text(json.dumps({"includes_private": True, "index": index}))
             functions = audit["inventory"](root, [doc])
             self.assertEqual(len(functions), 3)
+            self.assertEqual(functions[source, 30, 5], ("read", True))
 
             def entry(name, line, count):
                 return {"name": name, "count": count, "filenames": [str(root / source)],

@@ -25,13 +25,14 @@ def inventory(root, documents):
             span = item["span"]
             if item["crate_id"] or item_id in derived or not span:
                 continue
-            if not item["inner"].get("function", {}).get("has_body"):
+            function = item["inner"].get("function")
+            if not function or not function["has_body"]:
                 continue
             source = Path(span["filename"])
             if source.is_absolute() and source.is_relative_to(root):
                 source = source.relative_to(root)
             if source.is_relative_to("src") or source.is_relative_to("kits/src"):
-                functions[source, *span["begin"]] = item["name"]
+                functions[source, *span["begin"]] = item["name"], function["header"]["is_const"]
     if not functions:
         raise ValueError("no native renderer or kit function definitions in rustdoc input")
     return functions
@@ -89,13 +90,13 @@ def main():
     tests = profiles(root, args.tests, functions)
     benchmarks = profiles(root, args.benchmarks, functions)
     writer = csv.writer(sys.stdout)
-    writer.writerow(["source", "line", "column", "function", "tests", "benchmarks",
+    writer.writerow(["source", "line", "column", "function", "const fn", "tests", "benchmarks",
                      "test profiles entered", "benchmark profiles entered"])
     summary = Counter()
-    for key, name in sorted(functions.items()):
+    for key, (name, is_const) in sorted(functions.items()):
         test, test_paths = observations(key, tests)
         bench, bench_paths = observations(key, benchmarks)
-        writer.writerow([*key, name, test, bench, test_paths, bench_paths])
+        writer.writerow([*key, name, "yes" if is_const else "no", test, bench, test_paths, bench_paths])
         summary[test, bench] += 1
     for (test, bench), count in sorted(summary.items()):
         print(f"{count:4d}  tests={test}  benchmarks={bench}", file=sys.stderr)
