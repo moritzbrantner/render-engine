@@ -1,0 +1,11 @@
+[
+  {"hour":6, "lag":12, "sunHour":6, "moonHour":18},
+  {"hour":12, "lag":12, "sunHour":12, "moonHour":0},
+  {"hour":18, "lag":0, "sunHour":18, "moonHour":18},
+  {"hour":-2.5, "lag":-3, "sunHour":21.5, "moonHour":0.5},
+  {"hour":24585, "lag":6.5, "sunHour":9, "moonHour":2.5},
+  {"hour":-24585, "lag":-12, "sunHour":15, "moonHour":3},
+  {"hour":1152921504606846976, "lag":3, "sunHour":16, "moonHour":13},
+  {"hour":-1152921504606846976, "lag":-3, "sunHour":8, "moonHour":11},
+  {"hour":9, "lag":1152921504606846976, "sunHour":9, "moonHour":17}
+]

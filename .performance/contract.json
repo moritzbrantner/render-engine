@@ -13,6 +13,33 @@
   ],
   "operations": [
     {
+      "id": "day-cycle-native",
+      "description": "Heap allocations to query both scene light directions and the afternoon inverse.",
+      "dimensions": {"days": {}, "frames": {}},
+      "scalePoints": [
+        {"days": 1, "frames": 1}, {"days": 1, "frames": 8}, {"days": 1, "frames": 64},
+        {"days": 1024, "frames": 1}, {"days": 1024, "frames": 8}, {"days": 1024, "frames": 64},
+        {"days": 1048576, "frames": 1}, {"days": 1048576, "frames": 8}, {"days": 1048576, "frames": 64}
+      ],
+      "metrics": [
+        {"name": "allocations", "unit": "allocations", "signal": "memory", "budget": {"max": 0}}
+      ]
+    },
+    {
+      "id": "day-cycle-js",
+      "description": "Trigonometric calls and calls with angles beyond one and a half turns while querying the two directions and afternoon inverse.",
+      "dimensions": {"days": {}, "frames": {}},
+      "scalePoints": [
+        {"days": 1, "frames": 1}, {"days": 1, "frames": 8}, {"days": 1, "frames": 64},
+        {"days": 1024, "frames": 1}, {"days": 1024, "frames": 8}, {"days": 1024, "frames": 64},
+        {"days": 1048576, "frames": 1}, {"days": 1048576, "frames": 8}, {"days": 1048576, "frames": 64}
+      ],
+      "metrics": [
+        {"name": "large_angle_calls", "unit": "calls", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "trig_calls", "unit": "calls", "signal": "operation-count", "budget": {"max": 704}, "growth": [{"dimension": "days", "bound": "constant"}, {"dimension": "frames", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "viewport-bloom-updates",
       "description": "Alternate intensity, threshold, low-frequency boost and held settings on a live viewport and compare GPU resource handles.",
       "dimensions": {"updates": {}},

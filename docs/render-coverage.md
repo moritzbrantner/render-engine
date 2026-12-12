@@ -76,6 +76,90 @@ Use `bash scripts/web-showcase.sh chromium` to exercise those paths and time the
 production WASM frame loop. Function entry counts alone cannot establish branch
 coverage or a time bound for a shader helper.
 
+## Consumer frame measurements
+
+A function benchmark measures the work in its timer. To assess a change in a
+game, first check where the game calls the function, at what frequency and with
+which inputs. Compare the same consumer scene and inputs on both builds. A
+cache can move work into loading, invalidation or teardown and increase retained
+memory. Those changes need measurements in the affected phases. The day-cycle
+comparison below covers steady frames in the MMORPG's Ranger loader.
+
+## Sun and moon day cycle
+
+The game owns its clock. Native and three-lighting now reduce a clock outside
+one day before converting it to radians, and reduce the moon lag before
+subtracting it. Shared signed-hour cases check both directions against an orbit
+starting at midnight, including fractional and very large lags. The native
+implementation previously missed the direction tolerance after 1,024 days and
+three-lighting lost the lag on a clock of 2⁶⁰ hours. Both ports also check the
+afternoon inverse and its limits.
+
+`day-cycle-native` measures heap allocations for the two directions and an
+inverse query. `day-cycle-js` observes calls to sine, cosine and arcsine, and
+counts arguments larger than 3π. At 64 frames and 1,048,576 elapsed days the
+native path allocated nothing. JavaScript made 704 trig calls on both versions.
+Calls with large arguments fell from 256 to zero.
+
+Run `cargo test --release --locked --test day_cycle -- --ignored --nocapture`
+and, after `bun run build`, `node scripts/bench-day-cycle.ts`. Each timed query
+set evaluates the sun, moon and one changing elevation. The table gives ranges
+of three alternating run medians in ns per set against `1e6142d` on a Ryzen 7
+5700X and Node 24.16.0. Each median covers eleven batches of 65,536 query sets
+after seven warm-up batches.
+
+| Elapsed days | Native before | Native after | Node before | Node after |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 41.36–41.90 | 35.91–36.00 | 115.65–115.85 | 86.12–87.01 |
+| 1,024 | 44.83–45.02 | 46.17–46.23 | 148.69–152.06 | 151.87–152.02 |
+| 1,048,576 | 44.83–44.94 | 46.41–46.70 | 513.60–516.33 | 113.83–114.17 |
+
+### MMORPG lighting and rendered frames
+
+The MMORPG presentation clock already emits hours within a day. On consumer
+revision `760291c95`, the Outpost lighting workload `largestSceneLightReply`
+passes sun elevation to the game's real WASM lighting binding. In isolated
+web checkouts using each engine build, a 256-frame lap made 256 sun queries
+and the largest reply was 504 bytes on both. Across three alternating runs the
+median time per frame in this workload was 1.858–1.964 µs on the baseline
+(`cc058ca`) and 1.845–1.912 µs with the day-cycle change. This measurement
+includes the game’s lighting calculation and excludes drawing.
+
+To repeat the rendered comparison, build the MMORPG's `ranger-loader.html` in
+two separate checkouts with the same game sources, WASM and character bundles.
+These runs used the wardrobe adapter from [MMORPG #1903](https://github.com/moenarch-games/mmorpg/pull/1903)
+on both sides. The older adapter fails to compile a streamed garment on the baseline renderer.
+Resolve the three-lighting dependency to the baseline and candidate builds
+respectively and serve the two production builds locally. Run:
+
+```sh
+bash scripts/gpu-timing.sh ab --rounds 3 \
+  --a 'node scripts/bench-mmorpg-ranger.mjs http://localhost:8001/ranger-loader.html' \
+  --b 'node scripts/bench-mmorpg-ranger.mjs http://localhost:8002/ranger-loader.html'
+```
+
+The Ranger loader sets its lighting once at hour 15. It exercises shader
+compatibility and the resulting image. The Outpost workload above exercises
+changing the lighting every frame. The Ranger driver waits for an indexed
+draw with the garment normal-array program, then runs the game's frame callback
+at a fixed animation pose. After 20 warm-ups, it measures 60 frames from CPU
+submission through a one-pixel synchronous readback. A separate frame supplies
+draw counts and a pixel digest. Timings exclude loading and display presentation.
+
+All six runs drew 34 calls, including six garment draws, on an RTX 3060 Ti
+in Chromium (ANGLE Vulkan). The 320 × 216 RGBA readbacks were byte-identical
+(SHA-256 `540cfaa62ee1337cd4154ac05ab523f76017c963b44821c61cbe07e297dabd7a`).
+The table gives the range across three alternating rounds. The GPU lease
+reported GNOME Control Center sharing the device. Run-to-run variation was
+large, and the measurements establish no game frame-time improvement.
+
+| Ranger frame (ms) | Before | After |
+| --- | ---: | ---: |
+| CPU submission p50 | 0.78–0.89 | 0.81–0.88 |
+| CPU submission p95 | 0.87–1.24 | 0.97–1.03 |
+| Through readback p50 | 1.53–2.33 | 1.58–3.58 |
+| Through readback p95 | 1.63–2.43 | 1.71–3.80 |
+
 ## Native WGSL function coverage
 
 Capture a test and a benchmark separately from the repository root. Each command prints
