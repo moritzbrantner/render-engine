@@ -143,6 +143,19 @@
       ]
     },
     {
+      "id": "retained-grid-rebuild",
+      "description": "Rebuild retained grid membership after unloading 1536 scenery instances beside oversized loose structures.",
+      "dimensions": {"gridded": {}, "loose": {}},
+      "scalePoints": [
+        {"gridded": 8, "loose": 1}, {"gridded": 8, "loose": 128}, {"gridded": 8, "loose": 1024},
+        {"gridded": 128, "loose": 1}, {"gridded": 128, "loose": 128}, {"gridded": 128, "loose": 1024},
+        {"gridded": 512, "loose": 1}, {"gridded": 512, "loose": 128}, {"gridded": 512, "loose": 1024}
+      ],
+      "metrics": [
+        {"name": "regrouped", "unit": "instances", "signal": "operation-count", "budget": {"max": 512}, "growth": [{"dimension": "gridded", "bound": "linear"}, {"dimension": "loose", "bound": "constant"}]}
+      ]
+    },
+    {
       "id": "retained-idle",
       "description": "Prepare an unchanged retained world.",
       "dimensions": {"instances": {}},
@@ -877,6 +890,20 @@
         {"name": "near_visits", "unit": "entries", "signal": "operation-count", "budget": {"max": 1}, "growth": [{"dimension": "levels", "bound": "constant"}]},
         {"name": "far_visits", "unit": "entries", "signal": "operation-count", "budget": {"max": 256}, "growth": [{"dimension": "levels", "bound": "linear"}]},
         {"name": "switch_projections", "unit": "evaluations", "signal": "operation-count", "budget": {"max": 1}, "growth": [{"dimension": "levels", "bound": "constant"}]}
+      ]
+    },
+    {
+      "id": "kit-lod-bakes-js",
+      "description": "Count baked descriptor rows read while resolving a model's mesh levels in the browser kit reader.",
+      "dimensions": {"levels": {}, "bakes": {}},
+      "scalePoints": [
+        {"levels": 1, "bakes": 1}, {"levels": 1, "bakes": 8}, {"levels": 1, "bakes": 64},
+        {"levels": 8, "bakes": 1}, {"levels": 8, "bakes": 8}, {"levels": 8, "bakes": 64},
+        {"levels": 64, "bakes": 1}, {"levels": 64, "bakes": 8}, {"levels": 64, "bakes": 64}
+      ],
+      "metrics": [
+        {"name": "baked_row_reads", "unit": "rows", "signal": "operation-count", "budget": {"max": 64}, "growth": [{"dimension": "levels", "bound": "constant"}, {"dimension": "bakes", "bound": "linear"}]},
+        {"name": "switch_projections", "unit": "projections", "signal": "operation-count", "budget": {"max": 1}}
       ]
     },
     {

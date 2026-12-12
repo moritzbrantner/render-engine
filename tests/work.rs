@@ -24,6 +24,8 @@ mod evidence;
 mod overlay;
 #[path = "work/parallax.rs"]
 mod parallax;
+#[path = "work/retained_churn.rs"]
+mod retained_churn;
 #[path = "work/sampling.rs"]
 mod sampling;
 #[path = "work/scaling.rs"]

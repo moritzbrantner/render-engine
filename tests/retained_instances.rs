@@ -403,3 +403,72 @@ fn retained_draws_follow_a_mesh_whose_vertex_streams_change() {
         p.compare(label, &scene, &all, &[]);
     }
 }
+
+#[test]
+fn region_unload_preserves_mixed_retained_draws_and_slot_reuse() {
+    let mut p = Pair::new();
+    let scene = scene();
+    let mut all = instances(&p.content);
+    let water = p.retained.add_water_material(&Default::default());
+    assert_eq!(p.listed.add_water_material(&Default::default()), water);
+    all.push(Instance {
+        material: water,
+        world_from_local: Mat4::from_scale_rotation_translation(
+            Vec3::splat(0.08),
+            Quat::IDENTITY,
+            Vec3::new(0.0, 0.3, 5.0),
+        ),
+        ..all[0]
+    });
+    for &instance in &all {
+        p.retained.add_instance(instance);
+    }
+    let offscreen = Instance {
+        world_from_local: Mat4::from_translation(Vec3::splat(1000.0)),
+        ..all[1]
+    };
+    let ids: Vec<_> = (0..1536)
+        .map(|_| p.retained.add_instance(offscreen))
+        .collect();
+    p.gpu
+        .renderer()
+        .prepare(&mut p.viewport, &p.retained, &scene, &[]);
+    if let Some(viewport) = &mut p.gpu_culled {
+        p.gpu.renderer().prepare(viewport, &p.retained, &scene, &[]);
+    }
+    for id in ids {
+        p.retained.remove_instance(id);
+    }
+    p.compare("rebuilt grid", &scene, &all, &[]);
+    let mut reused = all;
+    let new = Instance {
+        world_from_local: Mat4::from_translation(Vec3::new(0.0, 1.0, 5.0)),
+        ..reused[1]
+    };
+    p.retained.add_instance(new);
+    reused.push(new);
+    p.compare("reused slot after rebuild", &scene, &reused, &[]);
+
+    // Planar reflections run on the CPU culling path. Check its retained water list too.
+    let reflections = Some(render_engine::material::WaterReflections {
+        skip_hidden: false,
+        ..Default::default()
+    });
+    p.viewport
+        .set_water_reflections(p.gpu.renderer(), reflections);
+    p.reference
+        .set_water_reflections(p.gpu.renderer(), reflections);
+    let expected = p
+        .gpu
+        .render(&mut p.reference, &p.listed, &scene, &reused)
+        .unwrap();
+    let actual = p
+        .gpu
+        .render(&mut p.viewport, &p.retained, &scene, &[])
+        .unwrap();
+    assert!(p.viewport.pass_labels().contains(&"water reflection"));
+    assert!(
+        expected.rgba == actual.rgba,
+        "rebuilt water reflections differ"
+    );
+}
