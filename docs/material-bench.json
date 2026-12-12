@@ -6,8 +6,8 @@
     "release": "procedural-materials",
     "repository": "moritzbrantner/asset-tooling",
     "tar": "procedural-materials.tar",
-    "tar_sha256": "2412eb8ecf5f87ecf2e2d8e69cb34750c5c0490eeb4be91d66889faf65a5c42d",
-    "descriptor_sha256": "9fec5bcc49b6b4c1c095d4009e4183a5470a0bbe1a093677b598ef3822f54188",
+    "tar_sha256": "3f465825c0bc822139cb69633c4aea3d4960a5648564ec4ab821f05e6fc57315",
+    "descriptor_sha256": "ddd14e2d5049aaaeab61c93dc581a8d1ff21f61f1ca637ccc016d30f15675246",
     "generator": {
       "name": "asset-tooling/procedural-materials",
       "version": 1,
@@ -5697,8 +5697,16 @@
   ],
   "gpu_generation": {
     "issue": 214,
-    "commit": "f52c898dac61e02787b627224bd8a916da0848b9",
-    "date": "2026-12-02",
+    "kit": {
+      "tar_sha256": "2412eb8ecf5f87ecf2e2d8e69cb34750c5c0490eeb4be91d66889faf65a5c42d",
+      "descriptor_sha256": "e048800be6b86da65fcc215111897682f488c6218e294ab7057db309d2beeb63",
+      "generator": {
+        "name": "asset-tooling/procedural-materials",
+        "version": 2
+      }
+    },
+    "commit": "e11509f52574422128dcd99cba912eec95e56e6e",
+    "date": "2026-12-12",
     "materials": [
       "procedural.stone.rock",
       "procedural.stone.cobble"
@@ -5716,27 +5724,27 @@
     "port": {
       "shader": "examples/material_bench/stone.wgsl",
       "family": "stone",
-      "wgsl_lines": 288,
+      "wgsl_lines": 295,
       "webgl2": "the same WGSL translated by naga to GLSL ES 3.00 (material_bench --emit-glsl)",
-      "generator_commit": "15a5c612fb01931159e00f58b4e5fb1e7428b683"
+      "generator_commit": "2101a98d2f0848903c8834419e9cfa1491805458"
     },
     "cpu": {
       "runtime": "bun 1.4.5",
       "generator": {
         "name": "asset-tooling/procedural-materials",
-        "version": 1,
-        "sourceSha256": "a33dbcb283e4d05c43110e252c85f04c5d511c0374ec13940a228cae636b7d59"
+        "version": 2,
+        "sourceSha256": "c7a350bacffeb2f83ad9faf477495c086f9964c00e7ec1fbb61d60aff660218f"
       },
       "results": [
         {
           "material": "procedural.stone.rock",
           "size": 1024,
-          "cold_ms": 941.121,
-          "warm_ms": 608.15,
+          "cold_ms": 1132.586,
+          "warm_ms": 1336.925,
           "runs": 5,
           "sha256": {
-            "baseColor": "e2dd884c269e906409d63f438a21bc80166c374e4be08c889062fd279550b8ea",
-            "normal": "1da8f796badcf3590c915bea1dc222dcdc01f7dc560f90c7d41396f21911450f",
+            "baseColor": "20ade11fb120f6d812aed4f489eca3296721777555e3c0b7f9e268b0b84df670",
+            "normal": "755c13a390a553c4a75ebd03f17b721f10cf79c189a9b9005ab1c7d35e4627a4",
             "orm": "96a8fdc3deb7b401c02dc8e155d45dce958dddedc47d12fe6b0e4e8e83593828"
           },
           "matches_descriptor": true
@@ -5744,12 +5752,12 @@
         {
           "material": "procedural.stone.rock",
           "size": 2048,
-          "cold_ms": 2432.316,
-          "warm_ms": 2396.597,
+          "cold_ms": 5465.034,
+          "warm_ms": 5249.98,
           "runs": 5,
           "sha256": {
-            "baseColor": "94b956defa195264ff4000ca029351269a19ca3b8d0f1772bd609c389f2bf5b7",
-            "normal": "7e3a44016f59f8b9dbf8e3b842dfc902ad4c6c7cfc168063a0482ee7544afc2e",
+            "baseColor": "67d4af946fe5d53ee0905b02b5a82fc8ff052846b82c91a9b755d5209cce188b",
+            "normal": "1febb7d951c0b6c39272df4ae4b43e4680283ad1edfc2ce6258c9ae569cbb80c",
             "orm": "5b2ea47d57e646fdb26edd50e49123d23933671318a0106b993f18e52cec81e2"
           },
           "matches_descriptor": true
@@ -5757,26 +5765,26 @@
         {
           "material": "procedural.stone.cobble",
           "size": 1024,
-          "cold_ms": 692.221,
-          "warm_ms": 684.725,
+          "cold_ms": 1382.624,
+          "warm_ms": 1378.765,
           "runs": 5,
           "sha256": {
-            "baseColor": "ce001e4e6e9fc0a23fc5fc0a54a52de37f7ed68de3c5c0938ee911615b7556df",
-            "normal": "e6dc746d8ceff2d3edd74ae69dc3fb82bb55cb5ca55e3365a137566a69d8f4d2",
-            "orm": "f89ed39b833dcf36dff2a8b578f1eafc66e9cd755b1d683a02d6788a2a8d1923"
+            "baseColor": "3ece5d58417bfb5304aecbb8aad881434a99cb6895fa8467a7da0420defe15a4",
+            "normal": "92adf9310678c277407d152365b2323cd4da38e5e5c2bf7db66a939dc110f93f",
+            "orm": "839551e6c6370673ce60ca3f380a4835bd51d946b2e6f27f56ed24fd69da2aa5"
           },
           "matches_descriptor": true
         },
         {
           "material": "procedural.stone.cobble",
           "size": 2048,
-          "cold_ms": 2646.866,
-          "warm_ms": 2660.068,
+          "cold_ms": 5329.391,
+          "warm_ms": 5551.143,
           "runs": 5,
           "sha256": {
-            "baseColor": "b5e97286298206fcdb554fb39f5f2888c04228a3052ef23d99ebc4d3bd43fce6",
-            "normal": "4d87eb6c0ea41802bd8ea6e97b07fb41237eaf92a199d6be8a90fb404e11149d",
-            "orm": "91d36dff4d16d0e2127f2c07934d30ab9ba4af2417aedccf79f904e0e9fb85df"
+            "baseColor": "72faa74ab92e7d315ccf5ddafbdb525706a3c6bd4c85c8bdbf9fc7163b2ecfc3",
+            "normal": "681e19c4c1f3ff803ad15cef8e6956c1647a2bab6402a32c1df372ae2e600762",
+            "orm": "27b9f0227292ed8b317401e16c0f7a2310c67981ed51267938aad98403e3554c"
           },
           "matches_descriptor": true
         }
@@ -5786,52 +5794,65 @@
       {
         "id": "native",
         "fallback": false,
-        "load_before": "4.32 7.16 8.48",
+        "load_before": "3.23 4.21 7.50",
+        "timing_contaminated": true,
         "adapter": "NVIDIA GeForce RTX 3060 Ti",
         "backend": "Vulkan",
         "device_type": "DiscreteGpu",
-        "driver": "NVIDIA 595.99.02",
-        "pipeline_ms": 5.919,
+        "driver": "NVIDIA 595.112.07",
+        "pipeline_ms": 1430.978,
         "platform": "native",
         "results": [
           {
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000028,
+                  "alpha_max_abs": 2,
+                  "alpha_mean_abs": 0.00004,
+                  "differing": 0.000021,
                   "max_abs": 1,
-                  "mean_abs": 0.00003,
-                  "psnr_db": 93.71
+                  "mean_abs": 0.00002,
+                  "psnr_db": 94.98
                 },
                 "ktx2": {
-                  "differing": 0.87,
-                  "max_abs": 12,
-                  "mean_abs": 1.54943,
-                  "psnr_db": 42.71
+                  "alpha_max_abs": 17,
+                  "alpha_mean_abs": 1.092,
+                  "differing": 0.86815,
+                  "max_abs": 13,
+                  "mean_abs": 1.54044,
+                  "psnr_db": 42.72
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.000127,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.000104,
                   "max_abs": 1,
-                  "mean_abs": 0.00013,
-                  "psnr_db": 87.11
+                  "mean_abs": 0.0001,
+                  "psnr_db": 87.98
                 },
                 "ktx2": {
-                  "differing": 0.272907,
-                  "max_abs": 35,
-                  "mean_abs": 0.44564,
-                  "psnr_db": 46.53
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.27053,
+                  "max_abs": 41,
+                  "mean_abs": 0.44819,
+                  "psnr_db": 46.36
                 }
               },
               "orm": {
                 "generated": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
                   "differing": 0.0,
                   "max_abs": 0,
                   "mean_abs": 0.0,
                   "psnr_db": null
                 },
                 "ktx2": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
                   "differing": 0.666667,
                   "max_abs": 2,
                   "mean_abs": 1.0,
@@ -5841,49 +5862,51 @@
             },
             "frame": {
               "difference": {
-                "differing": 0.801994,
-                "max_abs": 13,
-                "mean_abs": 1.30913,
-                "psnr_db": 44.05
+                "alpha_max_abs": 0,
+                "alpha_mean_abs": 0.0,
+                "differing": 0.797255,
+                "max_abs": 12,
+                "mean_abs": 1.29041,
+                "psnr_db": 44.13
               },
               "generated": {
-                "gpu_ms": 0.563,
-                "lit_opaque_ms": 0.115
+                "gpu_ms": 0.484,
+                "lit_opaque_ms": 0.166
               },
               "ktx2_rgba8": {
-                "gpu_ms": 0.563,
-                "lit_opaque_ms": 0.115
+                "gpu_ms": 0.488,
+                "lit_opaque_ms": 0.168
               },
               "workload": "swatch"
             },
             "generated": {
-              "cold_ms": 2.519,
+              "cold_ms": 2.525,
               "fnv1a64": {
-                "baseColor": "17f60d18fe477849",
-                "normal": "4b47afdea6001fd9",
+                "baseColor": "18a60daa96136167",
+                "normal": "4044e7c54cc861c7",
                 "orm": "9f9acc2b7ac22325"
               },
-              "gpu_generate_ms": 0.517,
-              "gpu_mips_ms": 0.085,
-              "gpu_ms": 0.628,
-              "gpu_normal_ms": 0.026,
+              "gpu_generate_ms": 0.538,
+              "gpu_mips_ms": 0.086,
+              "gpu_ms": 0.648,
+              "gpu_normal_ms": 0.025,
               "resident_bytes": 16777212,
               "runs": 20,
               "transient_bytes": 4194304,
-              "warm_ms": 1.285
+              "warm_ms": 1.885
             },
             "ktx2": {
-              "download_bytes": 1101369,
+              "download_bytes": 1228949,
               "resident_bc7_bytes": 4194303,
               "resident_rgba8_bytes": 16777212,
-              "transcode_bc7_ms": 49.19,
-              "transcode_rgba8_ms": 32.507,
-              "upload_rgba8_ms": 7.765
+              "transcode_bc7_ms": 72.143,
+              "transcode_rgba8_ms": 44.763,
+              "upload_rgba8_ms": 5.127
             },
             "material": "procedural.stone.rock",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 1.153,
+              "gpu_ms": 1.167,
               "height": 720,
               "width": 1280
             },
@@ -5894,40 +5917,52 @@
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000026,
+                  "alpha_max_abs": 2,
+                  "alpha_mean_abs": 0.00004,
+                  "differing": 0.000022,
                   "max_abs": 1,
-                  "mean_abs": 0.00003,
-                  "psnr_db": 94.04
+                  "mean_abs": 0.00002,
+                  "psnr_db": 94.75
                 },
                 "ktx2": {
-                  "differing": 0.870802,
-                  "max_abs": 10,
-                  "mean_abs": 1.49383,
-                  "psnr_db": 43.13
+                  "alpha_max_abs": 11,
+                  "alpha_mean_abs": 0.72774,
+                  "differing": 0.865923,
+                  "max_abs": 11,
+                  "mean_abs": 1.47785,
+                  "psnr_db": 43.19
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.00023,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.000201,
                   "max_abs": 1,
-                  "mean_abs": 0.00023,
-                  "psnr_db": 84.51
+                  "mean_abs": 0.0002,
+                  "psnr_db": 85.09
                 },
                 "ktx2": {
-                  "differing": 0.15553,
-                  "max_abs": 33,
-                  "mean_abs": 0.23281,
-                  "psnr_db": 50.18
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.154408,
+                  "max_abs": 35,
+                  "mean_abs": 0.23411,
+                  "psnr_db": 50.05
                 }
               },
               "orm": {
                 "generated": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
                   "differing": 0.0,
                   "max_abs": 0,
                   "mean_abs": 0.0,
                   "psnr_db": null
                 },
                 "ktx2": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
                   "differing": 0.666667,
                   "max_abs": 2,
                   "mean_abs": 1.0,
@@ -5937,49 +5972,51 @@
             },
             "frame": {
               "difference": {
-                "differing": 0.792308,
-                "max_abs": 18,
-                "mean_abs": 1.32358,
-                "psnr_db": 43.85
+                "alpha_max_abs": 0,
+                "alpha_mean_abs": 0.0,
+                "differing": 0.787154,
+                "max_abs": 16,
+                "mean_abs": 1.29783,
+                "psnr_db": 43.97
               },
               "generated": {
-                "gpu_ms": 0.565,
-                "lit_opaque_ms": 0.116
+                "gpu_ms": 0.483,
+                "lit_opaque_ms": 0.165
               },
               "ktx2_rgba8": {
-                "gpu_ms": 0.563,
-                "lit_opaque_ms": 0.116
+                "gpu_ms": 0.482,
+                "lit_opaque_ms": 0.166
               },
               "workload": "swatch"
             },
             "generated": {
-              "cold_ms": 3.245,
+              "cold_ms": 3.695,
               "fnv1a64": {
-                "baseColor": "5b1693d6042a8722",
-                "normal": "f00ee2e537163710",
+                "baseColor": "2f3bb9d5848a70c2",
+                "normal": "5e8f10a07f8125b7",
                 "orm": "fb4b1a005ea22325"
               },
-              "gpu_generate_ms": 1.869,
-              "gpu_mips_ms": 0.126,
-              "gpu_ms": 2.079,
-              "gpu_normal_ms": 0.085,
+              "gpu_generate_ms": 1.927,
+              "gpu_mips_ms": 0.13,
+              "gpu_ms": 2.141,
+              "gpu_normal_ms": 0.084,
               "resident_bytes": 67108860,
               "runs": 20,
               "transient_bytes": 16777216,
-              "warm_ms": 2.803
+              "warm_ms": 3.463
             },
             "ktx2": {
-              "download_bytes": 3532225,
+              "download_bytes": 3903515,
               "resident_bc7_bytes": 16777215,
               "resident_rgba8_bytes": 67108860,
-              "transcode_bc7_ms": 143.268,
-              "transcode_rgba8_ms": 120.141,
-              "upload_rgba8_ms": 32.094
+              "transcode_bc7_ms": 205.067,
+              "transcode_rgba8_ms": 168.795,
+              "upload_rgba8_ms": 15.449
             },
             "material": "procedural.stone.rock",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 1.153,
+              "gpu_ms": 1.165,
               "height": 720,
               "width": 1280
             },
@@ -5990,92 +6027,106 @@
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000052,
+                  "alpha_max_abs": 1,
+                  "alpha_mean_abs": 0.00002,
+                  "differing": 0.000013,
                   "max_abs": 1,
-                  "mean_abs": 0.00005,
-                  "psnr_db": 90.96
+                  "mean_abs": 0.00001,
+                  "psnr_db": 97.09
                 },
                 "ktx2": {
-                  "differing": 0.786256,
-                  "max_abs": 26,
-                  "mean_abs": 1.81001,
-                  "psnr_db": 39.98
+                  "alpha_max_abs": 20,
+                  "alpha_mean_abs": 1.16107,
+                  "differing": 0.780647,
+                  "max_abs": 28,
+                  "mean_abs": 1.7991,
+                  "psnr_db": 39.96
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.000179,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.000047,
                   "max_abs": 1,
-                  "mean_abs": 0.00018,
-                  "psnr_db": 85.6
+                  "mean_abs": 0.00005,
+                  "psnr_db": 91.38
                 },
                 "ktx2": {
-                  "differing": 0.426737,
-                  "max_abs": 60,
-                  "mean_abs": 1.38645,
-                  "psnr_db": 37.56
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.422949,
+                  "max_abs": 62,
+                  "mean_abs": 1.35499,
+                  "psnr_db": 37.73
                 }
               },
               "orm": {
                 "generated": {
-                  "differing": 0.000003,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.000001,
                   "max_abs": 1,
                   "mean_abs": 0.0,
-                  "psnr_db": 104.08
+                  "psnr_db": 107.09
                 },
                 "ktx2": {
-                  "differing": 0.664877,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.664723,
                   "max_abs": 14,
-                  "mean_abs": 1.13431,
-                  "psnr_db": 43.71
+                  "mean_abs": 1.13382,
+                  "psnr_db": 43.73
                 }
               }
             },
             "frame": {
               "difference": {
-                "differing": 0.750794,
-                "max_abs": 40,
-                "mean_abs": 1.39029,
-                "psnr_db": 42.38
+                "alpha_max_abs": 0,
+                "alpha_mean_abs": 0.0,
+                "differing": 0.74603,
+                "max_abs": 41,
+                "mean_abs": 1.40283,
+                "psnr_db": 42.26
               },
               "generated": {
-                "gpu_ms": 0.567,
-                "lit_opaque_ms": 0.117
+                "gpu_ms": 0.488,
+                "lit_opaque_ms": 0.168
               },
               "ktx2_rgba8": {
-                "gpu_ms": 0.567,
-                "lit_opaque_ms": 0.117
+                "gpu_ms": 0.488,
+                "lit_opaque_ms": 0.168
               },
               "workload": "swatch"
             },
             "generated": {
-              "cold_ms": 2.916,
+              "cold_ms": 2.664,
               "fnv1a64": {
-                "baseColor": "9220cd8d5d90b958",
-                "normal": "d941adef8e758fcb",
-                "orm": "f13ee1a7d84e0ca0"
+                "baseColor": "94a63cfd4057810e",
+                "normal": "df5fc8dda85f3dac",
+                "orm": "cfff27bb6865b8c3"
               },
-              "gpu_generate_ms": 0.461,
-              "gpu_mips_ms": 0.083,
-              "gpu_ms": 0.566,
+              "gpu_generate_ms": 0.429,
+              "gpu_mips_ms": 0.085,
+              "gpu_ms": 0.537,
               "gpu_normal_ms": 0.024,
               "resident_bytes": 16777212,
               "runs": 20,
               "transient_bytes": 4194304,
-              "warm_ms": 1.215
+              "warm_ms": 1.252
             },
             "ktx2": {
-              "download_bytes": 1277017,
+              "download_bytes": 1401049,
               "resident_bc7_bytes": 4194303,
               "resident_rgba8_bytes": 16777212,
-              "transcode_bc7_ms": 40.434,
-              "transcode_rgba8_ms": 28.486,
-              "upload_rgba8_ms": 2.144
+              "transcode_bc7_ms": 60.613,
+              "transcode_rgba8_ms": 44.828,
+              "upload_rgba8_ms": 1.388
             },
             "material": "procedural.stone.cobble",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 1.175,
+              "gpu_ms": 1.079,
               "height": 720,
               "width": 1280
             },
@@ -6086,92 +6137,106 @@
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000054,
+                  "alpha_max_abs": 1,
+                  "alpha_mean_abs": 0.00001,
+                  "differing": 0.000017,
                   "max_abs": 1,
-                  "mean_abs": 0.00005,
-                  "psnr_db": 90.8
+                  "mean_abs": 0.00002,
+                  "psnr_db": 95.89
                 },
                 "ktx2": {
-                  "differing": 0.768805,
-                  "max_abs": 26,
-                  "mean_abs": 1.58617,
-                  "psnr_db": 41.37
+                  "alpha_max_abs": 16,
+                  "alpha_mean_abs": 0.7636,
+                  "differing": 0.761762,
+                  "max_abs": 25,
+                  "mean_abs": 1.56978,
+                  "psnr_db": 41.4
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.00025,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.000084,
                   "max_abs": 1,
-                  "mean_abs": 0.00025,
-                  "psnr_db": 84.15
+                  "mean_abs": 0.00008,
+                  "psnr_db": 88.9
                 },
                 "ktx2": {
-                  "differing": 0.274853,
-                  "max_abs": 77,
-                  "mean_abs": 0.76868,
-                  "psnr_db": 40.33
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.273049,
+                  "max_abs": 80,
+                  "mean_abs": 0.75387,
+                  "psnr_db": 40.45
                 }
               },
               "orm": {
                 "generated": {
-                  "differing": 0.000003,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.000001,
                   "max_abs": 1,
                   "mean_abs": 0.0,
-                  "psnr_db": 103.69
+                  "psnr_db": 110.68
                 },
                 "ktx2": {
-                  "differing": 0.664387,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.664314,
                   "max_abs": 13,
-                  "mean_abs": 1.05288,
-                  "psnr_db": 44.99
+                  "mean_abs": 1.05271,
+                  "psnr_db": 45.0
                 }
               }
             },
             "frame": {
               "difference": {
-                "differing": 0.756904,
-                "max_abs": 41,
-                "mean_abs": 1.44737,
-                "psnr_db": 41.91
+                "alpha_max_abs": 0,
+                "alpha_mean_abs": 0.0,
+                "differing": 0.753536,
+                "max_abs": 51,
+                "mean_abs": 1.47141,
+                "psnr_db": 41.73
               },
               "generated": {
-                "gpu_ms": 0.567,
-                "lit_opaque_ms": 0.117
+                "gpu_ms": 0.488,
+                "lit_opaque_ms": 0.168
               },
               "ktx2_rgba8": {
-                "gpu_ms": 0.568,
-                "lit_opaque_ms": 0.117
+                "gpu_ms": 0.488,
+                "lit_opaque_ms": 0.168
               },
               "workload": "swatch"
             },
             "generated": {
-              "cold_ms": 3.182,
+              "cold_ms": 3.194,
               "fnv1a64": {
-                "baseColor": "dce10403a24421dd",
-                "normal": "3e3ddcbf0463363e",
-                "orm": "0a837c98870e6356"
+                "baseColor": "99519ef18469f8c8",
+                "normal": "17cc0748d146902a",
+                "orm": "61803a11b0903e7c"
               },
-              "gpu_generate_ms": 1.819,
-              "gpu_mips_ms": 0.136,
-              "gpu_ms": 2.04,
-              "gpu_normal_ms": 0.085,
+              "gpu_generate_ms": 1.696,
+              "gpu_mips_ms": 0.141,
+              "gpu_ms": 1.92,
+              "gpu_normal_ms": 0.084,
               "resident_bytes": 67108860,
               "runs": 20,
               "transient_bytes": 16777216,
-              "warm_ms": 2.749
+              "warm_ms": 2.787
             },
             "ktx2": {
-              "download_bytes": 4245741,
+              "download_bytes": 4635880,
               "resident_bc7_bytes": 16777215,
               "resident_rgba8_bytes": 67108860,
-              "transcode_bc7_ms": 154.612,
-              "transcode_rgba8_ms": 122.341,
-              "upload_rgba8_ms": 18.895
+              "transcode_bc7_ms": 222.072,
+              "transcode_rgba8_ms": 171.478,
+              "upload_rgba8_ms": 9.395
             },
             "material": "procedural.stone.cobble",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 1.176,
+              "gpu_ms": 1.08,
               "height": 720,
               "width": 1280
             },
@@ -6184,52 +6249,65 @@
       {
         "id": "native-fallback-adapter",
         "fallback": true,
-        "load_before": "4.04 7.00 8.42",
-        "adapter": "llvmpipe (LLVM 21.1.8, 256 bits)",
+        "load_before": "3.92 4.34 7.50",
+        "timing_contaminated": true,
+        "adapter": "llvmpipe (LLVM 22.1.2, 256 bits)",
         "backend": "Vulkan",
         "device_type": "Cpu",
-        "driver": "llvmpipe Mesa 26.0.8-1ubuntu0.3 (LLVM 21.1.8)",
-        "pipeline_ms": 371.899,
+        "driver": "llvmpipe Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)",
+        "pipeline_ms": 404.715,
         "platform": "native",
         "results": [
           {
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000024,
+                  "alpha_max_abs": 2,
+                  "alpha_mean_abs": 0.00003,
+                  "differing": 0.000023,
                   "max_abs": 1,
                   "mean_abs": 0.00002,
-                  "psnr_db": 94.36
+                  "psnr_db": 94.47
                 },
                 "ktx2": {
-                  "differing": 0.87,
-                  "max_abs": 12,
-                  "mean_abs": 1.54943,
-                  "psnr_db": 42.71
+                  "alpha_max_abs": 17,
+                  "alpha_mean_abs": 1.092,
+                  "differing": 0.86815,
+                  "max_abs": 13,
+                  "mean_abs": 1.54044,
+                  "psnr_db": 42.72
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.000119,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.000112,
                   "max_abs": 1,
-                  "mean_abs": 0.00012,
-                  "psnr_db": 87.38
+                  "mean_abs": 0.00011,
+                  "psnr_db": 87.65
                 },
                 "ktx2": {
-                  "differing": 0.272907,
-                  "max_abs": 35,
-                  "mean_abs": 0.44564,
-                  "psnr_db": 46.53
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.27053,
+                  "max_abs": 41,
+                  "mean_abs": 0.44819,
+                  "psnr_db": 46.36
                 }
               },
               "orm": {
                 "generated": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
                   "differing": 0.0,
                   "max_abs": 0,
                   "mean_abs": 0.0,
                   "psnr_db": null
                 },
                 "ktx2": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
                   "differing": 0.666667,
                   "max_abs": 2,
                   "mean_abs": 1.0,
@@ -6239,49 +6317,51 @@
             },
             "frame": {
               "difference": {
-                "differing": 0.808405,
+                "alpha_max_abs": 0,
+                "alpha_mean_abs": 0.0,
+                "differing": 0.804223,
                 "max_abs": 12,
-                "mean_abs": 1.28919,
-                "psnr_db": 44.23
+                "mean_abs": 1.27092,
+                "psnr_db": 44.32
               },
               "generated": {
-                "gpu_ms": 46.707,
-                "lit_opaque_ms": 20.584
+                "gpu_ms": 51.374,
+                "lit_opaque_ms": 27.633
               },
               "ktx2_rgba8": {
-                "gpu_ms": 46.578,
-                "lit_opaque_ms": 20.586
+                "gpu_ms": 51.768,
+                "lit_opaque_ms": 26.999
               },
               "workload": "swatch"
             },
             "generated": {
-              "cold_ms": 82.256,
+              "cold_ms": 68.363,
               "fnv1a64": {
-                "baseColor": "5ffe19d55ad1f071",
-                "normal": "7b24a0ce7d624b1d",
+                "baseColor": "225f574303656240",
+                "normal": "1b4ca4577477f0fe",
                 "orm": "9f9acc2b7ac22325"
               },
-              "gpu_generate_ms": 17.231,
-              "gpu_mips_ms": 8.477,
-              "gpu_ms": 28.926,
-              "gpu_normal_ms": 2.899,
+              "gpu_generate_ms": 18.845,
+              "gpu_mips_ms": 7.37,
+              "gpu_ms": 30.262,
+              "gpu_normal_ms": 3.035,
               "resident_bytes": 16777212,
               "runs": 20,
               "transient_bytes": 4194304,
-              "warm_ms": 30.568
+              "warm_ms": 31.4
             },
             "ktx2": {
-              "download_bytes": 1101369,
+              "download_bytes": 1228949,
               "resident_bc7_bytes": 4194303,
               "resident_rgba8_bytes": 16777212,
-              "transcode_bc7_ms": 48.453,
-              "transcode_rgba8_ms": 31.578,
-              "upload_rgba8_ms": 9.829
+              "transcode_bc7_ms": 71.761,
+              "transcode_rgba8_ms": 47.192,
+              "upload_rgba8_ms": 9.194
             },
             "material": "procedural.stone.rock",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 37.124,
+              "gpu_ms": 50.009,
               "height": 720,
               "width": 1280
             },
@@ -6292,40 +6372,52 @@
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000022,
+                  "alpha_max_abs": 2,
+                  "alpha_mean_abs": 0.00003,
+                  "differing": 0.000024,
                   "max_abs": 1,
                   "mean_abs": 0.00002,
-                  "psnr_db": 94.77
+                  "psnr_db": 94.42
                 },
                 "ktx2": {
-                  "differing": 0.870802,
-                  "max_abs": 10,
-                  "mean_abs": 1.49383,
-                  "psnr_db": 43.13
+                  "alpha_max_abs": 11,
+                  "alpha_mean_abs": 0.72774,
+                  "differing": 0.865923,
+                  "max_abs": 11,
+                  "mean_abs": 1.47785,
+                  "psnr_db": 43.19
                 }
               },
               "normal": {
                 "generated": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
                   "differing": 0.000233,
                   "max_abs": 1,
                   "mean_abs": 0.00023,
                   "psnr_db": 84.46
                 },
                 "ktx2": {
-                  "differing": 0.15553,
-                  "max_abs": 33,
-                  "mean_abs": 0.23281,
-                  "psnr_db": 50.18
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.154408,
+                  "max_abs": 35,
+                  "mean_abs": 0.23411,
+                  "psnr_db": 50.05
                 }
               },
               "orm": {
                 "generated": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
                   "differing": 0.0,
                   "max_abs": 0,
                   "mean_abs": 0.0,
                   "psnr_db": null
                 },
                 "ktx2": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
                   "differing": 0.666667,
                   "max_abs": 2,
                   "mean_abs": 1.0,
@@ -6335,49 +6427,51 @@
             },
             "frame": {
               "difference": {
-                "differing": 0.803494,
-                "max_abs": 17,
-                "mean_abs": 1.29419,
-                "psnr_db": 44.11
+                "alpha_max_abs": 0,
+                "alpha_mean_abs": 0.0,
+                "differing": 0.79858,
+                "max_abs": 14,
+                "mean_abs": 1.26917,
+                "psnr_db": 44.24
               },
               "generated": {
-                "gpu_ms": 46.261,
-                "lit_opaque_ms": 20.594
+                "gpu_ms": 49.35,
+                "lit_opaque_ms": 27.431
               },
               "ktx2_rgba8": {
-                "gpu_ms": 46.391,
-                "lit_opaque_ms": 20.797
+                "gpu_ms": 50.937,
+                "lit_opaque_ms": 24.069
               },
               "workload": "swatch"
             },
             "generated": {
-              "cold_ms": 111.445,
+              "cold_ms": 133.935,
               "fnv1a64": {
-                "baseColor": "0b0e1706391a23e8",
-                "normal": "f2e4784590d5c535",
+                "baseColor": "ce9b326304f532b9",
+                "normal": "132c5ab07a465e00",
                 "orm": "fb4b1a005ea22325"
               },
-              "gpu_generate_ms": 63.857,
-              "gpu_mips_ms": 10.523,
-              "gpu_ms": 86.379,
-              "gpu_normal_ms": 11.361,
+              "gpu_generate_ms": 86.501,
+              "gpu_mips_ms": 9.814,
+              "gpu_ms": 108.498,
+              "gpu_normal_ms": 11.674,
               "resident_bytes": 67108860,
               "runs": 20,
               "transient_bytes": 16777216,
-              "warm_ms": 88.208
+              "warm_ms": 110.034
             },
             "ktx2": {
-              "download_bytes": 3532225,
+              "download_bytes": 3903515,
               "resident_bc7_bytes": 16777215,
               "resident_rgba8_bytes": 67108860,
-              "transcode_bc7_ms": 140.201,
-              "transcode_rgba8_ms": 115.507,
-              "upload_rgba8_ms": 55.65
+              "transcode_bc7_ms": 198.293,
+              "transcode_rgba8_ms": 165.372,
+              "upload_rgba8_ms": 60.8
             },
             "material": "procedural.stone.rock",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 37.419,
+              "gpu_ms": 56.787,
               "height": 720,
               "width": 1280
             },
@@ -6388,92 +6482,106 @@
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000038,
+                  "alpha_max_abs": 1,
+                  "alpha_mean_abs": 0.00002,
+                  "differing": 0.000012,
                   "max_abs": 1,
-                  "mean_abs": 0.00004,
-                  "psnr_db": 92.39
+                  "mean_abs": 0.00001,
+                  "psnr_db": 97.31
                 },
                 "ktx2": {
-                  "differing": 0.786256,
-                  "max_abs": 26,
-                  "mean_abs": 1.81001,
-                  "psnr_db": 39.98
+                  "alpha_max_abs": 20,
+                  "alpha_mean_abs": 1.16107,
+                  "differing": 0.780647,
+                  "max_abs": 28,
+                  "mean_abs": 1.7991,
+                  "psnr_db": 39.96
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.000118,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.000045,
                   "max_abs": 1,
-                  "mean_abs": 0.00012,
-                  "psnr_db": 87.43
+                  "mean_abs": 0.00004,
+                  "psnr_db": 91.65
                 },
                 "ktx2": {
-                  "differing": 0.426737,
-                  "max_abs": 60,
-                  "mean_abs": 1.38645,
-                  "psnr_db": 37.56
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.422949,
+                  "max_abs": 62,
+                  "mean_abs": 1.35499,
+                  "psnr_db": 37.73
                 }
               },
               "orm": {
                 "generated": {
-                  "differing": 0.000002,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.000001,
                   "max_abs": 1,
                   "mean_abs": 0.0,
-                  "psnr_db": 104.66
+                  "psnr_db": 107.09
                 },
                 "ktx2": {
-                  "differing": 0.664877,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.664723,
                   "max_abs": 14,
-                  "mean_abs": 1.13431,
-                  "psnr_db": 43.71
+                  "mean_abs": 1.13382,
+                  "psnr_db": 43.73
                 }
               }
             },
             "frame": {
               "difference": {
-                "differing": 0.750134,
-                "max_abs": 99,
-                "mean_abs": 1.36785,
-                "psnr_db": 42.55
+                "alpha_max_abs": 0,
+                "alpha_mean_abs": 0.0,
+                "differing": 0.74583,
+                "max_abs": 43,
+                "mean_abs": 1.38365,
+                "psnr_db": 42.4
               },
               "generated": {
-                "gpu_ms": 46.967,
-                "lit_opaque_ms": 21.043
+                "gpu_ms": 52.438,
+                "lit_opaque_ms": 27.279
               },
               "ktx2_rgba8": {
-                "gpu_ms": 47.059,
-                "lit_opaque_ms": 21.22
+                "gpu_ms": 50.185,
+                "lit_opaque_ms": 24.82
               },
               "workload": "swatch"
             },
             "generated": {
-              "cold_ms": 23.963,
+              "cold_ms": 24.884,
               "fnv1a64": {
-                "baseColor": "aa1bd9e8b397a6ee",
-                "normal": "361f587d24749a45",
-                "orm": "95f8f2f5d11356c1"
+                "baseColor": "3d5e3fa441590c4c",
+                "normal": "3a0a09ce2a105cb5",
+                "orm": "4a661db5e95e7243"
               },
-              "gpu_generate_ms": 15.093,
-              "gpu_mips_ms": 4.967,
-              "gpu_ms": 22.745,
-              "gpu_normal_ms": 2.621,
+              "gpu_generate_ms": 16.722,
+              "gpu_mips_ms": 4.925,
+              "gpu_ms": 24.434,
+              "gpu_normal_ms": 2.809,
               "resident_bytes": 16777212,
               "runs": 20,
               "transient_bytes": 4194304,
-              "warm_ms": 24.095
+              "warm_ms": 25.539
             },
             "ktx2": {
-              "download_bytes": 1277017,
+              "download_bytes": 1401049,
               "resident_bc7_bytes": 4194303,
               "resident_rgba8_bytes": 16777212,
-              "transcode_bc7_ms": 41.274,
-              "transcode_rgba8_ms": 29.62,
-              "upload_rgba8_ms": 4.534
+              "transcode_bc7_ms": 57.012,
+              "transcode_rgba8_ms": 42.844,
+              "upload_rgba8_ms": 2.956
             },
             "material": "procedural.stone.cobble",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 39.391,
+              "gpu_ms": 39.049,
               "height": 720,
               "width": 1280
             },
@@ -6484,92 +6592,106 @@
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000038,
+                  "alpha_max_abs": 1,
+                  "alpha_mean_abs": 0.00002,
+                  "differing": 0.000017,
                   "max_abs": 1,
-                  "mean_abs": 0.00004,
-                  "psnr_db": 92.33
+                  "mean_abs": 0.00002,
+                  "psnr_db": 95.78
                 },
                 "ktx2": {
-                  "differing": 0.768805,
-                  "max_abs": 26,
-                  "mean_abs": 1.58617,
-                  "psnr_db": 41.37
+                  "alpha_max_abs": 16,
+                  "alpha_mean_abs": 0.7636,
+                  "differing": 0.761762,
+                  "max_abs": 25,
+                  "mean_abs": 1.56978,
+                  "psnr_db": 41.4
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.000164,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.000083,
                   "max_abs": 1,
-                  "mean_abs": 0.00016,
-                  "psnr_db": 85.99
+                  "mean_abs": 0.00008,
+                  "psnr_db": 88.93
                 },
                 "ktx2": {
-                  "differing": 0.274853,
-                  "max_abs": 77,
-                  "mean_abs": 0.76868,
-                  "psnr_db": 40.33
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.273049,
+                  "max_abs": 80,
+                  "mean_abs": 0.75387,
+                  "psnr_db": 40.45
                 }
               },
               "orm": {
                 "generated": {
-                  "differing": 0.000002,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.000001,
                   "max_abs": 1,
                   "mean_abs": 0.0,
-                  "psnr_db": 105.7
+                  "psnr_db": 108.71
                 },
                 "ktx2": {
-                  "differing": 0.664387,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0.0,
+                  "differing": 0.664314,
                   "max_abs": 13,
-                  "mean_abs": 1.05288,
-                  "psnr_db": 44.99
+                  "mean_abs": 1.05271,
+                  "psnr_db": 45.0
                 }
               }
             },
             "frame": {
               "difference": {
-                "differing": 0.757632,
-                "max_abs": 99,
-                "mean_abs": 1.43263,
-                "psnr_db": 41.99
+                "alpha_max_abs": 0,
+                "alpha_mean_abs": 0.0,
+                "differing": 0.754151,
+                "max_abs": 47,
+                "mean_abs": 1.46024,
+                "psnr_db": 41.8
               },
               "generated": {
-                "gpu_ms": 46.888,
-                "lit_opaque_ms": 20.902
+                "gpu_ms": 48.796,
+                "lit_opaque_ms": 26.197
               },
               "ktx2_rgba8": {
-                "gpu_ms": 46.941,
-                "lit_opaque_ms": 20.92
+                "gpu_ms": 50.834,
+                "lit_opaque_ms": 24.407
               },
               "workload": "swatch"
             },
             "generated": {
-              "cold_ms": 89.566,
+              "cold_ms": 103.347,
               "fnv1a64": {
-                "baseColor": "e4907a02c7ad0b15",
-                "normal": "f2a9bde254488947",
-                "orm": "67a9b64618616225"
+                "baseColor": "0143fcade4efc3bc",
+                "normal": "e438d83087159263",
+                "orm": "abc84b942a3df626"
               },
-              "gpu_generate_ms": 59.728,
-              "gpu_mips_ms": 10.434,
-              "gpu_ms": 81.708,
-              "gpu_normal_ms": 11.25,
+              "gpu_generate_ms": 82.124,
+              "gpu_mips_ms": 9.848,
+              "gpu_ms": 103.582,
+              "gpu_normal_ms": 11.644,
               "resident_bytes": 67108860,
               "runs": 20,
               "transient_bytes": 16777216,
-              "warm_ms": 83.351
+              "warm_ms": 105.097
             },
             "ktx2": {
-              "download_bytes": 4245741,
+              "download_bytes": 4635880,
               "resident_bc7_bytes": 16777215,
               "resident_rgba8_bytes": 67108860,
-              "transcode_bc7_ms": 152.379,
-              "transcode_rgba8_ms": 117.342,
-              "upload_rgba8_ms": 32.479
+              "transcode_bc7_ms": 215.744,
+              "transcode_rgba8_ms": 169.023,
+              "upload_rgba8_ms": 36.542
             },
             "material": "procedural.stone.cobble",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 39.399,
+              "gpu_ms": 39.267,
               "height": 720,
               "width": 1280
             },
@@ -6582,35 +6704,42 @@
       {
         "id": "webgpu-chromium",
         "fallback": false,
-        "load_before": "10.56 8.20 8.74",
+        "load_before": "10.17 6.30 7.95",
+        "timing_contaminated": true,
         "browser": "chromium 159.0.8154.6",
         "adapter": "NVIDIA GeForce RTX 3060 Ti",
         "backend": "BrowserWebGpu",
         "device_type": "Other",
         "driver": "",
-        "pipeline_ms": 0.235,
+        "pipeline_ms": 0.215,
         "platform": "webgpu",
         "results": [
           {
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000028,
+                  "alpha_max_abs": 2,
+                  "alpha_mean_abs": 0.00004,
+                  "differing": 0.000021,
                   "max_abs": 1,
-                  "mean_abs": 0.00003,
-                  "psnr_db": 93.71
+                  "mean_abs": 0.00002,
+                  "psnr_db": 94.98
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.000127,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000104,
                   "max_abs": 1,
-                  "mean_abs": 0.00013,
-                  "psnr_db": 87.11
+                  "mean_abs": 0.0001,
+                  "psnr_db": 87.98
                 }
               },
               "orm": {
                 "generated": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
                   "differing": 0,
                   "max_abs": 0,
                   "mean_abs": 0,
@@ -6619,25 +6748,25 @@
               }
             },
             "generated": {
-              "cold_ms": 592.485,
+              "cold_ms": 1255.795,
               "fnv1a64": {
-                "baseColor": "17f60d18fe477849",
-                "normal": "4b47afdea6001fd9",
+                "baseColor": "18a60daa96136167",
+                "normal": "4044e7c54cc861c7",
                 "orm": "9f9acc2b7ac22325"
               },
-              "gpu_generate_ms": 0.453,
-              "gpu_mips_ms": 0.079,
-              "gpu_ms": 0.56,
+              "gpu_generate_ms": 0.47,
+              "gpu_mips_ms": 0.08,
+              "gpu_ms": 0.578,
               "gpu_normal_ms": 0.028,
               "resident_bytes": 16777212,
               "runs": 20,
               "transient_bytes": 4194304,
-              "warm_ms": 4.805
+              "warm_ms": 5.275
             },
             "material": "procedural.stone.rock",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 1.101,
+              "gpu_ms": 1.133,
               "height": 720,
               "width": 1280
             },
@@ -6648,22 +6777,28 @@
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000026,
+                  "alpha_max_abs": 2,
+                  "alpha_mean_abs": 0.00004,
+                  "differing": 0.000022,
                   "max_abs": 1,
-                  "mean_abs": 0.00003,
-                  "psnr_db": 94.04
+                  "mean_abs": 0.00002,
+                  "psnr_db": 94.75
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.00023,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000201,
                   "max_abs": 1,
-                  "mean_abs": 0.00023,
-                  "psnr_db": 84.51
+                  "mean_abs": 0.0002,
+                  "psnr_db": 85.09
                 }
               },
               "orm": {
                 "generated": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
                   "differing": 0,
                   "max_abs": 0,
                   "mean_abs": 0,
@@ -6672,25 +6807,25 @@
               }
             },
             "generated": {
-              "cold_ms": 6.205,
+              "cold_ms": 6.35,
               "fnv1a64": {
-                "baseColor": "5b1693d6042a8722",
-                "normal": "f00ee2e537163710",
+                "baseColor": "2f3bb9d5848a70c2",
+                "normal": "5e8f10a07f8125b7",
                 "orm": "fb4b1a005ea22325"
               },
-              "gpu_generate_ms": 1.769,
-              "gpu_mips_ms": 0.127,
-              "gpu_ms": 1.989,
-              "gpu_normal_ms": 0.095,
+              "gpu_generate_ms": 1.833,
+              "gpu_mips_ms": 0.13,
+              "gpu_ms": 2.058,
+              "gpu_normal_ms": 0.094,
               "resident_bytes": 67108860,
               "runs": 20,
               "transient_bytes": 16777216,
-              "warm_ms": 5.855
+              "warm_ms": 7.27
             },
             "material": "procedural.stone.rock",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 1.101,
+              "gpu_ms": 1.042,
               "height": 720,
               "width": 1280
             },
@@ -6701,49 +6836,55 @@
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000051,
+                  "alpha_max_abs": 1,
+                  "alpha_mean_abs": 0.00002,
+                  "differing": 0.000013,
                   "max_abs": 1,
-                  "mean_abs": 0.00005,
-                  "psnr_db": 91.04
+                  "mean_abs": 0.00001,
+                  "psnr_db": 97.09
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.000179,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000047,
                   "max_abs": 1,
-                  "mean_abs": 0.00018,
-                  "psnr_db": 85.6
+                  "mean_abs": 0.00005,
+                  "psnr_db": 91.38
                 }
               },
               "orm": {
                 "generated": {
-                  "differing": 0.000003,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000001,
                   "max_abs": 1,
                   "mean_abs": 0,
-                  "psnr_db": 104.08
+                  "psnr_db": 107.09
                 }
               }
             },
             "generated": {
-              "cold_ms": 5.555,
+              "cold_ms": 5.245,
               "fnv1a64": {
-                "baseColor": "a8a14d0523b2ba89",
-                "normal": "d941adef8e758fcb",
-                "orm": "f13ee1a7d84e0ca0"
+                "baseColor": "11a1ac1962c92f42",
+                "normal": "df5fc8dda85f3dac",
+                "orm": "cfff27bb6865b8c3"
               },
-              "gpu_generate_ms": 0.374,
-              "gpu_mips_ms": 0.081,
-              "gpu_ms": 0.483,
-              "gpu_normal_ms": 0.028,
+              "gpu_generate_ms": 0.333,
+              "gpu_mips_ms": 0.078,
+              "gpu_ms": 0.436,
+              "gpu_normal_ms": 0.026,
               "resident_bytes": 16777212,
               "runs": 20,
               "transient_bytes": 4194304,
-              "warm_ms": 4.725
+              "warm_ms": 4.83
             },
             "material": "procedural.stone.cobble",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 0.981,
+              "gpu_ms": 0.843,
               "height": 720,
               "width": 1280
             },
@@ -6754,49 +6895,55 @@
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000054,
+                  "alpha_max_abs": 1,
+                  "alpha_mean_abs": 0.00001,
+                  "differing": 0.000017,
                   "max_abs": 1,
-                  "mean_abs": 0.00005,
-                  "psnr_db": 90.78
+                  "mean_abs": 0.00002,
+                  "psnr_db": 95.93
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.00025,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000084,
                   "max_abs": 1,
-                  "mean_abs": 0.00025,
-                  "psnr_db": 84.15
+                  "mean_abs": 0.00008,
+                  "psnr_db": 88.9
                 }
               },
               "orm": {
                 "generated": {
-                  "differing": 0.000003,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000001,
                   "max_abs": 1,
                   "mean_abs": 0,
-                  "psnr_db": 103.69
+                  "psnr_db": 110.68
                 }
               }
             },
             "generated": {
-              "cold_ms": 6.03,
+              "cold_ms": 6.36,
               "fnv1a64": {
-                "baseColor": "3fc667ada7d565ee",
-                "normal": "3e3ddcbf0463363e",
-                "orm": "0a837c98870e6356"
+                "baseColor": "c04247b74332aa48",
+                "normal": "17cc0748d146902a",
+                "orm": "61803a11b0903e7c"
               },
-              "gpu_generate_ms": 1.465,
-              "gpu_mips_ms": 0.136,
-              "gpu_ms": 1.696,
-              "gpu_normal_ms": 0.094,
+              "gpu_generate_ms": 1.306,
+              "gpu_mips_ms": 0.134,
+              "gpu_ms": 1.528,
+              "gpu_normal_ms": 0.088,
               "resident_bytes": 67108860,
               "runs": 20,
               "transient_bytes": 16777216,
-              "warm_ms": 5.575
+              "warm_ms": 6.07
             },
             "material": "procedural.stone.cobble",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 0.981,
+              "gpu_ms": 0.843,
               "height": 720,
               "width": 1280
             },
@@ -6809,35 +6956,42 @@
       {
         "id": "webgpu-firefox",
         "fallback": false,
-        "load_before": "9.53 8.06 8.69",
+        "load_before": "9.40 6.26 7.92",
+        "timing_contaminated": true,
         "browser": "firefox 159.0",
         "adapter": "",
         "backend": "BrowserWebGpu",
         "device_type": "Other",
         "driver": "",
-        "pipeline_ms": 0.14,
+        "pipeline_ms": 0.22,
         "platform": "webgpu",
         "results": [
           {
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000028,
+                  "alpha_max_abs": 2,
+                  "alpha_mean_abs": 0.00004,
+                  "differing": 0.000021,
                   "max_abs": 1,
-                  "mean_abs": 0.00003,
-                  "psnr_db": 93.71
+                  "mean_abs": 0.00002,
+                  "psnr_db": 94.98
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.000127,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000104,
                   "max_abs": 1,
-                  "mean_abs": 0.00013,
-                  "psnr_db": 87.11
+                  "mean_abs": 0.0001,
+                  "psnr_db": 87.98
                 }
               },
               "orm": {
                 "generated": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
                   "differing": 0,
                   "max_abs": 0,
                   "mean_abs": 0,
@@ -6846,15 +7000,15 @@
               }
             },
             "generated": {
-              "cold_ms": 105.98,
+              "cold_ms": 934.32,
               "fnv1a64": {
-                "baseColor": "17f60d18fe477849",
-                "normal": "4b47afdea6001fd9",
+                "baseColor": "18a60daa96136167",
+                "normal": "4044e7c54cc861c7",
                 "orm": "9f9acc2b7ac22325"
               },
-              "gpu_generate_ms": 0.522,
-              "gpu_mips_ms": 0.085,
-              "gpu_ms": 0.634,
+              "gpu_generate_ms": 0.54,
+              "gpu_mips_ms": 0.086,
+              "gpu_ms": 0.651,
               "gpu_normal_ms": 0.026,
               "resident_bytes": 16777212,
               "runs": 20,
@@ -6864,7 +7018,7 @@
             "material": "procedural.stone.rock",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 10.507,
+              "gpu_ms": 10.661,
               "height": 720,
               "width": 1280
             },
@@ -6875,22 +7029,28 @@
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000026,
+                  "alpha_max_abs": 2,
+                  "alpha_mean_abs": 0.00004,
+                  "differing": 0.000022,
                   "max_abs": 1,
-                  "mean_abs": 0.00003,
-                  "psnr_db": 94.04
+                  "mean_abs": 0.00002,
+                  "psnr_db": 94.75
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.00023,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000201,
                   "max_abs": 1,
-                  "mean_abs": 0.00023,
-                  "psnr_db": 84.51
+                  "mean_abs": 0.0002,
+                  "psnr_db": 85.09
                 }
               },
               "orm": {
                 "generated": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
                   "differing": 0,
                   "max_abs": 0,
                   "mean_abs": 0,
@@ -6899,25 +7059,25 @@
               }
             },
             "generated": {
-              "cold_ms": 100.18,
+              "cold_ms": 100.12,
               "fnv1a64": {
-                "baseColor": "5b1693d6042a8722",
-                "normal": "f00ee2e537163710",
+                "baseColor": "2f3bb9d5848a70c2",
+                "normal": "5e8f10a07f8125b7",
                 "orm": "fb4b1a005ea22325"
               },
-              "gpu_generate_ms": 17.124,
-              "gpu_mips_ms": 1.705,
-              "gpu_ms": 20.161,
-              "gpu_normal_ms": 1.333,
+              "gpu_generate_ms": 17.661,
+              "gpu_mips_ms": 1.87,
+              "gpu_ms": 20.865,
+              "gpu_normal_ms": 1.332,
               "resident_bytes": 67108860,
               "runs": 20,
               "transient_bytes": 16777216,
-              "warm_ms": 100.14
+              "warm_ms": 100.1
             },
             "material": "procedural.stone.rock",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 10.497,
+              "gpu_ms": 10.658,
               "height": 720,
               "width": 1280
             },
@@ -6928,49 +7088,55 @@
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000052,
+                  "alpha_max_abs": 1,
+                  "alpha_mean_abs": 0.00002,
+                  "differing": 0.000013,
                   "max_abs": 1,
-                  "mean_abs": 0.00005,
-                  "psnr_db": 90.96
+                  "mean_abs": 0.00001,
+                  "psnr_db": 97.09
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.000179,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000047,
                   "max_abs": 1,
-                  "mean_abs": 0.00018,
-                  "psnr_db": 85.6
+                  "mean_abs": 0.00005,
+                  "psnr_db": 91.38
                 }
               },
               "orm": {
                 "generated": {
-                  "differing": 0.000003,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000001,
                   "max_abs": 1,
                   "mean_abs": 0,
-                  "psnr_db": 104.08
+                  "psnr_db": 107.09
                 }
               }
             },
             "generated": {
-              "cold_ms": 100.02,
+              "cold_ms": 100.24,
               "fnv1a64": {
-                "baseColor": "9220cd8d5d90b958",
-                "normal": "d941adef8e758fcb",
-                "orm": "f13ee1a7d84e0ca0"
+                "baseColor": "94a63cfd4057810e",
+                "normal": "df5fc8dda85f3dac",
+                "orm": "cfff27bb6865b8c3"
               },
-              "gpu_generate_ms": 4.187,
-              "gpu_mips_ms": 0.851,
-              "gpu_ms": 5.442,
-              "gpu_normal_ms": 0.403,
+              "gpu_generate_ms": 3.995,
+              "gpu_mips_ms": 0.893,
+              "gpu_ms": 5.291,
+              "gpu_normal_ms": 0.404,
               "resident_bytes": 16777212,
               "runs": 20,
               "transient_bytes": 4194304,
-              "warm_ms": 100.1
+              "warm_ms": 100.12
             },
             "material": "procedural.stone.cobble",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 10.72,
+              "gpu_ms": 9.836,
               "height": 720,
               "width": 1280
             },
@@ -6981,40 +7147,46 @@
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000054,
+                  "alpha_max_abs": 1,
+                  "alpha_mean_abs": 0.00001,
+                  "differing": 0.000017,
                   "max_abs": 1,
-                  "mean_abs": 0.00005,
-                  "psnr_db": 90.8
+                  "mean_abs": 0.00002,
+                  "psnr_db": 95.89
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.00025,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000084,
                   "max_abs": 1,
-                  "mean_abs": 0.00025,
-                  "psnr_db": 84.15
+                  "mean_abs": 0.00008,
+                  "psnr_db": 88.9
                 }
               },
               "orm": {
                 "generated": {
-                  "differing": 0.000003,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000001,
                   "max_abs": 1,
                   "mean_abs": 0,
-                  "psnr_db": 103.69
+                  "psnr_db": 110.68
                 }
               }
             },
             "generated": {
-              "cold_ms": 100.14,
+              "cold_ms": 99.94,
               "fnv1a64": {
-                "baseColor": "dce10403a24421dd",
-                "normal": "3e3ddcbf0463363e",
-                "orm": "0a837c98870e6356"
+                "baseColor": "99519ef18469f8c8",
+                "normal": "17cc0748d146902a",
+                "orm": "61803a11b0903e7c"
               },
-              "gpu_generate_ms": 16.516,
-              "gpu_mips_ms": 2.03,
-              "gpu_ms": 19.982,
-              "gpu_normal_ms": 1.435,
+              "gpu_generate_ms": 15.758,
+              "gpu_mips_ms": 2.166,
+              "gpu_ms": 19.357,
+              "gpu_normal_ms": 1.436,
               "resident_bytes": 67108860,
               "runs": 20,
               "transient_bytes": 16777216,
@@ -7023,7 +7195,7 @@
             "material": "procedural.stone.cobble",
             "per_pixel": {
               "evaluations_per_pixel": 3,
-              "gpu_ms": 10.718,
+              "gpu_ms": 9.834,
               "height": 720,
               "width": 1280
             },
@@ -7036,7 +7208,8 @@
       {
         "id": "webgl2-chromium",
         "fallback": true,
-        "load_before": "5.25 7.11 8.31",
+        "load_before": "3.86 5.24 7.48",
+        "timing_contaminated": true,
         "browser": "chromium 159.0.8154.6",
         "platform": "webgl2",
         "adapter": "ANGLE (NVIDIA, Vulkan 1.4.329 (NVIDIA NVIDIA GeForce RTX 3060 Ti (0x00002489)), NVIDIA)",
@@ -7044,16 +7217,16 @@
         "device_type": null,
         "driver": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
         "timestamps": true,
-        "pipeline_ms": 16.835,
+        "pipeline_ms": 22.395,
         "results": [
           {
             "material": "procedural.stone.rock",
             "size": 1024,
             "variant": "1024",
             "generated": {
-              "cold_ms": 6.125,
-              "warm_ms": 2.065,
-              "gpu_ms": 0.509,
+              "cold_ms": 301.2,
+              "warm_ms": 2.325,
+              "gpu_ms": 0.524,
               "gpu_generate_ms": null,
               "gpu_normal_ms": null,
               "gpu_mips_ms": null,
@@ -7061,30 +7234,36 @@
               "resident_bytes": 16777212,
               "transient_bytes": 4194304,
               "fnv1a64": {
-                "baseColor": "17f60d18fe477849",
-                "normal": "4b47afdea6001fd9",
+                "baseColor": "18a60daa96136167",
+                "normal": "4044e7c54cc861c7",
                 "orm": "9f9acc2b7ac22325"
               }
             },
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000028,
+                  "alpha_max_abs": 2,
+                  "alpha_mean_abs": 0.00004,
+                  "differing": 0.000021,
                   "max_abs": 1,
-                  "mean_abs": 0.00003,
-                  "psnr_db": 93.71
+                  "mean_abs": 0.00002,
+                  "psnr_db": 94.98
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.000127,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000104,
                   "max_abs": 1,
-                  "mean_abs": 0.00013,
-                  "psnr_db": 87.11
+                  "mean_abs": 0.0001,
+                  "psnr_db": 87.98
                 }
               },
               "orm": {
                 "generated": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
                   "differing": 0,
                   "max_abs": 0,
                   "mean_abs": 0,
@@ -7096,7 +7275,7 @@
               "width": 1280,
               "height": 720,
               "evaluations_per_pixel": 3,
-              "gpu_ms": 0.93
+              "gpu_ms": 0.98
             }
           },
           {
@@ -7104,9 +7283,9 @@
             "size": 2048,
             "variant": "2048-normal",
             "generated": {
-              "cold_ms": 3.465,
-              "warm_ms": 4.14,
-              "gpu_ms": 1.723,
+              "cold_ms": 3.64,
+              "warm_ms": 4.095,
+              "gpu_ms": 1.752,
               "gpu_generate_ms": null,
               "gpu_normal_ms": null,
               "gpu_mips_ms": null,
@@ -7114,30 +7293,36 @@
               "resident_bytes": 67108860,
               "transient_bytes": 16777216,
               "fnv1a64": {
-                "baseColor": "5b1693d6042a8722",
-                "normal": "f00ee2e537163710",
+                "baseColor": "2f3bb9d5848a70c2",
+                "normal": "5e8f10a07f8125b7",
                 "orm": "fb4b1a005ea22325"
               }
             },
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000026,
+                  "alpha_max_abs": 2,
+                  "alpha_mean_abs": 0.00004,
+                  "differing": 0.000022,
                   "max_abs": 1,
-                  "mean_abs": 0.00003,
-                  "psnr_db": 94.04
+                  "mean_abs": 0.00002,
+                  "psnr_db": 94.75
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.00023,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000201,
                   "max_abs": 1,
-                  "mean_abs": 0.00023,
-                  "psnr_db": 84.51
+                  "mean_abs": 0.0002,
+                  "psnr_db": 85.09
                 }
               },
               "orm": {
                 "generated": {
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
                   "differing": 0,
                   "max_abs": 0,
                   "mean_abs": 0,
@@ -7149,7 +7334,7 @@
               "width": 1280,
               "height": 720,
               "evaluations_per_pixel": 3,
-              "gpu_ms": 0.932
+              "gpu_ms": 0.98
             }
           },
           {
@@ -7157,9 +7342,9 @@
             "size": 1024,
             "variant": "1024",
             "generated": {
-              "cold_ms": 2.98,
-              "warm_ms": 2.7,
-              "gpu_ms": 0.431,
+              "cold_ms": 2.25,
+              "warm_ms": 2.2,
+              "gpu_ms": 0.424,
               "gpu_generate_ms": null,
               "gpu_normal_ms": null,
               "gpu_mips_ms": null,
@@ -7167,34 +7352,40 @@
               "resident_bytes": 16777212,
               "transient_bytes": 4194304,
               "fnv1a64": {
-                "baseColor": "a8a14d0523b2ba89",
-                "normal": "d9d19575c50ae86d",
-                "orm": "f13ee1a7d84e0ca0"
+                "baseColor": "11a1ac1962c92f42",
+                "normal": "0002a36efd070150",
+                "orm": "cfff27bb6865b8c3"
               }
             },
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000051,
+                  "alpha_max_abs": 1,
+                  "alpha_mean_abs": 0.00002,
+                  "differing": 0.000013,
                   "max_abs": 1,
-                  "mean_abs": 0.00005,
-                  "psnr_db": 91.04
+                  "mean_abs": 0.00001,
+                  "psnr_db": 97.09
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.000179,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000047,
                   "max_abs": 1,
-                  "mean_abs": 0.00018,
-                  "psnr_db": 85.61
+                  "mean_abs": 0.00005,
+                  "psnr_db": 91.43
                 }
               },
               "orm": {
                 "generated": {
-                  "differing": 0.000003,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000001,
                   "max_abs": 1,
                   "mean_abs": 0,
-                  "psnr_db": 104.08
+                  "psnr_db": 107.09
                 }
               }
             },
@@ -7202,7 +7393,7 @@
               "width": 1280,
               "height": 720,
               "evaluations_per_pixel": 3,
-              "gpu_ms": 0.853
+              "gpu_ms": 0.813
             }
           },
           {
@@ -7210,9 +7401,9 @@
             "size": 2048,
             "variant": "2048-normal",
             "generated": {
-              "cold_ms": 3.17,
-              "warm_ms": 3.815,
-              "gpu_ms": 1.432,
+              "cold_ms": 2.93,
+              "warm_ms": 3.71,
+              "gpu_ms": 1.398,
               "gpu_generate_ms": null,
               "gpu_normal_ms": null,
               "gpu_mips_ms": null,
@@ -7220,34 +7411,40 @@
               "resident_bytes": 67108860,
               "transient_bytes": 16777216,
               "fnv1a64": {
-                "baseColor": "68088cb8c15f1bb5",
-                "normal": "7b230344c6324aab",
-                "orm": "0a837c98870e6356"
+                "baseColor": "c04247b74332aa48",
+                "normal": "9f331afbb7ba41bf",
+                "orm": "61803a11b0903e7c"
               }
             },
             "equivalence": {
               "baseColor": {
                 "generated": {
-                  "differing": 0.000054,
+                  "alpha_max_abs": 1,
+                  "alpha_mean_abs": 0.00001,
+                  "differing": 0.000017,
                   "max_abs": 1,
-                  "mean_abs": 0.00005,
-                  "psnr_db": 90.77
+                  "mean_abs": 0.00002,
+                  "psnr_db": 95.93
                 }
               },
               "normal": {
                 "generated": {
-                  "differing": 0.000249,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000083,
                   "max_abs": 1,
-                  "mean_abs": 0.00025,
-                  "psnr_db": 84.16
+                  "mean_abs": 0.00008,
+                  "psnr_db": 88.95
                 }
               },
               "orm": {
                 "generated": {
-                  "differing": 0.000003,
+                  "alpha_max_abs": 0,
+                  "alpha_mean_abs": 0,
+                  "differing": 0.000001,
                   "max_abs": 1,
                   "mean_abs": 0,
-                  "psnr_db": 103.69
+                  "psnr_db": 110.68
                 }
               }
             },
@@ -7255,7 +7452,7 @@
               "width": 1280,
               "height": 720,
               "evaluations_per_pixel": 3,
-              "gpu_ms": 0.854
+              "gpu_ms": 0.813
             }
           }
         ]
@@ -7266,12 +7463,11 @@
       "verdict": "keep-prebuilt-ktx2",
       "summary": "Keep shipping asset-tooling's prebuilt KTX2 maps; do not adopt GPU-side generation or per-pixel evaluation of procedural materials now.",
       "reasons": [
-        "Generation is fast but saves little that matters: on the RTX 3060 Ti a 2048 px material generates in about 2 ms of GPU time against about 0.1 s to transcode its KTX2 maps on the CPU, yet the KTX2 path loads once per material and its transcode can run off the main thread.",
-        "Residency is worse: the GPU writes uncompressed RGBA8 (4 bytes a texel) where the KTX2 path uploads BC7 (1 byte a texel), and getting back to BC7 would need a GPU BC7 encoder, another implementation to own.",
-        "The download saving is real (a few hundred bytes of parameters against 1–4 MiB of KTX2 per material), but the kit's whole default variant is 7.7 MiB and is not the bottleneck any consumer has reported.",
-        "Per-pixel evaluation is the expensive form: about 1.1 ms a 1280 x 720 layer for the stone function with its normal, against about 0.12 ms for the whole lit opaque pass sampling the baked maps, and it would need its own filtering against aliasing in the distance.",
-        "Determinism does not survive the GPU: the port's maps differ from asset-tooling's canonical bytes by one step in a few texels on every backend, and from one backend to another (Chromium's Tint against wgpu's naga, lavapipe against NVIDIA), so the descriptor's canonical SHA-256 pins, which the kit and its consumers rely on, cannot hold for GPU-generated maps.",
-        "A second implementation of the generator (WGSL, plus naga's GLSL for WebGL 2) must track every kernel change in asset-tooling's TypeScript, whose contract is bit-identical output in Bun and the browser; the stone family alone is close to 300 lines of WGSL (port.wgsl_lines), and every kernel change or generator version bump would have to be made in both."
+        "Prebuilt maps load once per material, and consumers can transcode them off the main thread. The recorded generation, transcode and upload times quantify that trade-off for each size and backend.",
+        "GPU generation uses RGBA8 at four bytes per texel. The KTX2 path can keep BC7 at one byte per texel. A GPU BC7 encoder would add another implementation to maintain.",
+        "A few hundred bytes of generator parameters save a KTX2 download, while evaluating the stone function and its normal per screen pixel adds work on every frame.",
+        "GPU-generated maps differ from the canonical CPU bytes on the tested adapters. The per-map equivalence results and hashes record the differences.",
+        "The WGSL implementation and its translated WebGL shader must track the asset-tooling generator and its height packing across kit revisions."
       ],
       "revisit_when": [
         "A consumer needs materials whose parameters change at run time (per-instance wear, seeded variety without new downloads) or a download budget the KTX2 kit cannot meet.",

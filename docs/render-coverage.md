@@ -309,8 +309,10 @@ back from the GPU and checks RGBA at selected interior and tile-edge texels agai
 reference. `stone-worley` instruments the WGSL hash used by the production cellular noise
 function. A single three-lane hash supplies the displacement and cell value for each of
 nine neighbours. At 1, 16 and 256 input texels the GPU counted 9, 144 and 2,304 hashes.
-Replaying the evidence with an extra hash per texel failed the nine-hash budget at all three
-sizes. Full-image equivalence and release timings are in the [material benchmark](material-bench.md).
+The same invocations took 2, 32 and 512 square roots, one for each of the two nearest
+cells per texel. Replaying the evidence with a tenth hash or nine roots per texel failed
+the respective budget at all three sizes. The 2048 px cobble fixture also checks the height
+and normals at a cell boundary where rounding previously changed the selected cell. Full-image equivalence and release timings are in the [material benchmark](material-bench.md).
 
 ## Release measurements
 
