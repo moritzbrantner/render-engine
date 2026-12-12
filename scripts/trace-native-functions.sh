@@ -29,7 +29,7 @@ cargo build --workspace --locked \
     --example first_draws --example mesh_upload --example emitter_cost --example grass_field \
     --example impostor_rays --example kit_species --example parallax --example shooter_frame \
     --example foliage --example virtual_geometry --example budget_frame --example calibrate \
-    --example surface_detail --example retained_instances
+    --example surface_detail --example retained_instances --example water --example scale_frame
 
 trace() {
     local label=$1 example=$2
@@ -47,13 +47,19 @@ trace() {
 trace first_draws first_draws --mode warm-up --frames 45 --aa taa
 trace mesh_upload mesh_upload
 trace saturated emitter_cost --saturated
+trace particle_feed emitter_cost --feed
+trace particle_allocation emitter_cost --allocate
 trace scatter grass_field --scatter-prepare
 trace impostor impostor_rays
 trace kit_species kit_species kits/tests/fixtures/kit
 trace parallax parallax --quality medium --case relief_offset
 trace shooter_bloom shooter_frame tests/fixtures/shooter/tick1422.json --bloom --time
+trace shooter_ssao shooter_frame tests/fixtures/shooter/tick1422.json --ssao --time
+trace water water --time-hidden
+trace scale scale_frame --quality medium --render-scale 0.75
 trace grass_field grass_field --time --clouds
 trace fog foliage --quality high --shafts
+trace fog_rays foliage --fog-rays
 trace geometry virtual_geometry --levels 3
 trace budget budget_frame --quality high
 trace calibration calibrate --recalibrate --quick --allow-gpu-culling --allow-gpu-cut --profile "$out/calibration.txt"
