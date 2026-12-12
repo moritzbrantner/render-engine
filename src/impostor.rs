@@ -6,7 +6,7 @@
 //! The atlas holds `frames × frames` orthographic views of the piece, each a square frame over
 //! its bounding sphere: frame (col, row), row 0 at the top, looks along the direction
 //! [`OctahedralImpostor::frame_direction`] gives (towards the viewer), its right
-//! `normalize(+Y × view)` and its up `view × right`. Three maps: the albedo with the coverage in
+//! `normalize(+Y × view)` (+X at a pole) and its up `view × right`. Three maps: the albedo with the coverage in
 //! alpha (`base_color_texture`), the normal in the piece's own frame with the depth in alpha
 //! (`normal_map_texture`: `0.5 + dot(p − centre, view) / (2 · radius)`, 1 nearest the viewer) and
 //! the translucency in red with the roughness in green (`metallic_roughness_texture`).
@@ -138,7 +138,13 @@ impl OctahedralImpostor {
 
     /// A frame's right and up axes (mesh frame) for its direction `view`.
     pub fn frame_axes(view: Vec3) -> (Vec3, Vec3) {
-        let right = Vec3::Y.cross(view).normalize();
+        let horizontal = Vec3::Y.cross(view);
+        // The baker fixes the right axis to +X when the view is vertical.
+        let right = if horizontal.length_squared() < 1e-18 {
+            Vec3::X
+        } else {
+            horizontal.normalize()
+        };
         (right, view.cross(right))
     }
 
@@ -147,15 +153,22 @@ impl OctahedralImpostor {
     /// texels per frame) inside the frame.
     pub fn frame_uv(&self, frame: UVec2, point: Vec3, texels: f32) -> Vec2 {
         let view = self.frame_direction(frame);
+        self.frame_projection(frame, view, texels)(point)
+    }
+
+    #[inline]
+    fn frame_projection(&self, frame: UVec2, view: Vec3, texels: f32) -> impl Fn(Vec3) -> Vec2 {
         let (right, up) = Self::frame_axes(view);
-        let q = point - self.center;
         let inset = 0.5 / texels.max(1.0);
-        let st = Vec2::new(
-            0.5 + q.dot(right) / (2.0 * self.radius),
-            0.5 - q.dot(up) / (2.0 * self.radius),
-        )
-        .clamp(Vec2::splat(inset), Vec2::splat(1.0 - inset));
-        (frame.as_vec2() + st) / self.frames as f32
+        move |point| {
+            let q = point - self.center;
+            let st = Vec2::new(
+                0.5 + q.dot(right) / (2.0 * self.radius),
+                0.5 - q.dot(up) / (2.0 * self.radius),
+            )
+            .clamp(Vec2::splat(inset), Vec2::splat(1.0 - inset));
+            (frame.as_vec2() + st) / self.frames as f32
+        }
     }
 
     /// The distance (m) along frame `view`'s direction from the centre that a depth-map value
@@ -167,9 +180,15 @@ impl OctahedralImpostor {
     /// Where the ray from `origin` along `ray` (mesh frame) meets the plane `offset` metres from
     /// the centre towards frame direction `view`.
     pub fn ray_hit(&self, origin: Vec3, ray: Vec3, view: Vec3, offset: f32) -> Vec3 {
+        self.plane_intersection(origin, ray, view)(offset)
+    }
+
+    #[inline]
+    fn plane_intersection(&self, origin: Vec3, ray: Vec3, view: Vec3) -> impl Fn(f32) -> Vec3 {
         let denom = ray.dot(view);
         let denom = if denom.abs() < 1e-4 { -1e-4 } else { denom };
-        origin + ray * ((offset - (origin - self.center).dot(view)) / denom)
+        let plane = (origin - self.center).dot(view);
+        move |offset| origin + ray * ((offset - plane) / denom)
     }
 
     /// Frame `frame`'s texture coordinates on the ray from `origin` along `ray` (mesh frame),
@@ -185,10 +204,12 @@ impl OctahedralImpostor {
         depth: impl Fn(Vec2) -> f32,
     ) -> Vec2 {
         let view = self.frame_direction(frame);
-        let mut uv = self.frame_uv(frame, self.ray_hit(origin, ray, view, 0.0), texels);
+        let project = self.frame_projection(frame, view, texels);
+        let hit = self.plane_intersection(origin, ray, view);
+        let mut uv = project(hit(0.0));
         for _ in 0..steps {
             let offset = self.depth_offset(depth(uv));
-            uv = self.frame_uv(frame, self.ray_hit(origin, ray, view, offset), texels);
+            uv = project(hit(offset));
         }
         uv
     }
@@ -234,7 +255,7 @@ mod tests {
     #[test]
     fn every_frame_lies_at_its_own_place_on_the_grid() {
         for layout in [ImpostorLayout::HemiOctahedral, ImpostorLayout::Octahedral] {
-            for frames in [4, 8, 16] {
+            for frames in [4, 5, 8, 15, 16, 31, 32] {
                 let a = atlas(layout, frames);
                 for col in 0..frames {
                     for row in 0..frames {
@@ -287,6 +308,49 @@ mod tests {
         let below = Vec3::new(0.6, -0.5, 0.3).normalize();
         let level = Vec3::new(0.6, 0.0, 0.3).normalize();
         assert!((a.grid(below) - a.grid(level)).length() < 1e-5);
+    }
+
+    #[test]
+    fn odd_atlas_centres_use_the_bakers_polar_axes() {
+        for layout in [ImpostorLayout::HemiOctahedral, ImpostorLayout::Octahedral] {
+            let a = OctahedralImpostor::new(layout, 5, Vec3::ZERO, 2.0);
+            let f = UVec2::splat(2);
+            let view = a.frame_direction(f);
+            assert_eq!(view, Vec3::Y);
+            assert_eq!(OctahedralImpostor::frame_axes(view), (Vec3::X, Vec3::NEG_Z));
+            assert_eq!(
+                a.frame_uv(f, Vec3::new(1.0, 0.0, 1.0), 32.0),
+                Vec2::splat(0.55)
+            );
+        }
+    }
+
+    #[test]
+    fn each_polar_refinement_reads_the_last_hits_uv() {
+        let mut a = OctahedralImpostor::new(ImpostorLayout::Octahedral, 5, Vec3::ZERO, 2.0);
+        a.depth_range = Vec2::new(-0.25, 0.75);
+        // From (1,3,1) the ray reaches y=h at x=1-0.2(3-h), z=1+0.1(3-h).
+        let uv_at = |h: f32| {
+            (Vec2::splat(2.5) + Vec2::new(1.0 - 0.2 * (3.0 - h), 1.0 + 0.1 * (3.0 - h)) / 4.0) / 5.0
+        };
+        let h = std::cell::Cell::new(0.0);
+        let reads = std::cell::Cell::new(0);
+        let uv = a.parallax_uv(
+            UVec2::splat(2),
+            Vec3::new(1.0, 3.0, 1.0),
+            Vec3::new(-0.2, -1.0, 0.1).normalize(),
+            32.0,
+            4,
+            |uv| {
+                assert!((uv - uv_at(h.get())).abs().max_element() < 1e-6);
+                reads.set(reads.get() + 1);
+                let depth = uv.x * uv.y;
+                h.set(-0.25 + depth);
+                depth
+            },
+        );
+        assert_eq!(reads.get(), 4);
+        assert!((uv - uv_at(h.get())).abs().max_element() < 1e-6);
     }
 
     #[test]

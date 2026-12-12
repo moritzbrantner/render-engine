@@ -60,6 +60,18 @@ lit, masked depth, SSAO prepass and shadow entry points, and `cargo run --releas
 oracle/Cargo.toml -- --no-timing --no-three` writes every deterministic engine image of the oracle
 byte for byte as `main` does (64 of 74; the 10 particle captures differ run to run on `main` too).
 
+An odd grid has a centre frame looking straight up. Its right axis is +X and its up axis
+is −Z, following the baker. The colour and shadow passes use that basis. Tests compare
+both silhouettes with the original ellipsoid and check off-centre UVs against the bake.
+
+The Rust and JavaScript parallax references prepare the frame once per ray and read depth
+once per refinement. The `impostor-parallax-js` work check counts both across 4, 15 and
+32 frames per side and 0, 2, 16 and 32 refinements. Run
+`cargo run --release --example impostor_rays` and, after `bun run build`,
+`node scripts/bench-impostor-rays.mjs` to time the two references on 4,096 rays.
+To time a lit card and its shadow on the GPU, build the release impostor test first, then run
+`bash scripts/gpu-timing.sh run -- cargo test --release --test impostor time_impostor_frame -- --ignored --nocapture`.
+
 ## How close to full detail
 
 ### At the kits' switch (`kit_review`)
