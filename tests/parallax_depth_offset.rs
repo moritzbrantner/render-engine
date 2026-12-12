@@ -9,6 +9,11 @@
 //! variant (main pass, SSAO prepass, water reflections) compiles. The CPU reference's hit depth
 //! is the field's.
 
+#[path = "work/evidence.rs"]
+mod evidence;
+#[path = "work/fragment_queries.rs"]
+mod fragment_queries;
+
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
     headless::Headless,
@@ -247,6 +252,146 @@ fn temporal_anti_aliasing_and_ssao_keep_the_offset() {
         .expect("SSAO");
     assert_lowered(&mut s, &mut ssao, unlit(RED), "SSAO");
     assert_lowered(&mut s, &mut ssao, masked, "SSAO, masked");
+}
+
+fn covered_ground(s: &mut Setup, alpha: f32, offset: bool, field: TextureId) -> MaterialId {
+    s.world.add_material(&StandardMaterial {
+        base_color: RED.extend(alpha),
+        alpha_mode: AlphaMode::AlphaToCoverage,
+        depth_map: Some(field),
+        parallax_depth_offset: offset,
+        parallax_depth_scale: DEPTH_SCALE,
+        ..unlit(RED)
+    })
+}
+
+fn multisampled_taa(s: &Setup, size: u32) -> Viewport {
+    let renderer = s.gpu.renderer();
+    let mut viewport = Viewport::new(renderer, size, size);
+    viewport.set_msaa(renderer, Msaa::Sample4);
+    viewport.set_temporal_anti_aliasing(renderer, Some(TemporalAntiAliasing::DEFAULT));
+    viewport
+}
+
+#[test]
+fn multisampled_motion_preserves_coverage_and_displaced_depth() {
+    let mut s = setup();
+    let mut view = multisampled_taa(&s, SIZE);
+    let field = s
+        .world
+        .add_texture(&texture(4, |_, _| [128, 128, 128, 255]));
+    let lowered = 128.0 / 255.0 * DEPTH_SCALE * METRES_PER_UV;
+    let mut centre = |alpha, offset, below: f32| {
+        let material = covered_ground(&mut s, alpha, offset, field);
+        view.reset_temporal_history();
+        let image = render(
+            &s,
+            &mut view,
+            &[
+                instance(s.ground, material, 0.0),
+                instance(s.quad, s.green, -below),
+            ],
+        );
+        let start = 4 * (SIZE as usize / 2 * SIZE as usize + SIZE as usize / 2);
+        [u16::from(image[start]), u16::from(image[start + 1])]
+    };
+
+    let under = 1.05 * lowered;
+    let clear = centre(0.0, true, under);
+    let covered = centre(1.0, true, under);
+    let edge = centre(0.5, true, under);
+    assert!(clear[1] > clear[0] + 60 && covered[0] > covered[1] + 60);
+    assert!(
+        edge[0] > clear[0] + 10 && edge[0] + 10 < covered[0],
+        "red {edge:?}, {clear:?}, {covered:?}"
+    );
+    assert!(
+        edge[1] > covered[1] + 10 && edge[1] + 10 < clear[1],
+        "green {edge:?}, {clear:?}, {covered:?}"
+    );
+    // Raise the green quad just above the displaced surface, still below the mesh.
+    let above = 0.95 * lowered;
+    assert_eq!(centre(0.5, true, above), clear);
+    assert_eq!(centre(0.5, false, above), edge);
+}
+
+#[test]
+fn covered_depth_offset_fragment_work_follows_the_viewport_area() {
+    let mut s = setup();
+    if !s
+        .gpu
+        .device
+        .features()
+        .contains(wgpu::Features::PIPELINE_STATISTICS_QUERY)
+    {
+        return;
+    }
+    let field = s
+        .world
+        .add_texture(&texture(4, |_, _| [128, 128, 128, 255]));
+    let flat = covered_ground(&mut s, 0.5, false, field);
+    let offset = covered_ground(&mut s, 0.5, true, field);
+    let queries = fragment_queries::FragmentQueries::new(&s.gpu);
+    for size in [64, 128, 256] {
+        let mut view = multisampled_taa(&s, size);
+        view.set_fragment_statistics(Some(queries.set.clone()));
+        let mut measure = |material| {
+            s.gpu
+                .render(
+                    &mut view,
+                    &s.world,
+                    &scene(),
+                    &[instance(s.ground, material, 0.0)],
+                )
+                .unwrap();
+            queries.counts(&s.gpu)
+        };
+        let [_, _, flat_depth] = measure(flat);
+        let [shaded, blended, offset_depth] = measure(offset);
+        assert!(flat_depth > 0 && shaded > 0);
+        assert_eq!([blended, offset_depth], [0, 0]);
+        evidence::record(
+            "temporal-covered-depth",
+            serde_json::json!({ "pixels": size * size }),
+            serde_json::json!({ "shaded": shaded, "depth_prepass": offset_depth }),
+        );
+    }
+}
+
+#[test]
+#[ignore = "release GPU timing under scripts/gpu-timing.sh"]
+fn time_multisampled_motion_depth_offset() {
+    let mut s = setup();
+    let field = s
+        .world
+        .add_texture(&texture(4, |_, _| [128, 128, 128, 255]));
+    let scene = scene();
+    for size in [64, 128, 256] {
+        let mut view = multisampled_taa(&s, size);
+        for offset in [false, true] {
+            let material = covered_ground(&mut s, 0.5, offset, field);
+            let instances = [
+                instance(s.ground, material, 0.0),
+                instance(s.quad, s.green, -0.22),
+            ];
+            let times = s
+                .gpu
+                .gpu_frame_times(&mut view, &mut s.world, &scene, &instances, 101, None)
+                .unwrap();
+            let labels = view.pass_labels();
+            let opaque = labels
+                .iter()
+                .position(|label| *label == "lit opaque")
+                .unwrap();
+            let mut samples: Vec<_> = times.passes.iter().map(|frame| frame[opaque]).collect();
+            samples.sort_by(f64::total_cmp);
+            eprintln!(
+                "{size} px, offset {offset}, median opaque pass {:.4} ms on {}",
+                samples[samples.len() / 2],
+                s.gpu.adapter.name
+            );
+        }
+    }
 }
 
 #[test]

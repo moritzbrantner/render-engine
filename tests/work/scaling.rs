@@ -474,23 +474,7 @@ fn fragment_statistics_separate_masked_and_blended_draws() {
         material: blended,
         ..f.at(0, glam::Vec3::NEG_Z * 2.0)
     };
-    let queries = f.gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
-        label: None,
-        ty: wgpu::QueryType::PipelineStatistics(
-            wgpu::PipelineStatisticsTypes::FRAGMENT_SHADER_INVOCATIONS,
-        ),
-        count: 3,
-    });
-    let buffer = |usage| {
-        f.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: 24,
-            usage,
-            mapped_at_creation: false,
-        })
-    };
-    let resolve = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
-    let read = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+    let queries = super::fragment_queries::FragmentQueries::new(&f.gpu);
     for split in [false, true] {
         let mut s = scene(Lights::None);
         if split {
@@ -513,22 +497,10 @@ fn fragment_statistics_separate_masked_and_blended_draws() {
             instances.push(back);
             v.set_fragment_statistics(None);
             let plain = f.gpu.render(&mut v, &f.world, &s, &instances).unwrap();
-            v.set_fragment_statistics(Some(queries.clone()));
+            v.set_fragment_statistics(Some(queries.set.clone()));
             let observed = f.gpu.render(&mut v, &f.world, &s, &instances).unwrap();
             assert_eq!(plain.rgba, observed.rgba);
-            let mut encoder = f.gpu.device.create_command_encoder(&Default::default());
-            encoder.resolve_query_set(&queries, 0..3, &resolve, 0);
-            encoder.copy_buffer_to_buffer(&resolve, 0, &read, 0, 24);
-            f.gpu.queue.submit([encoder.finish()]);
-            read.slice(..)
-                .map_async(wgpu::MapMode::Read, |r| r.unwrap());
-            f.gpu
-                .device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .unwrap();
-            let counts: [u64; 3] =
-                bytemuck::pod_read_unaligned(&read.slice(..).get_mapped_range().unwrap());
-            read.unmap();
+            let counts = queries.counts(&f.gpu);
             let [opaque, alpha, depth] = counts;
             assert!(
                 opaque > 0 && alpha > 0 && depth > 0,
