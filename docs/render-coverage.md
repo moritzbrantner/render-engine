@@ -7,7 +7,7 @@ workload that exercises each stage through the public renderer or kit reader.
 
 | Render stage | Correctness evidence | Benchmark and scaling evidence |
 | --- | --- | --- |
-| Mesh, texture, material and skin uploads, pool growth and binding lifetime | `tests/texture_ownership.rs`, `compact_vertices.rs`, `anisotropy.rs`, `work.rs`, mesh and pool unit tests | `examples/mesh_upload.rs`, material benchmark, `mesh-upload-preparation`, `edit-resources` and `stream-resources` |
+| Mesh, texture, material and skin uploads, pool growth and binding lifetime | `tests/texture_ownership.rs`, `compact_vertices.rs`, `anisotropy.rs`, `work.rs`, mesh and pool unit tests | `examples/mesh_upload.rs`, material benchmark, `mesh-upload-preparation`, `edit-resources`, `stream-resources`, `texture-upload` and `texture-region` |
 | Listed and retained preparation, grid maintenance, bounds, cascade fitting, draw grouping and encoding | `tests/work.rs`, `retained_instances.rs`, `shadow_controls.rs`, `renderer::projection`, `renderer::encode` | `examples/retained_instances.rs`, `scale_frame.rs`, `listed-sparse`, `listed-dense`, `retained-edit`, `retained-idle`, `encode-plain` and `encode-skinned` |
 | CPU and GPU culling, cluster hierarchies, LOD cuts and compact geometry | `tests/gpu_culling.rs`, `virtual_geometry.rs`, `compact_vertices.rs`, GPU/CPU cut and image comparisons | `scripts/bench-gpu-driven.sh`, `examples/virtual_geometry.rs`, `terrain_lod.rs`, `indirect-cull` with independently varied instances and views, and `grid-root-storage` for streamed terrain |
 | Local lights, shadow maps, sky LUTs, environment and PBR | `tests/clustered_lighting.rs`, `shadow_controls.rs`, `shooter_frame.rs`, sky unit tests and Bevy scenarios | `scripts/bench-forward-plus.sh`, oracle GPU timestamps, `examples/shooter_frame`, `cluster-lights` for CPU cluster assignment and per-fragment light visits |
@@ -156,6 +156,23 @@ work proportional to the queue length.
 Run `cargo run --release --example retained_instances` and
 `cargo run --release --example emitter_cost -- --saturated` to repeat the workloads. The corresponding Bevy/Hanabi oracle workloads
 are `many_instances`, `particles_fountain` and `particles_100k`.
+
+### Material texture uploads and region updates
+
+`texture-region` writes 1, 16 and 64 RGBA8 texels on already bound atlases from
+64×64 to 1,024×1,024. The writes transfer 4, 64 and 256 bytes respectively and
+reuse the texture and material. A separate GPU test samples a two-row BC1 patch,
+its untouched neighbor and four lower mips, including the 1×1 mip.
+
+`texture-upload` measures caller-thread Rust heap allocation above a direct wgpu
+upload of the same pixels. The extra allocation has a 16 KiB budget at every tested
+size for both one and four mips. To time creation and atlas edits,
+run `cargo test --release --test work textures::time_texture_uploads -- --ignored --nocapture`
+under the GPU timing lease. The benchmark excludes input generation, submission and
+the GPU wait. At 2,048×2,048 with twelve mips, initial uploads took 2.85–2.94 ms on
+`a685ee5` and 1.39–1.47 ms with direct per-mip writes. Median Rust allocations per
+upload totaled 22,379,664 and 10,044 bytes respectively. Each time range covers
+three alternating release runs on an RTX 3060 Ti shared with GNOME Control Center.
 
 ### Dynamic resolution decisions
 

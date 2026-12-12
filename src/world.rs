@@ -24,7 +24,6 @@ use crate::{
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use std::{collections::VecDeque, sync::Arc};
-use wgpu::util::DeviceExt;
 
 /// A slot of a [`World`]'s storage and the generation that filled it: what every handle holds
 /// (#397). Removing an item frees its slot for the next one, which gets the next generation, so
@@ -926,7 +925,7 @@ impl World {
         let device = renderer.device().clone();
         let queue = renderer.queue().clone();
         let particle_layout = renderer.particle_texture_layout().clone();
-        let white = upload_texture(
+        let (white, _) = upload_texture(
             &device,
             &queue,
             &particle_layout,
@@ -1431,10 +1430,8 @@ impl World {
 
     /// Uploads a texture with all its mip levels.
     pub fn add_texture(&mut self, texture: &TextureData) -> TextureId {
-        self.work.texture_uploads += 1;
-        self.work.upload_bytes += texture.levels.iter().map(|l| l.len() as u64).sum::<u64>();
         let serial = self.next_tick();
-        let gpu = upload_texture(
+        let (gpu, bytes) = upload_texture(
             &self.device,
             &self.queue,
             &self.particle_layout,
@@ -1442,6 +1439,8 @@ impl World {
             self.texture_anisotropy,
             serial,
         );
+        self.work.texture_uploads += 1;
+        self.work.upload_bytes += bytes;
         let id = TextureId(self.textures.insert(gpu));
         self.textures.get_mut(id.0).expect("just added").bound.id = Some(id);
         id
@@ -1521,12 +1520,13 @@ impl World {
     /// Overwrites a `size` (width, height) region of `texture`'s level 0 at `origin` (texels from
     /// its top-left corner) with `pixels`, tightly packed rows in the texture's format: a glyph
     /// added to a text atlas or an icon swapped in place, with no new GPU objects. Lower mip
-    /// levels are left as they were.
+    /// levels are left as they were. Compressed updates use whole format blocks and tightly
+    /// packed block rows.
     ///
     /// # Panics
     ///
     /// If `texture` was removed, the region does not fit the texture, or `pixels` is not exactly
-    /// the region's size.
+    /// the region's size, or a nonempty compressed region is misaligned.
     pub fn write_texture(
         &mut self,
         texture: TextureId,
@@ -1538,48 +1538,31 @@ impl World {
             .textures
             .get(texture.0)
             .expect("write to a removed texture");
-        let format = gpu.bound.image.texture.format();
-        let block = format
-            .block_copy_size(None)
-            .expect("a texture format with a copy size");
-        let extent = gpu.bound.image.texture.size();
+        let texture = &gpu.bound.image.texture;
+        let extent = texture.size();
         assert!(
-            origin.0 + size.0 <= extent.width && origin.1 + size.1 <= extent.height,
+            u64::from(origin.0) + u64::from(size.0) <= u64::from(extent.width)
+                && u64::from(origin.1) + u64::from(size.1) <= u64::from(extent.height),
             "texture region {origin:?}+{size:?} outside {}×{}",
             extent.width,
             extent.height
         );
-        assert_eq!(
-            pixels.len() as u64,
-            u64::from(size.0) * u64::from(size.1) * u64::from(block),
-            "pixels for a {size:?} region of {format:?}"
-        );
-        if size.0 == 0 || size.1 == 0 {
-            return;
-        }
-        self.work.upload_bytes += pixels.len() as u64;
-        self.queue.write_texture(
+        self.work.upload_bytes += write_texture_blocks(
+            &self.queue,
             wgpu::TexelCopyTextureInfo {
-                texture: &gpu.bound.image.texture,
-                mip_level: 0,
                 origin: wgpu::Origin3d {
                     x: origin.0,
                     y: origin.1,
                     z: 0,
                 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size.0 * block),
-                rows_per_image: Some(size.1),
+                ..texture.as_image_copy()
             },
             wgpu::Extent3d {
                 width: size.0,
                 height: size.1,
                 depth_or_array_layers: 1,
             },
+            pixels,
         );
     }
 
@@ -2411,6 +2394,50 @@ impl World {
     }
 }
 
+/// Writes tightly packed block rows of one material mip or subregion.
+fn write_texture_blocks(
+    queue: &wgpu::Queue,
+    dest: wgpu::TexelCopyTextureInfo<'_>,
+    extent: wgpu::Extent3d,
+    pixels: &[u8],
+) -> u64 {
+    if extent.width == 0 || extent.height == 0 {
+        assert!(pixels.is_empty(), "pixels for an empty texture region");
+        return 0;
+    }
+    let format = dest.texture.format();
+    let (bw, bh) = format.block_dimensions();
+    assert!(
+        dest.origin.x.is_multiple_of(bw)
+            && dest.origin.y.is_multiple_of(bh)
+            && extent.width.is_multiple_of(bw)
+            && extent.height.is_multiple_of(bh),
+        "texture region must be aligned to {bw}×{bh} blocks of {format:?}"
+    );
+    let block_bytes = format
+        .block_copy_size(None)
+        .expect("a texture format with a copy size");
+    let row_bytes = (extent.width / bw) * block_bytes;
+    let rows = extent.height / bh;
+    let bytes = u64::from(row_bytes) * u64::from(rows);
+    assert_eq!(
+        pixels.len() as u64,
+        bytes,
+        "pixels for {extent:?} of {format:?}"
+    );
+    queue.write_texture(
+        dest,
+        pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(row_bytes),
+            rows_per_image: Some(rows),
+        },
+        extent,
+    );
+    bytes
+}
+
 fn upload_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -2418,31 +2445,45 @@ fn upload_texture(
     t: &TextureData,
     level: u16,
     serial: u64,
-) -> GpuTexture {
-    let texture = device.create_texture_with_data(
-        queue,
-        &wgpu::TextureDescriptor {
-            label: Some("material texture"),
-            size: wgpu::Extent3d {
-                width: t.width,
-                height: t.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: t.levels.len() as u32,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: t.format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
+) -> (GpuTexture, u64) {
+    let descriptor = wgpu::TextureDescriptor {
+        label: Some("material texture"),
+        size: wgpu::Extent3d {
+            width: t.width,
+            height: t.height,
+            depth_or_array_layers: 1,
         },
-        wgpu::util::TextureDataOrder::MipMajor,
-        &t.levels.concat(),
-    );
+        mip_level_count: t.levels.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: t.format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    };
+    let texture = device.create_texture(&descriptor);
+    let mut bytes = 0;
+    for (mip, pixels) in t.levels.iter().enumerate() {
+        let mip_level = mip as u32;
+        // The last compressed mips still occupy at least one full block.
+        let extent = descriptor
+            .size
+            .mip_level_size(mip_level, descriptor.dimension)
+            .physical_size(t.format);
+        bytes += write_texture_blocks(
+            queue,
+            wgpu::TexelCopyTextureInfo {
+                mip_level,
+                ..texture.as_image_copy()
+            },
+            extent,
+            pixels,
+        );
+    }
     let view = texture.create_view(&Default::default());
     let anisotropy = t.sampler.anisotropy(level);
     let sampler = device.create_sampler(&t.sampler.descriptor(level));
     let particle = particle_group(device, particle_layout, &view, &sampler);
-    GpuTexture {
+    let gpu = GpuTexture {
         bound: BoundTexture {
             id: None,
             image: Arc::new(TextureImage {
@@ -2455,7 +2496,8 @@ fn upload_texture(
             sampler,
         },
         particle,
-    }
+    };
+    (gpu, bytes)
 }
 
 /// A texture's bind group for the particle pass and the overlay.
