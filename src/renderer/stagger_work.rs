@@ -2,9 +2,6 @@
 use super::*;
 use std::hint::black_box;
 
-#[path = "../../tests/work/evidence.rs"]
-mod evidence;
-
 const SUN: Vec3 = Vec3::new(0.3, -1.0, -0.4);
 
 #[test]
@@ -55,7 +52,7 @@ fn cascade_work() {
         };
         observe(&every_frame, true, &scheduled);
         let (redraw, redraw_bounds) = observe(&every_frame, true, &scheduled);
-        evidence::record(
+        crate::work_evidence::record(
             "sun-cascade-update",
             serde_json::json!({"cascades":n}),
             serde_json::json!({"cold_allocations":cold,"kept_allocations":kept,"redraw_allocations":redraw, "cold_bounds":cold_bounds, "steady_bounds":kept_bounds + redraw_bounds}),

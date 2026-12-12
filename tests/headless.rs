@@ -112,6 +112,32 @@ fn skinned_and_cpu_posed_meshes_follow_their_poses() {
         "CPU-posed box moved right"
     );
     assert!(!lit(pixel(&frame, w / 2, h / 2)));
+
+    // Replace the plain mesh with a skinned one far outside the frustum. Its
+    // palette brings it back. The next edit keeps the allocation but changes the
+    // bind positions and the influencing joint, so both edits need fresh boxes.
+    let instances = [Instance {
+        mesh: plain,
+        skin: Some(skin),
+        ..instances[0]
+    }];
+    for (joint, bind_x, visible, hidden) in [(1, 64.0, right, left), (0, 128.0, left, right)] {
+        let mut replacement = data.clone();
+        for p in &mut replacement.positions {
+            p.x += bind_x;
+        }
+        replacement.joints.fill([joint, 0, 0, 0]);
+        let mut palette = [Mat4::IDENTITY; 2];
+        palette[joint as usize] = shift(if joint == 1 { 1.2 } else { -1.2 } - bind_x);
+        world.set_skin(skin, &palette);
+        world.set_mesh(plain, &replacement);
+        let frame = gpu.render(&mut viewport, &world, &s, &instances).unwrap();
+        assert!(
+            lit(pixel(&frame, visible.0, visible.1)),
+            "joint {joint} brings the mesh into view"
+        );
+        assert!(!lit(pixel(&frame, hidden.0, hidden.1)));
+    }
 }
 
 #[test]

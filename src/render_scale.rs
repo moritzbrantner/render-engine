@@ -380,10 +380,6 @@ impl GpuFrameTimer {
 }
 
 #[cfg(test)]
-#[path = "../tests/work/evidence.rs"]
-mod evidence;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -440,7 +436,7 @@ mod tests {
             let lower = count(60.0, [60.0; 2]);
             let band = count(25.0, [14.5, 15.5]);
             let moving = count(15.0, [60.0, 6.0]);
-            evidence::record(
+            crate::work_evidence::record(
                 "render-scale-decisions",
                 json!({"frames":frames}),
                 json!({
