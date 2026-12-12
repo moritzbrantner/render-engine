@@ -2006,6 +2006,8 @@ export class Lighting {
   declare shadowTargets: WebGLRenderTarget[];
   declare shadowCamera: OrthographicCamera;
   declare shadowMaterial: ShaderMaterial;
+  // A grade is mutable. Its white point alone determines the tone mapper's balance matrix.
+  #balance: { temperature: number; tint: number; matrix: number[] } | null = null;
   declare tonemapQuad: ShaderQuad;
   declare outputQuad: ShaderQuad;
   declare size: [number, number];
@@ -2920,7 +2922,11 @@ export class Lighting {
     tm.method.value = TONEMAPPING[this.tonemapping];
     const grading = resolveColorGrading(this.colorGrading);
     const sections = (k: keyof ColorGradingSection): Vec3 => [grading.shadows[k], grading.midtones[k], grading.highlights[k]];
-    tm.gradingBalance.value.fromArray(whiteBalance(grading));
+    const { temperature, tint } = grading.global;
+    if (!this.#balance || this.#balance.temperature !== temperature || this.#balance.tint !== tint) {
+      this.#balance = { temperature, tint, matrix: whiteBalance(grading) };
+    }
+    tm.gradingBalance.value.fromArray(this.#balance.matrix);
     tm.gradingSaturation.value.set(...sections('saturation'));
     tm.gradingContrast.value.set(...sections('contrast'));
     tm.gradingGamma.value.set(...sections('gamma'));

@@ -452,6 +452,19 @@
       ]
     },
     {
+      "id": "webgl-grading-matrix",
+      "description": "Count distinct white-balance matrices copied to tone mapping across consecutive frames of each grade.",
+      "dimensions": {"frames": {}, "grades": {}},
+      "scalePoints": [
+        {"frames": 1, "grades": 1}, {"frames": 1, "grades": 2}, {"frames": 1, "grades": 4},
+        {"frames": 4, "grades": 1}, {"frames": 4, "grades": 2}, {"frames": 4, "grades": 4},
+        {"frames": 16, "grades": 1}, {"frames": 16, "grades": 2}, {"frames": 16, "grades": 4}
+      ],
+      "metrics": [
+        {"name": "matrix_sources", "unit": "arrays", "signal": "operation-count", "budget": {"max": 4}, "growth": [{"dimension": "frames", "bound": "constant"}, {"dimension": "grades", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "foliage-wind-wgsl",
       "description": "Displace foliage vertices in calm, steady and gusting wind.",
       "dimensions": {"vertices": {}},
