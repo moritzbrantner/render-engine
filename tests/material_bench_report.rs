@@ -325,7 +325,18 @@ fn gpu_generation_covers_the_backends_and_records_a_decision() {
         .map(|s| s["size"].as_u64().unwrap())
         .collect();
     let cases = materials.len() * sizes.len();
-    assert_eq!(g["cpu"]["results"].as_array().unwrap().len(), cases);
+    let cpu = g["cpu"]["results"].as_array().unwrap();
+    assert_eq!(cpu.len(), cases);
+    for material in &materials {
+        for size in &sizes {
+            assert!(
+                cpu.iter().any(|r| r["material"] == *material
+                    && r["size"] == *size
+                    && r["matches_descriptor"] == true),
+                "{material} {size} matches the kit descriptor"
+            );
+        }
+    }
 
     let runs = g["runs"].as_array().unwrap();
     let unmeasured: Vec<&str> = g["unmeasured"]
@@ -362,6 +373,14 @@ fn gpu_generation_covers_the_backends_and_records_a_decision() {
                     r["generated"]["fnv1a64"][map].is_string(),
                     "{id}: {map} hash"
                 );
+                let diff = &r["equivalence"][map]["generated"];
+                assert!(diff["max_abs"].is_u64(), "{id}: {map} RGB comparison");
+                if kit["generator"]["version"] == 2 {
+                    assert!(
+                        diff["alpha_max_abs"].is_u64() && diff["alpha_mean_abs"].is_number(),
+                        "{id}: {map} alpha comparison"
+                    );
+                }
             }
             if run["platform"] == "native" {
                 assert!(r["ktx2"].is_object() && r["frame"].is_object(), "{id}");

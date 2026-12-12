@@ -154,27 +154,29 @@ fn worley(u: f32, v: f32, nx: i32, ny: i32, jitter: f32, s: u32) -> Worley {
     let y = v * f32(ny);
     let cx = floor(x);
     let cy = floor(y);
-    var w = Worley(1e9, 1e9, 0u);
+    let local = vec2(x - cx, y - cy);
+    var nearest = 1e9;
+    var second = 1e9;
+    var id = 0u;
     for (var j = -1; j <= 1; j += 1) {
         for (var i = -1; i <= 1; i += 1) {
             let gx = imod(i32(cx) + i, nx);
             let gy = imod(i32(cy) + j, ny);
             let h = cell(gx, gy, s);
-            let px = cx + f32(i) + 0.5 + jitter * (f32(h.x >> 16u) / 65536.0 - 0.5);
-            let py = cy + f32(j) + 0.5 + jitter * (f32(h.y >> 16u) / 65536.0 - 0.5);
-            let dx = px - x;
-            let dy = py - y;
-            let d = sqrt(dx * dx + dy * dy);
-            if d < w.f1 {
-                w.f2 = w.f1;
-                w.f1 = d;
-                w.id = h.z;
-            } else if d < w.f2 {
-                w.f2 = d;
+            // Keep the displacement in cell coordinates to retain precision at a cell boundary.
+            let jitter_xy = vec2<f32>(h.xy >> vec2u(16u)) / 65536.0 - 0.5;
+            let delta = (vec2<f32>(f32(i), f32(j)) - local) + (0.5 + jitter * jitter_xy);
+            let distance_squared = dot(delta, delta);
+            if distance_squared < nearest {
+                second = nearest;
+                nearest = distance_squared;
+                id = h.z;
+            } else if distance_squared < second {
+                second = distance_squared;
             }
         }
     }
-    return w;
+    return Worley(sqrt(nearest), sqrt(second), id);
 }
 
 // --- the stone family -------------------------------------------------------------------------

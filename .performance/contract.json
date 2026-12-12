@@ -283,7 +283,8 @@
       "scalePoints": [{"texels": 1}, {"texels": 16}, {"texels": 256}],
       "metrics": [
         {"name": "cell_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "texels", "bound": "linear"}]},
-        {"name": "peak_hashes_per_texel", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "texels", "bound": "constant"}], "budget": {"max": 9}}
+        {"name": "peak_hashes_per_texel", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "texels", "bound": "constant"}], "budget": {"max": 9}},
+        {"name": "peak_square_roots_per_texel", "unit": "roots", "signal": "operation-count", "growth": [{"dimension": "texels", "bound": "constant"}], "budget": {"max": 2}}
       ]
     },
     {
