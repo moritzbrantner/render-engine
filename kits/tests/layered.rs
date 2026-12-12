@@ -123,3 +123,34 @@ fn library_into_a_layered_surface() {
         "{shares:?}"
     );
 }
+
+#[path = "layered/preparation.rs"]
+mod preparation;
+
+#[test]
+fn loading_can_retry_a_library_that_arrives_after_the_descriptor() {
+    let source = kit();
+    let path = source
+        .scene_path("fixture.kit.surface-library", "default")
+        .unwrap();
+    let available = std::cell::Cell::new(false);
+    let kit = Kit::open(render_engine_kits::FromFn(|p: &str| {
+        if p == path && !available.get() {
+            return None;
+        }
+        source.read(p).ok().map(|bytes| bytes.into_owned())
+    }))
+    .unwrap();
+    let gpu = Headless::new().unwrap();
+    let mut world = World::new(gpu.renderer());
+    let mut loader = Loader::default();
+    assert!(loader.layered_surface(&mut world, &kit, "heavy").is_err());
+    assert_eq!(loader.texture_count(), 0);
+    available.set(true);
+    let surface = loader
+        .layered_surface(&mut world, &kit, "heavy")
+        .unwrap()
+        .unwrap();
+    assert_eq!(surface.cavity.unwrap().strength, 1.4);
+    assert_eq!(loader.texture_count(), 4);
+}
