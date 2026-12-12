@@ -15,6 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "scripts/three-coverage"
 BENCHES = ["batch-shadows.mjs", "cloud-shadows.ts", "foliage-wind.ts", "grass-ground.mjs", "impostor-rays.mjs",
            "instanced-shadows.mjs", "kit-species.mjs", "particle-feed.mjs"]
+FRAME_BENCHES = {
+    "particle-shader": ("frame-work", "PARTICLE_SHADER_BENCH",
+                        "only shaded particle materials update their shaders when lights change"),
+    "taa-reset": ("frame-work", "TAA_RESET_BENCH", "time WebGL frames after a temporal reset"),
+    "layered-frames": ("layered", "LAYERED_FRAME_BENCH", "time layered shader frames"),
+}
 
 
 def prepare(checkout, out, marker):
@@ -64,12 +70,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test", action="append", choices=sorted(
         p.name.removesuffix(".test.js") for p in (ROOT / "packages/three-lighting").glob("*.test.js")))
-    parser.add_argument("--bench", action="append", choices=[*BENCHES, "grass-web"])
+    all_benches = [*BENCHES, "grass-web", *FRAME_BENCHES]
+    parser.add_argument("--bench", action="append", choices=all_benches)
     args = parser.parse_args()
     default = not args.test and not args.bench
     tests = sorted(p.name.removesuffix(".test.js") for p in
                    (ROOT / "packages/three-lighting").glob("*.test.js")) if default else args.test or []
-    benches = [*BENCHES, "grass-web"] if default else args.bench or []
+    benches = all_benches if default else args.bench or []
     target = ROOT / "target"
     target.mkdir(exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix="three-functions.", dir=target))
@@ -77,6 +84,8 @@ def main():
     marker = "three-function-" + secrets.token_hex(12)
     # A missing browser must fail the audit, including when tracing just one test.
     env = {**os.environ, "CI": "1", "THREE_TRACE_MARKER": marker}
+    for _, flag, _ in FRAME_BENCHES.values():
+        env.pop(flag, None)
     (out / "revision").write_bytes(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT))
     with tempfile.TemporaryDirectory(prefix="three-function-checkout-") as directory:
         checkout = Path(directory)
@@ -90,7 +99,15 @@ def main():
                 check_workers(hits, rows, "bun-worker", label)
                 check_workers(hits, rows, "browser-worker", label)
         for label in benches:
-            if label == "grass-web":
+            if label in FRAME_BENCHES:
+                suite, flag, test_name = FRAME_BENCHES[label]
+                command = ["bash", "scripts/gpu-timing.sh", "run", "--", "bun", "test",
+                           "--preload", preloader, f"./packages/three-lighting/{suite}.test.js",
+                           "-t", f"^{test_name}$"]
+                hits = run(label, "bench", command, checkout, out, marker, seen, {**env, flag: "1"})
+                if not any(realm == "page" for realm, _ in hits):
+                    raise RuntimeError(f"{label}: no browser page function entries observed")
+            elif label == "grass-web":
                 scene = ROOT / "target/grass_field"
                 if not (scene / "scene.bin").is_file() or not (scene / "scene.json").is_file():
                     raise RuntimeError("Generate the grass scene with cargo run --release --locked --example grass_field")
