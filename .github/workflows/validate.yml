@@ -68,6 +68,9 @@ jobs:
           cargo fmt --all -- --check
           (cd oracle && cargo fmt -- --check)
 
+      - name: Function coverage collector tests
+        run: python3 -m unittest discover -s scripts/tests
+
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 

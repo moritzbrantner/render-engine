@@ -602,6 +602,16 @@ and applicable runtime work bounds when reviewing a row. Local functions inside
 function bodies, closures, GPU shaders and browser-only code have separate coverage
 from the module functions and methods listed here.
 
+The complete baseline used renderer and kit sources from `05cc0e8` with the collector
+at `f2682fe`. Across 53 test binaries and 30 benchmark workloads (21 examples and
+9 ignored timing tests), 797 of 1,130 definitions ran under both, 291 under tests
+alone, one under benchmarks alone and 41 under neither. Rejoining the independent
+LLVM exports reproduced all four counts. The benchmark-only definition was
+`grass::ground_color`, subsequently tested in #474. The 41 include
+`impostor::ray_hit`, kit texture encoding selection, error formatting and the
+compile-time vertex layout helper. Use the revision in each new capture to compare
+results as those paths change.
+
 To join additional LLVM exports from the same checkout and revision, pass them to
 `scripts/native-function-coverage.py --rustdoc <rustdoc JSON files> --tests <test exports> --benchmarks <benchmark exports>`.
 It writes the CSV to standard output and counts each pair of coverage states on
