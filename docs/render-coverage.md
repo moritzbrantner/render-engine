@@ -63,6 +63,71 @@ Use `bash scripts/web-showcase.sh chromium` to exercise those paths and time the
 production WASM frame loop. Function entry counts alone cannot establish branch
 coverage or a time bound for a shader helper.
 
+## Native WGSL function coverage
+
+Capture a test and a benchmark separately from the repository root. Each command prints
+the directory containing its device traces and workload log. The material benchmark's own
+device also supports capture. Use `record --parent <directory>` to store large traces
+on another volume.
+
+```bash
+cargo build --locked --features shader-trace --example shader_commands --example first_draws
+driver=scripts/trace-shader-functions.py
+test_run=$(python3 "$driver" record test bloom-threshold -- cargo test --locked \
+  --features shader-trace --test bloom a_threshold_leaves_a_scene_without_bright_light_alone -- --exact)
+bench_run=$(python3 "$driver" record bench first-draws -- bash scripts/gpu-timing.sh run -- \
+  target/debug/examples/first_draws --mode warm-up --frames 45 --aa taa)
+python3 "$driver" report --reader target/debug/examples/shader_commands \
+  --out target/shader-coverage "$test_run" "$bench_run"
+```
+
+`functions.csv` lists functions in tracked WGSL files and the four SSAO shader headers
+embedded in Rust. Each row gives the source file, line, and test and benchmark workloads
+that could call the function. `commands.jsonl` records submitted draws and
+dispatches by module, entry point and command kind. It includes the count of commands
+and the source candidates for each reachable helper. `workloads.json` records the
+commands and revisions. The report rejects failed captures and changes to shader source
+hashes. Choose a fresh output directory for each report.
+
+The reader follows the active pipeline at submission and the Naga call graph for that
+stage of the assembled shader. A direct draw or dispatch with zero work contributes
+nothing. Indirect commands have a separate label because their GPU counts can be zero.
+A conditional call can appear when its branch never runs. Inspect the workload's output
+assertions, GPU work counters and timed interval to establish correctness, growth and
+cost. Use ordinary release builds for performance measurements.
+
+Some pipelines rewrite shader function bodies and entry-point names. To identify these
+variants, `prepare` copies tracked sources to a fresh directory and marks each WGSL
+definition there. Run the relevant workload in that copy, then pass its trace directory
+as additional source information when reporting the original workloads. Give that build
+its own Cargo target directory to keep its annotated binaries separate.
+
+```bash
+copy=$(mktemp -d)/source
+python3 "$driver" prepare "$copy"
+mkdir "$copy/origins"
+(cd "$copy" && CARGO_TARGET_DIR="$copy/target" RENDER_SHADER_TRACE_DIR="$copy/origins" cargo test --locked \
+  --features shader-trace --test bloom a_threshold_leaves_a_scene_without_bright_light_alone -- --exact)
+python3 "$driver" report --reader target/debug/examples/shader_commands --origins "$copy/origins" \
+  --out target/shader-coverage-origins "$test_run" "$bench_run"
+```
+
+The report accepts the markers only when removing them reproduces the observed module
+byte for byte. It also matches unchanged function text, using surrounding source for
+duplicate definitions. Ambiguous and unidentified calls remain in the command details
+and contribute no hit to the inventory.
+
+A sample with seven correctness workloads and three benchmark workloads covered bloom,
+mist, temporal passes, polar impostors, particle bursts, grass scatter, GPU cut selection,
+first draws, shooter bloom and procedural stone generation. The shader sources match
+`4802abd`. Of 478 definitions, 359 were reachable from both kinds of workload, 72 from
+tests alone, and 23 from benchmarks alone. The 24 outside this sample included pixel
+depth offset, emulated shadows and the two-draw underwater fallback. All helpers
+reachable in its 239 stage and command records resolved to one source definition,
+including 21 rewritten function names or bodies. The stone benchmark exercised all
+21 functions in its shader and exposed a mismatch with the version 2 kit's canonical
+texels (issue #475).
+
 ## Function coverage in three-lighting
 
 With Node 24, Bun, Chromium for Playwright and the repository's Rust toolchain installed,
