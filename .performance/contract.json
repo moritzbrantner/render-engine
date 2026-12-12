@@ -506,6 +506,16 @@
       ]
     },
     {
+      "id": "kit-lod-links",
+      "description": "Link reversed material names, missing parts and a duplicate across two mesh transitions before an impostor.",
+      "dimensions": {"parts": {}},
+      "scalePoints": [{"parts": 32}, {"parts": 128}, {"parts": 512}],
+      "metrics": [
+        {"name": "name_reads", "unit": "names", "signal": "operation-count", "growth": [{"dimension": "parts", "bound": "linear"}]},
+        {"name": "links", "unit": "links", "signal": "operation-count", "growth": [{"dimension": "parts", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "kit-species-native",
       "description": "Group the kit manifest's models by species through the native kit reader.",
       "dimensions": {"models": {}, "entries": {}},

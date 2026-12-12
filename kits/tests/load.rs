@@ -166,3 +166,54 @@ fn a_surface_detail_set_resolves_its_swatch_and_applies_the_kit_fields() {
         (fields.wetness, fields.moss)
     );
 }
+
+/// Time links between two mesh levels. Loading, cloning the material and uploading the
+/// distinct mesh handles happen before the timer, as they do before linking a loaded kit.
+#[test]
+#[ignore = "release CPU benchmark"]
+fn time_lod_links() {
+    use render_engine_kits::LodModel;
+    use std::{hint::black_box, time::Instant};
+
+    let gpu = Headless::new().unwrap();
+    let mut world = World::new(gpu.renderer());
+    let kit = kit();
+    let scene = kit.scene("fixture.kit.tree", "default").unwrap();
+    let template = Loader::default()
+        .add_scene(&mut world, &kit, &scene)
+        .unwrap();
+    for parts in [2, 8, 16, 32, 128, 512] {
+        let mut level = |coarse| {
+            let mut model = template.clone();
+            model.parts = (0..parts)
+                .map(|i| {
+                    let key = if coarse { parts - 1 - i } else { i };
+                    let missing = !coarse && key % 4 == 0;
+                    let mut part = template.parts[0].clone();
+                    part.name =
+                        format!("fixture-{}-{key:04}", if missing { "leaf" } else { "bark" });
+                    part.mesh = world.add_mesh(&scene.parts[0].mesh);
+                    part
+                })
+                .collect();
+            model
+        };
+        let lod = LodModel {
+            chain: None,
+            levels: vec![level(false), level(true)],
+            variants: Vec::new(),
+        };
+        lod.link_levels(&mut world);
+        let calls = 4096 / parts;
+        let mut samples = Vec::new();
+        for _ in 0..11 {
+            let start = Instant::now();
+            for _ in 0..calls {
+                black_box(&lod).link_levels(black_box(&mut world));
+            }
+            samples.push(start.elapsed().as_nanos() as f64 / calls as f64);
+        }
+        samples.sort_by(f64::total_cmp);
+        println!("{parts} parts/level, {:.1} ns/link_levels", samples[5]);
+    }
+}
