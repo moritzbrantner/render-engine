@@ -335,8 +335,8 @@ are `many_instances`, `particles_fountain` and `particles_100k`.
 
 With four samples and temporal anti-aliasing, a half-covered red material over a green quad
 contributes both colours. Moving the quad from 5% below the displaced surface to 5% above it
-makes it fully visible. Disabling the depth offset restores partial coverage. A submitted draw
-in this test used `lit_coverage_depth_offset_fs` from the motion shader.
+makes it fully visible. Disabling the depth offset restores partial coverage. Submitted draws in
+both the test and the timing workload used `lit_coverage_depth_offset_fs` from the motion shader.
 
 For a fixed field of view, the `temporal-covered-depth` work check counted 4,152, 16,226
 and 64,106 shaded fragment invocations at 64², 128² and 256² on lavapipe. The displaced
