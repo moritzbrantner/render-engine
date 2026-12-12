@@ -13,6 +13,18 @@
   ],
   "operations": [
     {
+      "id": "viewport-bloom-updates",
+      "description": "Alternate intensity, threshold, low-frequency boost and held settings on a live viewport and compare GPU resource handles.",
+      "dimensions": {"updates": {}},
+      "scalePoints": [{"updates": 4}, {"updates": 16}, {"updates": 64}],
+      "metrics": [
+        {"name": "memory_query_allocations", "unit": "allocations", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "texture_replacements", "unit": "textures", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "mip_group_replacements", "unit": "bind groups", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "first_group_replacements", "unit": "bind groups", "signal": "operation-count", "growth": [{"dimension": "updates", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "distance-fog-js",
       "description": "Count inactive falloff field reads across all four frame modes and alpha reads per visibility-color conversion.",
       "dimensions": {"updates": {}},

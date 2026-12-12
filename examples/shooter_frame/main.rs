@@ -156,8 +156,8 @@ fn main() {
     for (name, json) in frames {
         let mut world = World::new(gpu.renderer());
         let frame = fixture::build(&mut world, &json, WIDTH as f32 / HEIGHT as f32);
-        let save = |file: String, bloom: Option<Bloom>| {
-            let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+        let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+        let mut save = |file: String, bloom: Option<Bloom>| {
             viewport.set_bloom(gpu.renderer(), bloom);
             let image = gpu
                 .render(&mut viewport, &world, &frame.scene, &[])

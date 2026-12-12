@@ -43,10 +43,45 @@ exposure, daylit ground stays below it.
   (`ViewportMemory::bloom_texture_bytes`). `max_mip_dimension` is the quality control: 256 drops a
   level and quarters it.
 - **Lifetime.** The chain lives in the viewport. A resize or a `set_render_scale` change rebuilds
-  it with the scene's targets, and `set_bloom(None)` frees it. The pipelines compile when a
+  it with the scene's targets, and `set_bloom(None)` frees it. Look edits retain the texture
+  and mip bindings at the same effective mip dimension. A threshold edit replaces the first
+  downsample binding so a previously encoded frame keeps its threshold. The pipelines compile when a
   viewport first turns bloom on.
 - **Timing.** `pass_labels()` adds `bloom downsample` and `bloom upsample`, each one timestamp span
   over its passes.
+
+## Viewport updates
+
+The native MMORPG applies bloom when its post-processing settings change. A look can change
+intensity, boost, threshold, softness and composite mode at the same mip dimension. The game
+already skips held settings. [MMORPG native frame](https://github.com/moenarch-games/mmorpg/blob/cded04eafa342b92311bcd44e4c94e02bd3c6137/crates/mmorpg-client/src/graphics/frame.rs#L2170-L2202)
+
+`viewport-bloom-updates` compares live GPU handles across 4, 16 and 64 updates, with one
+threshold edit per four updates. At 64, the previous renderer replaced 48 textures and 240 mip
+bind groups. The revised path retains all of them and replaces the first downsample binding
+16 times. Querying the chain's memory after every update now takes zero heap allocations.
+The output tests compare edits to fresh viewports and exercise an edit between encoding and
+submitting a frame.
+
+Build `cargo test --release --test bloom --no-run`, then run the test executable with
+`time_bloom_updates --exact --ignored --nocapture` under `scripts/gpu-timing.sh`.
+Five alternating release runs on an RTX 3060 Ti (Vulkan), baseline `af8071a`, gave these
+ranges. The GPU lease reported another desktop process. The frame measurement includes
+synchronous readback at 256×144 and varied across runs.
+
+| Operation | Baseline | Revised |
+| --- | ---: | ---: |
+| Apply held settings (µs) | 0.010–0.011 | 0.011–0.013 |
+| Edit intensity (µs) | 29.583–30.874 | 0.087–0.090 |
+| Switch emissive/natural preset (µs) | 29.985–32.221 | 3.837–4.037 |
+| Switch preset, render and read back (ms) | 0.417–0.465 | 0.344–0.361 |
+| Read mip sizes and viewport memory at 512 px (µs) | 0.068–0.070 | 0.053–0.054 |
+
+On the shooter's two recorded 1280×720 frames, all six PNGs (off, emissive and natural)
+matched the baseline byte for byte when changing settings on one viewport. In three alternating
+runs of 600 steady-state frames per case, emissive GPU p50 on tick1422 was 0.369–0.371 ms
+before and 0.369–0.370 ms after. On tick1782 it was 0.445–0.448 ms and 0.445–0.447 ms.
+These captures exercise a game scene. The native MMORPG executable was not timed.
 
 ## Backends
 
@@ -133,8 +168,6 @@ the threshold's knee starts. `NATURAL` lays a faint haze over the whole frame.
 
 ## Not covered
 
-- **Adoption.** No game turns it on yet; the mmorpg's spells and torches and the shooter's glowing
-  parts are the candidates, adopted on their own evidence.
 - **Temporal stability.** Not measured beyond the deterministic frames: Bevy's Karis average and
   13-tap filter are what keep it stable, and a moving one-pixel highlight can still shimmer
   slightly.
