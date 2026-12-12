@@ -75,3 +75,100 @@ fn time_compact_uploads() {
         }
     }
 }
+
+/// Independent root triangles give the two storage tables exactly one row per triangle.
+fn roots(count: u32) -> ClusterMeshData {
+    use render_engine::virtual_geometry::{Cluster, LodBounds};
+    ClusterMeshData {
+        mesh: MeshData {
+            positions: vec![Vec3::ZERO, Vec3::Z, Vec3::X],
+            normals: vec![Vec3::Y; 3],
+            indices: (0..count).flat_map(|_| [0, 1, 2]).collect(),
+            ..MeshData::default()
+        },
+        clusters: (0..count)
+            .map(|i| Cluster {
+                indices: 3 * i..3 * i + 3,
+                group: i,
+                lod: LodBounds {
+                    center: Vec3::ZERO,
+                    radius: 1.0,
+                    error: 0.0,
+                },
+                parent: None,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn streamed_cluster_table_writes_include_growth_and_reuse_the_tail() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut samples = Vec::new();
+    for count in [4u32, 16, 64] {
+        let mut world = World::new(gpu.renderer());
+        world.add_compact_cluster_mesh(&roots(1), QUANTUM).unwrap();
+        let upload = |world: &mut World, n| {
+            let before = world.work().upload_bytes;
+            let id = world.add_compact_cluster_mesh(&roots(n), QUANTUM).unwrap();
+            // The new compact mesh uses three 16-byte vertices and padded 16-bit indices.
+            let mesh_bytes = 3 * 16 + u64::from((3 * n).next_multiple_of(2)) * 2;
+            (id, world.work().upload_bytes - before - mesh_bytes)
+        };
+        let (temporary, growth_bytes) = upload(&mut world, count);
+        world.remove_mesh(temporary);
+        let (_, replacement_bytes) = upload(&mut world, count + 1);
+        // 32 bytes per group and 16 per cluster. Growing copies the still-live anchor.
+        let incoming = u64::from(count + 1) * 48;
+        let recopied = replacement_bytes.checked_sub(incoming).unwrap();
+        evidence::record(
+            "streamed-cluster-tables",
+            serde_json::json!({"rows":count}),
+            serde_json::json!({"growth_bytes":growth_bytes, "replacement_recopied_bytes":recopied}),
+        );
+        samples.push((growth_bytes, incoming, recopied));
+    }
+    for (growth, expected, recopied) in samples {
+        assert_eq!(
+            growth, expected,
+            "buffer growth must count the surviving rows"
+        );
+        assert_eq!(
+            recopied, 0,
+            "a larger replacement fits in the resident capacity"
+        );
+    }
+}
+
+#[test]
+#[ignore = "release CPU and queue benchmark of streamed cluster replacements"]
+fn time_streamed_cluster_replacements() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    for count in [4, 16, 64] {
+        let variants = [roots(count), roots(count + 1), roots(count * 2 + 1)];
+        let mut world = World::new(gpu.renderer());
+        let anchor = world.add_compact_cluster_mesh(&roots(1), QUANTUM).unwrap();
+        let mut active = world
+            .add_compact_cluster_mesh(&variants[0], QUANTUM)
+            .unwrap();
+        let start = Instant::now();
+        for frame in 0..180 {
+            // valley_route acquires the next hierarchy before releasing the old one.
+            let next = world
+                .add_compact_cluster_mesh(&variants[(frame + 1) % 3], QUANTUM)
+                .unwrap();
+            world.remove_mesh(active);
+            active = next;
+            gpu.queue.submit([]);
+        }
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        println!(
+            "rows={count} {:.2} us/swap including submission and final wait",
+            start.elapsed().as_secs_f64() * 1e6 / 180.
+        );
+        world.remove_mesh(active);
+        world.remove_mesh(anchor);
+    }
+}

@@ -241,6 +241,16 @@
       ]
     },
     {
+      "id": "streamed-cluster-tables",
+      "description": "Count hierarchy table bytes written while growing alongside one live mesh and replacing a freed tail with a larger hierarchy.",
+      "dimensions": {"rows": {}},
+      "scalePoints": [{"rows": 4}, {"rows": 16}, {"rows": 64}],
+      "metrics": [
+        {"name": "growth_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 3120}, "growth": [{"dimension": "rows", "bound": "linear"}]},
+        {"name": "replacement_recopied_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "compact-index-writes",
       "description": "Count index bytes written by compact mesh uploads at 65,536 vertices and just above the 16-bit index limit.",
       "dimensions": {"indices": {}},
