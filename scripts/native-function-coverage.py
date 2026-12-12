@@ -54,9 +54,19 @@ def trace(root, path, functions):
             key = source, line, column
             if key in functions:
                 observed[key] = observed.get(key, False) or entry["count"] > 0
-    if not observed:
-        raise ValueError(f"{path}: no LLVM function entry matches this source inventory")
     return observed
+
+
+def profiles(root, paths, functions):
+    results = []
+    for path in paths:
+        observed = trace(root, path, functions)
+        if not observed:
+            print(f"{path}: no matching native definitions", file=sys.stderr)
+        results.append((path, observed))
+    if not any(observed for _, observed in results):
+        raise ValueError("none of the supplied profiles in this group match the native inventory")
+    return results
 
 
 def observations(key, profiles):
@@ -76,8 +86,8 @@ def main():
     if {p.resolve() for p in args.tests} & {p.resolve() for p in args.benchmarks}:
         parser.error("supply independently collected test and benchmark profiles")
     functions = inventory(root, args.rustdoc)
-    tests = [(path, trace(root, path, functions)) for path in args.tests]
-    benchmarks = [(path, trace(root, path, functions)) for path in args.benchmarks]
+    tests = profiles(root, args.tests, functions)
+    benchmarks = profiles(root, args.benchmarks, functions)
     writer = csv.writer(sys.stdout)
     writer.writerow(["source", "line", "column", "function", "tests", "benchmarks",
                      "test profiles entered", "benchmark profiles entered"])
