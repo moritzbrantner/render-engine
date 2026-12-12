@@ -1087,6 +1087,8 @@ function pointShadowTarget(size) {
  * with them. Fields mirror render-engine's `Scene` and `Camera` (Bevy units).
  */
 export class Lighting {
+    // A grade is mutable. Its white point alone determines the tone mapper's balance matrix.
+    #balance = null;
     /**
      * `shadowMapSize`: texels per side of each sun cascade and spot map (Bevy
      * `DirectionalLightShadowMap`, default 2048); `pointShadowMapSize`: per point-light cube face
@@ -1957,7 +1959,11 @@ export class Lighting {
         tm.method.value = TONEMAPPING[this.tonemapping];
         const grading = resolveColorGrading(this.colorGrading);
         const sections = (k) => [grading.shadows[k], grading.midtones[k], grading.highlights[k]];
-        tm.gradingBalance.value.fromArray(whiteBalance(grading));
+        const { temperature, tint } = grading.global;
+        if (!this.#balance || this.#balance.temperature !== temperature || this.#balance.tint !== tint) {
+            this.#balance = { temperature, tint, matrix: whiteBalance(grading) };
+        }
+        tm.gradingBalance.value.fromArray(this.#balance.matrix);
         tm.gradingSaturation.value.set(...sections('saturation'));
         tm.gradingContrast.value.set(...sections('contrast'));
         tm.gradingGamma.value.set(...sections('gamma'));

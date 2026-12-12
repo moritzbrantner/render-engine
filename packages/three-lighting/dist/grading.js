@@ -25,7 +25,10 @@ export function resolveColorGrading(grading) {
 export function lerpColorGrading(a, b, t) {
     const [x, y] = [resolveColorGrading(a), resolveColorGrading(b)];
     const l = (p, q) => p + (q - p) * t;
-    const section = (p, q) => Object.fromEntries(Object.keys(DEFAULT_GRADING_SECTION).map((k) => [k, l(p[k], q[k])]));
+    const section = (p, q) => ({
+        saturation: l(p.saturation, q.saturation), contrast: l(p.contrast, q.contrast),
+        gamma: l(p.gamma, q.gamma), gain: l(p.gain, q.gain), lift: l(p.lift, q.lift),
+    });
     return {
         global: {
             exposure: l(x.global.exposure, y.global.exposure),
@@ -55,7 +58,7 @@ const D65_XY = [0.31272, 0.32903];
 const D65_LMS = [0.975538, 1.01648, 1.08475];
 /** Bevy's white-balance matrix (column-major), as render-engine `ColorGrading::white_balance`. */
 export function whiteBalance(grading) {
-    const g = resolveColorGrading(grading).global;
+    const g = { ...DEFAULT_COLOR_GRADING.global, ...grading?.global };
     const [x, y] = [D65_XY[0] - g.temperature, D65_XY[1] + g.tint];
     const lms = [
         0.701634 + (-0.051461 + 0.452749 * x) / y,
