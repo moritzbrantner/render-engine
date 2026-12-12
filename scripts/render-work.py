@@ -35,6 +35,7 @@ else:
         for command in [
             ["cargo", "test", "--locked", "--test", "work", "--test", "particle_emitters", "--", "--test-threads=1"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "stagger::work_tests::cascade_work"],
+            ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "lod_links_match"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--test", "scene_buffers"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "kit::tests::species_"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "mesh_upload_tests::upload_work"],

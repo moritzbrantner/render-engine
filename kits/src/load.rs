@@ -51,6 +51,13 @@ pub struct ModelPart {
 }
 
 impl Model {
+    fn named_meshes(&self) -> impl Iterator<Item = (&str, MeshId)> {
+        let parts = self.parts.iter();
+        #[cfg(test)]
+        let parts = parts.inspect(|_| link_tests::NAME_READS.set(link_tests::NAME_READS.get() + 1));
+        parts.map(|part| (part.name.as_str(), part.mesh))
+    }
+
     /// Whether any part carries the foliage wind's `_WIND` weights.
     pub fn wind_weights(&self) -> bool {
         self.parts.iter().any(|p| p.wind_weights)
@@ -101,14 +108,33 @@ impl LodModel {
     /// ([`World::set_coarser_level`], #294: water reflections draw a level coarser); a part the
     /// next level lacks is dropped there. The last mesh level keeps itself (not the impostor).
     pub fn link_levels(&self, world: &mut World) {
+        self.for_each_link(|mesh, target| world.set_coarser_level(mesh, Some(target)));
+    }
+
+    fn for_each_link(&self, mut link: impl FnMut(MeshId, CoarserLevel)) {
         for pair in self.levels[..self.mesh_levels()].windows(2) {
-            for part in &pair[0].parts {
-                let coarser = pair[1]
-                    .parts
-                    .iter()
-                    .find(|p| p.name == part.name)
-                    .map_or(CoarserLevel::Dropped, |p| CoarserLevel::Mesh(p.mesh));
-                world.set_coarser_level(part.mesh, Some(coarser));
+            let fine = &pair[0];
+            let coarse = &pair[1];
+            // Scanning a few parts costs less than building a name index. Bounding the
+            // smaller side also keeps a many-part level linked to a simple hull linear.
+            let indexed = (fine.parts.len().min(coarse.parts.len()) > 16).then(|| {
+                let mut names = HashMap::with_capacity(coarse.parts.len());
+                for (name, mesh) in coarse.named_meshes() {
+                    names.entry(name).or_insert(mesh);
+                }
+                names
+            });
+            for (name, mesh) in fine.named_meshes() {
+                let target = match &indexed {
+                    Some(names) => names.get(name).copied(),
+                    None => coarse
+                        .named_meshes()
+                        .find_map(|(key, id)| (key == name).then_some(id)),
+                };
+                link(
+                    mesh,
+                    target.map_or(CoarserLevel::Dropped, CoarserLevel::Mesh),
+                );
             }
         }
     }
@@ -273,3 +299,7 @@ impl Loader {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "load_link_tests.rs"]
+mod link_tests;
