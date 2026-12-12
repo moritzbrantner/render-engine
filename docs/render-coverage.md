@@ -237,6 +237,16 @@ fastest medians and ranges. The lease reported another GPU process during the ru
 | 512 px | 0.048 (0.048–0.051) | 0.039 (0.039–0.040) |
 | 1024 px | 0.127 (0.127–0.135) | 0.101 (0.101–0.102) |
 
+## Procedural stone generation
+
+`tests/procedural_stone.rs` generates both version 2 materials, reads all three textures
+back from the GPU and checks RGBA at selected interior and tile-edge texels against the CPU
+reference. `stone-worley` instruments the WGSL hash used by the production cellular noise
+function. A single three-lane hash supplies the displacement and cell value for each of
+nine neighbours. At 1, 16 and 256 input texels the GPU counted 9, 144 and 2,304 hashes.
+Replaying the evidence with an extra hash per texel failed the nine-hash budget at all three
+sizes. Full-image equivalence and release timings are in the [material benchmark](material-bench.md).
+
 ## Release measurements
 
 Compared with `213fd97` on an RTX 3060 Ti using Vulkan driver 595.112.07. The

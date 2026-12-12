@@ -394,8 +394,6 @@ fn ms(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1e3
 }
 
-/// Maps a buffer queued for reading and returns its bytes.
-
 /// Timestamp spans of one generation (or evaluation), in milliseconds.
 struct Stamps {
     query_set: wgpu::QuerySet,
