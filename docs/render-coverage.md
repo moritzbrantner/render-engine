@@ -98,12 +98,27 @@ a GLB binary chunk. Its accessors stay fixed while the binary payload grows from
 external format and 15,422 bytes for GLB at each size on this machine. The test
 also checks the mesh, bounds and material for both borrowed and owned file providers.
 
-Run `cargo test --release --locked -p render-engine-kits --test scene_buffers time_resident_scene_decode -- --ignored --nocapture`.
-Three paired CPU runs against `05cc0e8` measured 35.9–36.4 µs before and 6.83–7.14 µs
-after for the 1 MiB external buffer. For the 1 MiB GLB, 1.79–1.95 ms fell to
-6.45–6.75 µs. The timer includes parsing and building the selected mesh. The files
-are already in memory, and only 36 bytes of each binary payload hold vertex data
-for the selected scene.
+Run `cargo test --release --locked -p render-engine-kits --test scene_buffers -- --ignored --nocapture --test-threads=1`.
+The table gives median CPU times across five alternating pairs of release runs against
+`05cc0e8`, pinned to one logical CPU. Each scene has a resident 1 MiB binary buffer.
+The timer covers parsing and building the selected mesh.
+
+| Selected geometry | Format | Before | After |
+| --- | --- | ---: | ---: |
+| 1 triangle (36 bytes) | glTF + external buffer | 43.4 µs | 12.3 µs |
+| 1 triangle (36 bytes) | GLB | 3.24 ms | 11.5 µs |
+| 29,127 triangles (nearly the whole buffer) | glTF + external buffer | 5.90 ms | 5.06 ms |
+| 29,127 triangles (nearly the whole buffer) | GLB | 8.67 ms | 3.57 ms |
+
+Other work shared the machine. For the dense mesh, the external-buffer ranges
+were 4.67–7.75 ms before and 3.44–5.99 ms after. GLB ranged from 8.51–16.83 ms
+before and 3.53–11.17 ms after.
+
+The material-only check reads a swatch with 16 KiB to 1 MiB of JSON, padded with
+whitespace so its material stays fixed. It allocated 9,505 bytes for JSON and
+9,494 bytes for GLB throughout. On the fixture tree's two actual materials, three
+paired runs took 35.4–54.9 µs before and 32.6–35.4 µs after. Padded-document timings
+varied between runs as the parser scanned the whitespace.
 
 ## Kit species discovery
 

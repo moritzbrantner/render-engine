@@ -63,6 +63,19 @@ fn check(files: &impl Files, path: &str, triangles: usize) {
     assert_eq!(scene::read_materials(files, path).unwrap()[0].name, "stone");
 }
 
+// A material swatch can carry a large document. Keep the decoded material fixed
+// while increasing only legal JSON whitespace. The swatch reader needs no mesh buffer.
+fn swatches(bytes: usize) -> HashMap<String, Vec<u8>> {
+    let mut files = files(36, 1);
+    files.remove("mesh.bin");
+    files.get_mut("mesh.gltf").unwrap().resize(bytes, b' ');
+    let mut glb = Glb::from_slice(files.get("mesh.glb").unwrap()).unwrap();
+    glb.json.to_mut().resize(bytes, b' ');
+    let binary = glb.to_vec().unwrap();
+    files.insert("mesh.glb".to_owned(), binary);
+    files
+}
+
 #[test]
 fn resident_scene_allocation_is_independent_of_unused_buffer_bytes() {
     let mut first = None;
@@ -77,13 +90,39 @@ fn resident_scene_allocation_is_independent_of_unused_buffer_bytes() {
             })
             .bytes_total
         });
+        let swatches = swatches(bytes);
+        let materials = ["mesh.gltf", "mesh.glb"].map(|path| {
+            let allocation = allocation_counter::measure(|| {
+                let materials = scene::read_materials(&swatches, path).unwrap();
+                assert_eq!(materials[0].name, "stone");
+            });
+            allocation.bytes_total
+        });
         evidence::record(
             "kit-scene-buffers",
             json!({"buffer_bytes":bytes}),
-            json!({"external_bytes":allocated[0], "embedded_bytes":allocated[1]}),
+            json!({"external_bytes":allocated[0], "embedded_bytes":allocated[1],
+                   "material_json_bytes":materials[0], "material_glb_bytes":materials[1]}),
         );
-        assert_eq!(allocated, *first.get_or_insert(allocated));
+        assert_eq!(
+            (allocated, materials),
+            *first.get_or_insert((allocated, materials))
+        );
     }
+}
+
+fn median_ns(calls: u128, mut load: impl FnMut()) -> u128 {
+    load();
+    let mut samples = Vec::new();
+    for _ in 0..11 {
+        let start = Instant::now();
+        for _ in 0..calls {
+            load();
+        }
+        samples.push(start.elapsed().as_nanos() / calls);
+    }
+    samples.sort_unstable();
+    samples[5]
 }
 
 #[test]
@@ -98,20 +137,35 @@ fn time_resident_scene_decode() {
         let files = files(bytes, triangles);
         for path in ["mesh.gltf", "mesh.glb"] {
             check(&files, path, triangles);
-            let mut timings = Vec::new();
             let calls = if triangles == 1 { 64 } else { 8 };
-            for _ in 0..11 {
-                let start = Instant::now();
-                for _ in 0..calls {
-                    black_box(scene::read(black_box(&files), path).unwrap());
-                }
-                timings.push(start.elapsed().as_nanos() / calls);
-            }
-            timings.sort_unstable();
-            println!(
-                "{path} {bytes} bytes, {triangles} triangles, {} ns/decode",
-                timings[5]
-            );
+            let ns = median_ns(calls, || {
+                black_box(scene::read(black_box(&files), path).unwrap());
+            });
+            println!("{path} {bytes} bytes, {triangles} triangles, {ns} ns/decode");
+        }
+    }
+}
+
+#[test]
+#[ignore = "release CPU benchmark"]
+fn time_resident_material_decode() {
+    let path = "scenes/fixture.kit.tree/default.gltf";
+    let kit = HashMap::from([(
+        path.to_owned(),
+        include_bytes!("fixtures/kit/scenes/fixture.kit.tree/default.gltf").to_vec(),
+    )]);
+    assert_eq!(scene::read_materials(&kit, path).unwrap().len(), 2);
+    let ns = median_ns(256, || {
+        black_box(scene::read_materials(black_box(&kit), path).unwrap());
+    });
+    println!("fixture tree, {ns} ns/materials");
+    for bytes in [16_384, 131_072, 1_048_576] {
+        let files = swatches(bytes);
+        for path in ["mesh.gltf", "mesh.glb"] {
+            let ns = median_ns(8, || {
+                black_box(scene::read_materials(black_box(&files), path).unwrap());
+            });
+            println!("{path} {bytes} JSON bytes, {ns} ns/materials");
         }
     }
 }

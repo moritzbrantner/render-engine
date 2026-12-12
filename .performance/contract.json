@@ -617,7 +617,9 @@
       "scalePoints": [{"buffer_bytes": 16384}, {"buffer_bytes": 131072}, {"buffer_bytes": 1048576}],
       "metrics": [
         {"name": "external_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "buffer_bytes", "bound": "constant"}]},
-        {"name": "embedded_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "buffer_bytes", "bound": "constant"}]}
+        {"name": "embedded_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "buffer_bytes", "bound": "constant"}]},
+        {"name": "material_json_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "buffer_bytes", "bound": "constant"}]},
+        {"name": "material_glb_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "buffer_bytes", "bound": "constant"}]}
       ]
     },
     {
