@@ -16,6 +16,8 @@ mod evidence;
 mod parallax;
 #[path = "work/scaling.rs"]
 mod scaling;
+#[path = "work/textures.rs"]
+mod textures;
 #[path = "work/timestamps.rs"]
 mod timestamps;
 

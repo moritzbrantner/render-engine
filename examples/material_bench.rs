@@ -35,9 +35,8 @@
 //! ```
 //!
 //! Prints one JSON object: the adapter, per variant and encoding each map's size and residency
-//! and the transcoding time, and per workload the timings and the frame's work. The device is
-//! the engine's own (`Headless`'s features) plus `TEXTURE_COMPRESSION_BC` where the adapter has
-//! it, for the BC7 encoding. `scripts/material-bench.sh` runs it with the browsers' pages and
+//! and the transcoding time, and per workload the timings and the frame's work. The device
+//! enables `TEXTURE_COMPRESSION_BC` for the BC7 encoding where the adapter supports it. `scripts/material-bench.sh` runs it with the browsers' pages and
 //! records `docs/material-bench.json` for the report site. Evidence, not a gate.
 
 #[path = "material_bench/gpu_gen.rs"]
@@ -96,7 +95,6 @@ fn gpu() -> Gpu {
         apply_limit_buckets: false,
     }))
     .expect("a wgpu adapter");
-    // `Headless::new`'s features, and BC for the BC7 encoding.
     let wanted = wgpu::Features::TIMESTAMP_QUERY
         | wgpu::Features::DEPTH_CLIP_CONTROL
         | wgpu::Features::DUAL_SOURCE_BLENDING

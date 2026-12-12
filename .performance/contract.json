@@ -103,6 +103,33 @@
       ]
     },
     {
+      "id": "texture-region",
+      "description": "Update tightly packed atlas texels in place on an already bound material.",
+      "dimensions": {"atlas_texels": {}, "patch_texels": {}},
+      "scalePoints": [
+        {"atlas_texels": 4096, "patch_texels": 1}, {"atlas_texels": 4096, "patch_texels": 16}, {"atlas_texels": 4096, "patch_texels": 64},
+        {"atlas_texels": 65536, "patch_texels": 1}, {"atlas_texels": 65536, "patch_texels": 16}, {"atlas_texels": 65536, "patch_texels": 64},
+        {"atlas_texels": 1048576, "patch_texels": 1}, {"atlas_texels": 1048576, "patch_texels": 16}, {"atlas_texels": 1048576, "patch_texels": 64}
+      ],
+      "metrics": [
+        {"name": "write_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "atlas_texels", "bound": "constant"}, {"dimension": "patch_texels", "bound": "linear"}]},
+        {"name": "texture_uploads", "unit": "textures", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "material_builds", "unit": "materials", "signal": "operation-count", "budget": {"max": 0}}
+      ]
+    },
+    {
+      "id": "texture-upload",
+      "description": "Compare caller-thread Rust heap allocation for material mip uploads with a direct wgpu upload of the same pixels.",
+      "dimensions": {"texels": {}, "levels": {}},
+      "scalePoints": [
+        {"texels": 4096, "levels": 1}, {"texels": 65536, "levels": 1}, {"texels": 1048576, "levels": 1},
+        {"texels": 4096, "levels": 4}, {"texels": 65536, "levels": 4}, {"texels": 1048576, "levels": 4}
+      ],
+      "metrics": [
+        {"name": "extra_heap_bytes", "unit": "bytes", "signal": "memory", "budget": {"max": 16384}}
+      ]
+    },
+    {
       "id": "edit-resources",
       "description": "Rewrite one mesh, one pose and one material uniform in an otherwise unchanged world.",
       "dimensions": {"resources_per_kind": {}},
