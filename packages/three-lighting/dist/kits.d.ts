@@ -262,7 +262,7 @@ export declare function tierLevels(chain: LodChain, tier: LodTier): number[];
 /** Where level `index` ends on the view's tier (m). Its last eligible level extends to maxDistance or infinity. */
 export declare function levelEnd(chain: LodChain, index: number, { tier, fovY, scale }?: LodView): number;
 /** Each of the tier's levels with where it ends: [[index, metres], …], finest first. */
-export declare function lodSwitches(chain: LodChain, view?: LodView): [number, number][];
+export declare function lodSwitches(chain: LodChain, { tier, fovY, scale }?: LodView): [number, number][];
 /** The level drawn at `distance` (an index into chain.levels), or null beyond its maxDistance. */
 export declare function selectLevel(chain: LodChain, distance: number, { tier, fovY, scale }?: LodView): number | null;
 /**

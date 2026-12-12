@@ -168,10 +168,29 @@ export class Kit {
         const sphere = chain?.boundingSphere;
         if (!chain || !Array.isArray(sphere?.center) || typeof sphere.radius !== 'number')
             return null;
-        const listed = (level) => piece.lodBake?.levels?.find((b) => b.level === level)?.variant ?? null;
+        if (!chain.levels.length)
+            return null;
+        const rows = piece.lodBake?.levels;
+        const listed = rows?.length ? new Map() : null;
+        let nextBake = 0;
         const levels = chain.levels.map((l) => {
             const level = l.level ?? (l.variant === 'default' ? 'lod0' : l.variant);
-            let baked = listed(level);
+            let match = listed?.get(level);
+            // Remember the first declaration for each name, and only scan as far as this lookup needs.
+            if (!match && rows && listed) {
+                while (nextBake < rows.length) {
+                    const row = rows[nextBake++];
+                    const name = row.level;
+                    if (name === level) {
+                        listed.set(name, row);
+                        match = row;
+                        break;
+                    }
+                    if (!listed.has(name))
+                        listed.set(name, row);
+                }
+            }
+            let baked = match?.variant ?? null;
             if (baked === null || !this.has(key, baked)) {
                 const variant = `${l.variant}.baked`;
                 baked = this.has(key, variant) ? variant : null;
@@ -187,9 +206,7 @@ export class Kit {
                 silhouetteIoU: l.silhouette?.iou ?? null,
             };
         });
-        return levels.length
-            ? { center: sphere.center, radius: sphere.radius, levels, maxDistance: piece.maxDistance ?? null, policy: this.policy }
-            : null;
+        return { center: sphere.center, radius: sphere.radius, levels, maxDistance: piece.maxDistance ?? null, policy: this.policy };
     }
     /**
      * The descriptor's surface detail for `material` (`surface-detail-fields-v1`), at `key`'s own
@@ -245,8 +262,14 @@ export function levelEnd(chain, index, { tier = 'high', fovY = chain.policy.refe
     return Math.min(limit, switchDistance(chain.levels[index], projectedRadius(chain, fovY, scale), chain.policy.scale[tier]));
 }
 /** Each of the tier's levels with where it ends: [[index, metres], …], finest first. */
-export function lodSwitches(chain, view = {}) {
-    return tierLevels(chain, view.tier ?? 'high').map((i) => [i, levelEnd(chain, i, view)]);
+export function lodSwitches(chain, { tier = 'high', fovY = chain.policy.referenceFovY, scale = 1 } = {}) {
+    const indices = tierLevels(chain, tier);
+    const limit = chain.maxDistance ?? Infinity;
+    const projection = indices.length > 1 ? projectedRadius(chain, fovY, scale) : 0;
+    const thresholdScale = chain.policy.scale[tier];
+    return indices.map((i, at) => [
+        i, at === indices.length - 1 ? limit : Math.min(limit, switchDistance(chain.levels[i], projection, thresholdScale)),
+    ]);
 }
 /** The level drawn at `distance` (an index into chain.levels), or null beyond its maxDistance. */
 export function selectLevel(chain, distance, { tier = 'high', fovY = chain.policy.referenceFovY, scale = 1 } = {}) {
