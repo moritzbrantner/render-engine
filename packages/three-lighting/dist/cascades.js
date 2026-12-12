@@ -179,14 +179,17 @@ const unit = (d) => {
  * with a margin (`STAGGER_MARGIN`); the others are Bevy's fit, drawn every frame.
  */
 export class StaggeredCascades {
-    #key = null;
+    #key = [];
+    #ranges = [];
     #scene = null;
     #kept = [];
     #frame = 0;
     /** Forgets every kept cascade: the next frame redraws all. */
     reset() {
-        this.#key = null;
-        this.#kept = [];
+        this.#key.length = 0;
+        this.#ranges.length = 0;
+        this.#kept.length = 0;
+        this.#scene = null;
     }
     /**
      * This frame's cascades, each `{ far, redraw, ...fitCascade }`; `redraw` false keeps the map and
@@ -195,19 +198,21 @@ export class StaggeredCascades {
      * kept and advance no frame (`Lighting.prepare`).
      */
     update({ shadows, mapSize, sunDirection, fovY, aspect, worldFromView, intervals = [], scene = null, peek = false }) {
-        const ranges = cascadeRanges(shadows);
         if (peek) {
-            return ranges.map(([near, far]) => ({ far, redraw: true, ...fitCascade(near, far, mapSize, sunDirection, fovY, aspect, worldFromView) }));
+            return cascadeRanges(shadows).map(([near, far]) => ({ far, redraw: true, ...fitCascade(near, far, mapSize, sunDirection, fovY, aspect, worldFromView) }));
         }
-        const key = JSON.stringify([shadows, mapSize, intervals]);
-        if (key !== this.#key || scene !== this.#scene) {
-            this.reset();
+        // Snapshot values since callers may edit the same settings or intervals in place.
+        const key = [mapSize, shadows.numCascades, shadows.minDistance, shadows.firstCascadeFarBound,
+            shadows.maxDistance, shadows.overlapProportion, shadows.depthBias, shadows.normalBias, ...intervals];
+        if (scene !== this.#scene || key.length !== this.#key.length || key.some((v, i) => v !== this.#key[i])) {
+            this.#ranges = cascadeRanges(shadows);
+            this.#kept = [];
             this.#key = key;
             this.#scene = scene;
         }
         const sun = unit(sunDirection);
         const frame = this.#frame++;
-        return ranges.map(([near, far], i) => {
+        return this.#ranges.map(([near, far], i) => {
             const n = Math.max(1, Math.floor(intervals[i] ?? 1));
             const kept = this.#kept[i];
             if (n > 1 &&
