@@ -49,7 +49,7 @@ pub async fn run(
         "first-draw" => (false, false),
         "warm-up" => (false, true),
         "async" => (true, false),
-        "async-warm-up" => (true, true),
+        "async-warm-up" | "async-to-sync" => (true, true),
         _ => return Err("mode: first-draw|warm-up|async|async-warm-up".into()),
     };
     let gpu = Gpu::new(&Options::default()).await?;
@@ -67,6 +67,15 @@ pub async fn run(
     renderer.set_async_pipelines(asynchronous);
     let t = now();
     let warmed = warm.then(|| renderer.warm_up(&viewport, &scene::warmup(&world)));
+    if mode == "async-to-sync" {
+        let queued = renderer.pipelines_compiling();
+        renderer.set_async_pipelines(false);
+        let filled = renderer.warm_up(&viewport, &scene::warmup(&world));
+        let pending = renderer.pipelines_compiling();
+        return Ok(format!(
+            r#"{{"mode":"async-to-sync","aa":"{aa}","queued":{queued},"filled":{filled},"pending":{pending}}}"#
+        ));
+    }
     let warm_up_ms = now() - t;
     let startup_ms = now() - started;
 

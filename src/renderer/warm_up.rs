@@ -311,7 +311,10 @@ impl<V: Variants> Lazy<V> {
     /// compiling it, in the browser it takes a finished background compile.
     pub(crate) fn get(&self, index: usize) -> &wgpu::RenderPipeline {
         #[cfg(target_arch = "wasm32")]
-        if let Some(pipeline) = self.finish(index) {
+        if let Some(pipeline) = self.slots[index]
+            .get()
+            .or_else(|| self.finish_or_forget(index))
+        {
             return pipeline;
         }
         self.slots[index].get_or_init(|| self.variants.create(index))
@@ -365,6 +368,10 @@ impl<V: Variants> Lazy<V> {
                     return true;
                 }
             }
+        }
+        #[cfg(target_arch = "wasm32")]
+        if !asynchronous && self.finish_or_forget(index).is_some() {
+            return false;
         }
         let mut compiled = false;
         self.slots[index].get_or_init(|| {
@@ -444,6 +451,18 @@ impl<V: Variants> Lazy<V> {
             }
             None => false,
         }
+    }
+
+    /// Before filling a slot synchronously, adopt its finished compile or retire its
+    /// outstanding ticket. Queued work then skips this slot when a worker becomes available.
+    fn finish_or_forget(&self, index: usize) -> Option<&wgpu::RenderPipeline> {
+        if let Some(pipeline) = self.finish(index) {
+            return Some(pipeline);
+        }
+        if let Some(ticket) = self.tickets().remove(&index) {
+            super::async_pipelines::forget(ticket);
+        }
+        None
     }
 
     /// The variants compiling in the background.
