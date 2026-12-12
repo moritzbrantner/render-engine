@@ -43,6 +43,7 @@ else:
             ["cargo", "test", "--locked", "--test", "parallax_depth_offset", "covered_depth_offset_fragment_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "impostor::tests::parallax_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "render_scale::tests::quantization_work"],
+            ["bun", "test", "packages/three-lighting/sampling.test.js", "-t", "GLSL hex projection"],
             ["bun", "test", "packages/three-lighting/impostor.test.js", "-t", "prepares one frame"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "mip_filter_work"],
             ["bun", "test", "packages/three-lighting/grass.test.js", "-t", "grass ground colour"],

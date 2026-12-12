@@ -142,3 +142,30 @@ HUD, bloom, ambient occlusion, lit particles) are byte-identical to the build be
 - Macro noise runs over world x and z whatever the mapping, so steep faces get it stretched.
 - Under `Mapping::Uv0` the hex lattice follows each mesh's UVs; world mappings are needed for a
   lattice continuous across meshes.
+
+### Hex projection work
+
+The `hex-projection-wgsl` and `hex-projection-glsl` checks count calls to the lattice hash
+and texture sampler in the production projection. They cover both triangles of the lattice
+and negative cell coordinates. Across batches of 1, 8 and 64 points, each retained copy
+costs one hash and one base-colour read. Full shading with all five maps bound costs five
+reads per copy. At 64 points retaining all three copies, the two backends each recorded
+192 hashes, 192 base-only reads and 960 full-shading reads.
+
+Run the CPU reference benchmark with
+`cargo test --release --locked --test work sampling::time_hex_projection_reference -- --ignored --nocapture`.
+It projects 4,096 UVs and blends colour and rotated normals. The default seventh power
+uses four multiplications. Within the rounding tolerance of the cutoff it uses the
+general power to preserve which copies survive. Three alternating release runs on a
+Ryzen 7 5700X gave these ranges of per-run medians (15 batches per run).
+
+| Cutoff | Mean retained copies | Original ns/point | Optimized ns/point |
+| ---: | ---: | ---: | ---: |
+| 0 | 2.984 | 225.0–228.0 | 201.4–205.4 |
+| 0.001 | 1.653 | 176.8–183.2 | 152.7–154.0 |
+| 0.05 | 1.268 | 156.2–159.2 | 132.1–134.9 |
+
+The same seventh-power specialization and a separate experiment precomputing the gain
+exponent were also timed in the native shader on the 1024 px material grid and field.
+The three alternating RTX 3060 Ti runs shared the GPU, and whole-frame times overlapped
+for each experiment. The optimization above applies to the CPU reference.

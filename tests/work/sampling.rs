@@ -72,7 +72,7 @@ fn projection_uv(index: u32, retained: usize) -> Vec2 {
     ][retained - 1];
     let cell = Vec2::new((index % 8) as f32 - 4.0, (index / 8) as f32 - 4.0);
     let skew = cell
-        + if index % 2 == 0 {
+        + if index.is_multiple_of(2) {
             fraction
         } else {
             Vec2::ONE - fraction

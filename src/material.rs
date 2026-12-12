@@ -1224,8 +1224,23 @@ pub mod sampling {
     /// rest renormalised. The shader reads only the copies with a weight.
     pub fn hex_weights(w: Vec3, contrast: f32, exponent: f32, skip_below: f32) -> Vec3 {
         let g = gain3(w, contrast);
-        let p = Vec3::new(g.x.powf(exponent), g.y.powf(exponent), g.z.powf(exponent));
-        let p = p / (p.x + p.y + p.z);
+        let normalized = |v: Vec3| v / v.element_sum();
+        let general = || normalized(g.powf(exponent));
+        let p = if exponent == 7.0 {
+            let square = g * g;
+            let powers = (square * square) * square * g;
+            let shares = normalized(powers);
+            // Rounding the four products can move a share across the inclusive cutoff.
+            // Use the original power there so the same copies survive.
+            let tolerance = (16.0 * f32::EPSILON * skip_below.abs()).max(f32::MIN_POSITIVE);
+            if (shares - skip_below).abs().min_element() <= tolerance {
+                general()
+            } else {
+                shares
+            }
+        } else {
+            general()
+        };
         let kept = Vec3::select(p.cmpge(Vec3::splat(skip_below)), p, Vec3::ZERO);
         kept / (kept.x + kept.y + kept.z)
     }
