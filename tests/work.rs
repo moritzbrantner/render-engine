@@ -7,6 +7,8 @@
 mod clouds;
 #[path = "work/fragment_queries.rs"]
 mod fragment_queries;
+#[path = "work/impostor.rs"]
+mod impostor;
 #[path = "work/mist.rs"]
 mod mist;
 #[path = "work/probe.rs"]
