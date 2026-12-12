@@ -999,6 +999,40 @@ build reached 120 rendered frames at 1280×720, full scale, without GPU errors.
 The revised runs each read 117 completed buffers and unmapped 119. Both native
 and browser timing leases reported a shared GPU (Nautilus).
 
+### Replacing a resident particle emitter description
+
+The MMORPG's native ambient-life loop replaces an emitter description when its
+kind enters or leaves its active hours. `World::set_emitter` now copies the
+init modifiers and size and colour gradient keys into the resident lists when
+their lengths match. Shortening or removing a list releases its old allocation.
+The GPU test replaces modifiers, gradients and colour blend, removes and restores
+gradients, spawns particles, and compares each rendered frame with a fresh emitter.
+The capacity-change test checks that other emitters keep their particles.
+
+The `particle-description-updates` contract counts allocations inside the public
+setter. Updating 1, 16 and 128 emitters allocated 3, 48 and 384 times on
+`151fdc6` and zero times on the revised renderer. Constructing a borrowed input
+description still costs the caller allocations.
+
+Run `cargo test --release --test particle_emitters updates::time_resident_description_updates -- --exact --ignored --nocapture`
+under the GPU timing lease. The benchmark times the setter separately and then
+constructs each description in a loop that steps the simulation, draws a 320×180
+frame and waits for GPU completion. For 128 emitters, over five alternating
+release runs, median setter time fell from 7.67–7.75 to 2.68–2.73 µs per batch.
+Construction plus replacement took 18.56–18.92 and 12.80–13.12 µs, respectively.
+The whole-frame ranges overlapped at 414–448 and 404–444 µs.
+
+A separate native replay compiled the MMORPG's `Life::sync`, `life_emitter`
+and sprite functions from `cded04eaf` with its presentation crate and the
+authored Greyhaven sites. At the origin, seven sites crossed the day/night
+boundary between hours 14 and 22. In three alternating pairs, median CPU time
+per transition was 1.28–1.31 µs before and 0.97–1.01 µs after. One transition
+allocated 6,468 bytes in 56 allocations before and 3,616 bytes in 35 afterwards.
+A 480-step replay produced nine live particles at the day capture and 32 at the
+night capture. Both 320×180 images matched byte for byte. This replay covers
+the native ambient-life subsystem. Both timing leases reported Nautilus sharing
+the RTX 3060 Ti.
+
 ### Native particle replacement
 
 `native-particle-feed` measures staging writes from `World::set_particles` at capacities

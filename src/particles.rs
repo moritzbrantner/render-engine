@@ -329,6 +329,40 @@ pub struct Emitter {
 }
 
 impl Emitter {
+    /// Reuse the lists a resident effect already owns when the new description has the
+    /// same lengths. Replacing a long list with a short one releases the old allocation.
+    pub(crate) fn replace_description(&mut self, next: &Self) {
+        fn copy_list<T: Copy>(mut old: Vec<T>, source: &[T]) -> Vec<T> {
+            if old.len() != source.len() {
+                return source.to_vec();
+            }
+            old.copy_from_slice(source);
+            old
+        }
+
+        fn copy_gradient<T: Copy>(old: Option<Gradient<T>>, source: &Gradient<T>) -> Gradient<T> {
+            Gradient {
+                keys: copy_list(old.map(|g| g.keys).unwrap_or_default(), &source.keys),
+            }
+        }
+
+        *self = Self {
+            init: copy_list(std::mem::take(&mut self.init), &next.init),
+            size_over_life: next
+                .size_over_life
+                .as_ref()
+                .map(|g| copy_gradient(self.size_over_life.take(), g)),
+            color_over_life: next.color_over_life.as_ref().map(|color| ColorOverLife {
+                gradient: copy_gradient(
+                    self.color_over_life.take().map(|c| c.gradient),
+                    &color.gradient,
+                ),
+                blend: color.blend,
+            }),
+            ..*next
+        };
+    }
+
     /// Panics on a description the simulation cannot run: no capacity (its slot range would be
     /// empty), or a repeating spawner whose cycles take no time (its tick would never end).
     pub(crate) fn validate(&self) {

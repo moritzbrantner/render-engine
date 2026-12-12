@@ -609,3 +609,6 @@ fn recycled_slots_follow_the_snapshot_or_emitter_that_owns_them() {
         assert!(render(&gpu, &world).rgba == expected, "{scenario}");
     }
 }
+
+#[path = "particle_emitters/updates.rs"]
+mod updates;

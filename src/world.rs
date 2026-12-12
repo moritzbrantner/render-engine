@@ -1666,7 +1666,7 @@ impl World {
         {
             self.particles.free(base, e.desc.capacity);
         }
-        e.desc = emitter.clone();
+        e.desc.replace_description(emitter);
     }
 
     /// Where new particles spawn: init positions and velocities are transformed by it. Alive

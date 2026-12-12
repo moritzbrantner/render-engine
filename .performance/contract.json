@@ -740,6 +740,15 @@
       ]
     },
     {
+      "id": "particle-description-updates",
+      "description": "Update resident emitters from borrowed descriptions with existing modifier and gradient list lengths.",
+      "dimensions": {"emitters": {}},
+      "scalePoints": [{"emitters": 1}, {"emitters": 16}, {"emitters": 128}],
+      "metrics": [
+        {"name": "heap_allocations", "unit": "allocations", "signal": "operation-count", "growth": [{"dimension": "emitters", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "particle-allocation",
       "description": "Place a batch of new emitters, step them again, and reuse the first of many freed ranges for a consumer-fed emitter.",
       "dimensions": {"emitters": {}},
