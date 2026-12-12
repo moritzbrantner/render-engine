@@ -324,8 +324,11 @@ use 11 batches of 8,192 calls. The GPU image comparisons exercise the renderer t
 Run `bash scripts/trace-native-functions.sh` from the repository root with Python 3.11+,
 `cargo-llvm-cov`, the toolchain's `llvm-tools-preview`, a software wgpu adapter for the
 test suite and a GPU for the examples. The script prints the path to `functions.csv`.
-Its directory includes the source revision, separate LLVM exports for tests and each
-benchmark, and the benchmark run logs. Profiling builds use Rust coverage instrumentation.
+Its directory includes the source revision, a separate LLVM export and log per test
+binary, and one per timing workload. Cargo runs each test suite from its package
+directory. Each ignored `time_*` test then runs in isolation under the GPU timing lease,
+as do the timing examples. The suite, benchmark and test-discovery counters stay
+separate. Profiling builds use Rust coverage instrumentation.
 Use the release benchmarks for timings.
 
 Each row represents a native function or method with a body in the renderer or kit

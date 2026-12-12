@@ -6,7 +6,7 @@ set -euo pipefail
 mkdir -p target
 out=$(mktemp -d "$PWD/target/native-functions.XXXXXX")
 echo "Writing native function coverage to $out" >&2
-mkdir -p "$out/docs" "$out/workloads"
+mkdir -p "$out/docs" "$out/workloads" "$out/tests"
 git rev-parse HEAD >"$out/revision"
 
 # JSON is an unstable rustdoc output format. Use the same compiler as the profiles.
@@ -16,15 +16,16 @@ for package in render-engine render-engine-kits; do
 done
 cp "$out"/doc-build/doc/render_engine{,_kits}.json "$out/docs/"
 
-# A fresh directory keeps earlier runs and example instrumentation out of the test counters.
-CARGO_LLVM_COV_TARGET_DIR="$out/test-build" WGPU_FORCE_FALLBACK_ADAPTER=1 \
-    cargo llvm-cov --workspace --locked --lib --tests --example kit_review --json \
-    --output-path "$out/tests.json" -- --test-threads=1
-
-export CARGO_TARGET_DIR="$out/example-build"
+# Reuse instrumented dependencies while keeping every execution's counters separate.
+export CARGO_TARGET_DIR="$out/build"
 coverage_env=$(cargo llvm-cov show-env --sh)
 eval "$coverage_env"
 llvm="$(rustc --print target-libdir)/../bin"
+host=$(rustc -vV | sed -n 's/^host: //p')
+runner=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' \
+    python3 "$PWD/scripts/trace-native-run.py" test "$out" "$llvm")
+cargo test --config "target.$host.runner = $runner" --workspace --locked \
+    --lib --tests --example kit_review -- --test-threads=1
 cargo build --workspace --locked \
     --example first_draws --example mesh_upload --example emitter_cost --example grass_field \
     --example impostor_rays --example kit_species --example parallax --example shooter_frame \
@@ -34,14 +35,8 @@ cargo build --workspace --locked \
 trace() {
     local label=$1 example=$2
     shift 2
-    local profiles="$out/workloads/$label"
-    local binary="$CARGO_TARGET_DIR/debug/examples/$example"
-    mkdir "$profiles"
-    LLVM_PROFILE_FILE="$profiles/%p-%m.profraw" bash scripts/gpu-timing.sh run -- \
-        "$binary" "$@" >"$profiles/run.log" 2>&1 || { cat "$profiles/run.log" >&2; return 1; }
-    "$llvm/llvm-profdata" merge -sparse "$profiles/"*.profraw -o "$profiles/merged.profdata"
-    "$llvm/llvm-cov" export -skip-expansions -instr-profile="$profiles/merged.profdata" \
-        "$binary" >"$out/workloads/$label.json"
+    python3 scripts/trace-native-run.py example "$out" "$llvm" "$label" \
+        "$CARGO_TARGET_DIR/debug/examples/$example" "$@"
 }
 
 trace first_draws first_draws --mode warm-up --frames 45 --aa taa
@@ -66,6 +61,6 @@ trace calibration calibrate --recalibrate --quick --allow-gpu-culling --allow-gp
 trace surface_detail surface_detail --first-draw
 trace retained retained_instances
 
-python3 scripts/native-function-coverage.py --rustdoc "$out"/docs/*.json --tests "$out/tests.json" \
+python3 scripts/native-function-coverage.py --rustdoc "$out"/docs/*.json --tests "$out"/tests/*.json \
     --benchmarks "$out"/workloads/*.json >"$out/functions.csv"
 echo "$out/functions.csv"
