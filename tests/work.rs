@@ -9,6 +9,8 @@ mod clouds;
 mod mist;
 #[path = "work/probe.rs"]
 mod probe;
+#[path = "work/wind.rs"]
+mod wind;
 
 #[path = "work/evidence.rs"]
 mod evidence;

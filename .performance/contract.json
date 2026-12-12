@@ -213,6 +213,28 @@
       ]
     },
     {
+      "id": "foliage-wind-wgsl",
+      "description": "Displace foliage vertices in calm, steady and gusting wind.",
+      "dimensions": {"vertices": {}},
+      "scalePoints": [{"vertices": 1}, {"vertices": 8}, {"vertices": 64}],
+      "metrics": [
+        {"name": "calm_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "vertices", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "steady_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "vertices", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "gusting_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "vertices", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "foliage-wind-glsl",
+      "description": "Displace foliage vertices in calm, steady and gusting wind.",
+      "dimensions": {"vertices": {}},
+      "scalePoints": [{"vertices": 1}, {"vertices": 8}, {"vertices": 64}],
+      "metrics": [
+        {"name": "calm_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "vertices", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "steady_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "vertices", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "gusting_hashes", "unit": "hashes", "signal": "operation-count", "growth": [{"dimension": "vertices", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "cloud-shadow-wgsl",
       "description": "Evaluate cloud visibility for receivers below, at or above the layer.",
       "dimensions": {"receivers": {}},

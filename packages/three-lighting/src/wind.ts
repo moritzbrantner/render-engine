@@ -68,14 +68,16 @@ export function resolveWind(wind: FoliageWind | null | undefined): Readonly<Requ
 
 /** The frame's wind as the shader reads it (render-engine `wind::frame_fields`): two vec4s. */
 export function windFrameFields(wind: Wind | null | undefined): [number[], number[]] {
-  if (!wind || !((wind.strength as number) > 0)) return [[0, 0, 0, 0], [0, 0, 0, 0]];
-  const w = { ...DEFAULT_WIND, ...wind };
-  const [x, z] = w.direction;
+  const strength = wind?.strength ?? DEFAULT_WIND.strength;
+  if (!wind || !(strength > 0)) {
+    return [[0, 0, 0, 0], [0, 0, 0, 0]];
+  }
+  const [x, z] = wind.direction ?? DEFAULT_WIND.direction;
   const length = Math.hypot(x, z);
   const [dx, dz] = length > 0 ? [x / length, z / length] : [1, 0];
   return [
-    [dx, dz, w.strength, Math.max(w.gustStrength, 0)],
-    [Math.max(w.gustSpacing, 0.01), w.gustSpeed, 0, 0],
+    [dx, dz, strength, Math.max(wind.gustStrength ?? DEFAULT_WIND.gustStrength, 0)],
+    [Math.max(wind.gustSpacing ?? DEFAULT_WIND.gustSpacing, 0.01), wind.gustSpeed ?? DEFAULT_WIND.gustSpeed, 0, 0],
   ];
 }
 
@@ -147,19 +149,26 @@ export function windDisplace(
 ): [number, number, number] {
   const [frame, gust] = windFrameFields(wind);
   if (frame[2] <= 0) return [...world];
-  const m = windMaterialFields(resolveWind(plant)!);
+  const material = resolveWind(plant)!;
+  const m = windMaterialFields(material);
   const dir = [frame[0], 0, frame[1]];
   const phase = fract(origin[0] * 0.1031 + origin[2] * 0.1137) * TAU;
-  const g = gustAt(origin[0], origin[2], time, frame[0], frame[1], gust[0], gust[1]);
-  const strength = frame[2] * (1 + frame[3] * g);
+  let strength = frame[2];
+  if (frame[3] > 0) {
+    strength *= 1 + frame[3] * gustAt(origin[0], origin[2], time, frame[0], frame[1], gust[0], gust[1]);
+  }
   const h = Math.min(Math.max(world[1] - origin[1], 0) / m[1], 1);
-  const source = { height: null, vertexColor: color, attribute: windAttribute }[resolveWind(plant)!.weights];
+  const source = { height: null, vertexColor: color, attribute: windAttribute }[material.weights];
   const [branchW, flutterW, offset] = source ? [source[0], source[1], source[2] * TAU] : [h, h, 0];
   const lean = m[0] * strength * (0.75 + 0.25 * Math.sin(time * 1.3 + phase)) * h * h;
   const rest = world.map((v, i) => v - origin[i]);
   const bent = rest.map((v, i) => v + dir[i] * lean);
   const bentLength = Math.hypot(...bent);
-  let p = bentLength > 0 ? bent.map((v, i) => origin[i] + v * (Math.hypot(...rest) / bentLength)) : [...world];
+  let p = [...world];
+  if (bentLength > 0) {
+    const scale = Math.hypot(...rest) / bentLength;
+    p = bent.map((v, i) => origin[i] + v * scale);
+  }
   const b = phase + offset + (world[0] + world[1] + world[2]) * 0.7;
   const bob = m[2] * strength * branchW * Math.sin(time * 3.1 + b);
   const flutter = m[3] * strength * flutterW * Math.sin(time * 9.7 + 2.3 * b);
@@ -229,8 +238,10 @@ vec3 windDisplaceAt(vec3 world, vec3 origin, vec3 normal, vec4 color, float time
     vec4 m = windMaterial;
     vec3 dir = vec3(windFrame.x, 0.0, windFrame.y);
     float phase = fract(origin.x * 0.1031 + origin.z * 0.1137) * TAU;
-    float g = windGustAt(origin.xz, time);
-    float strength = windFrame.z * (1.0 + windFrame.w * g);
+    float strength = windFrame.z;
+    if (windFrame.w > 0.0) {
+        strength *= 1.0 + windFrame.w * windGustAt(origin.xz, time);
+    }
     float h = min(max(world.y - origin.y, 0.0) / m.y, 1.0);
 #if defined(LIT_WIND_VERTEX_COLOR)
     float branchW = color.r;
