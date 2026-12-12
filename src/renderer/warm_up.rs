@@ -454,7 +454,7 @@ impl<V: Variants> Lazy<V> {
     }
 
     /// Before filling a slot synchronously, adopt its finished compile or retire its
-    /// outstanding ticket. Queued work then skips this slot when a worker becomes available.
+    /// outstanding ticket and release its queued descriptor.
     fn finish_or_forget(&self, index: usize) -> Option<&wgpu::RenderPipeline> {
         if let Some(pipeline) = self.finish(index) {
             return Some(pipeline);

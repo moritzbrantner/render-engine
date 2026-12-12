@@ -2,7 +2,7 @@
 // Chromium or Firefox (a fresh profile: empty browser shader caches) with an empty NVIDIA driver
 // shader cache (__GL_SHADER_DISK_CACHE_PATH), on the hardware GPU, alternating the modes. Prints
 // one JSON line per run, then the longest frame per mode and anti-aliasing (`msaa`, `taa`, #371)
-// over the rounds.
+// over the rounds. The tickets mode reports pipeline requests and timings for each queue transition.
 //
 //   node web/first-draws/run.mjs [chromium|firefox] [rounds] [modes,…] [msaa,taa]
 
@@ -94,6 +94,6 @@ const summary = Object.fromEntries(
     ];
   }),
 );
-console.log(JSON.stringify({ browser: which, summary }));
+if (Object.keys(summary).length) console.log(JSON.stringify({ browser: which, summary }));
 server.close();
-process.exit(runs.some((r) => r.error || r.pageErrors.length) ? 1 : 0);
+process.exit(runs.some((r) => r.error || (r.mode === 'tickets' && r.pageErrors.length)) ? 1 : 0);

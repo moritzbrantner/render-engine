@@ -86,6 +86,22 @@ export async function pipelineWork() {
         }
         timings.push({ renderers, action, queued, issued, created, queueMs, transitionMs, elapsedMs: performance.now() - start });
       }
+      if (renderers > 1) {
+        // Only the first renderer has work in flight. Its removal must leave every other
+        // renderer's queued descriptor available for compilation.
+        fixture.reset(renderers);
+        promises = [];
+        fixture.warm(true);
+        const issued = promises.length;
+        fixture.drop_first();
+        const survivors = (renderers - 1) * perRenderer;
+        require(fixture.pending() === survivors, 'dropping a renderer lost a surviving ticket');
+        await drain();
+        require(promises.length === issued + survivors, 'surviving descriptors must compile once');
+        const before = syncCalls;
+        fixture.warm(false);
+        require(syncCalls === before && fixture.pending() === 0, 'survivors must adopt their pipelines');
+      }
       samples.push({ dimensions: { renderers }, metrics });
     }
     require(fixture.errors() === 0, 'WebGPU validation errors');

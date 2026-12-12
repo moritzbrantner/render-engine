@@ -31,6 +31,10 @@ impl PipelineTickets {
         }
     }
 
+    pub fn drop_first(&mut self) {
+        self.renderers.remove(0);
+    }
+
     pub fn warm(&self, asynchronous: bool) -> usize {
         let warmup = Warmup {
             masked: true,
