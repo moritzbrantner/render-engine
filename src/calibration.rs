@@ -198,7 +198,9 @@ pub struct Step {
 pub struct Calibrator {
     plan: Plan,
     support: Support,
-    steps: Vec<Step>,
+    // Each entry gives its path on even and odd rounds.
+    round_steps: Vec<(Workload, [Path; 2])>,
+    total_steps: usize,
     next: usize,
     samples: BTreeMap<(Workload, Path), Vec<FrameSample>>,
     memory: BTreeMap<(Workload, Path), u64>,
@@ -206,31 +208,34 @@ pub struct Calibrator {
 }
 
 impl Calibrator {
+    /// Prepares one round of the measurement schedule. The total step count reported by
+    /// [`Self::progress`] must fit in a `usize`.
     pub fn new(plan: Plan, support: Support) -> Self {
-        let mut workloads = plan.workloads.clone();
-        workloads.sort();
+        let mut workloads = if plan.rounds == 0 {
+            Vec::new()
+        } else {
+            plan.workloads.clone()
+        };
+        workloads.sort_unstable();
         workloads.dedup();
-        let mut steps = Vec::new();
-        for round in 0..plan.rounds {
-            for &workload in &workloads {
-                let mut paths = vec![Path::Cpu];
-                if support.gpu(workload.choice) && support.timestamps {
-                    paths.push(Path::Gpu);
-                }
-                if round % 2 == 1 {
-                    paths.reverse();
-                }
-                steps.extend(paths.into_iter().map(|path| Step {
-                    workload,
-                    path,
-                    round,
-                }));
+        let mut round_steps = Vec::with_capacity(workloads.len());
+        for workload in workloads {
+            if support.timestamps && support.gpu(workload.choice) {
+                round_steps.push((workload, [Path::Cpu, Path::Gpu]));
+                round_steps.push((workload, [Path::Gpu, Path::Cpu]));
+            } else {
+                round_steps.push((workload, [Path::Cpu; 2]));
             }
         }
+        let total_steps = round_steps
+            .len()
+            .checked_mul(plan.rounds as usize)
+            .expect("calibration step count exceeds usize");
         Self {
             plan,
             support,
-            steps,
+            round_steps,
+            total_steps,
             next: 0,
             samples: BTreeMap::new(),
             memory: BTreeMap::new(),
@@ -244,10 +249,16 @@ impl Calibrator {
 
     /// The step to measure next; `None` once every step is recorded or the run is cancelled.
     pub fn next_step(&self) -> Option<Step> {
-        if self.cancelled {
+        if self.cancelled || self.complete() {
             return None;
         }
-        self.steps.get(self.next).copied()
+        let round = self.next / self.round_steps.len();
+        let (workload, paths) = self.round_steps[self.next % self.round_steps.len()];
+        Some(Step {
+            workload,
+            path: paths[round % 2],
+            round: round as u32,
+        })
     }
 
     /// Records the frames measured for `step` (which must be [`Self::next_step`]) and the GPU
@@ -276,11 +287,11 @@ impl Calibrator {
 
     /// Steps recorded and planned.
     pub fn progress(&self) -> (usize, usize) {
-        (self.next, self.steps.len())
+        (self.next, self.total_steps)
     }
 
     pub fn complete(&self) -> bool {
-        self.next == self.steps.len()
+        self.next == self.total_steps
     }
 
     /// The profile of what was measured, for `identity`, by `rules`. `duration_ms` is the run's
@@ -1163,7 +1174,7 @@ mod tests {
 
     #[test]
     fn steps_interleave_paths_and_alternate_which_goes_first() {
-        let c = Calibrator::new(
+        let mut c = Calibrator::new(
             Plan {
                 workloads: vec![culling(10), culling(20)],
                 rounds: 2,
@@ -1171,11 +1182,11 @@ mod tests {
             },
             ALL,
         );
-        let order: Vec<_> = c
-            .steps
-            .iter()
-            .map(|s| (s.round, s.workload.size, s.path))
-            .collect();
+        let mut order = Vec::new();
+        while let Some(step) = c.next_step() {
+            order.push((step.round, step.workload.size, step.path));
+            c.record(step, &[], 0);
+        }
         assert_eq!(
             order,
             [
