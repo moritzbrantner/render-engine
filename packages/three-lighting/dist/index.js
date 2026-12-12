@@ -25,6 +25,7 @@ import { resolveParallax } from './parallax.js';
 import { resolveLayered } from './layered.js';
 import { DEFAULT_COLOR_GRADING, gradingFlags, resolveColorGrading, whiteBalance } from './grading.js';
 import { resolveWind, windFrameFields, windMaterialFields } from './wind.js';
+import { writeDistanceFog } from './distance-fog.js';
 import { heightFogFrameFields } from './height-fog.js';
 import { cloudShadowFrameFields } from './cloud-shadows.js';
 import { resolveSampling, samplingDefines, samplingValues } from './sampling.js';
@@ -45,6 +46,7 @@ export * from './layered.js';
 export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
+export { FogFalloff, KOSCHMIEDER_CONTRAST_THRESHOLD } from './distance-fog.js';
 export * from './height-fog.js';
 export * from './cloud-shadows.js';
 export * from './grass.js';
@@ -106,25 +108,6 @@ export class DayCycle {
         return 6 + (12 * (Math.PI - Math.asin(s))) / Math.PI;
     }
 }
-/** Bevy `REVISED_KOSCHMIEDER_CONTRAST_THRESHOLD`. */
-export const KOSCHMIEDER_CONTRAST_THRESHOLD = 0.05;
-const koschmieder = (visibility, threshold) => -Math.log(threshold) / visibility;
-/** Fog falloffs (Bevy `FogFalloff`). */
-export const FogFalloff = {
-    linear: (start, end) => ({ type: 'linear', start, end }),
-    exponential: (density) => ({ type: 'exponential', density }),
-    exponentialSquared: (density) => ({ type: 'exponentialSquared', density }),
-    /** @param {number[]} extinction linear RGB @param {number[]} inscattering linear RGB */
-    atmospheric: (extinction, inscattering) => ({ type: 'atmospheric', extinction, inscattering }),
-    fromVisibility: (visibility) => FogFalloff.exponential(koschmieder(visibility, KOSCHMIEDER_CONTRAST_THRESHOLD)),
-    fromVisibilitySquared: (visibility) => FogFalloff.exponentialSquared(Math.sqrt(koschmieder(visibility, KOSCHMIEDER_CONTRAST_THRESHOLD) / visibility)),
-    /** @param {number[]} extinction linear RGBA @param {number[]} inscattering linear RGBA */
-    fromVisibilityColors: (visibility, extinction, inscattering) => {
-        const k = koschmieder(visibility, KOSCHMIEDER_CONTRAST_THRESHOLD);
-        const E = Math.E;
-        return FogFalloff.atmospheric([0, 1, 2].map((i) => Math.pow(1 - extinction[i], E) * k * Math.pow(extinction[3], E)), [0, 1, 2].map((i) => Math.pow(inscattering[i], E) * k * Math.pow(inscattering[3], E)));
-    },
-};
 const TONEMAPPING = { acesFitted: 0, tonyMcMapface: 1, agx: 2 };
 // Negates clip-space y: the main pass renders upside down (Lighting.render).
 const FLIP_Y = new Matrix4().makeScale(1, -1, 1);
@@ -1367,29 +1350,7 @@ export class Lighting {
         u.environment.value.set(env ? env.intensity : 0, mips - 1, env ? 1 : 0);
         u.diffuseEnvironmentMap.value = env?.diffuse ?? null;
         u.specularEnvironmentMap.value = env?.specular ?? null;
-        const fog = this.fog;
-        if (fog) {
-            const fl = fog.falloff;
-            const be = {
-                linear: () => [fl.start, fl.end, 0],
-                exponential: () => [fl.density, 0, 0],
-                exponentialSquared: () => [fl.density, 0, 0],
-                atmospheric: () => fl.extinction,
-            }[fl.type]();
-            const bi = {
-                linear: [0, 0, 0, 1],
-                exponential: [0, 0, 0, 2],
-                exponentialSquared: [0, 0, 0, 3],
-                atmospheric: [...(fl.inscattering ?? [0, 0, 0]), 4],
-            }[fl.type];
-            u.fogColor.value.set(...fog.color);
-            u.fogDirectionalLightColor.value.set(...(fog.directionalLightColor ?? [0, 0, 0, 0]));
-            u.fogBe.value.set(be[0], be[1], be[2], fog.directionalLightExponent ?? 8);
-            u.fogBi.value.set(...bi);
-        }
-        else {
-            u.fogBi.value.set(0, 0, 0, 0);
-        }
+        writeDistanceFog(this.#values, this.fog);
         this.#block.write(this.#values, this.#localLights);
     }
     // The frame's values and the uniform block they are written into (frame-block.js).

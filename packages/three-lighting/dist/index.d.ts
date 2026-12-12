@@ -2,11 +2,12 @@ import { BufferGeometry, CubeTexture, Data3DTexture, DataTexture, OrthographicCa
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { ShadowCulling } from './culling.js';
 import type { LayeredSurface } from './layered.js';
+import { type Fog } from './distance-fog.js';
 import type { CloudShadows } from './cloud-shadows.js';
 import { SkyPasses } from './sky.js';
 import type { TemporalAntiAliasing } from './taa.js';
 import type { IUniform, Material, Object3D, Texture, WebGLRenderer } from 'three';
-import type { Cascade, SunShadows, Vec3, Vec4 } from './cascades.js';
+import type { Cascade, SunShadows, Vec3 } from './cascades.js';
 import type { Wear, WearKind } from './wear.js';
 import type { DetailNormal, Moss, ResolvedSurfaceDetail, Wetness } from './surface-detail.js';
 import type { FoliageVolume, ResolvedFoliageVolume } from './foliage-volume.js';
@@ -30,6 +31,7 @@ export * from './layered.js';
 export * from './sampling.js';
 export * from './grading.js';
 export * from './wind.js';
+export { FogFalloff, KOSCHMIEDER_CONTRAST_THRESHOLD, type Fog, type FogFalloffValue } from './distance-fog.js';
 export * from './height-fog.js';
 export * from './cloud-shadows.js';
 export * from './grass.js';
@@ -125,30 +127,6 @@ export interface EnvironmentMap {
     specular: CubeTexture;
     /** cd/m² scale. */
     intensity: number;
-}
-export type FogFalloffValue = {
-    type: 'linear';
-    start: number;
-    end: number;
-} | {
-    type: 'exponential';
-    density: number;
-} | {
-    type: 'exponentialSquared';
-    density: number;
-} | {
-    type: 'atmospheric';
-    extinction: Vec3;
-    inscattering: Vec3;
-};
-/** Bevy `DistanceFog`. */
-export interface Fog {
-    /** Linear RGBA; alpha scales how much fog is blended in. */
-    color: Vec4;
-    /** Sun inscattering colour, alpha its strength (0 = off). */
-    directionalLightColor?: Vec4;
-    directionalLightExponent?: number;
-    falloff: FogFalloffValue;
 }
 export type ToneMapping = 'tonyMcMapface' | 'agx' | 'acesFitted';
 export type ShadowFilter = 'gaussian' | 'hardware2x2';
@@ -497,18 +475,6 @@ export declare class DayCycle {
      */
     afternoonHour(elevation: number): number;
 }
-/** Bevy `REVISED_KOSCHMIEDER_CONTRAST_THRESHOLD`. */
-export declare const KOSCHMIEDER_CONTRAST_THRESHOLD = 0.05;
-/** Fog falloffs (Bevy `FogFalloff`). */
-export declare const FogFalloff: {
-    linear(start: number, end: number): FogFalloffValue;
-    exponential(density: number): FogFalloffValue;
-    exponentialSquared(density: number): FogFalloffValue;
-    atmospheric(extinction: Vec3, inscattering: Vec3): FogFalloffValue;
-    fromVisibility(visibility: number): FogFalloffValue;
-    fromVisibilitySquared(visibility: number): FogFalloffValue;
-    fromVisibilityColors(visibility: number, extinction: Readonly<Vec4>, inscattering: Readonly<Vec4>): FogFalloffValue;
-};
 /**
  * Decodes an uncompressed KTX2 file (zstd or no supercompression) into per-level, per-face
  * texel arrays: `E5B9G9R9_UFLOAT_PACK32` (Uint32Array) or `R16G16B16A16_SFLOAT` (Uint16Array).
