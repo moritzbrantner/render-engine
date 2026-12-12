@@ -41,6 +41,19 @@
       ]
     },
     {
+      "id": "sun-cascade-update",
+      "description": "Fit or reuse the sun's shadow cascades during frame preparation.",
+      "dimensions": {"cascades": {}},
+      "scalePoints": [{"cascades": 1}, {"cascades": 2}, {"cascades": 3}, {"cascades": 4}],
+      "metrics": [
+        {"name": "cold_bounds", "unit": "bounds", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "linear"}]},
+        {"name": "steady_bounds", "unit": "bounds", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "cold_allocations", "unit": "allocations", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "kept_allocations", "unit": "allocations", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "redraw_allocations", "unit": "allocations", "signal": "operation-count", "growth": [{"dimension": "cascades", "bound": "constant"}], "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "listed-dense",
       "description": "Prepare two materials with every instance visible.",
       "dimensions": {"instances": {}},

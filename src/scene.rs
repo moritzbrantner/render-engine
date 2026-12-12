@@ -579,6 +579,11 @@ impl Default for SunShadows {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static CASCADE_BOUNDS_EVALUATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl SunShadows {
     /// Bevy's defaults, as a constant: `SunShadows { max_distance: 160.0, ..SunShadows::DEFAULT }`
     /// also works where `Default::default()` does not (a `const`).
@@ -605,29 +610,42 @@ impl SunShadows {
 
     /// Far bound of each cascade (Bevy `calculate_cascade_bounds`).
     pub fn far_bounds(&self) -> Vec<f32> {
+        self.iter_far_bounds().collect()
+    }
+
+    fn iter_far_bounds(&self) -> impl ExactSizeIterator<Item = f32> {
         assert!(
             (1..=MAX_CASCADES).contains(&self.num_cascades),
             "num_cascades must be 1..={MAX_CASCADES}, was {}",
             self.num_cascades
         );
-        if self.num_cascades == 1 {
-            return vec![self.max_distance];
-        }
-        let base = (self.max_distance / self.first_cascade_far_bound)
-            .powf(1.0 / (self.num_cascades - 1) as f32);
-        (0..self.num_cascades)
-            .map(|i| self.first_cascade_far_bound * base.powf(i as f32))
-            .collect()
+        let base = (self.num_cascades > 1).then(|| {
+            (self.max_distance / self.first_cascade_far_bound)
+                .powf(1.0 / (self.num_cascades - 1) as f32)
+        });
+        (0..self.num_cascades).map(move |i| {
+            #[cfg(test)]
+            CASCADE_BOUNDS_EVALUATED.set(CASCADE_BOUNDS_EVALUATED.get() + 1);
+            base.map_or(self.max_distance, |b| {
+                self.first_cascade_far_bound * b.powf(i as f32)
+            })
+        })
     }
 
     /// `(near, far)` view distances of each cascade: the first starts at `min_distance`, each
     /// later one at `1 - overlap_proportion` of the previous far bound (Bevy
     /// `build_directional_light_cascades`).
     pub fn cascade_ranges(&self) -> Vec<(f32, f32)> {
-        let far = self.far_bounds();
-        let near = std::iter::once(self.min_distance)
-            .chain(far.iter().map(|f| (1.0 - self.overlap_proportion) * f));
-        near.zip(far.iter().copied()).collect()
+        self.iter_cascade_ranges().collect()
+    }
+
+    pub(crate) fn iter_cascade_ranges(&self) -> impl ExactSizeIterator<Item = (f32, f32)> {
+        let mut near = self.min_distance;
+        self.iter_far_bounds().map(move |far| {
+            let range = (near, far);
+            near = (1.0 - self.overlap_proportion) * far;
+            range
+        })
     }
 }
 
