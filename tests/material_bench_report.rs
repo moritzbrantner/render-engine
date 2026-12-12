@@ -156,7 +156,10 @@ fn the_report_names_the_pinned_kit() {
                 .strip_prefix("procedural-materials procedural-materials.tar ")
         })
         .expect("scripts/fetch-kits.sh pins procedural-materials");
-    assert_eq!(report["kit"]["tar_sha256"], pin);
+    let generation_kit = report["gpu_generation"]
+        .get("kit")
+        .unwrap_or(&report["kit"]);
+    assert_eq!(generation_kit["tar_sha256"], pin);
     let variants: Vec<&str> = report["kit"]["variants"]
         .as_array()
         .unwrap()
@@ -308,7 +311,13 @@ fn gpu_generation_covers_the_backends_and_records_a_decision() {
         .map(|m| m.as_str().unwrap())
         .collect();
     assert!(materials.iter().all(|m| keys.contains(m)), "{materials:?}");
-    assert_eq!(g["cpu"]["generator"], report["kit"]["generator"]);
+    let kit = g.get("kit").unwrap_or(&report["kit"]);
+    for key in ["name", "version"] {
+        assert_eq!(g["cpu"]["generator"][key], kit["generator"][key]);
+    }
+    if let Some(hash) = kit["generator"].get("sourceSha256") {
+        assert_eq!(&g["cpu"]["generator"]["sourceSha256"], hash);
+    }
     let sizes: Vec<u64> = g["sizes"]
         .as_array()
         .unwrap()
@@ -316,7 +325,18 @@ fn gpu_generation_covers_the_backends_and_records_a_decision() {
         .map(|s| s["size"].as_u64().unwrap())
         .collect();
     let cases = materials.len() * sizes.len();
-    assert_eq!(g["cpu"]["results"].as_array().unwrap().len(), cases);
+    let cpu = g["cpu"]["results"].as_array().unwrap();
+    assert_eq!(cpu.len(), cases);
+    for material in &materials {
+        for size in &sizes {
+            assert!(
+                cpu.iter().any(|r| r["material"] == *material
+                    && r["size"] == *size
+                    && r["matches_descriptor"] == true),
+                "{material} {size} matches the kit descriptor"
+            );
+        }
+    }
 
     let runs = g["runs"].as_array().unwrap();
     let unmeasured: Vec<&str> = g["unmeasured"]
@@ -353,6 +373,14 @@ fn gpu_generation_covers_the_backends_and_records_a_decision() {
                     r["generated"]["fnv1a64"][map].is_string(),
                     "{id}: {map} hash"
                 );
+                let diff = &r["equivalence"][map]["generated"];
+                assert!(diff["max_abs"].is_u64(), "{id}: {map} RGB comparison");
+                if kit["generator"]["version"] == 2 {
+                    assert!(
+                        diff["alpha_max_abs"].is_u64() && diff["alpha_mean_abs"].is_number(),
+                        "{id}: {map} alpha comparison"
+                    );
+                }
             }
             if run["platform"] == "native" {
                 assert!(r["ktx2"].is_object() && r["frame"].is_object(), "{id}");
