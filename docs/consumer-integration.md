@@ -1626,7 +1626,45 @@ no water reflections, underwater view, bloom or SSAO, CPU culling. Also:
   world, the function the engine side fills its world with, and `applyScene`: every lighting
   scenario is gated against Bevy through the mirror on CI.
 
-MEASUREMENTS
+**Frames.** Every frame the oracle's three.js side renders through the mirror (68 captures:
+every lighting scenario, the particle scenarios' plates and captures, TAA's camera path) is
+byte-identical to the frame its direct composition rendered before, and every native engine frame
+(74) is byte-identical to before the `World` split (both runs on lavapipe, as CI;
+2026-12-12). The showcase's WebGL 2 frame of `tick1422` from orbit 0° differs from its WebGPU frame
+in 12.6 % of pixels, 7 of them by more than two 8-bit steps (the port, as the [WebGL 2
+fallback](webgl2-fallback.md) measures it).
+
+**Costs** (`node oracle/webgpu-smoke/run.mjs <out> showcase <frame> task=time backend=webgl2
+view=<view> frames=300`, the showcase's lane against the same content composed directly with
+three-lighting, `fixtures/direct-scene.js`: one `InstancedMesh` per instance). RTX 3060 Ti through
+ANGLE on Vulkan, Playwright's Chromium 159, 1280 × 720, under the GPU lease, three alternating
+rounds; fastest of each side and the spread. **Contaminated**: another session's process and
+`gnome-control-center` shared the GPU.
+
+| Per lane | `tick1422`, orbit 0°: mirror | direct | `tick1782`, eye: mirror | direct |
+| --- | ---: | ---: | ---: | ---: |
+| Objects (batches) / draw calls per frame | 32 / 115 | 38 / 139 | 28 / 122 | 36 / 156 |
+| Main-thread JS per frame, p50 (ms) | 0.485 (0.485–0.615) | 0.415 (0.415–0.505) | 0.500 (0.500–0.600) | 0.425 (0.425–0.455) |
+| p95 (ms) | 0.820 (0.820–1.105) | 0.670 (0.670–0.985) | 0.965 (0.965–1.130) | 0.655 (0.655–1.065) |
+| GPU per frame, p50 (ms) | 0.392 (0.392–0.394) | 0.394 (0.394–0.396) | 0.420 (0.420–0.422) | 0.421 (0.421–0.422) |
+| Build: wasm world, changes and `apply` / three.js objects from the same data (ms) | 2.30 (2.30–2.94) | 1.91 (1.91–3.28) | 2.32 (2.32–3.53) | 1.76 (1.76–3.04) |
+| of which `apply` (ms) | 1.57 (1.57–2.02) | – | 1.63 (1.63–2.69) | – |
+| First frame after its programs, the uploads (ms) | 4.64 (4.64–5.87) | 2.37 (2.37–3.33) | 4.42 (4.42–5.64) | 2.76 (2.76–3.47) |
+| Changes carried (commands / data) | 29.0 KB / 13.9 KB | – | 25.1 KB / 13.7 KB | – |
+
+The mirror's frame adds 0.07 ms of main-thread work (taking the wasm's empty changes and the
+scene, `apply`, `applyScene`) and saves draw calls by batching; the GPU time is the same. Its first
+frame takes 1.7–2.3 ms longer (not analysed) and its build adds the wasm world and the
+JSON round trip.
+
+At scale, natively (`cargo run --release --example mirror_changes 20000 [cell]`, CPU only, fastest
+of three): 20 000 retained instances of 8 meshes and 4 materials over 1 km² take 26 ms in their
+first `mirror_changes` with 64 m cells (7 329 batches, 1.8 MB of commands) and 5.4 ms batched by
+mesh and material alone (`set_mirror_cell(f32::INFINITY)`, 32 batches, 13 KB); 1.7 MB of rows
+either way. An unchanged frame takes 1–40 µs; moving 200 of them 0.09–0.26 ms and 2 000 0.24–1.3 ms
+(the cells' bounds are recomputed over their rows). Fine cells cull closer and draw more batches:
+pick the cell from the scene's density, not the default. The page's `apply` of such a frame was
+not measured.
 
 ## Web client (three.js)
 
