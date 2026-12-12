@@ -171,7 +171,7 @@ mod tests {
         let points = [
             Vec3::new(2048.0625, -127.0625, 14.03125),
             Vec3::new(2047.9375, -127.03125, 14.0625),
-            Vec3::new(2048.03125, -126.9375, 13.9375),
+            Vec3::new(2048.0 + quantum * 0.25, -126.9375, 13.9375),
         ];
         for positions in [points.to_vec(), points.into_iter().rev().collect()] {
             let encoded = encode(&mesh(positions.clone()), quantum).unwrap();
