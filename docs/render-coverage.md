@@ -890,6 +890,39 @@ The other 41 had zero counts in both. The tests and first 24 benchmark workloads
 on lavapipe. The final eight workloads, from the grass field through retained
 instances, ran on the hardware adapter.
 
+The full default capture at `72acf34` ran 56 test binaries and 45 benchmark
+workloads (24 ignored timing tests and 21 examples). Of 1,137 definitions, 888
+ran in both groups, 212 in tests alone and 37 in neither. Every function reached
+by a benchmark also ran in a test. All 37 missing definitions had mapped, zero
+counters in both groups. The report-format test binary had no matching engine
+or kit definitions. A second join of the independent LLVM exports reproduced the
+CSV byte for byte.
+
+Compared with the `f77ee9f` capture, the impostor ray intersection and the three
+kit texture encoding helpers moved from zero in both groups to hits in both.
+The native impostor example reached `ray_hit`, the kit mip timing reached
+`Encoding::{name, from_name, supported}`, and the grass field example
+reached the now-tested `ground_color`.
+
+The remaining gaps include several functions with different runtime costs.
+
+- The kit fixture exercised 18 test-only functions in `kits/src/lod.rs`,
+  including `LodChain::{select, end, switches}`. These choose a visible level
+  and compute its distance boundaries across a chain. None of the 45 benchmark
+  profiles entered them.
+- The compact-vertex tests reached `World::add_compact_cluster_mesh`. The
+  geometry benchmark exercised other upload paths. The 32 test-only functions
+  in `src/material.rs` include CPU references such as `parallax_hit`. The
+  parallax example measures the GPU implementation.
+- Both groups missed `Model::instances`, `DayCycle::to_moon` and the tree wind
+  preset. The same 37 also include error formatters, viewport getters and the
+  compile-time vertex layout helper. Their roles differ from per-frame work.
+
+This capture predates the subsequent layered-shader, kit-preparation and
+calibration-schedule workloads. Their individual results appear in their own
+sections. These counts apply to native Rust function entries on the captured
+revision.
+
 To join additional LLVM exports from the same checkout and revision, pass them to
 `scripts/native-function-coverage.py --rustdoc <rustdoc JSON files> --tests <test exports> --benchmarks <benchmark exports>`.
 It writes the CSV to standard output and counts each pair of coverage states on
