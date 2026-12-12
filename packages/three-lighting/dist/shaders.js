@@ -1511,12 +1511,18 @@ float mistDepth(int i, vec3 origin, vec3 dir, float len) {
     float sum = 0.0;
     for (int j = 0; j < steps; j++) {
         float inset = edge > 0.0 ? edge * (float(j) + 0.5) / float(steps) : 0.0;
-        vec2 t = mistSlab(origin, dir, a.xyz + inset, b.xyz - inset, len);
-        if (t.y > t.x) {
-            float y0 = origin.y + dir.y * t.x - a.y;
-            float y1 = origin.y + dir.y * t.y - a.y;
-            sum += exponentialHeightIntegral(c.x, y0, y1, t.y - t.x);
+        vec3 lo = a.xyz + inset;
+        vec3 hi = b.xyz - inset;
+        if (any(greaterThanEqual(lo, hi))) {
+            break;
         }
+        vec2 t = mistSlab(origin, dir, lo, hi, len);
+        if (t.y <= t.x) {
+            break;
+        }
+        float y0 = origin.y + dir.y * t.x - a.y;
+        float y1 = origin.y + dir.y * t.y - a.y;
+        sum += exponentialHeightIntegral(c.x, y0, y1, t.y - t.x);
     }
     return a.w * sum / float(steps);
 }
