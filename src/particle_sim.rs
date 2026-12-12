@@ -426,6 +426,7 @@ struct Uploads {
     queue: wgpu::Queue,
     staging: Vec<Staging>,
     bytes: Vec<u8>,
+    uploaded_bytes: u64,
     /// `(target, target offset, staging offset, size)`.
     copies: Vec<(wgpu::Buffer, u64, u64, u64)>,
 }
@@ -448,6 +449,7 @@ impl Uploads {
             queue: queue.clone(),
             staging: Vec::new(),
             bytes: Vec::new(),
+            uploaded_bytes: 0,
             copies: Vec::new(),
         }
     }
@@ -507,6 +509,7 @@ impl Uploads {
         s.used += size;
         s.pending.fetch_add(1, Ordering::AcqRel);
         self.queue.write_buffer(&s.buffer, base, &self.bytes);
+        self.uploaded_bytes += size;
         for (target, offset, at, len) in self.copies.drain(..) {
             encoder.copy_buffer_to_buffer(&s.buffer, base + at, &target, offset, len);
         }
@@ -616,22 +619,6 @@ impl ParticlePool {
         self.reserve(encoder, self.slot_end, ids, per_step);
     }
 
-    /// Empties emitter `id`'s range: no particles, the dead stack in slot order, nothing to draw.
-    fn reset(&mut self, encoder: &mut wgpu::CommandEncoder, id: u32, base: u32, capacity: u32) {
-        let b = &self.buffers;
-        encoder.clear_buffer(
-            &b.counters,
-            u64::from(id) * COUNTER_BYTES,
-            Some(COUNTER_BYTES),
-        );
-        let identity: Vec<u32> = (0..capacity).collect();
-        self.uploads.write(
-            &b.dead,
-            u64::from(base) * 4,
-            bytemuck::cast_slice(&identity),
-        );
-    }
-
     /// Records replacing emitter `id`'s particles with `states` (those still alive, at most its
     /// capacity), in slots `0..n` of its range: their attributes for later steps, the alive list
     /// the next step reads, the counters and the quads the render pass draws.
@@ -648,7 +635,6 @@ impl ParticlePool {
             None => *e.base.insert(self.allocate(capacity)),
         };
         self.reserve_for(encoder, id + 1, 0);
-        self.reset(encoder, id, base, capacity);
         let states: Vec<&ParticleState> = states
             .iter()
             .filter(|p| p.age < p.lifetime)
@@ -683,7 +669,8 @@ impl ParticlePool {
             })
             .collect();
         let slots: Vec<u32> = (0..n).collect();
-        let counters: [u32; 8] = [6, n, 0, 0, n, 0, 0, 0];
+        // Rows below n hold the snapshot. Every free row still names its own slot.
+        let counters: [u32; 8] = [6, n, 0, 0, n, n, 0, 0];
         let b = &self.buffers;
         let base = u64::from(base);
         let mut write = |buffer: &wgpu::Buffer, offset: u64, bytes: &[u8]| {
@@ -725,7 +712,7 @@ impl ParticlePool {
         for (id, e) in &mut emitters {
             if e.base.is_none() {
                 e.base = Some(self.allocate(e.desc.capacity));
-                fresh.push((*id, e.base.unwrap(), e.desc.capacity));
+                fresh.push(*id);
             }
         }
         let ids = emitters.iter().map(|(id, _)| id + 1).max().unwrap_or(0);
@@ -761,8 +748,12 @@ impl ParticlePool {
             total_spawn += spawn;
         }
         self.reserve_for(encoder, ids, steps.len() as u32);
-        for (id, base, capacity) in fresh {
-            self.reset(encoder, id, base, capacity);
+        for id in fresh {
+            encoder.clear_buffer(
+                &self.buffers.counters,
+                u64::from(id) * COUNTER_BYTES,
+                Some(COUNTER_BYTES),
+            );
         }
         let b = &self.buffers;
         let header = StepHeader {
@@ -802,6 +793,10 @@ impl ParticlePool {
             self.current = 1 - self.current;
         }
         header.count
+    }
+
+    pub fn uploaded_bytes(&self) -> u64 {
+        self.uploads.uploaded_bytes
     }
 
     /// Every emitter id's alive count after the last submitted step (a readback); empty if the

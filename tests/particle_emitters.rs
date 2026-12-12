@@ -504,3 +504,108 @@ fn timestamp_layout_tracks_only_prepared_soft_draws() {
     world.remove_emitter(last);
     check(&world, &main);
 }
+
+#[test]
+fn replacing_particles_uploads_only_live_rows_and_counters() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    for capacity in [16, 1024, 65536] {
+        let mut world = World::new(gpu.renderer());
+        let id = world.add_emitter(&puffs(Spawner::once(0.0), 1.0, capacity, Vec3::ZERO));
+        let feed = |world: &mut World, states: &[ParticleState]| {
+            let before = world.work();
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            world.set_particles(&mut encoder, id, states);
+            gpu.queue.submit([encoder.finish()]);
+            (world.work() - before).particle_upload_bytes
+        };
+        for live in [1, 4, 16] {
+            let empty = feed(&mut world, &[]);
+            assert_eq!(pollster::block_on(world.read_alive_particles()), [(id, 0)]);
+            let states: Vec<_> = (0..live)
+                .flat_map(|_| {
+                    [
+                        ParticleState {
+                            lifetime: 0.0,
+                            ..Default::default()
+                        },
+                        ParticleState::default(),
+                    ]
+                })
+                .collect();
+            let uploaded = feed(&mut world, &states);
+            assert_eq!(
+                pollster::block_on(world.read_alive_particles()),
+                [(id, live)]
+            );
+            assert_eq!(empty, 32, "clear at capacity {capacity}");
+            assert_eq!(uploaded, 32 + 132 * u64::from(live));
+            evidence::record(
+                "native-particle-feed",
+                serde_json::json!({"capacity":capacity, "live":live}),
+                serde_json::json!({"empty_upload_bytes":empty,"live_upload_bytes":uploaded}),
+            );
+        }
+    }
+}
+
+/// Slot zero dies first, so free row three names zero. A spawn must use that saved
+/// slot until a snapshot or a new emitter takes the range and restores row order.
+#[test]
+fn recycled_slots_follow_the_snapshot_or_emitter_that_owns_them() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let at = |i: u32| Vec3::new(i as f32 * 0.8 - 1.2, 1.0, 0.0);
+    let states = [0, 1, 2, 3].map(|i| ParticleState {
+        position: at(i),
+        color: Vec4::new(1.0, 0.5, 2.0, 1.0),
+        size: 0.3,
+        ..Default::default()
+    });
+    let mut effect = puffs(Spawner::once(0.0), 100.0, 4, Vec3::ZERO);
+    effect.init = vec![
+        InitModifier::Position(Value::Const(Vec3::ZERO)),
+        InitModifier::Size(Value::Const(states[0].size)),
+        InitModifier::Color(Value::Const(states[0].color)),
+    ];
+    let feed = |world: &mut World, id, rows: &[ParticleState]| {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        world.set_particles(&mut encoder, id, rows);
+        gpu.queue.submit([encoder.finish()]);
+    };
+    let mut reference = World::new(gpu.renderer());
+    let id = reference.add_emitter(&effect);
+    feed(&mut reference, id, &states);
+    let expected = render(&gpu, &reference).rgba;
+    feed(&mut reference, id, &states[1..]);
+    assert!(
+        render(&gpu, &reference).rgba != expected,
+        "the missing particle is visible"
+    );
+
+    for scenario in ["recycle", "replace", "reuse range"] {
+        let mut world = World::new(gpu.renderer());
+        let mut id = world.add_emitter(&effect);
+        let mut initial = states;
+        initial[0].lifetime = DT;
+        feed(&mut world, id, &initial);
+        step(&gpu, &mut world);
+        step(&gpu, &mut world);
+        assert_eq!(pollster::block_on(world.read_alive_particles()), [(id, 3)]);
+        match scenario {
+            "recycle" => world.burst(id, 1, Mat4::from_translation(at(0))),
+            "replace" => {
+                feed(&mut world, id, &states[..3]);
+                world.burst(id, 1, Mat4::from_translation(at(3)));
+            }
+            _ => {
+                world.remove_emitter(id);
+                id = world.add_emitter(&effect);
+                for i in 0..4 {
+                    world.burst(id, 1, Mat4::from_translation(at(i)));
+                }
+            }
+        }
+        step(&gpu, &mut world);
+        assert_eq!(pollster::block_on(world.read_alive_particles()), [(id, 4)]);
+        assert!(render(&gpu, &world).rgba == expected, "{scenario}");
+    }
+}
