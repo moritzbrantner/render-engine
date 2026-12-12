@@ -1,0 +1,10 @@
+[
+  {"name":"base only","layers":[0,1,2,3],"mask":[0,0,0],"normals":0,"expected":[1,0,32,255]},
+  {"name":"four mapped layers","layers":[0,1,2,3],"mask":[0.5,0.5,0.5],"normals":15,"expected":[4,4,168,153]},
+  {"name":"two mapped layers","layers":[0,1,2,3],"mask":[0.5,0.5,0.5],"normals":5,"expected":[4,2,168,217]},
+  {"name":"fourth layer repeats second","layers":[0,1,2,1],"mask":[0.5,0.5,0.5],"normals":15,"expected":[3,3,104,153]},
+  {"name":"overlay at cutoff","layers":[0,1,2,3],"mask":[0,0,0.002],"normals":8,"expected":[1,0,32,255]},
+  {"name":"overlay above cutoff","layers":[0,1,2,3],"mask":[0,0,0.004],"normals":8,"expected":[2,1,33,255]},
+  {"name":"fully covering unmapped layer","layers":[0,1,2,3],"mask":[0,0,1],"normals":1,"expected":[1,0,224,255]},
+  {"name":"small repeated shares survive together","layers":[0,1,2,1],"mask":[0.0015,0,0.0015],"normals":10,"expected":[2,1,32,255]}
+]

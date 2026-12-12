@@ -18,6 +18,9 @@ use render_engine::{
     world::*,
 };
 
+#[path = "layered_surface/shader_timing.rs"]
+mod shader_timing;
+
 const SIZE: u32 = 48;
 
 fn scene(eye: Vec3, target: Vec3) -> Scene {

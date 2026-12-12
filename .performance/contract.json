@@ -288,6 +288,34 @@
       ]
     },
     {
+      "id": "layered-reads-wgsl",
+      "description": "Count colour and normal samples across eight layered materials with distinct, shared, absent and sub-threshold contributions.",
+      "dimensions": {"axes": {}, "fragments": {}},
+      "scalePoints": [
+        {"axes": 1, "fragments": 1}, {"axes": 1, "fragments": 8}, {"axes": 1, "fragments": 64},
+        {"axes": 2, "fragments": 1}, {"axes": 2, "fragments": 8}, {"axes": 2, "fragments": 64},
+        {"axes": 3, "fragments": 1}, {"axes": 3, "fragments": 8}, {"axes": 3, "fragments": 64}
+      ],
+      "metrics": [
+        {"name": "color_reads", "unit": "samples", "signal": "operation-count", "budget": {"max": 3456}, "growth": [{"dimension": "axes", "bound": "linear"}, {"dimension": "fragments", "bound": "linear"}]},
+        {"name": "normal_reads", "unit": "samples", "signal": "operation-count", "budget": {"max": 2112}, "growth": [{"dimension": "axes", "bound": "linear"}, {"dimension": "fragments", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "layered-reads-glsl",
+      "description": "Count colour and normal samples across eight layered materials with distinct, shared, absent and sub-threshold contributions.",
+      "dimensions": {"axes": {}, "fragments": {}},
+      "scalePoints": [
+        {"axes": 1, "fragments": 1}, {"axes": 1, "fragments": 8}, {"axes": 1, "fragments": 64},
+        {"axes": 2, "fragments": 1}, {"axes": 2, "fragments": 8}, {"axes": 2, "fragments": 64},
+        {"axes": 3, "fragments": 1}, {"axes": 3, "fragments": 8}, {"axes": 3, "fragments": 64}
+      ],
+      "metrics": [
+        {"name": "color_reads", "unit": "samples", "signal": "operation-count", "budget": {"max": 3456}, "growth": [{"dimension": "axes", "bound": "linear"}, {"dimension": "fragments", "bound": "linear"}]},
+        {"name": "normal_reads", "unit": "samples", "signal": "operation-count", "budget": {"max": 2112}, "growth": [{"dimension": "axes", "bound": "linear"}, {"dimension": "fragments", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "hex-projection-wgsl",
       "description": "Count lattice hashes and texture reads when one to three hex copies survive per projected point in base-only and full shading.",
       "dimensions": {"copies": {}, "projections": {}},

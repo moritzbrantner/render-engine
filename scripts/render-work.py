@@ -50,6 +50,7 @@ else:
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "mip_filter_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "single_source_sky_work"],
             ["bun", "test", "packages/three-lighting/grass.test.js", "-t", "grass ground colour"],
+            ["bun", "test", "packages/three-lighting/layered.test.js", "-t", "GLSL layered texture"],
             ["bun", "test", "packages/three-lighting/wind.test.js", "-t", "GLSL foliage gust work"],
             ["bun", "test", "packages/three-lighting/cloud-shadows.test.js", "-t", "GLSL cloud noise work"],
             ["bun", "test", "packages/three-lighting/frame-work.test.js", "packages/three-lighting/kits.test.js",
