@@ -128,6 +128,31 @@ including 21 rewritten function names or bodies. The stone benchmark exercised a
 21 functions in its shader and exposed a mismatch with the version 2 kit's canonical
 texels (issue #475).
 
+### Atmospheric transmittance in the sky pass
+
+On devices without dual-source blending, the sky pass multiplies the background by the
+mean of the red, green and blue transmittances. The native test renders the same daylight
+over black and white backgrounds and subtracts the two linear HDR frames. It checks the
+gain at three elevations, including stronger attenuation near the horizon. On adapters
+supporting both paths, the measured scalar is within 0.002 of the dual-source mean.
+Separate correctness and benchmark command traces reached the fragment entry point in
+both `render_sky_alpha.wgsl` and `render_sky_dual.wgsl`.
+
+`sky-alpha-blend` queries the production single-sampled sky draw after the viewport has
+prepared its atmospheric lookup textures. At 64², 128² and 256² on lavapipe it counted
+4,096, 16,384 and 65,536 fragment invocations and one draw each. A replay with a second
+draw failed the contract at all three sizes. The time for the lookup-texture compute
+passes is outside the sky blend timestamps.
+
+```sh
+cargo test --release --locked -p render-engine --lib --no-run
+bash scripts/gpu-timing.sh run -- cargo test --release --locked -p render-engine --lib time_sky_blend -- --ignored --nocapture
+```
+
+On an RTX 3060 Ti, the median of 101 passes was 3.1, 3.1 and 5.1 µs with single-source
+blending and 3.1, 4.1 and 5.1 µs with dual-source blending. The timing lease detected
+another GPU client. These small differences do not establish a performance advantage.
+
 ## Function coverage in three-lighting
 
 With Node 24, Bun, Chromium for Playwright and the repository's Rust toolchain installed,
