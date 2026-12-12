@@ -81,6 +81,13 @@ Bun workers and browser workers. An empty field means that none of the selected
 workloads recorded that entry. Module hashes, uninstrumented module text, the Git
 revision and workload logs are beside the CSV under `target/three-functions.*`.
 
+The full run at `40cfe2d` (renderer baseline `f77ee9f`) found 727 definitions in
+28 modules. Across 35 test files and eight benchmark workloads, 394 functions ran
+in both, 296 in tests alone, four in benchmarks alone and 33 in neither. The
+placement worker's `run` executed during the grass tests in both Bun and Chromium
+and during the WebGL grass benchmark in Chromium. The unobserved definitions include
+the temporal pass's history reset and opaque snapshot copy.
+
 A function may run during setup. Inspect the test's assertions and the benchmark's
 timed interval before attributing correctness or performance coverage to a row.
 Use the normal release benchmarks for timings and the runtime-complexity contract
