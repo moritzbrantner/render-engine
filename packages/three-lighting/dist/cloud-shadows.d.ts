@@ -27,7 +27,7 @@ export declare const CLOUD_FADE_BELOW = 100;
 export interface CloudShadowFrameFields {
     /** Height, 1 / scale, shade, 1 when on. */
     params: readonly number[];
-    /** The coverage's bias, 1 / softness. */
+    /** The coverage's bias, 1 / softness, clamped coverage. */
     cover: readonly number[];
     /** Each octave's drift in coarsest-octave cells, wrapped into the period: two vec4s. */
     drift: readonly number[];

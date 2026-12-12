@@ -55,7 +55,7 @@ export function cloudShadowFrameFields(clouds, time) {
     });
     return {
         params: [c.height, 1 / scale, Math.min(c.shade, 1), 1],
-        cover: [coverage * (1 + softness) - 1, 1 / softness, 0, 0],
+        cover: [coverage * (1 + softness) - 1, 1 / softness, coverage, 0],
         drift: [...drift, 0, 0],
     };
 }
@@ -76,6 +76,8 @@ function noise(qx, qy, mask, salt) {
     return bottom + (top - bottom) * wy;
 }
 function coverAt(f, qx, qy) {
+    if (f.cover[2] === 1)
+        return 1;
     let n = 0;
     OCTAVES.forEach(([weight, , , salt], k) => {
         const s = 1 << k;
@@ -98,10 +100,12 @@ export function cloudCover(clouds, [x, z], time) {
  * down to 1 − shade under the thickest cloud.
  */
 export function cloudShadowVisibility(clouds, world, toSun, time) {
+    const rise = (clouds?.height ?? DEFAULT_CLOUD_SHADOWS.height) - world[1];
+    if (rise <= 0)
+        return 1;
     const f = cloudShadowFrameFields(clouds, time);
     if (f.params[3] <= 0)
         return 1;
-    const rise = f.params[0] - world[1];
     const along = rise / Math.max(toSun[1], CLOUD_MIN_SUN_HEIGHT);
     const qx = (world[0] + toSun[0] * along) * f.params[1];
     const qy = (world[2] + toSun[2] * along) * f.params[1];
@@ -132,6 +136,7 @@ float cloudNoise(vec2 q, uint mask, uint salt) {
     return bottom + (top - bottom) * w.y;
 }
 float cloudCoverAt(vec2 q) {
+    if (cloudCover.z == 1.0) return 1.0;
     float n = 0.55 * cloudNoise(q + cloudDrift[0].xy, 31u, 0x2c1b3c6du);
     n += 0.3 * cloudNoise((q + cloudDrift[0].zw) * 2.0, 63u, 0x297a2d39u);
     n += 0.15 * cloudNoise((q + cloudDrift[1].xy) * 4.0, 127u, 0x632be5abu);
@@ -140,6 +145,7 @@ float cloudCoverAt(vec2 q) {
 }
 float cloudShadow(vec3 p) {
     float rise = cloudParams.x - p.y;
+    if (rise <= 0.0) return 1.0;
     vec2 q = (p.xz + directionToLight.xz * (rise / max(directionToLight.y, 0.2))) * cloudParams.y;
     return 1.0 - cloudParams.z * cloudCoverAt(q) * clamp(rise / 100.0, 0.0, 1.0);
 }
