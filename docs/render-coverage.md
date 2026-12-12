@@ -265,6 +265,35 @@ edit. When the main list’s texture version advances, validation reads the inst
 IDs and checks each distinct geometry’s range and sphere once. This accounts for the
 extra cost after a sorted main draw. All four shadow views share that validation.
 
+## Native kit LOD chain preparation and selection
+
+`Kit::lod_chain` indexes the piece's listed bake variants once per call. The
+first row naming a level still determines its explicit bake. If that entry
+lacks a shipped variant, the reader tries the conventional `<variant>.baked`
+name. Building the index takes temporary storage proportional to the listed
+bake rows. `LodChain::switches` walks the eligible levels once, sharing the
+projected radius and assigning the distance cap to the final eligible level.
+
+The `kit-lod-chain` work check uses 4, 32 and 256 levels with their bake entries
+in reverse order. At 256 levels, preparing a chain visits 256 bake rows, down
+from 32,896. With every other level eligible, collecting all switch distances
+uses one projection, down from 127. Direct selection visits one tier entry for
+a near object and up to 256 for a distant one. The fixture and a separately
+profiled benchmark entered all 18 authored functions in `kits/src/lod.rs`.
+The benchmark times chain preparation, switch-list construction, selection and
+individual start/end queries. It also exercises tier accessors during setup.
+
+Run `cargo test --release --locked -p render-engine-kits --test lod_queries -- --ignored --nocapture`.
+Three alternating runs against `98da494` on a Ryzen 7 5700X gave the following
+ranges of per-run median CPU times. Reading the manifest and the descriptor JSON
+is outside the timer. A desktop process shared the GPU during these CPU runs.
+
+| Levels | Prepare before (µs) | Prepare after (µs) | All switches before (ns) | All switches after (ns) |
+| ---: | ---: | ---: | ---: | ---: |
+| 4 | 1.076–1.086 | 1.096–1.109 | 37.1–37.3 | 37.5–37.9 |
+| 32 | 14.21–14.53 | 9.95–10.74 | 368.5–368.6 | 163.5–167.4 |
+| 256 | 366.4–375.3 | 89.6–94.5 | 2,453–2,455 | 679–688 |
+
 ## Linking kit mesh levels
 
 Water reflections follow the mesh links from `LodModel::link_levels`. Each fine part
