@@ -344,6 +344,20 @@ impl ResolvedQuality {
         viewport.set_cloud_shadows(clouds.filter(|_| self.settings.cloud_shadows));
     }
 
+    /// Limits a viewport's settings to the profile's, as [`apply_water`](Self::apply_water),
+    /// [`apply_light_shafts`](Self::apply_light_shafts) and
+    /// [`apply_cloud_shadows`](Self::apply_cloud_shadows) do one setter each: the profile's water
+    /// effects and light shafts, and no cloud shadows where it draws none. For the
+    /// [`ViewSettings`](crate::renderer::ViewSettings) a consumer composes once for both browser
+    /// lanes (#551): each frame, or again after changing profile.
+    pub fn apply_view(&self, view: &mut crate::renderer::ViewSettings) {
+        view.water_effects = self.settings.water;
+        view.light_shafts = self.settings.light_shafts;
+        if !self.settings.cloud_shadows {
+            view.cloud_shadows = None;
+        }
+    }
+
     /// Sets the world's texture anisotropy to the profile's ([`World::set_texture_anisotropy`]):
     /// once, or again after changing profile. Textures with their own
     /// [`Sampler::anisotropy_clamp`](crate::material::Sampler::anisotropy_clamp) keep it.

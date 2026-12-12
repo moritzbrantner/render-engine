@@ -8,11 +8,16 @@
 #[path = "mirror/scene.rs"]
 mod scene;
 
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
+    grass::{GrassSpecies, ScatterLevel, ScatterSpecies, TileSplit},
+    height_fog::LightShafts,
     material::{AlphaMode, StandardMaterial},
     mesh::{MeshData, Shape},
     mirror::{MIRROR_CELL, scene_json},
+    quality::QualityProfile,
+    renderer::ViewSettings,
+    scene::Scene,
     world::{Appearance, Instance, MaterialId, MeshId, ShadowCasting, World},
 };
 use serde_json::Value;
@@ -385,10 +390,328 @@ fn the_same_edits_give_the_same_changes() {
     assert_eq!(build(), build());
 }
 
+fn f32s(data: &[u8], span: &Value) -> Vec<f32> {
+    let (offset, count) = (
+        span[0].as_u64().unwrap() as usize,
+        span[1].as_u64().unwrap() as usize,
+    );
+    data[offset..offset + count * 4]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect()
+}
+
+fn bytes<'a>(data: &'a [u8], span: &Value, width: usize) -> &'a [u8] {
+    let (offset, count) = (
+        span[0].as_u64().unwrap() as usize,
+        span[1].as_u64().unwrap() as usize,
+    );
+    &data[offset..offset + count * width]
+}
+
 #[test]
-#[should_panic(expected = "not mirrored to WebGL 2 yet")]
-fn grass_is_not_mirrored_yet() {
-    World::mirrored().set_grass_species(&[]);
+fn grass_crosses_once_in_order() {
+    let mut world = World::mirrored();
+    world.set_grass_species(&[GrassSpecies::MEADOW, GrassSpecies::SHORT]);
+    let tile = scene::grass_tile(Vec2::new(2.0, -3.0), 6.0, TileSplit::AntiDiagonal);
+    let a = world.add_grass_tile(&tile);
+    let mut bare = scene::grass_tile(Vec2::ZERO, 4.0, TileSplit::MainDiagonal);
+    bare.scatter.clear();
+    let b = world.add_grass_tile(&bare);
+    let changes = world.mirror_changes(&[]);
+    assert_eq!(
+        changes.work.grass_bytes,
+        2 * 81 * 8 + 81 * 4,
+        "heights and coverage of both tiles, scatter of one"
+    );
+    let commands: Vec<Value> = serde_json::from_str::<Value>(&changes.commands)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(ops(&commands), ["grassSpecies", "grassTile", "grassTile"]);
+    let species = &commands[0]["species"];
+    assert_eq!(species.as_array().unwrap().len(), 2);
+    assert_eq!(species[0]["density"], 800.0);
+    assert_eq!(
+        species[1]["clumpSize"].as_f64().unwrap() as f32,
+        GrassSpecies::SHORT.clump_size
+    );
+    assert_eq!(species[0]["rootColor"].as_array().unwrap().len(), 3);
+    let t = &commands[1];
+    assert_eq!(t["origin"], serde_json::json!([2, -3]));
+    assert_eq!(
+        (t["size"].as_f64(), t["samples"].as_u64()),
+        (Some(6.0), Some(9))
+    );
+    assert_eq!(t["split"], "antiDiagonal");
+    assert_eq!(f32s(&changes.data, &t["heights"]), tile.heights);
+    assert_eq!(
+        bytes(&changes.data, &t["coverage"], 4),
+        tile.coverage.as_flattened()
+    );
+    assert_eq!(
+        bytes(&changes.data, &t["scatter"], 4),
+        tile.scatter.as_flattened()
+    );
+    assert_eq!(commands[2]["scatter"], Value::Null);
+    assert_eq!(commands[2]["split"], "mainDiagonal");
+    // Nothing more until an edit; a tile goes once, its handle removes nothing after.
+    assert!(world.mirror_changes(&[]).is_empty());
+    world.remove_grass_tile(a);
+    world.remove_grass_tile(a);
+    let (commands, _) = take(&mut world, &[]);
+    assert_eq!(ops(&commands), ["dropGrassTile"]);
+    assert_eq!(commands[0]["id"], t["id"]);
+    world.remove_grass_tile(b);
+    assert_eq!(ops(&take(&mut world, &[]).0), ["dropGrassTile"]);
+    // A world on a device holds no grass of a mirrored one.
+    assert_eq!(world.grass_memory(), 0);
+}
+
+#[test]
+fn scatter_names_its_parts_by_page_ids() {
+    let mut world = World::mirrored();
+    let mesh = world.add_mesh(&cube());
+    let leaf = world.add_mesh(&cube());
+    let material = world.add_material(&StandardMaterial::default());
+    let masked = world.add_material(&StandardMaterial {
+        alpha_mode: AlphaMode::Mask(0.5),
+        ..StandardMaterial::default()
+    });
+    let (resources, _) = take(&mut world, &[]);
+    let id = |i: usize| resources[i]["id"].clone();
+    world.set_grass_scatter(&[ScatterSpecies {
+        grass: Some(1),
+        ..ScatterSpecies::flowers(
+            vec![
+                ScatterLevel {
+                    parts: vec![(mesh, material), (leaf, masked)],
+                    distance: 12.0,
+                },
+                ScatterLevel {
+                    parts: vec![(leaf, masked)],
+                    distance: 30.0,
+                },
+            ],
+            2.0,
+        )
+    }]);
+    let (commands, _) = take(&mut world, &[]);
+    assert_eq!(ops(&commands), ["grassScatter"]);
+    let s = &commands[0]["species"][0];
+    assert_eq!(
+        s["levels"][0]["parts"],
+        serde_json::json!([[id(0), id(2)], [id(1), id(3)]])
+    );
+    assert_eq!(s["levels"][1]["distance"], 30.0);
+    assert_eq!(s["grass"], 1);
+    assert_eq!(
+        s["driftSize"].as_f64().unwrap() as f32,
+        ScatterSpecies::flowers(vec![], 2.0).drift_size
+    );
+    // None: the field draws none.
+    world.set_grass_scatter(&[]);
+    assert_eq!(take(&mut world, &[]).0[0]["species"], serde_json::json!([]));
+}
+
+#[test]
+#[should_panic(expected = "scatter materials are opaque, masked or alpha-to-coverage")]
+fn scatter_refuses_blended_materials_as_on_a_device() {
+    let mut world = World::mirrored();
+    let mesh = world.add_mesh(&cube());
+    let glass = world.add_material(&StandardMaterial {
+        alpha_mode: AlphaMode::Blend,
+        ..StandardMaterial::default()
+    });
+    world.set_grass_scatter(&[ScatterSpecies::stones(
+        vec![ScatterLevel {
+            parts: vec![(mesh, glass)],
+            distance: 20.0,
+        }],
+        1.0,
+    )]);
+}
+
+#[test]
+#[should_panic(expected = "scatter meshes are full, unskinned meshes")]
+fn scatter_refuses_compact_meshes_as_on_a_device() {
+    let mut world = World::mirrored();
+    let mesh = world.add_compact_mesh(&cube(), 0.01).unwrap();
+    let material = world.add_material(&StandardMaterial::default());
+    world.set_grass_scatter(&[ScatterSpecies::stones(
+        vec![ScatterLevel {
+            parts: vec![(mesh, material)],
+            distance: 20.0,
+        }],
+        1.0,
+    )]);
+}
+
+#[test]
+#[should_panic(expected = "one height per sample")]
+fn grass_tiles_are_checked_as_on_a_device() {
+    let mut tile = scene::grass_tile(Vec2::ZERO, 4.0, TileSplit::MainDiagonal);
+    tile.heights.pop();
+    World::mirrored().add_grass_tile(&tile);
+}
+
+fn frame(world: &mut World, scene: &Scene, view: &ViewSettings) -> (Vec<Value>, Vec<u8>) {
+    let changes = world.mirror_frame(scene, view, &[]);
+    let commands: Value = serde_json::from_str(&changes.commands).expect("JSON commands");
+    (commands.as_array().expect("an array").clone(), changes.data)
+}
+
+#[test]
+fn frames_carry_the_scene_and_send_the_environment_and_view_when_they_change() {
+    let mut world = World::mirrored();
+    let mut scene = scene::scene();
+    let view = scene::view();
+    let (commands, data) = frame(&mut world, &scene, &view);
+    assert_eq!(ops(&commands), ["environment", "frame"]);
+    let env = &commands[0];
+    assert_eq!(env["specular"]["size"], 8);
+    assert_eq!(env["specular"]["format"], "rgba16float");
+    let levels = env["specular"]["levels"].as_array().unwrap();
+    assert_eq!(levels.len(), 4);
+    let maps = scene.environment.as_ref().unwrap();
+    for (l, level) in levels.iter().enumerate() {
+        assert_eq!(bytes(&data, level, 1), maps.specular.levels[l].as_slice());
+    }
+    assert_eq!(env["diffuse"]["levels"].as_array().unwrap().len(), 1);
+    let f = &commands[1];
+    assert_eq!(
+        f["scene"],
+        serde_json::from_str::<Value>(&scene_json(&scene)).unwrap()
+    );
+    assert_eq!(f["scene"]["environment"]["intensity"], 600.0);
+    let v = &f["view"];
+    assert_eq!(v["wind"]["strength"].as_f64().unwrap() as f32, 0.8);
+    assert_eq!(v["wind"]["gustSpacing"], 25.0);
+    assert_eq!(v["wind"]["direction"], serde_json::json!([1, 0]));
+    assert_eq!(v["grass"]["lodDistance"], 16.0);
+    assert_eq!(v["grass"]["maxBlades"], 250_000);
+    assert_eq!(
+        v["waterEffects"],
+        serde_json::json!(["localFlow", "waves", "foam"])
+    );
+    assert_eq!(v["heightFog"]["volumes"][0]["shape"], "sphere");
+    assert_eq!(v["heightFog"]["volumes"][0]["radius"], 3.0);
+    assert_eq!(v["heightFog"]["baseHeight"], 0.0);
+    assert_eq!(v["cloudShadows"]["velocity"], serde_json::json!([7, 4]));
+    assert_eq!(
+        v["colorGrading"]["global"]["postSaturation"]
+            .as_f64()
+            .unwrap() as f32,
+        1.2
+    );
+    assert_eq!(
+        v["colorGrading"]["global"]["midtonesRange"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        v["colorGrading"]["shadows"]["lift"].as_f64().unwrap() as f32,
+        0.02
+    );
+    assert_eq!(v["debandDither"], true);
+    assert!(v.get("lightShafts").is_none(), "no light shafts on WebGL 2");
+
+    // The same maps (a clone of the scene shares them) and view: the scene alone.
+    scene.time += 1.0;
+    let (commands, data) = frame(&mut world, &scene.clone(), &view);
+    assert_eq!(ops(&commands), ["frame"]);
+    assert_eq!(commands[0]["view"], Value::Null);
+    assert_eq!(commands[0]["scene"]["time"], 2.5);
+    assert!(data.is_empty());
+    // A changed view crosses; new maps cross; none crosses as none.
+    let (commands, _) = frame(&mut world, &scene, &scene::edited_view());
+    assert_eq!(commands[0]["view"]["heightFog"], Value::Null);
+    assert_eq!(commands[0]["view"]["grass"]["maxBlades"], 400_000);
+    scene.environment = Some(scene::environment());
+    assert_eq!(
+        ops(&frame(&mut world, &scene, &scene::edited_view()).0),
+        ["environment", "frame"]
+    );
+    scene.environment = None;
+    let (commands, _) = frame(&mut world, &scene, &scene::edited_view());
+    assert_eq!(ops(&commands), ["environment", "frame"]);
+    assert_eq!(commands[0]["diffuse"], Value::Null);
+    assert_eq!(commands[1]["scene"]["environment"], Value::Null);
+    assert_eq!(
+        ops(&frame(&mut world, &scene, &scene::edited_view()).0),
+        ["frame"]
+    );
+    // No view crosses as no grass: the field hides.
+    let none = ViewSettings {
+        grass: None,
+        ..ViewSettings::default()
+    };
+    assert_eq!(
+        frame(&mut world, &scene, &none).0[0]["view"]["grass"],
+        Value::Null
+    );
+}
+
+#[test]
+fn the_world_changes_come_before_the_frame() {
+    let mut world = World::mirrored();
+    let mesh = world.add_mesh(&cube());
+    let material = world.add_material(&StandardMaterial::default());
+    let id = world.add_instance(instance(mesh, material, Vec3::ZERO));
+    let mut scene = scene::scene();
+    scene.environment = None;
+    let (commands, _) = frame(&mut world, &scene, &ViewSettings::default());
+    assert_eq!(
+        ops(&commands),
+        [
+            "mesh",
+            "material",
+            "batch",
+            "rows",
+            "count",
+            "environment",
+            "frame"
+        ]
+    );
+    world.remove_instance(id);
+    world.remove_mesh(mesh);
+    let (commands, _) = frame(&mut world, &scene, &ViewSettings::default());
+    assert_eq!(ops(&commands), ["dropBatch", "dropMesh", "frame"]);
+}
+
+#[test]
+fn the_profile_limits_the_view_as_its_setters_do() {
+    let gpu = render_engine::headless::Headless::new().expect("a wgpu adapter");
+    let renderer = gpu.renderer();
+    let mut viewport = render_engine::renderer::Viewport::new(renderer, 64, 64);
+    // A new viewport's settings are the default ones, and set back as they read.
+    assert_eq!(viewport.view_settings(), ViewSettings::default());
+    viewport.set_view_settings(&scene::view());
+    assert_eq!(viewport.view_settings(), scene::view());
+    // The WebGL 2 lane resolves against three-lighting's capabilities, the WebGPU lane against
+    // the renderer's: `apply_view` limits the settings as the three setters do.
+    for profile in [
+        QualityProfile::Low,
+        QualityProfile::Medium,
+        QualityProfile::High,
+    ] {
+        let resolved = profile.resolve(&renderer.capabilities());
+        let mut view = scene::view();
+        view.light_shafts = LightShafts::Full;
+        resolved.apply_view(&mut view);
+        let mut viewport = render_engine::renderer::Viewport::new(renderer, 64, 64);
+        viewport.set_view_settings(&scene::view());
+        resolved.apply_water(&mut viewport);
+        resolved.apply_light_shafts(&mut viewport);
+        resolved.apply_cloud_shadows(&mut viewport, scene::view().cloud_shadows);
+        assert_eq!(view, viewport.view_settings(), "{profile:?}");
+        assert_eq!(view.cloud_shadows.is_some(), profile != QualityProfile::Low);
+    }
 }
 
 #[test]
@@ -418,16 +741,19 @@ fn scenes_cross_as_lighting_fields() {
 /// The fixture three-lighting's test replays: `scene::build`'s world and `scene::scene`.
 #[test]
 fn the_fixture_is_as_committed() {
+    // Each frame through `mirror_frame`, as a page takes it: the world, the scene's environment
+    // once, the scene and the view settings.
+    let scene = scene::scene();
     let mut world = World::mirrored();
     let built = scene::build(&mut world);
-    let changes = world.mirror_changes(&[]);
+    let changes = world.mirror_frame(&scene, &scene::view(), &[]);
     scene::edit(&mut world, &built);
-    let edits = world.mirror_changes(&[]);
+    let edits = world.mirror_frame(&scene, &scene::edited_view(), &[]);
     // The same end state built at once.
     let mut fresh = World::mirrored();
     let built = scene::build(&mut fresh);
     scene::edit(&mut fresh, &built);
-    let at_once = fresh.mirror_changes(&[]);
+    let at_once = fresh.mirror_frame(&scene, &scene::edited_view(), &[]);
     assert_eq!(world.mirror_batches(), fresh.mirror_batches());
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mirror");
     let files = [

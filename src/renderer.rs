@@ -46,6 +46,7 @@ mod taa;
 #[cfg(test)]
 mod test_readback;
 mod textures;
+mod view_settings;
 mod viewport;
 mod warm_up;
 mod water_occlusion;
@@ -73,6 +74,7 @@ pub use ssao::{
     MAIN_PASS_DEPTH_TOLERANCE,
 };
 pub use taa::{TemporalAntiAliasing, jitter, jitter_projection};
+pub use view_settings::ViewSettings;
 pub(crate) use viewport::Growable;
 pub use viewport::{
     Culling, GpuCullingUnsupported, MIN_RENDER_SCALE, PrepareWork, Viewport, ViewportMemory,

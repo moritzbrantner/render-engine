@@ -17,19 +17,24 @@ use super::{
 };
 use crate::{
     cull::Aabb,
+    grass::{GrassSpecies, GrassTile, MAX_GRASS_SPECIES, ScatterSpecies, TileSplit},
     material::{AlphaMode, StandardMaterial, TextureData, WaterMaterial},
     mesh::MeshData,
-    scene::MAX_CASCADES,
-    world::{Instance, MaterialId, MeshId, Slots, TextureId},
+    renderer::ViewSettings,
+    scene::{Cubemap, MAX_CASCADES, Scene},
+    world::{Instance, Key, MaterialId, MeshId, Slots, TextureId},
 };
 use glam::{IVec3, Mat4};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 pub(crate) struct MeshEntry {
     pub serial: u32,
     pub aabb: Aabb,
     pub vertex_count: u32,
     pub skinned: bool,
+    /// Added as a compact or cluster mesh (drawn here at full precision); grass scatter takes
+    /// full meshes only, as on a device.
+    pub compact: bool,
 }
 
 pub(crate) struct MaterialEntry {
@@ -113,6 +118,13 @@ pub(crate) struct Store {
     /// The batching cell's edge (`World::set_mirror_cell`); 0 until set, read as [`MIRROR_CELL`].
     cell: f32,
     work: MirrorWork,
+    /// Grass tile serials by the world's tile handles (#551, slice 2).
+    grass_tiles: Slots<u32>,
+    /// The scene's environment maps the page has (`mirror_frame`), by identity.
+    environment: Option<(Arc<Cubemap>, Arc<Cubemap>)>,
+    /// Whether any frame was sent, and the view settings it last sent.
+    framed: bool,
+    view: Option<ViewSettings>,
 }
 
 impl Default for Slots<MeshEntry> {
@@ -198,6 +210,7 @@ impl Store {
             aabb: Aabb::from_points(&mesh.positions),
             vertex_count: mesh.positions.len() as u32,
             skinned: !mesh.joints.is_empty(),
+            compact: false,
         }))
     }
 
@@ -209,6 +222,7 @@ impl Store {
         entry.aabb = Aabb::from_points(&mesh.positions);
         entry.vertex_count = mesh.positions.len() as u32;
         entry.skinned = !mesh.joints.is_empty();
+        entry.compact = false;
         self.relist = true;
     }
 
@@ -251,6 +265,15 @@ impl Store {
         self.removals
             .push(obj! { "op" => "dropMesh", "id" => entry.serial });
         true
+    }
+
+    /// A mesh added as a compact or cluster mesh ([`MeshEntry::compact`]).
+    pub fn mark_compact(&mut self, id: MeshId) -> MeshId {
+        self.meshes
+            .get_mut(id.0)
+            .expect("a mesh just added")
+            .compact = true;
+        id
     }
 
     pub fn mesh(&self, id: MeshId) -> &MeshEntry {
@@ -384,6 +407,138 @@ impl Store {
             self.removals
                 .push(obj! { "op" => "dropMaterial", "id" => entry.serial });
         }
+    }
+
+    // Grass (#551, slice 2): the species, the scatter and the tiles cross once each, in order;
+    // three-lighting's `GrassField` places the blades on the CPU (#304) and draws them.
+
+    pub fn set_grass_species(&mut self, species: &[GrassSpecies]) {
+        assert!(
+            species.len() <= MAX_GRASS_SPECIES,
+            "a world's grass has at most {MAX_GRASS_SPECIES} species"
+        );
+        let species: Vec<J> = species.iter().map(super::view::grass_species).collect();
+        self.commands
+            .push(obj! { "op" => "grassSpecies", "species" => J::Arr(species) });
+    }
+
+    /// The scatter, checked as on a device ([`World::set_grass_scatter`]'s panics): full,
+    /// unskinned meshes, materials neither blended nor water.
+    ///
+    /// [`World::set_grass_scatter`]: crate::world::World::set_grass_scatter
+    pub fn set_grass_scatter(&mut self, species: &[ScatterSpecies]) {
+        let part = |&(mesh, material): &(MeshId, MaterialId)| {
+            let m = self.mesh(mesh);
+            assert!(
+                !m.skinned && !m.compact,
+                "scatter meshes are full, unskinned meshes"
+            );
+            let mat = self
+                .materials
+                .get(material.0)
+                .expect("a scatter part uses a removed material");
+            assert!(
+                !mat.water && !mat.blend,
+                "scatter materials are opaque, masked or alpha-to-coverage"
+            );
+            [m.serial, mat.serial]
+        };
+        let species: Vec<J> = species
+            .iter()
+            .map(|s| {
+                super::view::scatter_species(s, &|l| s.levels[l].parts.iter().map(part).collect())
+            })
+            .collect();
+        self.commands
+            .push(obj! { "op" => "grassScatter", "species" => J::Arr(species) });
+    }
+
+    /// A tile, checked as on a device; its heights and coverage cross once.
+    pub fn add_grass_tile(&mut self, tile: &GrassTile) -> Key {
+        tile.validate();
+        let serial = self.serial();
+        let d = &mut self.data;
+        let command = obj! {
+            "op" => "grassTile",
+            "id" => serial,
+            "origin" => tile.origin,
+            "size" => tile.size,
+            "samples" => tile.samples,
+            "heights" => push(d, &tile.heights),
+            "coverage" => push(d, &tile.coverage),
+            "scatter" => optional(d, &tile.scatter),
+            "split" => match tile.split {
+                TileSplit::MainDiagonal => "mainDiagonal",
+                TileSplit::AntiDiagonal => "antiDiagonal",
+            },
+        };
+        self.commands.push(command);
+        self.work.grass_bytes += (size_of_val(tile.heights.as_slice())
+            + size_of_val(tile.coverage.as_slice())
+            + size_of_val(tile.scatter.as_slice())) as u64;
+        self.grass_tiles.insert(serial)
+    }
+
+    pub fn remove_grass_tile(&mut self, key: Key) {
+        if let Some(serial) = self.grass_tiles.remove(key) {
+            self.commands
+                .push(obj! { "op" => "dropGrassTile", "id" => serial });
+        }
+    }
+
+    // The frame (#551, slice 4): the scene's environment maps when they changed, then the scene
+    // and the view settings when they changed, last.
+
+    /// The commands of a frame: `environment` when the scene's maps are not those the page has,
+    /// then `frame` with the scene and, when they changed, the view settings.
+    fn frame(&mut self, scene: &Scene, view: &ViewSettings) -> Vec<J> {
+        let mut commands = Vec::new();
+        let maps = scene
+            .environment
+            .as_ref()
+            .map(|e| (e.diffuse.clone(), e.specular.clone()));
+        let same = match (&self.environment, &maps) {
+            (None, None) => true,
+            (Some((d0, s0)), Some((d1, s1))) => Arc::ptr_eq(d0, d1) && Arc::ptr_eq(s0, s1),
+            _ => false,
+        };
+        if !same || !self.framed {
+            let command = match &maps {
+                Some((diffuse, specular)) => {
+                    let diffuse = self.cubemap(diffuse);
+                    let specular = self.cubemap(specular);
+                    obj! { "op" => "environment", "diffuse" => diffuse, "specular" => specular }
+                }
+                None => obj! { "op" => "environment", "diffuse" => J::Null, "specular" => J::Null },
+            };
+            commands.push(command);
+            self.environment = maps;
+        }
+        let changed = self.view.as_ref() != Some(view);
+        if changed {
+            self.view = Some(view.clone());
+        }
+        commands.push(obj! {
+            "op" => "frame",
+            "scene" => super::scene::scene(scene),
+            "view" => if changed { super::view::view(view) } else { J::Null },
+        });
+        self.framed = true;
+        commands
+    }
+
+    /// A cube map's levels (six faces each, in order) as data.
+    fn cubemap(&mut self, c: &Cubemap) -> J {
+        let format = match c.format {
+            wgpu::TextureFormat::Rgb9e5Ufloat => "rgb9e5ufloat",
+            wgpu::TextureFormat::Rgba16Float => "rgba16float",
+            other => panic!(
+                "an environment cube map in {other:?} is not drawn on WebGL 2 (Rgb9e5Ufloat or Rgba16Float)"
+            ),
+        };
+        let levels: Vec<J> = c.levels.iter().map(|l| push(&mut self.data, l)).collect();
+        self.work.texture_bytes += c.levels.iter().map(|l| l.len() as u64).sum::<u64>();
+        obj! { "size" => c.size, "format" => format, "levels" => J::Arr(levels) }
     }
 
     // Skins: their palettes cross with the next changes.
@@ -566,12 +721,14 @@ impl Store {
     }
 
     /// Everything the page has not taken: resource commands, the batches the instances moved to
-    /// and their rows, counts and spheres, then removals.
+    /// and their rows, counts and spheres, then removals, then the `frame` (with a scene and
+    /// view settings).
     pub fn changes(
         &mut self,
         retained: &Slots<Instance>,
         skins: &Slots<Vec<Mat4>>,
         listed: &[Instance],
+        frame: Option<(&Scene, &ViewSettings)>,
     ) -> MirrorChanges {
         let mut commands = std::mem::take(&mut self.commands);
         // Palettes.
@@ -729,6 +886,9 @@ impl Store {
             });
         }
         commands.append(&mut self.removals);
+        if let Some((scene, view)) = frame {
+            commands.extend(self.frame(scene, view));
+        }
         let mut text = String::new();
         J::Arr(commands).write(&mut text);
         let data = std::mem::take(&mut self.data);

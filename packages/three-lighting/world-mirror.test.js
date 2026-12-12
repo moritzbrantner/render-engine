@@ -8,9 +8,9 @@ import { afterAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { InstancedMesh, SkinnedMesh } from 'three';
-import { LitMaterial, WaterMaterial } from './dist/index.js';
-import { WorldMirror, applyScene, sceneCamera } from './dist/world-mirror.js';
+import { InstancedMesh, PerspectiveCamera, SkinnedMesh } from 'three';
+import { GrassField, LitMaterial, WaterMaterial } from './dist/index.js';
+import { WorldMirror, applyView } from './dist/world-mirror.js';
 
 const root = resolve(import.meta.dir, '../..');
 const fixture = (name) => ({
@@ -21,7 +21,7 @@ const fixture = (name) => ({
 test('the fixture builds its resources and batches', () => {
   const changes = fixture('changes');
   const commands = JSON.parse(changes.commands);
-  const mirror = new WorldMirror();
+  const mirror = new WorldMirror({ grass: { workers: 0 } });
   const work = mirror.apply(changes);
   const batches = commands.filter((c) => c.op === 'batch');
   expect(mirror.batchCount).toBe(batches.length);
@@ -79,19 +79,108 @@ test('the fixture builds its resources and batches', () => {
   expect(water.userData.notShadowCaster).toBe(true);
   for (const b of batches) expect(mirror.batch(b.id).count ?? 1).toBe(counts[b.id]);
   expect(objects.some((o) => o instanceof SkinnedMesh)).toBe(false);
+
+  // The grass (#551, slice 2): one field under the root, the world's species, and the scatter's
+  // stones drawn by the stone mesh through its material's fading variant.
+  const grassField = mirror.grass;
+  expect(grassField).toBeInstanceOf(GrassField);
+  expect(grassField.parent).toBe(mirror.root);
+  const species = commands.find((c) => c.op === 'grassSpecies').species;
+  expect(species.map((s) => s.density)).toEqual([300, 400]);
+  expect(grassField.uniforms.grassSpecies.value[0].y).toBeCloseTo(species[0].width, 6);
+  const scatter = grassField.getObjectByName('scatter');
+  expect(scatter.children.length).toBe(1);
+  expect(scatter.children[0].material.instanceFade).toBe(true);
+  expect(scatter.children[0].material).toBe(faded.material);
+  expect(work.uploadBytes).toBeGreaterThan(2 * 81 * 12);
+
+  // The frame (slice 4): the environment's cube maps, the scene and the view settings.
+  const env = mirror.environment;
+  expect(env.diffuse.isCubeTexture).toBe(true);
+  expect(env.specular.mipmaps.length).toBe(3);
+  expect(env.specular.userData.mipLevels).toBe(4);
+  expect(env.specular.image[2].image.width).toBe(8);
+  expect(mirror.scene.time).toBe(1.5);
+  expect(mirror.scene.environment.intensity).toBe(600);
+  expect(mirror.view.wind.strength).toBeCloseTo(0.8, 6);
+  expect(mirror.view.waterEffects).toEqual(['localFlow', 'waves', 'foam']);
+  expect(mirror.view.grass.maxBlades).toBe(250_000);
+  expect(mirror.view.heightFog.volumes[0].shape).toBe('sphere');
+  expect(mirror.view.debandDither).toBe(true);
+
+  // `applyView` sets Lighting's fields as named.
+  const lighting = {};
+  applyView(lighting, mirror.view);
+  expect(lighting.wind).toBe(mirror.view.wind);
+  expect(lighting.cloudShadows.scale).toBe(20);
+  expect(lighting.colorGrading.global.postSaturation).toBeCloseTo(1.2, 6);
+  expect(lighting.waterEffects).toEqual(['localFlow', 'waves', 'foam']);
+
   mirror.dispose();
   expect(mirror.batchCount).toBe(0);
+  expect(mirror.grass).toBe(null);
+  expect(mirror.environment).toBe(null);
+});
+
+test('a frame without a view keeps the view, and a view without grass hides the field', () => {
+  const mirror = new WorldMirror({ grass: { workers: 0 } });
+  mirror.apply(fixture('changes'));
+  const view = mirror.view;
+  mirror.apply({ commands: JSON.stringify([{ op: 'frame', scene: { ...mirror.scene, time: 9 }, view: null }]), data: new Uint8Array(0) });
+  expect(mirror.view).toBe(view);
+  expect(mirror.scene.time).toBe(9);
+  // `prepare` hides a field the view has no grass for (no update, no camera needed).
+  mirror.apply({ commands: JSON.stringify([{ op: 'frame', scene: mirror.scene, view: { ...view, grass: null } }]), data: new Uint8Array(0) });
+  const lighting = { environment: null };
+  const applied = [];
+  const fakeLighting = new Proxy(lighting, { set: (t, k, v) => (applied.push(k), (t[k] = v), true) });
+  mirror.prepare(fakeLighting, null, 128);
+  expect(mirror.grass.visible).toBe(false);
+  expect(applied).toContain('environment');
+  expect(lighting.environment.diffuse).toBe(mirror.environment.diffuse);
+  expect(lighting.environment.intensity).toBe(600);
+  expect(lighting.wind.strength).toBeCloseTo(0.8, 6);
+  // No environment crosses as none: Lighting's is cleared by `applyScene`.
+  mirror.apply({
+    commands: JSON.stringify([
+      { op: 'environment', diffuse: null, specular: null },
+      { op: 'frame', scene: { ...mirror.scene, environment: null }, view: null },
+    ]),
+    data: new Uint8Array(0),
+  });
+  expect(mirror.environment).toBe(null);
+  mirror.prepare(fakeLighting, null, 128);
+  expect(lighting.environment).toBe(null);
+  mirror.dispose();
 });
 
 test('edits leave what the same world built at once has', () => {
-  const edited = new WorldMirror();
+  const grass = { workers: 0, budgetMs: Infinity };
+  const edited = new WorldMirror({ grass });
   edited.apply(fixture('changes'));
   const work = edited.apply(fixture('edits'));
   expect(work.drops).toBeGreaterThan(0);
-  const atOnce = new WorldMirror();
+  const atOnce = new WorldMirror({ grass });
   atOnce.apply(fixture('edited'));
+  // The grass: the same blades and stones for the same camera, the same frame.
+  const blades = (mirror) => {
+    const camera = new PerspectiveCamera(45, 1.5, 0.1, 1000);
+    camera.position.set(...mirror.scene.camera.eye);
+    camera.lookAt(...mirror.scene.camera.target);
+    mirror.prepare({}, camera, 128);
+    const w = mirror.grass.work;
+    return { blades: w.blades, cached: w.cached, plants: w.scatter.plants, view: mirror.grass.view };
+  };
+  const placed = blades(edited);
+  expect(placed.cached).toBeGreaterThan(1000);
+  expect(placed.plants).toBeGreaterThan(0);
+  expect(placed.view.maxBlades).toBe(400_000);
+  expect(placed).toEqual(blades(atOnce));
+  expect(edited.view).toEqual(atOnce.view);
+  expect(edited.scene).toEqual(atOnce.scene);
   const shape = (mirror) =>
     mirror.root.children
+      .filter((o) => !o.isGrassField)
       .map((o) => {
         const count = o.count ?? 1;
         const matrices = [];
@@ -116,7 +205,7 @@ const page = String.raw`<!doctype html>
   import * as THREE from 'three';
   import { Lighting, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
   import { WorldMirror, applyScene, sceneCamera, sceneLightingOptions } from '/packages/three-lighting/dist/world-mirror.js';
-  import { directScene } from '/packages/three-lighting/fixtures/direct-scene.js';
+  import { directScene, setByHand } from '/packages/three-lighting/fixtures/direct-scene.js';
 
   const luts = await loadToneMappingLuts();
   const get = async (name) => ({
@@ -128,21 +217,24 @@ const page = String.raw`<!doctype html>
   const [W, H] = [192, 128];
   const renderer = new THREE.WebGLRenderer({ canvas: document.createElement('canvas'), antialias: false });
   const target = new THREE.WebGLRenderTarget(W, H, { type: THREE.UnsignedByteType, colorSpace: THREE.SRGBColorSpace, depthBuffer: false });
+  // The grass placed on the main thread at once, the same blades in every field.
+  const grass = { workers: 0, budgetMs: Infinity };
 
-  // three-lighting's frame of the scene.
-  const render = (scene) => {
+  // three-lighting's frame of the scene, its Lighting and grass set by prepare(lighting, camera).
+  const render = (scene, prepare) => {
     const s = JSON.parse(sceneJson);
     const lighting = new Lighting(luts, sceneLightingOptions(s));
-    applyScene(lighting, s);
     const camera = sceneCamera(new THREE.PerspectiveCamera(), s, W / H);
     camera.far = 1000;
     camera.updateProjectionMatrix();
+    prepare(lighting, camera);
     lighting.render(renderer, scene, camera, target);
     const pixels = new Uint8Array(W * H * 4);
     renderer.readRenderTargetPixels(target, 0, 0, W, H, pixels);
     lighting.dispose?.();
     return pixels;
   };
+  const mirrorFrame = (scene, mirror) => render(scene, (lighting, camera) => mirror.prepare(lighting, camera, H));
 
   const differing = (a, b) => {
     let n = 0;
@@ -157,24 +249,46 @@ const page = String.raw`<!doctype html>
 
   window.run = () => {
     const scene = new THREE.Scene();
-    const mirror = new WorldMirror();
+    const mirror = new WorldMirror({ grass });
     scene.add(mirror.root);
     mirror.apply(fixtures.changes);
-    const mirrored = render(scene);
-    const byHand = render(directScene(fixtures.changes).scene);
+    const mirrored = mirrorFrame(scene, mirror);
+    // The same content and frame composed by hand: Lighting's fields set one by one, the grass
+    // field updated for the camera.
+    const direct = directScene(fixtures.changes, grass);
+    const byHand = render(direct.scene, (lighting, camera) => {
+      const { scene: s, view } = direct.frame;
+      applyScene(lighting, s);
+      lighting.environment = { ...direct.environment, intensity: s.environment.intensity };
+      setByHand(lighting, view);
+      direct.grass.view = view.grass;
+      direct.grass.update(camera, H);
+    });
+    // What the grass and the frame's settings add: the mirror's frame without its field, and with
+    // the scene alone (no environment maps, no view settings).
+    mirror.grass.visible = false;
+    const withoutGrass = render(scene, (lighting) => applyScene(lighting, mirror.scene));
+    mirror.grass.visible = true;
+    const sceneOnly = render(scene, (lighting, camera) => {
+      applyScene(lighting, mirror.scene);
+      mirror.grass.update(camera, H);
+    });
     mirror.apply(fixtures.edits);
-    const edited = render(scene);
+    const edited = mirrorFrame(scene, mirror);
     const atOnce = new THREE.Scene();
-    const fresh = new WorldMirror();
+    const fresh = new WorldMirror({ grass });
     atOnce.add(fresh.root);
     fresh.apply(fixtures.edited);
-    const builtAtOnce = render(atOnce);
+    const builtAtOnce = mirrorFrame(atOnce, fresh);
     // Lit: the frame is not one colour.
     const first = mirrored.subarray(0, 4);
     const varied = mirrored.some((v, i) => v !== first[i % 4]);
     return {
       varied,
+      blades: mirror.grass.work.blades,
       vsDirect: differing(mirrored, byHand),
+      grassPixels: differing(sceneOnly, withoutGrass).n,
+      settingsPixels: differing(mirrored, sceneOnly).n,
       editedVsAtOnce: differing(edited, builtAtOnce),
       changedByEdits: differing(mirrored, edited).n,
       error: renderer.getContext().getError(),
@@ -210,7 +324,7 @@ afterAll(async () => {
   server.stop(true);
 });
 
-test.skipIf(!browser)('the mirror draws what three-lighting draws built by hand, and edits as built at once', async () => {
+test.skipIf(!browser)('the mirror draws what three-lighting draws built by hand, grass and frame settings included, and edits as built at once', async () => {
   const tab = await browser.newPage();
   const errors = [];
   tab.on('pageerror', (e) => errors.push(e.message));
@@ -225,4 +339,8 @@ test.skipIf(!browser)('the mirror draws what three-lighting draws built by hand,
   expect(r.vsDirect.n).toBe(0);
   expect(r.editedVsAtOnce.n).toBe(0);
   expect(r.changedByEdits).toBeGreaterThan(100);
+  // The grass and the frame's settings (environment, wind, fog, clouds, grading) show.
+  expect(r.blades.near).toBeGreaterThan(1000);
+  expect(r.grassPixels).toBeGreaterThan(200);
+  expect(r.settingsPixels).toBeGreaterThan(1000);
 }, 180_000);

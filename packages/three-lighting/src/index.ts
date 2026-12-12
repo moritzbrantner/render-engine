@@ -851,8 +851,17 @@ export async function loadLut(url: string): Promise<Data3DTexture> {
  * layout): faces in +X, −X, +Y, −Y, +Z, −Z order, every mip level, uploaded unflipped.
  */
 export async function loadCubemap(url: string): Promise<CubeTexture> {
-  const { vkFormat, levels, faceCount } = await decodeKtx2(await fetchBytes(url));
-  if (faceCount !== 6) throw new Error(`${url} is not a cube map`);
+  const image = await decodeKtx2(await fetchBytes(url));
+  if (image.faceCount !== 6) throw new Error(`${url} is not a cube map`);
+  return cubemapFromImage(image);
+}
+
+/**
+ * A prefiltered cube map from decoded levels (`decodeKtx2`'s shape: `vkFormat` 123 for
+ * `E5B9G9R9_UFLOAT_PACK32`, else `R16G16B16A16_SFLOAT`; six faces a level), as `loadCubemap`
+ * builds it: a mirrored world's scene environment (render-engine#551) crosses this way.
+ */
+export function cubemapFromImage({ vkFormat, levels }: Ktx2Image): CubeTexture {
   const { format, type } = formatOf(vkFormat);
   const level = (l: Ktx2Image['levels'][number]) =>
     Array.from({ length: 6 }, (_, face) => new DataTexture(l.faces[face], l.width, l.height, format, type));
