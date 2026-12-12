@@ -15,7 +15,7 @@
 // temporary directory) besides the fresh profile every run has: a first visit's compiles.
 //
 // Mode `showcase` opens the browser showcase (web/showcase/, #128) instead, with <scenario> as the
-// shooter frame and its `task=` (capture, time, startup, lose [how=crash], resize, status); the page names
+// shooter frame and its `task=` (capture, time, live-timer, startup, lose [how=crash], resize, status); the page names
 // the tag (showcase-<view>, ...).
 
 import assert from 'node:assert/strict';
@@ -123,10 +123,27 @@ if (traceBatches) {
     };
   }, traceBatches === 'cpu');
 }
+// The live shooter uses GpuFrameTimer when scale=auto. Observe its actual buffer reads
+// and recycling across animation frames independently of the offscreen timing harness.
+const query = new URLSearchParams([['scene', scene], ['mode', mode], ...rest.map((kv) => kv.split('='))]);
+const liveTimer = mode === 'showcase' && query.get('task') === 'live-timer';
+if (liveTimer) {
+  query.set('scale', 'auto');
+  await page.addInitScript(() => {
+    window.liveTimer = { reads: 0, unmaps: 0 };
+    for (const [method, count] of [['getMappedRange', 'reads'], ['unmap', 'unmaps']]) {
+      const original = GPUBuffer.prototype[method];
+      GPUBuffer.prototype[method] = function (...args) {
+        const value = original.apply(this, args);
+        if (this.label === 'frame timer readback') window.liveTimer[count]++;
+        return value;
+      };
+    }
+  });
+}
 const logs = [];
 page.on('console', (m) => logs.push(`${m.type()}: ${m.text()}`));
 page.on('pageerror', (e) => logs.push(`pageerror: ${e.message}`));
-const query = new URLSearchParams([['scene', scene], ['mode', mode], ...rest.map((kv) => kv.split('='))]);
 const t0 = Date.now();
 const path = mode === 'showcase' ? '/web/showcase/index.html' : '/oracle/webgpu-smoke/index.html';
 await page.goto(`http://127.0.0.1:${server.address().port}${path}?${query}`);
@@ -151,6 +168,15 @@ result.navigationMs = Date.now() - t0;
 result.browser = browser.version();
 result.logs = logs;
 if (traceBatches) result.timingMaps = await page.evaluate(() => window.timingMaps);
+if (liveTimer && !result.error) {
+  assert.equal(result.backend, 'webgpu');
+  assert.equal(result.stats.timedGpu, true, 'this workload needs timestamp queries');
+  await page.waitForFunction(() => JSON.parse(window.showcase.stats()).drawn >= 120, null, { timeout: 60_000 });
+  const sample = await page.evaluate(() => ({ ...window.liveTimer, ...JSON.parse(window.showcase.stats()) }));
+  assert.ok(sample.reads > 4 && sample.unmaps >= sample.reads, 'completed timestamp buffers recycled across frames');
+  assert.equal(sample.errors, 0);
+  result.liveTimer = sample;
+}
 await browser.close();
 if (shaderCache) rmSync(shaderCache, { recursive: true, force: true });
 server.close();
