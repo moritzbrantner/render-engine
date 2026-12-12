@@ -301,6 +301,28 @@ fn direct_selection_includes_each_switch_endpoint() {
 }
 
 #[test]
+fn switch_list_handles_empty_single_and_sparse_tiers() {
+    let mut chain = kit().lod_chain("fixture.kit.rock").unwrap();
+    let view = wide(Tier::Low);
+    let tier = view.tier as usize;
+    for level in &mut chain.levels {
+        level.tiers[tier] = false;
+    }
+    assert!(chain.switches(view).is_empty());
+    assert_eq!(chain.select(0.0, view), None);
+    chain.levels[2].tiers[tier] = true;
+    chain.levels[2].min_screen_size = 1.0;
+    for cap in [None, Some(12.0)] {
+        chain.max_distance = cap;
+        let limit = cap.unwrap_or(f32::INFINITY);
+        assert_eq!(chain.switches(view), [(2, limit)]);
+        chain.levels[0].tiers[tier] = true;
+        assert_eq!(chain.switches(view), [(0, chain.end(0, view)), (2, limit)]);
+        chain.levels[0].tiers[tier] = false;
+    }
+}
+
+#[test]
 fn a_scene_reads_with_its_conventions() {
     let kit = kit();
     let tree = kit.scene("fixture.kit.tree", "default").unwrap();

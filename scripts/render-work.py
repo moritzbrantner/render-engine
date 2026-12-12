@@ -39,6 +39,7 @@ else:
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "grass::placement_work::native_placement_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "stagger::work_tests::cascade_work"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "lod_links_match"],
+            ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "lod_chain_work_follows_levels"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--test", "layered", "warm_weathering_work"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--test", "scene_buffers"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "kit::tests::species_"],

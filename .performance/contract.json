@@ -774,6 +774,18 @@
       ]
     },
     {
+      "id": "kit-lod-chain",
+      "description": "Count baked descriptor rows read at setup, tier entries visited by near and far selection, and projected radius evaluations when gathering switch distances.",
+      "dimensions": {"levels": {}},
+      "scalePoints": [{"levels": 4}, {"levels": 32}, {"levels": 256}],
+      "metrics": [
+        {"name": "baked_rows", "unit": "entries", "signal": "operation-count", "budget": {"max": 256}, "growth": [{"dimension": "levels", "bound": "linear"}]},
+        {"name": "near_visits", "unit": "entries", "signal": "operation-count", "budget": {"max": 1}, "growth": [{"dimension": "levels", "bound": "constant"}]},
+        {"name": "far_visits", "unit": "entries", "signal": "operation-count", "budget": {"max": 256}, "growth": [{"dimension": "levels", "bound": "linear"}]},
+        {"name": "switch_projections", "unit": "evaluations", "signal": "operation-count", "budget": {"max": 1}, "growth": [{"dimension": "levels", "bound": "constant"}]}
+      ]
+    },
+    {
       "id": "kit-lod-links",
       "description": "Link reversed material names, missing parts and a duplicate across two mesh transitions before an impostor.",
       "dimensions": {"parts": {}},
