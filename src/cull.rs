@@ -13,14 +13,18 @@ pub(crate) struct Aabb {
     pub half_extents: Vec3,
 }
 
+/// Component-wise bounds of the original positions, or the origin for an empty mesh.
+pub(crate) fn point_bounds(points: &[Vec3]) -> (Vec3, Vec3) {
+    let Some((&first, rest)) = points.split_first() else {
+        return (Vec3::ZERO, Vec3::ZERO);
+    };
+    rest.iter()
+        .fold((first, first), |(min, max), &p| (min.min(p), max.max(p)))
+}
+
 impl Aabb {
     pub fn from_points(points: &[Vec3]) -> Self {
-        let Some(&first) = points.first() else {
-            return Self::default();
-        };
-        let (min, max) = points
-            .iter()
-            .fold((first, first), |(min, max), &p| (min.min(p), max.max(p)));
+        let (min, max) = point_bounds(points);
         Self::from_min_max(min, max)
     }
 

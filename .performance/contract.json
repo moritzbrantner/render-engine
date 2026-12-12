@@ -182,6 +182,25 @@
       ]
     },
     {
+      "id": "compact-quantization",
+      "description": "Count positions rounded to grid coordinates while packing compact mesh vertices.",
+      "dimensions": {"vertices": {}},
+      "scalePoints": [{"vertices": 16}, {"vertices": 256}, {"vertices": 4096}],
+      "metrics": [
+        {"name": "quantizations", "unit": "positions", "signal": "operation-count", "budget": {"max": 4097}, "growth": [{"dimension": "vertices", "bound": "linear"}]}
+      ]
+    },
+    {
+      "id": "compact-index-writes",
+      "description": "Count index bytes written by compact mesh uploads at 65,536 vertices and just above the 16-bit index limit.",
+      "dimensions": {"indices": {}},
+      "scalePoints": [{"indices": 3}, {"indices": 9}, {"indices": 99}],
+      "metrics": [
+        {"name": "narrow_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 200}, "growth": [{"dimension": "indices", "bound": "linear"}]},
+        {"name": "wide_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 396}, "growth": [{"dimension": "indices", "bound": "linear"}]}
+      ]
+    },
+    {
       "id": "mesh-upload-preparation",
       "description": "Build joint bounds and pack vertex streams for a new mesh, an in-place edit and an edit that changes the allocation.",
       "dimensions": {"vertices": {}, "active_joints": {}},

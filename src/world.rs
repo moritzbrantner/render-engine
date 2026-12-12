@@ -1229,8 +1229,7 @@ impl World {
         let (vertices, indices) = (mesh.positions.len() as u32, mesh.indices.len() as u32);
         // 16-bit indices where every vertex is within reach of one (#165).
         let index16 = vertices <= crate::compact::MAX_INDEX16_VERTICES;
-        self.work.upload_bytes += u64::from(vertices) * crate::compact::COMPACT_VERTEX_BYTES
-            + u64::from(indices.next_multiple_of(2)) * if index16 { 2 } else { 4 };
+        self.work.upload_bytes += u64::from(vertices) * crate::compact::COMPACT_VERTEX_BYTES;
         let at = self.mesh_pool.place(
             &self.device,
             &self.queue,
@@ -1248,7 +1247,7 @@ impl World {
                 ..VertexBytes::default()
             },
         );
-        self.mesh_pool.write_indices(&self.queue, at, &mesh.indices);
+        self.work.upload_bytes += self.mesh_pool.write_indices(&self.queue, at, &mesh.indices);
         Ok(GpuMesh {
             at,
             skinned: false,
@@ -1257,7 +1256,7 @@ impl World {
             index_count: indices,
             pool_indices: indices,
             has_tangents: false,
-            aabb: Aabb::from_points(&mesh.positions),
+            aabb: encoded.aabb,
             joint_bounds: Vec::new(),
             clusters: None,
             compact: Some(encoded.local_from_quantized),
