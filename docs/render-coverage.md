@@ -15,7 +15,7 @@ workload that exercises each stage through the public renderer or kit reader.
 | Grass, scatter, impostors and wind | `tests/grass.rs`, `grass_scatter.rs`, `impostor.rs`, `wind.rs`, shared placement fixtures and WebGL counterparts | `examples/grass_field.rs --time`, `vegetation --time`, WebGL grass runner, `grass-placement`, `scatter-draws` and `grass_field --scatter-prepare` |
 | Emitter allocation, simulation, quads and particle lighting | `tests/particle_emitters.rs`, `headless.rs`, `underwater.rs`, three-lighting particle tests and the Hanabi oracle captures | `examples/emitter_cost.rs`, including `--saturated`, `--allocate` and `--feed`, particle oracle timings, `scripts/bench-particle-feed.mjs`, and the `particle-bursts`, `particle-allocation`, `native-particle-feed` and `webgl-particle-feed` work bounds |
 | Fog, shafts, water, planar reflections and underwater passes | `tests/height_fog.rs`, `light_shafts.rs`, `water.rs`, `underwater.rs` and `reflections.rs` | `foliage --fog-rays` for CPU density and transmittance, `foliage --height-fog` and `--shafts` for GPU timing, `mist-box-wgsl` and `mist-box-rays-js` for box integration work, `water --time`, `water --time-hidden` and `viewport-targets` for reflection texture bytes |
-| Bloom, SSAO, TAA, grading, tone mapping, MSAA, resizing and overlay | `tests/bloom.rs`, `ssao.rs`, `temporal_aa.rs`, `color_grading.rs`, `render_scale.rs` and overlay oracle frames | Shooter bloom/SSAO runs, `examples/temporal_aa.rs`, `scale_frame --render-scale`, `viewport-targets` |
+| Bloom, SSAO, TAA, grading, tone mapping, MSAA, resizing and overlay | `tests/bloom.rs`, `ssao.rs`, `temporal_aa.rs`, `color_grading.rs`, `render_scale.rs` and the two HUD oracle frames | Shooter bloom/SSAO runs, `examples/temporal_aa.rs`, `scale_frame --render-scale`, `viewport-targets`, [HUD upload and draw batching](#hud-overlay-quads) |
 | Pipeline construction, warm-up, quality selection, hardware calibration, GPU timing and readback | `tests/warm_up.rs`, `pipeline_cache.rs`, `render_scale.rs`, quality/calibration unit tests, `tests/calibration_schedule.rs`, headless readbacks | `examples/first_draws.rs`, `calibrate.rs`, [calibration schedule setup and traversal](calibration.md#scheduling-cost), `budget_frame.rs` and `scripts/web-first-draws.sh` |
 | Kit decoding and LOD selection | `kits/tests/`, three-lighting kit tests and shared fixture | `kit-textures`, `examples/kit_review.rs`, `kit_showcase.rs` and the vegetation workload |
 | WebGL traversal, shadow caster lists, skeletons and material programs | `packages/three-lighting/frame-work.test.js`, `culling.test.js`, `shadow-casters.test.js`, `prepare.test.js` and WebGL oracle frames | `webgl-frame-walk` counts actual scene and pass traversal and skeleton updates, `webgl-batch-shadow` measures each partial view’s draw-list storage and uploads, plus [browser hardware workloads](../scripts/browser-hardware.sh) |
@@ -541,6 +541,40 @@ work proportional to the queue length.
 Run `cargo run --release --example retained_instances` and
 `cargo run --release --example emitter_cost -- --saturated` to repeat the workloads. The corresponding Bevy/Hanabi oracle workloads
 are `many_instances`, `particles_fountain` and `particles_100k`.
+
+### HUD overlay quads
+
+`hud-overlay` draws a grid of 16, 64 or 256 rounded rectangles, with 1, 4 or 16
+consecutive image runs at each size. It subtracts a warmed empty frame's upload bytes
+and encoded draws, then checks the image colour at the centre of every rectangle.
+The renderer uploads 60 bytes per quad and draws once per image run. Clearing the
+overlay restores the empty frame's counts. Independent native test and benchmark profiles
+reached the five rectangle/image constructors and builders and `prepare_overlay`.
+At 256 quads the upload fell from
+86,016 to 15,360 bytes across all three batch arrangements.
+
+The release benchmark draws 4 × 4 pixel atlas quads into a 256 × 256 viewport.
+It measures CPU preparation, encoding and submission, and the sum of GPU pass times.
+Run it on a timestamp-capable adapter with
+
+```sh
+cargo test --locked --release --test work --no-run
+bash scripts/gpu-timing.sh run -- cargo test --locked --release --test work overlay::time_overlay_frames -- --ignored --nocapture
+```
+
+| Quads | Image runs | CPU before → after (µs) | GPU before → after (µs) |
+| ---: | ---: | --- | --- |
+| 16 | 4 | 80–81 → 79–81 | 11.3 → 11.3 |
+| 256 | 1 | 90–100 → 80–82 | 11.3 → 11.3–12.3 |
+| 4,096 | 1 | 269–275 → 120–129 | 18.4 → 15.4 |
+| 4,096 | 256 | 333–336 → 177–182 | 23.6–24.6 → 22.5 |
+
+Ranges cover three paired runs, each reporting the median of 101 frames on a
+Ryzen 7 5700X and RTX 3060 Ti. A desktop process shared the GPU.
+The native before and after frames matched byte for byte in both `hud_overlay`
+and `hud_overlay_shapes`, including the rounded corners, atlas UVs and overlapping
+translucent rectangles. Both browser captures in Chromium and Firefox matched the native
+frames at every pixel and passed the comparison against Bevy.
 
 ### Multisampled temporal parallax depth
 

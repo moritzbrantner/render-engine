@@ -4,7 +4,7 @@ use super::{
     DEPTH_FORMAT, HDR_FORMAT, MainTargets, Renderer,
     msaa::PerTargets,
     textures::{load_lut, upload_cube},
-    viewport::{OverlayVertex, Phase},
+    viewport::{OverlayInstance, Phase},
     warm_up::{Family, LazyPipelines},
 };
 use crate::{
@@ -1037,14 +1037,17 @@ impl Renderer {
                 entry_point: Some("overlay_vs"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<OverlayVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
+                    array_stride: std::mem::size_of::<OverlayInstance>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x2, 1 => Float32x4, 2 => Float32x2, 3 => Float32x4, 4 => Float32x2
+                        0 => Float32x4, 1 => Float32x4, 2 => Float32x3, 3 => Float32x4
                     ],
                 })],
             },
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {

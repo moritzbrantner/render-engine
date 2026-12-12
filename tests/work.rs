@@ -20,6 +20,8 @@ mod wind;
 
 #[path = "work/evidence.rs"]
 mod evidence;
+#[path = "work/overlay.rs"]
+mod overlay;
 #[path = "work/parallax.rs"]
 mod parallax;
 #[path = "work/sampling.rs"]
@@ -629,6 +631,25 @@ fn set_material_rebuilds_only_for_new_textures() {
     assert_eq!(set(&mut f, &material), (0, 1), "the new texture");
 }
 
+fn encode_target(gpu: &Headless, width: u32, height: u32) -> wgpu::TextureView {
+    gpu.device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: render_engine::headless::COLOR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
 /// What `Renderer::encode` records (#221), counted by the `EncodeWork` it returns: draws of
 /// different meshes bind nothing in between, because unskinned and skinned meshes each share
 /// mesh buffers; each pass binds the state its draws read once; an unchanged frame records the
@@ -642,24 +663,7 @@ fn encode_binds_shared_mesh_buffers_once_per_pass_however_many_meshes() {
     skinned.weights = vec![glam::Vec4::X; skinned.positions.len()];
     let plain = MeshData::shape(Shape::Cuboid(Vec3::ONE));
     let skin = f.world.add_skin(&[Mat4::IDENTITY]);
-    let view = f
-        .gpu
-        .device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d {
-                width: 64,
-                height: 64,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: render_engine::headless::COLOR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        })
-        .create_view(&Default::default());
+    let view = encode_target(&f.gpu, 64, 64);
     let mut viewport = f.viewport();
     let mut encode = |f: &Fixture, instances: &[Instance]| {
         f.prepare(&mut viewport, &scene, instances);
