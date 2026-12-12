@@ -50,7 +50,8 @@ fn ssao_update_work() {
                 viewport
                     .set_ambient_occlusion(renderer, Some(settings))
                     .unwrap();
-                let next = viewport.ssao.as_ref().unwrap();
+                let next = viewport.ssao.as_mut().unwrap();
+                next.prepare(renderer, Mat4::IDENTITY, Mat4::IDENTITY);
                 textures += usize::from(next.ao_view != view);
                 groups += [
                     &next.preprocess_group,

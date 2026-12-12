@@ -252,6 +252,12 @@ fn targets_follow_the_render_size_and_report_their_memory() {
         "{at_full} bytes for {pixels} pixels"
     );
 
+    // A resize between requesting a look and preparing it must carry the latest request.
+    let settings = AmbientOcclusion {
+        thickness: 0.4,
+        ..settings
+    };
+    viewport.set_ambient_occlusion(r, Some(settings)).unwrap();
     viewport.set_render_scale(r, 0.5);
     let frame = render(&f, &mut viewport, &scene);
     assert_eq!((frame.width, frame.height), SIZE);
@@ -534,6 +540,16 @@ fn edited_look_uses_the_same_depth_as_a_warmed_reference() {
             let mut reference = Viewport::new(r, SIZE.0, SIZE.1);
             reference.set_ambient_occlusion(r, Some(settings)).unwrap();
             render(&f, &mut reference, last);
+            // Several menu/look edits can arrive before the next prepared frame.
+            viewport
+                .set_ambient_occlusion(
+                    r,
+                    Some(AmbientOcclusion {
+                        radius: 2.0,
+                        ..settings
+                    }),
+                )
+                .unwrap();
             viewport.set_ambient_occlusion(r, Some(settings)).unwrap();
             assert_eq!(viewport.ambient_occlusion(), Some(settings));
             let actual = render(&f, &mut viewport, now);

@@ -556,6 +556,34 @@ impl SsaoPipelines {
         }
     }
 
+    fn view_binding(&self, device: &wgpu::Device) -> (wgpu::Buffer, wgpu::BindGroup) {
+        let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ssao view"),
+            size: std::mem::size_of::<ViewUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let common_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ssao common"),
+            layout: &self.common_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Sampler(&self.point_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: view_buffer.as_entire_binding(),
+                },
+            ],
+        });
+        (view_buffer, common_group)
+    }
+
     /// The occlusion pass's pipeline at `quality`, compiled once per sample counts and normal
     /// source (`reconstruct_normals` with [`AmbientOcclusionDepth::MainPass`], #301).
     fn ssao_pipeline(
@@ -717,6 +745,8 @@ impl Renderer {
 /// pipeline.
 pub(super) struct SsaoTargets {
     settings: AmbientOcclusion,
+    /// The selected look and its already compiled pipeline, applied by the next prepare.
+    pending: Option<(AmbientOcclusion, wgpu::ComputePipeline)>,
     size: (u32, u32),
     /// The main pass's samples per pixel, whose depth `AmbientOcclusionDepth::MainPass` reads.
     samples: u32,
@@ -827,12 +857,6 @@ impl SsaoTargets {
         );
         let (chain_view, noisy_view, ao_view, differences_view) =
             (view(&chain), view(&noisy), view(&ao), view(&differences));
-        let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ssao view"),
-            size: std::mem::size_of::<ViewUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let group = |label, layout, entries: &[wgpu::BindGroupEntry<'_>]| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
@@ -844,24 +868,7 @@ impl SsaoTargets {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
         };
-        let common_group = group(
-            "ssao common",
-            &p.common_layout,
-            &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Sampler(&p.point_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&p.linear_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: view_buffer.as_entire_binding(),
-                },
-            ],
-        );
+        let (view_buffer, common_group) = p.view_binding(device);
         let mip_views: Vec<_> = (0..DEPTH_MIPS)
             .map(|mip| {
                 chain.create_view(&wgpu::TextureViewDescriptor {
@@ -922,6 +929,7 @@ impl SsaoTargets {
         };
         Self {
             settings,
+            pending: None,
             size,
             samples,
             prepass,
@@ -939,7 +947,25 @@ impl SsaoTargets {
     }
 
     pub(super) fn settings(&self) -> AmbientOcclusion {
-        self.settings
+        self.pending
+            .as_ref()
+            .map_or(self.settings, |(settings, _)| *settings)
+    }
+
+    fn set_look(&mut self, renderer: &Renderer, settings: AmbientOcclusion) {
+        self.pending = (settings != self.settings).then(|| {
+            let pipeline =
+                if settings.quality.sample_counts() == self.settings.quality.sample_counts() {
+                    self.ssao_pipeline.clone()
+                } else {
+                    renderer.ssao_pipelines().ssao_pipeline(
+                        &renderer.device,
+                        settings.quality,
+                        self.reads_main_depth(),
+                    )
+                };
+            (settings, pipeline)
+        });
     }
 
     /// Whether the main pass must store its depth for the next frame's passes
@@ -981,10 +1007,17 @@ impl SsaoTargets {
     /// the first frame from the main pass's depth, which has no AO.
     pub(super) fn prepare(
         &mut self,
-        queue: &wgpu::Queue,
+        renderer: &Renderer,
         clip_from_view: Mat4,
         view_from_world: Mat4,
     ) {
+        if let Some((settings, pipeline)) = self.pending.take() {
+            self.settings = settings;
+            self.ssao_pipeline = pipeline;
+            // A previously encoded frame can still refer to the old camera and look.
+            (self.view_buffer, self.common_group) =
+                renderer.ssao_pipelines().view_binding(&renderer.device);
+        }
         let camera = if self.prepass.is_some() {
             Some((clip_from_view, view_from_world))
         } else {
@@ -999,7 +1032,9 @@ impl SsaoTargets {
                 viewport: [0.0, 0.0, self.size.0 as f32, self.size.1 as f32],
                 settings: [self.settings.radius, self.settings.thickness, 0.0, 0.0],
             };
-            queue.write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&uniform));
+            renderer
+                .queue
+                .write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&uniform));
             clip_from_view * view_from_world
         });
     }
@@ -1093,7 +1128,8 @@ impl Viewport {
     /// opaque and alpha-masked surfaces where nearby geometry hides the sky from them, at the
     /// render size ([`Viewport::set_render_scale`]); direct light is untouched. Fails, leaving
     /// it off, where the device cannot run it ([`Renderer::supports_ambient_occlusion`]). Takes
-    /// effect at the next [`Renderer::prepare`].
+    /// effect at the next [`Renderer::prepare`]. Editing radius, thickness or quality keeps
+    /// the targets and the camera that produced the previous main-pass depth.
     pub fn set_ambient_occlusion(
         &mut self,
         renderer: &Renderer,
@@ -1111,6 +1147,12 @@ impl Viewport {
             self.ssao = None;
             self.lighting_group = None;
             return Err(e);
+        }
+        if let Some(targets) = &mut self.ssao
+            && targets.settings.depth == settings.depth
+        {
+            targets.set_look(renderer, settings);
+            return Ok(());
         }
         self.ssao = Some(SsaoTargets::new(
             renderer,
