@@ -314,6 +314,129 @@ test.skipIf(!browser)('instanced shadow matrices follow visible rows across edit
   }
 }, 60_000);
 
+test.skipIf(!browser)('particle shading changes bind only the resources each fragment shader reads', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  const result = await tab.evaluate(async () => {
+    const THREE = await import('three');
+    const { Lighting, LitMaterial, loadToneMappingLuts } = await import('/packages/three-lighting/dist/index.js');
+    const { ParticleEmitter, Spawner } = await import('/packages/three-lighting/dist/particles.js');
+    const lighting = new Lighting(await loadToneMappingLuts());
+    const renderer = new THREE.WebGLRenderer();
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 20);
+    camera.position.z = 3;
+    const target = new THREE.WebGLRenderTarget(32, 32);
+    const background = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), new LitMaterial({ unlit: true, baseColor: [0, 0, 0] }));
+    const desc = { capacity: 1, spawner: Spawner.once(1) };
+    const emitter = new ParticleEmitter(desc);
+    scene.add(background, emitter);
+    const rows = [];
+    for (const [mode, settings] of [
+      ['plain', {}], ['soft', { depthFade: 1 }], ['lit soft', { lighting: { perceptualRoughness: 0.5, metallic: 0, reflectance: 0.5 }, depthFade: 1 }],
+      ['soft again', { depthFade: 1 }], ['fogged', { fog: true }], ['plain again', {}],
+    ]) {
+      emitter.setEmitter({ ...desc, ...settings });
+      emitter.setParticles([{ position: [0, 0, 0.02], size: 1, color: [1, 1, 1, 1] }]);
+      lighting.render(renderer, scene, camera, target);
+      const rgba = new Uint8Array(4);
+      renderer.readRenderTargetPixels(target, 16, 16, 1, 1, rgba);
+      rows.push({ mode, red: rgba[0], blocks: emitter.material.uniformsGroups.length, error: renderer.getContext().getError() });
+    }
+    emitter.geometry.dispose();
+    emitter.material.dispose();
+    background.geometry.dispose();
+    background.material.dispose();
+    lighting.dispose();
+    target.dispose();
+    renderer.dispose();
+    return rows;
+  });
+  await tab.close();
+  expect(result.map(r => [r.mode, r.error])).toEqual(result.map(r => [r.mode, 0]));
+  expect(result.map(r => r.blocks)).toEqual([0, 0, 1, 0, 1, 0]);
+  expect(result[0].red).toBeGreaterThan(50);
+  expect(result[1].red).toBeLessThan(result[0].red / 2);
+  expect(result[3].red).toBe(result[1].red);
+  expect(result[5].red).toBe(result[0].red);
+}, 60_000);
+
+test.skipIf(!browser)('only shaded particle materials update their shaders when lights change', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  const result = await tab.evaluate(async (timing) => {
+    const THREE = await import('three');
+    const { Lighting, loadToneMappingLuts } = await import('/packages/three-lighting/dist/index.js');
+    const { ParticleEmitter, Spawner } = await import('/packages/three-lighting/dist/particles.js');
+    const renderer = new THREE.WebGLRenderer();
+    const lighting = new Lighting(await loadToneMappingLuts());
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 20);
+    camera.position.z = 3;
+    const target = new THREE.WebGLRenderTarget(32, 32);
+    const lights = [{ position: [1, 2, 1], color: [1, 1, 1], intensity: 500, range: 8, radius: 0, shadows: null }];
+    const samples = [];
+    for (const count of [2, 16, 64]) {
+      const scene = new THREE.Scene();
+      const emitters = [];
+      const add = settings => {
+        const emitter = new ParticleEmitter({ capacity: 1, spawner: Spawner.once(1), ...settings });
+        emitter.setParticles([{ size: 0.2 }]);
+        scene.add(emitter);
+        emitters.push(emitter);
+        return emitter;
+      };
+      for (let i = 0; i < count; i++) add({ depthFade: i % 2 });
+      const shaded = add({ lighting: { perceptualRoughness: 0.5, metallic: 0, reflectance: 0.5 } });
+      const frame = points => {
+        lighting.pointLights = points;
+        lighting.render(renderer, scene, camera, target);
+      };
+      frame([]);
+      const before = emitters.map(e => e.material.version);
+      frame(lights);
+      const unlit = emitters.slice(0, count);
+      const metrics = {
+        unlit_shader_updates: unlit.reduce((sum, e, i) => sum + e.material.version - before[i], 0),
+        unlit_frame_blocks: unlit.reduce((sum, e) => sum + e.material.uniformsGroups.length, 0),
+        shaded_shader_updates: shaded.material.version - before[count],
+      };
+      let submitMs;
+      if (timing) {
+        const trials = [];
+        for (let batch = 0; batch < 12; batch++) {
+          const start = performance.now();
+          for (let i = 0; i < 8; i++) frame(i % 2 ? lights : []);
+          const elapsed = (performance.now() - start) / 8;
+          // Drain the submitted work between batches, outside the CPU timer.
+          renderer.readRenderTargetPixels(target, 16, 16, 1, 1, new Uint8Array(4));
+          if (batch > 0) trials.push(elapsed);
+        }
+        submitMs = trials.sort((a, b) => a - b)[5];
+      }
+      samples.push({ dimensions: { unlit_emitters: count }, metrics, submitMs });
+      for (const emitter of emitters) {
+        emitter.geometry.dispose();
+        emitter.material.dispose();
+      }
+    }
+    const error = renderer.getContext().getError();
+    lighting.dispose();
+    target.dispose();
+    renderer.dispose();
+    return { samples, error };
+  }, process.env.PARTICLE_SHADER_BENCH === '1');
+  await tab.close();
+  if (process.env.PARTICLE_SHADER_BENCH === '1') console.log(JSON.stringify(result.samples));
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'webgl-particle-shading.jsonl'),
+      result.samples.map(({ dimensions, metrics }) => JSON.stringify({ dimensions, metrics })).join('\n'));
+  }
+  expect(result.error).toBe(0);
+  for (const { metrics } of result.samples) {
+    expect(metrics).toEqual({ unlit_shader_updates: 0, unlit_frame_blocks: 0, shaded_shader_updates: 1 });
+  }
+}, 120_000);
+
 afterAll(async () => {
   await browser?.close();
   server.stop(true);

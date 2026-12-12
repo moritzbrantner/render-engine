@@ -367,6 +367,17 @@
       ]
     },
     {
+      "id": "webgl-particle-shading",
+      "description": "Change the local light count in a frame with one lit emitter and varying numbers of unlit and soft emitters.",
+      "dimensions": {"unlit_emitters": {}},
+      "scalePoints": [{"unlit_emitters": 2}, {"unlit_emitters": 16}, {"unlit_emitters": 64}],
+      "metrics": [
+        {"name": "unlit_shader_updates", "unit": "updates", "signal": "operation-count", "growth": [{"dimension": "unlit_emitters", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "unlit_frame_blocks", "unit": "groups", "signal": "operation-count", "growth": [{"dimension": "unlit_emitters", "bound": "constant"}], "budget": {"max": 0}},
+        {"name": "shaded_shader_updates", "unit": "updates", "signal": "operation-count", "growth": [{"dimension": "unlit_emitters", "bound": "constant"}], "budget": {"max": 1}}
+      ]
+    },
+    {
       "id": "webgl-particle-feed",
       "description": "Empty a warmed WebGL emitter and refill it with live states while varying its reserved capacity.",
       "dimensions": {"capacity": {}, "live": {}},

@@ -137,6 +137,32 @@ These are the ranges of three alternating runs on a Ryzen 7 5700X with Node 24.1
 Each run reports the median of 25 calls after warm-up. At eight models the ranges overlap
 on both ports.
 
+## WebGL particle shader updates
+
+An unlit, unfogged particle shader has no lighting uniform block. A soft emitter
+still reads scene depth. The pixel test changes one emitter through plain, soft,
+lit, soft again, fogged and plain modes against an opaque surface. It checks the
+WebGL error state, the bound blocks and the loss and recovery of particle opacity.
+
+`webgl-particle-shading` changes the local light count around one shaded emitter
+and 2, 16 or 64 unlit emitters, half of them soft. Only the shaded material
+increments its three.js shader version. On `f77ee9f`, each unlit material also
+incremented its version and held a frame block.
+
+To time CPU submission, run
+`bash scripts/gpu-timing.sh run -- env PARTICLE_SHADER_BENCH=1 bun test ./packages/three-lighting/frame-work.test.js -t 'only shaded particle'`.
+The timer spans eight frames alternating between zero and one point light.
+Readback drains work outside each batch. Three alternating runs in Chromium on
+SwiftShader gave the following fastest medians and ranges in milliseconds per
+frame (11 batches after warm-up). The baseline includes the invalid WebGL binds
+this change removes. The lease reported another GPU process.
+
+| Unlit emitters | Before, ms (range) | After, ms (range) |
+| --- | --- | --- |
+| 2 | 0.375 (0.375–0.525) | 0.313 (0.313–0.363) |
+| 16 | 0.425 (0.425–0.438) | 0.275 (0.275–0.338) |
+| 64 | 0.963 (0.963–1.013) | 0.400 (0.400–0.588) |
+
 ## Release measurements
 
 Compared with `213fd97` on an RTX 3060 Ti using Vulkan driver 595.112.07. The

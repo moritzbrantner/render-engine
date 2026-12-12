@@ -623,7 +623,6 @@ export class ParticleEmitter extends Mesh<InstancedBufferGeometry, EmitterMateri
       blendEquation: AddEquation,
       blendEquationAlpha: AddEquation,
     });
-    material.usesLighting = true;
     super(geometry, material);
     this.isParticleEmitter = true;
     this.frustumCulled = false;
@@ -701,6 +700,9 @@ export class ParticleEmitter extends Mesh<InstancedBufferGeometry, EmitterMateri
     }
     // Lighting splits its main pass so the opaque depth is resolved before these draw.
     m.readsSceneDepth = soft;
+    m.usesLighting = lit || fog;
+    // A material can switch back to the unshaded shader after Lighting bound its frame block.
+    if (!m.usesLighting && m.uniformsGroups.length) m.uniformsGroups = [];
     return changed;
   }
 
