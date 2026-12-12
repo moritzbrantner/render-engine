@@ -893,6 +893,8 @@ pub struct WorldWork {
     pub particle_step_rows: u64,
     /// Free slot ranges examined while placing new or resized particle emitters.
     pub particle_allocation_probes: u64,
+    /// Bytes written to GPU staging buffers by particle feeds and simulation steps.
+    pub particle_upload_bytes: u64,
     /// Content upload bytes, excluding the particle simulation.
     pub upload_bytes: u64,
 }
@@ -903,6 +905,7 @@ impl std::ops::Sub for WorldWork {
     fn sub(self, earlier: Self) -> Self {
         Self {
             particle_step_rows: self.particle_step_rows - earlier.particle_step_rows,
+            particle_upload_bytes: self.particle_upload_bytes - earlier.particle_upload_bytes,
             particle_allocation_probes: self.particle_allocation_probes
                 - earlier.particle_allocation_probes,
             mesh_builds: self.mesh_builds - earlier.mesh_builds,
@@ -1096,6 +1099,7 @@ impl World {
         WorldWork {
             mesh_buffer_growths: self.mesh_pool.growths,
             particle_allocation_probes: self.particles.allocation_probes,
+            particle_upload_bytes: self.particles.uploaded_bytes(),
             ..self.work
         }
     }

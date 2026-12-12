@@ -13,7 +13,7 @@ workload that exercises each stage through the public renderer or kit reader.
 | Local lights, shadow maps, sky LUTs, environment and PBR | `tests/clustered_lighting.rs`, `shadow_controls.rs`, `shooter_frame.rs`, sky unit tests and Bevy scenarios | `scripts/bench-forward-plus.sh`, oracle GPU timestamps, `examples/shooter_frame`, `cluster-lights` for CPU cluster assignment and per-fragment light visits |
 | Material features, texture mapping, foliage, layered surfaces and reflections | Material-specific image and CPU reference tests under `tests/` and `packages/three-lighting/`, with named variants in [AGENTS.md](../AGENTS.md) | `scripts/material-bench.sh`, `parallax-wgsl` and `parallax-glsl` for march reads, feature examples (including parallax, sampling, vegetation and water), and the [material benchmark](material-bench.md) |
 | Grass, scatter, impostors and wind | `tests/grass.rs`, `grass_scatter.rs`, `impostor.rs`, `wind.rs`, shared placement fixtures and WebGL counterparts | `examples/grass_field.rs --time`, `vegetation --time`, WebGL grass runner, `grass-placement`, `scatter-draws` and `grass_field --scatter-prepare` |
-| Emitter allocation, simulation, quads and particle lighting | `tests/particle_emitters.rs`, `headless.rs`, `underwater.rs`, three-lighting particle tests and the Hanabi oracle captures | `examples/emitter_cost.rs`, including `--saturated` and `--allocate`, particle oracle timings, `scripts/bench-particle-feed.mjs`, and the `particle-bursts`, `particle-allocation` and `webgl-particle-feed` work bounds |
+| Emitter allocation, simulation, quads and particle lighting | `tests/particle_emitters.rs`, `headless.rs`, `underwater.rs`, three-lighting particle tests and the Hanabi oracle captures | `examples/emitter_cost.rs`, including `--saturated`, `--allocate` and `--feed`, particle oracle timings, `scripts/bench-particle-feed.mjs`, and the `particle-bursts`, `particle-allocation`, `native-particle-feed` and `webgl-particle-feed` work bounds |
 | Fog, shafts, water, planar reflections and underwater passes | `tests/height_fog.rs`, `light_shafts.rs`, `water.rs`, `underwater.rs` and `reflections.rs` | `foliage --fog-rays` for CPU density and transmittance, `foliage --height-fog` and `--shafts` for GPU timing, `mist-box-wgsl` and `mist-box-rays-js` for box integration work, `water --time`, `water --time-hidden` and `viewport-targets` for reflection texture bytes |
 | Bloom, SSAO, TAA, grading, tone mapping, MSAA, resizing and overlay | `tests/bloom.rs`, `ssao.rs`, `temporal_aa.rs`, `color_grading.rs`, `render_scale.rs` and overlay oracle frames | Shooter bloom/SSAO runs, `examples/temporal_aa.rs`, `scale_frame --render-scale`, `viewport-targets` |
 | Pipeline construction, warm-up, quality selection, hardware calibration, GPU timing and readback | `tests/warm_up.rs`, `pipeline_cache.rs`, `render_scale.rs`, quality/calibration unit tests, headless readbacks | `examples/first_draws.rs`, `calibrate.rs`, `budget_frame.rs` and `scripts/web-first-draws.sh` |
@@ -131,6 +131,22 @@ work proportional to the queue length.
 Run `cargo run --release --example retained_instances` and
 `cargo run --release --example emitter_cost -- --saturated` to repeat the workloads. The corresponding Bevy/Hanabi oracle workloads
 are `many_instances`, `particles_fountain` and `particles_100k`.
+
+### Native particle replacement
+
+`native-particle-feed` measures staging writes from `World::set_particles` at capacities
+16, 1,024 and 65,536. Clearing writes the 32-byte emitter counters. Each live particle
+adds 132 bytes for its simulation state, quad and alive-list index. Expired inputs are
+filtered before upload. The pool still reserves GPU storage for the emitter's capacity.
+The integration test also compares rendered particles after slot recycling, snapshot
+replacement and reuse of the range by a new emitter.
+
+`cargo run --release --example emitter_cost -- --feed` times CPU encoding on a warmed
+emitter, excluding submission and the GPU wait. At capacity 65,536, one live particle
+took 42.15–45.88 µs on `a685ee5` and 8.85–12.00 µs with implicit untouched slots. At
+capacity 16 the medians overlapped (9.74–10.83 µs and 9.56–11.96 µs). Each range covers
+three alternating runs of 120 measured feeds after 20 warm-ups, on an RTX 3060 Ti shared
+with GNOME Control Center.
 
 ### WebGL particle replacement
 

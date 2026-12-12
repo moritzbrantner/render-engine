@@ -8,6 +8,8 @@
 
 //! With `-- --allocate`, time the first simulation step and teardown of a batch of new emitters.
 
+//! With `-- --feed`, time replacing live rows in an already allocated emitter.
+
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
     headless::{COLOR_FORMAT, Headless},
@@ -108,6 +110,10 @@ fn main() {
     }
     if std::env::args().skip(1).any(|s| s == "--allocate") {
         allocate(&gpu);
+        return;
+    }
+    if std::env::args().skip(1).any(|s| s == "--feed") {
+        feed(&gpu);
         return;
     }
     let r = gpu.renderer();
@@ -250,5 +256,38 @@ fn allocate(gpu: &Headless) {
             median(steps),
             median(removals)
         );
+    }
+}
+
+fn feed(gpu: &Headless) {
+    println!("capacity live median CPU µs/set_particles");
+    for capacity in [16, 1024, 65536] {
+        let mut world = World::new(gpu.renderer());
+        let id = world.add_emitter(&Emitter {
+            capacity,
+            ..spark(None, 1)
+        });
+        for live in [0, 1, 16] {
+            let states = vec![ParticleState::default(); live];
+            let mut times = Vec::new();
+            for frame in 0..FRAMES + 20 {
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                let start = Instant::now();
+                world.set_particles(&mut encoder, id, &states);
+                let elapsed = start.elapsed();
+                gpu.queue.submit([encoder.finish()]);
+                gpu.device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+                if frame >= 20 {
+                    times.push(elapsed.as_secs_f64() * 1e6);
+                }
+            }
+            assert_eq!(
+                pollster::block_on(world.read_alive_particles()),
+                [(id, live as u32)]
+            );
+            println!("{capacity:8} {live:4} {:.2}", median(times));
+        }
     }
 }

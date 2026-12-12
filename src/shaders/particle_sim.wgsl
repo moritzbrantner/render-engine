@@ -94,7 +94,9 @@ struct Counters {
     first_vertex: u32,
     first_instance: u32,
     alive: atomic<u32>,
-    _pad0: u32,
+    // Peak occupancy since allocation or the last snapshot. Free rows at or above
+    // this boundary still name their own slots, including in a reused pool range.
+    used_slots: u32,
     _pad1: u32,
     _pad2: u32,
 }
@@ -244,7 +246,10 @@ fn init(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let base = (*e).base;
-    let slot = dead[base + row];
+    var slot = row;
+    if (row < counters[(*e).id].used_slots) {
+        slot = dead[base + row];
+    }
     // Seeded by the row, not the slot (#289): which freed slot a row holds follows the order in
     // which the update pass's atomics returned them, which other emitters' work shifts.
     seed = pcg_hash(row ^ (*e).seed);
@@ -334,6 +339,7 @@ fn prepare() {
         // A triggered burst's entry (followed by its emitter's next entry) only spawns.
         let spawn_only = k + 1u < step.count && step.emitters[k + 1u].id == (*e).id;
         if (!spawn_only) {
+            counters[(*e).id].used_slots = max(counters[(*e).id].used_slots, n);
             total += n;
         }
         counters[(*e).id].vertex_count = 6u;
