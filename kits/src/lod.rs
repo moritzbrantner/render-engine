@@ -10,6 +10,9 @@
 //! at `radius × scale / (minScreenSize × minScreenSizeScale × tan(fov_y / 2))`: its
 //! `referenceMaxDistance` on the high tier at the 60° reference.
 
+#[cfg(test)]
+mod work;
+
 use render_engine::glam::Vec3;
 use serde_json::Value as Json;
 
@@ -193,17 +196,22 @@ impl LodChain {
             f32_of(&sphere["center"][2])?,
         );
         let radius = f32_of(&sphere["radius"])?;
-        let baked_listed = |level: &str| {
-            piece["lodBake"]["levels"]
-                .as_array()?
-                .iter()
-                .find(|b| b["level"] == level)?["variant"]
-                .as_str()
-                .filter(|v| has(v))
-                .map(str::to_owned)
-        };
-        let mut levels = Vec::new();
-        for l in chain["levels"].as_array()? {
+        let source_levels = chain["levels"].as_array()?;
+        let baked_rows = piece["lodBake"]["levels"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut baked_variants = std::collections::HashMap::with_capacity(baked_rows.len());
+        for row in baked_rows {
+            #[cfg(test)]
+            work::BAKED_ROWS.set(work::BAKED_ROWS.get() + 1);
+            if let Some(level) = row["level"].as_str() {
+                // A missing or unshipped variant on the first match uses the conventional name.
+                baked_variants.entry(level).or_insert(row);
+            }
+        }
+        let mut levels = Vec::with_capacity(source_levels.len());
+        for l in source_levels {
             let variant = l["variant"].as_str()?.to_owned();
             let level = l["level"].as_str().map_or_else(
                 || {
@@ -215,10 +223,15 @@ impl LodChain {
                 },
                 str::to_owned,
             );
-            let baked = baked_listed(&level).or_else(|| {
-                let v = format!("{variant}.baked");
-                has(&v).then_some(v)
-            });
+            let baked = baked_variants
+                .get(level.as_str())
+                .and_then(|row| row["variant"].as_str())
+                .filter(|v| has(v))
+                .map(str::to_owned)
+                .or_else(|| {
+                    let v = format!("{variant}.baked");
+                    has(&v).then_some(v)
+                });
             let tiers = if tiered {
                 let listed = l["tiers"].as_array();
                 Tier::ALL.map(|t| listed.is_none_or(|a| a.iter().any(|n| n == t.name())))
@@ -252,6 +265,8 @@ impl LodChain {
     }
 
     fn projected_radius(&self, view: LodView) -> f32 {
+        #[cfg(test)]
+        work::PROJECTIONS.set(work::PROJECTIONS.get() + 1);
         self.radius * view.scale / (view.fov_y * 0.5).tan()
     }
 
@@ -261,7 +276,11 @@ impl LodChain {
     }
 
     fn eligible(&self, tier: Tier) -> impl Iterator<Item = usize> {
-        (0..self.levels.len()).filter(move |&i| self.levels[i].tiers[tier as usize])
+        (0..self.levels.len()).filter(move |&i| {
+            #[cfg(test)]
+            work::TIER_VISITS.set(work::TIER_VISITS.get() + 1);
+            self.levels[i].tiers[tier as usize]
+        })
     }
 
     /// The level drawn at `distance`, `None` beyond the maximum distance.
@@ -302,9 +321,22 @@ impl LodChain {
     /// Where each of the tier's levels ends, finest first: `(level, end)` (m). A consumer that
     /// switches by distance hands over at these.
     pub fn switches(&self, view: LodView) -> Vec<(usize, f32)> {
-        self.eligible(view.tier)
-            .map(|i| (i, self.end(i, view)))
-            .collect()
+        let limit = self.max_distance.unwrap_or(f32::INFINITY);
+        let projected_radius = self.projected_radius(view);
+        let threshold_scale = self.policy.scale(view.tier);
+        let mut eligible = self.eligible(view.tier);
+        let Some(mut previous) = eligible.next() else {
+            return Vec::new();
+        };
+        let mut switches = Vec::new();
+        for next in eligible {
+            let end =
+                limit.min(self.levels[previous].switch_distance(projected_radius, threshold_scale));
+            switches.push((previous, end));
+            previous = next;
+        }
+        switches.push((previous, limit));
+        switches
     }
 
     /// Where `level` starts to be drawn on `view`'s tier (m): where the tier's level before it
