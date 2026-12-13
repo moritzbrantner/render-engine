@@ -111,6 +111,7 @@ import type {
   RenderItem,
   Side,
   Texture,
+  UniformsGroup,
   WebGLProgram,
   WebGLRenderer,
 } from 'three';
@@ -752,18 +753,26 @@ function fullscreen(renderer: WebGLRenderer, quad: FullScreenQuad, compile: Comp
  * `programs` its first use (its link status and uniform and attribute lists), so a frame that
  * draws with them waits on nothing.
  */
-async function linkPrograms(renderer: WebGLRenderer, programs: WebGLProgram[]): Promise<void> {
+async function linkPrograms(renderer: WebGLRenderer, programs: WebGLProgram[], groups: readonly UniformsGroup[]): Promise<void> {
   const parallel = renderer.extensions.has('KHR_parallel_shader_compile');
   // `info.programs` holds the live programs: one released meanwhile (its material disposed) leaves it.
   while (renderer.info.programs!.some((p) => !(p as WebGLProgram & { isReady(): boolean }).isReady())) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const state = renderer.state as typeof renderer.state & { updateUBOMapping(group: UniformsGroup, program: globalThis.WebGLProgram): void };
   for (const program of programs) {
     // Without the extension each first use waits on its link: yield between them.
     if (!parallel) await new Promise((resolve) => setTimeout(resolve, 0));
     if (!renderer.info.programs!.includes(program)) continue;
     program.getUniforms();
     program.getAttributes();
+    // The first draw would look its uniform blocks up (`getUniformBlockIndex`, a query that waits
+    // for the GPU process): three keeps what it finds, so look them up here (#564).
+    const glProgram = (program as WebGLProgram & { program: globalThis.WebGLProgram }).program;
+    for (const group of groups) {
+      if (gl.getUniformBlockIndex(glProgram, (group as UniformsGroup & { name: string }).name) !== gl.INVALID_INDEX) state.updateUBOMapping(group, glProgram);
+    }
   }
 }
 
@@ -2332,8 +2341,8 @@ export class Lighting {
    * The sun's cascades, then the spot and point-light views. With `compile` (Lighting.prepare)
    * the casters take the same materials, and `compile(scene, camera)` takes the place of
    * clearing and drawing; all views of a kind draw the same programs (later cascades a subset of
-   * the first's), so it compiles one of each. `instanced` holds the visible InstancedMeshes that
-   * cast (`PassLists`).
+   * the first's, but for shadow proxies), so it compiles one of each, and each cascade a proxy
+   * first casts in. `instanced` holds the visible InstancedMeshes that cast (`PassLists`).
    */
   #renderShadows(
     renderer: WebGLRenderer,
@@ -2414,8 +2423,25 @@ export class Lighting {
       if (shadowCascades(o) < cascades.length || radius < largest) limited.push([o, o.material, radius]);
       if (o.userData.shadowGeometry && o.geometry) proxied.push([o, o.geometry]);
     }
+    // Compiling, a later cascade draws the programs of the ones before unless a caster casts a
+    // proxy there that it cast in none of them: other attributes (a shell without normals) are
+    // other programs (#564). Each cascade that has one compiles again.
+    const compiledGeometries = compile ? new Map<AnyObject, Set<BufferGeometry>>() : null;
     cascades.forEach((c, i) => {
-      if (compile && i > 0) return;
+      if (compiledGeometries) {
+        let fresh = i === 0;
+        for (const [o] of proxied) {
+          if (shadowCascades(o) <= i) continue;
+          const geometry = shadowGeometry(o, i);
+          let seen = compiledGeometries.get(o);
+          if (!seen) compiledGeometries.set(o, (seen = new Set()));
+          if (!seen.has(geometry)) {
+            seen.add(geometry);
+            fresh = true;
+          }
+        }
+        if (!fresh) return;
+      }
       // A kept cascade (`cascadeUpdateIntervals`) still holds its map.
       if (!c.redraw) return;
       // Before culling, so a stand-in takes the material and geometry too.
@@ -2759,7 +2785,7 @@ export class Lighting {
     const before = new Set(renderer.info.programs!);
     this.#frame(renderer, scene, camera, target, width, height, (object, view) => renderer.compile(object, view));
     const programs = renderer.info.programs!.filter((p) => !before.has(p));
-    await linkPrograms(renderer, programs);
+    await linkPrograms(renderer, programs, this.#block.group ? [this.#block.group] : []);
     return programs.length;
   }
 

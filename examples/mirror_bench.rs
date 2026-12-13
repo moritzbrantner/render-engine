@@ -10,11 +10,18 @@
 //! column in ahead (meshes, ground maps and materials, instances and grass tiles). Every frame goes
 //! through `World::mirror_frame`, as a page's WebGL 2 lane takes it.
 //!
+//! As worldgen's forests do (#564), each crown has two levels of detail and switches to the coarser
+//! one past [`LOD_DISTANCE`] (an instance moving between batches as the camera walks), casts its
+//! own mesh into the near cascades and a shell proxy (positions only) into the
+//! far ones, and trunks cast into the two nearest cascades only. With a batching cell of `inf`
+//! (`World::set_mirror_cell(f32::INFINITY)`, worldgen's, #560) a batch spans the ring and every
+//! crossing and level change edits batches already on screen.
+//!
 //! Writes `first.json`/`first.bin` (the world's first frame), `frames.json` (each later frame's
 //! commands and its bytes' range in `frames.bin`, and whether it streams) and prints the Rust
 //! side's time per kind of frame. CPU only; evidence, not a gate.
 //!
-//!   cargo run --release --example mirror_bench -- [out dir, default target/mirror-bench] [frames, default 700]
+//!   cargo run --release --example mirror_bench -- [out dir, default target/mirror-bench] [frames, default 700] [cell: metres or inf, default 64]
 
 use glam::{IVec2, Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
@@ -44,6 +51,11 @@ const KIT_MAP: u32 = 2048;
 /// The frame the late kit arrives at, and its instances a chunk.
 const LATE_KIT_FRAME: usize = 300;
 const LATE_KIT_INSTANCES: u32 = 40;
+/// Past this distance from the eye (metres, on the ground) a crown draws its coarser level.
+const LOD_DISTANCE: f32 = 48.0;
+/// The cascade from which crowns cast their shell, and up to which trunks cast (worldgen's
+/// `FAR_SHADOW_CASCADE`).
+const FAR_SHADOW_CASCADE: usize = 2;
 
 /// A deterministic hash in [0, 1).
 fn hash(a: i32, b: i32, c: u32) -> f32 {
@@ -178,6 +190,9 @@ fn tile(c: IVec2) -> GrassTile {
 struct Kit {
     trunks: [MeshId; 3],
     crowns: [MeshId; 3],
+    /// Each crown's coarser level, and the shell it casts into the far cascades.
+    coarse_crowns: [MeshId; 3],
+    shells: [MeshId; 3],
     bark: [MaterialId; 3],
     leaves: [MaterialId; 3],
     rocks: [MeshId; 2],
@@ -285,6 +300,24 @@ struct Chunk {
     material: MaterialId,
     instances: Vec<InstanceId>,
     grass: GrassTileId,
+    /// Its crowns: the instance, its variant, where it stands, and whether it draws coarse.
+    crowns: Vec<(InstanceId, Instance, usize, Vec2, bool)>,
+}
+
+/// Each crown of `chunk` at the level its distance from `eye` wants.
+fn levels(world: &mut World, kit: &Kit, chunk: &mut Chunk, eye: Vec3) {
+    for (id, i, v, at, coarse) in &mut chunk.crowns {
+        let far = at.distance(Vec2::new(eye.x, eye.z)) > LOD_DISTANCE;
+        if far != *coarse {
+            *coarse = far;
+            i.mesh = if far {
+                kit.coarse_crowns[*v]
+            } else {
+                kit.crowns[*v]
+            };
+            world.set_instance(*id, *i);
+        }
+    }
 }
 
 fn instance(mesh: MeshId, material: MaterialId, m: Mat4) -> Instance {
@@ -299,7 +332,7 @@ fn instance(mesh: MeshId, material: MaterialId, m: Mat4) -> Instance {
     }
 }
 
-fn add_chunk(world: &mut World, kit: &Kit, c: IVec2) -> Chunk {
+fn add_chunk(world: &mut World, kit: &Kit, c: IVec2, eye: Vec3) -> Chunk {
     let mesh = world.add_mesh(&terrain(c));
     let ground = world.add_texture(&ground_map(c));
     let material = world.add_material(&StandardMaterial {
@@ -323,6 +356,7 @@ fn add_chunk(world: &mut World, kit: &Kit, c: IVec2) -> Chunk {
             hash(c.x, c.y, k * 4 + salt + 2),
         )
     };
+    let mut crowns = Vec::new();
     for k in 0..TREES {
         let (p, r) = place(k, 0);
         let v = (r * 3.0) as usize % 3;
@@ -332,8 +366,19 @@ fn add_chunk(world: &mut World, kit: &Kit, c: IVec2) -> Chunk {
             Quat::from_rotation_y(r * std::f32::consts::TAU),
             p,
         );
-        instances.push(world.add_instance(instance(kit.trunks[v], kit.bark[v], m)));
-        let mut crown = instance(kit.crowns[v], kit.leaves[v], m);
+        let mut trunk = instance(kit.trunks[v], kit.bark[v], m);
+        trunk.shadow.sun_cascades = FAR_SHADOW_CASCADE as u8;
+        instances.push(world.add_instance(trunk));
+        let far = Vec2::new(p.x, p.z).distance(Vec2::new(eye.x, eye.z)) > LOD_DISTANCE;
+        let level = if far {
+            kit.coarse_crowns[v]
+        } else {
+            kit.crowns[v]
+        };
+        let mut crown = instance(level, kit.leaves[v], m);
+        for proxy in &mut crown.shadow.proxies[FAR_SHADOW_CASCADE..] {
+            *proxy = Some(kit.shells[v]);
+        }
         // A third mid cross-fade, as a forest's levels of detail.
         if k % 3 == 0 {
             crown.appearance = Appearance {
@@ -341,7 +386,9 @@ fn add_chunk(world: &mut World, kit: &Kit, c: IVec2) -> Chunk {
                 ..Appearance::DEFAULT
             };
         }
-        instances.push(world.add_instance(crown));
+        let id = world.add_instance(crown);
+        instances.push(id);
+        crowns.push((id, crown, v, Vec2::new(p.x, p.z), far));
     }
     for k in 0..ROCKS {
         let (p, r) = place(k, 1000);
@@ -370,6 +417,7 @@ fn add_chunk(world: &mut World, kit: &Kit, c: IVec2) -> Chunk {
         material,
         instances,
         grass,
+        crowns,
     }
 }
 
@@ -434,15 +482,34 @@ fn main() {
         .nth(2)
         .and_then(|s| s.parse().ok())
         .unwrap_or(700);
+    let cell: f32 = match std::env::args().nth(3).as_deref() {
+        None => render_engine::mirror::MIRROR_CELL,
+        Some("inf") => f32::INFINITY,
+        Some(m) => m.parse().expect("a cell in metres, or inf"),
+    };
     std::fs::create_dir_all(&out).expect("the output directory");
     let mut world = World::mirrored();
+    world.set_mirror_cell(cell);
     let cuboid = |s: Vec3| MeshData::shape(Shape::Cuboid(s));
-    let ball = |r: f32| {
-        MeshData::shape(Shape::Sphere {
+    // A crown's level: a ball lifted onto its trunk, with normals and a second UV set (baked maps,
+    // #337); the shell it casts with has only what the shadow pass reads (positions).
+    let crown = |r: f32, sectors: u32, stacks: u32, shell: bool| {
+        let mut m = MeshData::shape(Shape::Sphere {
             radius: r,
-            sectors: 12,
-            stacks: 8,
-        })
+            sectors,
+            stacks,
+        });
+        m.positions.iter_mut().for_each(|p| p.y += 5.0 + r * 0.5);
+        if shell {
+            m.normals.clear();
+        } else {
+            m.uvs_1 = m
+                .positions
+                .iter()
+                .map(|p| Vec2::new(p.x, p.z) / r)
+                .collect();
+        }
+        m
     };
     // The kit's maps: colour, normal and (for bark, stone and roofing) metallic-roughness.
     let mut seed = 0;
@@ -469,11 +536,9 @@ fn main() {
             m.positions.iter_mut().for_each(|p| p.y += 2.5);
             world.add_mesh(&m)
         }),
-        crowns: [2.0, 2.5, 3.0].map(|r| {
-            let mut m = ball(r);
-            m.positions.iter_mut().for_each(|p| p.y += 5.0 + r * 0.5);
-            world.add_mesh(&m)
-        }),
+        crowns: [2.0, 2.5, 3.0].map(|r| world.add_mesh(&crown(r, 12, 8, false))),
+        coarse_crowns: [2.0, 2.5, 3.0].map(|r| world.add_mesh(&crown(r, 8, 6, false))),
+        shells: [2.0, 2.5, 3.0].map(|r| world.add_mesh(&crown(r, 6, 4, true))),
         bark: [0.9, 0.85, 0.8].map(|roughness| {
             textured(
                 &mut world,
@@ -549,14 +614,14 @@ fn main() {
     let ring = |centre: IVec2| {
         (-RING..=RING).flat_map(move |j| (-RING..=RING).map(move |i| centre + IVec2::new(i, j)))
     };
-    let t = Instant::now();
-    for c in ring(centre) {
-        chunks.insert(c, add_chunk(&mut world, &kit, c));
-    }
     let eye = |f: usize| {
         let x = 32.0 + f as f32 * SPEED;
         Vec3::new(x, height(x, 32.0) + 1.8, 32.0)
     };
+    let t = Instant::now();
+    for c in ring(centre) {
+        chunks.insert(c, add_chunk(&mut world, &kit, c, eye(0)));
+    }
     let first = world.mirror_frame(&scene(eye(0), 0.0), &view, &[]);
     let first_ms = t.elapsed().as_secs_f64() * 1e3;
     std::fs::write(out.join("first.json"), &first.commands).unwrap();
@@ -601,7 +666,7 @@ fn main() {
             }
             for c in ring(now) {
                 chunks.entry(c).or_insert_with(|| {
-                    let mut chunk = add_chunk(&mut world, &kit, c);
+                    let mut chunk = add_chunk(&mut world, &kit, c, e);
                     if let Some(late) = &late {
                         add_late(&mut world, late, c, &mut chunk.instances);
                     }
@@ -609,6 +674,9 @@ fn main() {
                 });
             }
             centre = now;
+        }
+        for chunk in chunks.values_mut() {
+            levels(&mut world, &kit, chunk, e);
         }
         let changes = world.mirror_frame(&scene(e, f as f32 / 60.0), &view, &[]);
         let ms = t.elapsed().as_secs_f64() * 1e3;

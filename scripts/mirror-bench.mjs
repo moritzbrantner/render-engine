@@ -11,14 +11,17 @@
 // on the GPU: its frames and the worst), then per kind of frame (steady: the scene alone;
 // streaming: a column of chunks out and in) the main thread's milliseconds of each step, and over
 // every frame after the startup the worst, the frames over 50 ms and the animation-frame
-// intervals.
+// intervals. Inside `prepare` and `Lighting.render` it times the GL calls the main thread can wait
+// in (#564): buffer uploads (vertex, index and instance buffers) and program work (compiles,
+// links, and the first use that reads a link's log, uniforms and blocks), per frame and per call.
 //
-//   cargo run --release --example mirror_bench -- target/mirror-bench 2400
-//   bash scripts/gpu-timing.sh run -- node scripts/mirror-bench.mjs target/mirror-bench [--hold] [--budget <MiB>]
+//   cargo run --release --example mirror_bench -- target/mirror-bench 2400 [inf]
+//   bash scripts/gpu-timing.sh run -- node scripts/mirror-bench.mjs target/mirror-bench [--hold] [--budget <MiB>] [--dist <dir>]
 //
 // `--hold` gives the mirror the renderer (#558: batches held until compiled and uploaded within
 // the budget, default `MIRROR_UPLOAD_BUDGET`); without it every batch draws from the frame that
-// made it. Evidence, not a gate. Time it under the lease (#349); it takes the GPU.
+// made it. `--dist` serves another build of three-lighting (an A/B's other side) without building
+// this checkout's. Evidence, not a gate. Time it under the lease (#349); it takes the GPU.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
@@ -32,9 +35,12 @@ const flag = (name) => {
   return i >= 0 ? args.splice(i, 2)[1] : undefined;
 };
 const budgetMiB = flag('--budget');
+// Another build of three-lighting to serve in place of this checkout's (an A/B run's other side).
+const distDir = flag('--dist');
 const hold = args.includes('--hold');
 const dir = resolve(args.find((a) => !a.startsWith('--')) ?? 'target/mirror-bench');
-buildThreeLighting();
+if (!distDir) buildThreeLighting();
+const dist = distDir ? resolve(distDir) : null;
 
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.ktx2': 'application/octet-stream', '.bin': 'application/octet-stream' };
 const page = String.raw`<!doctype html>
@@ -58,6 +64,48 @@ const page = String.raw`<!doctype html>
   const info = gl.getExtension('WEBGL_debug_renderer_info');
   const adapter = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
   const parallel = Boolean(gl.getExtension('KHR_parallel_shader_compile'));
+  // Where the main thread waits in the GL (#564): vertex, index and instance buffer uploads (not
+  // uniform blocks), and program work (compiles, links, and the first use that reads a link's
+  // log, uniforms and blocks), each timed and counted.
+  const glWork = { bufferMs: 0, bufferBytes: 0, bufferCalls: 0, programMs: 0, programCalls: 0 };
+  // Per GL call inside Lighting.render, over the startup and over the flight: milliseconds and calls.
+  let inRender = false;
+  let phase = "startup";
+  const renderCalls = { startup: {}, flight: {} };
+  const wrap = (name, account) => {
+    const original = gl[name].bind(gl);
+    gl[name] = (...a) => {
+      const t = performance.now();
+      try {
+        return original(...a);
+      } finally {
+        account(performance.now() - t, a);
+        if (inRender) {
+          const c = (renderCalls[phase][name] ??= [0, 0]);
+          c[0] += performance.now() - t;
+          c[1]++;
+        }
+      }
+    };
+  };
+  for (const name of ['bufferData', 'bufferSubData']) {
+    wrap(name, (ms, a) => {
+      if (a[0] !== gl.ARRAY_BUFFER && a[0] !== gl.ELEMENT_ARRAY_BUFFER) return;
+      glWork.bufferMs += ms;
+      glWork.bufferCalls++;
+      const view = a.find((x) => ArrayBuffer.isView(x));
+      // bufferSubData(target, offset, data, srcOffset, length): length elements.
+      glWork.bufferBytes += name === 'bufferSubData' && a.length >= 5 ? a[4] * view.BYTES_PER_ELEMENT : view ? view.byteLength : 0;
+    });
+  }
+  const programCalls = ['compileShader', 'linkProgram', 'getShaderParameter', 'getProgramParameter', 'getShaderInfoLog', 'getProgramInfoLog', 'getUniformBlockIndex', 'getActiveUniform', 'getActiveAttrib', 'getUniformLocation', 'getAttribLocation'];
+  for (const name of programCalls) {
+    wrap(name, (ms) => {
+      glWork.programMs += ms;
+      glWork.programCalls++;
+    });
+  }
+  const glSince = (from) => Object.fromEntries(Object.entries(glWork).map(([k, v]) => [k, v - from[k]]));
   const luts = await loadToneMappingLuts();
   const view = new THREE.Scene();
   const options = hold ? { renderer, ...(budgetMiB ? { uploadBudget: Number(budgetMiB) * 1024 * 1024 } : {}) } : {};
@@ -86,13 +134,19 @@ const page = String.raw`<!doctype html>
     const a = performance.now();
     const work = mirror.prepare(lighting, camera, H);
     const before = renderer.info.programs.length;
+    const r0 = performance.now();
+    const g1 = { ...glWork };
+    inRender = true;
     lighting.render(renderer, view, camera);
+    inRender = false;
+    const renderMs = performance.now() - r0;
+    const renderGl = glSince(g1);
     const done = mirror.pending === 0;
     if (done) gl.finish();
     const ms = performance.now() - a + (startup.length === 0 ? applyMs : 0);
     programs += (work.programs ?? 0) + renderer.info.programs.length - before;
     uploads += work.uploadBytes ?? 0;
-    startup.push({ ms, renderPrograms: renderer.info.programs.length - before, prepare: work });
+    startup.push({ ms, renderMs, renderGl, renderPrograms: renderer.info.programs.length - before, prepare: work });
     if (done || startup.length > 3000) break;
     await nextFrame();
   }
@@ -103,13 +157,16 @@ const page = String.raw`<!doctype html>
   while ((mirror.grass.work.pending > 0 || settleFrames === 0) && settleFrames < 600) {
     await mirror.grass.settled();
     mirror.prepare(lighting, camera, H);
+    inRender = true;
     lighting.render(renderer, view, camera);
+    inRender = false;
     await nextFrame();
     settleFrames++;
   }
   const settleMs = performance.now() - s0;
 
   // As the wasm hands them over: JSON text and bytes.
+  phase = "flight";
   const texts = frames.map((f) => JSON.stringify(f.commands));
   const samples = { steady: [], streaming: [], all: [] };
   let previous = await nextFrame();
@@ -119,12 +176,19 @@ const page = String.raw`<!doctype html>
     const work = mirror.apply({ commands: texts[i], data: data.subarray(f.offset, f.offset + f.length) });
     const b = performance.now();
     aim();
+    const g0 = { ...glWork };
     const prepared = mirror.prepare(lighting, camera, H);
     renderer.info.reset();
     const c = performance.now();
     const before = renderer.info.programs.length;
+    const g1 = { ...glWork };
+    inRender = true;
     lighting.render(renderer, view, camera);
+    inRender = false;
     const d = performance.now();
+    const prepareGl = glSince(g0);
+    const renderGl = glSince(g1);
+    for (const k of Object.keys(prepareGl)) prepareGl[k] -= renderGl[k];
     const g = mirror.grass.work;
     const sample = {
       apply: b - a,
@@ -139,6 +203,13 @@ const page = String.raw`<!doctype html>
       uploadBytes: prepared.uploadBytes ?? 0,
       renderPrograms: renderer.info.programs.length - before,
       calls: renderer.info.render.calls,
+      renderBufferMs: renderGl.bufferMs,
+      renderBufferBytes: renderGl.bufferBytes,
+      renderBufferCalls: renderGl.bufferCalls,
+      renderProgramMs: renderGl.programMs,
+      prepareBufferMs: prepareGl.bufferMs,
+      prepareBufferBytes: prepareGl.bufferBytes,
+      prepareProgramMs: prepareGl.programMs,
     };
     previous = stamp;
     (f.streams ? samples.streaming : samples.steady).push(sample);
@@ -150,8 +221,9 @@ const page = String.raw`<!doctype html>
     return { p50: at(0.5), p95: at(0.95), max: v[v.length - 1] };
   };
   const summary = (list) =>
-    Object.fromEntries(['apply', 'prepare', 'grass', 'render', 'total', 'interval', 'blades', 'calls', 'rows', 'pending', 'uploadBytes'].map((k) => [k, stats(list, k)]));
+    Object.fromEntries(['apply', 'prepare', 'grass', 'render', 'total', 'interval', 'blades', 'calls', 'rows', 'pending', 'uploadBytes', 'renderBufferMs', 'renderBufferBytes', 'renderProgramMs', 'prepareBufferMs', 'prepareProgramMs'].map((k) => [k, stats(list, k)]));
   const over = (list, key, ms) => list.filter((s) => s[key] > ms).length;
+  const sum = (list, key) => list.reduce((n, s) => n + s[key], 0);
   window.result = {
     adapter,
     parallel,
@@ -171,6 +243,14 @@ const page = String.raw`<!doctype html>
       applyMs,
       // Its first frames: the frame's milliseconds (the first's with the apply), and the prepare's.
       firstFrames: startup.slice(0, 4).map((s) => ({ ms: s.ms, prepareMs: s.prepare.ms ?? null, programs: s.prepare.programs ?? null, uploadBytes: s.prepare.uploadBytes ?? null })),
+      // Inside Lighting.render: buffer uploads and program work, over the startup's frames.
+      render: {
+        ms: startup.reduce((n, s) => n + s.renderMs, 0),
+        bufferMs: startup.reduce((n, s) => n + s.renderGl.bufferMs, 0),
+        bufferBytes: startup.reduce((n, s) => n + s.renderGl.bufferBytes, 0),
+        programMs: startup.reduce((n, s) => n + s.renderGl.programMs, 0),
+        worstPrepareMs: Math.max(...startup.map((s) => s.prepare.ms ?? 0)),
+      },
     },
     settle: { ms: settleMs, frames: settleFrames },
     workers: mirror.grass.work.workers,
@@ -180,15 +260,38 @@ const page = String.raw`<!doctype html>
       over50: over(samples.all, 'total', 50),
       intervalOver50: over(samples.all, 'interval', 50),
       renderPrograms: samples.all.reduce((n, s) => n + s.renderPrograms, 0),
+      // Over the flight, inside Lighting.render and inside prepare: buffer uploads (vertex,
+      // index and instance buffers) and program work, in milliseconds and bytes.
+      renderBufferMs: sum(samples.all, 'renderBufferMs'),
+      renderBufferBytes: sum(samples.all, 'renderBufferBytes'),
+      renderBufferCalls: sum(samples.all, 'renderBufferCalls'),
+      renderProgramMs: sum(samples.all, 'renderProgramMs'),
+      prepareBufferMs: sum(samples.all, 'prepareBufferMs'),
+      prepareBufferBytes: sum(samples.all, 'prepareBufferBytes'),
+      prepareProgramMs: sum(samples.all, 'prepareProgramMs'),
       // The slowest, in their steps.
       slowest: samples.all
-        .map((s, i) => ({ frame: i + 1, total: s.total, apply: s.apply, prepare: s.prepare, render: s.render, uploadBytes: s.uploadBytes, renderPrograms: s.renderPrograms }))
+        .map((s, i) => ({
+          frame: i + 1,
+          total: s.total,
+          apply: s.apply,
+          prepare: s.prepare,
+          render: s.render,
+          uploadBytes: s.uploadBytes,
+          renderPrograms: s.renderPrograms,
+          renderBufferMs: s.renderBufferMs,
+          renderBufferBytes: s.renderBufferBytes,
+          renderProgramMs: s.renderProgramMs,
+          prepareBufferMs: s.prepareBufferMs,
+          prepareProgramMs: s.prepareProgramMs,
+        }))
         .sort((x, y) => y.total - x.total)
-        .slice(0, 4),
+        .slice(0, 6),
     },
     steady: { frames: samples.steady.length, ...summary(samples.steady) },
     streaming: { frames: samples.streaming.length, ...summary(samples.streaming) },
     all: summary(samples.all),
+    renderCalls,
     error: gl.getError(),
   };
 </script>`;
@@ -196,8 +299,13 @@ const page = String.raw`<!doctype html>
 const server = createServer(async (req, res) => {
   const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (path === '/') return res.writeHead(200, { 'content-type': 'text/html' }).end(page);
-  const file = path.startsWith('/bench/') ? join(dir, path.slice(7)) : join(root, path);
-  if (!file.startsWith(root) && !file.startsWith(dir)) return res.writeHead(403).end();
+  const distPrefix = '/packages/three-lighting/dist/';
+  const file = path.startsWith('/bench/')
+    ? join(dir, path.slice(7))
+    : dist && path.startsWith(distPrefix)
+      ? join(dist, path.slice(distPrefix.length))
+      : join(root, path);
+  if (!file.startsWith(root) && !file.startsWith(dir) && !(dist && file.startsWith(dist))) return res.writeHead(403).end();
   try {
     const body = await readFile(file);
     res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' }).end(body);
