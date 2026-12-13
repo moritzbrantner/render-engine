@@ -624,15 +624,14 @@ export class ShadowCulling {
     /**
      * For `Lighting.prepare`, in place of `view`: one stand-in for each mesh a view may draw
      * through stand-ins whose program differs from the mesh's own (stand-ins carry no instance
-     * colours or morphs), so compiling the view compiles that program too. `reset` drops them.
+     * colours or morphs), so compiling the view compiles that program too. Whatever its count now:
+     * a mesh that grows past `PER_INSTANCE_MIN` later draws through one (#564). `reset` drops them.
      */
     standInVariants() {
         this.reset();
         const standIns = this.#standIns.children;
         for (let i = 0; i < this.#instanced.length; i++) {
             const mesh = this.#instanced[i];
-            if (this.#states[i].count < PER_INSTANCE_MIN)
-                continue;
             if (mesh.instanceColor === null && mesh.morphTexture === null)
                 continue;
             let standIn = this.#variants.get(mesh);

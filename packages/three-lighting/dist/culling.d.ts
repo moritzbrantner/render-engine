@@ -32,7 +32,8 @@ export declare class ShadowCulling {
     /**
      * For `Lighting.prepare`, in place of `view`: one stand-in for each mesh a view may draw
      * through stand-ins whose program differs from the mesh's own (stand-ins carry no instance
-     * colours or morphs), so compiling the view compiles that program too. `reset` drops them.
+     * colours or morphs), so compiling the view compiles that program too. Whatever its count now:
+     * a mesh that grows past `PER_INSTANCE_MIN` later draws through one (#564). `reset` drops them.
      */
     standInVariants(): void;
     /** Gives every mesh back its visibility and material, and drops this view's stand-ins. */

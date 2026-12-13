@@ -19,11 +19,38 @@
 // batch only once it draws without stalling: `prepare` compiles its programs in the background
 // (`Lighting.prepare` on the batch's own object, so every pass and variant it draws in) and uploads
 // its geometry, instance buffers and textures within a per-frame byte budget; a batch whose
-// material is set again keeps drawing the old one until the new one's programs are ready.
+// material is set again keeps drawing the old one until the new one's programs are ready. Edits
+// to a batch's instances go up in `prepare` too, within the same budget (#564): the rows written,
+// as runs, or the buffers it grew into (by a quarter or twice its capacity), whole; until then it
+// draws what last went up. `Lighting.render` then compiles, links and uploads nothing of the world.
 import { Bone, BufferAttribute, BufferGeometry, CompressedTexture, DataArrayTexture, DetachedBindMode, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, RGBA_BPTC_Format, RGBAFormat, Scene, ShaderMaterial, Skeleton, SkinnedMesh, Sphere, UnsignedByteType, Vector3, WebGLRenderTarget, } from 'three';
 import { GrassField, LitMaterial, WaterMaterial, applySampler, cubemapFromImage, samplerAnisotropy, textureFromData, } from './index.js';
 /** `WorldMirrorOptions.uploadBudget`'s default: 16 MiB a frame. */
 export const MIRROR_UPLOAD_BUDGET = 16 * 1024 * 1024;
+/** An instance buffer that drops its update ranges whenever it goes up (also whole, the first time). */
+function instanceAttribute(array, width) {
+    const attribute = new InstancedBufferAttribute(array, width);
+    attribute.onUpload(() => attribute.clearUpdateRanges());
+    return attribute;
+}
+/**
+ * Rows apart by at most this many go up in one range: a few hundred bytes more beat another
+ * `bufferSubData`.
+ */
+const ROW_GAP = 16;
+/** `rows` sorted and merged into `[first, last]` runs (inclusive), joining runs `ROW_GAP` apart. */
+function runs(rows) {
+    const sorted = Uint32Array.from(rows).sort();
+    const out = [];
+    for (const row of sorted) {
+        const last = out[out.length - 1];
+        if (last && row <= last[1] + ROW_GAP)
+            last[1] = Math.max(last[1], row);
+        else
+            out.push([row, row]);
+    }
+    return out;
+}
 /**
  * Draws nothing: what held batches' buffers are uploaded with (`#uploadBuffers`), on stand-ins with
  * an empty draw range, since three uploads a buffer only for a draw.
@@ -116,6 +143,8 @@ export class WorldMirror {
     #uploadBudget;
     #held = new Group();
     #waiting = new Set();
+    /** Batches with edits (`BatchEdit`) not yet up, in the order they were first edited. */
+    #edited = new Set();
     #uploaded = new WeakSet();
     #compiles = new Set();
     /** The kinds of draw (`drawKind`) whose programs have linked. */
@@ -129,12 +158,12 @@ export class WorldMirror {
         this.#uploadBudget = uploadBudget;
     }
     /**
-     * Batches held until their programs and resources are ready, and shown batches still drawing
-     * an old material (always 0 without `renderer`). A still waits for 0, as it waits for
-     * `Renderer::pipelines_compiling` on WebGPU.
+     * Batches held until their programs and resources are ready, shown batches still drawing an old
+     * material, and batches whose edits are not up yet (always 0 without `renderer`). A still waits
+     * for 0, as it waits for `Renderer::pipelines_compiling` on WebGPU.
      */
     get pending() {
-        return this.#waiting.size;
+        return this.#waiting.size + this.#edited.size;
     }
     /** Resolves once the programs compiling now have linked; their batches show at a later `prepare`. */
     async compiled() {
@@ -200,15 +229,20 @@ export class WorldMirror {
             if (field.visible)
                 field.update(camera, height);
         }
-        if (renderer && this.#waiting.size > 0)
+        if (renderer && (this.#waiting.size > 0 || this.#edited.size > 0))
             this.#settle(renderer, lighting, camera, work);
-        work.pending = this.#waiting.size;
+        work.pending = this.pending;
         work.ms = performance.now() - start;
         return work;
     }
     // Holding (#558).
-    /** Compiles, uploads and shows what waits, as `prepare` describes. */
+    /** Uploads the edits, then compiles, uploads and shows what waits, as `prepare` describes. */
     #settle(renderer, lighting, camera, work) {
+        // Edits first, in the order the batches were edited, within the budget: what the frame shows.
+        if (this.#edited.size > 0)
+            this.#flushEdits(renderer, camera, work);
+        if (this.#waiting.size === 0)
+            return;
         // Programs: for each batch whose material or mesh changed since it last compiled, unless batches
         // drawing alike already compiled. One batch of each kind compiles on its own object with the
         // material it will draw, so its every pass and variant (shadow cascades, the fading variant,
@@ -230,8 +264,11 @@ export class WorldMirror {
         }
         const kinds = [...groups.values()];
         const begun = performance.now();
-        for (let i = 0; i < kinds.length && (i === 0 || performance.now() - begun < COMPILE_SLICE_MS); i += COMPILE_KINDS) {
-            work.programs += this.#compile(renderer, lighting, camera, kinds.slice(i, i + COMPILE_KINDS));
+        // Where the context compiles as it is asked (no `KHR_parallel_shader_compile`), one kind a
+        // call, so the slice stops after each (#564).
+        const perCall = renderer.extensions.has('KHR_parallel_shader_compile') ? COMPILE_KINDS : 1;
+        for (let i = 0; i < kinds.length && (i === 0 || performance.now() - begun < COMPILE_SLICE_MS); i += perCall) {
+            work.programs += this.#compile(renderer, lighting, camera, kinds.slice(i, i + perCall));
         }
         // Uploads, in the order the batches arrived, within the budget; then what is ready shows.
         const buffers = [];
@@ -309,8 +346,12 @@ export class WorldMirror {
                 b.compiled = key;
             }
         };
+        // Programs an earlier call created may be these kinds' too, and their first use (which waits
+        // for the link) is still to come: the kinds count as compiled once those calls are done too
+        // (without `KHR_parallel_shader_compile` every program reads as ready, #564).
+        const earlier = [...this.#compiles];
         // Nothing new and nothing still linking: they draw now.
-        const linked = created === 0 && renderer.info.programs.every((p) => p.isReady());
+        const linked = created === 0 && earlier.length === 0 && renderer.info.programs.every((p) => p.isReady());
         if (linked) {
             compiled();
             void done.catch(() => { });
@@ -319,11 +360,65 @@ export class WorldMirror {
             for (const { b, key } of members)
                 b.compiling = key;
             // A failed compile shows the batches anyway: the frame compiles them, as without holding.
-            const settled = done.catch((error) => console.warn(`WorldMirror: programs not prepared (${String(error)})`)).then(compiled);
+            const own = done.catch((error) => console.warn(`WorldMirror: programs not prepared (${String(error)})`));
+            const settled = Promise.all([own, ...earlier]).then(compiled);
             this.#compiles.add(settled);
             void settled.finally(() => this.#compiles.delete(settled));
         }
         return created;
+    }
+    /**
+     * Uploads the batches' edits in the order they were made, while the budget lasts (an edit larger
+     * than the budget alone): the rows written, as runs, or buffers they grew into, whole; then the
+     * count and sphere they draw. An edit that does not fit waits, its batch drawing what last went
+     * up.
+     */
+    #flushEdits(renderer, camera, work) {
+        const buffers = [];
+        let spent = work.uploadBytes;
+        for (const b of this.#edited) {
+            const e = b.edit;
+            const object = b.object;
+            // Nothing of a batch whose buffers never went up is on the GPU: they go up whole with it.
+            const up = e.grown !== null || this.#uploaded.has(object.instanceMatrix);
+            const spans = up && !e.grown ? runs(e.rows) : [];
+            const widths = 16 + 3 + (b.wrapper ? 1 : 0);
+            const bytes = e.grown
+                ? [e.grown.matrices, e.grown.colors, e.grown.fades].reduce((n, a) => n + (a ? a.array.byteLength : 0), 0)
+                : spans.reduce((n, [first, last]) => n + (last - first + 1) * widths * 4, 0);
+            if (bytes > 0 && spent > 0 && spent + bytes > this.#uploadBudget)
+                break;
+            spent += bytes;
+            this.#edited.delete(b);
+            b.edit = null;
+            if (e.grown)
+                this.#swapBuffers(b, e.grown);
+            else if (spans.length > 0) {
+                const attributes = [
+                    [object.instanceMatrix, 16],
+                    [object.instanceColor, 3],
+                ];
+                if (b.wrapper)
+                    attributes.push([b.wrapper.getAttribute('instanceFade'), 1]);
+                for (const [attribute, width] of attributes) {
+                    for (const [first, last] of spans)
+                        attribute.addUpdateRange(first * width, (last - first + 1) * width);
+                    attribute.needsUpdate = true;
+                }
+            }
+            if (e.count !== null)
+                object.count = e.count;
+            if (e.sphere)
+                object.boundingSphere = e.sphere;
+            if (up && bytes > 0) {
+                buffers.push({ geometry: object.geometry, object });
+                for (const a of buffersOf(object.geometry, object))
+                    this.#uploaded.add(a);
+            }
+        }
+        if (buffers.length > 0)
+            this.#uploadBuffers(renderer, buffers, camera);
+        work.uploadBytes = spent;
     }
     /**
      * What batch `b` still needs uploaded: its material's textures, and unless it is shown its
@@ -888,6 +983,7 @@ export class WorldMirror {
             drawing: null,
             compiled: null,
             compiling: null,
+            edit: null,
         };
         this.#materials.get(c.material).batches.add(b);
         if (c.kind === 'skinned') {
@@ -903,7 +999,9 @@ export class WorldMirror {
         }
         else {
             const object = new InstancedMesh(mesh.geometry, this.#batchMaterial(b), 1);
-            object.instanceColor = new InstancedBufferAttribute(new Float32Array(3).fill(1), 3);
+            // A batch of one draws its instance at the identity (its matrix is the object's).
+            object.instanceMatrix = instanceAttribute(new Float32Array(new Matrix4().elements), 16);
+            object.instanceColor = instanceAttribute(new Float32Array(3).fill(1), 3);
             object.count = 0;
             // Mirrored instances (a negative determinant): three.js turns the winding by the object's
             // matrix, so the object mirrors and the rows are sent in its frame.
@@ -950,7 +1048,7 @@ export class WorldMirror {
         b.uses.add(b.mesh);
         if (b.fade && b.kind !== 'skinned') {
             const fade = b.wrapper?.getAttribute('instanceFade') ??
-                new InstancedBufferAttribute(new Float32Array(b.capacity).fill(1), 1);
+                instanceAttribute(new Float32Array(b.capacity).fill(1), 1);
             const wrapper = new BufferGeometry();
             for (const [name, a] of Object.entries(mesh.geometry.attributes))
                 wrapper.setAttribute(name, a);
@@ -986,45 +1084,92 @@ export class WorldMirror {
         else
             delete u.shadowGeometry;
     }
-    /** Grows an instanced batch to hold `rows` rows (doubling). */
+    /**
+     * Grows an instanced batch to hold `rows` rows: to twice its capacity, or a quarter more than
+     * `rows`, so a batch that streams grows now and then rather than with every row. Holding, a batch
+     * whose buffers are up keeps drawing them; it writes the grown ones, which replace them once up.
+     */
     #reserve(b, rows) {
         if (rows <= b.capacity || b.kind === 'skinned')
             return;
-        const capacity = Math.max(rows, b.capacity * 2);
-        const object = b.object;
+        const capacity = Math.max(rows + (rows >> 2), b.capacity * 2);
+        const now = this.#arrays(b);
         const matrices = new Float32Array(capacity * 16);
-        matrices.set(object.instanceMatrix.array);
+        matrices.set(now.matrices);
         const colors = new Float32Array(capacity * 3).fill(1);
-        colors.set(object.instanceColor.array);
+        colors.set(now.colors);
+        let fades = null;
+        if (now.fades) {
+            fades = new Float32Array(capacity).fill(1);
+            fades.set(now.fades);
+        }
+        const grown = {
+            matrices: instanceAttribute(matrices, 16),
+            colors: instanceAttribute(colors, 3),
+            fades: fades ? instanceAttribute(fades, 1) : null,
+        };
+        b.capacity = capacity;
+        if (this.#renderer && this.#uploaded.has(b.object.instanceMatrix))
+            this.#edit(b).grown = grown;
+        else
+            this.#swapBuffers(b, grown);
+    }
+    /** Gives an instanced batch its grown instance buffers, freeing the old ones. */
+    #swapBuffers(b, grown) {
+        const object = b.object;
         // Frees the old per-instance buffers (three's InstancedMesh dispose), then swaps them.
         object.dispose();
-        object.instanceMatrix = new InstancedBufferAttribute(matrices, 16);
-        object.instanceColor = new InstancedBufferAttribute(colors, 3);
-        if (b.wrapper) {
-            const fades = new Float32Array(capacity).fill(1);
-            fades.set(b.wrapper.getAttribute('instanceFade').array);
+        object.instanceMatrix = grown.matrices;
+        object.instanceColor = grown.colors;
+        if (b.wrapper && grown.fades) {
             const old = b.wrapper;
-            const grown = new BufferGeometry();
+            const geometry = new BufferGeometry();
             for (const [name, a] of Object.entries(old.attributes))
                 if (name !== 'instanceFade')
-                    grown.setAttribute(name, a);
-            grown.setIndex(old.index);
-            grown.setAttribute('instanceFade', new InstancedBufferAttribute(fades, 1));
-            grown.boundingSphere = old.boundingSphere;
+                    geometry.setAttribute(name, a);
+            geometry.setIndex(old.index);
+            geometry.setAttribute('instanceFade', grown.fades);
+            geometry.boundingSphere = old.boundingSphere;
             disposeWrapper(old, ['instanceFade']);
-            b.wrapper = grown;
-            object.geometry = grown;
+            b.wrapper = geometry;
+            object.geometry = geometry;
         }
-        b.capacity = capacity;
-        // Every row is uploaded with the new buffers.
-        this.#dirty.delete(b);
     }
-    /** Rows written per batch in this `apply`: the range its buffers upload. */
+    /** The arrays an instanced batch's rows are written into: its grown buffers', or its own. */
+    #arrays(b) {
+        const grown = b.edit?.grown;
+        if (grown)
+            return { matrices: grown.matrices.array, colors: grown.colors.array, fades: grown.fades?.array ?? null };
+        const object = b.object;
+        return {
+            matrices: object.instanceMatrix.array,
+            colors: object.instanceColor.array,
+            fades: b.wrapper ? b.wrapper.getAttribute('instanceFade').array : null,
+        };
+    }
+    /** Holding: batch `b`'s edits still to go up, begun if it has none. */
+    #edit(b) {
+        if (!b.edit) {
+            b.edit = { rows: [], count: null, sphere: null, grown: null };
+            this.#edited.add(b);
+        }
+        return b.edit;
+    }
+    /** Rows written per batch in this `apply`. */
     #dirty = new Map();
     #rows(span) {
         const words = this.#u32([span[0], span[1]]);
         const floats = new Float32Array(words.buffer, words.byteOffset, words.length);
         const n = words.length / ROW_WORDS;
+        // Each instanced batch grows once for all its rows here, not row by row.
+        const highest = new Map();
+        for (let at = 0; at < words.length; at += ROW_WORDS) {
+            const b = this.#batches.get(words[at]);
+            if (b.kind === 'instanced')
+                highest.set(b, Math.max(highest.get(b) ?? 0, words[at + 1]));
+        }
+        for (const [b, row] of highest)
+            this.#reserve(b, row + 1);
         for (let r = 0; r < n; r++) {
             const at = r * ROW_WORDS;
             const b = this.#batches.get(words[at]);
@@ -1037,19 +1182,27 @@ export class WorldMirror {
                     this.#write(b, 0, floats, at, false);
                 continue;
             }
-            this.#reserve(b, row + 1);
             this.#write(b, row, floats, at, true);
         }
-        for (const [b, [lo, hi]] of this.#dirty) {
+        for (const [b, rows] of this.#dirty) {
+            // Holding, `prepare` uploads them within the budget; otherwise the next render, as runs.
+            if (this.#renderer) {
+                const edit = this.#edit(b);
+                for (const row of rows)
+                    edit.rows.push(row);
+                continue;
+            }
             const object = b.object;
-            const ranges = [
+            const attributes = [
                 [object.instanceMatrix, 16],
                 [object.instanceColor, 3],
             ];
             if (b.wrapper)
-                ranges.push([b.wrapper.getAttribute('instanceFade'), 1]);
-            for (const [attribute, width] of ranges) {
-                attribute.addUpdateRange(lo * width, (hi - lo + 1) * width);
+                attributes.push([b.wrapper.getAttribute('instanceFade'), 1]);
+            const spans = runs(rows);
+            for (const [attribute, width] of attributes) {
+                for (const [first, last] of spans)
+                    attribute.addUpdateRange(first * width, (last - first + 1) * width);
                 attribute.needsUpdate = true;
             }
         }
@@ -1058,27 +1211,33 @@ export class WorldMirror {
     }
     /** Row `row`'s matrix (unless `matrix` is false: a batch of one), tint and fade. */
     #write(b, row, floats, at, matrix) {
-        const object = b.object;
+        const { matrices, colors, fades } = this.#arrays(b);
         if (matrix)
-            object.instanceMatrix.array.set(floats.subarray(at + 2, at + 18), row * 16);
-        object.instanceColor.array.set(floats.subarray(at + 18, at + 21), row * 3);
-        if (b.wrapper)
-            b.wrapper.getAttribute('instanceFade').array[row] = floats[at + 21];
-        const range = this.#dirty.get(b);
-        if (range) {
-            range[0] = Math.min(range[0], row);
-            range[1] = Math.max(range[1], row);
-        }
+            matrices.set(floats.subarray(at + 2, at + 18), row * 16);
+        colors.set(floats.subarray(at + 18, at + 21), row * 3);
+        if (fades)
+            fades[row] = floats[at + 21];
+        const rows = this.#dirty.get(b);
+        if (rows)
+            rows.push(row);
         else
-            this.#dirty.set(b, [row, row]);
+            this.#dirty.set(b, [row]);
     }
     #count(c) {
         const b = this.#batches.get(c.id);
         if (!(b.object instanceof InstancedMesh))
             return;
         this.#reserve(b, c.count);
+        const sphere = new Sphere(new Vector3(c.sphere[0], c.sphere[1], c.sphere[2]), c.sphere[3]);
+        if (this.#renderer) {
+            // With the rows it counts.
+            const edit = this.#edit(b);
+            edit.count = c.count;
+            edit.sphere = sphere;
+            return;
+        }
         b.object.count = c.count;
-        b.object.boundingSphere = new Sphere(new Vector3(c.sphere[0], c.sphere[1], c.sphere[2]), c.sphere[3]);
+        b.object.boundingSphere = sphere;
     }
     #dropBatch(id) {
         const b = this.#batches.get(id);
@@ -1086,6 +1245,7 @@ export class WorldMirror {
             return;
         this.#batches.delete(id);
         this.#waiting.delete(b);
+        this.#edited.delete(b);
         b.object.removeFromParent();
         if (b.drawing) {
             b.drawing.drawers--;

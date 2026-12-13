@@ -145,15 +145,16 @@ export interface WorldMirrorOptions {
      * The renderer that draws `root` (#558). With it a new batch is held out of `root` until
      * `prepare` has compiled its programs in the background and uploaded what it draws within
      * `uploadBudget`, and a shown batch whose material is set again draws the old one until the new
-     * one's programs are ready: no frame compiles a batch's programs or uploads a burst. Without it
-     * every batch draws from the `apply` that made it (programs and uploads on the next render), as
-     * the oracle's captures want.
+     * one's programs are ready; edits to a batch's instances go up in `prepare`, within the budget,
+     * and it draws its last rows and count until they are up (#564): no `Lighting.render` compiles,
+     * links or uploads anything of the world. Without it every batch draws from the `apply` that made
+     * it (programs and uploads on the next render), as the oracle's captures want.
      */
     renderer?: WebGLRenderer;
     /**
-     * Bytes of geometry, instance buffers and textures `prepare` uploads a frame for held batches
-     * (default {@link MIRROR_UPLOAD_BUDGET}); a resource larger than the budget goes up alone.
-     * `Infinity` uploads everything held at once, still before the batches show.
+     * Bytes of geometry, instance buffers, instance edits and textures `prepare` uploads a frame
+     * (default {@link MIRROR_UPLOAD_BUDGET}); a resource or a batch's edits larger than the budget go
+     * up alone. `Infinity` uploads everything held and edited at once, still before the batches show.
      */
     uploadBudget?: number;
 }
@@ -167,7 +168,7 @@ export interface MirrorPrepareWork {
     programs: number;
     /** Bytes it uploaded. */
     uploadBytes: number;
-    /** Batches still held, or drawing an old material. */
+    /** Batches still held, drawing an old material, or with edits not yet up. */
     pending: number;
     ms: number;
 }
@@ -200,9 +201,9 @@ export declare class WorldMirror {
     readonly root: Group<import("three").Object3DEventMap>;
     constructor({ grass, renderer, uploadBudget }?: WorldMirrorOptions);
     /**
-     * Batches held until their programs and resources are ready, and shown batches still drawing
-     * an old material (always 0 without `renderer`). A still waits for 0, as it waits for
-     * `Renderer::pipelines_compiling` on WebGPU.
+     * Batches held until their programs and resources are ready, shown batches still drawing an old
+     * material, and batches whose edits are not up yet (always 0 without `renderer`). A still waits
+     * for 0, as it waits for `Renderer::pipelines_compiling` on WebGPU.
      */
     get pending(): number;
     /** Resolves once the programs compiling now have linked; their batches show at a later `prepare`. */
