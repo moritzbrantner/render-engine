@@ -1798,6 +1798,45 @@ own `GrassField` costs); the frame's draw is three.js's and `Lighting`'s, the sa
 streaming frame's `apply` (rows written into instanced buffers, new geometries and tiles) is the
 cost to watch: spread a column's chunks over several frames where it shows.
 
+**Held batches at worldgen's scale** (#558; `cargo run --release --example mirror_bench --
+target/mirror-bench 2400`, then `bash scripts/gpu-timing.sh ab --rounds 3 --a 'node
+scripts/mirror-bench.mjs target/mirror-bench' --b 'node scripts/mirror-bench.mjs
+target/mirror-bench --hold'`). The scene above, plus 2048² BC7 kit maps (210 MB mirrored in the
+first changes). It also has a 512² ground map and material per chunk, cross-fading crowns (843
+batches at the start, 1 623 by the end), and a kit of four textured materials arriving at frame 300
+(56 MB of maps, 1 960 instances), as worldgen's kits arrive after its first chunks. 2 399 frames
+after the startup. RTX 3060 Ti through ANGLE on Vulkan, Playwright's Chromium 159 (no
+`KHR_parallel_shader_compile`), 1280 × 720, three alternating rounds under the lease. Each cell is
+the fastest round, with the range in parentheses. **Contaminated**: Blender was resident on the
+GPU, and steady frames took twice as long as in the quieter runs before (12–15 ms against 6).
+"Drawn at once" is a `WorldMirror` without `renderer`, which draws as before #558.
+
+| | drawn at once | held, 16 MiB a frame |
+| --- | ---: | ---: |
+| Startup: worst frame (ms; the first, with its `apply` of 194–244 ms) | 695 (695–977) | 426 (426–881) |
+| Startup: until every batch draws (ms / frames) | 697 (697–979) / 1 | 1 049 (1 049–1 539) / 22–25 |
+| Programs compiled inside `Lighting.render`, startup / the flight | 22 / 4 | 2 / 0 (the grass field's blades) |
+| The late kit's frame (ms) | 254 (254–367), 194–274 of it `Lighting.render` | 60 (60–99), 43–71 of it `apply` |
+| Worst frame of the flight (ms) | 254 (254–367) | 71 (71–99) |
+| Frames over 50 ms of the flight | 3 (3–6) | 6 (6–9) |
+| Steady frame p50 (ms) | 12.3 (12.3–15.1) | 12.3 (12.3–13.5) |
+
+Holding removes the stall: the 22 programs and 210 MB that one frame compiled and uploaded at
+the start, and the late kit's 4 programs and 56 MB. The startup's worst frame is now mostly
+`apply` copying the changes (about 200 ms either way), and the kit shows 5 frames after it
+arrives. Two costs remain:
+
+- The frame where the late kit's batches first draw takes 43–63 ms in `Lighting.render`, with no
+  program created and nothing uploaded in it. The cause was not identified: forcing ANGLE's
+  `warmUpPipelineCacheAtLink` changed nothing, and the budget barely changes it (40 ms at 4 MiB).
+- A chunk crossing does more in the held lane. It uploads everything that arrives, visible or not,
+  where drawing at once uploads only what is drawn. A new ground material per chunk is also a new
+  kind of draw to compile. Under this load, some crossings pass 50 ms in the held lane where they
+  stayed under in the other. A lower `uploadBudget` spreads them.
+
+In quieter runs earlier the same day, before the late kit existed: startup's worst frame 634–653
+ms drawn at once against 380–389 ms held, and chunk crossings 28–31 ms against 31–33 ms (p50).
+
 ## Web client (three.js)
 
 The web client gets the same lighting through `@moritzbrantner/three-lighting`
