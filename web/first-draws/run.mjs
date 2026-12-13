@@ -4,7 +4,7 @@
 // one JSON line per run, then the longest frame per mode and anti-aliasing (`msaa`, `taa`, #371)
 // over the rounds. The tickets mode reports pipeline requests and timings for each queue transition.
 //
-//   node web/first-draws/run.mjs [chromium|firefox] [rounds] [modes,…] [msaa,taa]
+//   [GROUND=plain|layered|hex] node web/first-draws/run.mjs [chromium|firefox] [rounds] [modes,…] [msaa,taa]
 
 import { createServer } from 'node:http';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -54,7 +54,7 @@ async function once({ mode, aa }) {
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-    await page.goto(`${origin}/web/first-draws/?mode=${mode}&aa=${aa}`);
+    await page.goto(`${origin}/web/first-draws/?mode=${mode}&aa=${aa}&ground=${process.env.GROUND ?? 'plain'}`);
     await page.waitForFunction(() => globalThis.result !== undefined, null, { timeout: 400_000 });
     const result = await page.evaluate(() => globalThis.result);
     return { browser: which, version: browser.version(), ...result, pageErrors: errors.slice(0, 5) };

@@ -8,7 +8,9 @@
 //! - `async-warm-up`: both, the warm-up starting them and returning.
 //!
 //! `--aa taa` draws under temporal anti-aliasing over a single-sampled main pass (#356, #371)
-//! instead of 4× MSAA (`--aa msaa`, the default).
+//! instead of 4× MSAA (`--aa msaa`, the default). `--ground layered` or `--ground hex` draws the
+//! ground as a four-layer layered surface in the world's frame, without or with hex tiling on
+//! every layer (`scene::Ground`, #563), instead of a plain material (`--ground plain`, the default).
 //!
 //! `--pipeline-cache <file>` gives the renderer a persistent pipeline cache (#391, Vulkan): read
 //! from `<file>` when it exists (else empty), written back after the last frame; the first run
@@ -49,6 +51,7 @@ fn main() {
     let mode = value("--mode").unwrap_or_else(|| "first-draw".into());
     let frames: u32 = value("--frames").map_or(180, |f| f.parse().expect("--frames <n>"));
     let aa = value("--aa").unwrap_or_else(|| "msaa".into());
+    let ground = value("--ground").unwrap_or_else(|| "plain".into());
     let (asynchronous, warm) = match mode.as_str() {
         "first-draw" => (false, false),
         "warm-up" => (false, true),
@@ -69,7 +72,7 @@ fn main() {
     .expect("a wgpu adapter");
     let renderer = gpu.renderer();
     let mut world = World::new(renderer);
-    let built = scene::build(&mut world);
+    let built = scene::build(&mut world, scene::Ground::parse(&ground));
     let mut viewport = Viewport::new(renderer, scene::WIDTH, scene::HEIGHT);
     scene::configure(&mut viewport, renderer, &aa);
     renderer.set_async_pipelines(asynchronous);
@@ -163,7 +166,7 @@ fn main() {
         });
     let info = &gpu.adapter;
     println!(
-        "{{\"mode\":{mode:?},\"aa\":{aa:?},\"adapter\":{:?},\"frames\":{frames},\"startupMs\":{startup_ms:.1},\"warmUpMs\":{:.1},\"warmed\":{},\"firstFrameMs\":{:.1},\"longestBeforeRevealMs\":{:.1},\"revealFrameMs\":{:.1},\"longestFromRevealMs\":{:.1},\"medianMs\":{:.2},\"framesLeavingOut\":{},\"firstCompleteFrame\":{},\"firstCompleteFromReveal\":{},\"kitDrawnAfterMs\":{kit_ms},\"compiled\":{},\"pipelineCache\":{cache:?},\"pipelineCacheBytesIn\":{},\"pipelineCacheBytesOut\":{cache_out}}}",
+        "{{\"mode\":{mode:?},\"aa\":{aa:?},\"ground\":{ground:?},\"adapter\":{:?},\"frames\":{frames},\"startupMs\":{startup_ms:.1},\"warmUpMs\":{:.1},\"warmed\":{},\"firstFrameMs\":{:.1},\"longestBeforeRevealMs\":{:.1},\"revealFrameMs\":{:.1},\"longestFromRevealMs\":{:.1},\"medianMs\":{:.2},\"framesLeavingOut\":{},\"firstCompleteFrame\":{},\"firstCompleteFromReveal\":{},\"kitDrawnAfterMs\":{kit_ms},\"compiled\":{},\"pipelineCache\":{cache:?},\"pipelineCacheBytesIn\":{},\"pipelineCacheBytesOut\":{cache_out}}}",
         format!("{} {}", info.name, info.driver).trim(),
         if warm { warm_up_ms } else { 0.0 },
         warmed.unwrap_or(0),

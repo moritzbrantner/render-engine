@@ -70,7 +70,7 @@ impl PipelineTickets {
         for (renderer, viewport) in &mut self.renderers {
             renderer.set_async_pipelines(false);
             let mut world = World::new(renderer);
-            let scene = super::scene::build(&mut world);
+            let scene = super::scene::build(&mut world, super::scene::Ground::Plain);
             renderer.prepare(
                 viewport,
                 &world,

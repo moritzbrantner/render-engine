@@ -2,7 +2,8 @@
 //! example's scene (`examples/first_draws/scene.rs`), a kit of every kind of variant coming into
 //! view at frame 60, drawn into a canvas on every animation frame under one way of compiling
 //! (`first-draw`, `warm-up`, `async`, `async-warm-up`, as natively), with 4× MSAA or temporal
-//! anti-aliasing (`aa`: `msaa` or `taa`, #371). Each frame's length
+//! anti-aliasing (`aa`: `msaa` or `taa`, #371), the ground plain or layered (`ground`: `plain`,
+//! `layered` or `hex`, `scene::Ground`, #563). Each frame's length
 //! is the time between animation frames; each submission's latency the time until
 //! `onSubmittedWorkDone`. `web/first-draws/` is its page, `scripts/web-first-draws.sh` runs it in
 //! a fresh browser profile per run.
@@ -40,6 +41,7 @@ pub async fn run(
     canvas: web_sys::HtmlCanvasElement,
     mode: String,
     aa: String,
+    ground: String,
     frames: u32,
 ) -> Result<String, JsValue> {
     std::panic::set_hook(Box::new(|info| {
@@ -61,7 +63,7 @@ pub async fn run(
     let mut surface = Canvas::new(&gpu, canvas, 1.0)?;
     let renderer = &gpu.renderer;
     let mut world = World::new(renderer);
-    let built = scene::build(&mut world);
+    let built = scene::build(&mut world, scene::Ground::parse(&ground));
     let (width, height) = surface.size();
     let mut viewport = Viewport::new(renderer, width, height);
     scene::configure(&mut viewport, renderer, &aa);
@@ -137,6 +139,9 @@ pub async fn run(
     let mut sorted = intervals.clone();
     sorted.sort_by(f64::total_cmp);
     let first_complete = |from: usize| (from..frames).find(|&f| left_out[f] == 0);
+    // From the start to the GPU finishing the first frame (#563): on WebGPU the warm-up only
+    // queues the pipelines, and the first frame waits for the browser to compile them.
+    let first_done = done.first().map(|d| d - started);
     let json = |v: Option<String>| v.unwrap_or_else(|| "null".into());
     // From the reveal frame's start to the GPU finishing the first frame that drew the whole
     // kit.
@@ -162,9 +167,10 @@ pub async fn run(
         .join(",");
     let adapter = format!("{} {} {}", info.name, info.driver, info.driver_info);
     Ok(format!(
-        "{{\"backend\":\"webgpu\",\"mode\":{mode:?},\"aa\":{aa:?},\"adapter\":{:?},\"frames\":{frames},\"startupMs\":{startup_ms:.1},\"warmUpMs\":{warm_up_ms:.1},\"warmed\":{},\"firstFrameMs\":{},\"longestBeforeRevealMs\":{},\"longestFromRevealMs\":{},\"medianFrameMs\":{},\"longestCpuMs\":{},\"longestLatencyMs\":{},\"framesLeavingOut\":{},\"firstCompleteFrame\":{},\"kitDrawnAfterMs\":{},\"compiled\":{},\"slow\":{},\"errors\":{errors},\"firstError\":{:?},\"lost\":{}}}",
+        "{{\"backend\":\"webgpu\",\"mode\":{mode:?},\"aa\":{aa:?},\"ground\":{ground:?},\"adapter\":{:?},\"frames\":{frames},\"startupMs\":{startup_ms:.1},\"warmUpMs\":{warm_up_ms:.1},\"warmed\":{},\"firstFrameDoneMs\":{},\"firstFrameMs\":{},\"longestBeforeRevealMs\":{},\"longestFromRevealMs\":{},\"medianFrameMs\":{},\"longestCpuMs\":{},\"longestLatencyMs\":{},\"framesLeavingOut\":{},\"firstCompleteFrame\":{},\"kitDrawnAfterMs\":{},\"compiled\":{},\"slow\":{},\"errors\":{errors},\"firstError\":{:?},\"lost\":{}}}",
         adapter.trim(),
         warmed.unwrap_or(0),
+        json(ms(first_done)),
         json(ms(intervals.first().copied())),
         json(ms(intervals.get(1..reveal).and_then(nonempty))),
         json(ms(intervals.get(reveal..).and_then(nonempty))),
