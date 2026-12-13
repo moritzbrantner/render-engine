@@ -8,6 +8,7 @@
 // buffer, row or texture of the world; no `prepare` uploads more than the budget allows, and a
 // few moved rows upload only those rows; the edited batch never leaves the frame; and once nothing
 // is pending the frames equal the mirror's drawn at once, at the start and after each edit.
+// Uploads compute no bounding sphere and keep their vertex arrays (#569).
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
@@ -76,7 +77,7 @@ const page = String.raw`<!doctype html>
     const gl = renderer.getContext();
     // world: the bytes of textures and of the buffers in arrays (the world's, not the stand-ins
     // Lighting's shadow culling draws a view's instances through).
-    const counter = { bytes: 0, world: 0, arrays: new WeakSet(), firstUses: 0, blocks: 0 };
+    const counter = { bytes: 0, world: 0, arrays: new WeakSet(), firstUses: 0, blocks: 0, vaosCreated: 0, vaosDeleted: 0 };
     for (const name of ['bufferData', 'bufferSubData', 'texImage2D', 'texSubImage2D', 'texImage3D', 'texSubImage3D', 'compressedTexImage2D', 'compressedTexSubImage2D', 'compressedTexSubImage3D']) {
       const original = gl[name].bind(gl);
       gl[name] = (...args) => {
@@ -94,7 +95,8 @@ const page = String.raw`<!doctype html>
     }
     // A program's first use (three reads its link's log) and its uniform blocks looked up: what
     // waits for a link (#564).
-    for (const [name, key] of [['getProgramInfoLog', 'firstUses'], ['getUniformBlockIndex', 'blocks']]) {
+    // And vertex arrays created and deleted (#569).
+    for (const [name, key] of [['getProgramInfoLog', 'firstUses'], ['getUniformBlockIndex', 'blocks'], ['createVertexArray', 'vaosCreated'], ['deleteVertexArray', 'vaosDeleted']]) {
       const original = gl[name].bind(gl);
       gl[name] = (...args) => {
         counter[key]++;
@@ -116,6 +118,15 @@ const page = String.raw`<!doctype html>
     renderer.readRenderTargetPixels(target, 0, 0, W, H, out);
     return out;
   };
+  // Bounding spheres computed (#569: a geometry's over its vertices, a batch's over its instances).
+  let sphereCount = 0;
+  for (const type of [THREE.BufferGeometry, THREE.InstancedMesh]) {
+    const original = type.prototype.computeBoundingSphere;
+    type.prototype.computeBoundingSphere = function (...args) {
+      sphereCount++;
+      return original.apply(this, args);
+    };
+  }
   const differing = (a, b) => a.reduce((n, v, i) => (i % 4 === 0 && (v !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) ? n + 1 : n), 0);
 
   // The mirror drawn at once: every batch from the apply that made it.
@@ -140,7 +151,13 @@ const page = String.raw`<!doctype html>
     const log = [];
     const frame = async () => {
       const prepared = c.counter.bytes;
+      const [vaosCreated, vaosDeleted, spheres] = [c.counter.vaosCreated, c.counter.vaosDeleted, sphereCount];
       const work = mirror.prepare(c.lighting, c.camera, H);
+      const prepareWork = {
+        prepareVaosCreated: c.counter.vaosCreated - vaosCreated,
+        prepareVaosDeleted: c.counter.vaosDeleted - vaosDeleted,
+        prepareSpheres: sphereCount - spheres,
+      };
       const programs = c.renderer.info.programs.length;
       // The buffers of the batches it draws: their geometry's and their instances'.
       c.counter.arrays = new WeakSet();
@@ -153,6 +170,7 @@ const page = String.raw`<!doctype html>
       c.lighting.render(c.renderer, c.view, c.camera, c.target);
       const entry = {
         ...work,
+        ...prepareWork,
         shownBatches: mirror.root.children.length,
         prepareBytes: bytes - prepared,
         renderPrograms: c.renderer.info.programs.length - programs,
@@ -282,7 +300,7 @@ test.skipIf(!browser)('held batches draw once compiled and uploaded within the b
   await tab.goto(`http://127.0.0.1:${server.port}/`);
   await tab.waitForFunction(() => window.ready || null, null, { timeout: 60_000 });
   const r = await tab.evaluate((budget) => window.run(budget), BUDGET);
-  console.log(JSON.stringify({ ...r, log: r.log.map((e) => [e.shown, e.programs, e.uploadBytes, e.prepareBytes, e.pending, e.shownBatches, e.renderPrograms, e.renderFirstUses, e.renderBlocks, e.renderBytes, e.renderOtherBytes]) }));
+  console.log(JSON.stringify({ ...r, log: r.log.map((e) => [e.shown, e.programs, e.uploadBytes, e.prepareBytes, e.pending, e.shownBatches, e.renderPrograms, e.renderFirstUses, e.renderBlocks, e.renderBytes, e.renderOtherBytes, e.uploads, e.prepareVaosCreated, e.prepareVaosDeleted, e.prepareSpheres]) }));
   expect(errors).toEqual([]);
   expect(r.error).toBe(0);
   const [first] = r.log;
@@ -296,8 +314,17 @@ test.skipIf(!browser)('held batches draw once compiled and uploaded within the b
   expect(r.log.map((e) => e.renderFirstUses)).toEqual(zeros);
   expect(r.log.map((e) => e.renderBlocks)).toEqual(zeros);
   expect(r.log.map((e) => e.renderBytes)).toEqual(zeros);
-  // Uploads spread over frames within the budget.
   const start = r.log.slice(0, r.editFrom);
+  // Uploads (#569) compute no bounding sphere and keep their vertex array: the buffers go up on
+  // hidden stand-ins that make none, the indices on carriers sharing one, so every prepare
+  // together creates one vertex array, and the startup's uploads delete none (the edits' frames
+  // delete those of the batches' own geometry they replace).
+  expect(r.log.map((e) => e.prepareSpheres)).toEqual(zeros);
+  const startUploads = start.reduce((n, e) => n + e.uploads, 0);
+  expect(startUploads).toBeGreaterThan(start.length);
+  expect(start.map((e) => e.prepareVaosDeleted)).toEqual(start.map(() => 0));
+  expect(r.log.reduce((n, e) => n + e.prepareVaosCreated, 0)).toBe(1);
+  // Uploads spread over frames within the budget.
   const uploading = start.filter((e) => e.uploadBytes > 0);
   expect(uploading.length).toBeGreaterThan(1);
   expect(r.log.every((e) => e.uploadBytes <= BUDGET)).toBe(true);
