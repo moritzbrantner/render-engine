@@ -1868,29 +1868,40 @@ the two nearest. `cargo run --release --example mirror_bench -- target/mirror-be
 batches the whole world (`set_mirror_cell(f32::INFINITY)`), so a crossing and every level change
 edit batches already on screen. `scripts/mirror-bench.mjs` times the GL calls inside `prepare` and
 `Lighting.render`: buffer uploads, and program work (compiles, links, first uses, block lookups).
-`--dist` serves another three-lighting build for an A/B. The same machine and browser as above,
-held, 16 MiB a frame, 1 799 frames after the startup. Three alternating rounds under the lease
-(`gpu-timing.sh ab`, inside `heavy --gpu`); each cell is the fastest, with the range.
-**Contaminated**: Brave, Blender and another session's headless Chromium were on the GPU.
+`--dist` serves another three-lighting build for an A/B: before is `main` at ef40271, after this
+change, both replaying the same frames. The same machine and browser as above, held, 16 MiB a
+frame, 1 799 frames after the startup. Three alternating rounds under the lease (`gpu-timing.sh
+ab`, inside `heavy --gpu`) on 2026-12-13; each cell is the fastest, with the range.
+**Contaminated**: Brave's GPU process was on the GPU throughout.
 
 | | before #564 | after |
 | --- | ---: | ---: |
-| Program work inside `Lighting.render`, the flight (ms) | 27 (27–28) | 0 |
-| Program work inside `Lighting.render`, the startup (ms) | 194 (194–201) | 69 (69–78) |
-| Worst `Lighting.render` of the flight (ms) | 25 (25–28) | 12 (12–17) |
-| Startup: worst frame (ms; the first, with its `apply` of about 170 ms) | 357 (357–365) | 307 (307–320) |
-| Startup: until every batch draws (ms) | 838 (838–872) | 815 (815–857) |
-| Worst frame of the flight (ms; the late kit's, nearly all `apply`) | 57 (57–62) | 56 (56–58) |
-| Frames over 50 ms of the flight | 1 | 1 |
+| Program work inside `Lighting.render`, the flight (ms) | 21 (21–32) | 0 |
+| Program work inside `prepare`, the flight (ms) | 0 | 0 (0–0.1) |
+| Buffer uploads inside `Lighting.render`, the flight (ms; MB) | 225 (225–316); 1 537 | 200 (200–204); 1 457 |
+| Buffer uploads inside `prepare`, the flight (ms; MB) | 5 (5–9); 10 | 35 (35–40); 14 |
+| Bytes `prepare` uploads a frame, p50 / p95 / max (budget 16.8 MB) | 0 / 0 / 11.4 MB | 456 B / 1 452 B / 12.0 MB |
+| Program work inside `Lighting.render`, the startup (ms) | 192 (192–254) | 70 (70–76) |
+| `Lighting.render` of the flight, p95 / worst (ms) | 5.9 / 26 (5.9–12.3 / 26–43) | 6.3 / 11 (6.3–6.7 / 11–12) |
+| Startup: worst frame (ms; the first, with its `apply` of about 150 ms) | 355 (355–358) | 307 (307–308) |
+| Startup: until every batch draws (ms) | 833 (833–908) | 784 (784–807) |
+| Worst frame of the flight (ms; the late kit's: `apply` 40 ms, `prepare` 10 ms, `render` 4 ms) | 51 (51–57) | 54 (54–60) |
+| Frames over 50 ms of the flight | 1 (1–2) | 1 (1–1) |
 
-Before, held batches showed with programs whose first use (`getProgramInfoLog`, 191 ms in the
-startup's renders) and uniform block lookup (`getUniformBlockIndex`, 32 ms at the late kit) were
+No frame of the flight spends more than 12 ms in `Lighting.render` after, and none compiles,
+links or first uses a program there; the one frame over 50 ms is the late kit's `apply`, outside
+the render. Every `prepare` stays within the budget. The render's p95 is 0.4–0.7 ms higher after
+in every round (6.3–6.7 against 5.9–6.1 in the before rounds but the first); its GL buffer and
+program time fell, and the cause was not found.
+
+Before, held batches showed with programs whose first use (`getProgramInfoLog`, 190–225 ms in the
+startup's renders) and uniform block lookup (`getUniformBlockIndex`, 21 ms in the flight) were
 still to come. Without `KHR_parallel_shader_compile`, three reads every program as ready, so a
 batch whose kinds shared programs with a compile in flight showed at once. The shells' shadow
 programs were compiled in the render: `Lighting.prepare` compiled the first cascade alone. The
 batches' edited rows went up in the render as one range from the lowest row written to the
 highest. A level change moves a row to a batch's end and the last row into the hole, so that
-range is nearly the whole batch (the render's uploads fell by about 70 MB over the flight). They
+range is nearly the whole batch (the render's uploads fell by about 80 MB over the flight). They
 now go up in `prepare`, as runs: 14 MB, grown buffers included.
 
 What `Lighting.render` still uploads is not the world's: the shadow views' stand-ins (about 1 GB
