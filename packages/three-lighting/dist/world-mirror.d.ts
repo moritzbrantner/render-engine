@@ -168,6 +168,8 @@ export interface MirrorPrepareWork {
     programs: number;
     /** Bytes it uploaded. */
     uploadBytes: number;
+    /** Geometries whose buffers it uploaded (vertex, index and instance buffers; #569). */
+    uploads: number;
     /** Batches still held, drawing an old material, or with edits not yet up. */
     pending: number;
     ms: number;
