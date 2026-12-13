@@ -2,7 +2,8 @@
 // of the same scene creates no program and links none. Every pass is covered: the sky, sun
 // cascades, spot and point-light views (with masked, double-sided and instanced casters, whose
 // culled stand-ins draw without instance colours), the HDR pass with blended draws, tone mapping
-// and output. A control shows three's compileAsync leaves that frame programs to link.
+// and output; and casters that draw other programs only later (#564). A control shows three's
+// compileAsync leaves that frame programs to link.
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
@@ -65,17 +66,26 @@ const page = String.raw`<!doctype html>
     canvas.width = canvas.height = 128;
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
     const gl = renderer.getContext();
-    const link = gl.linkProgram.bind(gl);
-    const counts = { links: 0 };
-    gl.linkProgram = (program) => {
-      counts.links++;
-      link(program);
-    };
-    // Programs and links one call creates.
+    const counts = { links: 0, firstUses: 0, blocks: 0 };
+    // Links, first uses (three reads a program's link log then) and uniform block lookups: each
+    // waits for a link (#564).
+    for (const [name, key] of [['linkProgram', 'links'], ['getProgramInfoLog', 'firstUses'], ['getUniformBlockIndex', 'blocks']]) {
+      const original = gl[name].bind(gl);
+      gl[name] = (...args) => {
+        counts[key]++;
+        return original(...args);
+      };
+    }
+    // Programs one call creates, and the links, first uses and block lookups it makes.
     const during = (f) => {
-      const [programs, links] = [renderer.info.programs.length, counts.links];
+      const before = { programs: renderer.info.programs.length, ...counts };
       f();
-      return { programs: renderer.info.programs.length - programs, links: counts.links - links };
+      return {
+        programs: renderer.info.programs.length - before.programs,
+        links: counts.links - before.links,
+        firstUses: counts.firstUses - before.firstUses,
+        blocks: counts.blocks - before.blocks,
+      };
     };
     return { renderer, during };
   }
@@ -159,6 +169,39 @@ const page = String.raw`<!doctype html>
     const controlFirst = control.during(() => controlLighting.render(control.renderer, other.scene, other.camera));
     return { error: renderer.getContext().getError(), prepared, first, controlFirst };
   };
+
+  // #564: what a caster draws with only later. A tinted instanced caster with few instances
+  // (drawn whole in each shadow view) grows past the culling's threshold and then draws through
+  // stand-ins without its tint; from the second cascade on it casts a shell without normals (its
+  // own program). Both were first compiled by the frame that drew them.
+  window.runLater = async () => {
+    const { renderer, during } = counted();
+    const { scene, camera } = world();
+    const texture = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 255]), 2, 2);
+    texture.needsUpdate = true;
+    const crown = new THREE.SphereGeometry(0.8, 12, 8);
+    const shell = new THREE.SphereGeometry(0.8, 6, 4);
+    shell.deleteAttribute('normal');
+    const trees = new THREE.InstancedMesh(crown, new LitMaterial({ baseColorTexture: texture, alphaMode: 'mask', doubleSided: true }), 300);
+    trees.userData.shadowGeometry = [null, shell, shell, shell];
+    const place = (n) => {
+      for (let i = 0; i < n; i++) {
+        trees.setMatrixAt(i, new THREE.Matrix4().makeTranslation(-150 + i, 2, 6 - (i % 7) * 4));
+        trees.setColorAt(i, new THREE.Color(0.4, 0.6 + (i % 3) * 0.1, 0.3));
+      }
+      trees.count = n;
+      trees.instanceMatrix.needsUpdate = true;
+      trees.instanceColor.needsUpdate = true;
+    };
+    place(8);
+    scene.add(trees);
+    const l = lighting();
+    const prepared = await l.prepare(renderer, scene, camera);
+    const small = during(() => l.render(renderer, scene, camera));
+    place(300);
+    const grown = during(() => l.render(renderer, scene, camera));
+    return { error: renderer.getContext().getError(), prepared, small, grown };
+  };
   window.ready = true;
 </script>`;
 
@@ -190,6 +233,9 @@ afterAll(async () => {
   server.stop(true);
 }, 30_000);
 
+// A frame that creates no program and links, first uses or looks up the blocks of none.
+const NOTHING = { programs: 0, links: 0, firstUses: 0, blocks: 0 };
+
 test.skipIf(!browser)('after Lighting.prepare the first frame creates and links no program', async () => {
   const tab = await browser.newPage();
   const errors = [];
@@ -202,9 +248,9 @@ test.skipIf(!browser)('after Lighting.prepare the first frame creates and links 
   expect(errors).toEqual([]);
   expect(r.error).toBe(0);
   expect(r.prepared).toBeGreaterThan(0);
-  expect(r.first).toEqual({ programs: 0, links: 0 });
+  expect(r.first).toEqual(NOTHING);
   expect(r.reprepared).toBeGreaterThan(0);
-  expect(r.afterChange).toEqual({ programs: 0, links: 0 });
+  expect(r.afterChange).toEqual(NOTHING);
   // three's compileAsync compiles variants the frame does not draw: the frame links its own.
   expect(r.controlFirst.programs).toBeGreaterThan(0);
   expect(r.lostPrepared).toBe(0);
@@ -222,7 +268,24 @@ test.skipIf(!browser)('after Lighting.prepareMaterials declared materials arrivi
   expect(errors).toEqual([]);
   expect(r.error).toBe(0);
   expect(r.prepared).toBeGreaterThan(0);
-  expect(r.first).toEqual({ programs: 0, links: 0 });
+  expect(r.first).toEqual(NOTHING);
   expect(r.controlFirst.programs).toBeGreaterThan(0);
+  await tab.close();
+}, 180_000);
+
+test.skipIf(!browser)('after Lighting.prepare a caster that grows or casts a proxy compiles nothing later (#564)', async () => {
+  const tab = await browser.newPage();
+  const errors = [];
+  tab.on('pageerror', (e) => errors.push(e.message));
+  tab.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  await tab.waitForFunction(() => window.ready || null, null, { timeout: 60_000 });
+  const r = await tab.evaluate(() => window.runLater());
+  console.log(JSON.stringify(r));
+  expect(errors).toEqual([]);
+  expect(r.error).toBe(0);
+  expect(r.prepared).toBeGreaterThan(0);
+  expect(r.small).toEqual(NOTHING);
+  expect(r.grown).toEqual(NOTHING);
   await tab.close();
 }, 180_000);

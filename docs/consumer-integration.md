@@ -1564,7 +1564,7 @@ function frame() {
   mirror.apply(game.frame()); // resources, batches, rows, counts, grass, removals, the frame
   lighting ??= new Lighting(luts, sceneLightingOptions(mirror.scene)); // the profile's shadow map sizes
   sceneCamera(camera, mirror.scene, width / height); // or the page's own camera
-  mirror.prepare(lighting, camera, height); // the scene, its environment and the view settings onto Lighting; the grass for the camera; held batches compiled, uploaded, shown
+  mirror.prepare(lighting, camera, height); // the scene, its environment and the view settings onto Lighting; the grass for the camera; instance edits uploaded; held batches compiled, uploaded, shown
   lighting.render(renderer, scene, camera);
 }
 // A still waits for mirror.pending === 0, as it waits for Renderer::pipelines_compiling on WebGPU.
@@ -1591,10 +1591,17 @@ batches arrive in stalls (worldgen: 6.0 s for about 55 programs). Given the rend
   instanced, single or skinned, its geometry's attributes, its shadow casting, cascades and
   proxies' attributes), `prepare` calls `Lighting.prepare` on that batch's own object with the
   material it will draw, so every pass and variant it draws in compiles: the sun cascades, the
-  `instanceFade` variant, the tint, its geometry's attributes. Linking runs in the background
-  where the browser has `KHR_parallel_shader_compile`; where it does not (Playwright's Chromium
-  on ANGLE/Vulkan has none), the compiles start a few kinds at a time until the frame has spent
-  8 ms, the rest in later frames. Batches drawing alike share those programs and need no compile.
+  `instanceFade` variant, the tint, its geometry's attributes. It also compiles what the batch
+  draws only later (#564): each cascade where a shadow proxy first casts (a shell without normals
+  is a program of its own), and the untinted stand-in the shadow views draw a batch through once
+  it has 64 instances or more, whatever its count now. Linking runs in the background where the
+  browser has `KHR_parallel_shader_compile`. Where it does not (Playwright's Chromium on
+  ANGLE/Vulkan has none), the compiles start one kind at a time until the frame has spent 8 ms,
+  the rest in later frames. A batch shows only after its programs' first use: their link checked
+  and their uniforms and frame block looked up, in a task between frames. Every compile still in
+  flight must be done too, since it may have made the same programs. So the frame that draws the
+  batch neither waits for a link nor queries a program. Batches drawing alike share those programs
+  and need no compile.
 - **Uploads.** Its textures, its geometry and instance buffers and its shadow proxies' geometry go
   up in the order the batches arrived, within `uploadBudget` bytes a frame
   (`MIRROR_UPLOAD_BUDGET`, 16 MiB, by default; a resource larger than the budget goes up alone,
@@ -1602,28 +1609,45 @@ batches arrive in stalls (worldgen: 6.0 s for about 55 programs). Given the rend
   nothing (a stand-in sharing them, with an empty draw range, into a one-pixel target), since
   three.js uploads a buffer only for a draw. A new environment map goes up in the `prepare` that
   first sets it.
+- **Edits to instances (#564).** Rows written and counts and spheres changed go up in `prepare`
+  too, in the order the batches were edited and within the same budget. Edits come from chunks
+  arriving and leaving, levels of detail changing and instances moving. The rows written go up as
+  runs (`bufferSubData` of the changed ranges, rows up to 16 apart in one), so a batch spanning the
+  world (`set_mirror_cell(f32::INFINITY)`) uploads what changed, not all of it. A batch that
+  outgrows its buffers grows to twice its capacity, or a quarter more than its rows, whichever is
+  more, once per `apply`. The grown buffers go up whole, as one item of the budget. Until its
+  edits are up a batch draws its buffers, count and sphere as they last went up. An edit larger
+  than the budget goes up alone; one that does not fit beside the frame's others waits a frame.
 - **Showing.** A batch joins `root` once its programs have linked and its resources are up: it
   appears a few frames after the `apply` that made it, as a draw whose pipeline is still compiling
   appears later on WebGPU. A shown batch whose material is set again keeps drawing the old one
   (kept alive meanwhile) until the new one's programs have linked and its textures are up, so it
-  never leaves the frame. `mirror.pending` counts what is held or drawing an old material;
-  `mirror.compiled()` resolves when the programs compiling now have linked; `prepare` returns what
-  it did (`MirrorPrepareWork`: batches shown, programs started, bytes uploaded, pending).
-- **Not held.** Edits to shown batches draw from the next frame as before: rows (a grown batch's
-  new instance buffers upload at its next draw), a mesh set again, `positionsNormals`,
-  `writeTexture`, a changed texture anisotropy. The grass field's blades and the scatter's
-  programs compile and upload on the frame that first draws them; the `Lighting`'s own passes
-  (sky, tone mapping, shadow targets) compile in the first `prepare` that holds a batch. Without
-  `renderer` nothing is held: every batch draws from the `apply` that made it, as the oracle's
-  captures and `world-mirror.test.js` want.
+  never leaves the frame. `mirror.pending` counts what is held, drawing an old material or waiting
+  for its edits to go up; `mirror.compiled()` resolves when the programs compiling now have
+  linked; `prepare` returns what it did (`MirrorPrepareWork`: batches shown, programs started,
+  bytes uploaded, pending).
+- **Not held.** Some edits to shown batches still draw from the next frame: a mesh set again,
+  `positionsNormals`, `writeTexture`, a changed texture anisotropy. The grass field's blades and
+  the scatter's programs compile and upload on the frame that first draws them. The shadow views'
+  stand-ins upload their visible instances' matrices in the view that draws them (`Lighting`'s
+  `ShadowCulling`). The `Lighting`'s own passes (sky, tone mapping, shadow targets) compile in the
+  first `prepare` that holds a batch and link in the first render. Without `renderer` nothing is
+  held: every batch draws from the `apply` that made it, as the oracle's captures and
+  `world-mirror.test.js` want.
 
 `packages/three-lighting/world-mirror-hold.test.js` checks it in headless Chromium: the frame
 that receives the fixture's batches draws none of them while their programs compile; no
-`Lighting.render` creates a program; none uploads a buffer or texture of the world (only the
-instance rows of shown batches that grew with the edits, a few hundred bytes); every `prepare`
-uploads within a 16 KB budget, over several frames; the shown batch whose material the edits set
-again stays in the frame and then draws the new one; and once nothing is pending the frames equal
-the mirror's drawn at once, before and after the edits, to the pixel. worldgen's bridge
+`Lighting.render` creates a program, uses one for the first time or looks up its uniform blocks;
+none uploads a buffer, row or texture of the world; every `prepare` uploads within a 16 KB
+budget, over several frames; the shown batch whose material the edits set again stays in the frame
+and then draws the new one. Two shown batches grow to 150 instances, into buffers of 187 rows. The
+first goes up whole in one `prepare`, the second, which does not fit beside it, a frame later,
+drawing its old count meanwhile. Three far-apart rows that move then upload 3 × 76 bytes. Once
+nothing is pending the frames equal the mirror's drawn at once, after each step, to the pixel.
+`prepare.test.js` checks the programs first used later: a tinted, masked instanced caster
+prepared with 8 instances and a shell proxy without normals from the second cascade on, drawn
+with 300. Its first frame and the grown frame create no program and link, first use or look up the
+blocks of none. Before #564 the grown frame created 2. worldgen's bridge
 (`holdUncompiled` in its `mirrorLane.ts`, which hid batches whose material had no programs and
 compiled stand-ins) becomes `new WorldMirror({ renderer })`, and its `pipelinesPending` reads
 `mirror.pending`.
@@ -1827,8 +1851,8 @@ the start, and the late kit's 4 programs and 56 MB. The startup's worst frame is
 arrives. Two costs remain:
 
 - The frame where the late kit's batches first draw takes 43–63 ms in `Lighting.render`, with no
-  program created and nothing uploaded in it. The cause was not identified: forcing ANGLE's
-  `warmUpPipelineCacheAtLink` changed nothing, and the budget barely changes it (40 ms at 4 MiB).
+  program created and nothing uploaded in it. #564 found the cause: the programs' first use and
+  their uniform blocks' lookup, which wait for the link, ran in that render (see below).
 - A chunk crossing does more in the held lane. It uploads everything that arrives, visible or not,
   where drawing at once uploads only what is drawn. A new ground material per chunk is also a new
   kind of draw to compile. Under this load, some crossings pass 50 ms in the held lane where they
@@ -1836,6 +1860,66 @@ arrives. Two costs remain:
 
 In quieter runs earlier the same day, before the late kit existed: startup's worst frame 634–653
 ms drawn at once against 380–389 ms held, and chunk crossings 28–31 ms against 31–33 ms (p50).
+
+**Nothing compiled, linked or uploaded in the render** (#564). The bench now batches as worldgen
+does: each crown switches to a coarser level past 48 m (an instance moving between batches as the
+camera walks). Crowns cast a shell without normals into the far cascades, and trunks cast into
+the two nearest. `cargo run --release --example mirror_bench -- target/mirror-bench-inf 1800 inf`
+batches the whole world (`set_mirror_cell(f32::INFINITY)`), so a crossing and every level change
+edit batches already on screen. `scripts/mirror-bench.mjs` times the GL calls inside `prepare` and
+`Lighting.render`: buffer uploads, and program work (compiles, links, first uses, block lookups).
+`--dist` serves another three-lighting build for an A/B: before is `main` at ef40271, after this
+change, both replaying the same frames. The same machine and browser as above, held, 16 MiB a
+frame, 1 799 frames after the startup. Three alternating rounds under the lease (`gpu-timing.sh
+ab`, inside `heavy --gpu`) on 2026-12-13; each cell is the fastest, with the range.
+**Contaminated**: Brave's GPU process was on the GPU throughout.
+
+| | before #564 | after |
+| --- | ---: | ---: |
+| Program work inside `Lighting.render`, the flight (ms) | 21 (21–32) | 0 |
+| Program work inside `prepare`, the flight (ms) | 0 | 0 (0–0.1) |
+| Buffer uploads inside `Lighting.render`, the flight (ms; MB) | 225 (225–316); 1 537 | 200 (200–204); 1 457 |
+| Buffer uploads inside `prepare`, the flight (ms; MB) | 5 (5–9); 10 | 35 (35–40); 14 |
+| Bytes `prepare` uploads a frame, p50 / p95 / max (budget 16.8 MB) | 0 / 0 / 11.4 MB | 456 B / 1 452 B / 12.0 MB |
+| Program work inside `Lighting.render`, the startup (ms) | 192 (192–254) | 70 (70–76) |
+| `Lighting.render` of the flight, p95 / worst (ms) | 5.9 / 26 (5.9–12.3 / 26–43) | 6.3 / 11 (6.3–6.7 / 11–12) |
+| Startup: worst frame (ms; the first, with its `apply` of about 150 ms) | 355 (355–358) | 307 (307–308) |
+| Startup: until every batch draws (ms) | 833 (833–908) | 784 (784–807) |
+| Worst frame of the flight (ms; the late kit's: `apply` 40 ms, `prepare` 10 ms, `render` 4 ms) | 51 (51–57) | 54 (54–60) |
+| Frames over 50 ms of the flight | 1 (1–2) | 1 (1–1) |
+
+No frame of the flight spends more than 12 ms in `Lighting.render` after, and none compiles,
+links or first uses a program there; the one frame over 50 ms is the late kit's `apply`, outside
+the render. Every `prepare` stays within the budget. The render's p95 is 0.4–0.7 ms higher after
+in every round (6.3–6.7 against 5.9–6.1 in the before rounds but the first); its GL buffer and
+program time fell, and the cause was not found.
+
+Before, held batches showed with programs whose first use (`getProgramInfoLog`, 190–225 ms in the
+startup's renders) and uniform block lookup (`getUniformBlockIndex`, 21 ms in the flight) were
+still to come. Without `KHR_parallel_shader_compile`, three reads every program as ready, so a
+batch whose kinds shared programs with a compile in flight showed at once. The shells' shadow
+programs were compiled in the render: `Lighting.prepare` compiled the first cascade alone. The
+batches' edited rows went up in the render as one range from the lowest row written to the
+highest. A level change moves a row to a batch's end and the last row into the hole, so that
+range is nearly the whole batch (the render's uploads fell by about 80 MB over the flight). They
+now go up in `prepare`, as runs: 14 MB, grown buffers included.
+
+What `Lighting.render` still uploads is not the world's: the shadow views' stand-ins (about 1 GB
+over the flight, as cascades move over batches spanning the ring) and the grass field's blades
+(about 0.4 GB). It costs at most 2–3 ms a frame here. The startup's program work in the render is
+the `Lighting`'s own passes and the grass field linking in the first frame.
+
+**The batching cell after #564** (#560; `mirror_bench` with the default 64 m cell against `inf`,
+the same three-lighting, two alternating rounds, contaminated as above). Edits upload about the
+same either way now (15 MB against 14 MB over the flight), so the cell trades draws against
+culling alone:
+
+| | 64 m (1 651 batches) | `inf` (562 batches) |
+| --- | ---: | ---: |
+| Draw calls a frame (p50) | 1 559 | 630 |
+| Frame p50 / p95 (ms) | 10.5 / 16.2 (10.5–15.6 / 16.2–24.8) | 6.3 / 9.8 (6.3–6.5 / 9.8–10.4) |
+| Chunk crossing p50 (ms) | 47 (47–66) | 33 (33–33) |
+| Frames over 50 ms of the flight | 2 (2–8) | 1 (1–1) |
 
 ## Web client (three.js)
 

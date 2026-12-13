@@ -2,10 +2,12 @@
 // `WorldMirror` holds a new batch out of `root` until `prepare` has compiled its programs in the
 // background (`Lighting.prepare` on the batch's own object) and uploaded what it draws within the
 // per-frame budget, and a shown batch whose material is set again draws the old one until the new
-// one's programs are ready. In headless Chromium: no `Lighting.render` compiles a program or
-// uploads a buffer or texture of the world, no `prepare` uploads more than the budget allows, the
-// edited batch never leaves the frame, and once nothing is pending the frames equal the mirror's
-// drawn at once, at the start and after the edits.
+// one's programs are ready; edits to shown batches' instances go up in `prepare` within the same
+// budget, as the rows written or the buffers grown into (#564). In headless Chromium: no
+// `Lighting.render` compiles, first uses or looks up the blocks of a program, or uploads a
+// buffer, row or texture of the world; no `prepare` uploads more than the budget allows, and a
+// few moved rows upload only those rows; the edited batch never leaves the frame; and once nothing
+// is pending the frames equal the mirror's drawn at once, at the start and after each edit.
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
@@ -32,7 +34,37 @@ const page = String.raw`<!doctype html>
       data: new Uint8Array(await (await fetch('/tests/fixtures/mirror/' + name + '.bin')).arrayBuffer()),
     };
   };
-  const fixtures = { changes: await get('changes'), edits: await get('edits') };
+  // Instance edits beyond the fixture's (#564): rows of batches as render-engine sends them (u32
+  // batch and row, then f32 matrix, tint and fade), each row a small instance on a grid near the
+  // middle (moved by shift), and the batches' counts and spheres.
+  const instanceEdits = (edits) => {
+    const all = edits.flatMap(({ id, rows, shift = 0 }) => rows.map((row) => [id, row, shift]));
+    const data = new ArrayBuffer(all.length * 22 * 4);
+    const [u, f] = [new Uint32Array(data), new Float32Array(data)];
+    all.forEach(([id, row, shift], r) => {
+      const at = r * 22;
+      u[at] = id;
+      u[at + 1] = row;
+      const [x, z] = [-3 + 0.4 * (row % 15) + shift, -2 + 0.4 * Math.floor(row / 15) + (id === 24 ? 0.2 : 0)];
+      f.set([0.15, 0, 0, 0, 0, 0.15, 0, 0, 0, 0, 0.15, 0, x, 0.3, z, 1, 1, 1, 1, 1], at + 2);
+    });
+    const commands = [{ op: 'rows', rows: [0, all.length * 22] }];
+    for (const { id, count } of edits) if (count !== undefined) commands.push({ op: 'count', id, count, sphere: [0, 0.3, 0, 6] });
+    return { commands: JSON.stringify(commands), data: new Uint8Array(data) };
+  };
+  const range = (n) => Array.from({ length: n }, (_, i) => i);
+  const fixtures = {
+    changes: await get('changes'),
+    edits: await get('edits'),
+    // Two shown batches grow to 150 instances: their buffers are replaced whole, each within the
+    // budget, both together beyond it.
+    grow: instanceEdits([
+      { id: 22, rows: range(150), count: 150 },
+      { id: 24, rows: range(150), count: 150 },
+    ]),
+    // Three rows of one move, far apart: three runs go up.
+    scatter: instanceEdits([{ id: 22, rows: [3, 70, 140], shift: 0.1 }]),
+  };
   const scene = JSON.parse(await (await fetch('/tests/fixtures/mirror/scene.json')).text());
   const [W, H] = [192, 128];
 
@@ -42,12 +74,30 @@ const page = String.raw`<!doctype html>
     const renderer = new THREE.WebGLRenderer({ canvas: document.createElement('canvas'), antialias: false });
     renderer.setSize(W, H, false);
     const gl = renderer.getContext();
-    const counter = { bytes: 0 };
-    for (const name of ['bufferData', 'texImage2D', 'texSubImage2D', 'texImage3D', 'texSubImage3D', 'compressedTexImage2D', 'compressedTexSubImage2D', 'compressedTexSubImage3D']) {
+    // world: the bytes of textures and of the buffers in arrays (the world's, not the stand-ins
+    // Lighting's shadow culling draws a view's instances through).
+    const counter = { bytes: 0, world: 0, arrays: new WeakSet(), firstUses: 0, blocks: 0 };
+    for (const name of ['bufferData', 'bufferSubData', 'texImage2D', 'texSubImage2D', 'texImage3D', 'texSubImage3D', 'compressedTexImage2D', 'compressedTexSubImage2D', 'compressedTexSubImage3D']) {
       const original = gl[name].bind(gl);
       gl[name] = (...args) => {
         const view = args.find((a) => ArrayBuffer.isView(a));
-        if (view) counter.bytes += view.byteLength;
+        // Vertex, index and instance buffers (not the lighting's uniform block); a ranged
+        // bufferSubData(target, offset, data, srcOffset, length) hands over length elements.
+        const uniform = name.startsWith('buffer') && args[0] === gl.UNIFORM_BUFFER;
+        if (view && !uniform) {
+          const n = name === 'bufferSubData' && args.length >= 5 ? args[4] * view.BYTES_PER_ELEMENT : view.byteLength;
+          counter.bytes += n;
+          if (!name.startsWith('buffer') || counter.arrays.has(view)) counter.world += n;
+        }
+        return original(...args);
+      };
+    }
+    // A program's first use (three reads its link's log) and its uniform blocks looked up: what
+    // waits for a link (#564).
+    for (const [name, key] of [['getProgramInfoLog', 'firstUses'], ['getUniformBlockIndex', 'blocks']]) {
+      const original = gl[name].bind(gl);
+      gl[name] = (...args) => {
+        counter[key]++;
         return original(...args);
       };
     }
@@ -83,21 +133,34 @@ const page = String.raw`<!doctype html>
   };
 
   window.run = async (budget) => {
-    const reference = atOnce(['changes', 'edits']);
+    const reference = atOnce(['changes', 'edits', 'grow', 'scatter']);
     const c = context();
     const mirror = new WorldMirror({ renderer: c.renderer, uploadBudget: budget });
     c.view.add(mirror.root);
     const log = [];
     const frame = async () => {
+      const prepared = c.counter.bytes;
       const work = mirror.prepare(c.lighting, c.camera, H);
       const programs = c.renderer.info.programs.length;
-      const bytes = c.counter.bytes;
+      // The buffers of the batches it draws: their geometry's and their instances'.
+      c.counter.arrays = new WeakSet();
+      for (const o of mirror.root.children) {
+        for (const a of Object.values(o.geometry.attributes)) c.counter.arrays.add(a.array);
+        if (o.geometry.index) c.counter.arrays.add(o.geometry.index.array);
+        if (o.isInstancedMesh) [o.instanceMatrix, o.instanceColor].forEach((a) => a && c.counter.arrays.add(a.array));
+      }
+      const [bytes, world, firstUses, blocks] = [c.counter.bytes, c.counter.world, c.counter.firstUses, c.counter.blocks];
       c.lighting.render(c.renderer, c.view, c.camera, c.target);
       const entry = {
         ...work,
         shownBatches: mirror.root.children.length,
+        prepareBytes: bytes - prepared,
         renderPrograms: c.renderer.info.programs.length - programs,
-        renderBytes: c.counter.bytes - bytes,
+        renderBytes: c.counter.world - world,
+        // The shadow views' stand-ins (Lighting's culling), drawn and uploaded per view.
+        renderOtherBytes: c.counter.bytes - bytes - (c.counter.world - world),
+        renderFirstUses: c.counter.firstUses - firstUses,
+        renderBlocks: c.counter.blocks - blocks,
       };
       log.push(entry);
       // A page's next frame comes later; here, after the programs that were compiling.
@@ -130,9 +193,39 @@ const page = String.raw`<!doctype html>
     for (let i = 0; i < 500 && (mirror.pending > 0 || log.length === editFrom); i++) await watch();
     await watch();
     const settledEdits = pixels(c);
+
+    // Shown batches' instances edited (#564): both grow beyond the budget together, so the second
+    // keeps drawing its buffers and count as they were until a later frame; then three rows move.
+    mirror.apply(fixtures.grow);
+    const growFrom = log.length;
+    const grown = [mirror.batch(22), mirror.batch(24)];
+    const before22 = grown[0].instanceMatrix;
+    const growFirst = await frame();
+    const countsAfterFirst = grown.map((o) => o.count);
+    const pendingAfterFirst = mirror.pending;
+    for (let i = 0; i < 500 && mirror.pending > 0; i++) await frame();
+    await frame();
+    const settledGrow = pixels(c);
+    mirror.apply(fixtures.scatter);
+    const scatterFrom = log.length;
+    const scatterFirst = await frame();
+    await frame();
+    const settledScatter = pixels(c);
     return {
       log,
       editFrom,
+      growFrom,
+      scatterFrom,
+      growFirst,
+      countsAfterFirst,
+      pendingAfterFirst,
+      replaced: grown[0].instanceMatrix !== before22,
+      capacities: grown.map((o) => o.instanceMatrix.count),
+      growVsAtOnce: differing(settledGrow, reference[2]),
+      changedByGrow: differing(reference[1], reference[2]),
+      scatterFirst,
+      scatterVsAtOnce: differing(settledScatter, reference[3]),
+      changedByScatter: differing(reference[2], reference[3]),
       budget,
       applied: applied.uploadBytes,
       batches: mirror.batchCount,
@@ -178,6 +271,8 @@ afterAll(async () => {
 
 // Above the fixture's largest resource (14 KB), well below what it holds.
 const BUDGET = 16 * 1024;
+// Bytes a row of a batch that does not fade uploads: its matrix and tint.
+const ROW_BYTES = (16 + 3) * 4;
 
 test.skipIf(!browser)('held batches draw once compiled and uploaded within the budget, and then as drawn at once', async () => {
   const tab = await browser.newPage();
@@ -187,20 +282,22 @@ test.skipIf(!browser)('held batches draw once compiled and uploaded within the b
   await tab.goto(`http://127.0.0.1:${server.port}/`);
   await tab.waitForFunction(() => window.ready || null, null, { timeout: 60_000 });
   const r = await tab.evaluate((budget) => window.run(budget), BUDGET);
-  console.log(JSON.stringify({ ...r, log: r.log.map((e) => [e.shown, e.programs, e.uploadBytes, e.pending, e.shownBatches, e.renderPrograms, e.renderBytes]) }));
+  console.log(JSON.stringify({ ...r, log: r.log.map((e) => [e.shown, e.programs, e.uploadBytes, e.prepareBytes, e.pending, e.shownBatches, e.renderPrograms, e.renderFirstUses, e.renderBlocks, e.renderBytes, e.renderOtherBytes]) }));
   expect(errors).toEqual([]);
   expect(r.error).toBe(0);
   const [first] = r.log;
   // The frame that receives the batches draws none of them: their programs are compiling.
   expect(first.programs).toBeGreaterThan(0);
   expect(first.shownBatches).toBe(0);
-  // No frame compiles a program in the render; none uploads a buffer or texture there but the
-  // instance rows of shown batches that grew with the edits (a few hundred bytes).
-  expect(r.log.map((e) => e.renderPrograms)).toEqual(r.log.map(() => 0));
-  const start = r.log.slice(0, r.editFrom);
-  expect(start.map((e) => e.renderBytes)).toEqual(start.map(() => 0));
-  expect(r.log.slice(r.editFrom).every((e) => e.renderBytes < 1024)).toBe(true);
+  // No render compiles a program, uses one for the first time or looks up its uniform blocks
+  // (what waits for a link, #564), or uploads a buffer, a row or a texture of the world.
+  const zeros = r.log.map(() => 0);
+  expect(r.log.map((e) => e.renderPrograms)).toEqual(zeros);
+  expect(r.log.map((e) => e.renderFirstUses)).toEqual(zeros);
+  expect(r.log.map((e) => e.renderBlocks)).toEqual(zeros);
+  expect(r.log.map((e) => e.renderBytes)).toEqual(zeros);
   // Uploads spread over frames within the budget.
+  const start = r.log.slice(0, r.editFrom);
   const uploading = start.filter((e) => e.uploadBytes > 0);
   expect(uploading.length).toBeGreaterThan(1);
   expect(r.log.every((e) => e.uploadBytes <= BUDGET)).toBe(true);
@@ -213,4 +310,22 @@ test.skipIf(!browser)('held batches draw once compiled and uploaded within the b
   // The batch whose material was set again never left the frame, and draws the new one.
   expect(r.drawnDuringEdit.every(Boolean)).toBe(true);
   expect(r.swapped).toBe(true);
+  // Two shown batches grew (#564): into buffers a quarter larger than their 150 rows, each
+  // replaced whole in a prepare within the budget; the second did not fit beside the first, so it
+  // drew its old buffers and count a frame longer.
+  expect(r.capacities).toEqual([187, 187]);
+  expect(r.replaced).toBe(true);
+  expect(r.growFirst.uploadBytes).toBe(187 * ROW_BYTES);
+  expect(r.growFirst.prepareBytes).toBe(187 * ROW_BYTES);
+  expect(r.countsAfterFirst[0]).toBe(150);
+  expect(r.countsAfterFirst[1]).toBeLessThan(150);
+  expect(r.pendingAfterFirst).toBe(1);
+  expect(r.changedByGrow).toBeGreaterThan(100);
+  expect(r.growVsAtOnce).toBe(0);
+  // Three far-apart rows moved: three runs of one row went up, in the prepare, and nothing else.
+  expect(r.scatterFirst.uploadBytes).toBe(3 * ROW_BYTES);
+  expect(r.scatterFirst.prepareBytes).toBe(3 * ROW_BYTES);
+  expect(r.scatterFirst.pending).toBe(0);
+  expect(r.changedByScatter).toBeGreaterThan(0);
+  expect(r.scatterVsAtOnce).toBe(0);
 }, 180_000);
