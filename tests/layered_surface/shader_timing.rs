@@ -1,8 +1,11 @@
+use super::hex::{hexed, noise};
 use super::*;
 
 /// Resident 768px plane, every layer covering half of what is below it: the base layer alone,
 /// four layers (distinct, and with the last the same as the second), and eight over both mask
-/// streams (#549). Each layer reads its colour and the shared normal map.
+/// streams (#549). Each layer reads its colour and the shared normal map. Four layers hex tiled
+/// (#550), of these solid layers and of a ground library the size of worldgen's (1024² colour
+/// and 512² normal noise per layer, mipmapped), each without and with hex tiling.
 #[test]
 #[ignore = "hardware GPU timing; run under scripts/gpu-timing.sh"]
 fn time_layered_shader_frames() {
@@ -48,6 +51,28 @@ fn time_layered_shader_frames() {
     let mut shared = four;
     shared.overlays[2].as_mut().unwrap().layer = layer(1);
     let eight = with(7);
+    let hex_all = |mut s: LayeredSurface| {
+        s.base = hexed(s.base, HexTiling::default());
+        for o in s.overlays.iter_mut().flatten() {
+            o.layer = hexed(o.layer, HexTiling::default());
+        }
+        s
+    };
+    let ground_library = LayerLibrary {
+        colors: world.add_texture_array(&[0, 1, 2, 3].map(|k| noise(1024, 10 + k, false))),
+        normals: Some(world.add_texture_array(&[0, 1, 2, 3].map(|k| noise(512, 20 + k, true)))),
+    };
+    let ground_layer = |k| SurfaceLayer {
+        normal: Some(k),
+        ..SurfaceLayer::new(k, 1.0)
+    };
+    let mut ground = LayeredSurface::new(ground_library, ground_layer(0));
+    for (k, &channel) in channels[..3].iter().enumerate() {
+        ground = ground.with(Overlay {
+            layer: ground_layer(k as u32 + 1),
+            cover: Cover::mask(channel),
+        });
+    }
     for axes in [1, 3] {
         let mut mesh = plane([128; 4]);
         mesh.normals.fill(if axes == 1 {
@@ -64,6 +89,9 @@ fn time_layered_shader_frames() {
             ("four-shared", shared, plain),
             ("four-second-stream", four, masked),
             ("eight", eight, masked),
+            ("four-hex", hex_all(four), plain),
+            ("ground-four", ground, plain),
+            ("ground-four-hex", hex_all(ground), plain),
         ] {
             let material = world.add_material(&StandardMaterial {
                 layered: Some(surface),

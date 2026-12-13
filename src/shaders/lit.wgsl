@@ -260,6 +260,12 @@ struct Material {
     layered_aspect: array<vec4<f32>, 7>,
     layered_cavity: vec4<f32>,
     layered_projection: vec4<f32>,
+    // The layers' hex tiling (#550, `layer_hex`): x layer k's `LAYERED_HEX` bit and its height
+    // weight's, y its rotation (2 bits each); per layer its lattice scale, exponent, contrast and
+    // skip; its seed.
+    layered_hex_mode: vec4<u32>,
+    layered_hex: array<vec4<f32>, 8>,
+    layered_seed: array<vec4<u32>, 2>,
 }
 
 const MATERIAL_BASE_COLOR_TEXTURE: u32 = 1u;
@@ -1622,6 +1628,47 @@ fn sampling_fetch(
     return w;
 }
 
+// A copy's turn (cos, sin) by the hash `h` (its z) under the rotation mode (0 free, 1 flip, 2
+// none).
+fn hex_turn(h: f32, rotation: u32) -> vec2<f32> {
+    var angle = h * 6.2831853;
+    if (rotation == 1u) {
+        angle = select(0.0, 3.14159265, h >= 0.5);
+    } else if (rotation == 2u) {
+        angle = 0.0;
+    }
+    return vec2(cos(angle), sin(angle));
+}
+
+// The triangle lattice cell `uv` (in repeats) falls in under a lattice of `scale` repeats
+// (`material::sampling::{tri_grid, hex_weights}`): its three vertices and each one's share,
+// `gain3(barycentric, contrast)^exponent` normalised, those under `skip` zero. Shared by sampled
+// materials (#263) and hex-tiled layers (#550).
+struct HexCell {
+    share: vec3<f32>,
+    a: vec2<i32>,
+    b: vec2<i32>,
+    c: vec2<i32>,
+}
+
+fn hex_cell(uv: vec2<f32>, scale: f32, exponent: f32, contrast: f32, skip: f32) -> HexCell {
+    let lattice = uv / scale * 3.4641016;
+    let sk = vec2(lattice.x - 0.57735027 * lattice.y, 1.15470054 * lattice.y);
+    let b = vec2<i32>(floor(sk));
+    let f = fract(sk);
+    let z = 1.0 - f.x - f.y;
+    let upper = z <= 0.0;
+    let bary = select(vec3(z, f.y, f.x), vec3(-z, 1.0 - f.y, 1.0 - f.x), upper);
+    var share = pow(sampling_gain3(bary, contrast), vec3(exponent));
+    share /= share.x + share.y + share.z;
+    var cell: HexCell;
+    cell.share = select(vec3(0.0), share, share >= vec3(skip));
+    cell.a = select(b, b + vec2(1, 1), upper);
+    cell.b = select(b + vec2(0, 1), b + vec2(1, 0), upper);
+    cell.c = select(b + vec2(1, 0), b + vec2(0, 1), upper);
+    return cell;
+}
+
 // One copy of hex tiling: the cell vertex's offset and rotation, hashed.
 fn sampling_hex_fetch(
     acc: ptr<function, SampledMaps>,
@@ -1634,17 +1681,9 @@ fn sampling_hex_fetch(
     base_only: bool,
 ) -> f32 {
     let h = sampling_hash3(cell, salt);
-    let rotation = (material.sampling_mode.x >> 5u) & 3u;
-    var angle = h.z * 6.2831853;
-    if (rotation == 1u) {
-        angle = select(0.0, 3.14159265, h.z >= 0.5);
-    } else if (rotation == 2u) {
-        angle = 0.0;
-    }
-    let c = cos(angle);
-    let s = sin(angle);
-    let r = mat2x2<f32>(c, s, -s, c);
-    return sampling_fetch(acc, r * uv + h.xy, r * dx, r * dy, vec2(c, s), share, base_only);
+    let turn = hex_turn(h.z, (material.sampling_mode.x >> 5u) & 3u);
+    let r = mat2x2<f32>(turn.x, turn.y, -turn.y, turn.x);
+    return sampling_fetch(acc, r * uv + h.xy, r * dx, r * dy, turn, share, base_only);
 }
 
 // One projection's reads: one copy, or hex tiling's copies of the three vertices of the
@@ -1663,28 +1702,16 @@ fn sampling_projection(
         total = sampling_fetch(&acc, uv, dx, dy, vec2(1.0, 0.0), 1.0, base_only);
     } else {
         let params = material.sampling[0];
-        let lattice = uv / params.y * 3.4641016;
-        let sk = vec2(lattice.x - 0.57735027 * lattice.y, 1.15470054 * lattice.y);
-        let b = vec2<i32>(floor(sk));
-        let f = fract(sk);
-        let z = 1.0 - f.x - f.y;
-        let upper = z <= 0.0;
-        let bary = select(vec3(z, f.y, f.x), vec3(-z, 1.0 - f.y, 1.0 - f.x), upper);
-        var share = pow(sampling_gain3(bary, params.w), vec3(params.z));
-        share /= share.x + share.y + share.z;
-        share = select(vec3(0.0), share, share >= vec3(material.sampling[1].x));
+        let cell = hex_cell(uv, params.y, params.z, params.w, material.sampling[1].x);
         let salt = material.sampling_mode.y + p * 0x9e3779b9u;
-        if (share.x > 0.0) {
-            total += sampling_hex_fetch(
-                &acc, uv, dx, dy, select(b, b + vec2(1, 1), upper), salt, share.x, base_only);
+        if (cell.share.x > 0.0) {
+            total += sampling_hex_fetch(&acc, uv, dx, dy, cell.a, salt, cell.share.x, base_only);
         }
-        if (share.y > 0.0) {
-            total += sampling_hex_fetch(
-                &acc, uv, dx, dy, select(b + vec2(0, 1), b + vec2(1, 0), upper), salt, share.y, base_only);
+        if (cell.share.y > 0.0) {
+            total += sampling_hex_fetch(&acc, uv, dx, dy, cell.b, salt, cell.share.y, base_only);
         }
-        if (share.z > 0.0) {
-            total += sampling_hex_fetch(
-                &acc, uv, dx, dy, select(b + vec2(1, 0), b + vec2(0, 1), upper), salt, share.z, base_only);
+        if (cell.share.z > 0.0) {
+            total += sampling_hex_fetch(&acc, uv, dx, dy, cell.c, salt, cell.share.z, base_only);
         }
     }
     let k = 1.0 / max(total, 1e-20);
@@ -1834,7 +1861,8 @@ fn sample_material_sampled(in: VertexOut) -> MaterialSample {
 // The layers' colours and normal maps are layers of two 2D texture arrays, the library, in the
 // emissive's and the depth map's slots (`world::ARRAY_SLOTS`), a second mask texture in the
 // occlusion's; the detail normal and the surface mask keep theirs. None of the texture flags is
-// set, so no other path reads them.
+// set, so no other path reads them. A layer may be hex tiled (#550, `layer_hex`): #263's lattice
+// and hash in the layer's projection space.
 const MATERIAL_LAYERED: u32 = 2147483648u;
 // `layered_mode.x` (`layered::bits`).
 const LAYERED_WORLD: u32 = 1u;
@@ -1848,6 +1876,9 @@ const LAYERED_OVERLAY_SHIFT: u32 = 16u;
 const LAYERED_SLOPE: u32 = 1u;
 const LAYERED_ASPECT: u32 = 256u;
 const LAYERED_THRESHOLD: u32 = 65536u;
+// `layered_hex_mode.x` (#550): layer k hex tiled, and weighted by its colour's alpha as height.
+const LAYERED_HEX: u32 = 1u;
+const LAYERED_HEIGHT_ALPHA: u32 = 256u;
 // Layers with a smaller share are not read.
 const LAYER_SKIP: f32 = 0.002;
 // `layered_mode.w` when every layer is read as itself: k in the 3 bits of each layer k
@@ -1967,10 +1998,17 @@ fn add_layer(sum: ptr<function, LayerSum>, k: u32, share: f32, lf: LayerFrame) {
     let layer = material.layered_layers[k];
     // Its colour's and its normal map's array layers.
     let index = material.layered_index[k / 4u][k % 4u];
-    (*sum).color += share * layer_color(emissive_texture, emissive_sampler, lf, index & 65535u, layer.x);
-    (*sum).normal += share * layer_normal(
-        depth_map_texture, depth_map_sampler, lf, index >> 16u, layer.x, layer.z,
-        (material.layered_mode.x & (LAYERED_NORMAL << k)) != 0u);
+    if ((material.layered_hex_mode.x & (LAYERED_HEX << k)) != 0u) {
+        let read = layer_hex(
+            lf, k, index, layer.x, layer.z, (material.layered_mode.x & (LAYERED_NORMAL << k)) != 0u);
+        (*sum).color += share * read.color;
+        (*sum).normal += share * read.normal;
+    } else {
+        (*sum).color += share * layer_color(emissive_texture, emissive_sampler, lf, index & 65535u, layer.x);
+        (*sum).normal += share * layer_normal(
+            depth_map_texture, depth_map_sampler, lf, index >> 16u, layer.x, layer.z,
+            (material.layered_mode.x & (LAYERED_NORMAL << k)) != 0u);
+    }
     (*sum).used += share;
 }
 
@@ -2074,6 +2112,91 @@ fn layer_normal(
         acc += w * vec4(strength * (n.x * f.u[p] - n.y * f.v[p]), n.z);
     }
     return acc;
+}
+
+// A hex-tiled layer's colour and normal map (#550), what `layer_color` and `layer_normal` give a
+// plain one.
+struct LayerRead {
+    color: vec3<f32>,
+    normal: vec4<f32>,
+}
+
+// One copy of hex tiling in a layer's projection (`sampling_hex_fetch`): its colour and its
+// normal map's normal at the cell vertex's hashed offset and rotation (the derivatives turned
+// with it, the normal turned back), weighted by `share` and its luminance or height, added to
+// `color` and `normal`; returns the weight it took.
+fn layer_hex_copy(
+    color: ptr<function, vec3<f32>>,
+    normal: ptr<function, vec3<f32>>,
+    k: u32,
+    index: u32,
+    mapped: bool,
+    uv: vec2<f32>,
+    dx: vec2<f32>,
+    dy: vec2<f32>,
+    cell: vec2<i32>,
+    salt: u32,
+    share: f32,
+) -> f32 {
+    let mode = material.layered_hex_mode;
+    let h = sampling_hash3(cell, salt);
+    let turn = hex_turn(h.z, (mode.y >> (2u * k)) & 3u);
+    let r = mat2x2<f32>(turn.x, turn.y, -turn.y, turn.x);
+    let at = r * uv + h.xy;
+    let c = textureSampleGrad(emissive_texture, emissive_sampler, at, index & 65535u, r * dx, r * dy);
+    // Height in alpha is asset-tooling's encoding: alpha = 0.5 + 0.5 h.
+    let height = (mode.x & (LAYERED_HEIGHT_ALPHA << k)) != 0u;
+    let detail = select(dot(c.rgb, vec3(0.299, 0.587, 0.114)), saturate(2.0 * c.a - 1.0), height);
+    let w = share * (0.4 + 0.6 * detail);
+    *color += w * c.rgb;
+    if (mapped) {
+        let t = textureSampleGrad(
+            depth_map_texture, depth_map_sampler, at, index >> 16u, r * dx, r * dy).rgb * 2.0 - 1.0;
+        *normal += w * vec3(turn.x * t.x + turn.y * t.y, -turn.y * t.x + turn.x * t.y, t.z);
+    }
+    return w;
+}
+
+// Layer `k` hex tiled (#550): each projection reads the copies of the three vertices of the
+// triangle lattice cell its (u, v) falls in (`hex_cell`, those whose share is kept), hashed by
+// the cell in the layer's projection space and its seed, so a world-projected layer is
+// continuous across instances and chunks. Each projection's copies are blended to sum to 1, then
+// the projections by their weights, as `layer_color` and `layer_normal` blend them.
+fn layer_hex(f: LayerFrame, k: u32, index: u32, per_metre: f32, strength: f32, mapped: bool) -> LayerRead {
+    var read = LayerRead(vec3(0.0), vec4(0.0));
+    let hex = material.layered_hex[k];
+    let seed = material.layered_seed[k / 4u][k % 4u];
+    for (var p = 0u; p < 3u; p++) {
+        let weight = f.weights[p];
+        if (weight <= 0.0) {
+            continue;
+        }
+        let uv = sampling_project(f.p, p) * per_metre;
+        let dx = sampling_project(f.dx, p) * per_metre;
+        let dy = sampling_project(f.dy, p) * per_metre;
+        let cell = hex_cell(uv, hex.x, hex.y, hex.z, hex.w);
+        let salt = seed + p * 0x9e3779b9u;
+        var color = vec3(0.0);
+        var n = vec3(0.0);
+        var total = 0.0;
+        if (cell.share.x > 0.0) {
+            total += layer_hex_copy(&color, &n, k, index, mapped, uv, dx, dy, cell.a, salt, cell.share.x);
+        }
+        if (cell.share.y > 0.0) {
+            total += layer_hex_copy(&color, &n, k, index, mapped, uv, dx, dy, cell.b, salt, cell.share.y);
+        }
+        if (cell.share.z > 0.0) {
+            total += layer_hex_copy(&color, &n, k, index, mapped, uv, dx, dy, cell.c, salt, cell.share.z);
+        }
+        let to_one = weight / max(total, 1e-20);
+        read.color += to_one * color;
+        n *= to_one;
+        read.normal += vec4(strength * (n.x * f.u[p] - n.y * f.v[p]), n.z);
+    }
+    if (!mapped) {
+        read.normal = vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    return read;
 }
 
 // The masks at the fragment: the mesh's `_SURFACE_MASK` and `_SURFACE_MASK_1`, or the surface mask

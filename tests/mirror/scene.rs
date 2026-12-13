@@ -13,7 +13,10 @@ use render_engine::{
     grass::{GrassSpecies, GrassTile, GrassView, ScatterLevel, ScatterSpecies, TileSplit},
     height_fog::{HeightFog, MistShape, MistVolume},
     layered::{Cover, LayerChannel, LayerLibrary, LayeredSurface, Overlay, SurfaceLayer},
-    material::{AlphaMode, StandardMaterial, TextureData, WaterEffects, WaterMaterial},
+    material::{
+        AlphaMode, HexTiling, StandardMaterial, Stochastic, TextureData, WaterEffects,
+        WaterMaterial,
+    },
     mesh::{MeshData, Shape},
     renderer::ViewSettings,
     scene::{
@@ -199,8 +202,8 @@ pub fn build(world: &mut World) -> Built {
         ..StandardMaterial::default()
     });
     let water = world.add_water_material(&WaterMaterial::default());
-    // A layered patch (#549): two colour layers in a texture array, the second over the first
-    // where the second mask stream's red is high.
+    // A layered patch (#549): two colour layers in a texture array, the second, hex tiled (#550),
+    // over the first where the second mask stream's red is high.
     let colors = world.add_texture_array(&[
         texture(16, true, |x, y| {
             [120 + (x * 4) as u8, 100, 70 + (y * 4) as u8, 255]
@@ -219,7 +222,13 @@ pub fn build(world: &mut World) -> Built {
         layered: Some(LayeredSurface {
             overlays: [
                 Some(Overlay {
-                    layer: SurfaceLayer::new(1, 1.0),
+                    layer: SurfaceLayer {
+                        stochastic: Stochastic::Hex(HexTiling {
+                            seed: 3,
+                            ..HexTiling::default()
+                        }),
+                        ..SurfaceLayer::new(1, 1.0)
+                    },
                     cover: Cover::mask(LayerChannel::R1),
                 }),
                 None,

@@ -31,6 +31,13 @@ fn kernel(cases: &[Case]) -> String {
         "fn sampling_project(",
         "fn sampling_axes(",
         "fn surface_tangent(",
+        // Hex-tiled layers (#550).
+        "fn pcg3d(",
+        "fn sampling_hash3(",
+        "fn sampling_gain3(",
+        "fn hex_turn(",
+        "struct HexCell {",
+        "fn hex_cell(",
     ] {
         writeln!(shader, "{}", definition(start)).unwrap();
     }

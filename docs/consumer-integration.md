@@ -1612,7 +1612,7 @@ uses it beside the world (an emitter's, until emitters are mirrored).
 | `set_coarser_level` | Kept; the water reflections that follow it are WebGPU only (below) |
 | `add_texture`, `remove_texture`, `write_texture`, `set_texture_anisotropy` | `textureFromData` (RGBA8, sRGB or linear) or a BC7 `CompressedTexture` (`EXT_texture_compression_bptc`); anything else is refused |
 | `add_texture_array` (a layered surface's `LayerLibrary`, #549) | A `DataArrayTexture` of its layers (RGBA8), crossing at level 0: WebGL 2 builds its mips, as `layerArray` does, so they are box-filtered rather than the consumer's |
-| `add_material`, `set_material`, `remove_material` | `LitMaterial` with every `StandardMaterial` field (textures and UV channels, normal map space, baked occlusion, parallax and its depth offset, alpha modes and `blend_shadow_alpha_cutoff`, double-sided back faces, unlit, wear, sampling, specular AA, wind, translucency, card fade, detail normal, moss, wetness, foliage volume, impostor, layered surface with its library arrays and second mask) |
+| `add_material`, `set_material`, `remove_material` | `LitMaterial` with every `StandardMaterial` field (textures and UV channels, normal map space, baked occlusion, parallax and its depth offset, alpha modes and `blend_shadow_alpha_cutoff`, double-sided back faces, unlit, wear, sampling, specular AA, wind, translucency, card fade, detail normal, moss, wetness, foliage volume, impostor, layered surface with its library arrays, second mask and hex-tiled layers) |
 | `add_water_material`, `set_water_material` | `WaterMaterial`; casts no shadow |
 | `add_skin`, `set_skin`, `remove_skin` | A `Skeleton` per skin whose palette is the engine's |
 | `add_instance`, `set_instance`, `remove_instance`, listed instances | Batches as above: transform, tint, fade, shadow casting and proxies |
@@ -2888,6 +2888,26 @@ frame or the world, then cavity darkening. `LayeredSurface::shares` is the CPU r
   the first's): `MeshData::surface_mask` (sharing the wind weights' bytes: a mesh has one or the
   other) and `MeshData::surface_mask_1` (a stream of its own, only in meshes that set it; zero
   without), or the material's `surface_mask_texture` and `LayerMasks::Texture { second }`.
+- **Hex tiling per layer** (#550). `SurfaceLayer::stochastic: Stochastic::Hex(HexTiling { .. })`
+  breaks a layer's repeat with #263's hex tiling: each projection reads three randomly offset and
+  rotated copies of the layer's colour and normal map, hashed in the layer's projection space, so
+  a `LayerProjection::World` layer stays continuous across instances and terrain chunks. Give it
+  to stochastic layers (grass, forest litter, gravel, rock, sand) and keep `Stochastic::None` for
+  structured ones (cobbles, planks); give layers distinct `HexTiling::seed`s, since layers with
+  the same seed and tile share the lattice. `HexWeight::HeightAlpha` reads the height from the
+  colour array's alpha. Layers without it draw exactly as before.
+
+```rust
+// Ground such as worldgen's (grass, forest litter, gravel, rock): stochastic layers, hex tiled.
+let hex = |seed| Stochastic::Hex(HexTiling { seed, ..HexTiling::default() });
+let grass = SurfaceLayer { normal: Some(0), stochastic: hex(1), ..SurfaceLayer::new(0, 2.0) };
+let litter = SurfaceLayer { normal: Some(1), stochastic: hex(2), ..SurfaceLayer::new(1, 2.0) };
+let ground = LayeredSurface {
+    projection: LayerProjection::World,              // continuous across terrain chunks
+    ..LayeredSurface::new(library, grass)
+}
+.with(Overlay { layer: litter, cover: Cover::mask(Channel::R) });
+```
 
 Without a layered surface, frames are byte-identical. The kit reader does the rest:
 
@@ -2900,11 +2920,12 @@ for level in &mut rock.levels {
 ```
 
 three-lighting: `LitMaterial({ layered })` with `sampler2DArray` libraries (`layerArray`), the
-geometry's `_surface_mask` and `_surface_mask_1`, and `surfaceBlock`, `kitLayerLibrary`,
+geometry's `_surface_mask` and `_surface_mask_1`, a layer's `hex: { .. }` (#550, the fields of a
+sampling's `hex`; a mirrored World carries it), and `surfaceBlock`, `kitLayerLibrary`,
 `kitLayeredSurface` in `kits`. The limits (array sizes and formats, eight layers, the mask
 streams), the blend, the slots, the evidence at the Greyhaven game camera against the baked kit
-and its cost (about +0.3 ms on a frame of 258 rocks; four against eight layers) are in
-[layered rock and ground](layered-materials.md).
+and its cost (about +0.3 ms on a frame of 258 rocks; four against eight layers; hex tiling off
+and on) are in [layered rock and ground](layered-materials.md).
 
 ## Cloud shadows (#374)
 
