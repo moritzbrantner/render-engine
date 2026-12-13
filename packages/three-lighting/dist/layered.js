@@ -9,6 +9,7 @@
 // (`_surface_mask`, `_surface_mask_1`) or two mask textures. `layerShares` is the CPU reference of
 // the weights, checked against render-engine's (`tests/fixtures/layered/shares.json`).
 import { DataArrayTexture, LinearFilter, LinearMipmapLinearFilter, NoColorSpace, RepeatWrapping, RGBAFormat, SRGBColorSpace, UnsignedByteType, Vector4 } from 'three';
+import { HEX_DEFAULTS, HEX_ROTATIONS } from './sampling.js';
 /** The most layers a surface blends: a base and `MAX_OVERLAYS` overlays (render-engine `MAX_LAYERS`). */
 export const MAX_LAYERS = 8;
 /** The most overlays over the base. */
@@ -72,13 +73,28 @@ export function layerShares(surface, mask, normal) {
 export function layeredColor(s, colors, cavityColor) {
     return [0, 1, 2].map((c) => s.shares.reduce((sum, share, k) => sum + share * (colors[k]?.[c] ?? 0), 0) * (1 + (cavityColor[c] - 1) * s.cavity));
 }
+/** A layer's hex tiling with its defaults filled in and checked (null without). */
+function layerHex(layer) {
+    if (!layer.hex)
+        return null;
+    const hex = { ...HEX_DEFAULTS, ...layer.hex };
+    if (hex.weight === 'height')
+        hex.weight = 'heightAlpha';
+    if (!(hex.rotation in HEX_ROTATIONS))
+        throw new Error(`unknown hex rotation ${hex.rotation}`);
+    if (!['luminance', 'heightAlpha'].includes(hex.weight))
+        throw new Error(`unknown hex weight ${hex.weight}`);
+    return hex;
+}
 /** Whether two layers are the same (render-engine `SurfaceLayer`'s equality, after defaults). */
 function sameLayer(a, b) {
+    const [ha, hb] = [layerHex(a), layerHex(b)];
     return (a.color === b.color &&
         (a.normal ?? null) === (b.normal ?? null) &&
         a.metresPerTile === b.metresPerTile &&
         (a.perceptualRoughness ?? 0.95) === (b.perceptualRoughness ?? 0.95) &&
-        (a.normalStrength ?? 1) === (b.normalStrength ?? 1));
+        (a.normalStrength ?? 1) === (b.normalStrength ?? 1) &&
+        (ha === null || hb === null ? ha === hb : Object.keys(HEX_DEFAULTS).every((key) => ha[key] === hb[key])));
 }
 // render-engine `layered::bits`: in `layeredMode.x` …
 const WORLD = 1;
@@ -93,6 +109,9 @@ const SLOPE = 1;
 const ASPECT = 1 << 8;
 const THRESHOLD = 1 << 16;
 const CAVITY_CHANNEL_SHIFT = 28;
+// … in `layeredHexMode.x` (#550): layer k hex tiled, and weighted by its colour's alpha as height.
+const HEX = 1;
+const HEIGHT_ALPHA = 1 << 8;
 /** The layers an array texture holds, where three knows it (`image.depth`). */
 function layerCount(t) {
     const depth = t.image?.depth;
@@ -161,6 +180,10 @@ export function resolveLayered(surface, surfaceMaskTexture = null) {
     }
     const perLayer = layers.map(() => new Vector4());
     const index = new Uint32Array(MAX_LAYERS);
+    // Hex tiling (#550): the bits, per layer its lattice scale, exponent, contrast and skip, and its seed.
+    const hexMode = [0, 0, 0, 0];
+    const hexParams = layers.map(() => new Vector4(0, 0, 0, 0));
+    const seeds = new Uint32Array(MAX_LAYERS);
     layers.forEach((layer, k) => {
         if (!layer)
             return;
@@ -173,7 +196,25 @@ export function resolveLayered(surface, surfaceMaskTexture = null) {
             mode |= NORMAL << k;
         perLayer[k].set(1 / Math.max(layer.metresPerTile, 1e-4), clamp(layer.perceptualRoughness ?? 0.95, 0, 1), s, 0);
         index[k] = (layer.color | ((normal ?? 0) << 16)) >>> 0;
+        const hex = layerHex(layer);
+        if (hex) {
+            hexMode[0] |= HEX << k;
+            if (hex.weight === 'heightAlpha')
+                hexMode[0] |= HEIGHT_ALPHA << k;
+            hexMode[1] |= HEX_ROTATIONS[hex.rotation] << (2 * k);
+            hexParams[k].set(Math.max(hex.scale, 1e-3), clamp(hex.exponent, 1, 64), clamp(hex.contrast, 0.01, 0.99), clamp(hex.skipBelow, 0, 0.3));
+            seeds[k] = hex.seed >>> 0;
+        }
     });
+    if (hexMode[0] !== 0) {
+        // Only surfaces with a hex-tiled layer declare its uniforms and the hash.
+        defines.LIT_LAYERED_HEX = '';
+        Object.assign(uniforms, {
+            layeredHexMode: { value: hexMode.map((v) => v >>> 0) },
+            layeredHex: { value: hexParams },
+            layeredSeed: { value: seeds },
+        });
+    }
     const cover = overlays.map(() => new Vector4());
     const coverTerms = overlays.map(() => new Vector4());
     const aspect = overlays.map(() => new Vector4());
@@ -354,6 +395,13 @@ uniform vec4 layeredTerms[7];
 uniform vec4 layeredAspect[7];
 uniform vec4 layeredCavity;
 uniform vec4 layeredProjection;
+#ifdef LIT_LAYERED_HEX
+// The layers' hex tiling (#550): x layer k's hex bit and its height weight's (bit 8 + k), y its
+// rotation (2 bits each); per layer its lattice scale, exponent, contrast and skip; its seed.
+uniform highp uvec4 layeredHexMode;
+uniform vec4 layeredHex[8];
+uniform highp uvec4 layeredSeed[2];
+#endif
 in vec4 vSurfaceMask;
 #ifdef LIT_LAYERED_SECOND_MASK
 in vec4 vSurfaceMask1;
@@ -459,6 +507,60 @@ vec4 layerNormal(LayerFrame f, uint layer, float perMetre, float strength) {
 }
 #endif
 
+#ifdef LIT_LAYERED_HEX
+// One copy of hex tiling in a layer's projection (render-engine layer_hex_copy): its colour and
+// normal map's normal at the cell vertex's hashed offset and rotation (the derivatives turned with
+// it, the normal turned back), weighted by 'share' and its luminance or height; returns the weight.
+float layerHexCopy(inout vec3 color, inout vec3 normal, int k, uint index, bool mapped, vec2 uv, vec2 dx, vec2 dy, ivec2 cell, uint salt, float share) {
+    vec3 h = samplingHash3(cell, salt);
+    vec2 turn = hexTurn(h.z, (layeredHexMode.y >> (2u * uint(k))) & 3u);
+    mat2 r = mat2(turn.x, turn.y, -turn.y, turn.x);
+    vec2 at = r * uv + h.xy;
+    vec4 c = textureGrad(layerColors, vec3(at, float(index & 65535u)), r * dx, r * dy);
+    // Height in alpha is asset-tooling's encoding: alpha = 0.5 + 0.5 h.
+    bool height = (layeredHexMode.x & (${HEIGHT_ALPHA}u << uint(k))) != 0u;
+    float w = share * (0.4 + 0.6 * (height ? clamp(2.0 * c.a - 1.0, 0.0, 1.0) : dot(c.rgb, vec3(0.299, 0.587, 0.114))));
+    color += w * c.rgb;
+#ifdef LIT_LAYERED_NORMALS
+    if (mapped) {
+        vec3 t = textureGrad(layerNormals, vec3(at, float(index >> 16u)), r * dx, r * dy).rgb * 2.0 - 1.0;
+        normal += w * vec3(turn.x * t.x + turn.y * t.y, -turn.y * t.x + turn.x * t.y, t.z);
+    }
+#endif
+    return w;
+}
+
+// Layer k hex tiled (render-engine layer_hex): each projection's copies of its lattice cell's
+// vertices, hashed by the cell in the layer's projection space and its seed, blended to sum to 1;
+// the projections by their weights. Its colour, and its normal as layerNormal gives it.
+void layerHex(LayerFrame f, int k, uint index, float perMetre, float strength, bool mapped, out vec3 color, out vec4 normal) {
+    color = vec3(0.0);
+    normal = vec4(0.0);
+    vec4 hex = layeredHex[k];
+    uint seed = layeredSeed[k / 4][k % 4];
+    for (int p = 0; p < 3; p++) {
+        float weight = f.weights[p];
+        if (weight <= 0.0) continue;
+        vec2 uv = layerProject(f.p, p) * perMetre;
+        vec2 dx = layerProject(f.dx, p) * perMetre;
+        vec2 dy = layerProject(f.dy, p) * perMetre;
+        HexCell cell = hexCell(uv, hex.x, hex.y, hex.z, hex.w);
+        uint salt = seed + uint(p) * 0x9e3779b9u;
+        vec3 c = vec3(0.0);
+        vec3 n = vec3(0.0);
+        float total = 0.0;
+        if (cell.share.x > 0.0) total += layerHexCopy(c, n, k, index, mapped, uv, dx, dy, cell.a, salt, cell.share.x);
+        if (cell.share.y > 0.0) total += layerHexCopy(c, n, k, index, mapped, uv, dx, dy, cell.b, salt, cell.share.y);
+        if (cell.share.z > 0.0) total += layerHexCopy(c, n, k, index, mapped, uv, dx, dy, cell.c, salt, cell.share.z);
+        float toOne = weight / max(total, 1e-20);
+        color += toOne * c;
+        n *= toOne;
+        normal += vec4(strength * (n.x * f.u[p] - n.y * f.v[p]), n.z);
+    }
+    if (!mapped) normal = vec4(0.0, 0.0, 0.0, 1.0);
+}
+#endif
+
 MaterialSample layeredSample() {
     vec3 n = vNormal * inversesqrt(max(dot(vNormal, vNormal), 1e-20));
     LayerFrame f = layerFrame(n);
@@ -505,6 +607,22 @@ MaterialSample layeredSample() {
         if (s <= LAYER_SKIP) continue;
         vec4 l = layeredLayers[k];
         uint index = layeredIndex[k / 4][k % 4];
+#ifdef LIT_LAYERED_HEX
+        if ((layeredHexMode.x & (${HEX}u << uint(k))) != 0u) {
+#ifdef LIT_LAYERED_NORMALS
+            bool mapped = (layeredMode.x & (${NORMAL}u << uint(k))) != 0u;
+#else
+            bool mapped = false;
+#endif
+            vec3 hexColor;
+            vec4 hexNormal;
+            layerHex(f, k, index, l.x, l.z, mapped, hexColor, hexNormal);
+            color += s * hexColor;
+            normal += s * hexNormal;
+            used += s;
+            continue;
+        }
+#endif
         color += s * layerColor(f, index & 65535u, l.x);
 #ifdef LIT_LAYERED_NORMALS
         if ((layeredMode.x & (${NORMAL}u << uint(k))) != 0u) normal += s * layerNormal(f, index >> 16u, l.x, l.z);

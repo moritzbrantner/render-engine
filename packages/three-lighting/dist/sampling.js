@@ -117,11 +117,8 @@ export function samplingValues(s) {
 // MaterialSample: `samplingTaps` and the readers `sampleMaterial` calls under LIT_SAMPLING, and
 // `samplingCoverage` for the shadow pass's cut-out.
 export const samplingShading = /* glsl */ `
-#ifdef LIT_SAMPLING
-uniform vec4 samplingParams[3];
-uniform uint samplingSeed;
-#define SAMPLING_MAX_TAPS 9
-
+#if defined(LIT_SAMPLING) || defined(LIT_LAYERED_HEX)
+// The hash and the hex lattice, shared with hex-tiled layers (render-engine#550, layered.ts).
 uvec3 pcg3d(uvec3 v) {
     v = v * 1664525u + 1013904223u;
     v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
@@ -133,6 +130,55 @@ vec3 samplingHash3(ivec2 c, uint salt) {
     uvec3 h = pcg3d(uvec3(uint(c.x), uint(c.y), salt));
     return vec3(h >> 8u) * (1.0 / 16777216.0);
 }
+
+vec3 samplingGain3(vec3 x, float contrast) {
+    float k = log(1.0 - contrast) / log(0.5);
+    vec3 s = 2.0 * step(vec3(0.5), x);
+    vec3 m = 2.0 * (1.0 - s);
+    vec3 r = 0.5 * s + 0.25 * m * pow(max(vec3(0.0), s + x * m), vec3(k));
+    return r / (r.x + r.y + r.z);
+}
+
+// A copy's turn (cos, sin) by the hash h under the rotation mode (0 free, 1 flip, 2 none;
+// render-engine hex_turn).
+vec2 hexTurn(float h, uint rotation) {
+    float angle = rotation == 0u ? h * 6.2831853 : rotation == 1u ? (h >= 0.5 ? 3.14159265 : 0.0) : 0.0;
+    return vec2(cos(angle), sin(angle));
+}
+
+// The triangle lattice cell uv (in repeats) falls in under a lattice of 'scale' repeats: its three
+// vertices and each one's share, those under 'skip' zero (render-engine hex_cell).
+struct HexCell {
+    vec3 share;
+    ivec2 a;
+    ivec2 b;
+    ivec2 c;
+};
+
+HexCell hexCell(vec2 uv, float scale, float exponent, float contrast, float skip) {
+    vec2 lattice = uv / scale * 3.4641016;
+    vec2 sk = vec2(lattice.x - 0.57735027 * lattice.y, 1.15470054 * lattice.y);
+    ivec2 b = ivec2(floor(sk));
+    vec2 f = fract(sk);
+    float z = 1.0 - f.x - f.y;
+    bool upper = z <= 0.0;
+    vec3 bary = upper ? vec3(-z, 1.0 - f.y, 1.0 - f.x) : vec3(z, f.y, f.x);
+    vec3 share = pow(samplingGain3(bary, contrast), vec3(exponent));
+    share /= share.x + share.y + share.z;
+    HexCell cell;
+    cell.share = mix(vec3(0.0), share, greaterThanEqual(share, vec3(skip)));
+    cell.a = upper ? b + ivec2(1, 1) : b;
+    cell.b = upper ? b + ivec2(1, 0) : b + ivec2(0, 1);
+    cell.c = upper ? b + ivec2(0, 1) : b + ivec2(1, 0);
+    return cell;
+}
+#endif
+
+#ifdef LIT_SAMPLING
+uniform vec4 samplingParams[3];
+uniform uint samplingSeed;
+#define SAMPLING_MAX_TAPS 9
+
 float samplingValueNoise(vec2 p, uint salt) {
     ivec2 i = ivec2(floor(p));
     vec2 f = fract(p);
@@ -177,14 +223,6 @@ vec2 samplingProject(vec3 p, int projection) {
 vec3 samplingAxisU(int projection) { return projection == 0 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0); }
 vec3 samplingAxisV(int projection) { return projection == 1 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, -1.0, 0.0); }
 
-vec3 samplingGain3(vec3 x, float contrast) {
-    float k = log(1.0 - contrast) / log(0.5);
-    vec3 s = 2.0 * step(vec3(0.5), x);
-    vec3 m = 2.0 * (1.0 - s);
-    vec3 r = 0.5 * s + 0.25 * m * pow(max(vec3(0.0), s + x * m), vec3(k));
-    return r / (r.x + r.y + r.z);
-}
-
 // One copy's reads, weighted by share and, under hex tiling, its luminance or height; returns the
 // weight it took. Its normal's xy is turned back by rot (cos, sin).
 float samplingFetch(inout SampledMaps acc, vec2 uv, vec2 dx, vec2 dy, vec2 rot, float share, bool baseOnly) {
@@ -224,16 +262,9 @@ float samplingFetch(inout SampledMaps acc, vec2 uv, vec2 dx, vec2 dy, vec2 rot, 
 #ifdef LIT_SAMPLING_HEX
 float samplingHexFetch(inout SampledMaps acc, vec2 uv, vec2 dx, vec2 dy, ivec2 cell, uint salt, float share, bool baseOnly) {
     vec3 h = samplingHash3(cell, salt);
-#if LIT_SAMPLING_ROTATION == 0
-    float angle = h.z * 6.2831853;
-#elif LIT_SAMPLING_ROTATION == 1
-    float angle = h.z >= 0.5 ? 3.14159265 : 0.0;
-#else
-    float angle = 0.0;
-#endif
-    float c = cos(angle), s = sin(angle);
-    mat2 r = mat2(c, s, -s, c);
-    return samplingFetch(acc, r * uv + h.xy, r * dx, r * dy, vec2(c, s), share, baseOnly);
+    vec2 turn = hexTurn(h.z, uint(LIT_SAMPLING_ROTATION));
+    mat2 r = mat2(turn.x, turn.y, -turn.y, turn.x);
+    return samplingFetch(acc, r * uv + h.xy, r * dx, r * dy, turn, share, baseOnly);
 }
 #endif
 
@@ -244,21 +275,12 @@ SampledMaps samplingProjection(vec2 uv, vec2 dx, vec2 dy, int projection, bool b
     float total = samplingFetch(acc, uv, dx, dy, vec2(1.0, 0.0), 1.0, baseOnly);
 #else
     vec4 p = samplingParams[0];
-    vec2 lattice = uv / p.y * 3.4641016;
-    vec2 sk = vec2(lattice.x - 0.57735027 * lattice.y, 1.15470054 * lattice.y);
-    ivec2 b = ivec2(floor(sk));
-    vec2 f = fract(sk);
-    float z = 1.0 - f.x - f.y;
-    bool upper = z <= 0.0;
-    vec3 bary = upper ? vec3(-z, 1.0 - f.y, 1.0 - f.x) : vec3(z, f.y, f.x);
-    vec3 share = pow(samplingGain3(bary, p.w), vec3(p.z));
-    share /= share.x + share.y + share.z;
-    share = mix(vec3(0.0), share, greaterThanEqual(share, vec3(samplingParams[1].x)));
+    HexCell cell = hexCell(uv, p.y, p.z, p.w, samplingParams[1].x);
     uint salt = samplingSeed + uint(projection) * 0x9e3779b9u;
     float total = 0.0;
-    if (share.x > 0.0) total += samplingHexFetch(acc, uv, dx, dy, upper ? b + ivec2(1, 1) : b, salt, share.x, baseOnly);
-    if (share.y > 0.0) total += samplingHexFetch(acc, uv, dx, dy, upper ? b + ivec2(1, 0) : b + ivec2(0, 1), salt, share.y, baseOnly);
-    if (share.z > 0.0) total += samplingHexFetch(acc, uv, dx, dy, upper ? b + ivec2(0, 1) : b + ivec2(1, 0), salt, share.z, baseOnly);
+    if (cell.share.x > 0.0) total += samplingHexFetch(acc, uv, dx, dy, cell.a, salt, cell.share.x, baseOnly);
+    if (cell.share.y > 0.0) total += samplingHexFetch(acc, uv, dx, dy, cell.b, salt, cell.share.y, baseOnly);
+    if (cell.share.z > 0.0) total += samplingHexFetch(acc, uv, dx, dy, cell.c, salt, cell.share.z, baseOnly);
 #endif
     float k = 1.0 / max(total, 1e-20);
     acc.base *= k;

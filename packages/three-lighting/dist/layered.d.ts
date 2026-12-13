@@ -1,5 +1,6 @@
 import { DataArrayTexture } from 'three';
 import type { Texture } from 'three';
+import type { HexTiling } from './sampling.js';
 /** The most layers a surface blends: a base and `MAX_OVERLAYS` overlays (render-engine `MAX_LAYERS`). */
 export declare const MAX_LAYERS = 8;
 /** The most overlays over the base. */
@@ -29,6 +30,13 @@ export interface SurfaceLayer {
     perceptualRoughness?: number;
     /** Scales the normal map's slopes (default 1). */
     normalStrength?: number;
+    /**
+     * Hex tiling (render-engine `SurfaceLayer::stochastic`, #550; each field defaults to
+     * `HEX_DEFAULTS`): each projection reads three randomly offset and rotated copies of the layer's
+     * colour and normal map, hashed in the layer's projection space. For stochastic layers (grass,
+     * gravel, rock, sand); none (the default) for structured ones (cobbles, planks).
+     */
+    hex?: HexTiling | null;
 }
 /** A mask value's cover: none below `start`, all from `start + width` (a smoothstep). */
 export interface Threshold {
