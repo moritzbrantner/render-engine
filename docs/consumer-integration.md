@@ -1557,16 +1557,17 @@ import { WorldMirror, sceneCamera, sceneLightingOptions } from '@moritzbrantner/
 
 const game = new Game(webgl2Capabilities(renderer.getContext())); // the wasm above
 
-const mirror = new WorldMirror();
+const mirror = new WorldMirror({ renderer }); // new batches held until compiled and uploaded (#558)
 scene.add(mirror.root); // the page's own three.js scene, beside anything else it draws
 let lighting = null;
 function frame() {
   mirror.apply(game.frame()); // resources, batches, rows, counts, grass, removals, the frame
   lighting ??= new Lighting(luts, sceneLightingOptions(mirror.scene)); // the profile's shadow map sizes
   sceneCamera(camera, mirror.scene, width / height); // or the page's own camera
-  mirror.prepare(lighting, camera, height); // the scene, its environment and the view settings onto Lighting; the grass for the camera
+  mirror.prepare(lighting, camera, height); // the scene, its environment and the view settings onto Lighting; the grass for the camera; held batches compiled, uploaded, shown
   lighting.render(renderer, scene, camera);
 }
+// A still waits for mirror.pending === 0, as it waits for Renderer::pipelines_compiling on WebGPU.
 ```
 
 `mirror.prepare` is this lane's `Renderer::prepare`: it sets `Lighting` to the frame's scene
@@ -1579,6 +1580,53 @@ sizes are constructor options: a page that changes profile makes a new `Lighting
 `sceneLightingOptions(mirror.scene)`. `World::mirror_changes` with `render_engine_web::mirror::scene`
 and `applyScene` remain for a page that sets `Lighting` itself (the showcase's WebGL 2 lane,
 `web/showcase/webgl2.js`, does; the oracle's three.js side too).
+
+**Batches drawn without stalls (#558).** three.js compiles a material's programs and uploads its
+geometry, instance buffers and textures on the first frame that draws them, so the frame a kit's
+batches arrive in stalls (worldgen: 6.0 s for about 55 programs). Given the renderer that draws
+`root` (`new WorldMirror({ renderer, uploadBudget })`), the mirror holds a new batch out of
+`root` and `prepare` works through what it holds, after setting the frame's lights:
+
+- **Programs.** For a batch drawing like none before it (its material and the defines' version,
+  instanced, single or skinned, its geometry's attributes, its shadow casting, cascades and
+  proxies' attributes), `prepare` calls `Lighting.prepare` on that batch's own object with the
+  material it will draw, so every pass and variant it draws in compiles: the sun cascades, the
+  `instanceFade` variant, the tint, its geometry's attributes. Linking runs in the background
+  where the browser has `KHR_parallel_shader_compile`; where it does not (Playwright's Chromium
+  on ANGLE/Vulkan has none), the compiles start a few kinds at a time until the frame has spent
+  8 ms, the rest in later frames. Batches drawing alike share those programs and need no compile.
+- **Uploads.** Its textures, its geometry and instance buffers and its shadow proxies' geometry go
+  up in the order the batches arrived, within `uploadBudget` bytes a frame
+  (`MIRROR_UPLOAD_BUDGET`, 16 MiB, by default; a resource larger than the budget goes up alone,
+  `Infinity` sends everything at once). Textures through `renderer.initTexture`; buffers by drawing
+  nothing (a stand-in sharing them, with an empty draw range, into a one-pixel target), since
+  three.js uploads a buffer only for a draw. A new environment map goes up in the `prepare` that
+  first sets it.
+- **Showing.** A batch joins `root` once its programs have linked and its resources are up: it
+  appears a few frames after the `apply` that made it, as a draw whose pipeline is still compiling
+  appears later on WebGPU. A shown batch whose material is set again keeps drawing the old one
+  (kept alive meanwhile) until the new one's programs have linked and its textures are up, so it
+  never leaves the frame. `mirror.pending` counts what is held or drawing an old material;
+  `mirror.compiled()` resolves when the programs compiling now have linked; `prepare` returns what
+  it did (`MirrorPrepareWork`: batches shown, programs started, bytes uploaded, pending).
+- **Not held.** Edits to shown batches draw from the next frame as before: rows (a grown batch's
+  new instance buffers upload at its next draw), a mesh set again, `positionsNormals`,
+  `writeTexture`, a changed texture anisotropy. The grass field's blades and the scatter's
+  programs compile and upload on the frame that first draws them; the `Lighting`'s own passes
+  (sky, tone mapping, shadow targets) compile in the first `prepare` that holds a batch. Without
+  `renderer` nothing is held: every batch draws from the `apply` that made it, as the oracle's
+  captures and `world-mirror.test.js` want.
+
+`packages/three-lighting/world-mirror-hold.test.js` checks it in headless Chromium: the frame
+that receives the fixture's batches draws none of them while their programs compile; no
+`Lighting.render` creates a program; none uploads a buffer or texture of the world (only the
+instance rows of shown batches that grew with the edits, a few hundred bytes); every `prepare`
+uploads within a 16 KB budget, over several frames; the shown batch whose material the edits set
+again stays in the frame and then draws the new one; and once nothing is pending the frames equal
+the mirror's drawn at once, before and after the edits, to the pixel. worldgen's bridge
+(`holdUncompiled` in its `mirrorLane.ts`, which hid batches whose material had no programs and
+compiled stand-ins) becomes `new WorldMirror({ renderer })`, and its `pipelinesPending` reads
+`mirror.pending`.
 
 **What stays in Rust.** The world's bookkeeping runs once, in `src/mirror.rs`, for both drawers:
 handles and their lifetimes (a removed texture stays alive while a material binds it, #397), and
@@ -1719,9 +1767,10 @@ either way. An unchanged frame takes 1–40 µs; moving 200 of them 0.09–0.26 
 (the cells' bounds are recomputed over their rows). Fine cells cull closer and draw more batches:
 pick the cell from the scene's density, not the default.
 
-**At worldgen's scale, on the page** (#551, slices 2 and 4; `cargo run --release --example
-mirror_bench -- target/mirror-bench 1300`, then `bash scripts/gpu-timing.sh run -- node
-scripts/mirror-bench.mjs target/mirror-bench`): a 7 × 7 ring of 64 m chunks (65 × 65 terrain
+**At worldgen's scale, on the page** (#551, slices 2 and 4, measured before #558 gave the bench
+its maps and its late kit; `cargo run --release --example mirror_bench -- target/mirror-bench
+1300`, then `bash scripts/gpu-timing.sh run -- node scripts/mirror-bench.mjs target/mirror-bench`):
+a 7 × 7 ring of 64 m chunks (65 × 65 terrain
 lattices), 300 two-part trees, 160 rocks and 4 two-part buildings a chunk (37 681 retained
 instances in 684 batches), a three-species grass field on every chunk (`GrassView::MEDIUM`, four
 placing workers), sky, three sun cascades, wind and cloud shadows, the camera walking 12 m/s and
