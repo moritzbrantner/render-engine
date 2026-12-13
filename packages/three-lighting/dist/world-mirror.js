@@ -14,8 +14,32 @@
 // grassScatter, grassTile; #551 slice 2: a `GrassField` places and draws it, #304), the drops,
 // and with `World::mirror_frame` the scene's environment and the frame (scene and view settings,
 // slice 4), which `prepare` sets on `Lighting` and the grass field.
-import { Bone, BufferAttribute, BufferGeometry, CompressedTexture, DataArrayTexture, DetachedBindMode, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, RGBA_BPTC_Format, RGBAFormat, Skeleton, SkinnedMesh, Sphere, UnsignedByteType, Vector3, } from 'three';
+//
+// Given the renderer that draws it (`new WorldMirror({ renderer })`, #558), the mirror shows a new
+// batch only once it draws without stalling: `prepare` compiles its programs in the background
+// (`Lighting.prepare` on the batch's own object, so every pass and variant it draws in) and uploads
+// its geometry, instance buffers and textures within a per-frame byte budget; a batch whose
+// material is set again keeps drawing the old one until the new one's programs are ready.
+import { Bone, BufferAttribute, BufferGeometry, CompressedTexture, DataArrayTexture, DetachedBindMode, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, RGBA_BPTC_Format, RGBAFormat, Scene, ShaderMaterial, Skeleton, SkinnedMesh, Sphere, UnsignedByteType, Vector3, WebGLRenderTarget, } from 'three';
 import { GrassField, LitMaterial, WaterMaterial, applySampler, cubemapFromImage, samplerAnisotropy, textureFromData, } from './index.js';
+/** `WorldMirrorOptions.uploadBudget`'s default: 16 MiB a frame. */
+export const MIRROR_UPLOAD_BUDGET = 16 * 1024 * 1024;
+/**
+ * Draws nothing: what held batches' buffers are uploaded with (`#uploadBuffers`), on stand-ins with
+ * an empty draw range, since three uploads a buffer only for a draw.
+ */
+const UPLOAD_MATERIAL = new ShaderMaterial({
+    name: 'WorldMirror upload',
+    vertexShader: 'void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }',
+    fragmentShader: 'void main() { gl_FragColor = vec4(0.0); }',
+});
+/**
+ * Kinds of draw (`drawKind`) a `Lighting.prepare` call compiles, and the milliseconds a frame starts
+ * such calls for: where the context compiles synchronously (no `KHR_parallel_shader_compile`), a
+ * kit's programs start over several frames instead of stalling one.
+ */
+const COMPILE_KINDS = 4;
+const COMPILE_SLICE_MS = 8;
 const ROW_WORDS = 22;
 /** render-engine's `MAX_CASCADES`. */
 const MAX_CASCADES = 4;
@@ -26,6 +50,39 @@ function disposeWrapper(geometry, own) {
             geometry.deleteAttribute(name);
     geometry.setIndex(null);
     geometry.dispose();
+}
+/** Whether a batch's compile key names this material and mesh geometry. */
+function same(a, b) {
+    return a !== null && a[0] === b[0] && a[1] === b[1];
+}
+/**
+ * What the programs a batch draws with depend on: its material (and its defines' version), the
+ * kind of object (instanced with a tint, single, skinned), its geometry's attributes, and its
+ * shadow casting, cascades and proxies' attributes. Batches of one kind share their programs.
+ */
+function drawKind(object, material) {
+    const attributes = (g) => g
+        ? Object.entries(g.attributes)
+            .map(([name, a]) => `${name}:${a.itemSize}${a.normalized ? 'n' : ''}`)
+            .sort()
+            .join(',')
+        : '-';
+    const u = object.userData;
+    const proxies = (u.shadowGeometry ?? []).map(attributes).join('|');
+    const kind = object instanceof InstancedMesh ? `instanced${object.instanceColor ? '+tint' : ''}` : object instanceof SkinnedMesh ? 'skinned' : 'single';
+    return [material.uuid, material.version, kind, attributes(object.geometry), u.notShadowCaster ? 0 : 1, u.shadowCascades ?? MAX_CASCADES, proxies].join('/');
+}
+/** The buffers a draw of `geometry` uploads: its attributes and index, and `object`'s instance buffers. */
+function buffersOf(geometry, object) {
+    const list = Object.values(geometry.attributes);
+    if (geometry.index)
+        list.push(geometry.index);
+    if (object instanceof InstancedMesh) {
+        list.push(object.instanceMatrix);
+        if (object.instanceColor)
+            list.push(object.instanceColor);
+    }
+    return list;
 }
 /**
  * The three.js side of a mirrored render-engine `World` (#551). Add `root` to the scene that
@@ -50,12 +107,38 @@ export class WorldMirror {
     #scatterStale = false;
     // The frame (slice 4): the scene's environment maps, the last scene and view settings.
     #environment = null;
+    #environmentBytes = 0;
     #scene = null;
     #view = null;
-    constructor({ grass = {} } = {}) {
+    // Holding (#558): batches out of `root` until their programs and resources are ready, and shown
+    // ones waiting to draw a new material; what was uploaded; the compiles in flight.
+    #renderer;
+    #uploadBudget;
+    #held = new Group();
+    #waiting = new Set();
+    #uploaded = new WeakSet();
+    #compiles = new Set();
+    /** The kinds of draw (`drawKind`) whose programs have linked. */
+    #compiledKinds = new Set();
+    #uploadTarget = null;
+    constructor({ grass = {}, renderer, uploadBudget = MIRROR_UPLOAD_BUDGET } = {}) {
         this.root.name = 'WorldMirror';
         this.root.matrixAutoUpdate = false;
         this.#grassOptions = grass;
+        this.#renderer = renderer ?? null;
+        this.#uploadBudget = uploadBudget;
+    }
+    /**
+     * Batches held until their programs and resources are ready, and shown batches still drawing
+     * an old material (always 0 without `renderer`). A still waits for 0, as it waits for
+     * `Renderer::pipelines_compiling` on WebGPU.
+     */
+    get pending() {
+        return this.#waiting.size;
+    }
+    /** Resolves once the programs compiling now have linked; their batches show at a later `prepare`. */
+    async compiled() {
+        await Promise.all([...this.#compiles]);
     }
     /** The world's grass field, once it has grass (species or tiles). */
     get grass() {
@@ -80,28 +163,236 @@ export class WorldMirror {
      * field for `camera` drawing `height` pixels high, at the view's `GrassView` (hidden when it
      * has none). The WebGL 2 lane's `Renderer::prepare`: call it after `apply`, with the camera the
      * frame renders with (`sceneCamera` or the page's own), then `lighting.render`.
+     *
+     * With `renderer` (#558) it then works through the held batches: it starts compiling the
+     * programs of those that need them (in the background, under this lighting's lights, sky and
+     * passes), uploads what they draw within the budget, and shows those whose programs have linked
+     * and whose resources are up. `camera` is then the `PerspectiveCamera` the frame renders with.
      */
     prepare(lighting, camera, height) {
+        const start = performance.now();
+        const work = { shown: 0, programs: 0, uploadBytes: 0, pending: 0, ms: 0 };
+        const renderer = this.#renderer;
         const s = this.#scene;
         if (s) {
             applyScene(lighting, s);
-            if (s.environment && this.#environment)
-                lighting.environment = { ...this.#environment, intensity: s.environment.intensity };
+            const environment = this.#environment;
+            if (s.environment && environment) {
+                // A new environment goes up here rather than in the render (it draws from this frame).
+                if (renderer && !this.#uploaded.has(environment.specular)) {
+                    renderer.initTexture(environment.diffuse);
+                    renderer.initTexture(environment.specular);
+                    this.#uploaded.add(environment.specular);
+                    work.uploadBytes += this.#environmentBytes;
+                }
+                lighting.environment = { ...environment, intensity: s.environment.intensity };
+            }
         }
         if (this.#view)
             applyView(lighting, this.#view);
         const field = this.#grass;
-        if (!field)
-            return;
-        if (this.#view) {
-            field.visible = this.#view.grass !== null;
-            if (this.#view.grass)
-                field.view = this.#view.grass;
+        if (field) {
+            if (this.#view) {
+                field.visible = this.#view.grass !== null;
+                if (this.#view.grass)
+                    field.view = this.#view.grass;
+            }
+            if (field.visible)
+                field.update(camera, height);
         }
-        if (field.visible)
-            field.update(camera, height);
+        if (renderer && this.#waiting.size > 0)
+            this.#settle(renderer, lighting, camera, work);
+        work.pending = this.#waiting.size;
+        work.ms = performance.now() - start;
+        return work;
     }
-    /** Batches drawn now. */
+    // Holding (#558).
+    /** Compiles, uploads and shows what waits, as `prepare` describes. */
+    #settle(renderer, lighting, camera, work) {
+        // Programs: for each batch whose material or mesh changed since it last compiled, unless batches
+        // drawing alike already compiled. One batch of each kind compiles on its own object with the
+        // material it will draw, so its every pass and variant (shadow cascades, the fading variant,
+        // tint, skinning, its geometry's attributes) compiles as the frame will draw it; the others of
+        // its kind share its programs. Kinds start compiling a few at a time until the frame has spent
+        // its compile slice; the rest start in later frames.
+        const groups = new Map();
+        for (const b of this.#waiting) {
+            const key = [this.#batchMaterial(b), this.#meshes.get(b.mesh).geometry];
+            if (same(b.compiled, key) || same(b.compiling, key))
+                continue;
+            const kind = drawKind(b.object, key[0]);
+            if (this.#compiledKinds.has(kind))
+                b.compiled = key;
+            else if (groups.has(kind))
+                groups.get(kind).push({ b, key });
+            else
+                groups.set(kind, [{ b, key }]);
+        }
+        const kinds = [...groups.values()];
+        const begun = performance.now();
+        for (let i = 0; i < kinds.length && (i === 0 || performance.now() - begun < COMPILE_SLICE_MS); i += COMPILE_KINDS) {
+            work.programs += this.#compile(renderer, lighting, camera, kinds.slice(i, i + COMPILE_KINDS));
+        }
+        // Uploads, in the order the batches arrived, within the budget; then what is ready shows.
+        const buffers = [];
+        let spent = work.uploadBytes;
+        uploading: for (const b of this.#waiting) {
+            for (const u of this.#uploads(b)) {
+                if (spent > 0 && spent + u.bytes > this.#uploadBudget)
+                    break uploading;
+                spent += u.bytes;
+                if (u.texture) {
+                    renderer.initTexture(u.texture);
+                    this.#uploaded.add(u.texture);
+                }
+                else {
+                    // Counted once: a later batch sharing these buffers finds them on their way up.
+                    buffers.push({ geometry: u.geometry, object: b.object });
+                    for (const a of buffersOf(u.geometry, u.geometry === b.object.geometry ? b.object : null))
+                        this.#uploaded.add(a);
+                }
+            }
+        }
+        if (buffers.length > 0)
+            this.#uploadBuffers(renderer, buffers, camera);
+        work.uploadBytes = spent;
+        for (const b of [...this.#waiting]) {
+            if (!same(b.compiled, [this.#batchMaterial(b), this.#meshes.get(b.mesh).geometry]) || this.#uploads(b).length > 0)
+                continue;
+            this.#waiting.delete(b);
+            if (b.shown)
+                this.#draw(b);
+            else
+                this.#show(b);
+            work.shown++;
+        }
+    }
+    /**
+     * Starts compiling the programs of each kind's first batch, on its own object, through
+     * `Lighting.prepare`; every batch of the kinds counts as compiled once they link. The programs
+     * it created.
+     */
+    #compile(renderer, lighting, camera, kinds) {
+        const stage = new Scene();
+        const staged = kinds.map(([{ b, key }]) => {
+            const s = { b, drawn: b.object.material, parent: b.object.parent };
+            b.object.material = key[0];
+            stage.add(b.object);
+            return s;
+        });
+        const before = new Set(renderer.info.programs);
+        // At the size the frame renders at, so the lighting keeps its targets.
+        const [width, height] = lighting.size;
+        let done;
+        try {
+            // Its compiles run now; only the linking is waited for.
+            done = lighting.prepare(renderer, stage, camera, null, width || undefined, height || undefined);
+        }
+        finally {
+            for (const s of staged) {
+                s.b.object.material = s.drawn;
+                s.parent.add(s.b.object);
+            }
+        }
+        const created = renderer.info.programs.filter((p) => !before.has(p)).length;
+        // Each kind as the lighting left its material (its defines may have changed): what later
+        // batches of the kind find.
+        const compiledKinds = kinds.map(([{ b, key }]) => drawKind(b.object, key[0]));
+        const members = kinds.flat();
+        const compiled = () => {
+            for (const kind of compiledKinds)
+                this.#compiledKinds.add(kind);
+            for (const { b, key } of members) {
+                if (b.compiling !== null && !same(b.compiling, key))
+                    continue;
+                b.compiling = null;
+                b.compiled = key;
+            }
+        };
+        // Nothing new and nothing still linking: they draw now.
+        const linked = created === 0 && renderer.info.programs.every((p) => p.isReady());
+        if (linked) {
+            compiled();
+            void done.catch(() => { });
+        }
+        else {
+            for (const { b, key } of members)
+                b.compiling = key;
+            // A failed compile shows the batches anyway: the frame compiles them, as without holding.
+            const settled = done.catch((error) => console.warn(`WorldMirror: programs not prepared (${String(error)})`)).then(compiled);
+            this.#compiles.add(settled);
+            void settled.finally(() => this.#compiles.delete(settled));
+        }
+        return created;
+    }
+    /**
+     * What batch `b` still needs uploaded: its material's textures, and unless it is shown its
+     * geometry with its instance buffers and its shadow proxies' geometry, with their bytes.
+     */
+    #uploads(b) {
+        const list = [];
+        for (const id of this.#materials.get(b.material).textures) {
+            const t = this.#textures.get(id);
+            if (t && !this.#uploaded.has(t.texture))
+                list.push({ bytes: t.bytes, texture: t.texture });
+        }
+        if (b.shown)
+            return list;
+        const geometries = [b.object.geometry, ...(b.object.userData.shadowGeometry ?? [])];
+        for (const geometry of geometries) {
+            if (!geometry || list.some((u) => u.geometry === geometry))
+                continue;
+            let bytes = 0;
+            for (const a of buffersOf(geometry, geometry === b.object.geometry ? b.object : null)) {
+                if (!this.#uploaded.has(a))
+                    bytes += a.array.byteLength;
+            }
+            if (bytes > 0)
+                list.push({ bytes, geometry });
+        }
+        return list;
+    }
+    /**
+     * Uploads each geometry's vertex and index buffers (and its batch's instance buffers) by drawing
+     * nothing: a stand-in sharing them, with an empty draw range and a material that draws nothing,
+     * rendered once into a one-pixel target.
+     */
+    #uploadBuffers(renderer, list, camera) {
+        const stage = new Scene();
+        const wrappers = [];
+        for (const { geometry, object } of list) {
+            const wrapper = new BufferGeometry();
+            for (const [name, a] of Object.entries(geometry.attributes))
+                wrapper.setAttribute(name, a);
+            wrapper.setIndex(geometry.index);
+            wrapper.setDrawRange(0, 0);
+            wrappers.push(wrapper);
+            const instanced = object instanceof InstancedMesh && geometry === object.geometry;
+            const standIn = instanced ? new InstancedMesh(wrapper, UPLOAD_MATERIAL, 0) : new Mesh(wrapper, UPLOAD_MATERIAL);
+            if (instanced) {
+                standIn.instanceMatrix = object.instanceMatrix;
+                standIn.instanceColor = object.instanceColor;
+            }
+            standIn.frustumCulled = false;
+            stage.add(standIn);
+        }
+        this.#uploadTarget ??= new WebGLRenderTarget(1, 1, { depthBuffer: false });
+        const target = renderer.getRenderTarget();
+        const autoClear = renderer.autoClear;
+        renderer.autoClear = false;
+        try {
+            renderer.setRenderTarget(this.#uploadTarget);
+            renderer.render(stage, camera);
+        }
+        finally {
+            renderer.setRenderTarget(target);
+            renderer.autoClear = autoClear;
+            // The stand-ins' vertex arrays go; the buffers stay with the batches' geometry.
+            for (const w of wrappers)
+                disposeWrapper(w, []);
+        }
+    }
+    /** The world's batches, held ones included. */
     get batchCount() {
         return this.#batches.size;
     }
@@ -218,12 +509,15 @@ export class WorldMirror {
     }
     /** Every batch, mesh, texture and material, freed. */
     dispose() {
+        // Dropping the batches frees the materials set again that only they still drew.
         for (const id of [...this.#batches.keys()])
             this.#dropBatch(id);
         for (const m of this.#materials.values()) {
             m.base.dispose();
             m.fading?.dispose();
         }
+        this.#uploadTarget?.dispose();
+        this.#uploadTarget = null;
         for (const m of this.#meshes.values())
             m.geometry.dispose();
         for (const t of this.#textures.values())
@@ -307,6 +601,7 @@ export class WorldMirror {
             return cubemapFromImage({ vkFormat: rgb9e5 ? 123 : 97, faceCount: 6, levels });
         };
         this.#environment = { diffuse: cube(c.diffuse), specular: cube(c.specular) };
+        this.#environmentBytes = bytes;
         return bytes;
     }
     // Data views (copied: the changes' bytes are not kept).
@@ -423,8 +718,9 @@ export class WorldMirror {
         else {
             throw new Error(`WorldMirror: texture format ${c.format} is not drawn on WebGL 2 (RGBA8 or BC7)`);
         }
-        this.#textures.set(c.id, { texture, live: true, users: 0 });
-        return levels.reduce((n, l) => n + l.byteLength, 0);
+        const bytes = levels.reduce((n, l) => n + l.byteLength, 0);
+        this.#textures.set(c.id, { texture, bytes, live: true, users: 0 });
+        return bytes;
     }
     #writeTexture(c) {
         const t = this.#textures.get(c.id).texture;
@@ -484,12 +780,13 @@ export class WorldMirror {
     #material(c) {
         const textures = [];
         let entry;
+        const common = { fading: null, textures, batches: new Set(), live: true, drawers: 0 };
         if (c.water) {
-            entry = { base: new WaterMaterial(c.water), fading: null, params: null, water: true, textures, batches: new Set() };
+            entry = { ...common, base: new WaterMaterial(c.water), params: null, water: true };
         }
         else {
             const params = this.#resolve(c.lit, textures);
-            entry = { base: new LitMaterial(params), fading: null, params, water: false, textures, batches: new Set() };
+            entry = { ...common, base: new LitMaterial(params), params, water: false };
         }
         for (const id of textures)
             this.#textures.get(id).users++;
@@ -497,9 +794,18 @@ export class WorldMirror {
         this.#materials.set(c.id, entry);
         if (old) {
             entry.batches = old.batches;
-            for (const b of entry.batches)
-                b.object.material = this.#batchMaterial(b);
-            this.#freeMaterial(old);
+            old.live = false;
+            for (const b of entry.batches) {
+                // Held, it takes the new one; shown and holding, it draws the old one until the new one's
+                // programs are ready.
+                if (!b.shown)
+                    b.object.material = this.#batchMaterial(b);
+                else if (this.#renderer)
+                    this.#waiting.add(b);
+                else
+                    this.#draw(b);
+            }
+            this.#releaseMaterial(old);
             if (this.#scatterUses(1, c.id))
                 this.#scatterStale = true;
         }
@@ -514,6 +820,11 @@ export class WorldMirror {
     #fading(m) {
         m.fading ??= new LitMaterial({ ...m.params, instanceFade: true });
         return m.fading;
+    }
+    /** Frees `m` once the world no longer names it and no shown batch draws it. */
+    #releaseMaterial(m) {
+        if (!m.live && m.drawers === 0)
+            this.#freeMaterial(m);
     }
     #freeMaterial(m) {
         m.base.dispose();
@@ -530,7 +841,8 @@ export class WorldMirror {
         if (!m)
             return;
         this.#materials.delete(id);
-        this.#freeMaterial(m);
+        m.live = false;
+        this.#releaseMaterial(m);
     }
     // Skins: a three Skeleton whose bones' world matrices are the palette (kept outside the scene
     // graph, so nothing recomputes them) and inverses identity, so it skins with the palette.
@@ -572,6 +884,10 @@ export class WorldMirror {
             wrapper: null,
             uses: new Set(),
             capacity: 0,
+            shown: false,
+            drawing: null,
+            compiled: null,
+            compiling: null,
         };
         this.#materials.get(c.material).batches.add(b);
         if (c.kind === 'skinned') {
@@ -600,7 +916,32 @@ export class WorldMirror {
         b.object.matrixWorldAutoUpdate = true;
         this.#batches.set(c.id, b);
         this.#fit(b);
+        if (this.#renderer) {
+            this.#held.add(b.object);
+            this.#waiting.add(b);
+        }
+        else
+            this.#show(b);
+    }
+    /** Into `root`, drawing its material. */
+    #show(b) {
+        b.shown = true;
         this.root.add(b.object);
+        this.#draw(b);
+    }
+    /** A shown batch draws its material as the world has it now; the one it drew may go. */
+    #draw(b) {
+        const entry = this.#materials.get(b.material);
+        b.object.material = this.#batchMaterial(b);
+        const previous = b.drawing;
+        if (previous === entry)
+            return;
+        b.drawing = entry;
+        entry.drawers++;
+        if (previous) {
+            previous.drawers--;
+            this.#releaseMaterial(previous);
+        }
     }
     /** The batch's geometry (its mesh's, or a fading wrapper of it) and shadow proxies. */
     #fit(b) {
@@ -744,7 +1085,12 @@ export class WorldMirror {
         if (!b)
             return;
         this.#batches.delete(id);
+        this.#waiting.delete(b);
         b.object.removeFromParent();
+        if (b.drawing) {
+            b.drawing.drawers--;
+            this.#releaseMaterial(b.drawing);
+        }
         if (b.object instanceof InstancedMesh)
             b.object.dispose();
         if (b.wrapper)

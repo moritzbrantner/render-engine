@@ -1,5 +1,5 @@
 import { BufferGeometry, Group, InstancedMesh, SkinnedMesh } from 'three';
-import type { Camera, CubeTexture, Material, PerspectiveCamera, Texture } from 'three';
+import type { Camera, CubeTexture, Material, PerspectiveCamera, Texture, WebGLRenderer } from 'three';
 import { GrassField, type GrassSpeciesParams, type GrassViewParams, type Lighting, type Sampler, type ScatterSpeciesParams, type WaterParameters } from './index.js';
 /** `[offset, count]` into the changes' data, in elements of the attribute's type. */
 type Span = [number, number];
@@ -141,6 +141,35 @@ export interface WorldMirrorOptions {
         workers?: number;
         budgetMs?: number;
     };
+    /**
+     * The renderer that draws `root` (#558). With it a new batch is held out of `root` until
+     * `prepare` has compiled its programs in the background and uploaded what it draws within
+     * `uploadBudget`, and a shown batch whose material is set again draws the old one until the new
+     * one's programs are ready: no frame compiles a batch's programs or uploads a burst. Without it
+     * every batch draws from the `apply` that made it (programs and uploads on the next render), as
+     * the oracle's captures want.
+     */
+    renderer?: WebGLRenderer;
+    /**
+     * Bytes of geometry, instance buffers and textures `prepare` uploads a frame for held batches
+     * (default {@link MIRROR_UPLOAD_BUDGET}); a resource larger than the budget goes up alone.
+     * `Infinity` uploads everything held at once, still before the batches show.
+     */
+    uploadBudget?: number;
+}
+/** `WorldMirrorOptions.uploadBudget`'s default: 16 MiB a frame. */
+export declare const MIRROR_UPLOAD_BUDGET: number;
+/** What one `WorldMirror.prepare` did for held batches (#558). */
+export interface MirrorPrepareWork {
+    /** Batches shown, or switched to their new material. */
+    shown: number;
+    /** Programs it started compiling. */
+    programs: number;
+    /** Bytes it uploaded. */
+    uploadBytes: number;
+    /** Batches still held, or drawing an old material. */
+    pending: number;
+    ms: number;
 }
 /** What `World::mirror_changes` returns, as the page receives it. */
 export interface MirrorChanges {
@@ -169,7 +198,15 @@ export declare class WorldMirror {
     #private;
     /** Every batch of the world, as three.js objects. */
     readonly root: Group<import("three").Object3DEventMap>;
-    constructor({ grass }?: WorldMirrorOptions);
+    constructor({ grass, renderer, uploadBudget }?: WorldMirrorOptions);
+    /**
+     * Batches held until their programs and resources are ready, and shown batches still drawing
+     * an old material (always 0 without `renderer`). A still waits for 0, as it waits for
+     * `Renderer::pipelines_compiling` on WebGPU.
+     */
+    get pending(): number;
+    /** Resolves once the programs compiling now have linked; their batches show at a later `prepare`. */
+    compiled(): Promise<void>;
     /** The world's grass field, once it has grass (species or tiles). */
     get grass(): GrassField | null;
     /** The last frame's scene (`World::mirror_frame`), as `applyScene` takes it. */
@@ -188,9 +225,14 @@ export declare class WorldMirror {
      * field for `camera` drawing `height` pixels high, at the view's `GrassView` (hidden when it
      * has none). The WebGL 2 lane's `Renderer::prepare`: call it after `apply`, with the camera the
      * frame renders with (`sceneCamera` or the page's own), then `lighting.render`.
+     *
+     * With `renderer` (#558) it then works through the held batches: it starts compiling the
+     * programs of those that need them (in the background, under this lighting's lights, sky and
+     * passes), uploads what they draw within the budget, and shows those whose programs have linked
+     * and whose resources are up. `camera` is then the `PerspectiveCamera` the frame renders with.
      */
-    prepare(lighting: Lighting, camera: Camera, height: number): void;
-    /** Batches drawn now. */
+    prepare(lighting: Lighting, camera: Camera, height: number): MirrorPrepareWork;
+    /** The world's batches, held ones included. */
     get batchCount(): number;
     /** The geometry of mesh `id`, the texture or material of `id` (for tests and tools). */
     geometry(id: number): BufferGeometry | undefined;
