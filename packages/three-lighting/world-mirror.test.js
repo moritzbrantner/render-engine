@@ -53,6 +53,10 @@ test('the fixture builds its resources and batches', () => {
   expect(layered.layered.library.colors.image.depth).toBe(2);
   expect(layered.layered.library.colors.generateMipmaps).toBe(true);
   expect(layered.layered.overlays.filter(Boolean).length).toBe(1);
+  // Its overlay hex tiled (#550), carried to WebGL 2.
+  expect(layered.layered.overlays[0].layer.hex).toMatchObject({ scale: 1, rotation: 'free', seed: 3 });
+  expect(layered.layered.base.hex).toBeNull();
+  expect(layered.defines.LIT_LAYERED_HEX).toBe('');
 
   // The stones' field is an InstancedMesh per 64 m cell (it straddles x = 0 and z = 0) and the
   // mirrored stone one of its own, each

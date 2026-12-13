@@ -18,8 +18,13 @@
 //! in the other. Two bindings serve any number of layers, up to [`MAX_LAYERS`]: a base and seven
 //! overlays, whose masks come from two RGBA8 vertex streams (or two mask textures,
 //! [`LayerMasks`]).
+//!
+//! A layer may take #263's hex tiling ([`SurfaceLayer::stochastic`], #550): each of its
+//! projections then reads three randomly offset and rotated copies of its textures, hashed in
+//! the layer's projection space, so a world-projected layer stays continuous across instances
+//! and terrain chunks.
 
-use crate::material::Channel;
+use crate::material::{Channel, HexRotation, HexWeight, Stochastic};
 use crate::world::TextureId;
 use glam::{Vec2, Vec3, Vec4};
 
@@ -72,7 +77,7 @@ pub struct LayerLibrary {
 }
 
 /// One tiling material of a layer library, read triplanar: its colour and, optionally, its
-/// normal map, as layers of the [`LayerLibrary`]'s arrays.
+/// normal map, as layers of the [`LayerLibrary`]'s arrays, plainly or hex tiled.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfaceLayer {
     /// Its colour's layer in [`LayerLibrary::colors`].
@@ -84,11 +89,21 @@ pub struct SurfaceLayer {
     pub perceptual_roughness: f32,
     /// Scales the normal map's slopes: 0 flat, 1 as authored.
     pub normal_strength: f32,
+    /// Hex tiling (#550, #263's [`Stochastic::Hex`]): each projection reads the layer's colour
+    /// and normal map as the copies of the three vertices of a triangle lattice in the layer's
+    /// projection space (the [`LayeredSurface::projection`] frame, in repeats), each offset and
+    /// rotated at random, blended by the sharpened barycentric weights and each copy's luminance
+    /// or height (its colour's alpha, [`HexWeight::HeightAlpha`]), normals turned back by each
+    /// copy's angle, as a sampled material's maps. For stochastic layers (grass, litter, gravel,
+    /// rock, sand); structured ones (cobbles, planks) keep [`Stochastic::None`], one read per
+    /// projection. Layers that share [`HexTiling::seed`](crate::material::HexTiling::seed) and
+    /// tile share the lattice.
+    pub stochastic: Stochastic,
 }
 
 impl SurfaceLayer {
     /// A layer of colour layer `color` repeating every `metres_per_tile`, without a normal map,
-    /// rough.
+    /// rough, tiling plainly.
     pub fn new(color: u32, metres_per_tile: f32) -> Self {
         Self {
             color,
@@ -96,6 +111,7 @@ impl SurfaceLayer {
             metres_per_tile,
             perceptual_roughness: 0.95,
             normal_strength: 1.0,
+            stochastic: Stochastic::None,
         }
     }
 }
@@ -397,6 +413,12 @@ pub(crate) mod bits {
     pub const THRESHOLD: u32 = 1 << 16;
     /// `y`: the cavity's mask channel code, after the overlays' (4 bits each).
     pub const CAVITY_CHANNEL_SHIFT: u32 = 28;
+    /// `hex_mode.x`: layer `k` is hex tiled, bit `HEX << k`; its copies weigh by their colour's
+    /// alpha as height, bit `HEIGHT_ALPHA << k` (else by luminance).
+    pub const HEX: u32 = 1;
+    pub const HEIGHT_ALPHA: u32 = 1 << 8;
+    /// `hex_mode.y`: layer `k`'s hex rotation in bits `2k` and `2k + 1` (0 free, 1 flip, 2 none).
+    pub const ROTATION_BITS: u32 = 2;
 }
 
 /// A layered surface's uniform fields (`MaterialUniform::layered_*`): in `mode.x` the mode bits
@@ -406,7 +428,8 @@ pub(crate) mod bits {
 /// strength, and its colour's and normal map's array layers (16 bits each); per overlay its
 /// threshold's start and width, amount, and its slope's facing and softness, aspect's facing and
 /// softness, and aspect direction; the cavity colour and strength; the triplanar sharpness and
-/// skip.
+/// skip; the layers' hex tiling bits ([`bits::HEX`]), and per hex-tiled layer its lattice scale,
+/// exponent, contrast and skip, and its seed.
 pub(crate) fn uniform(l: &LayeredSurface) -> LayeredUniform {
     use bits::*;
     let mut u = LayeredUniform::default();
@@ -438,6 +461,26 @@ pub(crate) fn uniform(l: &LayeredSurface) -> LayeredUniform {
         );
         u.index[k / 4][k % 4] =
             layer.color.min(0xffff) | layer.normal.unwrap_or(0).min(0xffff) << 16;
+        // Hex tiling, clamped as `world.rs`'s `sampling_uniform` clamps a material's.
+        if let Stochastic::Hex(h) = layer.stochastic {
+            u.hex_mode[0] |= HEX << k;
+            if h.weight == HexWeight::HeightAlpha {
+                u.hex_mode[0] |= HEIGHT_ALPHA << k;
+            }
+            let rotation = match h.rotation {
+                HexRotation::Free => 0,
+                HexRotation::Flip => 1,
+                HexRotation::None => 2,
+            };
+            u.hex_mode[1] |= rotation << (ROTATION_BITS * k as u32);
+            u.hex[k] = Vec4::new(
+                h.scale.max(1e-3),
+                h.exponent.clamp(1.0, 64.0),
+                h.contrast.clamp(0.01, 0.99),
+                h.skip_below.clamp(0.0, 0.3),
+            );
+            u.seed[k / 4][k % 4] = h.seed;
+        }
     }
     for (k, overlay) in l.overlays.iter().enumerate() {
         let Some(o) = overlay else { continue };
@@ -507,6 +550,9 @@ pub(crate) struct LayeredUniform {
     pub aspect: [Vec4; MAX_OVERLAYS],
     pub cavity: Vec4,
     pub projection: Vec4,
+    pub hex_mode: [u32; 4],
+    pub hex: [Vec4; MAX_LAYERS],
+    pub seed: [[u32; 4]; 2],
 }
 
 #[cfg(test)]

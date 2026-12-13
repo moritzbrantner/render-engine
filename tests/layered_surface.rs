@@ -5,7 +5,8 @@
 //! vertex masks (both streams, eight layers), mask textures (both), slope and aspect; a mesh
 //! without the second mask reads it as zero; its layers stick to the instance in its frame and
 //! to the world in the world's; their normal maps tilt the shading normal without UVs or
-//! tangents; and it draws under the SSAO prepass, temporal anti-aliasing and a detail normal.
+//! tangents; it draws under the SSAO prepass, temporal anti-aliasing and a detail normal; and its
+//! layers take hex tiling (#550, `hex.rs`).
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
@@ -19,6 +20,8 @@ use render_engine::{
     world::*,
 };
 
+#[path = "layered_surface/hex.rs"]
+mod hex;
 #[path = "layered_surface/shader_timing.rs"]
 mod shader_timing;
 

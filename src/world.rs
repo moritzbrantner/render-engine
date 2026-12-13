@@ -610,6 +610,11 @@ struct MaterialUniform {
     layered_aspect: [Vec4; crate::layered::MAX_OVERLAYS],
     layered_cavity: Vec4,
     layered_projection: Vec4,
+    /// The layers' hex tiling (#550; zero without): its bits (`crate::layered::bits::HEX`),
+    /// and per layer its lattice scale, exponent, contrast and skip, and its seed.
+    layered_hex_mode: [u32; 4],
+    layered_hex: [Vec4; crate::layered::MAX_LAYERS],
+    layered_seed: [[u32; 4]; 2],
 }
 
 /// The reflectance that gives water's F0: (1.333 − 1)² / (1.333 + 1)² ≈ 0.02 = 0.16 · r².
@@ -2825,6 +2830,9 @@ impl World {
             layered_aspect: layered_uniform.aspect,
             layered_cavity: layered_uniform.cavity,
             layered_projection: layered_uniform.projection,
+            layered_hex_mode: layered_uniform.hex_mode,
+            layered_hex: layered_uniform.hex,
+            layered_seed: layered_uniform.seed,
         };
         (uniform, textures)
     }

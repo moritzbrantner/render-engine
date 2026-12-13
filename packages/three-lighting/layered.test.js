@@ -4,7 +4,8 @@
 // them as `layered::uniform`, and in headless Chromium (SwiftShader) a layered plane draws the
 // colour the reference blends by vertex masks, mask textures, slope and aspect, with four layers
 // and with eight; its layers stick to the object in its frame and to the world in the world's;
-// their normal maps tilt the shading normal without UVs or tangents.
+// their normal maps tilt the shading normal without UVs or tangents; and a hex-tiled layer
+// (#550) draws what a hex-sampled material draws, continuous across pieces in the world.
 import { afterAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -118,6 +119,41 @@ test('resolveLayered packs as render-engine layered::uniform', () => {
   expect(() => resolveLayered({ ...eight, overlays: [...eight.overlays, eight.overlays[0]] })).toThrow();
   // A layer past the array's layers.
   expect(() => resolveLayered({ library: { colors: { isTexture: true, image: { depth: 3 } } }, base: { color: 3, metresPerTile: 1 } })).toThrow();
+});
+
+test('resolveLayered packs hex tiling as render-engine (#550)', () => {
+  // render-engine's `hex_tiling_packs_per_layer`: the base and overlays 1 and 6 hex tiled.
+  const plain = { color: 1, metresPerTile: 1 };
+  const surface = {
+    library,
+    base: { ...plain, hex: {} },
+    overlays: [
+      { layer: plain, cover: { mask: 'r' } },
+      { layer: { ...plain, hex: { scale: 0, rotation: 'flip', weight: 'height', exponent: 100, contrast: 1, skipBelow: 0.5, seed: 0xdeadbeef } }, cover: { mask: 'a1' } },
+      { layer: plain, cover: { mask: 'g' } },
+      null,
+      null,
+      null,
+      { layer: { ...plain, hex: { rotation: 'none', seed: 7 } }, cover: { mask: 'b' } },
+    ],
+  };
+  const r = resolveLayered(surface);
+  expect(r.defines.LIT_LAYERED_HEX).toBe('');
+  const [x, y] = r.uniforms.layeredHexMode.value;
+  expect(x).toBe(1 | (1 << 2) | (1 << 7) | (256 << 2));
+  expect(y).toBe((1 << 4) | (2 << 14));
+  const params = r.uniforms.layeredHex.value.map((v) => v.toArray().map((c) => Math.fround(c)));
+  expect(params[0]).toEqual([1, 7, Math.fround(0.6), Math.fround(1e-3)]);
+  expect(params[1]).toEqual([0, 0, 0, 0]);
+  expect(params[2]).toEqual([Math.fround(1e-3), 64, Math.fround(0.99), Math.fround(0.3)]);
+  expect(Array.from(r.uniforms.layeredSeed.value)).toEqual([0, 0, 0xdeadbeef, 0, 0, 0, 0, 7]);
+  // Layer 3 is layer 1, plain; the hex-tiled base is not their alias.
+  expect(r.uniforms.layeredMode.value[3]).toBe(((0o76543210 & ~(7 << 9)) | (1 << 9)) >>> 0);
+  // Without hex tiling: no define, no uniforms; an unknown rotation throws.
+  const flat = resolveLayered({ library, base: plain });
+  expect(flat.defines.LIT_LAYERED_HEX).toBeUndefined();
+  expect(flat.uniforms.layeredHexMode).toBeUndefined();
+  expect(() => resolveLayered({ library, base: { ...plain, hex: { rotation: 'spin' } } })).toThrow();
 });
 
 test('the layered fixture kit reads as render-engine-kits reads it', () => {
@@ -318,8 +354,141 @@ const page = String.raw`<!doctype html>
     }
     // With a detail normal and moss on top.
     result.detail = mean(frame(plane([90, 200, 160, 120]), new LitMaterial({ layered: blend([0.25, 1]), detailNormal: { texture: tilted(0.3), uvScale: 4 }, moss: true })));
+    result.hex = hexChecks();
     result.error = renderer.getContext().getError();
     return result;
+  };
+
+  // Hex tiling per layer (render-engine#550), as tests/layered_surface/hex.rs checks it.
+  const hexChecks = () => {
+    const [W, H] = [96, 96];
+    const renderer = new THREE.WebGLRenderer({ canvas: document.createElement('canvas'), antialias: false });
+    const target = new THREE.WebGLRenderTarget(W, H, { type: THREE.UnsignedByteType, colorSpace: THREE.SRGBColorSpace, depthBuffer: true });
+    const lighting = new Lighting(luts);
+    lighting.ev100 = 12;
+    lighting.ambient = { color: [1, 1, 1], brightness: 1000 };
+    lighting.sun = { direction: [-1, -0.6, 0], color: [1, 1, 1], illuminance: 20000, shadows: null };
+    const cam = (eye, at) => {
+      const c = new THREE.PerspectiveCamera(30, 1, 0.05, 100);
+      c.position.set(...eye);
+      c.lookAt(...at);
+      return c;
+    };
+    const above = cam([0, 3, 0.001], [0, 0, 0]);
+    const draw = (meshes, camera = above) => {
+      const scene = new THREE.Scene();
+      for (const m of meshes) scene.add(m);
+      lighting.render(renderer, scene, camera, target);
+      const pixels = new Uint8Array(W * H * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, W, H, pixels);
+      return pixels;
+    };
+    const mesh = (geometry, material, at = [0, 0, 0], turn = 0) => {
+      const m = new THREE.Mesh(geometry, material);
+      m.position.set(...at);
+      m.rotation.y = turn;
+      return m;
+    };
+    // Up to how far apart two frames' RGB are, and how many pixels by more than 2.
+    const compare = (a, b) => {
+      let worst = 0;
+      let differing = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        const d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
+        worst = Math.max(worst, d);
+        if (d > 2) differing++;
+      }
+      return { worst, differing };
+    };
+    const hash = (v) => { v ^= v >>> 16; v = Math.imul(v, 0x7feb352d); v ^= v >>> 15; v = Math.imul(v, 0x846ca68b); return (v ^ (v >>> 16)) >>> 0; };
+    // Blocky noise as the engine test's: sRGB colour with random alpha (height), or a normal map; mipmapped.
+    const noise = (size, seed, normal) => {
+      const data = new Uint8Array(size * size * 4);
+      for (let i = 0; i < size * size; i++) {
+        const h = hash((((i % size) >> 1) * 7919 + ((i / size) >> 1) * 104729 + seed * 31) >>> 0);
+        const byte = (shift) => (h >>> shift) & 255;
+        if (normal) {
+          const slope = (b) => (b / 255 - 0.5) * 0.9;
+          const [x, y] = [slope(byte(0)), slope(byte(8))];
+          const l = Math.hypot(x, y, 1);
+          data.set([x / l, y / l, 1 / l].map((c) => Math.round((c * 0.5 + 0.5) * 255)).concat(255), i * 4);
+        } else data.set([byte(0), byte(8), byte(16), byte(24)], i * 4);
+      }
+      const t = new THREE.DataTexture(data, size, size);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.magFilter = THREE.LinearFilter;
+      t.minFilter = THREE.LinearMipmapLinearFilter;
+      t.generateMipmaps = true;
+      t.colorSpace = normal ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+      t.needsUpdate = true;
+      return t;
+    };
+    const quad = (size, normal = [0, 1, 0], mask = [0, 0, 0, 0], mask1 = null) => {
+      const g = new THREE.PlaneGeometry(size, size).rotateX(-Math.PI / 2);
+      const n = g.attributes.position.count;
+      const l = Math.hypot(...normal);
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(new Array(n).fill(normal.map((c) => c / l)).flat(), 3));
+      g.setAttribute('_surface_mask', new THREE.Uint8BufferAttribute(new Array(n).fill(mask).flat(), 4, true));
+      if (mask1) g.setAttribute('_surface_mask_1', new THREE.Uint8BufferAttribute(new Array(n).fill(mask1).flat(), 4, true));
+      return g;
+    };
+    const TILE = 0.3;
+    const tilings = [
+      ['default', {}],
+      ['height, flip', { weight: 'heightAlpha', rotation: 'flip', seed: 0x5eed, skipBelow: 0 }],
+      ['offsets, fine', { rotation: 'none', scale: 0.6, exponent: 4, contrast: 0.7, skipBelow: 0.05, seed: 9 }],
+    ];
+    const out = { sampled: [], pieces: null, changed: 0, moved: {}, eight: null, keep: null };
+    // A world-projected hex-tiled layer against a material sampled with the same hex tiling.
+    const [color, normal] = [noise(64, 1, false), noise(32, 2, true)];
+    const library = { colors: layerArray([color]), normals: layerArray([normal]) };
+    const flat = quad(4);
+    const slope = quad(4, [0.6, 1, 0.35]);
+    for (const [name, hex] of tilings) {
+      for (const [geometry, mapping, shape] of [[flat, { mapping: 'worldPlanar', up: 'y', metresPerTile: TILE }, 'planar'], [slope, { mapping: 'triplanar', metresPerTile: TILE, sharpness: 4, skipBelow: 0.05 }, 'triplanar']]) {
+        for (const lit of [false, true]) {
+          const layered = { library, base: { color: 0, normal: lit ? 0 : null, metresPerTile: TILE, hex }, projection: 'world', sharpness: 4, skipBelow: 0.05 };
+          const ours = draw([mesh(geometry, new LitMaterial({ unlit: !lit, layered }))]);
+          const reference = draw([mesh(geometry, new LitMaterial({ unlit: !lit, baseColorTexture: color, normalMapTexture: lit ? normal : null, perceptualRoughness: 0.95, sampling: { ...mapping, hex } }))]);
+          out.sampled.push({ name, shape, lit, ...compare(ours, reference) });
+        }
+      }
+    }
+    // Continuous across pieces in the world; moving with the object in its frame.
+    const pattern = { colors: layerArray([noise(64, 3, false)]) };
+    const unlitHex = (projection, hex = {}) => new LitMaterial({ unlit: true, layered: { library: pattern, base: { color: 0, metresPerTile: TILE, hex }, projection } });
+    const worldHex = unlitHex('world');
+    const one = draw([mesh(quad(4), worldHex)]);
+    const piece = quad(2);
+    out.pieces = compare(one, draw([[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([x, z]) => mesh(piece, worldHex, [x, 0, z]))));
+    out.changed = compare(one, draw([mesh(quad(4), unlitHex('world', null))])).differing;
+    const shift = [0.37, 0, 0.21];
+    for (const projection of ['object', 'world']) {
+      const m = unlitHex(projection);
+      const a = draw([mesh(quad(4), m)]);
+      const b = draw([mesh(quad(4), m, shift)], cam([shift[0], 3, 0.001 + shift[2]], shift));
+      out.moved[projection] = compare(a, b).differing / (W * H);
+    }
+    // Eight solid layers, four hex tiled: the reference blend.
+    const hexEight = { ...eight, base: { ...eight.base, hex: tilings[0][1] }, overlays: eight.overlays.map((o, i) => ([2, 5, 6].includes(i) ? { ...o, layer: { ...o.layer, hex: tilings[i % 3][1] } } : o)) };
+    const [ma, mb] = [[77, 89, 77, 60], [77, 77, 255, 102]];
+    const want = layeredColor(layerShares(hexEight, [...ma, ...mb].map((v) => v / 255), [0, 1, 0]), eightLinear, [0.18, 0.17, 0.16]);
+    const at = (p) => { const i = ((H / 2) * W + W / 2) * 4; return [p[i], p[i + 1], p[i + 2]]; };
+    out.eight = { ours: at(draw([mesh(quad(4, [0, 1, 0], ma, mb), new LitMaterial({ unlit: true, layered: hexEight }))])), reference: at(draw([mesh(quad(4), new LitMaterial({ unlit: true, baseColor: want }))])) };
+    // A hex-tiled overlay that covers nothing keeps the plain one's frame.
+    const two = { colors: layerArray([noise(64, 4, false), noise(64, 5, false)]), normals: layerArray([noise(32, 6, true), noise(32, 7, true)]) };
+    const over = { color: 1, normal: 1, metresPerTile: 0.7 * TILE };
+    const frames = [];
+    for (const overlay of [over, { ...over, hex: {} }]) {
+      for (const projection of ['world', 'object']) {
+        const layered = { library: two, base: { color: 0, normal: 0, metresPerTile: TILE }, overlays: [{ layer: overlay, cover: { mask: 'r' } }], projection };
+        frames.push(Array.from(draw([mesh(quad(4, [0.3, 1, -0.2]), new LitMaterial({ layered }), [0, 0, 0], 0.5)])));
+      }
+    }
+    const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+    out.keep = { world: same(frames[0], frames[2]), object: same(frames[1], frames[3]), differ: !same(frames[0], frames[1]) };
+    out.error = renderer.getContext().getError();
+    return out;
   };
   window.ready = true;
 </script>`;
@@ -378,6 +547,22 @@ test.skipIf(!browser)('layered surfaces on WebGL 2', async () => {
     expect(t.away).toBeLessThan(t.flat - 5);
   }
   expect(r.detail).toBeGreaterThan(10);
+  // Hex tiling per layer (#550): the hex-sampled material's frame, unlit and lit, planar and
+  // triplanar; continuous across pieces; in the object's frame or the world's; blended by the
+  // shares on every layer; a hex-tiled overlay that covers nothing keeps the frame.
+  const h = r.hex;
+  expect(h.error).toBe(0);
+  expect(h.sampled).toHaveLength(12);
+  for (const s of h.sampled) expect(s, JSON.stringify(s)).toMatchObject({ differing: 0 });
+  for (const s of h.sampled) expect(s.worst, JSON.stringify(s)).toBeLessThanOrEqual(3);
+  // Pieces meet on edges: a pixel or two there rasterizes differently (SwiftShader: 2 of 9216, at
+  // most 3 apart); a lattice keyed per piece would change most of them.
+  expect(h.pieces.differing).toBeLessThan(0.002 * 96 * 96);
+  expect(h.changed).toBeGreaterThan((96 * 96) / 2);
+  expect(h.moved.object).toBeLessThan(0.02);
+  expect(h.moved.world).toBeGreaterThan(0.2);
+  for (let c = 0; c < 3; c++) expect(Math.abs(h.eight.ours[c] - h.eight.reference[c])).toBeLessThanOrEqual(2);
+  expect(h.keep).toEqual({ world: true, object: true, differ: true });
 }, 180_000);
 
 test.skipIf(!browser)('GLSL layered texture reads follow retained layers and axes', async () => {

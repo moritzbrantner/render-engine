@@ -53,6 +53,10 @@ Height weights read the kits' encoding, alpha = 0.5 + 0.5 h. Stochastic tiling s
 materials (grass, dirt, gravel, rock, sand) and cuts the stones, boards and yarn of structured
 and woven ones, which keep `Stochastic::None` (the cobbles below).
 
+A layered surface reads no `Sampling`; its layers take the same hex tiling one by one
+(`SurfaceLayer::stochastic`, #550), through the same lattice and hash (`hex_cell`, `hex_turn`) in
+each layer's projection space ([hex tiling per layer](layered-materials.md#hex-tiling-per-layer-550)).
+
 ## Evidence
 
 `examples/sampling.rs` renders a 600 m ground of three kit materials (asset-tooling's re-pinned

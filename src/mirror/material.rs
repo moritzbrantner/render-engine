@@ -194,6 +194,29 @@ pub(crate) fn lit(m: &StandardMaterial, ids: &dyn Fn(TextureId) -> u32) -> J {
     J::Obj(fields)
 }
 
+/// Hex tiling as three-lighting's `hex` (`null` without), a sampling's or a layer's (#550).
+fn hex(s: Stochastic) -> J {
+    match s {
+        Stochastic::None => J::Null,
+        Stochastic::Hex(h) => obj! {
+            "scale" => h.scale,
+            "rotation" => match h.rotation {
+                HexRotation::Free => "free",
+                HexRotation::Flip => "flip",
+                HexRotation::None => "none",
+            },
+            "weight" => match h.weight {
+                HexWeight::Luminance => "luminance",
+                HexWeight::HeightAlpha => "heightAlpha",
+            },
+            "exponent" => h.exponent,
+            "contrast" => h.contrast,
+            "skipBelow" => h.skip_below,
+            "seed" => h.seed,
+        },
+    }
+}
+
 fn sampling(s: &crate::material::Sampling) -> J {
     let axis = |a: crate::material::Axis| match a {
         crate::material::Axis::X => "x",
@@ -221,28 +244,7 @@ fn sampling(s: &crate::material::Sampling) -> J {
     }) else {
         unreachable!("obj! writes an object")
     };
-    fields.push((
-        "hex",
-        match s.stochastic {
-            Stochastic::None => J::Null,
-            Stochastic::Hex(h) => obj! {
-                "scale" => h.scale,
-                "rotation" => match h.rotation {
-                    HexRotation::Free => "free",
-                    HexRotation::Flip => "flip",
-                    HexRotation::None => "none",
-                },
-                "weight" => match h.weight {
-                    HexWeight::Luminance => "luminance",
-                    HexWeight::HeightAlpha => "heightAlpha",
-                },
-                "exponent" => h.exponent,
-                "contrast" => h.contrast,
-                "skipBelow" => h.skip_below,
-                "seed" => h.seed,
-            },
-        },
-    ));
+    fields.push(("hex", hex(s.stochastic)));
     fields.push((
         "macro",
         match s.macro_variation {
@@ -277,6 +279,7 @@ fn layered(l: &LayeredSurface, ids: &dyn Fn(TextureId) -> u32) -> J {
             "metresPerTile" => s.metres_per_tile,
             "perceptualRoughness" => s.perceptual_roughness,
             "normalStrength" => s.normal_strength,
+            "hex" => hex(s.stochastic),
         }
     };
     let cover = |c: &Cover| {

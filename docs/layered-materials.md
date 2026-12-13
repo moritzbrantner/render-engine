@@ -1,4 +1,4 @@
-# Layered rock and ground (#393, #549)
+# Layered rock and ground (#393, #549, #550)
 
 asset-tooling builds scatter-scale natural stone two ways (its `docs/limestone-rocks.md`, "Layered
 surface trial"). A **baked** kit ships each piece with its own texture atlas. A **layered** kit
@@ -10,7 +10,8 @@ once, and weathering costs no extra textures. The layered kit's own doc says it 
 game's blend shader. This is that shader: `StandardMaterial::layered`, its CPU reference, the
 kit reader's support and the three-lighting port. #319's slice 3. Since #549 a surface blends up
 to eight layers from two texture arrays, for ground such as worldgen's (grass, forest litter,
-gravel, rock, path, mud, sand).
+gravel, rock, path, mud, sand), and since #550 each layer may take hex tiling against the repeat
+([hex tiling per layer](#hex-tiling-per-layer-550)).
 
 ```rust
 use render_engine::{layered::*, material::*};
@@ -59,7 +60,7 @@ bytes a vertex, channels R–A) and, for overlays past four channels, `MeshData:
 | Normal array | A second array, the same rules, its own size: tangent-space maps in `Rgba8Unorm` (OpenGL convention, +Y up). Optional: `normals: None` draws every layer flat |
 | Array layers | At most the device's `max_texture_array_layers` (256 on WebGPU's defaults). A layer may name any array layer, and several layers may share one; a layer outside its array panics when the material is added |
 | Masks | Two RGBA8 masks: `_SURFACE_MASK` (R–A, in the 4 bytes the wind weights take, so a mesh has one or the other) and `_SURFACE_MASK_1` (R1–A1, a 4-byte stream of its own). Or two mask textures at the surface mask's UV set: the first reads 1 without one, the second 0 |
-| Cost by overlap | Layers whose share is below 0.002 are not read, and a layer equal to an earlier one is read once |
+| Cost by overlap | Layers whose share is below 0.002 are not read, and a layer equal to an earlier one is read once. A hex-tiled layer reads up to three copies in each projection it reads |
 
 worldgen's ground set (asset-tooling's `greyhaven-terrain`: colour 1024² sRGB with mips, normal
 512² per layer) is one colour array of seven 1024² layers (about 39 MB with mips in RGBA8) and
@@ -120,6 +121,50 @@ The shading normal is the world-mapped one (`Nw` and `Nt.z`, as #263's), so back
 double-sided pieces (the kit's are) flip like any world-mapped material's. Detail normals, moss
 and wetness (#314) apply on top. A layered material's detail normal is world-mapped by the base
 layer's tile and the layers' sharpness.
+
+## Hex tiling per layer (#550)
+
+Layers repeat strictly on their tile, 2 to 3 m for asset-tooling's terrain set, which shows on
+wide ground seen from above. `SurfaceLayer::stochastic` gives a layer #263's hex tiling
+([non-repetitive sampling](non-repetitive-sampling.md)), with the same `HexTiling` a sampled
+material takes:
+
+```rust
+let hex = |seed| Stochastic::Hex(HexTiling { seed, ..HexTiling::default() });
+let grass = SurfaceLayer { normal: Some(0), stochastic: hex(1), ..SurfaceLayer::new(0, 2.0) };
+let gravel = SurfaceLayer { normal: Some(2), stochastic: hex(3), ..SurfaceLayer::new(2, 1.5) };
+let cobbles = SurfaceLayer { normal: Some(5), ..SurfaceLayer::new(5, 2.0) }; // structured: none
+```
+
+- **Per layer.** Stochastic layers (grass, forest litter, gravel, rock, sand) take it; structured
+  ones (cobbles, planks) keep `Stochastic::None`, whose hex tiling would cut their stones and
+  boards. The rotation, lattice scale, weights, exponent, contrast, skip and seed are the layer's
+  own. Layers with the same seed and tile share the lattice: give them seeds of their own.
+- **The same hex path.** `lit.wgsl`'s `layer_hex` reads each projection the layer reads through
+  the lattice `Sampling` uses (`hex_cell`, `hex_turn`, the `pcg3d` hash): the copies of the three
+  vertices of the triangle lattice cell its (u, v) falls in, each offset and rotated by the hash
+  of its vertex, its projection and the layer's seed, read with `textureSampleGrad` at the turned
+  derivatives. Each copy's colour and normal map are weighted by the sharpened barycentric weight
+  and by the copy's luminance or height (`HexWeight::HeightAlpha`, the colour array's alpha in
+  asset-tooling's encoding), its normal turned back by its angle, and the copies blended to sum
+  to 1 before the projections are. A hex-tiled layer therefore draws what a material sampled with
+  the same hex tiling and mapping draws from the same texture (`tests/layered_surface/hex.rs`
+  and three-lighting's `layered.test.js` check it frame against frame).
+- **Hashed in the projection space.** The lattice is keyed by the cell in the layer's projection
+  frame, in repeats. A `LayerProjection::World` layer is continuous across instances and terrain
+  chunks; an `Object` one moves with its instance, as its plain reads do.
+- **Cost.** Each read of a hex-tiled layer becomes up to three (copies whose share is below the
+  skip are not read: most pixels read one or two), in every projection the layer reads; layers
+  below the 0.002 share are still not read at all. A layer equal to an earlier one, hex tiling
+  included, is still read once.
+- **Without it.** A layer without hex tiling keeps its frames byte for byte (15 engine frames of
+  plain layered surfaces and hex-sampled materials, and the same on WebGL 2, matched `main`
+  before this change). Its reads cost a little more, below.
+
+The uniform carries the hex bits (`layered_hex_mode`: a bit per layer, its height weight and its
+rotation), and per layer the lattice scale, exponent, contrast and skip (`layered_hex`) and the
+seed (`layered_seed`). three-lighting declares them, and the hash, only for surfaces with a
+hex-tiled layer (`LIT_LAYERED_HEX`).
 
 ## Texture slots
 
@@ -182,7 +227,7 @@ const material = new LitMaterial({
     library,
     base: { color: 0, normal: 0, metresPerTile: 2 },
     overlays: [
-      { layer: { color: 1, normal: 1, metresPerTile: 2 }, cover: { mask: 'r' } },
+      { layer: { color: 1, normal: 1, metresPerTile: 2, hex: { seed: 1 } }, cover: { mask: 'r' } }, // hex tiled (#550)
       { layer: { color: 4, normal: 4, metresPerTile: 3 }, cover: { mask: 'r1' } }, // the second mask
     ],
     projection: 'world',
@@ -190,6 +235,9 @@ const material = new LitMaterial({
 });
 ```
 
+- **Hex tiling** (#550). A layer's `hex` takes the fields of a sampling's `hex` (`scale`,
+  `rotation`, `weight`, `exponent`, `contrast`, `skipBelow`, `seed`; each defaults to
+  `HEX_DEFAULTS`), the WebGL 2 port of the native read; `WorldMirror` carries it.
 - **Library.** Any 2D array texture works; `layerArray(textures, { srgb, size })` builds one
   (RGBA8, repeating, mipmapped): image textures drawn through a canvas at one size, data
   textures copied (they must match it).
@@ -300,6 +348,28 @@ worst case of every fragment reading every layer: the texture-array reads and th
 blend's bookkeeping. Their frames are byte-identical to `main`'s, as are those of materials with
 an emissive texture or a depth map, which now read a one-layer array.
 
+**Hex tiling off and on (#550).** The same test and plane, four layers each covering about half
+of what is below it, every layer read: of the solid layers above, and of a ground library the
+size of worldgen's (1024² colour and 512² normal noise per layer, mipmapped), each with hex tiling
+off and on (`HexTiling::default()` on every layer):
+
+| Projections read | Base alone (`main` / #550) | Four layers (`main` / #550) | Four, hex | Ground, four | Ground, four, hex | Eight (`main` / #550) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 0.143 / 0.146 ms | 0.195 / 0.202 ms | 0.312 ms | 0.307 ms | 0.410 ms | 0.264 / 0.275 ms |
+| 3 | 0.145 / 0.147 ms | 0.236 / 0.239 ms | 0.523 ms | 0.372 ms | 0.642 ms | 0.358 / 0.368 ms |
+
+RTX 3060 Ti, median of 100 frames, fastest of three alternated rounds of
+`scripts/gpu-timing.sh ab` against `main`'s same test (spread at most 0.003 ms). The lease
+reported the run CONTAMINATED: an idle Blender held a GPU context throughout, on both sides
+alike. Hex tiling costs the four-layer ground 0.10 ms (1.34×) on flat ground and 0.27 ms (1.73×)
+where three projections are read: each read becomes up to three, the skip leaves most pixels at
+one or two copies. On real ground most fragments read two or three layers and one projection.
+Layers without hex tiling draw the same frames but cost 0.002–0.011 ms (1–4 %) more in this
+worst case: with the hex read compiled out they were within 0.002 ms of `main`, so most of it is
+the hex path's presence in the one lit shader (registers are allocated for its heaviest path).
+A pipeline constant for surfaces with a hex-tiled layer, as `SURFACE_MASK_1` is for meshes, would
+take it back at the price of more pipelines; it is not done.
+
 
 ## Tests
 
@@ -313,21 +383,33 @@ an emissive texture or a depth map, which now read a one-layer array.
   on a moved instance in its frame and not in the world's. Layer normal maps tilt the surface
   towards and away from the sun, in both frames, on an overlay (the second and the seventh) and
   on a turned instance. Four and eight layers draw under SSAO, TAA and with a detail normal.
+- **`tests/layered_surface/hex.rs`** (#550). A hex-tiled layer draws the frame of a material
+  sampled with the same hex tiling (three tilings: defaults; height weights, flipped copies and
+  every copy kept; offsets only on a finer lattice), planar and triplanar, unlit and lit with its
+  normal map. In the world's frame it draws the same over four 2 m pieces as over one 4 m plane;
+  in the instance's it moves with it. Eight layers, four of them hex tiled, blend as the
+  reference does, and a hex-tiled overlay that covers nothing leaves the frame byte for byte.
+  `src/layered/work.rs` checks the packing (bits, clamps, seeds, and no alias between a layer
+  and its hex-tiled twin).
 - **`tests/work/layered.rs`.** Counts the texture reads of the production WGSL blend per layer
   and projection (`tests/fixtures/layered/read-work.json`).
 - **`src/layered/work.rs`.** The packing of seven overlays (mode bits, 4-bit mask codes, array
   layers, aliases) and the CPU work per sample.
 - **`packages/three-lighting/layered.test.js`.** Runs the same checks on WebGL 2
-  (SwiftShader), eight layers by both mask attributes and by two mask textures among them, plus
-  `resolveLayered`'s packing and the kit reading.
+  (SwiftShader), eight layers by both mask attributes and by two mask textures among them, the
+  hex-tiled checks above (its frames equal the hex-sampled material's exactly there), plus
+  `resolveLayered`'s packing (hex tiling against the engine's numbers) and the kit reading.
+  `world-mirror.test.js` draws the mirrored World's hex-tiled overlay.
 - **`kits/tests/layered.rs`.** Covers the fixture kit's masks, block and surface at each
   weathering, and its library's two arrays.
 
 ## Not covered
 
-- Hex tiling and macro variation of the layers (#263's `Stochastic`, `MacroVariation`). The
-  layers tile plainly; on rocks the triplanar projections break the repeat, but on large
-  terrain they would show it.
+- Macro variation of the layers (#263's `MacroVariation`).
+- Hex tiling from asset-tooling's kits: the kit reader leaves `Stochastic::None` on the layers it
+  builds and reads no library `sampling` (the layered kit fixture declares none); consumers set
+  it.
+- A pipeline variant that drops the hex path for surfaces without it (the 1–4 % above).
 - Height-based blending between layers, and per-layer ORM maps (a third array).
 - More than eight layers, or masks beyond two RGBA8 streams.
 - A machine-readable blend in asset-tooling's descriptor: order, ramp width, cover and cavity

@@ -160,6 +160,63 @@ fn seven_overlays_pack_their_terms_channels_and_layers() {
     assert!(full.is_err());
 }
 
+/// Hex tiling (#550) packs per layer: its bit, height weight and rotation, its clamped lattice
+/// parameters and its seed; plain layers pack nothing, and a hex-tiled layer is not read as its
+/// plain twin.
+#[test]
+fn hex_tiling_packs_per_layer() {
+    use crate::material::{HexRotation, HexTiling, HexWeight};
+    let (_world, library) = textures();
+    let plain = SurfaceLayer::new(1, 1.0);
+    let hexed = |h: HexTiling| SurfaceLayer {
+        stochastic: Stochastic::Hex(h),
+        ..plain
+    };
+    let mut surface = LayeredSurface::new(library, hexed(HexTiling::default()))
+        .with(Overlay {
+            layer: plain,
+            cover: Cover::mask(Channel::R),
+        })
+        .with(Overlay {
+            layer: hexed(HexTiling {
+                scale: 0.0,
+                rotation: HexRotation::Flip,
+                weight: HexWeight::HeightAlpha,
+                exponent: 100.0,
+                contrast: 1.0,
+                skip_below: 0.5,
+                seed: 0xdead_beef,
+            }),
+            cover: Cover::mask(LayerChannel::A1),
+        })
+        .with(Overlay {
+            layer: plain,
+            cover: Cover::mask(Channel::G),
+        });
+    surface.overlays[6] = Some(Overlay {
+        layer: hexed(HexTiling {
+            rotation: HexRotation::None,
+            seed: 7,
+            ..HexTiling::default()
+        }),
+        cover: Cover::mask(Channel::B),
+    });
+    let u = uniform(&surface);
+    use bits::*;
+    assert_eq!(u.hex_mode[0], HEX | HEX << 2 | HEX << 7 | HEIGHT_ALPHA << 2);
+    assert_eq!(u.hex_mode[1], 1 << 4 | 2 << 14);
+    assert_eq!(u.hex[0], Vec4::new(1.0, 7.0, 0.6, 1e-3));
+    assert_eq!(u.hex[1], Vec4::ZERO);
+    assert_eq!(u.hex[2], Vec4::new(1e-3, 64.0, 0.99, 0.3));
+    assert_eq!(u.seed, [[0, 0, 0xdead_beef, 0], [0, 0, 0, 7]]);
+    // Layer 3 is layer 1, plain; the base is hex tiled, so not their alias.
+    assert_eq!(u.mode[3], UNALIASED & !(7 << 9) | 1 << 9);
+    // Without hex tiling nothing is packed.
+    let flat = uniform(&LayeredSurface::new(library, plain));
+    assert_eq!((flat.hex_mode, flat.seed), ([0; 4], [[0; 4]; 2]));
+    assert!(flat.hex.iter().all(|v| *v == Vec4::ZERO));
+}
+
 #[test]
 fn layered_work() {
     let (mut world, library) = textures();
