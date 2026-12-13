@@ -159,7 +159,8 @@ let cobbles = SurfaceLayer { normal: Some(5), ..SurfaceLayer::new(5, 2.0) }; // 
   included, is still read once.
 - **Without it.** A layer without hex tiling keeps its frames byte for byte (15 engine frames of
   plain layered surfaces and hex-sampled materials, and the same on WebGL 2, matched `main`
-  before this change). Its reads cost a little more, below.
+  before this change). Its reads cost a little more, below, and every lit pipeline compiles the
+  hex read, though since #563 only once ([compile time](#compile-time-563)).
 
 The uniform carries the hex bits (`layered_hex_mode`: a bit per layer, its height weight and its
 rotation), and per layer the lattice scale, exponent, contrast and skip (`layered_hex`) and the
@@ -368,7 +369,83 @@ Layers without hex tiling draw the same frames but cost 0.002–0.011 ms (1–4 
 worst case: with the hex read compiled out they were within 0.002 ms of `main`, so most of it is
 the hex path's presence in the one lit shader (registers are allocated for its heaviest path).
 A pipeline constant for surfaces with a hex-tiled layer, as `SURFACE_MASK_1` is for meshes, would
-take it back at the price of more pipelines; it is not done.
+take it back at the price of more pipelines; it is not done (#563 measured it again, below).
+
+## Compile time (#563)
+
+Every lit pipeline's fragment stage carries the whole layered blend, hex read included, branched
+on the material's uniform: a layered material takes no pipeline of its own, so every scene pays
+for it, layered or not. Drivers inline each call whole. #550 read each layer by a call of its own,
+eight calls each inlining the plain read and the hex read's copies, and NVIDIA compiled each lit
+pipeline 40–50 % longer than before #550 (worldgen's warm-up went from 4.6 to 10 s, its WebGPU
+start up to 15 s longer). `sample_material_layered` now reads the layers in one loop, on a bound
+the uniform sets (four layers, or eight with an overlay past the third), so each read is compiled
+once. The blend went from a third of what `lit_fs` inlines (11 056 of 32 177 naga expressions) to
+an eighth (2 987 of 24 108; `renderer::lit_size`). Frames are byte for byte those of before (the
+108 frames of `tests/layered_surface.rs`, hex tiled and not, against `main`'s shader).
+
+Each lit pipeline's compile, natively (`first_draws` compiling on first draw, one pipeline at a
+time, the thread's CPU time, the driver's disk cache off; the fastest of four alternated runs):
+
+| Pipeline | Before #550 | #550 | #563 | #563 without the hex read |
+| --- | --- | --- | --- | --- |
+| Opaque (`lit_fs`) | 1.71 s | 2.18 s | 1.49 s | 1.45 s |
+| Blended (`lit_fs`) | 1.71 s | 2.17 s | 1.42 s | 1.37 s |
+| Masked, over its depth (`lit_masked_fs`) | 3.29 s | 3.70 s | 2.69 s | 2.62 s |
+| Alpha to coverage, double-sided, over its depth (`lit_coverage_fs`) | 2.99 s | 3.44 s | 2.58 s | 2.52 s |
+
+The warm-up of `first_draws`' 100 pipelines (`--mode warm-up`, compiled in parallel on the
+pipeline workers; `--ground` lays a four-layer layered ground in the world's frame, without or
+with hex tiling on every layer, height-weighted with a seed each, as worldgen's), the pipeline
+cache off and the driver's disk cache off (`__GL_SHADER_DISK_CACHE=0`): the fastest of five
+alternated runs, the slowest in brackets. `main` is the lit shader of #550 (`ef40271`), the rest
+of the build the same:
+
+| Build | Plain ground | Layered ground | Hex-tiled ground | Hex tiled against plain |
+| --- | --- | --- | --- | --- |
+| `main` | 6.82 s (7.75) | 6.87 s (7.94) | 6.86 s (8.45) | +0.6 % |
+| #563 | 5.52 s (9.28) | 5.56 s (6.77) | 5.56 s (6.20) | +0.7 % |
+
+On WebGPU (Chromium 159, `web/first-draws/` in warm-up mode through `web/first-draws/run.mjs`, a
+fresh profile and an empty driver cache each run, 4× MSAA), the warm-up only queues the 100
+pipelines (10 ms); the browser compiles them in its GPU process and the first frame waits for
+them. From the start to the GPU finishing the first frame (`firstFrameDoneMs`), the fastest of
+five alternated runs, the slowest in brackets:
+
+| Build | Plain ground | Layered ground | Hex-tiled ground | Hex tiled against plain |
+| --- | --- | --- | --- | --- |
+| `main` | 25.8 s (27.9) | 26.9 s (27.8) | 27.0 s (28.6) | +4.8 % |
+| #563 | 20.8 s (27.4) | 20.8 s (24.3) | 18.6 s (21.5) | −10.7 % |
+
+Every lit pipeline compiles the blend, hex read included, whatever its material, so in one build
+the ground's material barely changes the warm-up: a hex-tiled ground warms up as a plain one, on
+`main` as with #563. What the loop changes is every lit pipeline: the warm-up is 19 % shorter
+natively and the first frame on WebGPU 22 % sooner, hex tiled or not. The spread between runs is
+the machine's (other agents compiling on the same CPU, load 9). RTX 3060 Ti, NVIDIA 595.112.07,
+Ryzen 7 5700X; under the lease, but CONTAMINATED: Brave's GPU process held a context before and
+after the runs, and the CPU was shared. Compiles are CPU-bound, so the tables quote the fastest
+runs.
+
+**What the loop costs to draw.** The same plane as above (`time_layered_shader_frames`), the
+fastest of three alternated rounds against #550:
+
+| Projections read | Base alone | Four layers | Eight | Four, hex | Ground, four | Ground, four, hex |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 (#550 / #563) | | 0.201 / 0.203 ms | 0.274 / 0.276 ms | 0.311 / 0.310 ms | 0.307 / 0.310 ms | 0.409 / 0.415 ms |
+| 3 (#550 / #563) | 0.147 / 0.154 ms | 0.239 / 0.227 ms | 0.367 / 0.335 ms | 0.522 / 0.515 ms | 0.371 / 0.353 ms | 0.641 / 0.642 ms |
+
+Within 1.5 % where one projection is read, and up to 9 % faster where three are. Compiling the
+hex read out of the loop would
+save about 3 % of the compile and 2–3 % of a plain layer's draw where one projection is read,
+nothing where three are: not worth a second set of lit pipelines for surfaces with a hex-tiled
+layer, so there is none.
+
+**WebGL 2.** three-lighting compiles the hex read only into programs of surfaces with a hex-tiled
+layer (`LIT_LAYERED_HEX`), and its blend already loops over the layers. On the hardware lane
+(`LAYERED_FRAME_BENCH=1`, Chromium's WebGL 2 on ANGLE and Vulkan) a four-layer hex-tiled
+surface's program takes 478–547 ms to compile and link, an eight-layer plain one's 494–505 ms. The
+same uniform-bound loop there compiled no faster (516–638 ms) and drew plain layers 3–8 % slower,
+so three-lighting keeps its loop of eight.
 
 
 ## Tests
@@ -393,6 +470,10 @@ take it back at the price of more pipelines; it is not done.
   and its hex-tiled twin).
 - **`tests/work/layered.rs`.** Counts the texture reads of the production WGSL blend per layer
   and projection (`tests/fixtures/layered/read-work.json`).
+- **`src/renderer/lit_size.rs`** (#563). Parses the lit module as the pipelines compile it and
+  counts what each fragment stage inlines, call sites expanded as a driver expands them: the
+  layers are read from one site each (plain, hex), and the blend stays under a fifth of each
+  main-pass stage.
 - **`src/layered/work.rs`.** The packing of seven overlays (mode bits, 4-bit mask codes, array
   layers, aliases) and the CPU work per sample.
 - **`packages/three-lighting/layered.test.js`.** Runs the same checks on WebGL 2
@@ -409,7 +490,8 @@ take it back at the price of more pipelines; it is not done.
 - Hex tiling from asset-tooling's kits: the kit reader leaves `Stochastic::None` on the layers it
   builds and reads no library `sampling` (the layered kit fixture declares none); consumers set
   it.
-- A pipeline variant that drops the hex path for surfaces without it (the 1–4 % above).
+- A pipeline variant that drops the hex path for surfaces without it: #563 measured it at about
+  3 % of a lit pipeline's compile and 2–3 % of a plain layer's draw on flat ground.
 - Height-based blending between layers, and per-layer ORM maps (a third array).
 - More than eight layers, or masks beyond two RGBA8 streams.
 - A machine-readable blend in asset-tooling's descriptor: order, ramp width, cover and cavity

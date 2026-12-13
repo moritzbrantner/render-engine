@@ -26,6 +26,8 @@ mod gpu_cut;
 mod grass;
 mod grid;
 mod lights;
+#[cfg(test)]
+mod lit_size;
 mod mist_grid;
 mod msaa;
 mod pipeline_cache;

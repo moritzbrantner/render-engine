@@ -10,6 +10,7 @@
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
     grass::{GrassSpecies, GrassTile, GrassView, TileSplit},
+    layered::*,
     material::*,
     mesh::{MeshData, Shape},
     particles::*,
@@ -76,6 +77,117 @@ pub fn configure(viewport: &mut Viewport, renderer: &Renderer, aa: &str) {
     }
 }
 
+/// The ground's material (`--ground`, `?ground=`): `plain` (the default), or a four-layer
+/// layered surface projected in the world, as worldgen's ground is (#549): `layered` without and
+/// `hex` with hex tiling on every layer (#550, #563). Layered surfaces draw with the same pipeline
+/// variants as other materials, so the three compile the same pipelines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    Plain,
+    Layered,
+    Hex,
+}
+
+impl Ground {
+    pub fn parse(name: &str) -> Self {
+        match name {
+            "plain" => Self::Plain,
+            "layered" => Self::Layered,
+            "hex" => Self::Hex,
+            _ => panic!("ground: plain|layered|hex"),
+        }
+    }
+}
+
+/// A 64² repeating layer of hashed noise, mipmapped: a colour (sRGB, height in alpha, as
+/// asset-tooling's terrain set encodes it) or a tangent-space normal map.
+fn noise_layer(seed: u32, normal: bool) -> TextureData {
+    const SIZE: u32 = 64;
+    let hash = |mut v: u32| {
+        v ^= v >> 16;
+        v = v.wrapping_mul(0x7feb_352d);
+        v ^= v >> 15;
+        v = v.wrapping_mul(0x846c_a68b);
+        v ^ (v >> 16)
+    };
+    let mut level: Vec<u8> = (0..SIZE * SIZE)
+        .flat_map(|i| {
+            let h = hash(i * 7919 + seed * 104_729);
+            let byte = |shift: u32| ((h >> shift) & 255) as u8;
+            if normal {
+                let slope = |b: u8| (f32::from(b) / 255.0 - 0.5) * 0.8;
+                let n = Vec3::new(slope(byte(0)), slope(byte(8)), 1.0).normalize() * 0.5 + 0.5;
+                [n.x, n.y, n.z, 1.0].map(|c| (c * 255.0).round() as u8)
+            } else {
+                let tone = 60 + byte(0) / 4;
+                [tone, tone + 20 + (seed as u8) * 10, tone, byte(24)]
+            }
+        })
+        .collect();
+    let mut levels = vec![level.clone()];
+    let mut size = SIZE;
+    while size > 1 {
+        let half = size / 2;
+        let at = |l: &[u8], x: u32, y: u32, c: u32| u32::from(l[((y * size + x) * 4 + c) as usize]);
+        level = (0..half * half * 4)
+            .map(|i| {
+                let (x, y, c) = (i / 4 % half * 2, i / 4 / half * 2, i % 4);
+                let sum = at(&level, x, y, c)
+                    + at(&level, x + 1, y, c)
+                    + at(&level, x, y + 1, c)
+                    + at(&level, x + 1, y + 1, c);
+                ((sum + 2) / 4) as u8
+            })
+            .collect();
+        levels.push(level.clone());
+        size = half;
+    }
+    TextureData {
+        width: SIZE,
+        height: SIZE,
+        format: if normal {
+            wgpu::TextureFormat::Rgba8Unorm
+        } else {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        },
+        levels,
+        sampler: Sampler::default(),
+    }
+}
+
+/// The ground's layered surface: grass, forest litter, gravel and rock in the world's frame, each
+/// overlay by a channel of the ground's mask, weighted by height with `hex`.
+fn layered_ground(world: &mut World, hex: bool) -> LayeredSurface {
+    let library = LayerLibrary {
+        colors: world.add_texture_array(&[0, 1, 2, 3].map(|k| noise_layer(k, false))),
+        normals: Some(world.add_texture_array(&[0, 1, 2, 3].map(|k| noise_layer(10 + k, true)))),
+    };
+    let layer = |k: u32, metres: f32| SurfaceLayer {
+        normal: Some(k),
+        stochastic: if hex {
+            Stochastic::Hex(HexTiling {
+                weight: HexWeight::HeightAlpha,
+                seed: k + 1,
+                ..HexTiling::default()
+            })
+        } else {
+            Stochastic::None
+        },
+        ..SurfaceLayer::new(k, metres)
+    };
+    let mut surface = LayeredSurface {
+        projection: LayerProjection::World,
+        ..LayeredSurface::new(library, layer(0, 2.0))
+    };
+    for (k, channel) in [(1, Channel::R), (2, Channel::G), (3, Channel::B)] {
+        surface = surface.with(Overlay {
+            layer: layer(k, 1.5 + 0.5 * k as f32),
+            cover: Cover::mask(channel),
+        });
+    }
+    surface
+}
+
 /// A 4 × 4 normal map of ridges, for the rock's detail normal.
 fn ridges() -> TextureData {
     let texels = (0..16)
@@ -97,11 +209,14 @@ fn ridges() -> TextureData {
     }
 }
 
-/// Uploads the meshes and materials into `world`.
-pub fn build(world: &mut World) -> Built {
+/// Uploads the meshes and materials into `world`, the ground's of `ground`.
+pub fn build(world: &mut World, ground_kind: Ground) -> Built {
     let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
     let card = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::ONE)));
-    let ground = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(30.0))));
+    let mut ground_mesh = MeshData::shape(Shape::Plane(Vec2::splat(30.0)));
+    // Each overlay of a layered ground covers about half of what is below it.
+    ground_mesh.surface_mask = vec![[128, 128, 128, 0]; ground_mesh.positions.len()];
+    let ground = world.add_mesh(&ground_mesh);
     let mut figure = MeshData::shape(Shape::Cuboid(Vec3::new(0.5, 1.6, 0.3)));
     figure.joints = vec![[1, 0, 0, 0]; figure.positions.len()];
     figure.weights = vec![Vec4::X; figure.positions.len()];
@@ -114,7 +229,14 @@ pub fn build(world: &mut World) -> Built {
         perceptual_roughness: 0.8,
         ..StandardMaterial::default()
     };
-    let ground_material = world.add_material(&plain(Vec3::new(0.35, 0.4, 0.3)));
+    let ground_material = match ground_kind {
+        Ground::Plain => plain(Vec3::new(0.35, 0.4, 0.3)),
+        Ground::Layered | Ground::Hex => StandardMaterial {
+            layered: Some(layered_ground(world, ground_kind == Ground::Hex)),
+            ..StandardMaterial::default()
+        },
+    };
+    let ground_material = world.add_material(&ground_material);
     let box_material = world.add_material(&plain(Vec3::new(0.6, 0.55, 0.5)));
     let leaf = |alpha_mode| StandardMaterial {
         base_color: Vec4::new(0.25, 0.5, 0.2, 0.8),

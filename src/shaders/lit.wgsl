@@ -2243,17 +2243,19 @@ fn sample_material_layered(in: VertexOut) -> MaterialSample {
         unalias(&shares, 7u, shares.hi.w);
     }
     var sum: LayerSum;
-    add_layer(&sum, 0u, shares.lo.x, lf);
-    add_layer(&sum, 1u, shares.lo.y, lf);
-    add_layer(&sum, 2u, shares.lo.z, lf);
-    add_layer(&sum, 3u, shares.lo.w, lf);
+    // One loop on a bound the uniform sets (#563), not a call per layer: every lit pipeline
+    // carries this blend, and drivers inline each call whole, the hex read's copies with it, so
+    // eight calls made NVIDIA compile each lit pipeline 40–50 % longer. It runs to the last
+    // overlay: the layers above it have no share.
+    let overlays = bits >> LAYERED_OVERLAY_SHIFT;
+    let eight = overlays >= 8u;
+    let layers = select(1u, firstLeadingBit(overlays) + 2u, overlays != 0u);
+    for (var k = 0u; k < layers; k++) {
+        add_layer(&sum, k, select(shares.hi, shares.lo, k < 4u)[k & 3u], lf);
+    }
     let l = material.layered_layers;
     var roughness = dot(shares.lo, vec4(l[0].y, l[1].y, l[2].y, l[3].y));
-    if ((bits >> LAYERED_OVERLAY_SHIFT) >= 8u) {
-        add_layer(&sum, 4u, shares.hi.x, lf);
-        add_layer(&sum, 5u, shares.hi.y, lf);
-        add_layer(&sum, 6u, shares.hi.z, lf);
-        add_layer(&sum, 7u, shares.hi.w, lf);
+    if (eight) {
         roughness += dot(shares.hi, vec4(l[4].y, l[5].y, l[6].y, l[7].y));
     }
     // The skipped layers' shares go to the others.

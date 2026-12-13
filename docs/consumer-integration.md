@@ -3067,7 +3067,9 @@ frame or the world, then cavity darkening. `LayeredSurface::shares` is the CPU r
   to stochastic layers (grass, forest litter, gravel, rock, sand) and keep `Stochastic::None` for
   structured ones (cobbles, planks); give layers distinct `HexTiling::seed`s, since layers with
   the same seed and tile share the lattice. `HexWeight::HeightAlpha` reads the height from the
-  colour array's alpha. Layers without it draw exactly as before.
+  colour array's alpha. Layers without it draw exactly as before. Hex tiling adds no pipelines
+  and, since #563, no warm-up time: a hex-tiled surface compiles what a plain one does
+  ([compile time](layered-materials.md#compile-time-563)).
 
 ```rust
 // Ground such as worldgen's (grass, forest litter, gravel, rock): stochastic layers, hex tiled.

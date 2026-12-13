@@ -41,19 +41,26 @@ export async function timeLayeredFrames() {
     geometry.setAttribute('_surface_mask_1', new THREE.Uint8BufferAttribute(new Uint8Array(4 * count).fill(128), 4, true));
     if (axes === 3) geometry.attributes.normal.array.fill(1 / Math.sqrt(3));
     let distinctPixels;
-    // The base alone, four layers (distinct, and with an overlay the same as another), eight.
-    for (const name of ['base', 'distinct', 'shared', 'eight']) {
+    // The base alone, four layers (distinct, and with an overlay the same as another), eight, and
+    // four hex tiled (#550), height-weighted with a seed each, as worldgen's ground (#563).
+    for (const name of ['base', 'distinct', 'shared', 'eight', 'distinct-hex']) {
       const overlays = name === 'eight' ? 7 : 3;
+      const hexed = (layer, k) => (name === 'distinct-hex' ? { ...layer, hex: { weight: 'height', seed: k + 1 } } : layer);
       const surface = name === 'base' ? { library, base: { ...layers[0], normal: null } } : {
-        library, base: layers[0], overlays: masks.slice(0, overlays).map((mask, i) => ({
-          layer: layers[name === 'shared' && i === 2 ? 1 : i + 1], cover: { mask: overlays === 3 ? ['r', 'g', 'b'][i] : mask },
+        library, base: hexed(layers[0], 0), overlays: masks.slice(0, overlays).map((mask, i) => ({
+          layer: hexed(layers[name === 'shared' && i === 2 ? 1 : i + 1], i + 1), cover: { mask: overlays === 3 ? ['r', 'g', 'b'][i] : mask },
         })),
       };
       const material = new LitMaterial({ layered: surface });
       const scene = new THREE.Scene();
       scene.add(new THREE.Mesh(geometry, material));
       const draw = () => lighting.render(renderer, scene, camera, target);
-      for (let i = 0; i < 12; i++) draw();
+      // The first draw compiles and links the material's programs; reading a pixel waits for it.
+      const compileStart = performance.now();
+      draw();
+      renderer.readRenderTargetPixels(target, 0, 0, 1, 1, new Uint8Array(4));
+      const compileMs = performance.now() - compileStart;
+      for (let i = 0; i < 11; i++) draw();
       const queries = [];
       for (let i = 0; i < 31; i++) {
         const query = gl.createQuery();
@@ -77,7 +84,7 @@ export async function timeLayeredFrames() {
       if (gl.getParameter(timer.GPU_DISJOINT_EXT)) throw new Error('Disjoint layered timer results');
       const times = queries.map(q => gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6);
       for (const q of queries) gl.deleteQuery(q);
-      samples.push({ axes, material: name, gpuMs: times.sort((a, b) => a - b)[15] });
+      samples.push({ axes, material: name, gpuMs: times.sort((a, b) => a - b)[15], compileMs });
       material.dispose();
     }
     geometry.dispose();
