@@ -21,9 +21,11 @@
 // `--hold` gives the mirror the renderer (#558: batches held until compiled and uploaded within
 // the budget, default `MIRROR_UPLOAD_BUDGET`); without it every batch draws from the frame that
 // made it. `--dist` serves another build of three-lighting (an A/B's other side) without building
-// this checkout's. Evidence, not a gate. Time it under the lease (#349); it takes the GPU.
+// this checkout's. `--profile <file>` records a CPU profile of the flight (a `.cpuprofile`, which
+// slows the frames: not for timing) and reports the main thread's milliseconds inside `prepare`
+// by function (#569). Evidence, not a gate. Time it under the lease (#349); it takes the GPU.
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { buildThreeLighting } from '../packages/three-lighting/build.mjs';
@@ -37,6 +39,7 @@ const flag = (name) => {
 const budgetMiB = flag('--budget');
 // Another build of three-lighting to serve in place of this checkout's (an A/B run's other side).
 const distDir = flag('--dist');
+const profilePath = flag('--profile');
 const hold = args.includes('--hold');
 const dir = resolve(args.find((a) => !a.startsWith('--')) ?? 'target/mirror-bench');
 if (!distDir) buildThreeLighting();
@@ -50,7 +53,7 @@ const page = String.raw`<!doctype html>
   import * as THREE from 'three';
   import { Lighting, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
   import { WorldMirror, sceneCamera, sceneLightingOptions } from '/packages/three-lighting/dist/world-mirror.js';
-  const { hold, budgetMiB } = JSON.parse(new URLSearchParams(location.search).get('o'));
+  const { hold, budgetMiB, profile } = JSON.parse(new URLSearchParams(location.search).get('o'));
   const [W, H] = [1280, 720];
   const bytes = async (p) => new Uint8Array(await (await fetch(p)).arrayBuffer());
   const first = { commands: await (await fetch('/bench/first.json')).text(), data: await bytes('/bench/first.bin') };
@@ -67,7 +70,8 @@ const page = String.raw`<!doctype html>
   // Where the main thread waits in the GL (#564): vertex, index and instance buffer uploads (not
   // uniform blocks), and program work (compiles, links, and the first use that reads a link's
   // log, uniforms and blocks), each timed and counted.
-  const glWork = { bufferMs: 0, bufferBytes: 0, bufferCalls: 0, programMs: 0, programCalls: 0 };
+  // And vertex array work (#569): creating, deleting and setting up vertex arrays.
+  const glWork = { bufferMs: 0, bufferBytes: 0, bufferCalls: 0, programMs: 0, programCalls: 0, vertexArrayMs: 0, vertexArrayCalls: 0, vertexArraysCreated: 0 };
   // Per GL call inside Lighting.render, over the startup and over the flight: milliseconds and calls.
   let inRender = false;
   let phase = "startup";
@@ -103,6 +107,13 @@ const page = String.raw`<!doctype html>
     wrap(name, (ms) => {
       glWork.programMs += ms;
       glWork.programCalls++;
+    });
+  }
+  for (const name of ['createVertexArray', 'deleteVertexArray', 'vertexAttribPointer', 'vertexAttribIPointer', 'vertexAttribDivisor', 'enableVertexAttribArray', 'disableVertexAttribArray']) {
+    wrap(name, (ms) => {
+      glWork.vertexArrayMs += ms;
+      glWork.vertexArrayCalls++;
+      if (name === 'createVertexArray') glWork.vertexArraysCreated++;
     });
   }
   const glSince = (from) => Object.fromEntries(Object.entries(glWork).map(([k, v]) => [k, v - from[k]]));
@@ -169,6 +180,7 @@ const page = String.raw`<!doctype html>
   phase = "flight";
   const texts = frames.map((f) => JSON.stringify(f.commands));
   const samples = { steady: [], streaming: [], all: [] };
+  if (profile) await window.profileMark('start');
   let previous = await nextFrame();
   for (const [i, f] of frames.entries()) {
     const stamp = await nextFrame();
@@ -210,18 +222,26 @@ const page = String.raw`<!doctype html>
       prepareBufferMs: prepareGl.bufferMs,
       prepareBufferBytes: prepareGl.bufferBytes,
       prepareProgramMs: prepareGl.programMs,
+      prepareBufferCalls: prepareGl.bufferCalls,
+      prepareVertexArrayMs: prepareGl.vertexArrayMs,
+      prepareVertexArrayCalls: prepareGl.vertexArrayCalls,
+      // Geometries whose buffers prepare uploaded (#569; a build before it counts none, but drew
+      // one stand-in for each, each creating a vertex array: prepareVertexArraysCreated).
+      uploads: prepared.uploads ?? 0,
+      prepareVertexArraysCreated: prepareGl.vertexArraysCreated,
     };
     previous = stamp;
     (f.streams ? samples.streaming : samples.steady).push(sample);
     samples.all.push(sample);
   }
+  if (profile) await window.profileMark('stop');
   const stats = (list, key) => {
     const v = list.map((s) => s[key]).sort((x, y) => x - y);
     const at = (q) => v[Math.min(v.length - 1, Math.floor(q * v.length))];
     return { p50: at(0.5), p95: at(0.95), max: v[v.length - 1] };
   };
   const summary = (list) =>
-    Object.fromEntries(['apply', 'prepare', 'grass', 'render', 'total', 'interval', 'blades', 'calls', 'rows', 'pending', 'uploadBytes', 'renderBufferMs', 'renderBufferBytes', 'renderProgramMs', 'prepareBufferMs', 'prepareProgramMs'].map((k) => [k, stats(list, k)]));
+    Object.fromEntries(['apply', 'prepare', 'grass', 'render', 'total', 'interval', 'blades', 'calls', 'rows', 'pending', 'uploadBytes', 'renderBufferMs', 'renderBufferBytes', 'renderProgramMs', 'prepareBufferMs', 'prepareProgramMs', 'prepareBufferCalls', 'prepareVertexArrayMs', 'uploads', 'prepareVertexArraysCreated'].map((k) => [k, stats(list, k)]));
   const over = (list, key, ms) => list.filter((s) => s[key] > ms).length;
   const sum = (list, key) => list.reduce((n, s) => n + s[key], 0);
   window.result = {
@@ -269,6 +289,15 @@ const page = String.raw`<!doctype html>
       prepareBufferMs: sum(samples.all, 'prepareBufferMs'),
       prepareBufferBytes: sum(samples.all, 'prepareBufferBytes'),
       prepareProgramMs: sum(samples.all, 'prepareProgramMs'),
+      prepareMs: sum(samples.all, 'prepare'),
+      renderMs: sum(samples.all, 'render'),
+      prepareBufferCalls: sum(samples.all, 'prepareBufferCalls'),
+      prepareVertexArrayMs: sum(samples.all, 'prepareVertexArrayMs'),
+      prepareVertexArrayCalls: sum(samples.all, 'prepareVertexArrayCalls'),
+      prepareVertexArraysCreated: sum(samples.all, 'prepareVertexArraysCreated'),
+      uploads: sum(samples.all, 'uploads'),
+      // Frames whose prepare uploaded anything.
+      uploadFrames: samples.all.filter((s) => s.uploadBytes > 0).length,
       // The slowest, in their steps.
       slowest: samples.all
         .map((s, i) => ({
@@ -325,12 +354,67 @@ tab.on('pageerror', (e) => {
   console.error(`pageerror: ${e.message}`);
 });
 tab.on('console', (m) => (m.type() === 'error' ? errors.push(m.text()) : console.error(m.text())));
-const o = encodeURIComponent(JSON.stringify({ hold, budgetMiB: budgetMiB ?? null }));
+// The flight's CPU profile (#569): started and stopped by the page around the flight.
+let cpuProfile = null;
+if (profilePath) {
+  const cdp = await tab.context().newCDPSession(tab);
+  await cdp.send('Profiler.enable');
+  await cdp.send('Profiler.setSamplingInterval', { interval: 200 });
+  await tab.exposeFunction('profileMark', async (mark) => {
+    if (mark === 'start') await cdp.send('Profiler.start');
+    else cpuProfile = (await cdp.send('Profiler.stop')).profile;
+  });
+}
+const o = encodeURIComponent(JSON.stringify({ hold, budgetMiB: budgetMiB ?? null, profile: Boolean(profilePath) }));
 await tab.goto(`http://127.0.0.1:${server.address().port}/?o=${o}`, { waitUntil: 'commit' });
 const result = await Promise.race([
   tab.waitForFunction(() => window.result, null, { timeout: 900_000, polling: 500 }).then((r) => r.jsonValue()),
   new Promise((_, reject) => tab.on('pageerror', (e) => reject(e))),
 ]);
+if (cpuProfile) {
+  await writeFile(profilePath, JSON.stringify(cpuProfile));
+  result.profile = prepareProfile(cpuProfile);
+}
+
+/**
+ * The milliseconds of the profile's samples inside `WorldMirror.prepare`, in all, and by function
+ * beneath it: inclusive (each function once a sample) and self, the 25 largest inclusive.
+ */
+function prepareProfile({ nodes, samples, timeDeltas }) {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const parent = new Map();
+  for (const n of nodes) for (const c of n.children ?? []) parent.set(c, n.id);
+  const name = (n) => `${n.callFrame.functionName || '(anonymous)'} ${n.callFrame.url.split('/').pop()}:${n.callFrame.lineNumber + 1}`;
+  const isPrepare = (n) => n.callFrame.functionName === 'prepare' && n.callFrame.url.endsWith('world-mirror.js');
+  const inclusive = new Map();
+  const self = new Map();
+  let prepareMs = 0;
+  let totalMs = 0;
+  samples.forEach((id, i) => {
+    const ms = (timeDeltas[i] ?? 0) / 1000;
+    totalMs += ms;
+    const stack = [];
+    for (let at = id; at !== undefined; at = parent.get(at)) stack.push(byId.get(at));
+    const top = stack.findLastIndex(isPrepare);
+    if (top < 0) return;
+    prepareMs += ms;
+    const seen = new Set();
+    for (const n of stack.slice(0, top + 1)) {
+      const key = name(n);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      inclusive.set(key, (inclusive.get(key) ?? 0) + ms);
+    }
+    const leaf = name(stack[0]);
+    self.set(leaf, (self.get(leaf) ?? 0) + ms);
+  });
+  const round = (ms) => Math.round(ms * 10) / 10;
+  const functions = [...inclusive]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 25)
+    .map(([fn, ms]) => ({ fn, inclusiveMs: round(ms), selfMs: round(self.get(fn) ?? 0) }));
+  return { totalMs: round(totalMs), prepareMs: round(prepareMs), functions };
+}
 await browser.close();
 server.close();
 if (errors.length) console.error(errors.join('\n'));

@@ -1921,6 +1921,72 @@ culling alone:
 | Chunk crossing p50 (ms) | 47 (47–66) | 33 (33–33) |
 | Frames over 50 ms of the flight | 2 (2–8) | 1 (1–1) |
 
+**Uploads without building stand-ins** (#569). After #564, every frame of worldgen's WebGL 2
+river route took about 3 ms longer (moritzbrantner/worldgen#204). Its 30 s flight spent 5.7 s in
+`#uploadBuffers`, for three reasons:
+
+- every upload built a fresh stand-in for each geometry;
+- for sorting, three computed each instanced stand-in's bounding sphere over its mesh's vertices
+  (3.1 s);
+- each stand-in created and deleted a vertex array.
+
+The buffers now go up on stand-ins kept from upload to upload, and nothing is sorted:
+
+- **Vertex and instance buffers** go up on hidden stand-ins. three uploads an object's buffers as
+  it projects it, before it looks at the material, so a material three never draws uploads them
+  with no draw, no program and no vertex array.
+- **Indices** go up only when a draw binds them, so they go up on carriers. The carriers share one
+  geometry with no attributes and an empty draw range, which takes each carrier's index as it
+  draws.
+- **Bounding spheres:** each stand-in and the carriers' geometry has one set, so three computes
+  none.
+
+All of `prepare` together creates one vertex array, and its uploads delete none.
+`world-mirror-hold.test.js` checks this, and that no `prepare` computes a bounding sphere.
+`MirrorPrepareWork.uploads` counts the geometries uploaded.
+
+The setup is `mirror_bench` with the `inf` cell (`target/mirror-bench-inf 1800 inf`), held,
+16 MiB a frame, 1 799 frames after the startup. Before is `main` at 7daa214, after is this change,
+each served with `--dist`. The machine and browser are the same as above: three alternating rounds
+under the lease (`gpu-timing.sh ab`, inside `heavy --gpu`) on 2026-12-13. Each cell is the fastest,
+with the range. **Contaminated**: Brave's GPU process was on the GPU throughout (`gpu-timing.sh`
+does not count it). A frame here is `apply`, `prepare` and `Lighting.render`, in milliseconds.
+
+| | before (7daa214) | after |
+| --- | ---: | ---: |
+| Frame p50 / p95 | 5.2 / 7.3 (5.2–5.3 / 7.3–8.1) | 4.9 / 7.0 (4.9–5.4 / 7.0–7.8) |
+| `prepare` p50 / p95 | 0.4 / 0.9 (0.4–0.5 / 0.9) | 0.4 / 0.8 (0.4 / 0.8) |
+| `prepare`, the flight in all (JavaScript) | 936 (936–997) | 780 (780–858) |
+| GL in `prepare`, the flight: buffer uploads / vertex arrays / programs | 36 / 32 / 0 | 35 / 2.6 (2.6–4.3) / 0 |
+| Vertex arrays `prepare` created over the flight | 8 907 | 0 (the carriers' one in the startup) |
+| `Lighting.render` p50 / p95 | 4.7 / 6.5 (4.7–4.9 / 6.5–7.3) | 4.6 / 6.3 (4.6–5.0 / 6.3–7.1) |
+| Programs compiled, linked or first used in `Lighting.render`, the flight | 0 | 0 |
+| Frames over 50 ms of the flight | 1 (1–1) | 1 (1–1) |
+| Worst frame of the flight | 52.5 (52.5–58.0) | 54.4 (54.4–58.5) |
+
+Uploads are the same on both sides:
+
+- 8 907 geometries over the flight, in the 1 684 frames that upload anything;
+- 4 / 8 / 493 geometries a frame (p50 / p95 / max);
+- at most 12.0 MB in a frame, against a budget of 16.8 MB.
+
+**The CPU profile.** One run each side with `--profile` (200 µs sampling, which slows the frames;
+the flight only). Inclusive milliseconds:
+
+| | before | after |
+| --- | ---: | ---: |
+| `prepare` | 969 | 771 |
+| `#uploadBuffers` | 344 | 147 |
+| three's projection of the stand-ins (`projectObject`) | 116 | 77 |
+| three's buffer uploads in it (`updateBuffer`) | 50 | 54 |
+| Building stand-ins and disposing their geometry (vertex arrays released) | 39 + 56 | 0 |
+| Empty draws (`renderObjects`; before every stand-in's, after the carriers') | 58 | 33 |
+
+What `prepare` still spends is mostly the grass field's update (522 ms; its `#append` is 230 ms),
+then the GL uploads themselves. The bench's meshes have a few hundred vertices each, so the
+sphere computation shows little here. Its cost grows with a mesh's vertices, and worldgen's kits
+made it 3.1 s of a flight. Not re-measured here: worldgen's river route.
+
 ## Web client (three.js)
 
 The web client gets the same lighting through `@moritzbrantner/three-lighting`
