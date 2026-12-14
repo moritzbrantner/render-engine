@@ -2079,6 +2079,120 @@ Of what `releaseStatesOfObject` still costs on the 64 m cell, 45 ms is the shado
 stand-ins, disposed as they grow (`ShadowCulling`, `Lighting`'s own), and 10 ms is dropped
 batches' objects past the 64 a kind kept.
 
+**Programs linked ahead, grass pages within the budget** (#575). After #571, worldgen's WebGL 2
+river route still had 260–314 ms frames. Its context has no `KHR_parallel_shader_compile`
+(Chromium 160, ANGLE on Vulkan), so a program's first use blocks the main thread for its whole
+link. Seven programs linked mid-flight: the forest kits' lit variants (wind, the cross-fade,
+detail normals, moss), whose batches first came into view or first faded there. A trace of
+Chromium's GPU process explains the 166–204 ms `prepare` frames at route frames 79–80 that #575
+could not place. They are the second half of a link: ANGLE runs a program's Vulkan pipeline
+warm-up (`ProgramExecutableVk::warmUpGraphicsPipelineCache`, 137–212 ms on a worker with the
+driver's shader cache off) after the link, and waits for it at the program's first draw. The GPU
+process stops reading the page's commands meanwhile, and the page's command buffer fills
+(`CommandBufferHelper::WaitForAvailableEntries`). The program linked at frame 66 is first drawn
+at 78–79, when its batches' uploads are done. Separately, a new grass page went up whole at its
+capacity, 4.5–9 MiB in one `prepare` under worldgen's 2 MiB budget.
+
+The technique is precaching: compile the variants a material can need when it is loaded, not
+when it is first drawn (Unreal Engine's PSO precaching, Unity's
+`ShaderVariantCollection.WarmUp`). For the grass, the budget bounds what goes up whole, the
+incremental-upload half of the OpenGL wiki's [Buffer Object
+Streaming](https://www.khronos.org/opengl/wiki/Buffer_Object_Streaming).
+
+- **Materials warm up.** Holding, a material no batch draws yet is queued when it crosses, and
+  `prepare` compiles it within what is left of its 8 ms compile slice (one call at least when
+  nothing else compiled). It compiles faded and not, as an instanced, tinted batch on a triangle
+  with normals, casting its own geometry into the first cascade and a positions-only proxy into
+  the others. three's programs depend on a geometry only by its normals, positions and morphs, so
+  the batches of the material on any mesh with normals draw these programs.
+  `WorldMirror.warm(lighting, camera)` compiles every queued material at once and resolves once
+  they have linked: a loading screen's warm-up. `pending` counts the materials still to warm up
+  or link, so a still waits for them. The bench's startup waits for them too.
+- **Kinds compile with their other fade.** Beside the batch a kind of draw compiles on, a twin
+  with the other fade compiles: the material faded or not, on the mesh with or without the
+  instance fade, shadows cast alike. Its kind then counts as compiled, so a batch of a kind that
+  starts or stops cross-fading draws programs that have already linked.
+- **One per program signature.** Twins and warm-ups are keyed by what the programs depend on:
+  the material's shaders, defines and the flags three's program key reads, and the object's
+  shape. Every chunk's ground material, and a kit's materials of one kind, then share one twin or
+  warm-up. Without this, the 64 m cell's startup took 1.5 s longer.
+- **The carriers' program.** The program the mirror's index uploads draw with
+  (`WorldMirror upload`) compiles with the first compile, not at the first index upload.
+- **Grass pages within the budget.** A new page goes up whole, so `GrassField` gives a new page
+  no more blades than `uploadBudget` sends in one frame beside the blade's own buffers (32 768
+  blades, 1.1 MiB, at 2 MiB). A square that needs more fills more pages. A band too large for
+  such a page takes a larger one, which goes up alone. That needs a budget under a few bands'
+  bytes, since a band is at most 8 192 blades (288 KiB) on the workers. Under an infinite budget
+  (`Lighting` without the mirror) the pages are as before.
+
+Not covered: a material drawn only on meshes without normals, or only skinned, compiles when its
+batch arrives, as before. Where the extension is present, linking still runs in the background
+as before.
+
+**Tests.** `world-mirror-hold.test.js`:
+
+- materials registered before their batches warm up, in `prepare` or with `warm()`; the batches
+  that arrive later link nothing, are used for the first time nowhere (prepare, render or between
+  frames), and draw what the world drawn at once draws (0 pixels differ);
+- batches of kinds that drew with the other fade (a faded wind-and-mask crown, an unfaded
+  proxy-casting batch of a material that drew faded) link nothing and draw the same;
+- no grass upload in a frame passes the budget, new pages included.
+
+`grass.test.js`: a field ten times as dense under a 256 KiB budget makes no page over it, no
+update uploads past it (without the budget its pages hold 16 384 blades, 576 KiB), and it draws
+the same blades. Against main all three program tests and the grass budget test fail. The
+fixture mirror's own grass never makes pages larger than the hold test's budget, on either build.
+
+**Evidence.** Both on the RTX 3060 Ti machine above, with the NVIDIA shader disk cache off
+(`__GL_SHADER_DISK_CACHE=0`), alternated under the lease inside `heavy --gpu`, on 2026-12-14.
+**Contaminated**: Brave's GPU process was on the GPU throughout.
+
+`mirror_bench` now takes `kits-first`: the late kit's maps, meshes and materials cross with the
+first changes, as worldgen loads its kits, and only its instances arrive at frame 300.
+`mirror-bench.mjs` counts programs linked in `prepare`, in the render and between frames (where
+three-lighting gives a program its first use), the flight's longest GL calls (every call with
+`--trace`) and the slowest `prepare`. Held, 2 MiB a frame, 1 799 frames, `--dist` A/B against
+`main` 2618456, three rounds a cell. Each cell is the fastest, with the range:
+
+| | `inf` before | `inf` after | 64 m before | 64 m after |
+| --- | ---: | ---: | ---: | ---: |
+| Programs linked in the flight | 5 (5–5) | **0** (0–0) | 5 (5–5) | **0** (0–0) |
+| Program work between frames, the flight (ms) | 45 (45–45) | **0** | 43 (43–44) | **0** |
+| Longest GL call in the flight (ms) | 35 (35–36), a first use | 0–3 | 32 (32–34), a first use | under 2 |
+| Most bytes one `prepare` sent (MiB) | 9.0, a grass page | 5.3, a 2048² BC7 map | 9.0, a grass page | 5.3, a 2048² BC7 map |
+| Slowest `prepare` (ms) | 7.2 (7.2–11.2) | 6.7 (6.7–8.1) | 11.2 (11.2–11.9) | 11.0 (11.0–11.8) |
+| Frames over 50 ms | 0 | 0 | 0 | 0 |
+| Frame p50 / p95 (ms) | 4.4 / 6.4 | 4.4 / 6.1 | 7.1 / 10.1 | 7.1 / 9.9 |
+| `prepare`, the flight (ms) | 725 (725–746) | 658 (658–689) | 841 (841–875) | 802 (802–820) |
+| Programs at the startup | 26 | 42 | 26 | 42 |
+| Startup (ms) | 2 384 (2 384–2 401) | 2 604 (2 604–2 638) | 2 397 (2 397–2 429) | 2 628 (2 628–2 647) |
+| Programs compiled, linked or first used in `Lighting.render` | 0 | 0 | 0 | 0 |
+
+The 5.3 MiB is a kit map, larger than the budget, going up alone as the world's resources do.
+The bench's links take 30–40 ms, against worldgen's 50–255 ms.
+
+worldgen's river route (`river-route.py --lanes webgl2 --grass medium`, the review view), built
+from worldgen `main` 240aeab against each side's three-lighting, two rounds a side. Each cell
+gives both rounds:
+
+| River route flight, WebGL 2, 2 MiB | before | after |
+| --- | ---: | ---: |
+| Frames over 50 ms | 10, 7 | **1, 0** |
+| … of 50–110 ms, from frame 100 | 6, 4 | 1, 0 |
+| Worst frame (ms) | 302 (frame 66), 293 (67) | **66 (1386), 45 (1594)** |
+| Frames over 150 ms | 66: 302, 79: 206; 67: 293, 80: 182 | none |
+| Programs created in the flight | 7, 7 | **0, 0** |
+| Most bytes one `prepare` uploaded (MiB) | 9.0, 9.0 | **2.0, 2.0** |
+| `prepare`s over 50 ms | 1, 1 | 1, 0 |
+| Interval p50 / p95 (ms) | 9.0 / 18.9, 8.7 / 20.0 | 8.5 / 19.7, 8.7 / 19.4 |
+| Startup (s) | 7.16, 7.38 | 7.52, 7.52 |
+| Frames missing chunks | 99, 102 | 95, 90 |
+
+One flight a side up to route frame 140 under a Chromium trace (untimed): before, the main thread
+stalls over 80 ms at frames 58, 66 and 99–100 (`GetProgramiv`, a first use waiting for its link)
+and at 78 (`WaitForAvailableEntries`, 157 ms of `warmUpGraphicsPipelineCache` in the GPU
+process); after, none.
+
 ## Web client (three.js)
 
 The web client gets the same lighting through `@moritzbrantner/three-lighting`

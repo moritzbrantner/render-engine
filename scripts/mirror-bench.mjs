@@ -42,6 +42,8 @@ const budgetMiB = flag('--budget');
 const distDir = flag('--dist');
 const profilePath = flag('--profile');
 const hold = args.includes('--hold');
+// Times every GL call (#575), to find the longest of the flight wherever it is: slows the frames.
+const trace = args.includes('--trace');
 const dir = resolve(args.find((a) => !a.startsWith('--')) ?? 'target/mirror-bench');
 if (!distDir) buildThreeLighting();
 const dist = distDir ? resolve(distDir) : null;
@@ -54,7 +56,7 @@ const page = String.raw`<!doctype html>
   import * as THREE from 'three';
   import { Lighting, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
   import { WorldMirror, sceneCamera, sceneLightingOptions } from '/packages/three-lighting/dist/world-mirror.js';
-  const { hold, budgetMiB, profile } = JSON.parse(new URLSearchParams(location.search).get('o'));
+  const { hold, budgetMiB, profile, trace } = JSON.parse(new URLSearchParams(location.search).get('o'));
   const [W, H] = [1280, 720];
   const bytes = async (p) => new Uint8Array(await (await fetch(p)).arrayBuffer());
   const first = { commands: await (await fetch('/bench/first.json')).text(), data: await bytes('/bench/first.bin') };
@@ -74,11 +76,25 @@ const page = String.raw`<!doctype html>
   // And vertex array work (#569): creating, deleting and setting up vertex arrays.
   // And buffer objects (#571): created and deleted, and the bytes bufferData sent (a buffer's
   // whole store, as three uploads a new one).
-  const glWork = { bufferMs: 0, bufferBytes: 0, bufferCalls: 0, programMs: 0, programCalls: 0, vertexArrayMs: 0, vertexArrayCalls: 0, vertexArraysCreated: 0, buffersCreated: 0, buffersDeleted: 0, bufferDataBytes: 0 };
+  // And programs linked (#575): over the flight, where (in prepare, in the render or between
+  // frames, where three-lighting gives a new program its first use), and how long the first uses
+  // and lookups that wait for a link took there.
+  const glWork = { bufferMs: 0, bufferBytes: 0, bufferCalls: 0, programMs: 0, programCalls: 0, vertexArrayMs: 0, vertexArrayCalls: 0, vertexArraysCreated: 0, buffersCreated: 0, buffersDeleted: 0, bufferDataBytes: 0, links: 0 };
   // Per GL call inside Lighting.render, over the startup and over the flight: milliseconds and calls.
   let inRender = false;
+  let inPrepare = false;
   let phase = "startup";
+  let flightFrame = 0;
   const renderCalls = { startup: {}, flight: {} };
+  // The flight's longest GL calls (#575; every call with --trace, the wrapped ones otherwise):
+  // the call, its milliseconds, where and in which frame.
+  const longest = [];
+  const keepLongest = (name, ms) => {
+    if (phase !== 'flight' || ms < 2 || (longest.length >= 12 && ms <= longest[longest.length - 1].ms)) return;
+    longest.push({ name, ms, where: inPrepare ? 'prepare' : inRender ? 'render' : 'between', frame: flightFrame });
+    longest.sort((x, y) => y.ms - x.ms);
+    longest.length = Math.min(longest.length, 12);
+  };
   const wrap = (name, account) => {
     const original = gl[name].bind(gl);
     gl[name] = (...a) => {
@@ -86,10 +102,12 @@ const page = String.raw`<!doctype html>
       try {
         return original(...a);
       } finally {
-        account(performance.now() - t, a);
+        const ms = performance.now() - t;
+        account(ms, a);
+        keepLongest(name, ms);
         if (inRender) {
           const c = (renderCalls[phase][name] ??= [0, 0]);
-          c[0] += performance.now() - t;
+          c[0] += ms;
           c[1]++;
         }
       }
@@ -114,6 +132,7 @@ const page = String.raw`<!doctype html>
     wrap(name, (ms) => {
       glWork.programMs += ms;
       glWork.programCalls++;
+      if (name === 'linkProgram') glWork.links++;
     });
   }
   for (const name of ['createVertexArray', 'deleteVertexArray', 'vertexAttribPointer', 'vertexAttribIPointer', 'vertexAttribDivisor', 'enableVertexAttribArray', 'disableVertexAttribArray']) {
@@ -122,6 +141,15 @@ const page = String.raw`<!doctype html>
       glWork.vertexArrayCalls++;
       if (name === 'createVertexArray') glWork.vertexArraysCreated++;
     });
+  }
+  if (trace) {
+    // Every other call of the context, timed for the longest calls alone.
+    const wrapped = new Set(['bufferData', 'bufferSubData', 'createBuffer', 'deleteBuffer', ...programCalls, 'createVertexArray', 'deleteVertexArray', 'vertexAttribPointer', 'vertexAttribIPointer', 'vertexAttribDivisor', 'enableVertexAttribArray', 'disableVertexAttribArray']);
+    for (const name of Object.getOwnPropertyNames(WebGL2RenderingContext.prototype)) {
+      if (wrapped.has(name) || name === 'constructor') continue;
+      const d = Object.getOwnPropertyDescriptor(WebGL2RenderingContext.prototype, name);
+      if (typeof d.value === 'function') wrap(name, () => {});
+    }
   }
   const glSince = (from) => Object.fromEntries(Object.entries(glWork).map(([k, v]) => [k, v - from[k]]));
   const luts = await loadToneMappingLuts();
@@ -191,14 +219,21 @@ const page = String.raw`<!doctype html>
   // The flight's GL work in all, apply included (#571: buffers deleted as batches drop).
   const flightGl = { ...glWork };
   let previous = await nextFrame();
+  // GL work between frames (#575): since the last render, in the tasks before this frame.
+  let lastEnd = { ...glWork };
   for (const [i, f] of frames.entries()) {
+    flightFrame = i;
     const stamp = await nextFrame();
+    flightFrame = i + 1;
+    const betweenGl = glSince(lastEnd);
     const a = performance.now();
     const work = mirror.apply({ commands: texts[i], data: data.subarray(f.offset, f.offset + f.length) });
     const b = performance.now();
     aim();
     const g0 = { ...glWork };
+    inPrepare = true;
     const prepared = mirror.prepare(lighting, camera, H);
+    inPrepare = false;
     renderer.info.reset();
     const c = performance.now();
     const before = renderer.info.programs.length;
@@ -243,7 +278,14 @@ const page = String.raw`<!doctype html>
       // one stand-in for each, each creating a vertex array: prepareVertexArraysCreated).
       uploads: prepared.uploads ?? 0,
       prepareVertexArraysCreated: prepareGl.vertexArraysCreated,
+      // Programs linked (#575) in prepare, in the render and between frames, and the program
+      // work between frames (first uses waiting for links).
+      prepareLinks: prepareGl.links,
+      renderLinks: renderGl.links,
+      betweenLinks: betweenGl.links,
+      betweenProgramMs: betweenGl.programMs,
     };
+    lastEnd = { ...glWork };
     previous = stamp;
     (f.streams ? samples.streaming : samples.steady).push(sample);
     samples.all.push(sample);
@@ -323,6 +365,23 @@ const page = String.raw`<!doctype html>
       uploads: sum(samples.all, 'uploads'),
       // Frames whose prepare uploaded anything.
       uploadFrames: samples.all.filter((s) => s.uploadBytes > 0).length,
+      // Programs linked over the flight (#575): in prepare, in the render, between frames; the
+      // program work between frames (first uses waiting for links) and the frames whose
+      // interval held a link; the slowest prepare with its bytes, and the most bytes one sent.
+      links: { prepare: sum(samples.all, 'prepareLinks'), render: sum(samples.all, 'renderLinks'), between: sum(samples.all, 'betweenLinks') },
+      betweenProgramMs: sum(samples.all, 'betweenProgramMs'),
+      linkFrames: samples.all.map((s, i) => [i + 1, s.prepareLinks + s.renderLinks + s.betweenLinks, Math.round(s.interval), Math.round(s.betweenProgramMs)]).filter((x) => x[1] > 0),
+      slowestPrepare: (() => {
+        const i = samples.all.reduce((m, s, k) => (s.prepare > samples.all[m].prepare ? k : m), 0);
+        return { frame: i + 1, ms: samples.all[i].prepare, uploadBytes: samples.all[i].uploadBytes };
+      })(),
+      mostUploadBytes: (() => {
+        const i = samples.all.reduce((m, s, k) => (s.uploadBytes > samples.all[m].uploadBytes ? k : m), 0);
+        return { frame: i + 1, uploadBytes: samples.all[i].uploadBytes, prepareMs: samples.all[i].prepare };
+      })(),
+      prepareOver50: over(samples.all, 'prepare', 50),
+      worstIntervalMs: Math.max(...samples.all.map((s) => s.interval)),
+      longest,
       // The slowest, in their steps.
       slowest: samples.all
         .map((s, i) => ({
@@ -390,7 +449,7 @@ if (profilePath) {
     else cpuProfile = (await cdp.send('Profiler.stop')).profile;
   });
 }
-const o = encodeURIComponent(JSON.stringify({ hold, budgetMiB: budgetMiB ?? null, profile: Boolean(profilePath) }));
+const o = encodeURIComponent(JSON.stringify({ hold, budgetMiB: budgetMiB ?? null, profile: Boolean(profilePath), trace }));
 await tab.goto(`http://127.0.0.1:${server.address().port}/?o=${o}`, { waitUntil: 'commit' });
 const result = await Promise.race([
   tab.waitForFunction(() => window.result, null, { timeout: 900_000, polling: 500 }).then((r) => r.jsonValue()),

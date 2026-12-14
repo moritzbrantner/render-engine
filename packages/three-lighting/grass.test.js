@@ -285,6 +285,57 @@ test('the workers draw what the main thread draws', async () => {
   for (const f of fields) f.dispose();
 });
 
+// A new page goes up whole: under an upload budget no page holds more than the budget sends in
+// one update, so no update's uploads pass it (#575), and the field draws the same blades. Bands of
+// a millisecond's placing (2048 blades at most) fit the budget's pages.
+test('under an upload budget no page outgrows it, no update uploads past it, and the blades are the same', async () => {
+  // Ten times the fixture's density, every blade kept out to the view's distance: without a
+  // budget, the nearest squares fill pages of 16 384 blades (576 KiB).
+  const species = fixture.species.map((s) => ({ ...s, density: 10 * s.density }));
+  const view = { ...fixture.view, density: 1, near: 24, lodDistance: 24, maxBlades: 1e9 };
+  const cam = camera(fixture.eye, [0, 0, 0]);
+  const pages = (f) => f.children.filter((m) => m.geometry?.attributes.grassWind).map((m) => m.geometry.attributes.grassWind.count);
+  const blades = (f) => {
+    const all = new Map();
+    for (const m of f.children.filter((m) => m.visible && m.geometry?.attributes.grassRoot)) {
+      const { grassRoot, grassData, grassWind } = m.geometry.attributes;
+      for (let i = 0; i < m.geometry.instanceCount; i++) {
+        const r = grassRoot.array.subarray(i * 4, i * 4 + 4);
+        all.set(`${grassData.array[i * 4 + 3] & 3},${r[0]},${r[2]}`, [...r, ...grassData.array.subarray(i * 4, i * 4 + 4), grassWind.array[i]].join());
+      }
+    }
+    return all;
+  };
+  const run = (budget) => {
+    const field = new GrassField({ species, view, budgetMs: 1, workers: 0 });
+    field.uploadBudget = budget;
+    field.addTile(fixture.tile);
+    const uploads = [];
+    for (let k = 0; k < 3000 && (k === 0 || field.work.pending > 0); k++) {
+      field.update(cam, 64);
+      uploads.push(field.work.pages.uploadBytes);
+    }
+    field.update(cam, 64);
+    return { field, uploads };
+  };
+  const budget = 256 * 1024;
+  const free = run(Infinity);
+  const held = run(budget);
+  const largest = (r) => Math.max(...pages(r.field));
+  const most = (r) => Math.max(...r.uploads);
+  console.log(JSON.stringify({ budget, free: { largest: largest(free), most: most(free), pages: pages(free.field).length }, held: { largest: largest(held), most: most(held), pages: pages(held.field).length, updates: held.uploads.length } }));
+  expect(largest(free) * 36).toBeGreaterThan(budget);
+  expect(held.field.work.pending).toBe(0);
+  expect(largest(held) * 36).toBeLessThanOrEqual(budget);
+  expect(held.uploads.every((b) => b <= budget)).toBe(true);
+  const [ours, theirs] = [blades(held.field), blades(free.field)];
+  expect(ours.size).toBeGreaterThan(100_000);
+  expect(ours.size).toBe(theirs.size);
+  for (const [key, packed] of theirs) expect(ours.get(key)).toBe(packed);
+  free.field.dispose();
+  held.field.dispose();
+});
+
 test('a worker cancels only the named queued job and keeps the remaining order', async () => {
   const worker = new Worker(new URL('./fixtures/grass-worker-queue.js', import.meta.url), { type: 'module' });
   const place = job => ({ type: 'place', job, squares: [] });

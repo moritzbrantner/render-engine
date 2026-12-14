@@ -17,11 +17,15 @@
 //! (`World::set_mirror_cell(f32::INFINITY)`, worldgen's, #560) a batch spans the ring and every
 //! crossing and level change edits batches already on screen.
 //!
+//! With `kits-first` the late kit's maps, meshes and materials cross with the first changes, as
+//! worldgen loads its kits at startup, and only its instances arrive at [`LATE_KIT_FRAME`] (#575:
+//! the programs its materials draw with can link before any batch of them arrives).
+//!
 //! Writes `first.json`/`first.bin` (the world's first frame), `frames.json` (each later frame's
 //! commands and its bytes' range in `frames.bin`, and whether it streams) and prints the Rust
 //! side's time per kind of frame. CPU only; evidence, not a gate.
 //!
-//!   cargo run --release --example mirror_bench -- [out dir, default target/mirror-bench] [frames, default 700] [cell: metres or inf, default 64]
+//!   cargo run --release --example mirror_bench -- [out dir, default target/mirror-bench] [frames, default 700] [cell: metres or inf, default 64] [kits-first]
 
 use glam::{IVec2, Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
@@ -487,6 +491,7 @@ fn main() {
         Some("inf") => f32::INFINITY,
         Some(m) => m.parse().expect("a cell in metres, or inf"),
     };
+    let kits_first = std::env::args().nth(4).as_deref() == Some("kits-first");
     std::fs::create_dir_all(&out).expect("the output directory");
     let mut world = World::mirrored();
     world.set_mirror_cell(cell);
@@ -619,6 +624,8 @@ fn main() {
         Vec3::new(x, height(x, 32.0) + 1.8, 32.0)
     };
     let t = Instant::now();
+    // `kits-first`: the late kit registered now, its instances placed at `LATE_KIT_FRAME`.
+    let mut registered = kits_first.then(|| late_kit(&mut world));
     for c in ring(centre) {
         chunks.insert(c, add_chunk(&mut world, &kit, c, eye(0)));
     }
@@ -646,7 +653,7 @@ fn main() {
         let t = Instant::now();
         let arrives = f == LATE_KIT_FRAME;
         if arrives {
-            let kit = late_kit(&mut world);
+            let kit = registered.take().unwrap_or_else(|| late_kit(&mut world));
             for (c, chunk) in chunks.iter_mut() {
                 add_late(&mut world, &kit, *c, &mut chunk.instances);
             }
