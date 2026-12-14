@@ -1618,6 +1618,20 @@ batches arrive in stalls (worldgen: 6.0 s for about 55 programs). Given the rend
   more, once per `apply`. The grown buffers go up whole, as one item of the budget. Until its
   edits are up a batch draws its buffers, count and sphere as they last went up. An edit larger
   than the budget goes up alone; one that does not fit beside the frame's others waits a frame.
+  The buffers a batch grew out of are deleted with the upload of the grown ones (#571), on a
+  geometry of their own that three disposes: the batch's object is not disposed, which would make
+  three walk every geometry's vertex arrays.
+- **The grass field (#571).** After the batches, the field's update appends the blades its
+  workers placed while what the next render uploads for them fits in what the budget leaves (when
+  nothing else went up, one band goes alone), and the pages it appended to go up in `prepare` on
+  stand-ins too: a new page whole, a reused one the blades appended, the blade's index and
+  positions once.
+- **Reused objects (#571).** A dropped batch's `InstancedMesh` is kept (64 of each kind) with its
+  instance buffers, uploaded, and its vertex arrays, and a later batch of its kind takes it,
+  preferring one that drew the same mesh. Disposing it would make three walk every geometry's
+  vertex arrays (`releaseStatesOfObject`) and Lighting's shadow culling rebuild its stand-ins. Its
+  rows go up as edits, and the batch shows only once they are up, so no other batch's instances
+  ever draw.
 - **Showing.** A batch joins `root` once its programs have linked and its resources are up: it
   appears a few frames after the `apply` that made it, as a draw whose pipeline is still compiling
   appears later on WebGPU. A shown batch whose material is set again keeps drawing the old one
@@ -1627,8 +1641,8 @@ batches arrive in stalls (worldgen: 6.0 s for about 55 programs). Given the rend
   linked; `prepare` returns what it did (`MirrorPrepareWork`: batches shown, programs started,
   bytes uploaded, pending).
 - **Not held.** Some edits to shown batches still draw from the next frame: a mesh set again,
-  `positionsNormals`, `writeTexture`, a changed texture anisotropy. The grass field's blades and
-  the scatter's programs compile and upload on the frame that first draws them. The shadow views'
+  `positionsNormals`, `writeTexture`, a changed texture anisotropy. The grass field's programs and
+  its scatter's programs and instances compile and upload on the frame that first draws them. The shadow views'
   stand-ins upload their visible instances' matrices in the view that draws them (`Lighting`'s
   `ShadowCulling`). The `Lighting`'s own passes (sky, tone mapping, shadow targets) compile in the
   first `prepare` that holds a batch and link in the first render. Without `renderer` nothing is
@@ -1986,6 +2000,84 @@ What `prepare` still spends is mostly the grass field's update (522 ms; its `#ap
 then the GL uploads themselves. The bench's meshes have a few hundred vertices each, so the
 sphere computation shows little here. Its cost grows with a mesh's vertices, and worldgen's kits
 made it 3.1 s of a flight. Not re-measured here: worldgen's river route.
+
+**Grass pages and batch objects kept for reuse** (#571). After #570, worldgen's WebGL 2 river
+flight created 10 852 GL buffers (760 MiB) for the grass field inside `Lighting.render`, outside
+the budget, and its render frames of 50–110 ms each stalled in one GL call
+(moritzbrantner/worldgen#214). Every page a square took was a new geometry with its own index and
+positions, whose blade arrays went up whole at full capacity. Dropping a batch disposed its
+`InstancedMesh`, and each dispose made three walk every geometry's vertex arrays
+(`releaseStatesOfObject`, about 0.8 s a flight there). Now:
+
+- **Pages** come in powers of two from 1 024 blades. A page a square lets go of keeps its buffers
+  for the next page of its size, up to 2¹⁹ blades of them, so a reused page uploads only the blades
+  appended (the attributes' update ranges). Every page shares one buffer each of the blade's index
+  and positions. This is buffer pooling with sub-range updates (three.js `addUpdateRange`).
+- **The budget:** holding, `prepare` updates the field after the batches. The field appends
+  blades while what the next render uploads for them fits in what the budget leaves; when nothing
+  else went up, one band goes alone. The pages it appended to go up in `prepare` on the
+  stand-ins, so nothing of the grass goes up in `Lighting.render`.
+- **Batch objects:** a dropped batch's object waits for a later batch of its kind, with its
+  buffers and vertex arrays. Buffers a batch grew out of are deleted with the grown ones' upload.
+  Neither disposes the object.
+
+`world-mirror-hold.test.js` checks this:
+
+- no render uploads a grass page's buffer or creates one;
+- `prepare` sends exactly the bytes it counts, within the budget;
+- a field turning away and back creates no buffer on its later visits, and draws what a field of
+  new pages draws;
+- two batches made after drops take the dropped objects (one growing out of its buffers) and
+  draw what new objects draw.
+
+The setup is `mirror_bench`, held, 16 MiB a frame, 1 799 frames after the startup, with the `inf`
+cell (`target/mirror-bench-inf 1800 inf`) and with the default 64 m cell, whose batches drop as
+chunks stream. Before is `main` at 9f318c4, after is this change, each served with `--dist`. The
+machine is the same as above. Three alternating rounds a cell under the lease
+(`gpu-timing.sh ab`, inside `heavy --gpu`) on 2026-12-14; each cell is the fastest, with the
+range. **Contaminated**: Brave's GPU process was on the GPU throughout (`gpu-timing.sh` does not
+count it), and the CPU was shared (load about 11 of 16; the third `inf` round was slow on both
+sides). A frame here is `apply`, `prepare` and `Lighting.render`, in milliseconds.
+
+| | `inf` before | `inf` after | 64 m before | 64 m after |
+| --- | ---: | ---: | ---: | ---: |
+| GL buffers created in `Lighting.render`, the flight | 4 835–4 900 | 80 | 6 102–6 107 | 1 254 |
+| `bufferData` bytes in `Lighting.render`, the flight (MiB) | 276–281 | 2.5 | 278–280 | 2.7 |
+| Buffer bytes in `Lighting.render`, the flight (MiB) | 1 379–1 384 | 958 | 459–463 | 38 |
+| GL buffers created, the whole flight | 6 788–6 853 | 2 020–2 029 | 12 629–12 634 | 6 051–6 063 |
+| GL buffers deleted, the whole flight | 4 498–4 553 | 316–331 | 8 353–8 358 | 2 644–2 662 |
+| Buffer bytes in `prepare`, the flight (MiB) | 13.4 | 268 (268–279) | 14.1 | 262 (262–282) |
+| Most bytes a `prepare` uploaded (MiB, budget 16) | 11.5 | 11.3 | 11.4 | 11.4 (11.4–11.7) |
+| Frame p50 / p95 | 5.8 / 9.6 (5.8–9.8 / 9.6–18.1) | 5.4 / 12.3 (5.4–10.1 / 12.3–27.1) | 8.2 / 11.4 (8.2–9.0 / 11.4–13.1) | 7.9 / 11.2 (7.9–8.5 / 11.2–12.6) |
+| `prepare`, the flight in all | 994 (994–1 412) | 1 031 (1 031–1 663) | 961 (961–1 029) | 837 (837–932) |
+| `Lighting.render`, the flight in all | 10 427 (10 427–15 705) | 10 840 (10 840–18 760) | 13 975 (13 975–15 348) | 13 544 (13 544–14 813) |
+| `apply`, the flight in all | 227 (227–273) | 239 (239–308) | 247 (247–272) | 234 (234–254) |
+| Frames over 50 ms / render frames over 50 ms | 2 / 0 (2–4 / 0–1) | 1 / 0 (1–4 / 0–1) | 1 / 0 (1–2 / 0) | 1 / 0 (1–2 / 0) |
+| Programs compiled, linked or first used in `Lighting.render` | 0 | 0 | 0 | 0 |
+
+The buffers moved as meant. The buffers `Lighting.render` still creates are the shadow views'
+stand-ins (`ShadowCulling`), and its remaining bytes are their visible instances' matrices. The
+grass blades' bytes now go up in `prepare`: every new page whole, at most 2¹⁹ blades of retired
+pages kept. The frame times barely move on this machine under this load. The `inf` cell's p95 is
+noisier after than before, within the spread of either side. The bench's GPU process stalls
+little, and worldgen's route is where the stalls were seen (not re-measured here).
+
+**The CPU profile.** One run each side with `--profile` (200 µs sampling, which slows the frames;
+the flight only, contaminated as above). Inclusive milliseconds:
+
+| | `inf` before | `inf` after | 64 m before | 64 m after |
+| --- | ---: | ---: | ---: | ---: |
+| `Lighting.render` | 9 665 | 9 210 | 16 478 | 15 251 |
+| `prepare` | 915 | 818 | 1 139 | 874 |
+| `apply` | 197 | 206 | 303 | 236 |
+| three's `createBuffer` | 103 | 31 | 160 | 54 |
+| `bufferData` | 85 | 25 | 117 | 38 |
+| three's `updateBuffer` (sub-range uploads) | 272 | 276 | 219 | 201 |
+| `releaseStatesOfObject` | 5 | 3 | 122 | 58 |
+
+Of what `releaseStatesOfObject` still costs on the 64 m cell, 45 ms is the shadow culling's
+stand-ins, disposed as they grow (`ShadowCulling`, `Lighting`'s own), and 10 ms is dropped
+batches' objects past the 64 a kind kept.
 
 ## Web client (three.js)
 
@@ -2587,8 +2679,13 @@ so it places them on the CPU, per 8 m square, keeping each square's blades until
 close enough to need more (a square still being placed draws a coarser thinning of itself
 meanwhile); the vertex shader shapes, bends and lights them as render-engine does. The placing
 runs in a small pool of module workers (#333), nearest squares and those ahead first; the main
-thread only culls, appends the placed blades and draws. Tiles and species are the same data, in
-world coordinates:
+thread only culls, appends the placed blades and draws. A square's blades live on pages (an
+instanced mesh each) of a power-of-two size; a page a square lets go of keeps its buffers for the
+next page of its size (#571; up to 2¹⁹ blades of them), and every page shares one buffer of the
+blade's index and positions, so a field streaming along creates few buffers and uploads only the
+blades it appends. `field.work.pages` counts them; `uploadBudget` and `uploadSpent` cap what an
+update appends by the bytes the next render uploads (`WorldMirror.prepare` sets them). Tiles and
+species are the same data, in world coordinates:
 
 ```js
 import { GrassField, GrassSpecies, GrassView, grassGroundColor } from '@moritzbrantner/three-lighting';

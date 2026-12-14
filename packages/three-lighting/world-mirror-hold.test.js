@@ -8,7 +8,10 @@
 // buffer, row or texture of the world; no `prepare` uploads more than the budget allows, and a
 // few moved rows upload only those rows; the edited batch never leaves the frame; and once nothing
 // is pending the frames equal the mirror's drawn at once, at the start and after each edit.
-// Uploads compute no bounding sphere and keep their vertex arrays (#569).
+// Uploads compute no bounding sphere and keep their vertex arrays (#569). A dropped batch's object
+// draws a later batch, its own rows only (#571). Held, the grass field's pages go up in `prepare`
+// within the budget, none in a render, and a field turning away and back places its blades again
+// on the pages its squares let go of, creating no buffer, and draws as a field of new pages does.
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
@@ -28,10 +31,10 @@ const page = String.raw`<!doctype html>
   // The fixture's world without what uploads in the render by design: the grass field's blades,
   // and a shown batch's mesh set again (it draws the new one from the next frame).
   const skip = (op) => op.startsWith('grass') || op === 'dropGrassTile' || op === 'setMesh';
-  const get = async (name) => {
+  const get = async (name, without = skip) => {
     const commands = JSON.parse(await (await fetch('/tests/fixtures/mirror/' + name + '.json')).text());
     return {
-      commands: JSON.stringify(commands.filter((c) => !skip(c.op))),
+      commands: JSON.stringify(commands.filter((c) => !without(c.op))),
       data: new Uint8Array(await (await fetch('/tests/fixtures/mirror/' + name + '.bin')).arrayBuffer()),
     };
   };
@@ -65,6 +68,18 @@ const page = String.raw`<!doctype html>
     ]),
     // Three rows of one move, far apart: three runs go up.
     scatter: instanceEdits([{ id: 22, rows: [3, 70, 140], shift: 0.1 }]),
+    // Two new batches of mesh 5 after the edits dropped batches 26 (mesh 5) and 31 (mesh 6): they
+    // take the dropped objects (#571), the second growing out of its buffers.
+    reuse: (() => {
+      const e = instanceEdits([
+        { id: 40, rows: [0], count: 1, shift: 0.2 },
+        { id: 41, rows: [0, 1, 2], count: 3, shift: 1.1 },
+      ]);
+      const batch = (id) => ({ op: 'batch', id, kind: 'instanced', mesh: 5, material: 11, skin: null, fade: false, mirrored: false, shadow: { casts: true, cascades: 4, proxies: [null, null, null, null] } });
+      return { commands: JSON.stringify([batch(40), batch(41), ...JSON.parse(e.commands)]), data: e.data };
+    })(),
+    // With the grass field's blades (#571; its scatter uploads its instances as it draws them).
+    grass: await get('changes', (op) => op === 'grassScatter' || op === 'setMesh'),
   };
   const scene = JSON.parse(await (await fetch('/tests/fixtures/mirror/scene.json')).text());
   const [W, H] = [192, 128];
@@ -77,7 +92,9 @@ const page = String.raw`<!doctype html>
     const gl = renderer.getContext();
     // world: the bytes of textures and of the buffers in arrays (the world's, not the stand-ins
     // Lighting's shadow culling draws a view's instances through).
-    const counter = { bytes: 0, world: 0, arrays: new WeakSet(), firstUses: 0, blocks: 0, vaosCreated: 0, vaosDeleted: 0 };
+    // grass: the bytes of the grass pages' arrays, and their buffers created (three sends a new
+    // buffer's array whole with bufferData; #571).
+    const counter = { bytes: 0, world: 0, arrays: new WeakSet(), firstUses: 0, blocks: 0, vaosCreated: 0, vaosDeleted: 0, grassArrays: new WeakSet(), grassBytes: 0, grassCreated: 0 };
     for (const name of ['bufferData', 'bufferSubData', 'texImage2D', 'texSubImage2D', 'texImage3D', 'texSubImage3D', 'compressedTexImage2D', 'compressedTexSubImage2D', 'compressedTexSubImage3D']) {
       const original = gl[name].bind(gl);
       gl[name] = (...args) => {
@@ -89,6 +106,10 @@ const page = String.raw`<!doctype html>
           const n = name === 'bufferSubData' && args.length >= 5 ? args[4] * view.BYTES_PER_ELEMENT : view.byteLength;
           counter.bytes += n;
           if (!name.startsWith('buffer') || counter.arrays.has(view)) counter.world += n;
+          if (counter.grassArrays.has(view)) {
+            counter.grassBytes += n;
+            if (name === 'bufferData') counter.grassCreated++;
+          }
         }
         return original(...args);
       };
@@ -145,6 +166,8 @@ const page = String.raw`<!doctype html>
 
   window.run = async (budget) => {
     const reference = atOnce(['changes', 'edits', 'grow', 'scatter']);
+    // The same world with the reused batches made before anything dropped: new objects.
+    const reuseReference = atOnce(['changes', 'reuse', 'edits', 'grow', 'scatter']).at(-1);
     const c = context();
     const mirror = new WorldMirror({ renderer: c.renderer, uploadBudget: budget });
     c.view.add(mirror.root);
@@ -200,6 +223,7 @@ const page = String.raw`<!doctype html>
     // The edits set the materials of shown batches again (12 and 13): they keep drawing.
     const edited = mirror.batch(29);
     const before = edited.material;
+    const toDrop = [mirror.batch(26), mirror.batch(31)];
     mirror.apply(fixtures.edits);
     const editFrom = log.length;
     const drawnDuringEdit = [];
@@ -229,7 +253,19 @@ const page = String.raw`<!doctype html>
     const scatterFirst = await frame();
     await frame();
     const settledScatter = pixels(c);
+    // New batches take the dropped objects (#571) and draw only their own rows.
+    mirror.apply(fixtures.reuse);
+    const reuseFrom = log.length;
+    const reused = [mirror.batch(40), mirror.batch(41)];
+    for (let i = 0; i < 500 && (mirror.pending > 0 || log.length === reuseFrom); i++) await frame();
+    await frame();
+    const settledReuse = pixels(c);
     return {
+      reusedObjects: reused.filter((o) => toDrop.includes(o)).length,
+      reuseVsFresh: differing(settledReuse, reuseReference),
+      changedByReuse: differing(settledScatter, settledReuse),
+      reusedCapacities: reused.map((o) => o.instanceMatrix.count),
+      reuseFrom,
       log,
       editFrom,
       growFrom,
@@ -256,6 +292,80 @@ const page = String.raw`<!doctype html>
       pending: mirror.pending,
       error: c.renderer.getContext().getError(),
     };
+  };
+  // The grass field's pages (#571): held, the camera turns away from the grass and back, so its
+  // squares let go of their pages and place their blades again on later ones.
+  window.grass = async (budget, turns) => {
+    const settleGrass = async (c, mirror, camera) => {
+      for (let i = 0; i < 400; i++) {
+        mirror.prepare(c.lighting, camera, H);
+        c.lighting.render(c.renderer, c.view, camera, c.target);
+        await mirror.compiled();
+        await new Promise((r) => setTimeout(r, 0));
+        if (i > 2 && mirror.pending === 0 && mirror.grass.work.pending === 0) break;
+      }
+      return pixels(c);
+    };
+    // Drawn at once, without holding: a field whose pages are all new.
+    const fresh = context();
+    const reference = new WorldMirror({ grass: { workers: 0 } });
+    fresh.view.add(reference.root);
+    reference.apply(fixtures.grass);
+    reference.grass.keepFrames = 0;
+    const referencePixels = await settleGrass(fresh, reference, fresh.camera);
+
+    const c = context();
+    const mirror = new WorldMirror({ renderer: c.renderer, uploadBudget: budget, grass: { workers: 0 } });
+    c.view.add(mirror.root);
+    const isGrass = (view) => {
+      for (const m of mirror.grass?.children ?? []) {
+        const g = m.geometry;
+        if (!g) continue;
+        if (g.index?.array === view) return true;
+        for (const a of Object.values(g.attributes)) if (a.array === view) return true;
+      }
+      return false;
+    };
+    c.counter.grassArrays = { has: isGrass };
+    // Looking the other way from the same eye: no square in view.
+    const away = c.camera.clone();
+    const eye = away.position.clone();
+    away.lookAt(eye.clone().multiplyScalar(2));
+    away.updateMatrixWorld();
+    const visits = [];
+    const frames = [];
+    mirror.apply(fixtures.grass);
+    mirror.grass.keepFrames = 0;
+    for (let turn = 0; turn <= turns; turn++) {
+      const visit = { created: 0, pagesCreated: 0, frames: 0 };
+      for (const camera of turn === 0 ? [c.camera] : [away, c.camera]) {
+        for (let i = 0; i < 400; i++) {
+          const [bytes, created] = [c.counter.grassBytes, c.counter.grassCreated];
+          const work = mirror.prepare(c.lighting, camera, H);
+          const pages = mirror.grass.work.pages;
+          const [prepared, preparedCreated] = [c.counter.grassBytes - bytes, c.counter.grassCreated - created];
+          c.lighting.render(c.renderer, c.view, camera, c.target);
+          frames.push({
+            uploadBytes: work.uploadBytes,
+            grassUploadBytes: pages.uploadBytes,
+            grassPrepareBytes: prepared,
+            renderGrassBytes: c.counter.grassBytes - bytes - prepared,
+            renderGrassCreated: c.counter.grassCreated - created - preparedCreated,
+          });
+          visit.created += preparedCreated;
+          visit.pagesCreated += pages.created;
+          visit.frames++;
+          await mirror.compiled();
+          await new Promise((r) => setTimeout(r, 0));
+          if (i > 2 && mirror.pending === 0 && mirror.grass.work.pending === 0) break;
+        }
+      }
+      visit.live = mirror.grass.work.pages.live;
+      visit.free = mirror.grass.work.pages.free;
+      visits.push(visit);
+    }
+    const settled = await settleGrass(c, mirror, c.camera);
+    return { visits, frames, vsFresh: differing(settled, referencePixels), drawn: mirror.grass.work.blades.near + mirror.grass.work.blades.far, error: c.renderer.getContext().getError() };
   };
   window.ready = true;
 </script>`;
@@ -355,4 +465,49 @@ test.skipIf(!browser)('held batches draw once compiled and uploaded within the b
   expect(r.scatterFirst.pending).toBe(0);
   expect(r.changedByScatter).toBeGreaterThan(0);
   expect(r.scatterVsAtOnce).toBe(0);
+  // Dropped batches' objects drew the next batches (#571): the first in its buffers, the second
+  // grown out of them (a quarter more than its 3 rows, at least twice 1); they draw what new
+  // objects draw, and the frames since uploaded nothing in the render.
+  expect(r.reusedObjects).toBe(2);
+  expect(r.reusedCapacities).toEqual([1, 3]);
+  expect(r.changedByReuse).toBeGreaterThan(0);
+  expect(r.reuseVsFresh).toBe(0);
+}, 180_000);
+
+// A grass page holds 1024 blades at least (36 KiB): two fit beside the world's uploads.
+const GRASS_BUDGET = 96 * 1024;
+
+test.skipIf(!browser)('held grass pages go up in prepare within the budget, and a field turning around reuses them', async () => {
+  const tab = await browser.newPage();
+  const errors = [];
+  tab.on('pageerror', (e) => errors.push(e.message));
+  tab.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  await tab.waitForFunction(() => window.ready || null, null, { timeout: 60_000 });
+  const r = await tab.evaluate(([budget, turns]) => window.grass(budget, turns), [GRASS_BUDGET, 3]);
+  console.log(JSON.stringify({ ...r, frames: r.frames.map((f) => [f.uploadBytes, f.grassUploadBytes, f.grassPrepareBytes, f.renderGrassBytes, f.renderGrassCreated]) }));
+  expect(errors).toEqual([]);
+  expect(r.error).toBe(0);
+  expect(r.drawn).toBeGreaterThan(1000);
+  const zeros = r.frames.map(() => 0);
+  // No render uploads a grass page's buffers or creates one (#571): they go up in prepare, which
+  // counts what it sends exactly.
+  expect(r.frames.map((f) => f.renderGrassBytes)).toEqual(zeros);
+  expect(r.frames.map((f) => f.renderGrassCreated)).toEqual(zeros);
+  expect(r.frames.map((f) => f.grassPrepareBytes)).toEqual(r.frames.map((f) => f.grassUploadBytes));
+  // Within the budget, or alone when nothing else went up.
+  expect(r.frames.every((f) => f.uploadBytes <= GRASS_BUDGET || f.uploadBytes === f.grassUploadBytes)).toBe(true);
+  expect(r.frames.filter((f) => f.grassUploadBytes > 0).length).toBeGreaterThan(1);
+  // The first visit makes the pages (each three buffers, the blade's index and positions once);
+  // each later one places the blades again on the pages the squares let go of: no new buffer.
+  const [first, ...later] = r.visits;
+  expect(first.pagesCreated).toBeGreaterThan(0);
+  expect(first.created).toBe(3 * first.pagesCreated + 2);
+  for (const v of later) {
+    expect(v.pagesCreated).toBe(0);
+    expect(v.created).toBe(0);
+    expect(v.live).toBe(first.live);
+  }
+  // Settled, reused pages draw the frame a field of new ones draws.
+  expect(r.vsFresh).toBe(0);
 }, 180_000);
