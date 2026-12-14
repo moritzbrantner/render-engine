@@ -12,6 +12,10 @@
 // draws a later batch, its own rows only (#571). Held, the grass field's pages go up in `prepare`
 // within the budget, none in a render, and a field turning away and back places its blades again
 // on the pages its squares let go of, creating no buffer, and draws as a field of new pages does.
+// Programs link ahead of the batches (#575): materials registered before their batches warm up
+// (in prepare or with warm()), and a kind compiles with its other fade, so the batches that
+// arrive later, faded or not, link nothing and are used for the first time nowhere, and draw what
+// the world drawn at once draws; and no grass page holds more than the budget sends whole.
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
@@ -31,6 +35,7 @@ const page = String.raw`<!doctype html>
   // The fixture's world without what uploads in the render by design: the grass field's blades,
   // and a shown batch's mesh set again (it draws the new one from the next frame).
   const skip = (op) => op.startsWith('grass') || op === 'dropGrassTile' || op === 'setMesh';
+  const batchOps = ['batch', 'rows', 'count'];
   const get = async (name, without = skip) => {
     const commands = JSON.parse(await (await fetch('/tests/fixtures/mirror/' + name + '.json')).text());
     return {
@@ -80,6 +85,20 @@ const page = String.raw`<!doctype html>
     })(),
     // With the grass field's blades (#571; its scatter uploads its instances as it draws them).
     grass: await get('changes', (op) => op === 'grassScatter' || op === 'setMesh'),
+    // The world in two (#575): everything but the batches and their instances, as a consumer
+    // registers its kits at startup; then the batches.
+    materials: await get('changes', (op) => skip(op) || batchOps.includes(op)),
+    batches: await get('changes', (op) => !batchOps.includes(op)),
+    // New batches with the other fade (#575): kinds that drew faded or not until now.
+    flipped: (() => {
+      const e = instanceEdits([
+        { id: 40, rows: [0, 1], count: 2, shift: 0.3 },
+        { id: 41, rows: [0, 1], count: 2, shift: -0.4 },
+        { id: 42, rows: [0], count: 1, shift: 0.8 },
+      ]);
+      const batch = (id, mesh, material, fade, proxies = [null, null, null, null]) => ({ op: 'batch', id, kind: 'instanced', mesh, material, skin: null, fade, mirrored: false, shadow: { casts: true, cascades: 4, proxies } });
+      return { commands: JSON.stringify([batch(40, 8, 13, true), batch(41, 5, 11, false, [6, 6, 6, 6]), batch(42, 4, 10, true), ...JSON.parse(e.commands)]), data: e.data };
+    })(),
   };
   const scene = JSON.parse(await (await fetch('/tests/fixtures/mirror/scene.json')).text());
   const [W, H] = [192, 128];
@@ -94,7 +113,7 @@ const page = String.raw`<!doctype html>
     // Lighting's shadow culling draws a view's instances through).
     // grass: the bytes of the grass pages' arrays, and their buffers created (three sends a new
     // buffer's array whole with bufferData; #571).
-    const counter = { bytes: 0, world: 0, arrays: new WeakSet(), firstUses: 0, blocks: 0, vaosCreated: 0, vaosDeleted: 0, grassArrays: new WeakSet(), grassBytes: 0, grassCreated: 0 };
+    const counter = { bytes: 0, world: 0, arrays: new WeakSet(), firstUses: 0, blocks: 0, vaosCreated: 0, vaosDeleted: 0, links: 0, grassArrays: new WeakSet(), grassBytes: 0, grassCreated: 0 };
     for (const name of ['bufferData', 'bufferSubData', 'texImage2D', 'texSubImage2D', 'texImage3D', 'texSubImage3D', 'compressedTexImage2D', 'compressedTexSubImage2D', 'compressedTexSubImage3D']) {
       const original = gl[name].bind(gl);
       gl[name] = (...args) => {
@@ -117,7 +136,8 @@ const page = String.raw`<!doctype html>
     // A program's first use (three reads its link's log) and its uniform blocks looked up: what
     // waits for a link (#564).
     // And vertex arrays created and deleted (#569).
-    for (const [name, key] of [['getProgramInfoLog', 'firstUses'], ['getUniformBlockIndex', 'blocks'], ['createVertexArray', 'vaosCreated'], ['deleteVertexArray', 'vaosDeleted']]) {
+    // And programs linked (#575).
+    for (const [name, key] of [['getProgramInfoLog', 'firstUses'], ['getUniformBlockIndex', 'blocks'], ['createVertexArray', 'vaosCreated'], ['deleteVertexArray', 'vaosDeleted'], ['linkProgram', 'links']]) {
       const original = gl[name].bind(gl);
       gl[name] = (...args) => {
         counter[key]++;
@@ -367,6 +387,84 @@ const page = String.raw`<!doctype html>
     const settled = await settleGrass(c, mirror, c.camera);
     return { visits, frames, vsFresh: differing(settled, referencePixels), drawn: mirror.grass.work.blades.near + mirror.grass.work.blades.far, error: c.renderer.getContext().getError() };
   };
+  // Frames of a held mirror until nothing is pending, and one more: per frame, the programs
+  // prepare started and what was linked or first used in it, in its render and between frames
+  // (#575: where a link without KHR_parallel_shader_compile blocks the main thread).
+  const holdFrames = async (c, mirror) => {
+    const frames = [];
+    for (let i = 0; i < 500 && (mirror.pending > 0 || i === 0); i++) {
+      const [links, firstUses] = [c.counter.links, c.counter.firstUses];
+      const work = mirror.prepare(c.lighting, c.camera, H);
+      const [renderLinks, renderFirstUses, programs] = [c.counter.links, c.counter.firstUses, c.renderer.info.programs.length];
+      c.lighting.render(c.renderer, c.view, c.camera, c.target);
+      const entry = {
+        programs: work.programs,
+        shown: work.shown,
+        pending: work.pending,
+        prepareLinks: renderLinks - links,
+        renderLinks: c.counter.links - renderLinks,
+        renderFirstUses: c.counter.firstUses - renderFirstUses,
+        renderPrograms: c.renderer.info.programs.length - programs,
+      };
+      await mirror.compiled();
+      await new Promise((r) => setTimeout(r, 0));
+      entry.links = c.counter.links - links;
+      entry.firstUses = c.counter.firstUses - firstUses;
+      frames.push(entry);
+    }
+    return frames;
+  };
+  // Materials registered before their batches (#575): held, they warm up (in prepare, a few a
+  // frame, or at once with warm()), and their batches then link nothing.
+  window.warm = async (explicit) => {
+    const [reference] = atOnce(['changes']);
+    const c = context();
+    const mirror = new WorldMirror({ renderer: c.renderer });
+    c.view.add(mirror.root);
+    const links = c.counter.links;
+    mirror.apply(fixtures.materials);
+    const pendingAfterApply = mirror.pending;
+    const warmed = explicit ? await mirror.warm(c.lighting, c.camera) : null;
+    const pendingAfterWarm = mirror.pending;
+    const warmFrames = await holdFrames(c, mirror);
+    const warmLinks = c.counter.links - links;
+    const firstUses = c.counter.firstUses;
+    mirror.apply(fixtures.batches);
+    const batchFrames = await holdFrames(c, mirror);
+    return {
+      pendingAfterApply,
+      warmed,
+      pendingAfterWarm,
+      warmFrames,
+      warmLinks,
+      batchFrames,
+      shown: mirror.root.children.length,
+      vsAtOnce: differing(pixels(c), reference),
+      batchFirstUses: c.counter.firstUses - firstUses,
+      error: c.renderer.getContext().getError(),
+    };
+  };
+  // Batches of kinds that drew with the other fade (#575): their programs linked with the kinds.
+  window.twins = async () => {
+    const [, reference] = atOnce(['changes', 'flipped']);
+    const c = context();
+    const mirror = new WorldMirror({ renderer: c.renderer });
+    c.view.add(mirror.root);
+    mirror.apply(fixtures.changes);
+    const startFrames = await holdFrames(c, mirror);
+    const [links, firstUses] = [c.counter.links, c.counter.firstUses];
+    mirror.apply(fixtures.flipped);
+    const flipFrames = await holdFrames(c, mirror);
+    return {
+      startFrames,
+      flipFrames,
+      flipLinks: c.counter.links - links,
+      flipFirstUses: c.counter.firstUses - firstUses,
+      shown: mirror.root.children.length,
+      vsAtOnce: differing(pixels(c), reference),
+      error: c.renderer.getContext().getError(),
+    };
+  };
   window.ready = true;
 </script>`;
 
@@ -495,8 +593,8 @@ test.skipIf(!browser)('held grass pages go up in prepare within the budget, and 
   expect(r.frames.map((f) => f.renderGrassBytes)).toEqual(zeros);
   expect(r.frames.map((f) => f.renderGrassCreated)).toEqual(zeros);
   expect(r.frames.map((f) => f.grassPrepareBytes)).toEqual(r.frames.map((f) => f.grassUploadBytes));
-  // Within the budget, or alone when nothing else went up.
-  expect(r.frames.every((f) => f.uploadBytes <= GRASS_BUDGET || f.uploadBytes === f.grassUploadBytes)).toBe(true);
+  // Within the budget, new pages too (#575): none holds more than the budget sends whole.
+  expect(r.frames.every((f) => f.uploadBytes <= GRASS_BUDGET)).toBe(true);
   expect(r.frames.filter((f) => f.grassUploadBytes > 0).length).toBeGreaterThan(1);
   // The first visit makes the pages (each three buffers, the blade's index and positions once);
   // each later one places the blades again on the pages the squares let go of: no new buffer.
@@ -510,4 +608,61 @@ test.skipIf(!browser)('held grass pages go up in prepare within the budget, and 
   }
   // Settled, reused pages draw the frame a field of new ones draws.
   expect(r.vsFresh).toBe(0);
+}, 180_000);
+
+// Program links outside warm-up (#575). Without `KHR_parallel_shader_compile` (headless Chromium
+// on ANGLE has none) a link blocks the main thread at the program's first use.
+const linked = (frames) => frames.reduce((n, f) => n + f.links, 0);
+
+for (const explicit of [false, true]) {
+  test.skipIf(!browser)(`materials registered before their batches warm up ${explicit ? 'with warm()' : 'in prepare'}, and their batches link nothing`, async () => {
+    const tab = await browser.newPage();
+    const errors = [];
+    tab.on('pageerror', (e) => errors.push(e.message));
+    tab.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+    await tab.goto(`http://127.0.0.1:${server.port}/`);
+    await tab.waitForFunction(() => window.ready || null, null, { timeout: 60_000 });
+    const r = await tab.evaluate((e) => window.warm(e), explicit);
+    console.log(JSON.stringify({ ...r, warmFrames: r.warmFrames.map((f) => [f.programs, f.links, f.pending]), batchFrames: r.batchFrames.map((f) => [f.programs, f.links, f.firstUses, f.shown, f.pending]) }));
+    expect(errors).toEqual([]);
+    expect(r.error).toBe(0);
+    // The materials wait to warm up: a still waits for them.
+    expect(r.pendingAfterApply).toBeGreaterThan(0);
+    if (explicit) {
+      // warm() compiled and linked them at once.
+      expect(r.warmed).toBeGreaterThan(0);
+      expect(r.pendingAfterWarm).toBe(0);
+    }
+    expect(r.warmLinks).toBeGreaterThan(0);
+    // Then the batches arrive: no program links or is used for the first time, in prepare, in a
+    // render or between frames; and no render compiles one (#564).
+    const zeros = r.batchFrames.map(() => 0);
+    expect(r.batchFrames.map((f) => f.links)).toEqual(zeros);
+    expect(r.batchFrames.map((f) => f.programs)).toEqual(zeros);
+    expect(r.batchFirstUses).toBe(0);
+    expect(r.batchFrames.map((f) => f.renderPrograms)).toEqual(zeros);
+    // They show at once (their uploads permitting) and draw what the world drawn at once draws.
+    expect(r.shown).toBe(13);
+    expect(r.vsAtOnce).toBe(0);
+  }, 180_000);
+}
+
+test.skipIf(!browser)('a kind compiles with its other fade: batches that fade where their kind did not (or the reverse) link nothing', async () => {
+  const tab = await browser.newPage();
+  const errors = [];
+  tab.on('pageerror', (e) => errors.push(e.message));
+  tab.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  await tab.waitForFunction(() => window.ready || null, null, { timeout: 60_000 });
+  const r = await tab.evaluate(() => window.twins());
+  console.log(JSON.stringify({ ...r, startFrames: r.startFrames.map((f) => [f.programs, f.links, f.pending]), flipFrames: r.flipFrames.map((f) => [f.programs, f.links, f.firstUses, f.shown, f.pending]) }));
+  expect(errors).toEqual([]);
+  expect(r.error).toBe(0);
+  expect(linked(r.startFrames)).toBeGreaterThan(0);
+  // The new batches' kinds linked with the fixture's: nothing links, nothing is first used.
+  expect(r.flipLinks).toBe(0);
+  expect(r.flipFirstUses).toBe(0);
+  expect(r.flipFrames.map((f) => f.renderPrograms)).toEqual(r.flipFrames.map(() => 0));
+  expect(r.shown).toBe(16);
+  expect(r.vsAtOnce).toBe(0);
 }, 180_000);
