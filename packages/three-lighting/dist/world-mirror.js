@@ -23,6 +23,13 @@
 // to a batch's instances go up in `prepare` too, within the same budget (#564): the rows written,
 // as runs, or the buffers it grew into (by a quarter or twice its capacity), whole; until then it
 // draws what last went up. `Lighting.render` then compiles, links and uploads nothing of the world.
+//
+// Where the context links as it is asked (no `KHR_parallel_shader_compile`), a link blocks the main
+// thread at its program's first use, so programs link ahead of the batches that draw them (#575,
+// the precaching of Unreal's PSO precaching and Unity's `ShaderVariantCollection.WarmUp`): a
+// material no batch draws yet warms up in `prepare` (or at once with `warm`), faded and not, and a
+// kind of batch compiles with a twin of the other fade. A material registered at startup then
+// links during the startup, not when its batches first come into view.
 import { Bone, BufferAttribute, BufferGeometry, CompressedTexture, DataArrayTexture, DetachedBindMode, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, RGBA_BPTC_Format, RGBAFormat, Scene, ShaderMaterial, Skeleton, SkinnedMesh, Sphere, UnsignedByteType, Vector3, WebGLRenderTarget, } from 'three';
 import { GrassField, LitMaterial, WaterMaterial, applySampler, cubemapFromImage, samplerAnisotropy, textureFromData, } from './index.js';
 /** `WorldMirrorOptions.uploadBudget`'s default: 16 MiB a frame. */
@@ -75,6 +82,85 @@ function uploadCarrier() {
     const g = new BufferGeometry();
     g.setDrawRange(0, 0);
     g.boundingSphere = UPLOAD_SPHERE;
+    return g;
+}
+/**
+ * What a material's warm-up (#575) compiles on: a triangle with normals, as a kit's meshes have,
+ * casting its own geometry into the first cascade and its positions alone (a shell proxy) into the
+ * others, so both kinds of caster's programs compile. three's programs depend on a geometry only
+ * by its normals, positions and morphs (the material's defines and the object's kind do the rest),
+ * so batches of the material on any mesh with normals draw these programs. Never uploaded.
+ */
+const WARM_GEOMETRY = (() => {
+    const g = new BufferGeometry();
+    g.setAttribute('position', new BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), 3));
+    g.setAttribute('normal', new BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]), 3));
+    g.boundingSphere = new Sphere(new Vector3(), 1);
+    return g;
+})();
+const WARM_PROXY = (() => {
+    const g = new BufferGeometry();
+    g.setAttribute('position', WARM_GEOMETRY.getAttribute('position'));
+    g.boundingSphere = WARM_GEOMETRY.boundingSphere;
+    return g;
+})();
+const WARM_PROXIES = [null, WARM_PROXY, WARM_PROXY, WARM_PROXY];
+/** The instance fade a fading twin's geometry carries (#575): what a fading batch's wrapper adds. */
+const WARM_FADE = new InstancedBufferAttribute(new Float32Array([1]), 1);
+/** Shader sources by an id each, so a program signature names them shortly. */
+const SHADER_IDS = new Map();
+const shaderId = (source) => {
+    let id = SHADER_IDS.get(source ?? '');
+    if (id === undefined)
+        SHADER_IDS.set(source ?? '', (id = SHADER_IDS.size));
+    return id;
+};
+/**
+ * What `material`'s programs depend on (#575): its shaders and defines and the flags three's
+ * program key reads from a material. Materials alike but for their textures and values (every
+ * chunk's ground, a kit's materials of one kind) share it, and with it their programs, so a fading
+ * twin or a warm-up of one stands for them all. With `fade`, its fading variant's.
+ */
+function programSignature(material, fade = false) {
+    const m = material;
+    const defines = Object.entries(m.defines ?? {})
+        .map(([k, v]) => `${k}=${String(v)}`)
+        .sort()
+        .join(',');
+    return [
+        m.type,
+        shaderId(m.vertexShader),
+        shaderId(m.fragmentShader),
+        defines,
+        fade ? 'LIT_INSTANCE_FADE' : '',
+        m.side,
+        m.transparent,
+        m.blending,
+        m.alphaTest > 0,
+        m.alphaToCoverage,
+        m.fog,
+        m.toneMapped,
+        m.premultipliedAlpha,
+        m.dithering,
+        m.vertexColors,
+        m.wireframe,
+        m.lights,
+        m.clipping,
+        m.glslVersion,
+        m.customProgramCacheKey(),
+        JSON.stringify(m.extensions ?? {}),
+    ].join('|');
+}
+/** A `drawKind` without its material: what of the object the programs depend on. */
+const drawShape = (kind) => kind.split('/').slice(2).join('/');
+/** `mesh`'s attributes and index with an instance fade: a fading batch's geometry, for compiling only. */
+function fadingGeometry(mesh) {
+    const g = new BufferGeometry();
+    for (const [name, a] of Object.entries(mesh.attributes))
+        g.setAttribute(name, a);
+    g.setIndex(mesh.index);
+    g.setAttribute('instanceFade', WARM_FADE);
+    g.boundingSphere = mesh.boundingSphere;
     return g;
 }
 /**
@@ -168,7 +254,20 @@ export class WorldMirror {
     #compiles = new Set();
     /** The kinds of draw (`drawKind`) whose programs have linked. */
     #compiledKinds = new Set();
+    /**
+     * Materials whose programs warm up before a batch draws them (#575): registered with no batch,
+     * queued until `prepare` or `warm` starts compiling them; and the warm-ups still linking.
+     */
+    #warming = new Set();
+    #warmsLinking = 0;
+    /** The objects compiles stage fading twins and warm-ups on (#575), kept from compile to compile. */
+    #twins = [];
+    /** The twins and warm-ups compiled (#575), by program signature (and the twin's object shape). */
+    #twinned = new Set();
+    #warmed = new Set();
     #uploadTarget = null;
+    /** Whether a compile compiled the carriers' program (#575). */
+    #uploadCompiled = false;
     // `#uploadBuffers`' stand-ins and index carriers (#569), kept from upload to upload; the stage
     // holds those of one upload while it renders. The carriers share one geometry (one vertex array).
     #uploadStage = new Scene();
@@ -188,11 +287,33 @@ export class WorldMirror {
     }
     /**
      * Batches held until their programs and resources are ready, shown batches still drawing an old
-     * material, and batches whose edits are not up yet (always 0 without `renderer`). A still waits
-     * for 0, as it waits for `Renderer::pipelines_compiling` on WebGPU.
+     * material, batches whose edits are not up yet, and materials whose programs are still to warm
+     * up or link (#575; always 0 without `renderer`). A still waits for 0, as it waits for
+     * `Renderer::pipelines_compiling` on WebGPU.
      */
     get pending() {
-        return this.#waiting.size + this.#edited.size;
+        return this.#waiting.size + this.#edited.size + this.#warming.size + this.#warmsLinking;
+    }
+    /**
+     * Compiles now the programs of every material no batch draws yet, which `prepare` would start a
+     * few a frame (#575): a still's or a loading screen's warm-up, so that they link while nothing
+     * moves. As `prepare`, it first sets `lighting` to the last frame, whose lights, sky and fog the
+     * programs depend on. Resolves once they and every compile in flight have linked, to how many
+     * programs it created. Without `renderer`, nothing.
+     */
+    async warm(lighting, camera) {
+        const renderer = this.#renderer;
+        if (!renderer)
+            return 0;
+        this.#applyFrame(lighting, renderer, null);
+        const materials = [...this.#warming];
+        this.#warming.clear();
+        const perCall = renderer.extensions.has('KHR_parallel_shader_compile') ? COMPILE_KINDS : 1;
+        let created = 0;
+        for (let i = 0; i < materials.length; i += perCall)
+            created += this.#compile(renderer, lighting, camera, [], materials.slice(i, i + perCall));
+        await this.compiled();
+        return created;
     }
     /** Resolves once the programs compiling now have linked; their batches show at a later `prepare`. */
     async compiled() {
@@ -227,30 +348,16 @@ export class WorldMirror {
      * passes), uploads what they draw within the budget, and shows those whose programs have linked
      * and whose resources are up. `camera` is then the `PerspectiveCamera` the frame renders with.
      * The grass field then appends blades within what the budget leaves, and they go up here too
-     * (#571): new pages whole, reused ones the blades appended.
+     * (#571): new pages whole (none larger than the budget, #575), reused ones the blades appended.
+     * Within what is left of the frame's compile slice, materials no batch draws yet warm up
+     * (#575; see `warm`).
      */
     prepare(lighting, camera, height) {
         const start = performance.now();
         const work = { shown: 0, programs: 0, uploadBytes: 0, uploads: 0, pending: 0, ms: 0 };
         const renderer = this.#renderer;
-        const s = this.#scene;
-        if (s) {
-            applyScene(lighting, s);
-            const environment = this.#environment;
-            if (s.environment && environment) {
-                // A new environment goes up here rather than in the render (it draws from this frame).
-                if (renderer && !this.#uploaded.has(environment.specular)) {
-                    renderer.initTexture(environment.diffuse);
-                    renderer.initTexture(environment.specular);
-                    this.#uploaded.add(environment.specular);
-                    work.uploadBytes += this.#environmentBytes;
-                }
-                lighting.environment = { ...environment, intensity: s.environment.intensity };
-            }
-        }
-        if (this.#view)
-            applyView(lighting, this.#view);
-        if (renderer && (this.#waiting.size > 0 || this.#edited.size > 0))
+        this.#applyFrame(lighting, renderer, work);
+        if (renderer && (this.#waiting.size > 0 || this.#edited.size > 0 || this.#warming.size > 0))
             this.#settle(renderer, lighting, camera, work);
         const field = this.#grass;
         if (field) {
@@ -274,6 +381,30 @@ export class WorldMirror {
         work.ms = performance.now() - start;
         return work;
     }
+    /**
+     * Sets `lighting` to the last frame: the scene, its environment (uploaded here when new, counted
+     * in `work`) and the view settings.
+     */
+    #applyFrame(lighting, renderer, work) {
+        const s = this.#scene;
+        if (s) {
+            applyScene(lighting, s);
+            const environment = this.#environment;
+            if (s.environment && environment) {
+                // A new environment goes up here rather than in the render (it draws from this frame).
+                if (renderer && !this.#uploaded.has(environment.specular)) {
+                    renderer.initTexture(environment.diffuse);
+                    renderer.initTexture(environment.specular);
+                    this.#uploaded.add(environment.specular);
+                    if (work)
+                        work.uploadBytes += this.#environmentBytes;
+                }
+                lighting.environment = { ...environment, intensity: s.environment.intensity };
+            }
+        }
+        if (this.#view)
+            applyView(lighting, this.#view);
+    }
     // Holding (#558).
     /**
      * Uploads the grass pages this frame's update appended blades to (#571), which it kept within
@@ -296,14 +427,33 @@ export class WorldMirror {
         // Edits first, in the order the batches were edited, within the budget: what the frame shows.
         if (this.#edited.size > 0)
             this.#flushEdits(renderer, camera, work);
-        if (this.#waiting.size === 0)
-            return;
+        const begun = performance.now();
+        // Where the context compiles as it is asked (no `KHR_parallel_shader_compile`), one kind or
+        // material a call, so the slice stops after each (#564).
+        const perCall = renderer.extensions.has('KHR_parallel_shader_compile') ? COMPILE_KINDS : 1;
+        let compiles = 0;
+        if (this.#waiting.size > 0)
+            compiles = this.#settleWaiting(renderer, lighting, camera, work, begun, perCall);
+        // Then, within what is left of the slice (one call at least when nothing else compiled), the
+        // materials no batch draws yet warm up (#575).
+        while (this.#warming.size > 0 && (compiles === 0 || performance.now() - begun < COMPILE_SLICE_MS)) {
+            const materials = [...this.#warming].slice(0, perCall);
+            for (const m of materials)
+                this.#warming.delete(m);
+            work.programs += this.#compile(renderer, lighting, camera, [], materials);
+            compiles++;
+        }
+    }
+    /** `#settle` for the waiting batches: compiles, uploads and shows them. The compile calls it made. */
+    #settleWaiting(renderer, lighting, camera, work, begun, perCall) {
         // Programs: for each batch whose material or mesh changed since it last compiled, unless batches
         // drawing alike already compiled. One batch of each kind compiles on its own object with the
         // material it will draw, so its every pass and variant (shadow cascades, the fading variant,
         // tint, skinning, its geometry's attributes) compiles as the frame will draw it; the others of
-        // its kind share its programs. Kinds start compiling a few at a time until the frame has spent
-        // its compile slice; the rest start in later frames.
+        // its kind share its programs. Beside it a twin compiles the kind with the other fade (#575), so
+        // a batch that starts or stops cross-fading later draws programs that already linked. Kinds
+        // start compiling a few at a time until the frame has spent its compile slice; the rest start
+        // in later frames.
         const groups = new Map();
         for (const b of this.#waiting) {
             const key = [this.#batchMaterial(b), this.#meshes.get(b.mesh).geometry];
@@ -318,12 +468,10 @@ export class WorldMirror {
                 groups.set(kind, [{ b, key }]);
         }
         const kinds = [...groups.values()];
-        const begun = performance.now();
-        // Where the context compiles as it is asked (no `KHR_parallel_shader_compile`), one kind a
-        // call, so the slice stops after each (#564).
-        const perCall = renderer.extensions.has('KHR_parallel_shader_compile') ? COMPILE_KINDS : 1;
+        let compiles = 0;
         for (let i = 0; i < kinds.length && (i === 0 || performance.now() - begun < COMPILE_SLICE_MS); i += perCall) {
             work.programs += this.#compile(renderer, lighting, camera, kinds.slice(i, i + perCall));
+            compiles++;
         }
         // Uploads, in the order the batches arrived, within the budget; then what is ready shows.
         const buffers = [];
@@ -360,13 +508,16 @@ export class WorldMirror {
                 this.#show(b);
             work.shown++;
         }
+        return compiles;
     }
     /**
      * Starts compiling the programs of each kind's first batch, on its own object, through
-     * `Lighting.prepare`; every batch of the kinds counts as compiled once they link. The programs
-     * it created.
+     * `Lighting.prepare`; every batch of the kinds counts as compiled once they link. Beside each, a
+     * twin of it with the other fade (#575): a lit, unskinned batch's material faded or not, on its
+     * mesh with or without the instance fade, shadows cast alike; its kind counts as compiled too.
+     * And `warm`'s materials (#575), each faded and not, on `WARM_GEOMETRY`. The programs it created.
      */
-    #compile(renderer, lighting, camera, kinds) {
+    #compile(renderer, lighting, camera, kinds, warm = []) {
         const stage = new Scene();
         const staged = kinds.map(([{ b, key }]) => {
             const s = { b, drawn: b.object.material, parent: b.object.parent };
@@ -374,7 +525,73 @@ export class WorldMirror {
             stage.add(b.object);
             return s;
         });
+        // The twins, and the warm-ups, on the kept objects.
+        let used = 0;
+        const twins = [];
+        const stageTwin = (material, geometry, userData) => {
+            const object = this.#twin(used++);
+            object.material = material;
+            object.geometry = geometry;
+            object.userData = userData;
+            stage.add(object);
+            return object;
+        };
+        for (const [{ b, key }] of kinds) {
+            const m = this.#materials.get(b.material);
+            if (m.water || b.kind === 'skinned')
+                continue;
+            // One twin for kinds alike but for their material's textures and values.
+            const twinKey = `${programSignature(m.base, !b.fade)}#${drawShape(drawKind(b.object, key[0]))}`;
+            if (this.#twinned.has(twinKey))
+                continue;
+            this.#twinned.add(twinKey);
+            const material = b.fade ? m.base : this.#fading(m);
+            const geometry = b.fade ? key[1] : fadingGeometry(key[1]);
+            const u = b.object.userData;
+            const userData = { notShadowCaster: u.notShadowCaster };
+            if (u.shadowCascades !== undefined)
+                userData.shadowCascades = u.shadowCascades;
+            if (u.shadowGeometry !== undefined)
+                userData.shadowGeometry = u.shadowGeometry;
+            const object = stageTwin(material, geometry, userData);
+            if (this.#compiledKinds.has(drawKind(object, material))) {
+                // Already linked: the object goes back.
+                object.removeFromParent();
+                object.geometry = UPLOAD_EMPTY;
+                used--;
+            }
+            else
+                twins.push({ object, material });
+        }
+        for (const m of warm) {
+            // One warm-up for materials alike but for their textures and values.
+            const signature = programSignature(m.base);
+            if (this.#warmed.has(signature))
+                continue;
+            this.#warmed.add(signature);
+            for (const material of m.water ? [m.base] : [m.base, this.#fading(m)])
+                stageTwin(material, WARM_GEOMETRY, { notShadowCaster: false, shadowGeometry: WARM_PROXIES });
+        }
+        // Warm-ups of materials whose like already warmed up: nothing to compile.
+        if (kinds.length === 0 && used === 0)
+            return 0;
         const before = new Set(renderer.info.programs);
+        // The first compile compiles the carriers' program too (#575), into the upload target, as
+        // `#uploadBuffers` draws it: the first upload of an index links nothing.
+        let upload = null;
+        if (!this.#uploadCompiled) {
+            this.#uploadCompiled = true;
+            this.#uploadTarget ??= new WebGLRenderTarget(1, 1, { depthBuffer: false });
+            const target = renderer.getRenderTarget();
+            try {
+                renderer.setRenderTarget(this.#uploadTarget);
+                renderer.compile(new Mesh(this.#carrier, UPLOAD_MATERIAL), camera);
+            }
+            finally {
+                renderer.setRenderTarget(target);
+            }
+            upload = renderer.info.programs.find((p) => !before.has(p)) ?? null;
+        }
         // At the size the frame renders at, so the lighting keeps its targets.
         const [width, height] = lighting.size;
         let done;
@@ -391,9 +608,24 @@ export class WorldMirror {
         const created = renderer.info.programs.filter((p) => !before.has(p)).length;
         // Each kind as the lighting left its material (its defines may have changed): what later
         // batches of the kind find.
-        const compiledKinds = kinds.map(([{ b, key }]) => drawKind(b.object, key[0]));
+        const compiledKinds = [...kinds.map(([{ b, key }]) => drawKind(b.object, key[0])), ...twins.map(({ object, material }) => drawKind(object, material))];
+        // The kept objects hold nothing of the world between compiles.
+        for (let i = 0; i < used; i++) {
+            const object = this.#twins[i];
+            object.removeFromParent();
+            object.geometry = UPLOAD_EMPTY;
+            object.material = UPLOAD_HIDDEN;
+            object.userData = {};
+        }
         const members = kinds.flat();
+        const warming = warm.length > 0;
         const compiled = () => {
+            // The carriers' program's first use (its link's log, uniforms and attributes), as the
+            // lighting's linking gives its own (a task between frames), not in the first upload.
+            if (upload && renderer.info.programs.includes(upload)) {
+                upload.getUniforms();
+                upload.getAttributes();
+            }
             for (const kind of compiledKinds)
                 this.#compiledKinds.add(kind);
             for (const { b, key } of members) {
@@ -402,7 +634,11 @@ export class WorldMirror {
                 b.compiling = null;
                 b.compiled = key;
             }
+            if (warming)
+                this.#warmsLinking--;
         };
+        if (warming)
+            this.#warmsLinking++;
         // Programs an earlier call created may be these kinds' too, and their first use (which waits
         // for the link) is still to come: the kinds count as compiled once those calls are done too
         // (without `KHR_parallel_shader_compile` every program reads as ready, #564).
@@ -423,6 +659,22 @@ export class WorldMirror {
             void settled.finally(() => this.#compiles.delete(settled));
         }
         return created;
+    }
+    /**
+     * The `i`th object compiles stage a twin or a warm-up on (#575): an `InstancedMesh` of one
+     * instance with a tint, as a batch draws (single batches too).
+     */
+    #twin(i) {
+        let object = this.#twins[i];
+        if (!object) {
+            object = new InstancedMesh(UPLOAD_EMPTY, UPLOAD_HIDDEN, 1);
+            object.instanceColor = new InstancedBufferAttribute(new Float32Array(3).fill(1), 3);
+            object.boundingSphere = UPLOAD_SPHERE;
+            object.frustumCulled = false;
+            object.matrixAutoUpdate = false;
+            this.#twins.push(object);
+        }
+        return object;
     }
     /**
      * Uploads the batches' edits in the order they were made, while the budget lasts (an edit larger
@@ -1019,6 +1271,7 @@ export class WorldMirror {
         if (old) {
             entry.batches = old.batches;
             old.live = false;
+            this.#warming.delete(old);
             for (const b of entry.batches) {
                 // Held, it takes the new one; shown and holding, it draws the old one until the new one's
                 // programs are ready.
@@ -1033,6 +1286,10 @@ export class WorldMirror {
             if (this.#scatterUses(1, c.id))
                 this.#scatterStale = true;
         }
+        // Holding, a material no batch draws yet warms up (#575): its programs link before one does.
+        // One that batches draw compiles with them (and their twins with the other fade).
+        if (this.#renderer && entry.batches.size === 0)
+            this.#warming.add(entry);
     }
     #batchMaterial(b) {
         const m = this.#materials.get(b.material);
@@ -1066,6 +1323,7 @@ export class WorldMirror {
             return;
         this.#materials.delete(id);
         m.live = false;
+        this.#warming.delete(m);
         this.#releaseMaterial(m);
     }
     // Skins: a three Skeleton whose bones' world matrices are the palette (kept outside the scene
@@ -1114,7 +1372,10 @@ export class WorldMirror {
             compiling: null,
             edit: null,
         };
-        this.#materials.get(c.material).batches.add(b);
+        const material = this.#materials.get(c.material);
+        material.batches.add(b);
+        // Its batch compiles it now, with a twin of the other fade (#575).
+        this.#warming.delete(material);
         if (c.kind === 'skinned') {
             const skin = this.#skins.get(c.skin);
             const object = new SkinnedMesh(mesh.geometry, this.#batchMaterial(b));

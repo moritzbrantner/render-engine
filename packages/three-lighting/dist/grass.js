@@ -1306,13 +1306,22 @@ export class GrassField extends Group {
         square.pages.push(page);
         return page;
     }
-    /** A new page's capacity for `#reserve`: a power of two from `MIN_PAGE`, so it fits a later page. */
+    /**
+     * A new page's capacity for `#reserve`: a power of two from `MIN_PAGE`, so it fits a later page.
+     * A new page goes up whole, so it holds no more than `uploadBudget` can send in one frame beside
+     * the blade's own buffers (#575): a square that needs more fills more pages, and no upload of a
+     * page passes the budget. Only a band too large for such a page (a budget under a few bands'
+     * bytes) takes a larger one, which goes up alone.
+     */
     #capacity(square, count, to) {
         const total = square.count + count;
         const expected = (total / Math.max(to, 1e-6)) * Math.min(1, 2 * square.threshold) * 1.1;
         const room = Math.max(MIN_PAGE, count, Math.min(expected, 4 * total) - square.count);
+        const most = (this.uploadBudget - BLADE_INDICES.byteLength - BLADE_POSITIONS.byteLength) / BLADE_BYTES;
         let capacity = MIN_PAGE;
-        while (capacity < room)
+        while (capacity < room && 2 * capacity <= most)
+            capacity *= 2;
+        while (capacity < count)
             capacity *= 2;
         return capacity;
     }

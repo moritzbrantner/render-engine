@@ -204,10 +204,19 @@ export declare class WorldMirror {
     constructor({ grass, renderer, uploadBudget }?: WorldMirrorOptions);
     /**
      * Batches held until their programs and resources are ready, shown batches still drawing an old
-     * material, and batches whose edits are not up yet (always 0 without `renderer`). A still waits
-     * for 0, as it waits for `Renderer::pipelines_compiling` on WebGPU.
+     * material, batches whose edits are not up yet, and materials whose programs are still to warm
+     * up or link (#575; always 0 without `renderer`). A still waits for 0, as it waits for
+     * `Renderer::pipelines_compiling` on WebGPU.
      */
     get pending(): number;
+    /**
+     * Compiles now the programs of every material no batch draws yet, which `prepare` would start a
+     * few a frame (#575): a still's or a loading screen's warm-up, so that they link while nothing
+     * moves. As `prepare`, it first sets `lighting` to the last frame, whose lights, sky and fog the
+     * programs depend on. Resolves once they and every compile in flight have linked, to how many
+     * programs it created. Without `renderer`, nothing.
+     */
+    warm(lighting: Lighting, camera: PerspectiveCamera): Promise<number>;
     /** Resolves once the programs compiling now have linked; their batches show at a later `prepare`. */
     compiled(): Promise<void>;
     /** The world's grass field, once it has grass (species or tiles). */
@@ -234,7 +243,9 @@ export declare class WorldMirror {
      * passes), uploads what they draw within the budget, and shows those whose programs have linked
      * and whose resources are up. `camera` is then the `PerspectiveCamera` the frame renders with.
      * The grass field then appends blades within what the budget leaves, and they go up here too
-     * (#571): new pages whole, reused ones the blades appended.
+     * (#571): new pages whole (none larger than the budget, #575), reused ones the blades appended.
+     * Within what is left of the frame's compile slice, materials no batch draws yet warm up
+     * (#575; see `warm`).
      */
     prepare(lighting: Lighting, camera: Camera, height: number): MirrorPrepareWork;
     /** The world's batches, held ones included. */
