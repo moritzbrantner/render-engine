@@ -229,10 +229,12 @@ export declare class WorldMirror {
      * has none). The WebGL 2 lane's `Renderer::prepare`: call it after `apply`, with the camera the
      * frame renders with (`sceneCamera` or the page's own), then `lighting.render`.
      *
-     * With `renderer` (#558) it then works through the held batches: it starts compiling the
+     * With `renderer` (#558) it first works through the held batches: it starts compiling the
      * programs of those that need them (in the background, under this lighting's lights, sky and
      * passes), uploads what they draw within the budget, and shows those whose programs have linked
      * and whose resources are up. `camera` is then the `PerspectiveCamera` the frame renders with.
+     * The grass field then appends blades within what the budget leaves, and they go up here too
+     * (#571): new pages whole, reused ones the blades appended.
      */
     prepare(lighting: Lighting, camera: Camera, height: number): MirrorPrepareWork;
     /** The world's batches, held ones included. */

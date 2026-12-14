@@ -1,5 +1,5 @@
 import type { BufferGeometry, Camera, Material } from 'three';
-import { Group, ShaderMaterial, Vector4 } from 'three';
+import { Group, InstancedBufferGeometry, ShaderMaterial, Vector4 } from 'three';
 import type { GrassSpeciesParams, GrassTile, GrassViewParams } from './grass-place.js';
 import type { ScatterSpeciesParams } from './scatter-place.js';
 export { GRASS_LEVELS, GrassSpecies, GrassView, grassDistanceDensity, grassGroundColor, MAX_GRASS_SPECIES, placeGrass, } from './grass-place.js';
@@ -40,6 +40,24 @@ export interface GrassWork {
     };
     /** The scatter (#369). */
     scatter: ScatterWork;
+    /** The blades' pages (#571). */
+    pages: PageWork;
+}
+/**
+ * A `GrassField`'s blade pages after an update (#571). A page squares let go of keeps its buffers
+ * for the next page of its size, so a field streaming along creates few.
+ */
+export interface PageWork {
+    /** Pages the squares hold, and those kept for reuse. */
+    live: number;
+    free: number;
+    /** Pages this update created (each three buffers the next render creates: none for a reused one). */
+    created: number;
+    /**
+     * Bytes of the pages' buffers this update appended blades to: what the next render uploads (a
+     * new page's whole buffers, a reused one's appended blades), or `WorldMirror.prepare` before it.
+     */
+    uploadBytes: number;
 }
 /** What a `GrassField.update` did with the scatter (#369). */
 export interface ScatterWork {
@@ -120,6 +138,14 @@ export declare class GrassField extends Group {
     keepFrames: number;
     /** What the last `update` did. */
     work: GrassWork;
+    /**
+     * Bytes of uploads a frame may make (#571), of which `uploadSpent` are spent before `update`:
+     * the update appends blades while what the next render uploads for them fits in the rest. When
+     * nothing is spent, one band goes even beyond it, alone. `WorldMirror.prepare` sets both from
+     * its upload budget; unlimited by default.
+     */
+    uploadBudget: number;
+    uploadSpent: number;
     readonly uniforms: GrassUniforms;
     readonly nearMaterial: ShaderMaterial;
     readonly farMaterial: ShaderMaterial;
@@ -162,6 +188,12 @@ export declare class GrassField extends Group {
      * still need (nearest and ahead first) and sets what each draws.
      */
     update(camera: Camera, height: number): void;
+    /**
+     * The geometries of the pages the last `update` appended blades to (#571): what the next render
+     * uploads, `work.pages.uploadBytes` of them. `WorldMirror.prepare` uploads them before
+     * `Lighting.render`, within its budget.
+     */
+    get appended(): InstancedBufferGeometry[];
     /**
      * Resolves once the workers have placed everything the squares in view at the last `update`
      * need (the next `update` appends and draws it); at once without workers, where `update` places
