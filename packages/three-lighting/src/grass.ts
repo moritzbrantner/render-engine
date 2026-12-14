@@ -20,7 +20,9 @@
 //   shared by the transmitted lobe, then the fog. Fragments only interpolate.
 //
 // A `GrassField` is a three.js Group of instanced meshes, a square's blades over one or a few pages
-// that never grow: 15 vertices a blade within `lodDistance`, 7 beyond. `Lighting` lights it like a
+// that never grow: 15 vertices a blade within `lodDistance`, 7 beyond. Pages come in powers of two,
+// share the blade's index and positions, and keep their buffers for reuse when a square lets go of
+// them (#571). `Lighting` lights it like a
 // LitMaterial (it receives the sun's shadow and casts none, as render-engine's).
 //
 // Its scatter (render-engine `grass::scatter`, #368; here #369) splits the same way: the workers
@@ -141,6 +143,25 @@ export interface GrassWork {
   thin: { near: number; far: number };
   /** The scatter (#369). */
   scatter: ScatterWork;
+  /** The blades' pages (#571). */
+  pages: PageWork;
+}
+
+/**
+ * A `GrassField`'s blade pages after an update (#571). A page squares let go of keeps its buffers
+ * for the next page of its size, so a field streaming along creates few.
+ */
+export interface PageWork {
+  /** Pages the squares hold, and those kept for reuse. */
+  live: number;
+  free: number;
+  /** Pages this update created (each three buffers the next render creates: none for a reused one). */
+  created: number;
+  /**
+   * Bytes of the pages' buffers this update appended blades to: what the next render uploads (a
+   * new page's whole buffers, a reused one's appended blades), or `WorldMirror.prepare` before it.
+   */
+  uploadBytes: number;
 }
 
 /** What a `GrassField.update` did with the scatter (#369). */
@@ -200,7 +221,10 @@ export interface GrassUniforms {
 /** A field's material: lit by `Lighting` like a LitMaterial. */
 type GrassMaterial = ShaderMaterial & { usesLighting?: boolean; isGrassMaterial?: boolean };
 
-/** A page of a square's blades: an instanced mesh over arrays that never grow. */
+/**
+ * A page of a square's blades: an instanced mesh over arrays that never grow. Its geometry shares
+ * the field's blade index and positions; its blades' attributes are its own.
+ */
 interface Page {
   first: number;
   count: number;
@@ -209,6 +233,11 @@ interface Page {
   data: Uint32Array;
   wind: Uint32Array;
   mesh: Mesh<InstancedBufferGeometry, ShaderMaterial>;
+  attributes: InstancedBufferAttribute[];
+  /** Whether its buffers went up (three created them): appending then uploads only the blades appended. */
+  live: boolean;
+  /** Bytes of its buffers this update's appends upload. */
+  pending: number;
 }
 
 /** A placement worker and its jobs in flight. */
@@ -682,8 +711,14 @@ const WORKER_BAND = 8192;
 const WORKER_DEPTH = 2;
 // The most squares a job places a band of.
 const WORKER_SQUARES = 16;
-// The fewest blades a square's page has room for.
+// The fewest blades a square's page has room for. Pages come in powers of two from it, so a page a
+// square lets go of fits a later one (#571).
 const MIN_PAGE = 1024;
+// Bytes a blade's attributes hold: grassRoot and grassData 16 each, grassWind 4.
+const BLADE_BYTES = 36;
+// The most blades the pages squares let go of keep for reuse, with their buffers (#571; 18 MiB of
+// them on the GPU and as much on the CPU). Past it a page let go of is freed.
+const FREE_PAGE_BLADES = 1 << 19;
 // How much a square ahead (in the camera's heading) counts as nearer: its distance × (1 − this).
 const AHEAD = 0.3;
 
@@ -825,6 +860,14 @@ export class GrassField extends Group {
   declare keepFrames: number;
   /** What the last `update` did. */
   declare work: GrassWork;
+  /**
+   * Bytes of uploads a frame may make (#571), of which `uploadSpent` are spent before `update`:
+   * the update appends blades while what the next render uploads for them fits in the rest. When
+   * nothing is spent, one band goes even beyond it, alone. `WorldMirror.prepare` sets both from
+   * its upload budget; unlimited by default.
+   */
+  declare uploadBudget: number;
+  declare uploadSpent: number;
   declare readonly uniforms: GrassUniforms;
   declare readonly nearMaterial: ShaderMaterial;
   declare readonly farMaterial: ShaderMaterial;
@@ -855,6 +898,9 @@ export class GrassField extends Group {
      * scatter's (`scatter`, #369).
      */
     this.work = emptyWork();
+    this.uploadBudget = Infinity;
+    this.uploadSpent = 0;
+    this.#bladePositions.onUpload(() => (this.#bladeLive = true));
     this.uniforms = {
       grassSpecies: { value: Array.from({ length: 20 }, () => new Vector4()) },
       grassView: { value: new Vector4() },
@@ -908,6 +954,20 @@ export class GrassField extends Group {
   #eye = new Vector3();
   #forward = new Vector3();
   #lastEye: number[] | null = null;
+  // The blade's index and positions, one buffer each for every page (#571), and whether they went
+  // up; the pages squares let go of, by capacity, kept with their buffers for the next of their
+  // size, and their blades; the pages squares hold; the pages this update appended to, the bytes
+  // their uploads take, and the pages it created.
+  #bladeIndex = new BufferAttribute(BLADE_INDICES, 1);
+  #bladePositions = new BufferAttribute(BLADE_POSITIONS, 3);
+  #bladeLive = false;
+  #freePages = new Map<number, Page[]>();
+  #freeBlades = 0;
+  #livePages = 0;
+  #appended = new Set<Page>();
+  #appendedBytes = 0;
+  #created = 0;
+  #disposing = false;
   // The scatter (#369): its species as given and as placed, the grass species its lushness reads,
   // each species' bounds (centre, radius in its mesh frame) and largest scale, the tallest a
   // placement stands, its draw lists by species and level, the squares in view, the plants placed
@@ -1122,6 +1182,11 @@ export class GrassField extends Group {
     const start = performance.now();
     const frame = ++this.#frame;
     const view = this.view;
+    // What the last update appended went up with the render since.
+    for (const page of this.#appended) page.pending = 0;
+    this.#appended.clear();
+    this.#appendedBytes = 0;
+    this.#created = 0;
     camera.updateMatrixWorld();
     const eye = camera.getWorldPosition(this.#eye).toArray();
     this.#clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -1223,6 +1288,8 @@ export class GrassField extends Group {
           this.#job = { square: s, target, k: 0, at: { level: 0, row: null, tested: 0 } };
         }
         if (this.#job.square !== s) continue;
+        // Once the uploads' budget is spent, placing waits for the next update (#571).
+        if (!this.#fits(1)) break;
         const placed = this.#place(deadline);
         if (placed >= 0) work.placed += placed;
       }
@@ -1276,9 +1343,19 @@ export class GrassField extends Group {
     }
     for (const s of plantsInView) if (s.cached < s.threshold) work.scatter.pending++;
     this.#drawPlants(eye, planes, work);
+    work.pages = { live: this.#livePages, free: [...this.#freePages.values()].reduce((n, l) => n + l.length, 0), created: this.#created, uploadBytes: this.#appendedBytes };
     work.ms = performance.now() - start;
     this.work = work;
     this.#checkSettled();
+  }
+
+  /**
+   * The geometries of the pages the last `update` appended blades to (#571): what the next render
+   * uploads, `work.pages.uploadBytes` of them. `WorldMirror.prepare` uploads them before
+   * `Lighting.render`, within its budget.
+   */
+  get appended(): InstancedBufferGeometry[] {
+    return [...this.#appended].map((page) => page.mesh.geometry);
   }
 
   /**
@@ -1428,6 +1505,8 @@ export class GrassField extends Group {
       if (i > 0 && performance.now() > deadline) break;
       const { square, epoch, to, band } = received[i];
       if (square.epoch !== epoch) continue;
+      // Past the uploads' budget the rest wait for the next update (#571).
+      if (square.kind === 'blades' && band.count > 0 && !this.#fits(this.#appendBytes(square, band.count, to))) break;
       square.bands--;
       square.cached = to;
       work.placed += band.count;
@@ -1465,8 +1544,10 @@ export class GrassField extends Group {
       this.#tested += job.at.tested - before;
       if (!done) return -1;
     }
-    this.#job = null;
     const out = this.#candidates;
+    // Placed, it waits for the next update when its upload does not fit this one's (#571).
+    if (out.count > 0 && !this.#fits(this.#appendBytes(square, out.count, job.target))) return -1;
+    this.#job = null;
     square.cached = square.placing = job.target;
     if (out.count === 0) return 0;
     const page = this.#reserve(square, out.count, job.target);
@@ -1480,37 +1561,90 @@ export class GrassField extends Group {
    * Pages never grow (a grown array is a new buffer, uploaded whole): when the last is full, a new
    * one takes the band and room for what the square should still get at twice its threshold, at
    * its blades per share so far (between `MIN_PAGE` and 4× what it will have), so a square filling
-   * in band by band has a page or a few, and uploads its blades about once.
+   * in band by band has a page or a few, and uploads its blades about once. The page is one a
+   * square let go of, with its buffers, when one of its size is free (#571).
    */
   #reserve(square: Square, count: number, to: number) {
     const last = square.pages.at(-1);
     if (last && last.capacity - last.count >= count) return last;
+    const page = this.#takePage(this.#capacity(square, count, to));
+    page.first = square.count;
+    this.add(page.mesh);
+    square.pages.push(page);
+    return page;
+  }
+
+  /** A new page's capacity for `#reserve`: a power of two from `MIN_PAGE`, so it fits a later page. */
+  #capacity(square: Square, count: number, to: number) {
     const total = square.count + count;
     const expected = (total / Math.max(to, 1e-6)) * Math.min(1, 2 * square.threshold) * 1.1;
-    const capacity = Math.ceil(Math.max(MIN_PAGE, count, Math.min(expected, 4 * total) - square.count));
+    const room = Math.max(MIN_PAGE, count, Math.min(expected, 4 * total) - square.count);
+    let capacity = MIN_PAGE;
+    while (capacity < room) capacity *= 2;
+    return capacity;
+  }
+
+  /** Whether appending blades that upload `bytes` stays within the frame's uploads (`uploadBudget`), or goes alone. */
+  #fits(bytes: number) {
+    const spent = this.uploadSpent + this.#appendedBytes;
+    return spent === 0 || spent + bytes <= this.uploadBudget;
+  }
+
+  /** The bytes appending `count` blades to `square` would upload: theirs, or a new page's whole buffers. */
+  #appendBytes(square: Square, count: number, to: number) {
+    const blade = this.#bladeBytes();
+    let page = square.pages.at(-1);
+    if (!page || page.capacity - page.count < count) {
+      const capacity = this.#capacity(square, count, to);
+      page = this.#freePages.get(capacity)?.at(-1);
+      if (!page) return blade + capacity * BLADE_BYTES;
+    }
+    return blade + (page.live ? count * BLADE_BYTES : page.pending > 0 ? 0 : page.capacity * BLADE_BYTES);
+  }
+
+  /** The blade's index and positions' bytes, while they have yet to go up with the first page appended to. */
+  #bladeBytes() {
+    return this.#bladeLive || this.#appended.size > 0 ? 0 : BLADE_INDICES.byteLength + BLADE_POSITIONS.byteLength;
+  }
+
+  /**
+   * An empty page of `capacity` blades: one squares let go of, its buffers kept (#571), or a new
+   * one. A page's geometry shares the field's blade index and positions.
+   */
+  #takePage(capacity: number): Page {
+    this.#livePages++;
+    const free = this.#freePages.get(capacity)?.pop();
+    if (free) {
+      this.#freeBlades -= capacity;
+      free.count = 0;
+      free.mesh.geometry.instanceCount = 0;
+      free.mesh.visible = false;
+      return free;
+    }
+    this.#created++;
     const geometry = new InstancedBufferGeometry();
-    const page: Page = {
-      first: square.count,
-      count: 0,
-      capacity,
-      root: new Float32Array(capacity * 4),
-      data: new Uint32Array(capacity * 4),
-      wind: new Uint32Array(capacity),
-      mesh: new Mesh(geometry, this.nearMaterial),
-    };
-    // Its own attributes over the shared blade: disposing it frees only its buffers.
-    geometry.setIndex(new BufferAttribute(BLADE_INDICES, 1));
-    geometry.setAttribute('position', new BufferAttribute(BLADE_POSITIONS, 3));
-    geometry.setAttribute('grassRoot', new InstancedBufferAttribute(page.root, 4));
-    geometry.setAttribute('grassData', new InstancedBufferAttribute(page.data, 4));
-    geometry.setAttribute('grassWind', new InstancedBufferAttribute(page.wind, 1));
+    const root = new Float32Array(capacity * 4);
+    const data = new Uint32Array(capacity * 4);
+    const wind = new Uint32Array(capacity);
+    const attributes = [new InstancedBufferAttribute(root, 4), new InstancedBufferAttribute(data, 4), new InstancedBufferAttribute(wind, 1)];
+    const page: Page = { first: 0, count: 0, capacity, root, data, wind, mesh: new Mesh(geometry, this.nearMaterial), attributes, live: false, pending: 0 };
+    // Ranges left from before a buffer's first upload (which sends it whole) are spent.
+    for (const a of attributes) {
+      a.onUpload(() => {
+        page.live = true;
+        a.clearUpdateRanges();
+      });
+    }
+    geometry.setIndex(this.#bladeIndex);
+    geometry.setAttribute('position', this.#bladePositions);
+    geometry.setAttribute('grassRoot', attributes[0]);
+    geometry.setAttribute('grassData', attributes[1]);
+    geometry.setAttribute('grassWind', attributes[2]);
     geometry.instanceCount = 0;
     page.mesh.frustumCulled = false;
     page.mesh.matrixAutoUpdate = false;
     page.mesh.visible = false;
     page.mesh.userData.notShadowCaster = true;
-    this.add(page.mesh);
-    square.pages.push(page);
     return page;
   }
 
@@ -1519,15 +1653,15 @@ export class GrassField extends Group {
     const first = page.count;
     page.count += count;
     square.count += count;
-    const { grassRoot, grassData, grassWind } = page.mesh.geometry.attributes as Record<string, BufferAttribute>;
-    for (const [a, size] of [
-      [grassRoot, 4],
-      [grassData, 4],
-      [grassWind, 1],
-    ] as [BufferAttribute, number][]) {
-      a.addUpdateRange(first * size, count * size);
+    for (const a of page.attributes) {
+      a.addUpdateRange(first * a.itemSize, count * a.itemSize);
       a.needsUpdate = true;
     }
+    // A page whose buffers are up uploads the blades appended; a new one goes up whole, once.
+    const bytes = page.live ? count * BLADE_BYTES : page.pending > 0 ? 0 : page.capacity * BLADE_BYTES;
+    this.#appendedBytes += this.#bladeBytes() + bytes;
+    page.pending += bytes;
+    this.#appended.add(page);
   }
 
   /** Keeps only `square`'s candidates with shares up to `threshold`, freeing the pages beyond. */
@@ -1540,9 +1674,25 @@ export class GrassField extends Group {
     square.cached = square.placing = threshold;
   }
 
+  /**
+   * A square lets go of `page`: it is kept, with its buffers, for the next page of its size
+   * (#571), unless the pages kept hold `FREE_PAGE_BLADES` already.
+   */
   #drop(page: Page) {
-    page.mesh.geometry.dispose();
     this.remove(page.mesh);
+    this.#livePages--;
+    if (this.#appended.delete(page)) this.#appendedBytes -= page.pending;
+    page.pending = 0;
+    // Ranges appended and not yet up are no longer wanted.
+    for (const a of page.attributes) a.clearUpdateRanges();
+    if (!this.#disposing && this.#freeBlades + page.capacity > FREE_PAGE_BLADES) {
+      freePage(page);
+      return;
+    }
+    this.#freeBlades += page.capacity;
+    const list = this.#freePages.get(page.capacity);
+    if (list) list.push(page);
+    else this.#freePages.set(page.capacity, [page]);
   }
 
   /** Frees `square`'s blades and meshes; it places them again when it comes into view. */
@@ -1845,7 +1995,19 @@ export class GrassField extends Group {
 
   /** Frees every square's blades and plants, the workers and the field's materials. */
   override dispose(): void {
+    // Every page goes to the free pages, then each is freed; the last one drawn takes the blade's
+    // index and positions with it (three frees a geometry's attributes as it disposes it).
+    this.#disposing = true;
     for (const { squares, plants } of this.#tiles.values()) for (const s of [...squares, ...plants]) this.#release(s);
+    this.#disposing = false;
+    const pages = [...this.#freePages.values()].flat();
+    const keeper = pages.findLast((p) => p.live);
+    for (const page of pages) if (page !== keeper) freePage(page);
+    keeper?.mesh.geometry.dispose();
+    this.#freePages.clear();
+    this.#freeBlades = 0;
+    this.#appended.clear();
+    this.#appendedBytes = 0;
     this.#tiles.clear();
     if (this.#pool) for (const slot of this.#pool) slot.worker.terminate();
     this.#pool = false;
@@ -1882,6 +2044,7 @@ function emptyWork(): GrassWork {
     placeMs: 0,
     thin: { near: 1, far: 1 },
     scatter: { squares: 0, pending: 0, cached: 0, plants: 0, instances: 0, thin: 1, rebuilt: false },
+    pages: { live: 0, free: 0, created: 0, uploadBytes: 0 },
   };
 }
 
@@ -1889,6 +2052,14 @@ function emptyWork(): GrassWork {
  * Frees a scatter list's meshes: their instance buffers, and their geometries' own (the fades),
  * leaving the kit geometry's attributes they share alone.
  */
+/** Frees a page's own buffers and vertex arrays; the blade's index and positions are every page's. */
+function freePage(page: Page) {
+  const g = page.mesh.geometry;
+  g.setIndex(null);
+  g.deleteAttribute('position');
+  g.dispose();
+}
+
 function disposeList(list: ScatterList) {
   for (const mesh of list.meshes) {
     mesh.dispose();

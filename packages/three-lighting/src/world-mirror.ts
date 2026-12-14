@@ -365,6 +365,9 @@ interface Compiling {
 const COMPILE_KINDS = 4;
 const COMPILE_SLICE_MS = 8;
 
+/** Dropped batches' objects kept for reuse, of each kind (#571). */
+const SPARE_OBJECTS = 64;
+
 const ROW_WORDS = 22;
 /** render-engine's `MAX_CASCADES`. */
 const MAX_CASCADES = 4;
@@ -457,6 +460,9 @@ export class WorldMirror {
   readonly #instancedStandIns: InstancedMesh[] = [];
   readonly #carriers: Mesh[] = [];
   readonly #carrier = uploadCarrier();
+  // Dropped batches' objects kept for later batches (#571), by kind, with the mesh each drew last.
+  readonly #spareInstanced: { object: InstancedMesh; mesh: number }[] = [];
+  readonly #spareSingles: { object: InstancedMesh; mesh: number }[] = [];
 
   constructor({ grass = {}, renderer, uploadBudget = MIRROR_UPLOAD_BUDGET }: WorldMirrorOptions = {}) {
     this.root.name = 'WorldMirror';
@@ -508,10 +514,12 @@ export class WorldMirror {
    * has none). The WebGL 2 lane's `Renderer::prepare`: call it after `apply`, with the camera the
    * frame renders with (`sceneCamera` or the page's own), then `lighting.render`.
    *
-   * With `renderer` (#558) it then works through the held batches: it starts compiling the
+   * With `renderer` (#558) it first works through the held batches: it starts compiling the
    * programs of those that need them (in the background, under this lighting's lights, sky and
    * passes), uploads what they draw within the budget, and shows those whose programs have linked
    * and whose resources are up. `camera` is then the `PerspectiveCamera` the frame renders with.
+   * The grass field then appends blades within what the budget leaves, and they go up here too
+   * (#571): new pages whole, reused ones the blades appended.
    */
   prepare(lighting: Lighting, camera: Camera, height: number): MirrorPrepareWork {
     const start = performance.now();
@@ -533,21 +541,48 @@ export class WorldMirror {
       }
     }
     if (this.#view) applyView(lighting, this.#view);
+    if (renderer && (this.#waiting.size > 0 || this.#edited.size > 0)) this.#settle(renderer, lighting, camera as PerspectiveCamera, work);
     const field = this.#grass;
     if (field) {
       if (this.#view) {
         field.visible = this.#view.grass !== null;
         if (this.#view.grass) field.view = this.#view.grass;
       }
-      if (field.visible) field.update(camera, height);
+      if (field.visible) {
+        // Holding, the blades it appends go up here, within what the budget leaves (#571).
+        if (renderer) {
+          field.uploadBudget = this.#uploadBudget;
+          field.uploadSpent = work.uploadBytes;
+        }
+        field.update(camera, height);
+        if (renderer) this.#uploadGrass(renderer, field, camera as PerspectiveCamera, work);
+      }
     }
-    if (renderer && (this.#waiting.size > 0 || this.#edited.size > 0)) this.#settle(renderer, lighting, camera as PerspectiveCamera, work);
     work.pending = this.pending;
     work.ms = performance.now() - start;
     return work;
   }
 
   // Holding (#558).
+
+  /**
+   * Uploads the grass pages this frame's update appended blades to (#571), which it kept within
+   * what the budget left (one band at least): new pages whole, the others' appended blades, and
+   * the blade's index once.
+   */
+  #uploadGrass(renderer: WebGLRenderer, field: GrassField, camera: PerspectiveCamera, work: MirrorPrepareWork): void {
+    const geometries = field.appended;
+    if (geometries.length === 0) return;
+    const index = geometries[0].index;
+    const withIndex = index !== null && !this.#uploaded.has(index);
+    if (withIndex) this.#uploaded.add(index);
+    work.uploads += this.#uploadBuffers(
+      renderer,
+      geometries.map((geometry, i) => ({ geometry, object: null, index: withIndex && i === 0 })),
+      camera,
+    );
+    work.uploadBytes += field.work.pages.uploadBytes;
+  }
 
   /** Uploads the edits, then compiles, uploads and shows what waits, as `prepare` describes. */
   #settle(renderer: WebGLRenderer, lighting: Lighting, camera: PerspectiveCamera, work: MirrorPrepareWork): void {
@@ -599,7 +634,9 @@ export class WorldMirror {
     if (buffers.length > 0) work.uploads += this.#uploadBuffers(renderer, buffers, camera);
     work.uploadBytes = spent;
     for (const b of [...this.#waiting]) {
-      if (!same(b.compiled, [this.#batchMaterial(b), this.#meshes.get(b.mesh)!.geometry]) || this.#uploads(b).length > 0) continue;
+      // A new batch with edits still to go up waits for them (a reused object's buffers hold
+      // another batch's rows until then, #571).
+      if ((!b.shown && b.edit) || !same(b.compiled, [this.#batchMaterial(b), this.#meshes.get(b.mesh)!.geometry]) || this.#uploads(b).length > 0) continue;
       this.#waiting.delete(b);
       if (b.shown) this.#draw(b);
       else this.#show(b);
@@ -674,6 +711,8 @@ export class WorldMirror {
    */
   #flushEdits(renderer: WebGLRenderer, camera: PerspectiveCamera, work: MirrorPrepareWork): void {
     const buffers: { geometry: BufferGeometry; object: InstancedMesh | SkinnedMesh }[] = [];
+    // The instance buffers grown out of, deleted with the upload (#571).
+    const retired: BufferAttribute[] = [];
     let spent = work.uploadBytes;
     for (const b of this.#edited) {
       const e = b.edit!;
@@ -689,7 +728,7 @@ export class WorldMirror {
       spent += bytes;
       this.#edited.delete(b);
       b.edit = null;
-      if (e.grown) this.#swapBuffers(b, e.grown);
+      if (e.grown) this.#swapBuffers(b, e.grown, retired);
       else if (spans.length > 0) {
         const attributes: [BufferAttribute, number][] = [
           [object.instanceMatrix, 16],
@@ -708,7 +747,7 @@ export class WorldMirror {
         for (const a of buffersOf(object.geometry, object)) this.#uploaded.add(a);
       }
     }
-    if (buffers.length > 0) work.uploads += this.#uploadBuffers(renderer, buffers, camera);
+    if (buffers.length > 0 || retired.length > 0) work.uploads += this.#uploadBuffers(renderer, buffers, camera, retired);
     work.uploadBytes = spent;
   }
 
@@ -741,8 +780,18 @@ export class WorldMirror {
    * sharing them, the indices on carriers; nothing sorted or culled, and nothing drawn but the
    * carriers' empty ranges. The stand-ins and carriers stay for the next upload, holding nothing
    * of the world in between. Returns the geometries uploaded.
+   *
+   * An entry with `index: false` leaves its index to go up elsewhere (the grass pages share one,
+   * #571). `retired` are instance buffers a batch grew out of: they go on a geometry of their own,
+   * which a stand-in hands three and which is then disposed, so three deletes them without
+   * disposing their batch's object (which walks every geometry's vertex arrays, #571).
    */
-  #uploadBuffers(renderer: WebGLRenderer, list: { geometry: BufferGeometry; object: InstancedMesh | SkinnedMesh }[], camera: PerspectiveCamera): number {
+  #uploadBuffers(
+    renderer: WebGLRenderer,
+    list: { geometry: BufferGeometry; object: InstancedMesh | SkinnedMesh | null; index?: boolean }[],
+    camera: PerspectiveCamera,
+    retired: BufferAttribute[] = [],
+  ): number {
     // The stage holds this upload's stand-ins and carriers alone, set as its children directly (no
     // events: they are never anyone else's), and updates no matrices (they draw nothing).
     const stage = this.#uploadStage;
@@ -765,7 +814,15 @@ export class WorldMirror {
       used.push(m);
       return m;
     };
-    for (const { geometry, object } of list) {
+    // Retired buffers: three deletes a geometry's buffers as it disposes one it has seen.
+    let reaper: BufferGeometry | null = null;
+    if (retired.length > 0) {
+      reaper = new BufferGeometry();
+      retired.forEach((a, i) => reaper!.setAttribute(`retired${i}`, a));
+      reaper.boundingSphere = UPLOAD_SPHERE;
+      take(this.#standIns, () => new Mesh(UPLOAD_EMPTY, UPLOAD_HIDDEN)).geometry = reaper;
+    }
+    for (const { geometry, object, index = true } of list) {
       if (object instanceof InstancedMesh && geometry === object.geometry) {
         const standIn = take(this.#instancedStandIns, () => {
           const m = new InstancedMesh(UPLOAD_EMPTY, UPLOAD_HIDDEN, 0);
@@ -778,7 +835,7 @@ export class WorldMirror {
       } else {
         take(this.#standIns, () => new Mesh(UPLOAD_EMPTY, UPLOAD_HIDDEN)).geometry = geometry;
       }
-      if (geometry.index) {
+      if (geometry.index && index) {
         // The shared carrier geometry takes each carrier's index as it draws.
         take(this.#carriers, () => {
           const m = new Mesh(carrier, UPLOAD_MATERIAL);
@@ -812,6 +869,8 @@ export class WorldMirror {
       }
       used.length = 0;
       carrier.index = null;
+      // Its buffers deleted, and its vertex arrays (it has none: it was never drawn).
+      reaper?.dispose();
     }
     return list.length;
   }
@@ -936,6 +995,10 @@ export class WorldMirror {
   dispose(): void {
     // Dropping the batches frees the materials set again that only they still drew.
     for (const id of [...this.#batches.keys()]) this.#dropBatch(id);
+    for (const spares of [this.#spareInstanced, this.#spareSingles]) {
+      for (const { object } of spares) object.dispose();
+      spares.length = 0;
+    }
     for (const m of this.#materials.values()) {
       m.base.dispose();
       m.fading?.dispose();
@@ -1323,16 +1386,23 @@ export class WorldMirror {
       b.object = object;
       b.capacity = 1;
     } else {
-      const object = new InstancedMesh(mesh.geometry, this.#batchMaterial(b), 1);
-      // A batch of one draws its instance at the identity (its matrix is the object's).
-      object.instanceMatrix = instanceAttribute(new Float32Array(new Matrix4().elements), 16);
-      object.instanceColor = instanceAttribute(new Float32Array(3).fill(1), 3);
+      // A dropped batch's object of this kind, with its instance buffers (#571), or a new one.
+      let object = this.#spareObject(c.kind, c.mesh);
+      if (object) {
+        object.material = this.#batchMaterial(b);
+        object.matrix.identity();
+      } else {
+        object = new InstancedMesh(mesh.geometry, this.#batchMaterial(b), 1);
+        // A batch of one draws its instance at the identity (its matrix is the object's).
+        object.instanceMatrix = instanceAttribute(new Float32Array(new Matrix4().elements), 16);
+        object.instanceColor = instanceAttribute(new Float32Array(3).fill(1), 3);
+      }
       object.count = 0;
       // Mirrored instances (a negative determinant): three.js turns the winding by the object's
       // matrix, so the object mirrors and the rows are sent in its frame.
       if (c.mirrored) object.matrix.makeScale(-1, 1, 1);
       b.object = object;
-      b.capacity = 1;
+      b.capacity = object.instanceMatrix.count;
     }
     b.object.matrixAutoUpdate = false;
     b.object.matrixWorldAutoUpdate = true;
@@ -1430,11 +1500,16 @@ export class WorldMirror {
     else this.#swapBuffers(b, grown);
   }
 
-  /** Gives an instanced batch its grown instance buffers, freeing the old ones. */
-  #swapBuffers(b: BatchEntry, grown: NonNullable<BatchEdit['grown']>): void {
+  /**
+   * Gives an instanced batch its grown instance buffers, freeing the old ones: into `retired`,
+   * which the upload deletes (#571), where the old ones went up; otherwise by three's
+   * InstancedMesh dispose (nothing to walk for an object never drawn).
+   */
+  #swapBuffers(b: BatchEntry, grown: NonNullable<BatchEdit['grown']>, retired: BufferAttribute[] | null = null): void {
     const object = b.object as InstancedMesh;
-    // Frees the old per-instance buffers (three's InstancedMesh dispose), then swaps them.
-    object.dispose();
+    if (retired) {
+      for (const a of [object.instanceMatrix, object.instanceColor]) if (a && this.#uploaded.has(a)) retired.push(a);
+    } else object.dispose();
     object.instanceMatrix = grown.matrices;
     object.instanceColor = grown.colors;
     if (b.wrapper && grown.fades) {
@@ -1548,6 +1623,41 @@ export class WorldMirror {
     b.object.boundingSphere = sphere;
   }
 
+  /**
+   * Keeps a dropped batch's object for a later batch of its kind (#571), with its instance
+   * buffers and vertex arrays: disposing it makes three walk every geometry's vertex arrays
+   * (`releaseStatesOfObject`), and Lighting's shadow culling rebuild its stand-ins. Past
+   * `SPARE_OBJECTS` of a kind it is disposed.
+   */
+  #spare(b: BatchEntry): void {
+    const object = b.object as InstancedMesh;
+    const spares = b.kind === 'single' ? this.#spareSingles : this.#spareInstanced;
+    if (spares.length >= SPARE_OBJECTS) {
+      object.dispose();
+      return;
+    }
+    // Nothing of the world but its buffers: its geometry and material go back with their entries.
+    object.geometry = UPLOAD_EMPTY;
+    object.material = UPLOAD_HIDDEN;
+    object.count = 0;
+    object.boundingSphere = null;
+    object.userData = {};
+    spares.push({ object, mesh: b.mesh });
+  }
+
+  /**
+   * A spare object for a new batch of `kind` drawing mesh `mesh`: the last one that drew it (its
+   * vertex arrays fit), else the last kept. A single's instance stays at the identity (its rows
+   * write only the tint and fade); an instanced one's rows write all its instances.
+   */
+  #spareObject(kind: BatchEntry['kind'], mesh: number): InstancedMesh | null {
+    const spares = kind === 'single' ? this.#spareSingles : this.#spareInstanced;
+    if (spares.length === 0) return null;
+    let i = spares.findLastIndex((s) => s.mesh === mesh);
+    if (i < 0) i = spares.length - 1;
+    return spares.splice(i, 1)[0].object;
+  }
+
   #dropBatch(id: number): void {
     const b = this.#batches.get(id);
     if (!b) return;
@@ -1559,7 +1669,7 @@ export class WorldMirror {
       b.drawing.drawers--;
       this.#releaseMaterial(b.drawing);
     }
-    if (b.object instanceof InstancedMesh) b.object.dispose();
+    if (b.object instanceof InstancedMesh) this.#spare(b);
     if (b.wrapper) disposeWrapper(b.wrapper, ['instanceFade']);
     for (const m of b.uses) this.#meshes.get(m)?.batches.delete(b);
     this.#materials.get(b.material)?.batches.delete(b);

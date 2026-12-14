@@ -13,7 +13,8 @@
 // every frame after the startup the worst, the frames over 50 ms and the animation-frame
 // intervals. Inside `prepare` and `Lighting.render` it times the GL calls the main thread can wait
 // in (#564): buffer uploads (vertex, index and instance buffers) and program work (compiles,
-// links, and the first use that reads a link's log, uniforms and blocks), per frame and per call.
+// links, and the first use that reads a link's log, uniforms and blocks), per frame and per call;
+// and over the flight the GL buffers created and deleted and the bytes bufferData sent (#571).
 //
 //   cargo run --release --example mirror_bench -- target/mirror-bench 2400 [inf]
 //   bash scripts/gpu-timing.sh run -- node scripts/mirror-bench.mjs target/mirror-bench [--hold] [--budget <MiB>] [--dist <dir>]
@@ -71,7 +72,9 @@ const page = String.raw`<!doctype html>
   // uniform blocks), and program work (compiles, links, and the first use that reads a link's
   // log, uniforms and blocks), each timed and counted.
   // And vertex array work (#569): creating, deleting and setting up vertex arrays.
-  const glWork = { bufferMs: 0, bufferBytes: 0, bufferCalls: 0, programMs: 0, programCalls: 0, vertexArrayMs: 0, vertexArrayCalls: 0, vertexArraysCreated: 0 };
+  // And buffer objects (#571): created and deleted, and the bytes bufferData sent (a buffer's
+  // whole store, as three uploads a new one).
+  const glWork = { bufferMs: 0, bufferBytes: 0, bufferCalls: 0, programMs: 0, programCalls: 0, vertexArrayMs: 0, vertexArrayCalls: 0, vertexArraysCreated: 0, buffersCreated: 0, buffersDeleted: 0, bufferDataBytes: 0 };
   // Per GL call inside Lighting.render, over the startup and over the flight: milliseconds and calls.
   let inRender = false;
   let phase = "startup";
@@ -99,9 +102,13 @@ const page = String.raw`<!doctype html>
       glWork.bufferCalls++;
       const view = a.find((x) => ArrayBuffer.isView(x));
       // bufferSubData(target, offset, data, srcOffset, length): length elements.
-      glWork.bufferBytes += name === 'bufferSubData' && a.length >= 5 ? a[4] * view.BYTES_PER_ELEMENT : view ? view.byteLength : 0;
+      const bytes = name === 'bufferSubData' && a.length >= 5 ? a[4] * view.BYTES_PER_ELEMENT : view ? view.byteLength : 0;
+      glWork.bufferBytes += bytes;
+      if (name === 'bufferData') glWork.bufferDataBytes += bytes;
     });
   }
+  wrap('createBuffer', () => glWork.buffersCreated++);
+  wrap('deleteBuffer', () => glWork.buffersDeleted++);
   const programCalls = ['compileShader', 'linkProgram', 'getShaderParameter', 'getProgramParameter', 'getShaderInfoLog', 'getProgramInfoLog', 'getUniformBlockIndex', 'getActiveUniform', 'getActiveAttrib', 'getUniformLocation', 'getAttribLocation'];
   for (const name of programCalls) {
     wrap(name, (ms) => {
@@ -181,6 +188,8 @@ const page = String.raw`<!doctype html>
   const texts = frames.map((f) => JSON.stringify(f.commands));
   const samples = { steady: [], streaming: [], all: [] };
   if (profile) await window.profileMark('start');
+  // The flight's GL work in all, apply included (#571: buffers deleted as batches drop).
+  const flightGl = { ...glWork };
   let previous = await nextFrame();
   for (const [i, f] of frames.entries()) {
     const stamp = await nextFrame();
@@ -218,6 +227,11 @@ const page = String.raw`<!doctype html>
       renderBufferMs: renderGl.bufferMs,
       renderBufferBytes: renderGl.bufferBytes,
       renderBufferCalls: renderGl.bufferCalls,
+      renderBuffersCreated: renderGl.buffersCreated,
+      renderBufferDataBytes: renderGl.bufferDataBytes,
+      prepareBuffersCreated: prepareGl.buffersCreated,
+      prepareBufferDataBytes: prepareGl.bufferDataBytes,
+      buffersDeleted: prepareGl.buffersDeleted + renderGl.buffersDeleted,
       renderProgramMs: renderGl.programMs,
       prepareBufferMs: prepareGl.bufferMs,
       prepareBufferBytes: prepareGl.bufferBytes,
@@ -234,6 +248,7 @@ const page = String.raw`<!doctype html>
     (f.streams ? samples.streaming : samples.steady).push(sample);
     samples.all.push(sample);
   }
+  const flightGlWork = glSince(flightGl);
   if (profile) await window.profileMark('stop');
   const stats = (list, key) => {
     const v = list.map((s) => s[key]).sort((x, y) => x - y);
@@ -285,6 +300,16 @@ const page = String.raw`<!doctype html>
       renderBufferMs: sum(samples.all, 'renderBufferMs'),
       renderBufferBytes: sum(samples.all, 'renderBufferBytes'),
       renderBufferCalls: sum(samples.all, 'renderBufferCalls'),
+      // Buffer objects (#571): created in prepare and in Lighting.render, bufferData's bytes in
+      // each, deleted in either; and the render frames over 50 ms.
+      renderBuffersCreated: sum(samples.all, 'renderBuffersCreated'),
+      renderBufferDataBytes: sum(samples.all, 'renderBufferDataBytes'),
+      prepareBuffersCreated: sum(samples.all, 'prepareBuffersCreated'),
+      prepareBufferDataBytes: sum(samples.all, 'prepareBufferDataBytes'),
+      buffersDeleted: sum(samples.all, 'buffersDeleted'),
+      gl: flightGlWork,
+      renderOver50: over(samples.all, 'render', 50),
+      applyMs: sum(samples.all, 'apply'),
       renderProgramMs: sum(samples.all, 'renderProgramMs'),
       prepareBufferMs: sum(samples.all, 'prepareBufferMs'),
       prepareBufferBytes: sum(samples.all, 'prepareBufferBytes'),
@@ -390,11 +415,17 @@ function prepareProfile({ nodes, samples, timeDeltas }) {
   const self = new Map();
   let prepareMs = 0;
   let totalMs = 0;
+  // Anywhere in the flight (#571): the frame's steps and three's buffer and binding-state work.
+  const focusNames = ['apply', 'prepare', 'render', 'createBuffer', 'updateBuffer', 'releaseStatesOfObject', 'releaseStatesOfGeometry', 'bufferData', 'bufferSubData'];
+  const focus = new Map();
   samples.forEach((id, i) => {
     const ms = (timeDeltas[i] ?? 0) / 1000;
     totalMs += ms;
     const stack = [];
     for (let at = id; at !== undefined; at = parent.get(at)) stack.push(byId.get(at));
+    const named = new Set(stack.map((n) => `${n.callFrame.functionName} ${n.callFrame.url.split('/').pop()}`));
+    // Each once a sample, keyed by name and file (three's `render` and Lighting's differ).
+    for (const key of named) if (focusNames.includes(key.split(' ')[0])) focus.set(key, (focus.get(key) ?? 0) + ms);
     const top = stack.findLastIndex(isPrepare);
     if (top < 0) return;
     prepareMs += ms;
@@ -413,7 +444,8 @@ function prepareProfile({ nodes, samples, timeDeltas }) {
     .sort((a, b) => b[1] - a[1])
     .slice(0, 25)
     .map(([fn, ms]) => ({ fn, inclusiveMs: round(ms), selfMs: round(self.get(fn) ?? 0) }));
-  return { totalMs: round(totalMs), prepareMs: round(prepareMs), functions };
+  const anywhere = Object.fromEntries([...focus].sort((a, b) => b[1] - a[1]).map(([fn, ms]) => [fn, round(ms)]));
+  return { totalMs: round(totalMs), prepareMs: round(prepareMs), anywhere, functions };
 }
 await browser.close();
 server.close();
