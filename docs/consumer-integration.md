@@ -2257,6 +2257,18 @@ a compile in place of each draw, so it compiles exactly what they set up. Config
 sky and scene as for the frame first (a new light count or material is a new program), then call
 it while nothing needs to draw, such as during a loading screen (#147).
 
+`Lighting.prepareSteps(renderer, scene, camera)` (#580) does the same in steps the consumer drives,
+so a world's preparation never blocks the page: `step(budgetMs)` does about that much of the main
+thread's work (one task, or one idle slice) and returns true once it is done. It creates the
+programs over runs of the scene's meshes sized to the budget (each run a compile of the frame over
+a stage listing those meshes and the scene's lights: three's programs depend on a mesh, its
+material and the lights, not on other meshes), first uses them a few per step once all have
+linked, then uploads the vertex, index and instance buffers of the visible meshes (the hidden
+stand-ins and index carriers of `WorldMirror`, now `upload.ts`'s `BufferUploads`) and the
+textures their materials sample, so the first frame uploads none of them. It prepares the scene
+as it was when it began, so other content may draw between steps; the lighting must be configured
+for the prepared frame whenever a step runs. `{ upload: false }` leaves the uploads to the frame.
+
 The HDR pass renders upside down, as wgpu stores a frame, so its MSAA samples match Bevy's; the
 output pass flips it back and the canvas or target comes out upright. Other three.js materials
 in the scene still render correctly, since the projection and the winding flip together. The
