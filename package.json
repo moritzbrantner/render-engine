@@ -43,7 +43,7 @@
   },
   "devDependencies": {
     "@types/three": "0.187.0",
-    "acorn": "8.19.0",
+    "acorn": "8.19.2",
     "playwright": "1.66.0",
     "three": "0.187.0",
     "typescript": "7.0.2"
