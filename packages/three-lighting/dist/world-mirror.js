@@ -30,8 +30,9 @@
 // material no batch draws yet warms up in `prepare` (or at once with `warm`), faded and not, and a
 // kind of batch compiles with a twin of the other fade. A material registered at startup then
 // links during the startup, not when its batches first come into view.
-import { Bone, BufferAttribute, BufferGeometry, CompressedTexture, DataArrayTexture, DetachedBindMode, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, RGBA_BPTC_Format, RGBAFormat, Scene, ShaderMaterial, Skeleton, SkinnedMesh, Sphere, UnsignedByteType, Vector3, WebGLRenderTarget, } from 'three';
+import { Bone, BufferAttribute, BufferGeometry, CompressedTexture, DataArrayTexture, DetachedBindMode, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, RGBA_BPTC_Format, RGBAFormat, Scene, Skeleton, SkinnedMesh, Sphere, UnsignedByteType, Vector3, } from 'three';
 import { GrassField, LitMaterial, WaterMaterial, applySampler, cubemapFromImage, samplerAnisotropy, textureFromData, } from './index.js';
+import { BufferUploads, UPLOAD_EMPTY, UPLOAD_HIDDEN, UPLOAD_SPHERE } from './upload.js';
 /** `WorldMirrorOptions.uploadBudget`'s default: 16 MiB a frame. */
 export const MIRROR_UPLOAD_BUDGET = 16 * 1024 * 1024;
 /** An instance buffer that drops its update ranges whenever it goes up (also whole, the first time). */
@@ -57,32 +58,6 @@ function runs(rows) {
             out.push([row, row]);
     }
     return out;
-}
-/**
- * What held batches' buffers are uploaded with (`#uploadBuffers`, #569). three uploads an object's
- * vertex and instance buffers as it projects it, before it looks at the material, so a stand-in
- * with a hidden material uploads them and is never drawn: no program, no vertex array. An index
- * goes up only when a draw binds it, so indices go up on carriers: objects sharing one geometry
- * with no attributes and an empty draw range, which takes each carrier's index as it draws, with a
- * material that reads no attribute. One program, and one vertex array the mirror keeps.
- */
-const UPLOAD_HIDDEN = new ShaderMaterial({ name: 'WorldMirror upload (hidden)', visible: false });
-const UPLOAD_MATERIAL = new ShaderMaterial({
-    name: 'WorldMirror upload',
-    vertexShader: 'void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }',
-    fragmentShader: 'void main() { gl_FragColor = vec4(0.0); }',
-});
-/** What a stand-in holds between uploads: nothing of the world. */
-const UPLOAD_EMPTY = new BufferGeometry();
-const UPLOAD_NO_INSTANCES = new InstancedBufferAttribute(new Float32Array(0), 16);
-/** A stand-in's and a carrier's sphere, so three never computes one over a batch's vertices or instances. */
-const UPLOAD_SPHERE = new Sphere(new Vector3(), 0);
-/** The carriers' geometry: no attributes, nothing in range, and an index only while one draws. */
-function uploadCarrier() {
-    const g = new BufferGeometry();
-    g.setDrawRange(0, 0);
-    g.boundingSphere = UPLOAD_SPHERE;
-    return g;
 }
 /**
  * What a material's warm-up (#575) compiles on: a triangle with normals, as a kit's meshes have,
@@ -265,16 +240,8 @@ export class WorldMirror {
     /** The twins and warm-ups compiled (#575), by program signature (and the twin's object shape). */
     #twinned = new Set();
     #warmed = new Set();
-    #uploadTarget = null;
-    /** Whether a compile compiled the carriers' program (#575). */
-    #uploadCompiled = false;
-    // `#uploadBuffers`' stand-ins and index carriers (#569), kept from upload to upload; the stage
-    // holds those of one upload while it renders. The carriers share one geometry (one vertex array).
-    #uploadStage = new Scene();
-    #standIns = [];
-    #instancedStandIns = [];
-    #carriers = [];
-    #carrier = uploadCarrier();
+    /** What held batches' buffers are uploaded with (`#uploadBuffers`, #569; upload.ts). */
+    #bufferUploads = new BufferUploads();
     // Dropped batches' objects kept for later batches (#571), by kind, with the mesh each drew last.
     #spareInstanced = [];
     #spareSingles = [];
@@ -579,17 +546,7 @@ export class WorldMirror {
         // The first compile compiles the carriers' program too (#575), into the upload target, as
         // `#uploadBuffers` draws it: the first upload of an index links nothing.
         let upload = null;
-        if (!this.#uploadCompiled) {
-            this.#uploadCompiled = true;
-            this.#uploadTarget ??= new WebGLRenderTarget(1, 1, { depthBuffer: false });
-            const target = renderer.getRenderTarget();
-            try {
-                renderer.setRenderTarget(this.#uploadTarget);
-                renderer.compile(new Mesh(this.#carrier, UPLOAD_MATERIAL), camera);
-            }
-            finally {
-                renderer.setRenderTarget(target);
-            }
+        if (this.#bufferUploads.compileCarrier(renderer, camera)) {
             upload = renderer.info.programs.find((p) => !before.has(p)) ?? null;
         }
         // At the size the frame renders at, so the lighting keeps its targets.
@@ -759,103 +716,11 @@ export class WorldMirror {
         return list;
     }
     /**
-     * Uploads each geometry's vertex and index buffers (and its batch's instance buffers) in one
-     * render of the upload stage into a one-pixel target (#569): the buffers on hidden stand-ins
-     * sharing them, the indices on carriers; nothing sorted or culled, and nothing drawn but the
-     * carriers' empty ranges. The stand-ins and carriers stay for the next upload, holding nothing
-     * of the world in between. Returns the geometries uploaded.
-     *
-     * An entry with `index: false` leaves its index to go up elsewhere (the grass pages share one,
-     * #571). `retired` are instance buffers a batch grew out of: they go on a geometry of their own,
-     * which a stand-in hands three and which is then disposed, so three deletes them without
-     * disposing their batch's object (which walks every geometry's vertex arrays, #571).
+     * Uploads each geometry's vertex and index buffers (and its batch's instance buffers) ahead of
+     * the frame that draws them (#569, `BufferUploads.upload`). Returns the geometries uploaded.
      */
     #uploadBuffers(renderer, list, camera, retired = []) {
-        // The stage holds this upload's stand-ins and carriers alone, set as its children directly (no
-        // events: they are never anyone else's), and updates no matrices (they draw nothing).
-        const stage = this.#uploadStage;
-        stage.matrixWorldAutoUpdate = false;
-        const used = stage.children;
-        const carrier = this.#carrier;
-        // Every stand-in and carrier is free between uploads: this one takes each pool's first.
-        const taken = new Map();
-        const take = (pool, make) => {
-            const i = taken.get(pool) ?? 0;
-            taken.set(pool, i + 1);
-            let m = pool[i];
-            if (!m) {
-                m = make();
-                m.frustumCulled = false;
-                m.matrixAutoUpdate = false;
-                m.matrixWorldAutoUpdate = false;
-                pool.push(m);
-            }
-            used.push(m);
-            return m;
-        };
-        // Retired buffers: three deletes a geometry's buffers as it disposes one it has seen.
-        let reaper = null;
-        if (retired.length > 0) {
-            reaper = new BufferGeometry();
-            retired.forEach((a, i) => reaper.setAttribute(`retired${i}`, a));
-            reaper.boundingSphere = UPLOAD_SPHERE;
-            take(this.#standIns, () => new Mesh(UPLOAD_EMPTY, UPLOAD_HIDDEN)).geometry = reaper;
-        }
-        for (const { geometry, object, index = true } of list) {
-            if (object instanceof InstancedMesh && geometry === object.geometry) {
-                const standIn = take(this.#instancedStandIns, () => {
-                    const m = new InstancedMesh(UPLOAD_EMPTY, UPLOAD_HIDDEN, 0);
-                    m.boundingSphere = UPLOAD_SPHERE;
-                    return m;
-                });
-                standIn.geometry = geometry;
-                standIn.instanceMatrix = object.instanceMatrix;
-                standIn.instanceColor = object.instanceColor;
-            }
-            else {
-                take(this.#standIns, () => new Mesh(UPLOAD_EMPTY, UPLOAD_HIDDEN)).geometry = geometry;
-            }
-            if (geometry.index && index) {
-                // The shared carrier geometry takes each carrier's index as it draws.
-                take(this.#carriers, () => {
-                    const m = new Mesh(carrier, UPLOAD_MATERIAL);
-                    m.onBeforeRender = (_r, _s, _c, g) => {
-                        g.index = m.userData.index;
-                    };
-                    return m;
-                }).userData.index = geometry.index;
-            }
-        }
-        this.#uploadTarget ??= new WebGLRenderTarget(1, 1, { depthBuffer: false });
-        const target = renderer.getRenderTarget();
-        const { autoClear, sortObjects } = renderer;
-        renderer.autoClear = false;
-        renderer.sortObjects = false;
-        try {
-            renderer.setRenderTarget(this.#uploadTarget);
-            renderer.render(stage, camera);
-        }
-        finally {
-            renderer.setRenderTarget(target);
-            renderer.autoClear = autoClear;
-            renderer.sortObjects = sortObjects;
-            // The buffers stay with the batches' geometry; the stand-ins and carriers let go of them.
-            for (const m of used) {
-                if (m.material === UPLOAD_MATERIAL)
-                    m.userData.index = null;
-                else
-                    m.geometry = UPLOAD_EMPTY;
-                if (m instanceof InstancedMesh) {
-                    m.instanceMatrix = UPLOAD_NO_INSTANCES;
-                    m.instanceColor = null;
-                }
-            }
-            used.length = 0;
-            carrier.index = null;
-            // Its buffers deleted, and its vertex arrays (it has none: it was never drawn).
-            reaper?.dispose();
-        }
-        return list.length;
+        return this.#bufferUploads.upload(renderer, list, camera, retired);
     }
     /** The world's batches, held ones included. */
     get batchCount() {
@@ -986,14 +851,9 @@ export class WorldMirror {
             m.base.dispose();
             m.fading?.dispose();
         }
-        this.#uploadTarget?.dispose();
-        this.#uploadTarget = null;
         // The carriers' vertex array goes (their geometry let go of its index after the last upload);
         // the stand-ins own nothing.
-        this.#carrier.dispose();
-        this.#carriers.length = 0;
-        this.#standIns.length = 0;
-        this.#instancedStandIns.length = 0;
+        this.#bufferUploads.dispose();
         for (const m of this.#meshes.values())
             m.geometry.dispose();
         for (const t of this.#textures.values())

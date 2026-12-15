@@ -481,6 +481,56 @@ export declare class DayCycle {
      */
     afternoonHour(elevation: number): number;
 }
+/** Options of `Lighting.prepareSteps` (#580). */
+export interface PrepareStepsOptions {
+    /**
+     * Also upload ahead what the frame draws (default true): the vertex, index and instance buffers
+     * of the scene's visible meshes and the textures their materials sample, so the first frame
+     * uploads none of them.
+     */
+    upload?: boolean;
+}
+/** What a stepped preparation (`Lighting.prepareSteps`, #580) did so far. */
+export interface PrepareStepWork {
+    /** `step` calls. */
+    steps: number;
+    /** Frames compiled, each over a run of the scene's meshes. */
+    runs: number;
+    /** Meshes compiled. */
+    meshes: number;
+    /** Programs created. */
+    programs: number;
+    /** Programs given their first use. */
+    firstUses: number;
+    /** Geometries whose buffers went up. */
+    geometries: number;
+    /** Bytes of the buffers that went up. */
+    uploadBytes: number;
+    /** Textures uploaded. */
+    textures: number;
+    /** The longest step, in milliseconds. */
+    longestStepMs: number;
+}
+/**
+ * `Lighting.prepare` in steps a consumer drives (#580): each `step(budgetMs)` does about that much
+ * of the main thread's work and returns whether the preparation is done.
+ */
+export interface PrepareSteps {
+    /**
+     * Does up to about `budgetMs` of the remaining work (at least one piece: one run of meshes, one
+     * program's first use, one upload) and returns true once nothing is left. Between steps the
+     * consumer may draw and change other content; the lighting must be configured for the prepared
+     * frame (its lights, sky and settings) whenever a step runs.
+     */
+    step(budgetMs?: number): boolean;
+    /** Whether every step is done. */
+    readonly done: boolean;
+    /** What is being done: creating programs, waiting for and first using their links, uploading. */
+    readonly phase: 'programs' | 'links' | 'uploads' | 'done';
+    readonly work: PrepareStepWork;
+}
+/** `PrepareSteps.step`'s default budget: about a quarter of the 100 ms that makes a long task janky. */
+export declare const PREPARE_STEP_BUDGET_MS = 25;
 /**
  * Decodes an uncompressed KTX2 file (zstd or no supercompression) into per-level, per-face
  * texel arrays: `E5B9G9R9_UFLOAT_PACK32` (Uint32Array) or `R16G16B16A16_SFLOAT` (Uint16Array).
@@ -953,5 +1003,26 @@ export declare class Lighting {
         material: Material;
         instanced?: boolean;
     }>, camera: PerspectiveCamera, target?: WebGLRenderTarget | null, width?: number | undefined, height?: number | undefined): Promise<number>;
+    /**
+     * `prepare` in steps the consumer drives (#580), so preparing a world never blocks the page:
+     * each `step(budgetMs)` of the returned preparation does about that much work and says whether
+     * it is done. It prepares `scene` as it is now, even if the consumer draws or changes other
+     * content between steps: its meshes in three's order, its lights, fog and environment, and
+     * `camera` as it stands.
+     *
+     * 1. Programs: the frame `render` would draw, compiled (`prepare`'s passes and variants) over
+     *    runs of the scene's meshes sized to the budget, each run a frame of its own over a stage
+     *    holding those meshes and the scene's lights. Compiling one mesh at a time compiles what the
+     *    whole scene does: three's programs depend on a mesh, its material and the frame's lights,
+     *    not on the other meshes. A mesh alike one compiled (same materials, kind, attributes and
+     *    shadow settings) is skipped. First, one at a time, the bounding spheres three and the
+     *    shadow culling compute when they first meet a mesh.
+     * 2. Links: once every program has linked (`KHR_parallel_shader_compile`, polled without
+     *    blocking), each program's first use, a few per step.
+     * 3. Uploads (`upload`, default true): the vertex, index and instance buffers of the scene's
+     *    visible meshes (`BufferUploads`, the uploads `WorldMirror.prepare` makes, #569) and the
+     *    textures their materials sample, a few per step, so the first frame uploads none of them.
+     */
+    prepareSteps(renderer: WebGLRenderer, scene: Scene, camera: PerspectiveCamera, target?: WebGLRenderTarget | null, width?: number | undefined, height?: number | undefined, { upload }?: PrepareStepsOptions): PrepareSteps;
     dispose(): void;
 }
