@@ -3,7 +3,9 @@
 // cascades, spot and point-light views (with masked, double-sided and instanced casters, whose
 // culled stand-ins draw without instance colours), the HDR pass with blended draws, tone mapping
 // and output; and casters that draw other programs only later (#564). A control shows three's
-// compileAsync leaves that frame programs to link.
+// compileAsync leaves that frame programs to link. `prepareSteps` (#580) does the same in steps,
+// uploads the scene's buffers and textures ahead too, and prepares the scene as it was when it
+// began while other content takes its place between steps.
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
@@ -48,7 +50,7 @@ const page = String.raw`<!doctype html>
       row.setColorAt(i, new THREE.Color(i / 200, 0.5, 0.5));
     }
     scene.add(row);
-    return { scene, camera };
+    return { scene, camera, texture };
   }
 
   function lighting() {
@@ -202,6 +204,53 @@ const page = String.raw`<!doctype html>
     const grown = during(() => l.render(renderer, scene, camera));
     return { error: renderer.getContext().getError(), prepared, small, grown };
   };
+  // #580: the same world prepared in small steps, with a stand-in scene in its place between
+  // them; then its first frame. Counts the buffer and texture uploads that frame makes beside
+  // what counted() counts, against a frame after prepare (which uploads nothing ahead).
+  function uploadsCounted(c) {
+    const gl = c.renderer.getContext();
+    const uploads = { buffers: 0, textures: 0 };
+    for (const [name, key] of [['bufferData', 'buffers'], ['texImage2D', 'textures'], ['texSubImage2D', 'textures'], ['texStorage2D', 'textures'], ['texImage3D', 'textures'], ['texStorage3D', 'textures']]) {
+      const original = gl[name].bind(gl);
+      gl[name] = (...args) => {
+        uploads[key]++;
+        return original(...args);
+      };
+    }
+    return (f) => {
+      const before = { ...uploads };
+      const counts = c.during(f);
+      return { ...counts, buffers: uploads.buffers - before.buffers, textures: uploads.textures - before.textures };
+    };
+  }
+
+  window.runSteps = async () => {
+    const c = counted();
+    const during = uploadsCounted(c);
+    const { scene, camera, texture } = world();
+    const l = lighting();
+    const steps = l.prepareSteps(c.renderer, scene, camera);
+    // Something else takes the scene's place while it prepares.
+    const children = scene.children.splice(0);
+    scene.add(new THREE.Mesh(new THREE.TorusGeometry(1, 0.2), new LitMaterial({ baseColor: [0, 1, 0] })));
+    const phases = [];
+    while (!steps.step(1)) {
+      if (phases[phases.length - 1] !== steps.phase) phases.push(steps.phase);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    scene.clear();
+    scene.add(...children);
+    const textureUp = c.renderer.properties.get(texture).__version === texture.version;
+    const first = during(() => l.render(c.renderer, scene, camera));
+
+    const control = counted();
+    const controlDuring = uploadsCounted(control);
+    const other = world();
+    const controlLighting = lighting();
+    await controlLighting.prepare(control.renderer, other.scene, other.camera);
+    const controlFirst = controlDuring(() => controlLighting.render(control.renderer, other.scene, other.camera));
+    return { error: c.renderer.getContext().getError(), work: steps.work, phases, textureUp, first, controlFirst };
+  };
   window.ready = true;
 </script>`;
 
@@ -287,5 +336,33 @@ test.skipIf(!browser)('after Lighting.prepare a caster that grows or casts a pro
   expect(r.prepared).toBeGreaterThan(0);
   expect(r.small).toEqual(NOTHING);
   expect(r.grown).toEqual(NOTHING);
+  await tab.close();
+}, 180_000);
+
+test.skipIf(!browser)('Lighting.prepareSteps prepares in steps, uploads ahead and keeps the scene it began with (#580)', async () => {
+  const tab = await browser.newPage();
+  const errors = [];
+  tab.on('pageerror', (e) => errors.push(e.message));
+  tab.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  await tab.waitForFunction(() => window.ready || null, null, { timeout: 60_000 });
+  const r = await tab.evaluate(() => window.runSteps());
+  console.log(JSON.stringify(r));
+  expect(errors).toEqual([]);
+  expect(r.error).toBe(0);
+  // Many steps, through every phase, with a stand-in scene in its place.
+  expect(r.work.steps).toBeGreaterThan(3);
+  expect(r.phases[0]).toBe('programs');
+  expect(r.phases).toContain('uploads');
+  expect(r.work.programs).toBeGreaterThan(0);
+  expect(r.work.firstUses).toBeGreaterThan(0);
+  expect(r.work.geometries).toBeGreaterThan(0);
+  expect(r.work.uploadBytes).toBeGreaterThan(0);
+  expect(r.textureUp).toBe(true);
+  // The frame compiles and links nothing, and uploads less than the frame after `prepare`: what
+  // it still uploads is the lighting's own per-frame data (its frame block, culled instances).
+  expect({ programs: r.first.programs, links: r.first.links, firstUses: r.first.firstUses, blocks: r.first.blocks }).toEqual(NOTHING);
+  expect(r.first.buffers).toBeLessThan(r.controlFirst.buffers);
+  expect(r.first.textures).toBeLessThan(r.controlFirst.textures);
   await tab.close();
 }, 180_000);

@@ -50,6 +50,7 @@ import {
   SRGBColorSpace,
   Scene,
   ShaderMaterial,
+  Sphere,
   UnsignedByteType,
   UnsignedInt5999Type,
   UnsignedIntType,
@@ -66,6 +67,7 @@ import { cascadeRanges, fitCascade, StaggeredCascades } from './cascades.js';
 import { ShadowCulling } from './culling.js';
 import { FrameBlock, frameBlockBytes } from './frame-block.js';
 import { PassLists } from './pass-lists.js';
+import { BufferUploads, type UploadEntry } from './upload.js';
 import { WEAR_KINDS } from './wear.js';
 import { resolveSurfaceDetail } from './surface-detail.js';
 import { resolveFoliageVolume } from './foliage-volume.js';
@@ -755,26 +757,147 @@ function fullscreen(renderer: WebGLRenderer, quad: FullScreenQuad, compile: Comp
  */
 async function linkPrograms(renderer: WebGLRenderer, programs: WebGLProgram[], groups: readonly UniformsGroup[]): Promise<void> {
   const parallel = renderer.extensions.has('KHR_parallel_shader_compile');
-  // `info.programs` holds the live programs: one released meanwhile (its material disposed) leaves it.
-  while (renderer.info.programs!.some((p) => !(p as WebGLProgram & { isReady(): boolean }).isReady())) {
+  while (!allLinked(renderer)) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  const gl = renderer.getContext() as WebGL2RenderingContext;
-  const state = renderer.state as typeof renderer.state & { updateUBOMapping(group: UniformsGroup, program: globalThis.WebGLProgram): void };
   for (const program of programs) {
     // Without the extension each first use waits on its link: yield between them.
     if (!parallel) await new Promise((resolve) => setTimeout(resolve, 0));
-    if (!renderer.info.programs!.includes(program)) continue;
-    program.getUniforms();
-    program.getAttributes();
-    // The first draw would look its uniform blocks up (`getUniformBlockIndex`, a query that waits
-    // for the GPU process): three keeps what it finds, so look them up here (#564).
-    const glProgram = (program as WebGLProgram & { program: globalThis.WebGLProgram }).program;
-    for (const group of groups) {
-      if (gl.getUniformBlockIndex(glProgram, (group as UniformsGroup & { name: string }).name) !== gl.INVALID_INDEX) state.updateUBOMapping(group, glProgram);
-    }
+    firstUse(renderer, program, groups);
   }
 }
+
+/**
+ * Whether every live program of `renderer` has linked, polled without blocking where the browser
+ * has `KHR_parallel_shader_compile` (without it, three counts a program ready at once). A query
+ * that waits for a link waits for everything issued before it, so first uses wait for all.
+ */
+function allLinked(renderer: WebGLRenderer): boolean {
+  // `info.programs` holds the live programs: one released meanwhile (its material disposed) leaves it.
+  return !renderer.info.programs!.some((p) => !(p as WebGLProgram & { isReady(): boolean }).isReady());
+}
+
+/**
+ * Gives `program` its first use (its link status and uniform and attribute lists, and its frame
+ * uniform blocks' bindings), so a frame that draws with it waits on nothing. A program released
+ * meanwhile (its material disposed) is skipped.
+ */
+function firstUse(renderer: WebGLRenderer, program: WebGLProgram, groups: readonly UniformsGroup[]): void {
+  if (!renderer.info.programs!.includes(program)) return;
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const state = renderer.state as typeof renderer.state & { updateUBOMapping(group: UniformsGroup, program: globalThis.WebGLProgram): void };
+  program.getUniforms();
+  program.getAttributes();
+  // The first draw would look its uniform blocks up (`getUniformBlockIndex`, a query that waits
+  // for the GPU process): three keeps what it finds, so look them up here (#564).
+  const glProgram = (program as WebGLProgram & { program: globalThis.WebGLProgram }).program;
+  for (const group of groups) {
+    if (gl.getUniformBlockIndex(glProgram, (group as UniformsGroup & { name: string }).name) !== gl.INVALID_INDEX) state.updateUBOMapping(group, glProgram);
+  }
+}
+
+/** The names of `geometry`'s attributes and morph attributes, and a vertex colour's width. */
+function geometryKey(geometry: BufferGeometry | null | undefined): string {
+  if (!geometry) return '';
+  const color = geometry.getAttribute('color');
+  return `${Object.keys(geometry.attributes).sort().join(',')}/${color ? color.itemSize : 0}/${Object.keys(geometry.morphAttributes).sort().join(',')}${geometry.morphTargetsRelative ? 'r' : ''}`;
+}
+
+/**
+ * What a mesh's programs depend on, for `prepareSteps` (#580): its materials (by identity and
+ * version, which their defines bump), the kind of object, the geometry's attributes, and what the
+ * lighting's shadow passes read of it (custom depth materials, shadow proxies, cascades, casting).
+ * Two meshes alike here compile the same programs in every pass. Batched meshes, whose programs
+ * read textures of their own, are never alike.
+ */
+function programKey(o: AnyObject): string {
+  const materials = (Array.isArray(o.material) ? o.material : [o.material]).map((m) => (m ? `${m.uuid}.${m.version}` : '')).join('|');
+  const kind = o as AnyObject & { isPoints?: boolean; isLine?: boolean; isSprite?: boolean; skeleton?: { bones: unknown[] } };
+  const shadows = o.userData.shadowGeometry as BufferGeometry | (BufferGeometry | null)[] | undefined;
+  const proxies = Array.isArray(shadows) ? shadows.map(geometryKey).join('+') : geometryKey(shadows);
+  return [
+    o.type,
+    o.isBatchedMesh ? o.uuid : '',
+    materials,
+    geometryKey(o.geometry),
+    o.isInstancedMesh ? 1 : 0,
+    o.instanceColor ? 1 : 0,
+    o.morphTexture ? 1 : 0,
+    kind.skeleton ? kind.skeleton.bones.length : '',
+    o.customDepthMaterial ? `${o.customDepthMaterial.uuid}.${o.customDepthMaterial.version}` : '',
+    o.customDistanceMaterial ? `${o.customDistanceMaterial.uuid}.${o.customDistanceMaterial.version}` : '',
+    o.castShadow ? 1 : 0,
+    o.receiveShadow ? 1 : 0,
+    notShadowCaster(o) ? 1 : 0,
+    shadowCascades(o),
+    proxies,
+  ].join(';');
+}
+
+/** The textures `material` samples: its own fields' and its uniforms' (arrays of them too). */
+function materialTextures(material: Material, out: Set<Texture>): void {
+  for (const value of Object.values(material)) if ((value as Texture | null)?.isTexture) out.add(value as Texture);
+  const uniforms = (material as Partial<ShaderMaterial>).uniforms;
+  if (!uniforms) return;
+  for (const { value } of Object.values(uniforms)) {
+    if ((value as Texture | null)?.isTexture) out.add(value as Texture);
+    else if (Array.isArray(value)) for (const v of value) if ((v as Texture | null)?.isTexture) out.add(v as Texture);
+  }
+}
+
+/** Options of `Lighting.prepareSteps` (#580). */
+export interface PrepareStepsOptions {
+  /**
+   * Also upload ahead what the frame draws (default true): the vertex, index and instance buffers
+   * of the scene's visible meshes and the textures their materials sample, so the first frame
+   * uploads none of them.
+   */
+  upload?: boolean;
+}
+
+/** What a stepped preparation (`Lighting.prepareSteps`, #580) did so far. */
+export interface PrepareStepWork {
+  /** `step` calls. */
+  steps: number;
+  /** Frames compiled, each over a run of the scene's meshes. */
+  runs: number;
+  /** Meshes compiled. */
+  meshes: number;
+  /** Programs created. */
+  programs: number;
+  /** Programs given their first use. */
+  firstUses: number;
+  /** Geometries whose buffers went up. */
+  geometries: number;
+  /** Bytes of the buffers that went up. */
+  uploadBytes: number;
+  /** Textures uploaded. */
+  textures: number;
+  /** The longest step, in milliseconds. */
+  longestStepMs: number;
+}
+
+/**
+ * `Lighting.prepare` in steps a consumer drives (#580): each `step(budgetMs)` does about that much
+ * of the main thread's work and returns whether the preparation is done.
+ */
+export interface PrepareSteps {
+  /**
+   * Does up to about `budgetMs` of the remaining work (at least one piece: one run of meshes, one
+   * program's first use, one upload) and returns true once nothing is left. Between steps the
+   * consumer may draw and change other content; the lighting must be configured for the prepared
+   * frame (its lights, sky and settings) whenever a step runs.
+   */
+  step(budgetMs?: number): boolean;
+  /** Whether every step is done. */
+  readonly done: boolean;
+  /** What is being done: creating programs, waiting for and first using their links, uploading. */
+  readonly phase: 'programs' | 'links' | 'uploads' | 'done';
+  readonly work: PrepareStepWork;
+}
+
+/** `PrepareSteps.step`'s default budget: about a quarter of the 100 ms that makes a long task janky. */
+export const PREPARE_STEP_BUDGET_MS = 25;
 
 let zstd: Promise<ZSTDDecoder> | undefined;
 async function decoder(): Promise<ZSTDDecoder> {
@@ -2824,6 +2947,226 @@ export class Lighting {
       geometry.dispose();
     }
   }
+
+  /**
+   * `prepare` in steps the consumer drives (#580), so preparing a world never blocks the page:
+   * each `step(budgetMs)` of the returned preparation does about that much work and says whether
+   * it is done. It prepares `scene` as it is now, even if the consumer draws or changes other
+   * content between steps: its meshes in three's order, its lights, fog and environment, and
+   * `camera` as it stands.
+   *
+   * 1. Programs: the frame `render` would draw, compiled (`prepare`'s passes and variants) over
+   *    runs of the scene's meshes sized to the budget, each run a frame of its own over a stage
+   *    holding those meshes and the scene's lights. Compiling one mesh at a time compiles what the
+   *    whole scene does: three's programs depend on a mesh, its material and the frame's lights,
+   *    not on the other meshes. A mesh alike one compiled (same materials, kind, attributes and
+   *    shadow settings) is skipped. First, one at a time, the bounding spheres three and the
+   *    shadow culling compute when they first meet a mesh.
+   * 2. Links: once every program has linked (`KHR_parallel_shader_compile`, polled without
+   *    blocking), each program's first use, a few per step.
+   * 3. Uploads (`upload`, default true): the vertex, index and instance buffers of the scene's
+   *    visible meshes (`BufferUploads`, the uploads `WorldMirror.prepare` makes, #569) and the
+   *    textures their materials sample, a few per step, so the first frame uploads none of them.
+   */
+  prepareSteps(
+    renderer: WebGLRenderer,
+    scene: Scene,
+    camera: PerspectiveCamera,
+    target: WebGLRenderTarget | null = null,
+    width: number | undefined = target?.width,
+    height: number | undefined = target?.height,
+    { upload = true }: PrepareStepsOptions = {},
+  ): PrepareSteps {
+    const view = camera.clone();
+    // What three compiles: every mesh, line, point cloud and sprite, hidden ones too.
+    const meshes: Object3D[] = [];
+    const lights: Object3D[] = [];
+    scene.traverse((o) => {
+      const m = o as Object3D & { isPoints?: boolean; isLine?: boolean; isSprite?: boolean };
+      if ((m as MeshLike).isMesh || m.isPoints || m.isLine || m.isSprite) meshes.push(o);
+    });
+    // What the frame draws: the visible meshes, whose buffers and textures go up.
+    const shown: AnyObject[] = [];
+    scene.traverseVisible((o) => {
+      if ((o as Object3D & { isLight?: boolean }).isLight) lights.push(o);
+      if ((o as MeshLike).isMesh && (o as AnyObject).material) shown.push(o as AnyObject);
+    });
+    // The stage each run compiles: the scene's settings three's programs read, and as children the
+    // lights and that run's meshes. The children keep their parents (world matrices included); the
+    // stage only lists them, so the scene itself is never touched.
+    const stage = new Scene();
+    stage.fog = scene.fog;
+    stage.environment = scene.environment;
+    stage.background = scene.background;
+    stage.matrixAutoUpdate = false;
+    const before = new Set(renderer.info.programs);
+    const work: PrepareStepWork = { steps: 0, runs: 0, meshes: 0, programs: 0, firstUses: 0, geometries: 0, uploadBytes: 0, textures: 0, longestStepMs: 0 };
+    let phase: PrepareSteps['phase'] = 'programs';
+    let next = 0;
+    // What a mesh new to this preparation costs to compile, and a megabyte to upload, in
+    // milliseconds: measured as runs go (a dearer run counts at once, a cheaper one by half), they
+    // size the next run to what the step has left. The first run compiles one mesh.
+    let meshMs = Infinity;
+    let megabyteMs = 8;
+    // The bounds three and the shadow culling compute the first time they meet a mesh (a
+    // geometry's sphere, an instanced or batched mesh's over its instances, a batched mesh's per
+    // geometry), each a walk over vertices or instances: computed one at a time ahead of the
+    // runs, so no run walks them all (#580: a batched mesh's took 130–170 ms).
+    const bounds: (() => void)[] = [];
+    for (const o of meshes as AnyObject[]) {
+      const g = o.geometry;
+      if (g && g.boundingSphere === null && !o.isBatchedMesh) bounds.push(() => g.boundingSphere ?? g.computeBoundingSphere());
+      const many = o as AnyObject & { boundingSphere?: Sphere | null; computeBoundingSphere?(): void; getBoundingSphereAt?(id: number, target: Sphere): Sphere | null; _geometryCount?: number };
+      if (o.isBatchedMesh && many.getBoundingSphereAt) {
+        for (let id = 0; id < many._geometryCount!; id++) bounds.push(() => many.getBoundingSphereAt!(id, new Sphere()));
+      }
+      if ((o.isInstancedMesh || o.isBatchedMesh) && many.boundingSphere === null) bounds.push(() => many.boundingSphere ?? many.computeBoundingSphere!());
+    }
+    let bound = 0;
+    // Meshes whose programs a run compiled, by what three's programs and the lighting's passes
+    // read of them (`programKey`): a mesh alike compiles nothing new and needs no run.
+    const compiled = new Set<string>();
+    let linking: WebGLProgram[] | null = null;
+    let uploads: UploadEntry[] | null = null;
+    let textures: Texture[] | null = null;
+    const bufferUploads = (this.#bufferUploads ??= new BufferUploads());
+    const compile: Compile = (object, v) => renderer.compile(object, v);
+    const programs = (): number => renderer.info.programs!.length;
+    const left = (deadline: number): number => deadline - performance.now();
+    const measured = (estimate: number, spent: number, amount: number): number => {
+      if (amount <= 0) return estimate;
+      const now = spent / amount;
+      return now >= estimate || !Number.isFinite(estimate) ? now : (estimate + now) / 2;
+    };
+
+    const compileRun = (run: Object3D[]): void => {
+      stage.children = [...lights, ...run];
+      try {
+        this.#frame(renderer, stage, view, target, width, height, compile);
+      } finally {
+        stage.children = [];
+      }
+    };
+    const stepPrograms = (deadline: number): boolean => {
+      while (bound < bounds.length) {
+        bounds[bound++]();
+        if (left(deadline) <= 0) return false;
+      }
+      // The carriers' program, which uploads draw indices with, links with the others; and the
+      // lighting's own passes (sky, tone mapping, output) with a run of no mesh.
+      if (work.runs === 0) {
+        if (upload && bufferUploads.compileCarrier(renderer, view)) work.programs += 1;
+        const count = programs();
+        compileRun([]);
+        work.programs += Math.max(0, programs() - count);
+        work.runs += 1;
+      }
+      while (next < meshes.length && left(deadline) > 0) {
+        const size = Math.max(1, Math.min(256, Math.floor(left(deadline) / meshMs)));
+        const run: Object3D[] = [];
+        while (next < meshes.length && run.length < size) {
+          const o = meshes[next++];
+          if (!compiled.has(programKey(o as AnyObject))) run.push(o);
+        }
+        if (run.length === 0) continue;
+        const start = performance.now();
+        const count = programs();
+        compileRun(run);
+        work.programs += Math.max(0, programs() - count);
+        work.runs += 1;
+        work.meshes += run.length;
+        meshMs = measured(meshMs, performance.now() - start, run.length);
+        // Keyed after the run: a material it gave new defines has a new version.
+        for (const o of run) compiled.add(programKey(o as AnyObject));
+      }
+      return next >= meshes.length;
+    };
+    const stepLinks = (deadline: number): boolean => {
+      linking ??= renderer.info.programs!.filter((p) => !before.has(p));
+      if (!allLinked(renderer)) return false;
+      const groups = this.#block.group ? [this.#block.group] : [];
+      while (linking.length > 0) {
+        firstUse(renderer, linking.shift()!, groups);
+        work.firstUses += 1;
+        if (left(deadline) <= 0) break;
+      }
+      return linking.length === 0;
+    };
+    const stepUploads = (deadline: number): boolean => {
+      if (!uploads) {
+        const geometries = new Set<BufferGeometry>();
+        const found = new Set<Texture>();
+        uploads = [];
+        for (const o of shown) {
+          const geometry = o.geometry;
+          // A geometry once, but each instanced mesh's own instance buffers.
+          if (geometry && (o.isInstancedMesh || !geometries.has(geometry))) {
+            geometries.add(geometry);
+            uploads.push({ geometry, object: o as unknown as Mesh });
+          }
+          for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m) materialTextures(m, found);
+        }
+        // Textures with their image, not yet uploaded at their version; render targets draw theirs.
+        textures = [...found].filter((t) => {
+          const isTarget = (t as Texture & { isRenderTargetTexture?: boolean }).isRenderTargetTexture;
+          return !isTarget && t.version > 0 && (renderer.properties.get(t) as { __version?: number }).__version !== t.version;
+        });
+      }
+      while (uploads.length > 0 && left(deadline) > 0) {
+        // At least one geometry a run, however large.
+        const runBytes = (left(deadline) / megabyteMs) * (1 << 20);
+        const run: UploadEntry[] = [];
+        let bytes = 0;
+        while (uploads.length > 0) {
+          const pending = bufferUploads.pendingBytes(uploads[0]);
+          if (run.length > 0 && bytes + pending > runBytes) break;
+          const entry = uploads.shift()!;
+          if (pending === 0) continue;
+          bytes += pending;
+          run.push(entry);
+        }
+        if (run.length === 0) continue;
+        const start = performance.now();
+        work.geometries += bufferUploads.upload(renderer, run, view);
+        work.uploadBytes += bytes;
+        megabyteMs = measured(megabyteMs, performance.now() - start, bytes / (1 << 20));
+      }
+      while (uploads.length === 0 && textures!.length > 0 && left(deadline) > 0) {
+        renderer.initTexture(textures!.shift()!);
+        work.textures += 1;
+      }
+      return uploads.length === 0 && textures!.length === 0;
+    };
+
+    return {
+      get done() {
+        return phase === 'done';
+      },
+      get phase() {
+        return phase;
+      },
+      work,
+      step: (budgetMs = PREPARE_STEP_BUDGET_MS): boolean => {
+        if (phase === 'done') return true;
+        // A lost context prepares nothing until three restores it (as `render` draws nothing).
+        if (renderer.getContext().isContextLost()) return false;
+        const start = performance.now();
+        const deadline = start + budgetMs;
+        work.steps += 1;
+        try {
+          if (phase === 'programs' && stepPrograms(deadline)) phase = 'links';
+          if (phase === 'links' && performance.now() < deadline && stepLinks(deadline)) phase = upload ? 'uploads' : 'done';
+          if (phase === 'uploads' && performance.now() < deadline && stepUploads(deadline)) phase = 'done';
+        } finally {
+          work.longestStepMs = Math.max(work.longestStepMs, performance.now() - start);
+        }
+        return phase === 'done';
+      },
+    };
+  }
+
+  /** The uploads `prepareSteps` makes, kept from preparation to preparation. */
+  #bufferUploads: BufferUploads | null = null;
 
   /** `render`, or with `compile` its programs (`prepare`). */
   #frame(
