@@ -50,6 +50,7 @@ import {
   SRGBColorSpace,
   Scene,
   ShaderMaterial,
+  Sphere,
   UnsignedByteType,
   UnsignedInt5999Type,
   UnsignedIntType,
@@ -793,6 +794,44 @@ function firstUse(renderer: WebGLRenderer, program: WebGLProgram, groups: readon
   for (const group of groups) {
     if (gl.getUniformBlockIndex(glProgram, (group as UniformsGroup & { name: string }).name) !== gl.INVALID_INDEX) state.updateUBOMapping(group, glProgram);
   }
+}
+
+/** The names of `geometry`'s attributes and morph attributes, and a vertex colour's width. */
+function geometryKey(geometry: BufferGeometry | null | undefined): string {
+  if (!geometry) return '';
+  const color = geometry.getAttribute('color');
+  return `${Object.keys(geometry.attributes).sort().join(',')}/${color ? color.itemSize : 0}/${Object.keys(geometry.morphAttributes).sort().join(',')}${geometry.morphTargetsRelative ? 'r' : ''}`;
+}
+
+/**
+ * What a mesh's programs depend on, for `prepareSteps` (#580): its materials (by identity and
+ * version, which their defines bump), the kind of object, the geometry's attributes, and what the
+ * lighting's shadow passes read of it (custom depth materials, shadow proxies, cascades, casting).
+ * Two meshes alike here compile the same programs in every pass. Batched meshes, whose programs
+ * read textures of their own, are never alike.
+ */
+function programKey(o: AnyObject): string {
+  const materials = (Array.isArray(o.material) ? o.material : [o.material]).map((m) => (m ? `${m.uuid}.${m.version}` : '')).join('|');
+  const kind = o as AnyObject & { isPoints?: boolean; isLine?: boolean; isSprite?: boolean; skeleton?: { bones: unknown[] } };
+  const shadows = o.userData.shadowGeometry as BufferGeometry | (BufferGeometry | null)[] | undefined;
+  const proxies = Array.isArray(shadows) ? shadows.map(geometryKey).join('+') : geometryKey(shadows);
+  return [
+    o.type,
+    o.isBatchedMesh ? o.uuid : '',
+    materials,
+    geometryKey(o.geometry),
+    o.isInstancedMesh ? 1 : 0,
+    o.instanceColor ? 1 : 0,
+    o.morphTexture ? 1 : 0,
+    kind.skeleton ? kind.skeleton.bones.length : '',
+    o.customDepthMaterial ? `${o.customDepthMaterial.uuid}.${o.customDepthMaterial.version}` : '',
+    o.customDistanceMaterial ? `${o.customDistanceMaterial.uuid}.${o.customDistanceMaterial.version}` : '',
+    o.castShadow ? 1 : 0,
+    o.receiveShadow ? 1 : 0,
+    notShadowCaster(o) ? 1 : 0,
+    shadowCascades(o),
+    proxies,
+  ].join(';');
 }
 
 /** The textures `material` samples: its own fields' and its uniforms' (arrays of them too). */
@@ -2920,7 +2959,9 @@ export class Lighting {
    *    runs of the scene's meshes sized to the budget, each run a frame of its own over a stage
    *    holding those meshes and the scene's lights. Compiling one mesh at a time compiles what the
    *    whole scene does: three's programs depend on a mesh, its material and the frame's lights,
-   *    not on the other meshes.
+   *    not on the other meshes. A mesh alike one compiled (same materials, kind, attributes and
+   *    shadow settings) is skipped. First, one at a time, the bounding spheres three and the
+   *    shadow culling compute when they first meet a mesh.
    * 2. Links: once every program has linked (`KHR_parallel_shader_compile`, polled without
    *    blocking), each program's first use, a few per step.
    * 3. Uploads (`upload`, default true): the vertex, index and instance buffers of the scene's
@@ -2962,16 +3003,41 @@ export class Lighting {
     const work: PrepareStepWork = { steps: 0, runs: 0, meshes: 0, programs: 0, firstUses: 0, geometries: 0, uploadBytes: 0, textures: 0, longestStepMs: 0 };
     let phase: PrepareSteps['phase'] = 'programs';
     let next = 0;
-    // Meshes a run compiles, doubled while runs take little of the budget and halved when much.
-    let runSize = 4;
+    // What a mesh new to this preparation costs to compile, and a megabyte to upload, in
+    // milliseconds: measured as runs go (a dearer run counts at once, a cheaper one by half), they
+    // size the next run to what the step has left. The first run compiles one mesh.
+    let meshMs = Infinity;
+    let megabyteMs = 8;
+    // The bounds three and the shadow culling compute the first time they meet a mesh (a
+    // geometry's sphere, an instanced or batched mesh's over its instances, a batched mesh's per
+    // geometry), each a walk over vertices or instances: computed one at a time ahead of the
+    // runs, so no run walks them all (#580: a batched mesh's took 130–170 ms).
+    const bounds: (() => void)[] = [];
+    for (const o of meshes as AnyObject[]) {
+      const g = o.geometry;
+      if (g && g.boundingSphere === null && !o.isBatchedMesh) bounds.push(() => g.boundingSphere ?? g.computeBoundingSphere());
+      const many = o as AnyObject & { boundingSphere?: Sphere | null; computeBoundingSphere?(): void; getBoundingSphereAt?(id: number, target: Sphere): Sphere | null; _geometryCount?: number };
+      if (o.isBatchedMesh && many.getBoundingSphereAt) {
+        for (let id = 0; id < many._geometryCount!; id++) bounds.push(() => many.getBoundingSphereAt!(id, new Sphere()));
+      }
+      if ((o.isInstancedMesh || o.isBatchedMesh) && many.boundingSphere === null) bounds.push(() => many.boundingSphere ?? many.computeBoundingSphere!());
+    }
+    let bound = 0;
+    // Meshes whose programs a run compiled, by what three's programs and the lighting's passes
+    // read of them (`programKey`): a mesh alike compiles nothing new and needs no run.
+    const compiled = new Set<string>();
     let linking: WebGLProgram[] | null = null;
     let uploads: UploadEntry[] | null = null;
     let textures: Texture[] | null = null;
-    // Bytes a run of uploads sends, adapted like `runSize`.
-    let runBytes = 1 << 20;
     const bufferUploads = (this.#bufferUploads ??= new BufferUploads());
     const compile: Compile = (object, v) => renderer.compile(object, v);
     const programs = (): number => renderer.info.programs!.length;
+    const left = (deadline: number): number => deadline - performance.now();
+    const measured = (estimate: number, spent: number, amount: number): number => {
+      if (amount <= 0) return estimate;
+      const now = spent / amount;
+      return now >= estimate || !Number.isFinite(estimate) ? now : (estimate + now) / 2;
+    };
 
     const compileRun = (run: Object3D[]): void => {
       stage.children = [...lights, ...run];
@@ -2981,25 +3047,38 @@ export class Lighting {
         stage.children = [];
       }
     };
-    const adapt = (size: number, spent: number, budget: number, max: number): number => {
-      if (spent < budget / 8) return Math.min(size * 2, max);
-      if (spent > budget / 3) return Math.max(1, size >> 1);
-      return size;
-    };
-    const stepPrograms = (deadline: number, budget: number): boolean => {
-      // The carriers' program, which uploads draw indices with, links with the others.
-      if (upload && next === 0 && bufferUploads.compileCarrier(renderer, view)) work.programs += 1;
-      do {
-        const run = meshes.slice(next, next + runSize);
+    const stepPrograms = (deadline: number): boolean => {
+      while (bound < bounds.length) {
+        bounds[bound++]();
+        if (left(deadline) <= 0) return false;
+      }
+      // The carriers' program, which uploads draw indices with, links with the others; and the
+      // lighting's own passes (sky, tone mapping, output) with a run of no mesh.
+      if (work.runs === 0) {
+        if (upload && bufferUploads.compileCarrier(renderer, view)) work.programs += 1;
+        const count = programs();
+        compileRun([]);
+        work.programs += Math.max(0, programs() - count);
+        work.runs += 1;
+      }
+      while (next < meshes.length && left(deadline) > 0) {
+        const size = Math.max(1, Math.min(256, Math.floor(left(deadline) / meshMs)));
+        const run: Object3D[] = [];
+        while (next < meshes.length && run.length < size) {
+          const o = meshes[next++];
+          if (!compiled.has(programKey(o as AnyObject))) run.push(o);
+        }
+        if (run.length === 0) continue;
         const start = performance.now();
         const count = programs();
         compileRun(run);
         work.programs += Math.max(0, programs() - count);
         work.runs += 1;
         work.meshes += run.length;
-        next += run.length;
-        runSize = adapt(runSize, performance.now() - start, budget, 4096);
-      } while (next < meshes.length && performance.now() < deadline);
+        meshMs = measured(meshMs, performance.now() - start, run.length);
+        // Keyed after the run: a material it gave new defines has a new version.
+        for (const o of run) compiled.add(programKey(o as AnyObject));
+      }
       return next >= meshes.length;
     };
     const stepLinks = (deadline: number): boolean => {
@@ -3009,11 +3088,11 @@ export class Lighting {
       while (linking.length > 0) {
         firstUse(renderer, linking.shift()!, groups);
         work.firstUses += 1;
-        if (performance.now() >= deadline) break;
+        if (left(deadline) <= 0) break;
       }
       return linking.length === 0;
     };
-    const stepUploads = (deadline: number, budget: number): boolean => {
+    const stepUploads = (deadline: number): boolean => {
       if (!uploads) {
         const geometries = new Set<BufferGeometry>();
         const found = new Set<Texture>();
@@ -3033,29 +3112,30 @@ export class Lighting {
           return !isTarget && t.version > 0 && (renderer.properties.get(t) as { __version?: number }).__version !== t.version;
         });
       }
-      while (uploads.length > 0) {
+      while (uploads.length > 0 && left(deadline) > 0) {
+        // At least one geometry a run, however large.
+        const runBytes = (left(deadline) / megabyteMs) * (1 << 20);
         const run: UploadEntry[] = [];
         let bytes = 0;
-        while (uploads.length > 0 && (run.length === 0 || bytes + bufferUploads.pendingBytes(uploads[0]) <= runBytes)) {
+        while (uploads.length > 0) {
+          const pending = bufferUploads.pendingBytes(uploads[0]);
+          if (run.length > 0 && bytes + pending > runBytes) break;
           const entry = uploads.shift()!;
-          const pending = bufferUploads.pendingBytes(entry);
           if (pending === 0) continue;
           bytes += pending;
           run.push(entry);
         }
-        if (run.length === 0) break;
+        if (run.length === 0) continue;
         const start = performance.now();
         work.geometries += bufferUploads.upload(renderer, run, view);
         work.uploadBytes += bytes;
-        runBytes = adapt(runBytes, performance.now() - start, budget, 64 << 20);
-        if (performance.now() >= deadline) return false;
+        megabyteMs = measured(megabyteMs, performance.now() - start, bytes / (1 << 20));
       }
-      while (textures!.length > 0) {
+      while (uploads.length === 0 && textures!.length > 0 && left(deadline) > 0) {
         renderer.initTexture(textures!.shift()!);
         work.textures += 1;
-        if (performance.now() >= deadline) return false;
       }
-      return true;
+      return uploads.length === 0 && textures!.length === 0;
     };
 
     return {
@@ -3074,9 +3154,9 @@ export class Lighting {
         const deadline = start + budgetMs;
         work.steps += 1;
         try {
-          if (phase === 'programs' && stepPrograms(deadline, budgetMs)) phase = 'links';
+          if (phase === 'programs' && stepPrograms(deadline)) phase = 'links';
           if (phase === 'links' && performance.now() < deadline && stepLinks(deadline)) phase = upload ? 'uploads' : 'done';
-          if (phase === 'uploads' && performance.now() < deadline && stepUploads(deadline, budgetMs)) phase = 'done';
+          if (phase === 'uploads' && performance.now() < deadline && stepUploads(deadline)) phase = 'done';
         } finally {
           work.longestStepMs = Math.max(work.longestStepMs, performance.now() - start);
         }
