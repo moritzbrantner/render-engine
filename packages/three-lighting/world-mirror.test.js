@@ -348,3 +348,29 @@ test.skipIf(!browser)('the mirror draws what three-lighting draws built by hand,
   expect(r.grassPixels).toBeGreaterThan(200);
   expect(r.settingsPixels).toBeGreaterThan(1000);
 }, 180_000);
+
+test('LOD, tint and transform edits invalidate only the changed instance streams', () => {
+  const mirror = new WorldMirror({ grass: { workers: 0 } });
+  mirror.apply(fixture('changes'));
+  const mesh = mirror.batch(26);
+  const streams = [mesh.instanceMatrix, mesh.instanceColor, mesh.geometry.getAttribute('instanceFade')];
+  const versions = () => streams.map((a) => a.version);
+  const data = new ArrayBuffer(22 * 4);
+  new Uint32Array(data).set([26, 0]);
+  const f = new Float32Array(data);
+  for (const [i, offset] of [2, 18, 21].entries()) f.set(streams[i].array.subarray(0, streams[i].itemSize), offset);
+  const apply = () => mirror.apply({ commands: [{ op: 'rows', rows: [0, 22] }], data: new Uint8Array(data) });
+  const expected = versions();
+  apply();
+  expect(versions()).toEqual(expected);
+  for (const [i, offset] of [[2, 21], [1, 19], [0, 14]]) {
+    streams.forEach((a) => a.clearUpdateRanges());
+    f[offset] += 0.125;
+    apply();
+    expected[i]++;
+    expect(versions()).toEqual(expected);
+    expect(streams[i].updateRanges).toEqual([{ start: 0, count: streams[i].itemSize }]);
+    expect(streams[i].array[offset - [2, 18, 21][i]]).toBe(f[offset]);
+  }
+  mirror.dispose();
+});

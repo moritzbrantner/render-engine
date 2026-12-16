@@ -297,7 +297,7 @@ interface BatchEntry {
  */
 interface BatchEdit {
   /** Rows written (in any order, maybe twice). */
-  rows: number[];
+  rows: Map<InstancedBufferAttribute, number[]>;
   count: number | null;
   sphere: Sphere | null;
   /** Instance buffers it grew into: written in place of the drawn ones, which they replace whole. */
@@ -327,6 +327,27 @@ function runs(rows: readonly number[]): [number, number][] {
     else out.push([row, row]);
   }
   return out;
+}
+
+/** Update ranges are in components. Keep independent runs so a fade never dirties shadow bounds. */
+function changes(rows: BatchEdit['rows']) {
+  const ranges = [];
+  let bytes = 0;
+  for (const [attribute, indices] of rows) {
+    const spans = runs(indices);
+    const width = attribute.itemSize;
+    for (const [first, last] of spans) bytes += (last - first + 1) * width * 4;
+    ranges.push({ attribute, spans });
+  }
+  return { ranges, bytes };
+}
+
+function publish({ ranges }: ReturnType<typeof changes>): void {
+  for (const { attribute, spans } of ranges) {
+    const width = attribute.itemSize;
+    for (const [first, last] of spans) attribute.addUpdateRange(first * width, (last - first + 1) * width);
+    attribute.needsUpdate = true;
+  }
 }
 
 /** A held batch and what its programs compile for: the material it will draw and its mesh's geometry. */
@@ -525,6 +546,8 @@ export class WorldMirror {
   readonly #warmed = new Set<string>();
   /** What held batches' buffers are uploaded with (`#uploadBuffers`, #569; upload.ts). */
   readonly #bufferUploads = new BufferUploads();
+  // One hidden geometry for all edited arrays. It never owns the attributes it lends to three.
+  readonly #editGeometry = new BufferGeometry();
   // Dropped batches' objects kept for later batches (#571), by kind, with the mesh each drew last.
   readonly #spareInstanced: { object: InstancedMesh; mesh: number }[] = [];
   readonly #spareSingles: { object: InstancedMesh; mesh: number }[] = [];
@@ -906,7 +929,8 @@ export class WorldMirror {
    * up.
    */
   #flushEdits(renderer: WebGLRenderer, camera: PerspectiveCamera, work: MirrorPrepareWork): void {
-    const buffers: { geometry: BufferGeometry; object: InstancedMesh | SkinnedMesh }[] = [];
+    const buffers: InstancedBufferAttribute[] = [];
+    let uploads = 0;
     // The instance buffers grown out of, deleted with the upload (#571).
     const retired: BufferAttribute[] = [];
     let spent = work.uploadBytes;
@@ -915,35 +939,38 @@ export class WorldMirror {
       const object = b.object as InstancedMesh;
       // Nothing of a batch whose buffers never went up is on the GPU: they go up whole with it.
       const up = e.grown !== null || this.#uploaded.has(object.instanceMatrix);
-      const spans = up && !e.grown ? runs(e.rows) : [];
-      const widths = 16 + 3 + (b.wrapper ? 1 : 0);
+      const delta = up && !e.grown ? changes(e.rows) : null;
       const bytes = e.grown
-        ? [e.grown.matrices, e.grown.colors, e.grown.fades].reduce((n, a) => n + (a ? (a.array as Float32Array).byteLength : 0), 0)
-        : spans.reduce((n, [first, last]) => n + (last - first + 1) * widths * 4, 0);
+        ? Object.values(e.grown).reduce((n, a) => n + (a?.array.byteLength ?? 0), 0)
+        : delta?.bytes ?? 0;
       if (bytes > 0 && spent > 0 && spent + bytes > this.#uploadBudget) break;
       spent += bytes;
       this.#edited.delete(b);
       b.edit = null;
-      if (e.grown) this.#swapBuffers(b, e.grown, retired);
-      else if (spans.length > 0) {
-        const attributes: [BufferAttribute, number][] = [
-          [object.instanceMatrix, 16],
-          [object.instanceColor!, 3],
-        ];
-        if (b.wrapper) attributes.push([b.wrapper.getAttribute('instanceFade') as BufferAttribute, 1]);
-        for (const [attribute, width] of attributes) {
-          for (const [first, last] of spans) attribute.addUpdateRange(first * width, (last - first + 1) * width);
-          attribute.needsUpdate = true;
-        }
+      if (e.grown) {
+        this.#swapBuffers(b, e.grown, retired);
+        for (const a of Object.values(e.grown)) if (a) buffers.push(a);
+      } else if (delta) {
+        publish(delta);
+        for (const { attribute } of delta.ranges) buffers.push(attribute);
       }
       if (e.count !== null) object.count = e.count;
       if (e.sphere) object.boundingSphere = e.sphere;
-      if (up && bytes > 0) {
-        buffers.push({ geometry: object.geometry, object });
-        for (const a of buffersOf(object.geometry, object)) this.#uploaded.add(a);
+      if (bytes > 0) uploads++;
+    }
+    if (buffers.length) {
+      // WebGLObjects updates every attribute of a hidden geometry. No static vertex data,
+      // index carriers or per-object traversal are needed for these independent buffers.
+      const geometry = this.#editGeometry;
+      for (let i = 0; i < buffers.length; i++) geometry.setAttribute(String(i), buffers[i]);
+      try {
+        this.#uploadBuffers(renderer, [{ geometry, object: null, index: false }], camera, retired);
+        for (const a of buffers) this.#uploaded.add(a);
+        work.uploads += uploads;
+      } finally {
+        geometry.attributes = {};
       }
     }
-    if (buffers.length > 0 || retired.length > 0) work.uploads += this.#uploadBuffers(renderer, buffers, camera, retired);
     work.uploadBytes = spent;
   }
 
@@ -1109,6 +1136,7 @@ export class WorldMirror {
     // The carriers' vertex array goes (their geometry let go of its index after the last upload);
     // the stand-ins own nothing.
     this.#bufferUploads.dispose();
+    this.#editGeometry.dispose();
     for (const m of this.#meshes.values()) m.geometry.dispose();
     for (const t of this.#textures.values()) t.texture.dispose();
     this.#materials.clear();
@@ -1646,14 +1674,14 @@ export class WorldMirror {
   /** Holding: batch `b`'s edits still to go up, begun if it has none. */
   #edit(b: BatchEntry): BatchEdit {
     if (!b.edit) {
-      b.edit = { rows: [], count: null, sphere: null, grown: null };
+      b.edit = { rows: new Map(), count: null, sphere: null, grown: null };
       this.#edited.add(b);
     }
     return b.edit;
   }
 
-  /** Rows written per batch in this `apply`. */
-  readonly #dirty = new Map<BatchEntry, number[]>();
+  /** Immediate mode publishes once per attribute at the end of a rows command. */
+  readonly #dirty: BatchEdit['rows'] = new Map();
 
   #rows(span: Span): number {
     const words = this.#u32([span[0], span[1]]);
@@ -1679,38 +1707,40 @@ export class WorldMirror {
       }
       this.#write(b, row, floats, at, true);
     }
-    for (const [b, rows] of this.#dirty) {
-      // Holding, `prepare` uploads them within the budget; otherwise the next render, as runs.
-      if (this.#renderer) {
-        const edit = this.#edit(b);
-        for (const row of rows) edit.rows.push(row);
-        continue;
-      }
-      const object = b.object as InstancedMesh;
-      const attributes: [BufferAttribute, number][] = [
-        [object.instanceMatrix, 16],
-        [object.instanceColor!, 3],
-      ];
-      if (b.wrapper) attributes.push([b.wrapper.getAttribute('instanceFade') as BufferAttribute, 1]);
-      const spans = runs(rows);
-      for (const [attribute, width] of attributes) {
-        for (const [first, last] of spans) attribute.addUpdateRange(first * width, (last - first + 1) * width);
-        attribute.needsUpdate = true;
-      }
+    if (this.#dirty.size) {
+      publish(changes(this.#dirty));
+      this.#dirty.clear();
     }
-    this.#dirty.clear();
     return n;
   }
 
   /** Row `row`'s matrix (unless `matrix` is false: a batch of one), tint and fade. */
   #write(b: BatchEntry, row: number, floats: Float32Array, at: number, matrix: boolean): void {
-    const { matrices, colors, fades } = this.#arrays(b);
-    if (matrix) matrices.set(floats.subarray(at + 2, at + 18), row * 16);
-    colors.set(floats.subarray(at + 18, at + 21), row * 3);
-    if (fades) fades[row] = floats[at + 21];
-    const rows = this.#dirty.get(b);
-    if (rows) rows.push(row);
-    else this.#dirty.set(b, [row]);
+    const object = b.object as InstancedMesh;
+    const grown = b.edit?.grown;
+    if (matrix) this.#writeAttribute(b, grown?.matrices ?? object.instanceMatrix, row, floats, at + 2);
+    this.#writeAttribute(b, grown?.colors ?? object.instanceColor!, row, floats, at + 18);
+    if (b.wrapper) {
+      const fade = grown?.fades ?? (b.wrapper.getAttribute('instanceFade') as InstancedBufferAttribute);
+      this.#writeAttribute(b, fade, row, floats, at + 21);
+    }
+  }
+
+  #writeAttribute(b: BatchEntry, attribute: InstancedBufferAttribute, row: number, floats: Float32Array, at: number): void {
+    const width = attribute.itemSize;
+    const array = attribute.array;
+    const start = row * width;
+    for (let i = 0; i < width; i++) {
+      if (array[start + i] === floats[at + i]) continue;
+      for (; i < width; i++) array[start + i] = floats[at + i];
+      // New arrays go up whole on first use, including a new fade on a reused mesh.
+      if (this.#renderer && !this.#uploaded.has(attribute)) return;
+      const dirty = this.#renderer ? this.#edit(b).rows : this.#dirty;
+      const rows = dirty.get(attribute);
+      if (rows) rows.push(row);
+      else dirty.set(attribute, [row]);
+      return;
+    }
   }
 
   #count(c: Extract<MirrorCommand, { op: 'count' }>): void {
@@ -1738,7 +1768,9 @@ export class WorldMirror {
   #spare(b: BatchEntry): void {
     const object = b.object as InstancedMesh;
     const spares = b.kind === 'single' ? this.#spareSingles : this.#spareInstanced;
-    if (spares.length >= SPARE_OBJECTS) {
+    // An unpublished edit can leave CPU data ahead of the GPU. Reusing that buffer
+    // would make an identical first row look clean.
+    if (b.edit?.rows.size || spares.length >= SPARE_OBJECTS) {
       object.dispose();
       return;
     }
