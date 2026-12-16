@@ -639,23 +639,25 @@ export function coverageAt(t: ResolvedTile, px: number, pz: number, species: num
 }
 
 /**
- * The tile in up to 4 × 4 squares of whole lattice cells, partitioning it exactly, in f32 like
- * render-engine's `GrassTile::parts`: `{ min, max, lo, hi, maxCoverage, maxScatter }`.
+ * Cull and choose density and blade LOD on roughly 8 m regions. A large region submits
+ * the density of its nearest corner even for blades far outside the view. Bound the
+ * worker queue and draw count to 8 × 8 regions per tile. Main and worker use the same
+ * whole-cell cuts, including on grids that do not divide evenly.
  */
 export function tileParts(t: ResolvedTile): TilePart[] {
   const cells = t.samples - 1;
-  const perSide = [4, 2, 1].find((s) => cells % s === 0) ?? 1;
-  const step = cells / perSide;
+  const perSide = Math.min(cells, 8, Math.max(4, Math.ceil(t.size / 8)));
+  const cut = (k: number) => Math.floor(k * cells / perSide);
   const n = t.samples;
-  const edge = (k: number) => (k === perSide ? t.size : fround(k * step * t.spacing));
+  const edge = (k: number) => (k === perSide ? t.size : fround(cut(k) * t.spacing));
   const parts: TilePart[] = [];
   for (let j = 0; j < perSide; j++) {
     for (let i = 0; i < perSide; i++) {
       let [lo, hi] = [Infinity, -Infinity];
       const cov = [0, 0, 0, 0];
       const scatter = [0, 0, 0, 0];
-      for (let r = j * step; r <= (j + 1) * step; r++) {
-        for (let c = i * step; c <= (i + 1) * step; c++) {
+      for (let r = cut(j); r <= cut(j + 1); r++) {
+        for (let c = cut(i); c <= cut(i + 1); c++) {
           const k = r * n + c;
           lo = Math.min(lo, t.heights[k]);
           hi = Math.max(hi, t.heights[k]);

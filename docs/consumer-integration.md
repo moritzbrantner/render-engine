@@ -2801,7 +2801,12 @@ frame group of its own. On WebGL 2 three-lighting's `GrassField` scatters the sa
 below; `grassScatterSupport`).
 
 On WebGL 2 (#304), three-lighting's `GrassField` draws the same blades. It has no compute pass,
-so it places them on the CPU, per 8 m square, keeping each square's blades until the camera comes
+so it places them on the CPU. The main thread and workers split a tile on sample boundaries,
+aiming for 8 m regions with four to eight per axis where the grid permits. Each region uses
+its own frustum bounds, nearest distance, blade density and segment count before the draw.
+This trades some draw calls for fewer rejected vertices, as in
+[Godot's spatial MultiMesh split](https://docs.godotengine.org/en/stable/tutorials/performance/using_multimesh.html).
+The final per-blade shader checks stay in place. The field keeps each region's blades until the camera comes
 close enough to need more (a square still being placed draws a coarser thinning of itself
 meanwhile); the vertex shader shapes, bends and lights them as render-engine does. The placing
 runs in a small pool of module workers (#333), nearest squares and those ahead first; the main
