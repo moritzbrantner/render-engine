@@ -1611,7 +1611,11 @@ batches arrive in stalls (worldgen: 6.0 s for about 55 programs). Given the rend
   first sets it.
 - **Edits to instances (#564).** Rows written and counts and spheres changed go up in `prepare`
   too, in the order the batches were edited and within the same budget. Edits come from chunks
-  arriving and leaving, levels of detail changing and instances moving. The rows written go up as
+  arriving and leaving, levels of detail changing and instances moving. Keep sending full rows
+  for trees, rocks and other instances. The mirror compares each transform, tint and fade
+  separately (#584). Replaying a row sends nothing. A fade alone sends four bytes and
+  keeps the matrix version stable for shadow culling. One hidden geometry
+  carries the frame's changed attributes together, without their static mesh data. Each stream uses
   runs (`bufferSubData` of the changed ranges, rows up to 16 apart in one), so a batch spanning the
   world (`set_mirror_cell(f32::INFINITY)`) uploads what changed, not all of it. A batch that
   outgrows its buffers grows to twice its capacity, or a quarter more than its rows, whichever is
@@ -1631,7 +1635,8 @@ batches arrive in stalls (worldgen: 6.0 s for about 55 programs). Given the rend
   preferring one that drew the same mesh. Disposing it would make three walk every geometry's
   vertex arrays (`releaseStatesOfObject`) and Lighting's shadow culling rebuild its stand-ins. Its
   rows go up as edits, and the batch shows only once they are up, so no other batch's instances
-  ever draw.
+  ever draw. A batch dropped with unpublished row edits releases its buffers because their CPU
+  contents may already differ from the GPU copy.
 - **Showing.** A batch joins `root` once its programs have linked and its resources are up: it
   appears a few frames after the `apply` that made it, as a draw whose pipeline is still compiling
   appears later on WebGPU. A shown batch whose material is set again keeps drawing the old one
@@ -1656,7 +1661,7 @@ none uploads a buffer, row or texture of the world; every `prepare` uploads with
 budget, over several frames; the shown batch whose material the edits set again stays in the frame
 and then draws the new one. Two shown batches grow to 150 instances, into buffers of 187 rows. The
 first goes up whole in one `prepare`, the second, which does not fit beside it, a frame later,
-drawing its old count meanwhile. Three far-apart rows that move then upload 3 × 76 bytes. Once
+drawing its old count meanwhile. Three far-apart rows that move then upload 3 × 64 bytes. Once
 nothing is pending the frames equal the mirror's drawn at once, after each step, to the pixel.
 `prepare.test.js` checks the programs first used later: a tinted, masked instanced caster
 prepared with 8 instances and a shell proxy without normals from the second cascade on, drawn

@@ -240,6 +240,28 @@ const page = String.raw`<!doctype html>
     const settled = await settle();
     const startFrames = log.length - firstFrames;
 
+    // A fade-only edit of a live instance, an identical replay, then a tint on the same row.
+    // Count actual GL transfers as well as what prepare charges against its budget.
+    const tree = mirror.batch(26);
+    const data = new ArrayBuffer(22 * 4);
+    new Uint32Array(data).set([26, 0]);
+    const values = new Float32Array(data);
+    values.set(tree.instanceMatrix.array.subarray(0, 16), 2);
+    values.set(tree.instanceColor.array.subarray(0, 3), 18);
+    values[21] = tree.geometry.getAttribute('instanceFade').array[0];
+    const original = values.slice();
+    const update = async () => {
+      mirror.apply({ commands: [{ op: 'rows', rows: [0, 22] }], data: new Uint8Array(data) });
+      const { uploadBytes, prepareBytes } = await frame();
+      return [uploadBytes, prepareBytes];
+    };
+    values[21] *= 0.5;
+    const transfers = [await update(), await update()];
+    values[18] += 0.125;
+    transfers.push(await update());
+    values.set(original);
+    transfers.push(await update());
+
     // The edits set the materials of shown batches again (12 and 13): they keep drawing.
     const edited = mirror.batch(29);
     const before = edited.material;
@@ -280,7 +302,21 @@ const page = String.raw`<!doctype html>
     for (let i = 0; i < 500 && (mirror.pending > 0 || log.length === reuseFrom); i++) await frame();
     await frame();
     const settledReuse = pixels(c);
+    // Drop a batch between apply and prepare. Its CPU array already has the next batch's
+    // transform, but the GPU still holds the old one. Compare with moving it in place.
+    const move = instanceEdits([{ id: 40, rows: [0], count: 1, shift: 2.4 }]);
+    mirror.apply(move);
+    const moved = await settle();
+    mirror.apply(instanceEdits([{ id: 40, rows: [0], count: 1, shift: 0.2 }]));
+    await settle();
+    mirror.apply(move);
+    const batch = JSON.parse(fixtures.reuse.commands)[0];
+    mirror.apply({ commands: [{ op: 'dropBatch', id: 40 }, batch, ...JSON.parse(move.commands)], data: move.data });
+    const replaced = await settle();
     return {
+      transfers,
+      movedPixels: differing(moved, settledReuse),
+      replacedVsMoved: differing(replaced, moved),
       reusedObjects: reused.filter((o) => toDrop.includes(o)).length,
       reuseVsFresh: differing(settledReuse, reuseReference),
       changedByReuse: differing(settledScatter, settledReuse),
@@ -557,9 +593,10 @@ test.skipIf(!browser)('held batches draw once compiled and uploaded within the b
   expect(r.pendingAfterFirst).toBe(1);
   expect(r.changedByGrow).toBeGreaterThan(100);
   expect(r.growVsAtOnce).toBe(0);
-  // Three far-apart rows moved: three runs of one row went up, in the prepare, and nothing else.
-  expect(r.scatterFirst.uploadBytes).toBe(3 * ROW_BYTES);
-  expect(r.scatterFirst.prepareBytes).toBe(3 * ROW_BYTES);
+  expect(r.transfers).toEqual([[4, 4], [0, 0], [12, 12], [16, 16]]);
+  // Three far-apart rows moved. Only the three matrices go up, with no tint changes.
+  expect(r.scatterFirst.uploadBytes).toBe(3 * 16 * 4);
+  expect(r.scatterFirst.prepareBytes).toBe(3 * 16 * 4);
   expect(r.scatterFirst.pending).toBe(0);
   expect(r.changedByScatter).toBeGreaterThan(0);
   expect(r.scatterVsAtOnce).toBe(0);
@@ -570,6 +607,8 @@ test.skipIf(!browser)('held batches draw once compiled and uploaded within the b
   expect(r.reusedCapacities).toEqual([1, 3]);
   expect(r.changedByReuse).toBeGreaterThan(0);
   expect(r.reuseVsFresh).toBe(0);
+  expect(r.movedPixels).toBeGreaterThan(0);
+  expect(r.replacedVsMoved).toBe(0);
 }, 180_000);
 
 // A grass page holds 1024 blades at least (36 KiB): two fit beside the world's uploads.
