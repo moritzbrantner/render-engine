@@ -8,6 +8,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { PerspectiveCamera } from 'three';
+import { resolveTile, tileParts } from './dist/grass-place.js';
 import { GrassField, GrassSpecies, GrassView, grassDistanceDensity, grassGroundColor, grassSupport, hash3, placeGrass } from './dist/index.js';
 
 const root = resolve(import.meta.dir, '../..');
@@ -223,6 +224,52 @@ for (const workers of [0, 2]) {
     expect(field.work.cached).toBe(0);
     expect(field.children.length).toBe(0);
     field.dispose();
+  });
+}
+
+test('culling regions cover irregular grass and scatter grids once with conservative shared edges', () => {
+  for (const cells of [1, 3, 17, 64]) {
+    const samples = cells + 1;
+    const heights = new Float32Array(samples ** 2);
+    const coverage = new Uint8Array(4 * samples ** 2);
+    const scatter = coverage.slice();
+    const center = Math.floor(cells / 2);
+    const index = center * samples + center;
+    heights[index] = 7;
+    coverage[4 * index] = 200;
+    scatter[4 * index + 2] = 180;
+    const parts = tileParts(resolveTile({ origin: [-32, -32], samples, size: cells * 8, heights, coverage, scatter }));
+    expect(parts.length).toBeLessThanOrEqual(64);
+    const visits = new Uint8Array(cells ** 2);
+    for (const { min, max, hi, maxCoverage, maxScatter } of parts) {
+      const [x0, z0, x1, z1] = [...min, ...max].map(v => (v + 32) / 8);
+      expect(x1 > x0 && z1 > z0).toBe(true);
+      for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) visits[z * cells + x]++;
+      const includes = x0 <= center && center <= x1 && z0 <= center && center <= z1;
+      expect([hi, maxCoverage[0], maxScatter[2]]).toEqual(includes ? [7, 200, 180] : [0, 0, 0]);
+    }
+    expect(visits.every(n => n === 1)).toBe(true);
+  }
+});
+
+for (const workers of [0, 2]) {
+  test(`large tiles cull before drawing without losing blade roots (${workers} workers)`, async () => {
+    const tile = { ...fixture.tile, origin: [-32, 0], size: 64 };
+    const view = { ...fixture.view, distance: 80, near: 9, lodDistance: 12, maxBlades: 1e9 };
+    const eye = [0, 4, -16];
+    const field = new GrassField({ species: fixture.species, view, budgetMs: Infinity, workers });
+    field.addTile(tile);
+    await settle(field, camera(eye, [0, 0, 32]));
+    const reference = placeGrass(tile, fixture.species, view, eye);
+    const roots = drawn(field, eye, view);
+    const missing = reference.filter(b => !roots.has(`${b.species},${Math.fround(b.root[0])},${Math.fround(b.root[2])}`));
+    const submitted = field.work.blades.near + field.work.blades.far;
+    console.log({ workers, submitted, kept: roots.size, reference: reference.length, missing: missing.length });
+    field.dispose();
+    expect(reference.length).toBeGreaterThan(1000);
+    expect(missing.length).toBeLessThan(reference.length * 0.003);
+    expect(roots.size).toBeLessThanOrEqual(reference.length * 1.003);
+    expect(submitted).toBeLessThan(reference.length * 1.75);
   });
 }
 
