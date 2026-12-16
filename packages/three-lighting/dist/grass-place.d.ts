@@ -240,8 +240,10 @@ export declare function groundAt(t: ResolvedTile, px: number, pz: number, out: F
 /** A grass species' coverage (channel `species`) at (px, pz) of a tile (`GrassTile::coverage_at`). */
 export declare function coverageAt(t: ResolvedTile, px: number, pz: number, species: number): number;
 /**
- * The tile in up to 4 × 4 squares of whole lattice cells, partitioning it exactly, in f32 like
- * render-engine's `GrassTile::parts`: `{ min, max, lo, hi, maxCoverage, maxScatter }`.
+ * Cull and choose density and blade LOD on roughly 8 m regions. A large region submits
+ * the density of its nearest corner even for blades far outside the view. Bound the
+ * worker queue and draw count to 8 × 8 regions per tile. Main and worker use the same
+ * whole-cell cuts, including on grids that do not divide evenly.
  */
 export declare function tileParts(t: ResolvedTile): TilePart[];
 /** A species as the placement and the shader read it, clamped like render-engine's uniform. */
