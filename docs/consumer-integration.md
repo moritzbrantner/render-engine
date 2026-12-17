@@ -708,8 +708,12 @@ entities are extracted again. Each viewport keeps a copy of the world's retained
 in `prepare`, derives rows for instances added, changed or removed since its last `prepare`
 (`set_instance` with an unchanged value is no change), plus those whose mesh or material was
 edited. The viewport uploads listed rows together. Adjacent dirty retained rows share that write,
-bridging up to 16 clean rows. More distant edits upload separately. `work().instance_uploads`
-counts those queue calls and `work().upload_bytes` includes the clean rows they span.
+bridging up to 16 clean rows. More distant edits keep separate destination ranges.
+`work().instance_uploads` counts those ranges and `work().upload_bytes` includes the clean
+rows they span. On browser WebGPU, when dirty and listed rows total at least 8 KiB before
+merging, one temporary mapped buffer supplies all ranges with ordered GPU copies (#586).
+This trades one allocation (included in `work().allocations`) and a submission for fewer
+blocking browser writes. Small updates and native rendering keep direct queue writes.
 An added, removed or changed instance joins or leaves its grid cell, draw or list by
 itself (`work().regrouped`), so nothing is re-sorted whole however many instances the game adds
 and removes a frame; blended ones are ordered by depth and skinned ones posed from their skin

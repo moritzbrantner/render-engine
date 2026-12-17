@@ -301,7 +301,7 @@ pub struct PrepareWork {
     /// added, changed or removed since this viewport's last `prepare` (all of them after the
     /// buffer grows or the viewport is given another world) and skinned ones, posed each frame.
     pub instance_writes: u32,
-    /// Queue writes to the instance buffer. Nearby retained and listed rows share a write.
+    /// Destination runs written to the instance buffer (direct or staged). Nearby retained and listed rows share a write.
     pub instance_uploads: u32,
     /// Views culled: the camera plus every sun cascade, spot map and point-light cube face.
     pub views: u32,
@@ -370,7 +370,7 @@ pub struct PrepareWork {
     /// counted.
     pub upload_bytes: u64,
     /// GPU buffers and textures created: grown per-frame buffers, resized shadow-map arrays,
-    /// uploaded environment maps and the sky's targets. Zero once the frame's shape is steady.
+    /// uploaded environment maps, the sky's targets and temporary browser instance transfers.
     pub allocations: u32,
     /// Light against cluster-box tests of [`LightAssignment::Clustered`]; zero without it.
     pub light_cluster_tests: u64,
