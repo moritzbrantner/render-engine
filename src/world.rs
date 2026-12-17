@@ -1331,7 +1331,7 @@ impl World {
             gpu_mut!(self).cut_tables.remove(&table.rows);
         }
         slot.index_count = slot.pool_indices;
-        streams.write(&self.mesh_pool, &gpu!(self).queue, slot.at, mesh);
+        streams.write(&self.mesh_pool, gpu!(self), slot.at, mesh);
         slot.has_tangents = !mesh.tangents.is_empty();
         slot.aabb = Aabb::from_points(&mesh.positions);
         slot.joint_bounds = joint_bounds(mesh);
@@ -1366,7 +1366,8 @@ impl World {
             positions.len(),
             normals.len()
         );
-        self.mesh_pool.write_vertices(
+        self.mesh_pool.write(
+            &gpu!(self).device,
             &gpu!(self).queue,
             slot.at,
             VertexBytes {
@@ -1374,6 +1375,7 @@ impl World {
                 normals: Some(bytemuck::cast_slice(normals)),
                 ..VertexBytes::default()
             },
+            &[],
         );
         slot.aabb = Aabb::from_points(positions);
         self.work.mesh_rewrites += 1;
@@ -1394,7 +1396,7 @@ impl World {
             VertexKind::of(skinned, false, uv1, mask1),
             false,
         );
-        streams.write(&self.mesh_pool, &gpu!(self).queue, at, mesh);
+        streams.write(&self.mesh_pool, gpu!(self), at, mesh);
         GpuMesh {
             at,
             skinned,
@@ -1432,7 +1434,8 @@ impl World {
             VertexKind::Compact,
             index16,
         );
-        self.mesh_pool.write_vertices(
+        self.work.upload_bytes += self.mesh_pool.write(
+            &gpu!(self).device,
             &gpu!(self).queue,
             at,
             VertexBytes {
@@ -1440,10 +1443,8 @@ impl World {
                 normals: Some(bytemuck::cast_slice(&encoded.normal_color)),
                 ..VertexBytes::default()
             },
+            &mesh.indices,
         );
-        self.work.upload_bytes +=
-            self.mesh_pool
-                .write_indices(&gpu!(self).queue, at, &mesh.indices);
         Ok(GpuMesh {
             at,
             skinned: false,
@@ -2930,9 +2931,10 @@ struct Streams {
 
 impl Streams {
     /// Writes `mesh` with these streams where it is placed.
-    fn write(&self, pool: &MeshPool, queue: &wgpu::Queue, at: Placement, mesh: &MeshData) {
-        pool.write_vertices(
-            queue,
+    fn write(&self, pool: &MeshPool, gpu: &WorldGpu, at: Placement, mesh: &MeshData) {
+        pool.write(
+            &gpu.device,
+            &gpu.queue,
             at,
             VertexBytes {
                 positions: Some(bytemuck::cast_slice(&mesh.positions)),
@@ -2942,8 +2944,8 @@ impl Streams {
                 uv1: Some(bytemuck::cast_slice(&mesh.uvs_1)),
                 mask1: Some(bytemuck::cast_slice(&mesh.surface_mask_1)),
             },
+            &mesh.indices,
         );
-        pool.write_indices(queue, at, &mesh.indices);
     }
 
     /// Bytes a full upload of `mesh` with these streams writes.

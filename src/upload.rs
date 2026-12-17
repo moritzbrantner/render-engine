@@ -3,6 +3,66 @@
 //! fails `mappedAtCreation` after many small allocations (#116), so every buffer the engine
 //! fills from consumer or load-time data goes through [`buffer`].
 
+/// Pack disjoint edits into one mapped-at-creation transfer. On browser WebGPU
+/// even one large queue.writeBuffer can block on IPC (#586). Keep the original
+/// destination ranges, including any clean gaps too wide to bridge.
+#[must_use = "finish the batch before drawing"]
+pub(crate) struct BufferWrites<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    stage: bool,
+    bytes: Vec<u8>,
+    copies: Vec<(&'a wgpu::Buffer, u64, u64)>,
+}
+
+impl<'a> BufferWrites<'a> {
+    /// Estimate before merging nearby edits. A mesh's streams can collectively
+    /// exceed the limit for one staging buffer, even if each slab fits.
+    pub(crate) fn new(device: &'a wgpu::Device, queue: &'a wgpu::Queue, bytes: usize) -> Self {
+        let stage = cfg!(target_arch = "wasm32")
+            && bytes >= 8192
+            && bytes as u64 <= device.limits().max_buffer_size;
+        Self {
+            device,
+            queue,
+            stage,
+            bytes: Vec::new(),
+            copies: Vec::new(),
+        }
+    }
+
+    pub(crate) fn write(&mut self, target: &'a wgpu::Buffer, offset: u64, bytes: &[u8]) {
+        if self.stage {
+            self.bytes.extend_from_slice(bytes);
+            self.copies.push((target, offset, bytes.len() as u64));
+        } else {
+            self.queue.write_buffer(target, offset, bytes);
+        }
+    }
+
+    /// Whether this submission allocated a temporary buffer.
+    pub(crate) fn finish(self) -> bool {
+        if self.bytes.is_empty() {
+            return false;
+        }
+        let device = self.device;
+        use wgpu::util::DeviceExt;
+        let staging = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("staged buffer writes"),
+            contents: &self.bytes,
+            usage: wgpu::BufferUsages::COPY_SRC,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut source = 0;
+        for (target, destination, size) in self.copies {
+            encoder.copy_buffer_to_buffer(&staging, source, target, destination, size);
+            source += size;
+        }
+        self.queue.submit([encoder.finish()]);
+        true
+    }
+}
+
 /// Creates an unmapped destination buffer and transfers its initial contents through the queue.
 /// The size is padded to `COPY_BUFFER_ALIGNMENT` (the padding is zero), so any byte slice works
 /// with `write_buffer`.
@@ -192,4 +252,50 @@ mod tests {
         assert_eq!(super::padded(5952), 5952);
         assert_eq!(super::padded(5953), 5956);
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn staged_buffer_runs_preserve_gaps_and_transfer_order() {
+    use wgpu::util::DeviceExt;
+    let gpu = crate::headless::Headless::new().unwrap();
+    let target = gpu
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("instance transfer readback"),
+            contents: &[9; 256],
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        });
+    let other = gpu
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("second stream"),
+            contents: &[7; 32],
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        });
+    let staged = || BufferWrites {
+        stage: true,
+        ..BufferWrites::new(&gpu.device, &gpu.queue, 0)
+    };
+    let mut batch = staged();
+    batch.write(&target, 0, &[1; 16]);
+    batch.write(&other, 16, &[8; 16]);
+    batch.write(&target, 128, &[2; 32]);
+    batch.write(&target, 240, &[3; 16]);
+    assert!(batch.finish());
+    assert_eq!(
+        gpu.read(other.slice(..)).unwrap(),
+        [[7; 16], [8; 16]].concat()
+    );
+    let mut expected = [9; 256];
+    expected[..16].fill(1);
+    expected[128..160].fill(2);
+    expected[240..].fill(3);
+    assert_eq!(gpu.read(target.slice(..)).unwrap(), expected);
+
+    let mut next = staged();
+    next.write(&target, 128, &[4; 16]);
+    assert!(next.finish());
+    expected[128..144].fill(4);
+    assert_eq!(gpu.read(target.slice(..)).unwrap(), expected);
 }

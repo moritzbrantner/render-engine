@@ -714,6 +714,11 @@ rows they span. On browser WebGPU, when dirty and listed rows total at least 8 K
 merging, one temporary mapped buffer supplies all ranges with ordered GPU copies (#586).
 This trades one allocation (included in `work().allocations`) and a submission for fewer
 blocking browser writes. Small updates and native rendering keep direct queue writes.
+Mesh uploads use the same threshold per mesh (#588). One transfer supplies its vertex
+streams and padded indices across buffers. A pose update writes only positions and normals,
+leaving the topology intact. Mesh batches estimated above the device's single-buffer
+limit keep direct writes.
+
 An added, removed or changed instance joins or leaves its grid cell, draw or list by
 itself (`work().regrouped`), so nothing is re-sorted whole however many instances the game adds
 and removes a frame; blended ones are ordered by depth and skinned ones posed from their skin
