@@ -448,8 +448,16 @@ impl MeshPool {
         [shared[0], shared[1], live - shared.iter().sum::<usize>()]
     }
 
-    /// Writes vertex data from vertex `at.base_vertex` on.
-    pub fn write_vertices(&self, queue: &wgpu::Queue, at: Placement, bytes: VertexBytes<'_>) {
+    /// One upload for the populated streams. Empty indices leave the topology
+    /// unchanged for a pose update. Returns the actual padded index byte count.
+    pub fn write(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        at: Placement,
+        bytes: VertexBytes<'_>,
+        indices: &[u32],
+    ) -> u64 {
         let VertexBytes {
             positions,
             normals,
@@ -461,28 +469,31 @@ impl MeshPool {
         let slab = self.slab(at.slab);
         let base = u64::from(at.base_vertex);
         let [position, normal, surface_stride] = slab.kind.strides();
-        for (buffer, stride, bytes) in [
+        let streams = [
             (Some(&slab.positions), position, positions),
             (Some(&slab.normals), normal, normals),
             (Some(&slab.surface), surface_stride, surface),
             (slab.skin.as_ref(), SKIN, skin),
             (slab.uv1.as_ref(), UV1, uv1),
             (slab.mask1.as_ref(), MASK1, mask1),
-        ] {
+        ];
+        let size = streams
+            .iter()
+            .filter_map(|(_, _, bytes)| *bytes)
+            .map(<[u8]>::len)
+            .sum::<usize>()
+            + size_of_val(indices);
+        let mut batch = crate::upload::BufferWrites::new(device, queue, size);
+        for (buffer, stride, bytes) in streams {
             if let (Some(buffer), Some(bytes)) = (buffer, bytes)
                 && !bytes.is_empty()
             {
-                queue.write_buffer(buffer, base * stride, bytes);
+                batch.write(buffer, base * stride, bytes);
             }
         }
-    }
-
-    pub fn write_indices(&self, queue: &wgpu::Queue, at: Placement, indices: &[u32]) -> u64 {
-        if indices.is_empty() {
-            return 0;
-        }
-        let slab = self.slab(at.slab);
-        if slab.index_format == wgpu::IndexFormat::Uint16 {
+        let index_bytes = if indices.is_empty() {
+            0
+        } else if slab.index_format == wgpu::IndexFormat::Uint16 {
             // Padded to an even count, as `place` reserved.
             let mut narrow: Vec<u16> = indices
                 .iter()
@@ -491,24 +502,26 @@ impl MeshPool {
             if narrow.len() % 2 == 1 {
                 narrow.push(0);
             }
-            queue.write_buffer(
+            batch.write(
                 &slab.indices,
                 u64::from(at.first_index) * INDEX16,
                 bytemuck::cast_slice(&narrow),
             );
             std::mem::size_of_val(narrow.as_slice()) as u64
         } else {
-            queue.write_buffer(
+            batch.write(
                 &slab.indices,
                 u64::from(at.first_index) * INDEX,
                 bytemuck::cast_slice(indices),
             );
-            std::mem::size_of_val(indices) as u64
-        }
+            size_of_val(indices) as u64
+        };
+        batch.finish();
+        index_bytes
     }
 }
 
-/// A mesh's bytes per vertex stream for [`MeshPool::write_vertices`]; `None` leaves a stream as it
+/// A mesh's bytes per vertex stream for [`MeshPool::write`]; `None` leaves a stream as it
 /// is.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct VertexBytes<'a> {
