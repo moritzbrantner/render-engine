@@ -118,6 +118,38 @@ pub(super) struct RetainedInstances {
     all_dirty: bool,
 }
 
+/// Pack disjoint edits into one mapped-at-creation transfer. On browser WebGPU
+/// even one large queue.writeBuffer can block on IPC (#586). Keep the original
+/// destination ranges, including any clean gaps too wide to bridge.
+#[derive(Default)]
+struct InstanceTransfer {
+    bytes: Vec<u8>,
+    copies: Vec<(u64, u64)>,
+}
+
+impl InstanceTransfer {
+    fn push(&mut self, offset: u64, bytes: &[u8]) {
+        self.bytes.extend_from_slice(bytes);
+        self.copies.push((offset, bytes.len() as u64));
+    }
+
+    fn submit(&self, device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::Buffer) {
+        use wgpu::util::DeviceExt;
+        let staging = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("instance edits"),
+            contents: &self.bytes,
+            usage: wgpu::BufferUsages::COPY_SRC,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut source = 0;
+        for &(destination, size) in &self.copies {
+            encoder.copy_buffer_to_buffer(&staging, source, target, destination, size);
+            source += size;
+        }
+        queue.submit([encoder.finish()]);
+    }
+}
+
 impl RetainedInstances {
     /// Rows of the instance buffer the retained instances take: one per world slot.
     pub(super) fn rows(&self) -> u32 {
@@ -407,16 +439,23 @@ impl RetainedInstances {
         buffer: &Growable,
         replaced: bool,
         listed: &[InstanceData],
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
         work: &mut PrepareWork,
     ) -> u32 {
+        // A handful of edits costs less as direct writes. Only stage substantial
+        // changes, keeping native frames and static views allocation-free.
+        let stage = cfg!(target_arch = "wasm32")
+            && (self.dirty.len() + listed.len()) * size_of::<InstanceData>() >= 8192;
+        let mut transfer = InstanceTransfer::default();
         let mut write = |start: usize, rows: &[InstanceData]| {
             let bytes: &[u8] = bytemuck::cast_slice(rows);
-            queue.write_buffer(
-                &buffer.buffer,
-                (start * size_of::<InstanceData>()) as u64,
-                bytes,
-            );
+            let offset = (start * size_of::<InstanceData>()) as u64;
+            if stage {
+                transfer.push(offset, bytes);
+            } else {
+                queue.write_buffer(&buffer.buffer, offset, bytes);
+            }
             work.upload_bytes += bytes.len() as u64;
             work.instance_uploads += 1;
         };
@@ -445,17 +484,24 @@ impl RetainedInstances {
         };
         self.dirty.clear();
 
-        if let Some(run) = last {
-            if !listed.is_empty() && retained_len - run.end <= MERGE_GAP {
-                self.data.extend_from_slice(listed);
-                write(run.start, &self.data[run.start..]);
-                self.data.truncate(retained_len);
-                return written as u32;
+        if let Some(run) = last
+            .as_ref()
+            .filter(|run| !listed.is_empty() && retained_len - run.end <= MERGE_GAP)
+        {
+            self.data.extend_from_slice(listed);
+            write(run.start, &self.data[run.start..]);
+            self.data.truncate(retained_len);
+        } else {
+            if let Some(run) = last {
+                write(run.start, &self.data[run]);
             }
-            write(run.start, &self.data[run]);
+            if !listed.is_empty() {
+                write(retained_len, listed);
+            }
         }
-        if !listed.is_empty() {
-            write(retained_len, listed);
+        if !transfer.bytes.is_empty() {
+            transfer.submit(device, queue, &buffer.buffer);
+            work.allocations += 1;
         }
         written as u32
     }
@@ -479,4 +525,34 @@ impl RetainedInstances {
             + self.water.capacity() * size_of::<u32>()
             + self.dirty.capacity() * size_of::<u32>()) as u64
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn staged_instance_runs_preserve_gaps_and_transfer_order() {
+    use wgpu::util::DeviceExt;
+    let gpu = crate::headless::Headless::new().unwrap();
+    let target = gpu
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("instance transfer readback"),
+            contents: &[9; 256],
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        });
+    let mut batch = InstanceTransfer::default();
+    batch.push(0, &[1; 16]);
+    batch.push(128, &[2; 32]);
+    batch.push(240, &[3; 16]);
+    batch.submit(&gpu.device, &gpu.queue, &target);
+    let mut expected = [9; 256];
+    expected[..16].fill(1);
+    expected[128..160].fill(2);
+    expected[240..].fill(3);
+    assert_eq!(gpu.read(target.slice(..)).unwrap(), expected);
+
+    let mut next = InstanceTransfer::default();
+    next.push(128, &[4; 16]);
+    next.submit(&gpu.device, &gpu.queue, &target);
+    expected[128..144].fill(4);
+    assert_eq!(gpu.read(target.slice(..)).unwrap(), expected);
 }

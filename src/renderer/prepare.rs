@@ -1404,6 +1404,7 @@ fn write_instances(
         &viewport.instance_buffer,
         replaced,
         listed_data,
+        device,
         queue,
         work,
     );
