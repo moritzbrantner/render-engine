@@ -38,6 +38,7 @@ fn tile() -> GrassTile {
         samples,
         heights,
         coverage: vec![[255, 0, 0, 0]; (samples * samples) as usize],
+        coverage_1: Vec::new(),
         scatter: Vec::new(),
         split: TileSplit::AntiDiagonal,
     }

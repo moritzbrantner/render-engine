@@ -308,6 +308,8 @@ export const GrassSpecies = Object.freeze({
     stiffness: 2.5,
     edgeNoise: 0.15,
     broadBlades: 0,
+    recovery: 2,
+    trailTint: Object.freeze([1.2, 1.18, 1]),
   }),
 }) as Readonly<{
   MEADOW: Readonly<GrassSpeciesParams>;

@@ -13,7 +13,7 @@ struct GrassTrampleView {
     // is not read, every blade stands as without interactors).
     window: vec4<f32>,
     // Per species: the trail's tint (rgb) and the recovery (s).
-    species: array<vec4<f32>, 4>,
+    species: array<vec4<f32>, 8>,
 }
 
 @group(3) @binding(3) var<uniform> grass_trample_view: GrassTrampleView;

@@ -250,6 +250,8 @@ impl GrassSpecies {
         stiffness: 2.5,
         edge_noise: 0.15,
         broad_blades: 0.0,
+        recovery: 2.0,
+        trail_tint: Vec3::new(1.2, 1.18, 1.0),
     };
 
     /// The colour the ground under dense grass of this species should have, so that the grass

@@ -336,7 +336,7 @@ uniform float grassThin;
 #ifdef GRASS_TRAMPLE
 uniform highp sampler2D grassTrampleMap;
 uniform vec4 grassTrampleWindow;
-uniform vec4 grassTrampleSpecies[4];
+uniform vec4 grassTrampleSpecies[${MAX_GRASS_SPECIES}];
 #endif
 out vec3 vRadiance;
 #ifdef GRASS_TAA
