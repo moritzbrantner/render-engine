@@ -92,6 +92,7 @@ fn terrain_sampling_uses_the_same_cell_for_height_normal_and_ecology() {
             [0, 0, 255, 0],
             [0, 0, 0, 255],
         ],
+        coverage_1: Vec::new(),
         scatter: vec![
             [0, 0, 0, 255],
             [0, 0, 255, 0],
@@ -102,8 +103,19 @@ fn terrain_sampling_uses_the_same_cell_for_height_normal_and_ecology() {
     };
     let p = tile.origin + Vec2::new(0.5, 1.0);
     // Fraction (1/4, 1/2), weights in row-major corner order.
-    assert_eq!(tile.coverage_at(p), Vec4::new(0.375, 0.125, 0.375, 0.125));
+    let none = [0.0; 4];
+    assert_eq!(
+        tile.coverage_at(p),
+        [[0.375, 0.125, 0.375, 0.125], none].concat()[..]
+    );
     assert_eq!(tile.scatter_at(p), Vec4::new(0.125, 0.375, 0.125, 0.375));
+    // Species 4 to 7 (#591) interpolate their own set the same way.
+    tile.coverage_1 = tile.scatter.clone();
+    assert_eq!(
+        tile.coverage_at(p),
+        [[0.375, 0.125, 0.375, 0.125], [0.125, 0.375, 0.125, 0.375]].concat()[..]
+    );
+    tile.coverage_1.clear();
     let normal = Vec3::new(-1.5, 1.0, -2.25).normalize();
     assert!(tile.normal_at(p).abs_diff_eq(normal, 1e-6));
     assert_eq!(tile.height_at(p), 3.0);
@@ -111,7 +123,10 @@ fn terrain_sampling_uses_the_same_cell_for_height_normal_and_ecology() {
     assert_eq!(tile.height_at(p), 2.5);
     assert!(tile.normal_at(p).abs_diff_eq(normal, 1e-6));
     let beyond = tile.origin + Vec2::new(3.0, -1.0);
-    assert_eq!(tile.coverage_at(beyond), Vec4::Y);
+    assert_eq!(
+        tile.coverage_at(beyond),
+        [[0.0, 1.0, 0.0, 0.0], none].concat()[..]
+    );
     assert_eq!(tile.scatter_at(beyond), Vec4::Z);
     tile.scatter.clear();
     assert_eq!(tile.scatter_at(p), Vec4::ZERO);

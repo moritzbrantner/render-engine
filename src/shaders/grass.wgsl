@@ -27,7 +27,8 @@ struct GrassSpeciesIn {
 }
 
 @group(2) @binding(0) var<storage, read> grass_blades: array<GrassBladeIn>;
-@group(2) @binding(1) var<uniform> grass_species: array<GrassSpeciesIn, 4>;
+// `grass::MAX_GRASS_SPECIES` rows (#591).
+@group(2) @binding(1) var<uniform> grass_species: array<GrassSpeciesIn, 8>;
 // `GrassView`: near, distance, density, lod distance.
 @group(2) @binding(2) var<uniform> grass_view: vec4<f32>;
 // The placement's draw arguments: words 10 and 11 count the near and far blades.
@@ -162,7 +163,8 @@ fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
     let b = grass_blades[blade_index];
     let size = unpack2x16float(b.size);
     var h = size.x;
-    var w = size.y;
+    // The width's sign bit is the species' third (#591).
+    var w = abs(size.y);
     // The facing's angle and the canopy the blade stands in (#341, `canopy_word`): the share of
     // blades the ground keeps there, its clump's top and how far out in the clump it stands.
     let turn = f32(b.facing & 0xffffu) / 65536.0 * 6.283185307179586;
@@ -174,7 +176,7 @@ fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
     let ground = vec3(gxz.x, sqrt(max(1.0 - dot(gxz, gxz), 0.0)), gxz.y);
     let tilt = unpack2x16float(b.tilt);
     let traits = b.traits;
-    let species = traits & 3u;
+    let species = (traits & 3u) | ((b.size >> 31u) << 2u);
     let tone = f32((traits >> 2u) & 127u) / 127.0;
     let blade_value = f32((traits >> 9u) & 127u) / 127.0;
     let dryness = f32((traits >> 16u) & 63u) / 63.0;

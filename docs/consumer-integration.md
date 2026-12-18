@@ -2719,8 +2719,10 @@ glTF `_WIND` attribute carries branch and leaf weights, #312: read it into `Mesh
 ## Procedural grass (#298)
 
 Grass is not instances: the engine generates its blades every frame on the GPU from the ground
-the consumer describes. Give the world up to four species and square tiles of heights and a
-coverage per species (worldgen's `GrassSpeciesCoverage`, UNORM8 like asset-tooling's masks); draw
+the consumer describes. Give the world up to eight species (`MAX_GRASS_SPECIES`, #591) and square
+tiles of heights and a coverage per species (worldgen's `GrassSpeciesCoverage`, UNORM8 like
+asset-tooling's masks): species 0 to 3 in `coverage`, 4 to 7 in `coverage_1`, which a tile
+carries only where one of them grows (empty otherwise, costing nothing); draw
 the terrain yourself and name the diagonal its lattice cells are split along
 (`TileSplit::MainDiagonal` from (x, z) to (x + 1, z + 1), `AntiDiagonal` from (x + 1, z) to
 (x, z + 1), #308) so the roots sit on it, and colour it under dense grass with
@@ -2736,7 +2738,8 @@ let tile = world.add_grass_tile(&GrassTile {
     size: 32.0,                 // m, half-open: [origin, origin + size)
     samples: 33,                // per side; tiles may differ (each chunk LOD its own, #308)
     heights,                    // 33² world y (m), rows along +z
-    coverage,                   // 33² × [u8; 4], one channel per species
+    coverage,                   // 33² × [u8; 4], one channel per species 0 to 3
+    coverage_1: Vec::new(),     // 33² × [u8; 4] for species 4 to 7 (#591), or empty
     scatter: Vec::new(),        // 33² × [u8; 4] scatter channels (#368), or empty
     split: TileSplit::MainDiagonal, // the terrain mesh's own
 });
@@ -2755,6 +2758,12 @@ everywhere, an even, thinner sward; 1 grows whole clumps at full density with ba
 between (#340), which shows the terrain under them, so colour it to suit; values between mix the
 two. Ground at full or no coverage looks the same either way. three-lighting's species take the
 same fields (`clumping`, `coverClumping`).
+
+Tended ground (gardens, parks) takes `GrassSpecies::LAWN` (#591): a mown lawn, 4–8 cm, even and
+dense, thinning evenly (`cover_clumping` 0), a fresh uniform green, stiff in the wind. It is a
+species like the others, so give it a slot (the fifth when the first four are taken) and its
+coverage where the lawn is; colour the ground under it with its `ground_color()` too.
+three-lighting's tiles take the second set as `coverage1`.
 
 `GrassView::max_blades` sizes the viewport's two blade lists (near and far, 32 bytes a blade). A
 view that would place more thins that list evenly (#365), as a lower `density` would, with fewer

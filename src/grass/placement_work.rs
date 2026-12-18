@@ -57,6 +57,7 @@ fn native_placement_work() {
             samples,
             heights: (0..n).map(|i| (i % 7) as f32 * 0.1).collect(),
             coverage: vec![[255; 4]; n],
+            coverage_1: Vec::new(),
             scatter: vec![[255; 4]; n],
             split: TileSplit::AntiDiagonal,
         };

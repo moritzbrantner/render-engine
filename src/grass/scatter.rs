@@ -82,7 +82,7 @@ pub struct ScatterSpecies {
     /// How strongly coverage picks drifts rather than single plants, 0 to 1: twice it of the
     /// share goes by drifts (whole drifts from ½), the rest by single plants.
     pub drifting: f32,
-    /// The grass species (0 to 3) whose lush clumps it gathers in, if any: more plants in that
+    /// The grass species (0 to 7) whose lush clumps it gathers in, if any: more plants in that
     /// grass's taller clumps, fewer in its short ones, none where it does not grow.
     pub grass: Option<u32>,
     /// How strongly it follows [`grass`](Self::grass), 0 (not at all) to 1.
@@ -245,7 +245,7 @@ fn voronoi(q: Vec2, salt: u32) -> (f32, IVec2, Vec2) {
 /// blades' placement has them) times twice a smooth step of its clump's height trait (#341), so
 /// its short clumps hold nothing and its tall ones twice the mean.
 fn lushness(at: &super::TileCell<'_>, gs: &GrassSpecies, g: u32, p: Vec2) -> f32 {
-    let cov = at.bilinear(&at.tile.coverage)[g as usize];
+    let cov = at.coverage(g);
     if cov <= 0.0 {
         return 0.0;
     }
@@ -609,6 +609,7 @@ mod tests {
             samples,
             heights,
             coverage,
+            coverage_1: Vec::new(),
             scatter,
             split: TileSplit::MainDiagonal,
         }

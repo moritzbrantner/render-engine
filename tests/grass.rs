@@ -63,6 +63,7 @@ fn tile(origin: Vec2, split: TileSplit, twist: f32) -> GrassTile {
         samples,
         heights,
         coverage,
+        coverage_1: Vec::new(),
         scatter: Vec::new(),
         split,
     }
@@ -153,7 +154,7 @@ fn the_gpu_keeps_the_blades_the_reference_keeps() {
     ];
     for (view, eye, t) in cases {
         let id = world.add_grass_tile(&t);
-        check(&gpu, &mut viewport, &world, view, eye, &[&t]);
+        check(&gpu, &mut viewport, &world, view, eye, &[&t], &SPECIES);
         world.remove_grass_tile(id);
     }
     // Tiles of different samples in one world (#308), one in the words a removed one freed:
@@ -178,7 +179,15 @@ fn the_gpu_keeps_the_blades_the_reference_keeps() {
         max_blades: 2_000_000,
         ..full
     };
-    check(&gpu, &mut viewport, &world, both, wide, &[&left, &right]);
+    check(
+        &gpu,
+        &mut viewport,
+        &world,
+        both,
+        wide,
+        &[&left, &right],
+        &SPECIES,
+    );
 }
 
 /// `tile` sampled at `samples` per side over the same square.
@@ -189,24 +198,31 @@ fn resample(t: &GrassTile, samples: u32) -> GrassTile {
         .flat_map(|r| (0..samples).map(move |c| (c, r)))
         .map(|(c, r)| at(c, r))
         .collect();
+    // A set of four species' coverage (from species `first`) at every point.
+    let set = |first: usize| -> Vec<[u8; 4]> {
+        points
+            .iter()
+            .map(|&p| {
+                let c = t.coverage_at(p);
+                std::array::from_fn(|s| (c[first + s] * 255.0).round() as u8)
+            })
+            .collect()
+    };
     GrassTile {
         samples,
         heights: points.iter().map(|&p| t.height_at(p)).collect(),
-        coverage: points
-            .iter()
-            .map(|&p| {
-                (t.coverage_at(p) * 255.0)
-                    .round()
-                    .to_array()
-                    .map(|v| v as u8)
-            })
-            .collect(),
+        coverage: set(0),
+        coverage_1: if t.coverage_1.is_empty() {
+            Vec::new()
+        } else {
+            set(4)
+        },
         ..t.clone()
     }
 }
 
-/// Renders `world` (holding `tiles` in view) from `eye` and checks the GPU kept the blades the
-/// reference keeps.
+/// Renders `world` (holding `tiles` in view, growing `species`) from `eye` and checks the GPU
+/// kept the blades the reference keeps.
 fn check(
     gpu: &Headless,
     viewport: &mut Viewport,
@@ -214,6 +230,7 @@ fn check(
     view: GrassView,
     eye: Vec3,
     tiles: &[&GrassTile],
+    species: &[GrassSpecies],
 ) {
     {
         viewport.set_grass(Some(view));
@@ -221,7 +238,7 @@ fn check(
             .unwrap();
         let reference: Vec<Blade> = tiles
             .iter()
-            .flat_map(|t| place(t, &SPECIES, &view, eye))
+            .flat_map(|t| place(t, species, &view, eye))
             .collect();
         let blades = pollster::block_on(gpu.renderer().read_grass_blades(viewport)).unwrap();
         let work = viewport.grass_work();
@@ -591,6 +608,89 @@ fn grass_draws_and_moves_with_the_wind_under_both_light_assignments() {
     }
 }
 
+/// More than four species (#591): species 4 to 7 grow from the tiles' second coverage set, the
+/// GPU keeps the reference's blades of every species, and each draws in its own colours (the
+/// species' third bit survives the placement: species 5 is not drawn as species 1).
+#[test]
+fn more_than_four_species_place_and_draw_on_the_gpu() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let colored = |c: Vec3| GrassSpecies {
+        density: 400.0,
+        root_color: c * 0.5,
+        tip_color: c,
+        dry_color: c,
+        dryness: 0.0,
+        variation: 0.0,
+        ..GrassSpecies::SHORT
+    };
+    let (green, red) = (Vec3::new(0.02, 0.5, 0.02), Vec3::new(0.5, 0.02, 0.02));
+    let species = [
+        GrassSpecies::MEADOW,
+        colored(green),
+        GrassSpecies::TALL_DRY,
+        GrassSpecies::SHORT,
+        GrassSpecies {
+            density: 300.0,
+            ..GrassSpecies::LAWN
+        },
+        colored(red),
+        GrassSpecies::SHORT,
+        GrassSpecies::MEADOW,
+    ];
+    world.set_grass_species(&species);
+    let origin = Vec2::new(-16.0, -16.0);
+    // The test tile's meadow and short grass, a lawn (4) cut into its west and the red species
+    // (5) in its east.
+    let mut t = tile(origin, TileSplit::MainDiagonal, 0.0);
+    let n = t.samples as usize;
+    for k in 0..n * n {
+        let x = origin.x + (k % n) as f32 * t.spacing();
+        let (lawn, east) = (x < -6.0, x > 6.0);
+        if lawn || east {
+            t.coverage[k] = [0; 4];
+        }
+        t.coverage_1
+            .push([if lawn { 255 } else { 0 }, if east { 255 } else { 0 }, 0, 0]);
+    }
+    let mut viewport = Viewport::new(gpu.renderer(), 64, 64);
+    let full = GrassView {
+        near: 200.0,
+        distance: 400.0,
+        max_blades: 1_000_000,
+        ..GrassView::HIGH
+    };
+    let above = Vec3::new(0.0, 60.0, 0.01);
+    let id = world.add_grass_tile(&t);
+    let reference = place(&t, &species, &full, above);
+    for s in [0, 1, 4, 5] {
+        assert!(reference.iter().any(|b| b.species == s), "species {s}");
+    }
+    check(&gpu, &mut viewport, &world, full, above, &[&t], &species);
+    world.remove_grass_tile(id);
+
+    // Species 5 alone, then species 1 alone, over the whole tile, from above.
+    let mut viewport = Viewport::new(gpu.renderer(), 48, 48);
+    viewport.set_grass(Some(full));
+    let s = scene(Vec3::new(0.0, 12.0, 0.01), Vec3::ZERO, 0.0);
+    let mut drawn = |coverage: [u8; 4], coverage_1: [u8; 4]| {
+        let one = GrassTile {
+            coverage: vec![coverage; n * n],
+            coverage_1: vec![coverage_1; n * n],
+            ..t.clone()
+        };
+        let id = world.add_grass_tile(&one);
+        let rgba = gpu.render(&mut viewport, &world, &s, &[]).unwrap().rgba;
+        world.remove_grass_tile(id);
+        let sum = |c: usize| rgba.chunks(4).map(|p| u64::from(p[c])).sum::<u64>();
+        (sum(0), sum(1))
+    };
+    let (r, g) = drawn([0; 4], [0, 255, 0, 0]);
+    assert!(r > 2 * g, "species 5 draws red: {r} red, {g} green");
+    let (r, g) = drawn([0, 255, 0, 0], [0; 4]);
+    assert!(g > 2 * r, "species 1 draws green: {r} red, {g} green");
+}
+
 #[test]
 fn a_world_without_grass_renders_as_before() {
     let gpu = Headless::new().expect("a wgpu adapter");
@@ -632,7 +732,56 @@ fn a_world_without_grass_renders_as_before() {
 /// `packages/three-lighting/grass.test.js` places the same blades in JavaScript.
 #[test]
 fn the_reference_fixture_matches_the_placement() {
-    use serde_json::{Value, json};
+    let (tile, species, view, eye) = fixture_scene();
+    check_fixture("place.json", &tile, &species, &view, eye);
+}
+
+/// The cross-port reference for more than four species (#591): the fixture's ground with a mown
+/// lawn (`LAWN`, species 4) cut into it and a tinted meadow (species 5) in a corner, both in
+/// the second coverage set, beside the four of the first (species 2 and 3 grow nowhere).
+#[test]
+fn the_reference_fixture_of_eight_species_matches_the_placement() {
+    let (mut tile, two, view, eye) = fixture_scene();
+    let n = tile.samples as usize;
+    let (origin, spacing) = (tile.origin, tile.spacing());
+    for k in 0..n * n {
+        let p = origin + Vec2::new((k % n) as f32, (k / n) as f32) * spacing;
+        let lawn = p.x > -4.0 && p.x < 2.0 && p.y > -6.0 && p.y < 4.0;
+        let corner = p.x < -4.0 && p.y > 4.0;
+        if lawn {
+            tile.coverage[k] = [0; 4];
+        }
+        tile.coverage_1.push([
+            if lawn { 255 } else { 0 },
+            if corner { 200 } else { 0 },
+            0,
+            0,
+        ]);
+    }
+    let species = [
+        two[0],
+        two[1],
+        GrassSpecies::TALL_DRY,
+        GrassSpecies::SHORT,
+        GrassSpecies {
+            density: 150.0,
+            ..GrassSpecies::LAWN
+        },
+        GrassSpecies {
+            density: 50.0,
+            tip_color: Vec3::new(0.3, 0.2, 0.05),
+            ..GrassSpecies::MEADOW
+        },
+    ];
+    let blades = check_fixture("place-eight.json", &tile, &species, &view, eye);
+    for s in [0, 1, 4, 5] {
+        assert!(blades.iter().any(|b| b.species == s), "species {s}");
+    }
+    assert!(blades.iter().all(|b| b.species != 2 && b.species != 3));
+}
+
+/// The fixture's tile, two thinned species, view and eye.
+fn fixture_scene() -> (GrassTile, [GrassSpecies; 2], GrassView, Vec3) {
     let (size, samples, origin) = (16.0f32, 17u32, Vec2::new(-8.0, -8.0));
     let spacing = size / (samples - 1) as f32;
     let mut heights = Vec::new();
@@ -661,6 +810,7 @@ fn the_reference_fixture_matches_the_placement() {
         samples,
         heights,
         coverage,
+        coverage_1: Vec::new(),
         scatter: Vec::new(),
         split: TileSplit::AntiDiagonal,
     };
@@ -683,18 +833,35 @@ fn the_reference_fixture_matches_the_placement() {
         ..GrassView::HIGH
     };
     let eye = Vec3::new(-13.0, 1.7, 2.0);
-    let blades = place(&tile, &species, &view, eye);
+    (tile, species, view, eye)
+}
+
+/// `grass::place`'s blades for `tile` as the committed fixture `name` (written with
+/// `GRASS_FIXTURE=write`), checked against it; the blades.
+fn check_fixture(
+    name: &str,
+    tile: &GrassTile,
+    species: &[GrassSpecies],
+    view: &GrassView,
+    eye: Vec3,
+) -> Vec<Blade> {
+    use serde_json::{Value, json};
+    let blades = place(tile, species, view, eye);
     let r = |v: f32| (f64::from(v) * 1e6).round() / 1e6;
     let rgb = |v: Vec3| [r(v.x), r(v.y), r(v.z)];
+    let mut tile_json = json!({
+        "origin": [tile.origin.x, tile.origin.y],
+        "size": tile.size,
+        "samples": tile.samples,
+        "heights": tile.heights.iter().map(|&h| r(h)).collect::<Vec<_>>(),
+        "coverage": tile.coverage.iter().flatten().collect::<Vec<_>>(),
+        "split": "antiDiagonal",
+    });
+    if !tile.coverage_1.is_empty() {
+        tile_json["coverage1"] = json!(tile.coverage_1.iter().flatten().collect::<Vec<_>>());
+    }
     let fixture = json!({
-        "tile": {
-            "origin": [tile.origin.x, tile.origin.y],
-            "size": tile.size,
-            "samples": tile.samples,
-            "heights": tile.heights.iter().map(|&h| r(h)).collect::<Vec<_>>(),
-            "coverage": tile.coverage.iter().flatten().collect::<Vec<_>>(),
-            "split": "antiDiagonal",
-        },
+        "tile": tile_json,
         "species": species.iter().map(|s| json!({
             "density": s.density, "height": [r(s.height[0]), r(s.height[1])], "width": r(s.width),
             "curvature": r(s.curvature), "lean": r(s.lean), "clumpSize": r(s.clump_size),
@@ -716,14 +883,17 @@ fn the_reference_fixture_matches_the_placement() {
             r(b.clump_edge),
         ])).collect::<Vec<_>>(),
     });
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/grass/place.json");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/grass")
+        .join(name);
     if std::env::var("GRASS_FIXTURE").as_deref() == Ok("write") {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, serde_json::to_string(&fixture).unwrap() + "\n").unwrap();
     }
     let committed: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
-        .expect("tests/fixtures/grass/place.json (GRASS_FIXTURE=write cargo test --test grass)");
+        .unwrap_or_else(|_| {
+            panic!("tests/fixtures/grass/{name} (GRASS_FIXTURE=write cargo test --test grass)")
+        });
     let (a, b) = (&committed["blades"], &fixture["blades"]);
     assert!(
         (500..5_000).contains(&b.as_array().unwrap().len()),
@@ -749,7 +919,9 @@ fn the_reference_fixture_matches_the_placement() {
         &fixture["tile"]["heights"]
     ));
     assert_eq!(committed["tile"]["coverage"], fixture["tile"]["coverage"]);
+    assert_eq!(committed["tile"]["coverage1"], fixture["tile"]["coverage1"]);
     assert_eq!(committed["tile"]["split"], fixture["tile"]["split"]);
+    blades
 }
 
 #[path = "grass/storage.rs"]

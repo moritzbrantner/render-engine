@@ -24,7 +24,7 @@ struct ScatterSpecies {
     levels: vec4<f32>,
     // Each level's first list, and its parts << 16.
     draws: vec4<u32>,
-    // x: scatter channel, y: grass species it gathers in (4: none), z: levels, w: the parts'
+    // x: scatter channel, y: grass species it gathers in (GRASS_SPECIES: none), z: levels, w: the parts'
     // tangents, bit `level · 8 + part`.
     ids: vec4<u32>,
 }
@@ -245,7 +245,7 @@ fn scatter(
     var cover = clump_cover(cov, t.z, v.d2, min(2.0 * sp.placement.z, 1.0));
     // A grass species the world has not set (its row all zero: a set one has a clump size) is
     // none, as in `scatter::candidate`.
-    if (sp.ids.y < 4u && species[sp.ids.y].heights.z > 0.0) {
+    if (sp.ids.y < GRASS_SPECIES && species[sp.ids.y].heights.z > 0.0) {
         cover *= 1.0 + sp.placement.w * (lushness(tile, at, sp.ids.y, p) - 1.0);
     }
     cover = clamp(cover, 0.0, 1.0);

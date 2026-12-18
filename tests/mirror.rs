@@ -10,7 +10,7 @@ mod scene;
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
-    grass::{GrassSpecies, ScatterLevel, ScatterSpecies, TileSplit},
+    grass::{GrassSpecies, GrassTile, MAX_GRASS_SPECIES, ScatterLevel, ScatterSpecies, TileSplit},
     height_fog::LightShafts,
     material::{AlphaMode, StandardMaterial},
     mesh::{MeshData, Shape},
@@ -469,6 +469,42 @@ fn grass_crosses_once_in_order() {
     assert_eq!(ops(&take(&mut world, &[]).0), ["dropGrassTile"]);
     // A world on a device holds no grass of a mirrored one.
     assert_eq!(world.grass_memory(), 0);
+}
+
+/// More than four species (#591): eight cross, species 4 to 7's coverage with its tile (only
+/// where the tile has it), nine panic as on a device.
+#[test]
+fn species_four_to_seven_cross_with_their_coverage() {
+    let mut world = World::mirrored();
+    world.set_grass_species(&[GrassSpecies::LAWN; MAX_GRASS_SPECIES]);
+    let tile = GrassTile {
+        origin: Vec2::ZERO,
+        size: 4.0,
+        samples: 3,
+        heights: vec![0.0; 9],
+        coverage: vec![[0; 4]; 9],
+        coverage_1: (0..9).map(|k| [k as u8 * 20, 0, 0, 255]).collect(),
+        scatter: Vec::new(),
+        split: TileSplit::MainDiagonal,
+    };
+    world.add_grass_tile(&tile);
+    let changes = world.mirror_changes(&[]);
+    let commands: Vec<Value> = serde_json::from_str::<Value>(&changes.commands)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(ops(&commands), ["grassSpecies", "grassTile"]);
+    assert_eq!(commands[0]["species"].as_array().unwrap().len(), 8);
+    assert_eq!(
+        bytes(&changes.data, &commands[1]["coverage1"], 4),
+        tile.coverage_1.as_flattened()
+    );
+    assert_eq!(changes.work.grass_bytes, 9 * 4 + 2 * 9 * 4);
+    let nine = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        world.set_grass_species(&[GrassSpecies::LAWN; MAX_GRASS_SPECIES + 1])
+    }));
+    assert!(nine.is_err());
 }
 
 #[test]

@@ -120,6 +120,7 @@ fn tile(tx: i32, tz: i32) -> GrassTile {
         samples: SAMPLES,
         heights,
         coverage,
+        coverage_1: Vec::new(),
         scatter: Vec::new(),
         split: TileSplit::MainDiagonal,
     }

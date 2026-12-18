@@ -25,8 +25,10 @@ their narration:
 
 ## Grass field
 
-`World::set_grass_species` (up to four `GrassSpecies`) and `World::add_grass_tile` (heights and a
-coverage per species on a square lattice); `Viewport::set_grass(Some(GrassView))` sets how far
+`World::set_grass_species` (up to eight `GrassSpecies`, #591) and `World::add_grass_tile` (heights
+and a coverage per species on a square lattice: species 0 to 3 in `coverage`, 4 to 7 in
+`coverage_1` where they grow, [below](#a-mown-lawn-and-more-than-four-species-591));
+`Viewport::set_grass(Some(GrassView))` sets how far
 and how dense. How to drive it: [consumer integration](consumer-integration.md#procedural-grass-298).
 On WebGL 2, three-lighting's `GrassField` draws the same blades ([below](#webgl-2-three-lighting-304)).
 
@@ -124,7 +126,8 @@ On WebGL 2, three-lighting's `GrassField` draws the same blades ([below](#webgl-
   through their own materials. On WebGL 2 three-lighting places the same plants in its workers
   ([#369](#scatter-on-webgl-2-369)).
 
-Presets: `GrassSpecies::{MEADOW, SHORT, TALL_DRY}`; `GrassView::{HIGH, MEDIUM, LOW}` (120, 90 and
+Presets: `GrassSpecies::{MEADOW, SHORT, TALL_DRY, LAWN}` (`LAWN`, a mown lawn, #591,
+[below](#a-mown-lawn-and-more-than-four-species-591)); `GrassView::{HIGH, MEDIUM, LOW}` (120, 90 and
 60 m; full density within 12, 9 and 6 m; 100, 70 and 45 % of the blades). Like other vegetation
 density, the view is the game's choice; the quality profiles leave it alone.
 
@@ -566,6 +569,69 @@ The thinned frames cost the same as or less than `main`'s capped ones (fewer bla
 ones covering what the dropped ones left bare; the close and forest-edge grass 0.10–0.17 ms
 less). A viewport holds 6 KB more (the bins and the re-place's arguments). So a consumer can
 size `max_blades` as a budget: worldgen's view can return to the default cap.
+
+### A mown lawn and more than four species (#591)
+
+Gardens, parks and towns (worldgen#255) want mown lawns in the same grass field, not a second
+grass renderer. Ghost of Tsushima's grass (Wohllaib, GDC 2021) tells its grass types apart by
+parameters over one blade system; a lawn is one more parameter set, `GrassSpecies::LAWN`
+(three-lighting's `GrassSpecies.LAWN`), checked against reference photography of mown lawns
+(short, even blades, the ground barely showing):
+
+| | `LAWN` | why |
+| --- | --- | --- |
+| height | 4–8 cm | mown; clumps and patches barely change it (`clumping` 0.1, `variation` 0.15), so the top is even |
+| density, width | 1 400 / m², 8 mm | dense enough that the ground barely shows from eye height: a quarter more blades than `SHORT` |
+| `cover_clumping` | 0 | partial coverage thins evenly (a worn lawn), never into tufts with bare ground between |
+| `curvature`, `lean` | 0.2, 0.18 | cut blades stand straight |
+| colours | fresh green, `dryness` 0, `broad_blades` 0 | no dry patches, dry or broad blades; low tone noise (`variation` 0.15) |
+| `stiffness` | 2.5 | short blades barely move in the wind |
+| `edge_noise` | 0.15 | a lawn's edge is cut, not frayed |
+
+Its `ground_color()` is its green alone (no dry share), so terrain coloured with it hands over
+beyond the view's distance as the other species' do.
+
+**More than four species.** worldgen already uses all four slots (plains, forest and alpine
+short, dry, bank), so `MAX_GRASS_SPECIES` is now 8 on every port. The coverage stays a byte per
+species, in sets of four (`SPECIES_PER_SET`): `GrassTile::coverage` holds species 0 to 3 as
+before and `GrassTile::coverage_1` species 4 to 7, a tile carrying the second set only where one
+of them grows (empty otherwise). So a world of at most four species, or a tile without the
+others, uploads, stores and reads exactly what it did, and the cost of the second set falls only
+where it is used; a single `[u8; 8]` per sample would have doubled every tile's coverage for
+every world. On the GPU the second set is a run of words after the scatter's in the tile's data
+(the header's `scatter.y`, `u32::MAX` without), `tile_coverage` choosing the run once per
+lookup; the species rows are a uniform array of 8 (896 bytes). The placed blade's 32 bytes were
+full, its traits word holding two species bits: the third rides in a sign bit a blade never sets
+(the width's f16 on native and WebGPU, the stored share's f32 on WebGL 2), so species 0 to 3
+keep every byte. The mirror sends `coverage1` with the tile. A ninth species has no bit left in
+the blade as packed; past eight, the next step is a third set and a wider blade.
+
+The lawn (species 4, in the second set) cut into the meadow of `examples/grass_field -- --lawn`,
+`HIGH`, native (left) and WebGL 2 (right); then a detail of its far edge, native:
+
+![lawn and meadow, native and WebGL 2](vegetation/lawn.jpg)
+![lawn edge, native and WebGL 2](vegetation/lawn-edge.jpg)
+![lawn edge, detail](vegetation/lawn-detail.jpg)
+
+Both lanes draw the same blades: the frames differ by 0.1–0.7 steps on average (0.2–2.2 % of
+pixels over 8 steps), as the meadow's do. The lawn's blades cost what their count says: at
+`HIGH` the lawn pose's near list holds 265 000 blades natively against the meadow pose's 173 000
+(WebGL 2 4.7 ms of grass against 3.8). A lawn as large as a park, under the camera, is the case
+for `max_blades` as a budget (#365).
+
+Worlds of at most four species are unchanged. Frames: `grass_field` before and after, natively
+7 of 9 frames byte-identical, the other two (`meadow` and `elevated` at `HIGH`) one pixel off by
+1–2 steps, as two runs of the same build are (the blades' append order); on WebGL 2 8 of 9, the
+ninth one pixel off by 1 step, likewise. Cost (RTX 3060 Ti, under the GPU lease, uncontaminated,
+`grass_field --time --no-scatter` alternated, 3 rounds): the grass's GPU time within ±0.3 % at
+every pose and view once the first round's warm-up is set aside (`meadow` `HIGH` 2.395 against
+2.397 ms, `close` `HIGH` 2.754 against 2.757); on WebGL 2 (`run.mjs` against the same package
+before, 2 rounds) within 0.01 ms at every pose and view (`meadow` `HIGH` 3.81 against 3.81 ms),
+and the placement's main-thread and worker times as before.
+
+Mowing stripes (alternating sheen by a mowing direction, as on a striped sports pitch) are a
+follow-up: a per-species stripe direction and width that bends the blades' lean and sheen
+alternately, so the stripes read by the light as real ones do.
 
 ### Scatter through the grass (#368)
 

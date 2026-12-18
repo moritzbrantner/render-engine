@@ -52,7 +52,8 @@ struct GrassTile {
     // x: samples per side, y: first height word, z: first coverage word, w: 1 when its cells split
     // along the anti-diagonal (`TileSplit::AntiDiagonal`, #308).
     data: vec4<u32>,
-    // x: the first word of its scatter coverage (#368), 0xffffffff without.
+    // x: the first word of its scatter coverage (#368), y: of species 4 to 7's coverage (#591);
+    // 0xffffffff without.
     scatter: vec4<u32>,
 }
 
@@ -70,7 +71,9 @@ struct GrassJob {
 
 
 @group(0) @binding(0) var<uniform> gf: GrassFrame;
-@group(0) @binding(1) var<uniform> species: array<GrassSpecies, 4>;
+// `grass::MAX_GRASS_SPECIES` (#591).
+const GRASS_SPECIES: u32 = 8u;
+@group(0) @binding(1) var<uniform> species: array<GrassSpecies, GRASS_SPECIES>;
 @group(0) @binding(2) var<storage, read> tiles: array<GrassTile>;
 @group(0) @binding(3) var<storage, read> tile_data: array<u32>;
 @group(0) @binding(4) var<storage, read> jobs: array<GrassJob>;
@@ -140,15 +143,26 @@ fn tile_normal(tile: GrassTile, l: Located) -> vec3<f32> {
     return normalize(vec3(-dx, 1.0, -dz));
 }
 
-fn coverage_word(tile: GrassTile, k: u32, channel: u32) -> f32 {
-    return f32((tile_data[tile.data.z + k] >> (8u * channel)) & 255u) / 255.0;
+fn coverage_word(k: u32, shift: u32) -> f32 {
+    return f32((tile_data[k] >> shift) & 255u) / 255.0;
 }
 
+// `TileCell::coverage`: species 0 to 3 read the coverage words, 4 to 7 the second set's (#591),
+// none on a tile without it.
 fn tile_coverage(tile: GrassTile, l: Located, channel: u32) -> f32 {
-    let a = coverage_word(tile, l.base, channel);
-    let b = coverage_word(tile, l.base + 1u, channel);
-    let c = coverage_word(tile, l.base + l.n, channel);
-    let d = coverage_word(tile, l.base + l.n + 1u, channel);
+    var first = tile.data.z;
+    if (channel >= 4u) {
+        if (tile.scatter.y == 0xffffffffu) {
+            return 0.0;
+        }
+        first = tile.scatter.y;
+    }
+    let k = first + l.base;
+    let shift = 8u * (channel & 3u);
+    let a = coverage_word(k, shift);
+    let b = coverage_word(k + 1u, shift);
+    let c = coverage_word(k + l.n, shift);
+    let d = coverage_word(k + l.n + 1u, shift);
     let bottom = a + (b - a) * l.f.x;
     let top = c + (d - c) * l.f.x;
     return bottom + (top - bottom) * l.f.y;

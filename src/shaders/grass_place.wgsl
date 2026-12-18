@@ -9,7 +9,8 @@
 
 struct GrassBlade {
     root: vec3<f32>,
-    // f16 height, f16 width (m).
+    // f16 height, f16 width (m); the width's sign bit (never set by a width) is the species' third
+    // bit (#591), so species 0 to 3 keep their bytes.
     size: u32,
     // The facing's angle (unorm16 of a turn) and the canopy it stands in (#341, `canopy_word`).
     facing: u32,
@@ -17,7 +18,8 @@ struct GrassBlade {
     ground: u32,
     // f16 x, z of the tilt: the lean and the wind's bend (rad) along their directions.
     tilt: u32,
-    // species (2 bits), tone (7), blade value (7), dryness (6), lod morph (5), gust (5).
+    // species' low 2 bits (its third in `size`), tone (7), blade value (7), dryness (6), lod
+    // morph (5), gust (5).
     traits: u32,
 }
 
@@ -279,7 +281,7 @@ fn place(
     traits |= (u32(gust * 31.0) & 31u) << 27u;
     var blade: GrassBlade;
     blade.root = root;
-    blade.size = pack2x16float(vec2(height, width));
+    blade.size = pack2x16float(vec2(height, width)) | ((si >> 2u) << 31u);
     blade.facing = grass_facing_word(facing, canopy_word(cover * tuft, canopy_top / (1.6 * sp.heights.y), edge_share));
     blade.ground = pack2x16snorm(n.xz);
     blade.tilt = pack2x16float(tilt);

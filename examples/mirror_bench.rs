@@ -186,6 +186,7 @@ fn tile(c: IVec2) -> GrassTile {
         samples: n,
         heights,
         coverage,
+        coverage_1: Vec::new(),
         scatter: Vec::new(),
         split: TileSplit::MainDiagonal,
     }

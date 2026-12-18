@@ -115,6 +115,7 @@ pub fn grass_tile(origin: Vec2, size: f32, split: TileSplit) -> GrassTile {
         samples,
         heights: vec![0.0; n],
         coverage,
+        coverage_1: Vec::new(),
         scatter,
         split,
     }

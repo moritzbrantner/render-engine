@@ -228,6 +228,7 @@ impl Valley {
             samples: n as u32,
             heights,
             coverage,
+            coverage_1: Vec::new(),
             scatter,
             // As `terrain_mesh` triangulates.
             split: TileSplit::MainDiagonal,
