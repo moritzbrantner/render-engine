@@ -12,7 +12,7 @@ use super::{
     DEPTH_FORMAT, Growable, HDR_FORMAT, MainTargets, Renderer, Stamps, TrackedPass, Viewport,
     msaa::PerTargets,
     pipelines::main_source,
-    trample::{TrampleFrame, TramplePipelines},
+    trample::{TrampleFrame, TramplePipelines, trample_source},
     warm_up::{Family, LazyPipelines},
 };
 use crate::{
@@ -178,6 +178,9 @@ pub(super) struct GrassPipelines {
     /// vertex, through the reference light loop (a vertex has no pixel to look its light cluster
     /// up by).
     draws: PerTargets<LazyPipelines>,
+    /// Their trample variants (#590, `trample_source`), drawn while the viewport has a trample
+    /// map; without one the blades draw through `draws`, whose module is `grass.wgsl` as it is.
+    trample_draws: PerTargets<LazyPipelines>,
     /// The trample map's layouts (#590): the blades' group 3.
     trample: TramplePipelines,
 }
@@ -290,6 +293,7 @@ impl GrassPipelines {
             near_indices: index_buffer(device, NEAR_VERTICES, NEAR_BATCH),
             far_indices: index_buffer(device, FAR_VERTICES, FAR_BATCH),
             draws: Default::default(),
+            trample_draws: Default::default(),
             trample,
         }
     }
@@ -338,17 +342,24 @@ impl GrassPipelines {
         })
     }
 
-    /// The near and far draws into the main pass's `targets` (#356): their module is created
-    /// now if this is the first use of `targets`, and each pipeline compiles on its own first
-    /// use (#371).
-    fn draws(&self, renderer: &Renderer, targets: MainTargets) -> &LazyPipelines {
-        self.draws.get(targets, || {
+    /// The near and far draws into the main pass's `targets` (#356), `trampled` their trample
+    /// variant (#590): their module is created now if this is the first use of `targets`, and
+    /// each pipeline compiles on its own first use (#371).
+    fn draws(&self, renderer: &Renderer, targets: MainTargets, trampled: bool) -> &LazyPipelines {
+        let set = if trampled {
+            &self.trample_draws
+        } else {
+            &self.draws
+        };
+        set.get(targets, || {
             let device = &renderer.device;
+            let mut source = main_source(include_str!("../shaders/lit.wgsl"), targets);
+            if trampled {
+                source = trample_source(&source);
+            }
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("grass"),
-                source: wgpu::ShaderSource::Wgsl(
-                    main_source(include_str!("../shaders/lit.wgsl"), targets).into(),
-                ),
+                label: Some(if trampled { "grass trample" } else { "grass" }),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
             });
             LazyPipelines::new(
                 device,
@@ -438,16 +449,17 @@ impl Renderer {
         &self.grass_pipelines().trample
     }
 
-    /// The grass's near and far draws into `targets`, for `Renderer::warm_up` (#371).
-    pub(super) fn grass_draws(&self, targets: MainTargets) -> &LazyPipelines {
-        self.grass_pipelines().draws(self, targets)
+    /// The grass's near and far draws into `targets`, `trampled` their trample variant (#590),
+    /// for `Renderer::warm_up` (#371).
+    pub(super) fn grass_draws(&self, targets: MainTargets, trampled: bool) -> &LazyPipelines {
+        self.grass_pipelines().draws(self, targets, trampled)
     }
 
     /// The grass draws' families created so far.
     pub(super) fn grass_draw_sets(&self) -> Vec<&LazyPipelines> {
-        self.grass_pipelines
-            .get()
-            .map_or_else(Vec::new, |p| p.draws.built().collect())
+        self.grass_pipelines.get().map_or_else(Vec::new, |p| {
+            p.draws.built().chain(p.trample_draws.built()).collect()
+        })
     }
 }
 
@@ -647,7 +659,7 @@ impl GrassFrame {
         targets: MainTargets,
     ) {
         let p = renderer.grass_pipelines();
-        let pipelines = p.draws(renderer, targets);
+        let pipelines = p.draws(renderer, targets, self.trample.is_some());
         let groups = self.draw_groups.as_ref().expect("prepared");
         let trample = self
             .trample

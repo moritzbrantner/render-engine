@@ -34,76 +34,6 @@ struct GrassSpeciesIn {
 // The placement's draw arguments: words 10 and 11 count the near and far blades.
 @group(2) @binding(3) var<storage, read> grass_draws: array<u32, 12>;
 
-// Grass that reacts to objects (#590, `grass/trample.rs`): the trample map, a toroidal window of
-// push (x, z), crush (m above the ground) and age (s) per texel around the eye, stamped by the
-// interactors each frame (`grass_trample.wgsl`) and read here per blade vertex.
-struct GrassTrampleView {
-    // x, z of the window's corner (m), its side (m), and 1 while any trail is fresh (0: the map
-    // is not read, every blade stands as without interactors).
-    window: vec4<f32>,
-    // Per species: the trail's tint (rgb) and the recovery (s).
-    species: array<vec4<f32>, 4>,
-}
-
-@group(3) @binding(3) var<uniform> grass_trample_view: GrassTrampleView;
-@group(3) @binding(4) var grass_trample_map: texture_2d<f32>;
-@group(3) @binding(5) var grass_trample_sampler: sampler;
-
-// `grass::TrampleBend`: the push's direction, the lean it lays the blade at, how much that takes
-// over from the blade's own tilt and how flat the blade lies.
-struct GrassTrample {
-    dir: vec2<f32>,
-    lean: f32,
-    weight: f32,
-    flat: f32,
-}
-
-const GRASS_TRAMPLE_TAKE_OVER: f32 = 0.6;
-
-// `grass::trample_bend` at the blade's root (Jahrmann and Wimmer's sphere collision and recovery,
-// I3D 2017): laid at acos(crush / h) from upright while fresh, its tip under the interactor's
-// underside, rising as its age nears its species' recovery; pushed away from the interactor's
-// axis, along its own facing where the pushes cancel. Nothing outside the window.
-fn grass_trample_at(root: vec3<f32>, h: f32, facing: vec2<f32>, species: u32) -> GrassTrample {
-    var out: GrassTrample;
-    out.dir = facing;
-    out.lean = 0.0;
-    out.weight = 0.0;
-    out.flat = 0.0;
-    let v = grass_trample_view.window;
-    let n = f32(textureDimensions(grass_trample_map).x);
-    let local = (root.xz - v.xy) / v.z;
-    // A texel's margin, so the bilinear sample never reaches past the window.
-    if (any(local < vec2(1.0 / n)) || any(local > vec2(1.0 - 1.0 / n))) {
-        return out;
-    }
-    // World coordinates wrap onto the map (its sampler repeats): texel w is in slot w mod n.
-    let s = textureSampleLevel(grass_trample_map, grass_trample_sampler, root.xz / v.z, 0.0);
-    let recovery = grass_trample_view.species[species].w;
-    let rise = smoothstep(0.0, recovery, s.w);
-    let lean = acos(clamp(max(s.z, 0.0) / max(h, 1e-3), 0.0, 1.0)) * (1.0 - rise);
-    if (lean <= 0.0) {
-        return out;
-    }
-    let push = s.xy;
-    let dir = push + facing * (1.0 - saturate(4.0 * length(push)));
-    if (dot(dir, dir) > 1e-8) {
-        out.dir = normalize(dir);
-    }
-    out.lean = lean;
-    out.weight = smoothstep(0.0, GRASS_TRAMPLE_TAKE_OVER, lean);
-    out.flat = lean / (0.5 * PI);
-    return out;
-}
-
-// `grass::TrampleBend::tilt`: the blade's tilt bent towards the push.
-fn grass_trample_tilt(tilt: vec2<f32>, tr: GrassTrample) -> vec2<f32> {
-    if (tr.weight <= 0.0) {
-        return tilt;
-    }
-    return mix(tilt, tr.dir * tr.lean, tr.weight);
-}
-
 struct GrassOut {
     @builtin(position) clip: vec4<f32>,
     // The blade lit and fogged at this vertex. Blades are thin and dense, so their fragments,
@@ -244,7 +174,7 @@ fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
     let clump_edge = f32((canopy >> 12u) & 15u) / 15.0;
     let gxz = unpack2x16snorm(b.ground);
     let ground = vec3(gxz.x, sqrt(max(1.0 - dot(gxz, gxz), 0.0)), gxz.y);
-    var tilt = unpack2x16float(b.tilt);
+    let tilt = unpack2x16float(b.tilt);
     let traits = b.traits;
     let species = (traits & 3u) | ((b.size >> 31u) << 2u);
     let tone = f32((traits >> 2u) & 127u) / 127.0;
@@ -262,14 +192,6 @@ fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
     if (broad) {
         w *= 2.2;
         h *= 0.8;
-    }
-    // Pushed and flattened by what moves through the grass (#590).
-    var trample: GrassTrample;
-    trample.weight = 0.0;
-    trample.flat = 0.0;
-    if (grass_trample_view.window.w > 0.5) {
-        trample = grass_trample_at(root, h, facing, species);
-        tilt = grass_trample_tilt(tilt, trample);
     }
     let to_eye = frame.eye.xyz - root;
     let distance = length(to_eye);
@@ -293,11 +215,7 @@ fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
     // sub-pixel contrast that would shimmer goes.
     let far_blade = smoothstep(grass_view.x, 3.0 * grass_view.x, distance);
     let tip_depth = saturate(1.0 - h / top);
-    var depth = mix(saturate(1.0 - (spine.y - root.y) / top), mix(tip_depth, 1.0, 0.35), far_blade);
-    if (trample.flat > 0.0) {
-        // Laid grass has no canopy over it: its neighbours lie flat too (#590).
-        depth *= 1.0 - trample.flat;
-    }
+    let depth = mix(saturate(1.0 - (spine.y - root.y) / top), mix(tip_depth, 1.0, 0.35), far_blade);
     let density = sp.surface.y * cover;
     // Ambient occlusion and the sun's light through the canopy above (Beer–Lambert on the depth,
     // the sun's path slanted by its elevation): dark depths, lit tops.
@@ -331,10 +249,6 @@ fn grass_vertex(vertex: u32, blade_index: u32, segments: u32) -> GrassOut {
     }
     let gusting = gust * frame.wind.z;
     color *= 1.0 + 0.35 * gusting;
-    if (trample.flat > 0.0) {
-        // The trail's tint (#590), by how flat the blade lies.
-        color *= mix(vec3(1.0), grass_trample_view.species[species].rgb, trample.flat);
-    }
 
     // The face towards the camera: the back of a blade shades with its normal turned round.
     let V = normalize(frame.eye.xyz - world);

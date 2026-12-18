@@ -12,7 +12,7 @@ use render_engine::{
     headless::Headless,
     material::*,
     mesh::*,
-    renderer::{TemporalAntiAliasing, Viewport},
+    renderer::{ClusterConfig, LightAssignment, TemporalAntiAliasing, Viewport},
     scene::*,
     world::*,
 };
@@ -406,4 +406,58 @@ fn trampled_blades_have_motion_vectors_under_temporal_anti_aliasing() {
     let untouched = m.frame(1.0);
     let rolled = m.roll(1.0);
     assert!(changed(&rolled, &untouched) > 1_000);
+}
+
+/// The blades bind their trample group in the clustered light assignment's group 3: blended draws
+/// after them (glass, water) find their clusters bound again, with a map and without, under both
+/// light assignments.
+#[test]
+fn blended_draws_after_the_grass_keep_their_lights() {
+    let mut m = Meadow::new(&[GrassSpecies::MEADOW]);
+    let pane = m
+        .world
+        .add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::new(1.5, 1.0, 0.05))));
+    let glass = m.world.add_material(&StandardMaterial {
+        alpha_mode: AlphaMode::Blend,
+        base_color: Vec4::new(0.3, 0.5, 0.9, 0.5),
+        ..StandardMaterial::default()
+    });
+    let pane = Instance {
+        mesh: pane,
+        material: glass,
+        world_from_local: Mat4::from_translation(Vec3::new(-0.5, 0.6, 0.5)),
+        skin: None,
+        shadow: Default::default(),
+        appearance: Default::default(),
+        previous_world_from_local: None,
+    };
+    let mut s = scene(Vec3::new(-3.0, 2.2, -2.0), Vec3::new(0.0, 0.0, 0.5), 1.0);
+    for assignment in [
+        LightAssignment::Clustered(ClusterConfig::default()),
+        LightAssignment::PerFragment,
+    ] {
+        m.viewport
+            .set_light_assignment(m.gpu.renderer(), assignment)
+            .unwrap();
+        let instances = [m.instances[0], pane];
+        // A minute on: the last assignment's trail has recovered and its map is gone.
+        s.time += 60.0;
+        m.world.set_grass_interactors(&[]);
+        let plain = m
+            .gpu
+            .render(&mut m.viewport, &m.world, &s, &instances)
+            .unwrap()
+            .rgba;
+        m.world
+            .set_grass_interactors(&[GrassInteractor::sphere(Vec3::new(0.0, 0.3, -0.5), 0.35)]);
+        let trampled = m
+            .gpu
+            .render(&mut m.viewport, &m.world, &s, &instances)
+            .unwrap()
+            .rgba;
+        assert!(m.trampled(), "{assignment:?}");
+        assert!(changed(&trampled, &plain) > 30, "{assignment:?}");
+        // The pane draws over the grass either way.
+        assert!(changed(&plain, &m.frame(s.time)) > 1_000, "{assignment:?}");
+    }
 }

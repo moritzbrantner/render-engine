@@ -327,6 +327,65 @@ impl TrampleFrame {
     }
 }
 
+/// The trample variant of the blades' module (#590): `source` (the main pass's module for the
+/// blades, `pipelines::main_source`) with the bend inserted into `grass.wgsl`'s `grass_vertex`
+/// (the blade's tilt bent before it is shaped, under temporal anti-aliasing the frame before's
+/// too; the canopy's darkening lifted and the trail's tint by how flat it lies) and
+/// `grass_trample_draw.wgsl` appended. The blades draw through it only while their viewport has a
+/// trample map, so without one they draw through `grass.wgsl` as it is: the same frames, the same
+/// cost.
+pub(super) fn trample_source(source: &str) -> String {
+    use super::taa::replace_once;
+    let mut s = replace_once(
+        source,
+        "    let tilt = unpack2x16float(b.tilt);",
+        "    var tilt = unpack2x16float(b.tilt);",
+    );
+    s = replace_once(
+        &s,
+        "    let to_eye = frame.eye.xyz - root;\n    let distance = length(to_eye);\n    let shape = grass_shape(",
+        "    // Pushed and flattened by what moves through the grass (#590).
+    var trample: GrassTrample;
+    trample.weight = 0.0;
+    trample.flat = 0.0;
+    if (grass_trample_view.window.w > 0.5) {
+        trample = grass_trample_at(root, h, facing, species);
+        tilt = grass_trample_tilt(tilt, trample);
+    }
+    let to_eye = frame.eye.xyz - root;\n    let distance = length(to_eye);\n    let shape = grass_shape(",
+    );
+    s = replace_once(
+        &s,
+        "    let depth = mix(saturate(1.0 - (spine.y - root.y) / top), mix(tip_depth, 1.0, 0.35), far_blade);",
+        "    var depth = mix(saturate(1.0 - (spine.y - root.y) / top), mix(tip_depth, 1.0, 0.35), far_blade);
+    if (trample.flat > 0.0) {
+        // Laid grass has no canopy over it: its neighbours lie flat too.
+        depth *= 1.0 - trample.flat;
+    }",
+    );
+    s = replace_once(
+        &s,
+        "    color *= 1.0 + 0.35 * gusting;\n",
+        "    color *= 1.0 + 0.35 * gusting;
+    if (trample.flat > 0.0) {
+        // The trail's tint, by how flat the blade lies.
+        color *= mix(vec3(1.0), grass_trample_view.species[species].rgb, trample.flat);
+    }\n",
+    );
+    // Temporal anti-aliasing (#356): the frame before's blade bent alike.
+    let previous = "unpack2x16float(grass_previous_tilts[blade_index])";
+    if s.contains(previous) {
+        s = replace_once(
+            &s,
+            previous,
+            "grass_trample_tilt(unpack2x16float(grass_previous_tilts[blade_index]), trample)",
+        );
+    }
+    s.push('\n');
+    s.push_str(include_str!("../shaders/grass_trample_draw.wgsl"));
+    s
+}
+
 /// The species' trail tints and recoveries as the blades read them.
 fn species_rows(species: &[GrassSpecies]) -> [Vec4; MAX_GRASS_SPECIES] {
     let mut rows = [Vec4::ZERO; MAX_GRASS_SPECIES];

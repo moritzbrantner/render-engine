@@ -331,9 +331,13 @@ uniform float grassThin;
 // Grass that reacts to objects (#590, grass-trample.js): the trample map (push x, z, crush m
 // above the ground, age s per texel, toroidal around the eye), its window (x, z of its corner,
 // its side, 1 while read) and per species the trail's tint (rgb) and recovery (s).
+// Only in the trample variant (GRASS_TRAMPLE), drawn while a map is read: the plain one is the
+// blade as it was.
+#ifdef GRASS_TRAMPLE
 uniform highp sampler2D grassTrampleMap;
 uniform vec4 grassTrampleWindow;
 uniform vec4 grassTrampleSpecies[4];
+#endif
 out vec3 vRadiance;
 #ifdef GRASS_TAA
 // Temporal anti-aliasing (#360, taa.js): the frame before's time (x) and eye; this vertex's world
@@ -404,6 +408,7 @@ vec2 grassTilt(vec3 root, vec2 facing, float leanAngle0, float stiffness, float 
     return unpackHalf2x16(packHalf2x16(tilt));
 }
 
+#ifdef GRASS_TRAMPLE
 // render-engine grass::TrampleBend: the push's direction, the lean it lays the blade at, how much
 // that takes over from the blade's own tilt and how flat the blade lies.
 struct GrassTrample {
@@ -455,6 +460,7 @@ vec2 grassTrampleTilt(vec2 tilt, GrassTrample tr) {
     }
     return mix(tilt, tr.dir * tr.lean, tr.weight);
 }
+#endif
 
 // A blade vertex (grass.wgsl's grass_shape): its position, its spine's point and tangent, the
 // blade's side, how far up and across.
@@ -602,6 +608,7 @@ void main() {
         h *= 0.8;
     }
     facing = normalize(facing);
+#ifdef GRASS_TRAMPLE
     // Pushed and flattened by what moves through the grass (#590).
     GrassTrample trample;
     trample.weight = 0.0;
@@ -610,6 +617,7 @@ void main() {
         trample = grassTrampleAt(root, h, facing, si);
         tilt = grassTrampleTilt(tilt, trample);
     }
+#endif
     vec2 gxz = unpackSnorm2x16(grassData.z);
     vec3 ground = vec3(gxz.x, sqrt(max(1.0 - dot(gxz, gxz), 0.0)), gxz.y);
     vec3 toEye = cameraPosition - root;
@@ -628,7 +636,10 @@ void main() {
     float previousGust;
     vec2 previousTilt = grassTilt(root, unpackSnorm2x16(grassData.y), leanAngle0, sp0.z, taaFrame.x, previousGust);
     vGrassWorld = world;
-    vGrassPreviousWorld = grassShape(root, h, w, facing, grassTrampleTilt(previousTilt, trample), sp0.x, morph, taaPreviousEye, vertex).world;
+#ifdef GRASS_TRAMPLE
+    previousTilt = grassTrampleTilt(previousTilt, trample);
+#endif
+    vGrassPreviousWorld = grassShape(root, h, w, facing, previousTilt, sp0.x, morph, taaPreviousEye, vertex).world;
 #endif
     // Rounded across the blade: the normal turns towards each edge.
     vec3 flatNormal = normalize(cross(tangent, side));
@@ -642,10 +653,12 @@ void main() {
     float farBlade = smoothstep(grassView.x, 3.0 * grassView.x, distance);
     float tipDepth = clamp(1.0 - h / top, 0.0, 1.0);
     float depth = mix(clamp(1.0 - (spine.y - root.y) / top, 0.0, 1.0), mix(tipDepth, 1.0, 0.35), farBlade);
+#ifdef GRASS_TRAMPLE
     if (trample.laid > 0.0) {
         // Laid grass has no canopy over it: its neighbours lie flat too (#590).
         depth *= 1.0 - trample.laid;
     }
+#endif
     float canopyDensity = sp2.w * cover;
     float occlusion = exp(-GRASS_CANOPY_OCCLUSION * canopyDensity * depth);
     vec3 toSun = directionToLight;
@@ -672,10 +685,12 @@ void main() {
     }
     float gusting = gust * windFrame.z;
     color *= 1.0 + 0.35 * gusting;
+#ifdef GRASS_TRAMPLE
     if (trample.laid > 0.0) {
         // The trail's tint (#590), by how flat the blade lies.
         color *= mix(vec3(1.0), grassTrampleSpecies[si].rgb, trample.laid);
     }
+#endif
 
     // The face towards the camera; up close a third of the canopy's normal, all of it towards the
     // view's distance, so far grass shades as the terrain beyond it. Near, the canopy is each
@@ -767,13 +782,14 @@ const NEAR_INDICES = (NEAR_VERTICES - 2) * 3;
 const FAR_INDICES = (FAR_VERTICES - 2) * 3;
 const BLADE_POSITIONS = new Float32Array(Array.from({ length: NEAR_VERTICES }, (_, i) => [i, 0, 0]).flat());
 
-function grassMaterial(segments: number, uniforms: { [uniform: string]: IUniform }): ShaderMaterial {
+// `trampled`: the trample variant (#590, GRASS_TRAMPLE), drawn while the field reads a trample map.
+function grassMaterial(segments: number, uniforms: { [uniform: string]: IUniform }, trampled = false): ShaderMaterial {
   const m: GrassMaterial = new ShaderMaterial({
     glslVersion: GLSL3,
     vertexShader: grassVertex,
     fragmentShader: grassFragment,
     uniforms,
-    defines: { ...NO_LOCAL_LIGHTS, GRASS_SEGMENTS: segments },
+    defines: { ...NO_LOCAL_LIGHTS, GRASS_SEGMENTS: segments, ...(trampled ? { GRASS_TRAMPLE: 1 } : {}) },
     side: DoubleSide,
   });
   // Lighting gives it the frame's uniforms and light-count defines, as a LitMaterial; it casts
@@ -956,6 +972,9 @@ export class GrassField extends Group {
   declare readonly uniforms: GrassUniforms;
   declare readonly nearMaterial: ShaderMaterial;
   declare readonly farMaterial: ShaderMaterial;
+  /** Their trample variants (#590), drawn while the field reads a trample map (`stamp`). */
+  declare readonly nearTrampleMaterial: ShaderMaterial;
+  declare readonly farTrampleMaterial: ShaderMaterial;
 
   /**
    * @param {{ species?: object[], view?: object, budgetMs?: number, workers?: number }} options
@@ -998,9 +1017,14 @@ export class GrassField extends Group {
       grassTrampleWindow: { value: new Vector4() },
       grassTrampleSpecies: { value: Array.from({ length: MAX_GRASS_SPECIES }, () => new Vector4()) },
     };
-    // Each list thins on its own over its cap (`update`): its own `grassThin`.
-    this.nearMaterial = grassMaterial(7, { ...this.uniforms, grassThin: { value: 1 } });
-    this.farMaterial = grassMaterial(3, { ...this.uniforms, grassThin: { value: 1 } });
+    // Each list thins on its own over its cap (`update`): its own `grassThin`, shared with its
+    // trample variant (#590).
+    const nearThin = { value: 1 };
+    const farThin = { value: 1 };
+    this.nearMaterial = grassMaterial(7, { ...this.uniforms, grassThin: nearThin });
+    this.farMaterial = grassMaterial(3, { ...this.uniforms, grassThin: farThin });
+    this.nearTrampleMaterial = grassMaterial(7, { ...this.uniforms, grassThin: nearThin }, true);
+    this.farTrampleMaterial = grassMaterial(3, { ...this.uniforms, grassThin: farThin }, true);
     this.#workerCount = Math.max(0, Math.floor(workers));
     this.#species = [];
     this.#rawSpecies = [];
@@ -1442,7 +1466,7 @@ export class GrassField extends Group {
         mesh.visible = n > 0;
         if (n === 0) continue;
         mesh.geometry.instanceCount = n;
-        mesh.material = near ? this.nearMaterial : this.farMaterial;
+        mesh.material = this.#material(near);
         mesh.geometry.setDrawRange(near ? 0 : NEAR_INDICES, near ? NEAR_INDICES : FAR_INDICES);
       }
       if (count === 0) continue;
@@ -1491,8 +1515,11 @@ export class GrassField extends Group {
     const texels = Math.floor(view.trampleTexels ?? 256);
     const window = this.uniforms.grassTrampleWindow.value;
     const off = () => {
-      this.#trample?.dispose();
-      this.#trample = null;
+      if (this.#trample) {
+        this.#trample.dispose();
+        this.#trample = null;
+        this.#useTrample();
+      }
       window.set(0, 0, 0, 0);
       return false;
     };
@@ -1507,13 +1534,34 @@ export class GrassField extends Group {
       if (!this.#trampleSupported) console.warn('GrassField: grass does not react to interactors without EXT_color_buffer_float (half-float render targets)');
     }
     if (!this.#trampleSupported) return off();
-    this.#trample ??= new GrassTrample(texels, extent);
+    if (!this.#trample) {
+      this.#trample = new GrassTrample(texels, extent);
+      this.#useTrample();
+    }
     const t = this.#trample;
     t.step(renderer, w, contacts, time);
     if (contacts.length === 0 && t.sinceContact >= this.#recovery) return off();
     this.uniforms.grassTrampleMap.value = t.texture;
     window.set(w.originX * w.texel, w.originZ * w.texel, w.texel * w.texels, 1);
     return true;
+  }
+
+  /** The material near or far blades draw with: the trample variant while a map is read (#590). */
+  #material(near: boolean): ShaderMaterial {
+    if (this.#trample) return near ? this.nearTrampleMaterial : this.farTrampleMaterial;
+    return near ? this.nearMaterial : this.farMaterial;
+  }
+
+  /** Every page drawn through the plain or the trample variant as the map comes or goes (#590). */
+  #useTrample(): void {
+    for (const { squares } of this.#tiles.values()) {
+      for (const s of squares) {
+        for (const { mesh } of s.pages) {
+          const near = mesh.material === this.nearMaterial || mesh.material === this.nearTrampleMaterial;
+          mesh.material = this.#material(near);
+        }
+      }
+    }
   }
 
   /** The trample map while one is read (#590; for tests and tools). */
@@ -2213,6 +2261,8 @@ export class GrassField extends Group {
     this.#trample = null;
     this.nearMaterial.dispose();
     this.farMaterial.dispose();
+    this.nearTrampleMaterial.dispose();
+    this.farTrampleMaterial.dispose();
   }
 }
 

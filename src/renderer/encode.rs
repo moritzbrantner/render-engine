@@ -603,6 +603,7 @@ impl Renderer {
                     g,
                     self,
                     scene.frame_group,
+                    cluster_group,
                     viewport.main_targets(),
                 );
             }
@@ -676,6 +677,7 @@ impl Renderer {
                     g,
                     self,
                     scene.frame_group,
+                    cluster_group,
                     viewport.main_targets(),
                 );
             }
@@ -912,17 +914,23 @@ impl Renderer {
 }
 
 /// The grass blades (#298) in the main pass's opaque part, after its opaque and masked draws:
-/// the lighting (and clusters) stay bound, the frame group is bound again in case no draw came
-/// before, and the grass binds its own group 2 (the next draw's material rebinds it).
+/// the lighting stays bound, the frame group is bound again in case no draw came before, and the
+/// grass binds its own group 2 (the next draw's material rebinds it) and its trample map's group
+/// 3 (#590), after which the clustered light assignment's `clusters` are bound again for the
+/// draws after it.
 fn draw_grass<'r>(
     pass: &mut TrackedPass<'_, 'r, '_>,
     grass: &'r super::grass::GrassFrame,
     renderer: &'r Renderer,
     frame_group: &'r wgpu::BindGroup,
+    clusters: Option<&'r wgpu::BindGroup>,
     targets: super::MainTargets,
 ) {
     pass.bind_group(0, Some(frame_group), &[]);
     grass.draw(pass, renderer, targets);
+    if clusters.is_some() {
+        pass.bind_group(3, clusters, &[]);
+    }
 }
 
 /// Binds the main pass's lighting group, and with clustered light assignment its clusters.
