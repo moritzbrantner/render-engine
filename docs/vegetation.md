@@ -797,7 +797,7 @@ integration](consumer-integration.md#grass-that-reacts-to-objects-590).
   writes the next map from the last: ages advance by whole 1/32 s steps of the scene's clock
   (exact in half floats, so recovery does not depend on the frame rate; the rest carries over),
   then the deepest interactor over the texel's centre stamps it.
-- **The bend** (`grass.wgsl`'s `grass_trample_at`). A blade reads the map at its root (bilinear,
+- **The bend** (`grass_trample_draw.wgsl`'s `grass_trample_at`). A blade reads the map at its root (bilinear,
   the sampler repeating as the window wraps) and is laid at `acos(crush / h)` from upright, so its
   tip stays under the interactor's underside, rising with `smoothstep(0, recovery, age)` over its
   species' `GrassSpecies::recovery` (meadow 4 s, short grass 1.5 s, tall dry stalks 9 s); a lean
@@ -809,15 +809,23 @@ integration](consumer-integration.md#grass-that-reacts-to-objects-590).
   for none). Temporal anti-aliasing shapes the frame before's blade with the same bend.
 - **Nothing tramples, nothing costs.** The map is made with the first interactor over the
   viewport's grass and dropped once nothing has touched it for longer than every species'
-  recovery; without it the blades bind a group whose view says not to read any map, and draw
-  exactly as before: `tests/grass_trample.rs` compares the frames byte for byte, and
-  `grass_field`'s nine stills with no interactors are those of `main` (one still of each run
-  differs by the same two pixels between runs of `main` itself, a blade-order tie of the atomic
-  appends).
+  recovery. Only while it exists do the blades draw through their trample variant: a module of
+  their own (`renderer/trample.rs`'s `trample_source`, as `taa.rs` builds the motion module)
+  with `grass_trample_draw.wgsl` appended and the bend inserted into `grass_vertex`. Without it
+  they draw through `grass.wgsl` as it was, so the frame is the frame of before, at its cost (a
+  uniform branch in the one shader cost 0.4–2.4 % of the grass at `HIGH`: measured, and left).
+  Warm-ups compile both variants. `tests/grass_trample.rs` compares the frames byte for byte;
+  `grass_field`'s stills with no interactors are those of `main` (one still differs by the same
+  pixel or two between runs of `main` itself: two blades' depths tie, and the atomic appends
+  order them differently from run to run, which also makes `tests/grass.rs`'s still-frame
+  check fail now and then on main on this GPU).
 - **WebGL 2.** three-lighting's `GrassField` does the same (`grass-trample.ts`):
   `setInteractors`, then `stamp(renderer, time)` after `update` renders the next map from the last
   into a half-float render target (two, ping-ponged; `EXT_color_buffer_float`, which the lane's
-  temporal anti-aliasing needs too), and the blade's vertex shader fetches it. A mirrored world's
+  temporal anti-aliasing needs too), and the blades draw through `GRASS_TRAMPLE` variants of their
+  materials that fetch it, while it exists (the plain ones compile to the program of before; the
+  trample ones compile on the first contact, a hitch the mirror's warm-up does not cover yet). A
+  mirrored world's
   interactors cross when they change (`grassInteractors`) and `WorldMirror.prepare` stamps them
   at the scene's time; the species' `recovery` and `trailTint` and the view's `trampleExtent`
   and `trampleTexels` cross with them. Its contacts, window and stamp are checked against the
@@ -841,11 +849,27 @@ blades; the frame with the trail fresh behind the ball against the same frame on
 dropped, 7 alternating rounds of 60 frames natively and 30 on WebGL 2, under the GPU lease; only
 the desktop's apps beside it):
 
-TRAMPLE_COST_TABLE
+| | frame, trail fresh: fastest (spread) | frame without a map: fastest (spread) | trample, medians |
+| --- | --- | --- | --- |
+| native (Vulkan) | 4.251 ms (0.012) | 4.192 ms (0.019) | +0.061 ms; the grass's compute pass 0.547 against 0.544 ms |
+| WebGL 2 (Chromium, ANGLE on Vulkan) | 6.253 ms (0.027) | 6.089 ms (0.026) | +0.164 ms |
 
-The stamp itself is a microsecond (65 536 texels; the grass pass's time does not move); the rest
-is each blade vertex's fetch and bend in the window. Without interactors the grass costs what it
-did before this change: TRAMPLE_OFF_LINE
+The stamp itself is a few microseconds (65 536 texels: the grass's compute pass moves by 3 µs);
+the rest is each blade vertex's fetch and bend in the trample variant. Without interactors the
+grass costs what it did on `main` (`grass_field --time --no-scatter`, `scripts/gpu-timing.sh ab
+--rounds 3` against `main`'s build, grass GPU ms, fastest of each side with the spread; clean):
+
+| Pose | View | `main` | this change |
+| --- | --- | --- | --- |
+| meadow | high | 2.363 (0.040) | 2.391 (0.009) |
+| meadow | medium | 1.053 (0.006) | 1.054 (0.004) |
+| meadow | low | 0.466 (0.001) | 0.467 (0.001) |
+| close | high | 2.749 (0.011) | 2.752 (0.005) |
+| close | medium | 1.364 (0.002) | 1.358 (0.002) |
+| close | low | 0.705 (0.001) | 0.704 (0.001) |
+| elevated | high | 0.733 (0.005) | 0.736 (0.000) |
+| elevated | medium | 0.280 (0.000) | 0.280 (0.001) |
+| elevated | low | 0.061 (0.002) | 0.062 (0.001) |
 
 Limits: the scatter's flowers and stones (#368) do not react (they stand in the trail; their
 instance rows would need the same fetch); the push leads away from the axis, so a trail lies
