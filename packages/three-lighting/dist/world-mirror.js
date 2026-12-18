@@ -365,6 +365,9 @@ export class WorldMirror {
                 field.update(camera, height);
                 if (renderer)
                     this.#uploadGrass(renderer, field, camera, work);
+                // Grass that reacts to the world's interactors (#590): the trample map, at the scene's time.
+                if (renderer)
+                    field.stamp(renderer, lighting.time);
             }
         }
         work.pending = this.pending;
@@ -849,6 +852,10 @@ export class WorldMirror {
                     this.#tiles.delete(c.id);
                     break;
                 }
+                case 'grassInteractors':
+                    // Stamped every frame in `prepare` until the next list (#590).
+                    this.#field().setInteractors(c.interactors);
+                    break;
                 case 'environment':
                     work.uploadBytes += this.#setEnvironment(c);
                     break;

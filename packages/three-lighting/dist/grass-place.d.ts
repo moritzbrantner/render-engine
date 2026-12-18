@@ -51,6 +51,10 @@ export interface GrassSpeciesParams {
     edgeNoise: number;
     /** The share of broad blades (#341), 0 to 1: a few per clump, twice as wide. */
     broadBlades?: number;
+    /** How long (s) a blade flattened by an interactor takes to stand up again (#590, at most 30; MEADOW's 4 when left out). */
+    recovery?: number;
+    /** The colour a flattened blade is multiplied by (#590), by how flat it lies; [1, 1, 1] none. */
+    trailTint?: readonly [number, number, number];
 }
 /** How a field draws its grass (render-engine `GrassView`). */
 export interface GrassViewParams {
@@ -75,6 +79,13 @@ export interface GrassViewParams {
      * (`GrassWork.scatter.thin`), as the blades do over `maxBlades`.
      */
     maxScatter?: number;
+    /**
+     * The side (m) of the square around the eye in which grass reacts to the interactors (#590,
+     * `GrassField.setInteractors`): the trample map's window (64 when left out).
+     */
+    trampleExtent?: number;
+    /** The trample map's texels per side (256 when left out); allocated only while something tramples. */
+    trampleTexels?: number;
 }
 /**
  * A square of ground the grass grows on (render-engine `GrassTile`): `samples × samples` points

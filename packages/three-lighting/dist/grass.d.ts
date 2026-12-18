@@ -1,11 +1,15 @@
-import type { BufferGeometry, Camera, Material } from 'three';
+import type { BufferGeometry, Camera, Material, Texture, WebGLRenderer } from 'three';
 import { Group, InstancedBufferGeometry, ShaderMaterial, Vector4 } from 'three';
 import type { GrassSpeciesParams, GrassTile, GrassViewParams } from './grass-place.js';
 import type { ScatterSpeciesParams } from './scatter-place.js';
+import { GrassTrample } from './grass-trample.js';
+import type { GrassInteractor } from './grass-trample.js';
 export { GRASS_LEVELS, GrassSpecies, GrassView, grassDistanceDensity, grassGroundColor, MAX_GRASS_SPECIES, placeGrass, } from './grass-place.js';
 export type { GrassBlade, GrassSpeciesParams, GrassTile, GrassViewParams } from './grass-place.js';
 export { MAX_SCATTER_LEVELS, MAX_SCATTER_PARTS, MAX_SCATTER_SPECIES, placeScatter, SCATTER_CHANNELS, ScatterSpecies } from './scatter-place.js';
 export type { ScatterLevelLike, ScatterPlant, ScatterSpeciesParams } from './scatter-place.js';
+export { GrassTrample, MAX_GRASS_INTERACTORS, TRAMPLE_AGE_STEP, TRAMPLE_REST_AGE, TRAMPLE_REST_CRUSH, trampleContacts, trampleWindow } from './grass-trample.js';
+export type { GrassInteractor, TrampleWindow } from './grass-trample.js';
 /** What a `GrassField.update` did. */
 export interface GrassWork {
     /** Squares (8 m) in the frustum and within the view's distance. */
@@ -117,6 +121,16 @@ export interface GrassUniforms {
     reflectance: {
         value: number;
     };
+    /** The trample map (#590) the blades read, its window (corner x, z, side, 1 while read) and per species the trail's tint and recovery. */
+    grassTrampleMap: {
+        value: Texture;
+    };
+    grassTrampleWindow: {
+        value: Vector4;
+    };
+    grassTrampleSpecies: {
+        value: Vector4[];
+    };
 }
 export declare const grassVertex: string;
 export declare const grassFragment: string;
@@ -149,6 +163,9 @@ export declare class GrassField extends Group {
     readonly uniforms: GrassUniforms;
     readonly nearMaterial: ShaderMaterial;
     readonly farMaterial: ShaderMaterial;
+    /** Their trample variants (#590), drawn while the field reads a trample map (`stamp`). */
+    readonly nearTrampleMaterial: ShaderMaterial;
+    readonly farTrampleMaterial: ShaderMaterial;
     /**
      * @param {{ species?: object[], view?: object, budgetMs?: number, workers?: number }} options
      * `species` (up to `MAX_GRASS_SPECIES`, eight, `GrassSpecies`-shaped), `view` (`GrassView.HIGH` by default),
@@ -188,6 +205,27 @@ export declare class GrassField extends Group {
      * still need (nearest and ahead first) and sets what each draws.
      */
     update(camera: Camera, height: number): void;
+    /**
+     * What moves through the grass (#590, render-engine `World::set_grass_interactors`): spheres
+     * and capsules in world space (`GrassInteractor`). Blades they reach bend away, lie flattened
+     * behind them and stand up again over their species' `recovery`, tinted by its `trailTint`;
+     * `stamp` keeps the trail in a trample map around the eye (`view.trampleExtent`). The list stays
+     * until set again; `[]` stops stamping.
+     */
+    setInteractors(interactors: readonly GrassInteractor[]): void;
+    /** The interactors `setInteractors` set (#590). */
+    get interactors(): readonly GrassInteractor[];
+    /**
+     * Stamps this frame's interactors into the trample map (#590) around the eye of the last
+     * `update`, at the scene's `time` (s, `Lighting.time`): call it after `update`, before
+     * `lighting.render`. The map is made with the first interactor over the grass and dropped once
+     * every trail has recovered; without it the blades read none and draw as they do without
+     * interactors. Needs `EXT_color_buffer_float` (half-float render targets); without it the grass
+     * does not react (a warning, once). Returns whether a map is read this frame.
+     */
+    stamp(renderer: WebGLRenderer, time: number): boolean;
+    /** The trample map while one is read (#590; for tests and tools). */
+    get trample(): GrassTrample | null;
     /**
      * The geometries of the pages the last `update` appended blades to (#571): what the next render
      * uploads, `work.pages.uploadBytes` of them. `WorldMirror.prepare` uploads them before

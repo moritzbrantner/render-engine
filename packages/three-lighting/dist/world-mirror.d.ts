@@ -1,6 +1,6 @@
 import { BufferGeometry, Group, InstancedMesh, SkinnedMesh } from 'three';
 import type { Camera, CubeTexture, Material, PerspectiveCamera, Texture, WebGLRenderer } from 'three';
-import { GrassField, type GrassSpeciesParams, type GrassViewParams, type Lighting, type Sampler, type ScatterSpeciesParams, type WaterParameters } from './index.js';
+import { GrassField, type GrassInteractor, type GrassSpeciesParams, type GrassViewParams, type Lighting, type Sampler, type ScatterSpeciesParams, type WaterParameters } from './index.js';
 /** `[offset, count]` into the changes' data, in elements of the attribute's type. */
 type Span = [number, number];
 type Sphere4 = [number, number, number, number];
@@ -100,6 +100,9 @@ export type MirrorCommand = {
     coverage1: Span | null;
     scatter: Span | null;
     split: 'mainDiagonal' | 'antiDiagonal';
+} | {
+    op: 'grassInteractors';
+    interactors: GrassInteractor[];
 } | {
     op: 'environment';
     diffuse: MirrorCubemap | null;
