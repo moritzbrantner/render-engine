@@ -9,14 +9,29 @@ import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { PerspectiveCamera } from 'three';
 import { resolveTile, tileParts } from './dist/grass-place.js';
-import { GrassField, GrassSpecies, GrassView, grassDistanceDensity, grassGroundColor, grassSupport, hash3, placeGrass } from './dist/index.js';
+import { GrassField, GrassSpecies, GrassView, grassDistanceDensity, grassGroundColor, grassSupport, hash3, MAX_GRASS_SPECIES, placeGrass } from './dist/index.js';
 
 const root = resolve(import.meta.dir, '../..');
 const fixture = JSON.parse(await Bun.file(resolve(root, 'tests/fixtures/grass/place.json')).text());
+// Six species, a lawn (#591, species 4) and a tinted meadow (5) in the second coverage set.
+const eight = JSON.parse(await Bun.file(resolve(root, 'tests/fixtures/grass/place-eight.json')).text());
 
 const key = (species, [x, z]) => `${species},${x},${z}`;
 
-test('placeGrass keeps the blades render-engine’s reference keeps', () => {
+test('placeGrass keeps the blades render-engine’s reference keeps', () => matchesReference(fixture));
+
+test('placeGrass keeps the reference’s blades of species 4 to 7 (#591)', () => {
+  matchesReference(eight);
+  const grown = new Set(eight.blades.map((b) => b[0]));
+  expect([...grown].sort()).toEqual([0, 1, 4, 5]);
+  // Without the second set species 4 to 7 grow nowhere, and the first four keep their blades.
+  const first = placeGrass({ ...eight.tile, coverage1: null }, eight.species, eight.view, eight.eye);
+  expect(first.every((b) => b.species < 4)).toBe(true);
+  expect(first).toEqual(placeGrass(eight.tile, eight.species, eight.view, eight.eye).filter((b) => b.species < 4));
+});
+
+/** `placeGrass` against a fixture render-engine's `tests/grass.rs` writes. */
+function matchesReference(fixture) {
   const blades = placeGrass(fixture.tile, fixture.species, fixture.view, fixture.eye);
   const ours = new Map(blades.map((b) => [key(b.species, b.cell), b]));
   const reference = fixture.blades;
@@ -44,7 +59,7 @@ test('placeGrass keeps the blades render-engine’s reference keeps', () => {
   expect(worst.height).toBeLessThan(1e-4);
   expect(worst.drawn).toBeLessThan(1e-3);
   expect(worst.shape).toBeLessThan(1e-3);
-});
+}
 
 test('grass ground colour combines the three channels after root occlusion', () => {
   const colors = { rootColor: [0.2, 0.5, 0.9], tipColor: [0.7, 0.25, 0.4], dryColor: [0.4, 0.8, 0.3] };
@@ -89,6 +104,13 @@ test('presets and helpers follow render-engine', () => {
   const ground = grassGroundColor(GrassSpecies.MEADOW);
   const green = [0.03, 0.065, 0.016].map((v, i) => (v + ([0.16, 0.32, 0.05][i] - v) * 0.72) * (1 - 0.25 * 0.55));
   ground.forEach((v, i) => expect(v).toBeCloseTo(green[i] + ([0.34, 0.28, 0.11][i] * 0.9 - green[i]) * 0.15, 12));
+  // render-engine's LAWN (#591): its ground colour its green alone, no dry share.
+  expect(GrassSpecies.LAWN).toMatchObject({ density: 1400, height: [0.04, 0.08], coverClumping: 0, dryness: 0, broadBlades: 0, stiffness: 2.5 });
+  const lawn = GrassSpecies.LAWN;
+  grassGroundColor(lawn).forEach((v, i) => expect(v).toBeCloseTo((lawn.rootColor[i] + (lawn.tipColor[i] - lawn.rootColor[i]) * 0.72) * (1 - 0.25 * lawn.rootOcclusion), 12));
+  expect(MAX_GRASS_SPECIES).toBe(8);
+  expect(() => new GrassField({ species: Array(9).fill(lawn) })).toThrow();
+  expect(() => new GrassField().addTile({ ...fixture.tile, coverage1: new Uint8Array(4) })).toThrow();
   expect(grassSupport('webgl2')).toEqual({ supported: true, placement: 'cpu' });
   expect(grassSupport('webgpu')).toEqual({ supported: true, placement: 'gpu' });
   expect(hash3(-3, 7, 11).length).toBe(3);
@@ -150,15 +172,18 @@ function drawn(field, eye, view) {
     const data = g.attributes.grassData.array;
     for (let i = 0; i < g.instanceCount; i++) {
       const r = rootArray.subarray(i * 4, i * 4 + 4);
-      // Its share (rank over cover × tuft) against the distance's share of blades.
+      // Its share (rank over cover × tuft) against the distance's share of blades; the share's
+      // sign bit is the species' third (#591).
+      const share = Math.abs(r[3]);
+      const species = (data[i * 4 + 3] & 3) | (r[3] < 0 || Object.is(r[3], -0) ? 4 : 0);
       const height = (data[i * 4] >>> 16) * (16 / 65535);
       const distance = Math.hypot(r[0] - eye[0], r[1] - eye[1], r[2] - eye[2]);
       const kept = grassDistanceDensity(view, distance);
-      if (r[3] > kept) continue;
-      const t = Math.min(Math.max((kept - r[3]) / Math.max(0.25 * kept, 1e-12), 0), 1);
+      if (share > kept) continue;
+      const t = Math.min(Math.max((kept - share) / Math.max(0.25 * kept, 1e-12), 0), 1);
       const fade = Math.min(Math.max((distance - 0.75 * view.distance) / (0.25 * view.distance), 0), 1);
       if (height * t * t * (3 - 2 * t) * (0.35 + 0.65 * (1 - fade * fade * (3 - 2 * fade))) < 0.004) continue;
-      blades.set(`${data[i * 4 + 3] & 3},${r[0]},${r[2]}`, [...r]);
+      blades.set(`${species},${r[0]},${r[2]}`, [...r]);
     }
   }
   return blades;
@@ -223,6 +248,28 @@ for (const workers of [0, 2]) {
     expect(field.work.squares).toBe(0);
     expect(field.work.cached).toBe(0);
     expect(field.children.length).toBe(0);
+    field.dispose();
+  });
+}
+
+// More than four species (#591): a field of the eight-species fixture draws the reference's
+// blades of every species, its third bit carried in the share's sign through the workers too.
+for (const workers of [0, 2]) {
+  test(`a field draws the reference’s blades of species 4 to 7 (${workers} workers)`, async () => {
+    const view = { ...eight.view, maxBlades: 1e9 };
+    const field = new GrassField({ species: eight.species, view, budgetMs: Infinity, workers });
+    field.addTile(eight.tile);
+    await settle(field, camera(eight.eye, [0, 0, 0]));
+    const ours = drawn(field, eight.eye, view);
+    const reference = placeGrass(eight.tile, eight.species, view, eight.eye);
+    const missing = reference.filter((b) => !ours.has(`${b.species},${Math.fround(b.root[0])},${Math.fround(b.root[2])}`)).length;
+    const bySpecies = (keys) => [0, 1, 4, 5].map((s) => keys.filter((k) => k === s).length);
+    const drawnSpecies = bySpecies([...ours.keys()].map((k) => Number(k.split(',')[0])));
+    const referenceSpecies = bySpecies(reference.map((b) => b.species));
+    console.log(JSON.stringify({ workers, reference: reference.length, missing, drawnSpecies, referenceSpecies }));
+    expect(missing * 1000).toBeLessThanOrEqual(reference.length * 3);
+    drawnSpecies.forEach((n, i) => expect(Math.abs(n - referenceSpecies[i]) * 100).toBeLessThanOrEqual(referenceSpecies[i] + 100));
+    expect(Math.min(...referenceSpecies)).toBeGreaterThan(20);
     field.dispose();
   });
 }
@@ -491,7 +538,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { GrassField, GrassView, Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
+  import { GrassField, GrassSpecies, GrassView, Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   const fixture = await (await fetch('/tests/fixtures/grass/place.json')).json();
@@ -547,6 +594,46 @@ const page = String.raw`<!doctype html>
     const removed = same(frame(1), bare);
     return { empty, shows: diff(grassy, bare), still, moved: diff(a, b), removed, work, error: renderer.getContext().getError() };
   };
+  // More than four species (#591): species 5 (red) alone, then species 1 (green) alone, over the
+  // whole tile from above; the sums of red and green of each frame.
+  window.colours = async () => {
+    const [W, H] = [48, 48];
+    const renderer = new THREE.WebGLRenderer({ canvas: document.createElement('canvas'), antialias: false });
+    const target = new THREE.WebGLRenderTarget(W, H, { type: THREE.UnsignedByteType, colorSpace: THREE.SRGBColorSpace, depthBuffer: true });
+    const lighting = new Lighting(luts);
+    lighting.ev100 = 13;
+    lighting.ambient = { color: [0.6, 0.7, 1], brightness: 800 };
+    lighting.sun = { direction: [0.4, -0.6, 0.3], color: [1, 1, 1], illuminance: 30000, shadows: null };
+    lighting.clearColor = [0.4, 0.4, 0.4];
+    const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 500);
+    camera.position.set(0, 12, 0.01);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    const coloured = (c) => ({ ...GrassSpecies.SHORT, density: 400, rootColor: c.map((v) => v * 0.5), tipColor: c, dryColor: c, dryness: 0, variation: 0 });
+    const [green, red] = [[0.02, 0.5, 0.02], [0.5, 0.02, 0.02]];
+    const species = [GrassSpecies.MEADOW, coloured(green), GrassSpecies.TALL_DRY, GrassSpecies.SHORT, GrassSpecies.LAWN, coloured(red), GrassSpecies.SHORT, GrassSpecies.MEADOW];
+    const n = fixture.tile.samples * fixture.tile.samples;
+    const sums = [];
+    for (const [first, second] of [[[0, 0, 0, 0], [0, 255, 0, 0]], [[0, 255, 0, 0], [0, 0, 0, 0]]]) {
+      const scene = new THREE.Scene();
+      const field = new GrassField({ species, view: { ...GrassView.HIGH, near: 200, distance: 400, maxBlades: 1e9 }, budgetMs: Infinity });
+      scene.add(field);
+      const fill = (c) => Uint8Array.from({ length: n * 4 }, (_, i) => c[i % 4]);
+      field.addTile({ ...fixture.tile, coverage: fill(first), coverage1: fill(second) });
+      field.update(camera, H);
+      for (let k = 0; k < 50 && field.work.pending > 0; k++) {
+        await field.settled();
+        field.update(camera, H);
+      }
+      lighting.render(renderer, scene, camera, target);
+      const pixels = new Uint8Array(W * H * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, W, H, pixels);
+      const sum = (c) => pixels.reduce((s, v, i) => (i % 4 === c ? s + v : s), 0);
+      sums.push([sum(0), sum(1)]);
+      field.dispose();
+    }
+    return { red: sums[0], green: sums[1], error: renderer.getContext().getError() };
+  };
   window.ready = true;
 </script>`;
 
@@ -597,4 +684,20 @@ test.skipIf(!browser)('the field draws, bends in the wind and stands still in st
   expect(r.shows).toBeGreaterThan(4000);
   expect(r.still).toBe(true);
   expect(r.moved).toBeGreaterThan(500);
+}, 300_000);
+
+test.skipIf(!browser)('species 4 to 7 draw in their own colours (#591)', async () => {
+  const tab = await browser.newPage();
+  const errors = [];
+  tab.on('pageerror', (e) => errors.push(e.message));
+  tab.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  await tab.waitForFunction(() => window.ready || null, null, { timeout: 60_000 });
+  const r = await tab.evaluate(() => window.colours());
+  console.log(JSON.stringify(r));
+  expect(errors).toEqual([]);
+  expect(r.error).toBe(0);
+  // Species 5 draws red, not as species 1 (green).
+  expect(r.red[0]).toBeGreaterThan(2 * r.red[1]);
+  expect(r.green[1]).toBeGreaterThan(2 * r.green[0]);
 }, 300_000);

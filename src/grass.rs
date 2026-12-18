@@ -3,7 +3,8 @@
 //!
 //! The consumer owns the ground and the ecology: it gives the [`World`](crate::world::World) up to
 //! [`MAX_GRASS_SPECIES`] [`GrassSpecies`] and square [`GrassTile`]s of heights and a coverage per
-//! species (worldgen's `GrassCoverage`), and draws the terrain itself. The engine places, culls,
+//! species (worldgen's `GrassCoverage`; species 4 to 7 in a second set a tile carries only where
+//! they grow, [`GrassTile::coverage_1`]), and draws the terrain itself. The engine places, culls,
 //! shapes, animates and shades the blades; a viewport's [`GrassView`] sets how far and how dense.
 //!
 //! ## Placement
@@ -51,8 +52,11 @@ use crate::world::{Key, Slots};
 use glam::{IVec2, Vec2, Vec3, Vec4};
 use std::collections::VecDeque;
 
-/// How many species a world's grass has at most: one coverage channel each.
-pub const MAX_GRASS_SPECIES: usize = 4;
+/// How many species a world's grass has at most: one coverage channel each (#591: eight, in two
+/// sets of four, [`GrassTile::coverage`] and [`GrassTile::coverage_1`]).
+pub const MAX_GRASS_SPECIES: usize = 8;
+/// The species a coverage set holds: a byte each of a sample's word.
+pub const SPECIES_PER_SET: usize = 4;
 /// Levels of the nested lattice (ℓ = 0 to `LEVELS − 1`). The top level keeps one blade in
 /// 4^(`LEVELS` − 1) = 256 at its coarsest, enough for a twelfth of the full-density radius.
 pub const LEVELS: u32 = 5;
@@ -202,6 +206,32 @@ impl GrassSpecies {
         broad_blades: 0.03,
     };
 
+    /// A mown lawn of gardens and parks, 4–8 cm (#591): short, even and dense, thinning evenly
+    /// where its coverage is partial (no tufts, `cover_clumping` 0), its blades barely clumped,
+    /// a fresh, uniform green with no dry or broad blades, stiff in the wind. A parameter set
+    /// over the same blades (Ghost of Tsushima's grass types, Wohllaib, GDC 2021).
+    pub const LAWN: Self = Self {
+        density: 1400.0,
+        height: [0.04, 0.08],
+        width: 0.008,
+        curvature: 0.2,
+        lean: 0.18,
+        clump_size: 0.2,
+        clumping: 0.1,
+        cover_clumping: 0.0,
+        root_color: Vec3::new(0.03, 0.075, 0.016),
+        tip_color: Vec3::new(0.12, 0.3, 0.045),
+        dry_color: Vec3::new(0.2, 0.22, 0.07),
+        dryness: 0.0,
+        variation: 0.15,
+        perceptual_roughness: 0.6,
+        translucency: 0.3,
+        root_occlusion: 0.45,
+        stiffness: 2.5,
+        edge_noise: 0.15,
+        broad_blades: 0.0,
+    };
+
     /// The colour the ground under dense grass of this species should have, so that the grass
     /// hands over to the terrain beyond [`GrassView::distance`] without a line: the blades' mean
     /// colour seen from above (mostly their upper part, darkened at the root), with the dry share.
@@ -245,6 +275,9 @@ pub struct GrassTile {
     pub heights: Vec<f32>,
     /// Coverage of species 0 to 3 at every sample.
     pub coverage: Vec<[u8; 4]>,
+    /// Coverage of species 4 to 7 at every sample (#591), or empty where none of them grows: a
+    /// world of at most four species, or a tile without them, carries and places nothing more.
+    pub coverage_1: Vec<[u8; 4]>,
     /// The coverage of scatter channels 0 to 3 at every sample (#368,
     /// [`ScatterSpecies::channel`]), or empty where nothing is scattered.
     pub scatter: Vec<[u8; 4]>,
@@ -302,6 +335,19 @@ impl TileCell<'_> {
         Vec3::new(-dx, 1.0, -dz).normalize()
     }
 
+    /// The coverage of `species` (0 none to 1 full; 0 where its set is empty).
+    fn coverage(&self, species: u32) -> f32 {
+        let set = if (species as usize) < SPECIES_PER_SET {
+            &self.tile.coverage
+        } else {
+            &self.tile.coverage_1
+        };
+        if set.is_empty() {
+            return 0.0;
+        }
+        self.bilinear(set)[species as usize % SPECIES_PER_SET]
+    }
+
     fn bilinear(&self, channels: &[[u8; 4]]) -> Vec4 {
         let [a, b, c, d] = self
             .corners(channels)
@@ -326,6 +372,10 @@ impl GrassTile {
         assert!(self.size > 0.0, "a grass tile needs a positive size");
         assert_eq!(self.heights.len(), n * n, "one height per sample");
         assert_eq!(self.coverage.len(), n * n, "one coverage per sample");
+        assert!(
+            self.coverage_1.is_empty() || self.coverage_1.len() == n * n,
+            "species 4 to 7's coverage: none, or one per sample"
+        );
         assert!(
             self.scatter.is_empty() || self.scatter.len() == n * n,
             "the scatter's coverage: none, or one per sample"
@@ -358,9 +408,11 @@ impl GrassTile {
         self.locate(p).normal()
     }
 
-    /// The coverage of every species at `p`, 0 to 1.
-    pub fn coverage_at(&self, p: Vec2) -> Vec4 {
-        self.locate(p).bilinear(&self.coverage)
+    /// The coverage of every species at `p`, 0 to 1 (species 4 to 7 are 0 without
+    /// [`coverage_1`](Self::coverage_1)).
+    pub fn coverage_at(&self, p: Vec2) -> [f32; MAX_GRASS_SPECIES] {
+        let at = self.locate(p);
+        std::array::from_fn(|s| at.coverage(s as u32))
     }
 
     /// The coverage of every scatter channel at `p`, 0 to 1 (#368; 0 without scatter).
@@ -403,7 +455,7 @@ impl GrassTile {
         for j in 0..per_side {
             for i in 0..per_side {
                 let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-                let (mut cov, mut scatter) = ([0u8; 4], [0u8; 4]);
+                let (mut cov, mut scatter) = ([0u8; MAX_GRASS_SPECIES], [0u8; 4]);
                 for r in (j * step)..=((j + 1) * step) {
                     for c in (i * step)..=((i + 1) * step) {
                         let k = r as usize * n + c as usize;
@@ -411,6 +463,9 @@ impl GrassTile {
                         hi = hi.max(self.heights[k]);
                         for s in 0..4 {
                             cov[s] = cov[s].max(self.coverage[k][s]);
+                            if let Some(v) = self.coverage_1.get(k) {
+                                cov[SPECIES_PER_SET + s] = cov[SPECIES_PER_SET + s].max(v[s]);
+                            }
                             if let Some(v) = self.scatter.get(k) {
                                 scatter[s] = scatter[s].max(v[s]);
                             }
@@ -678,7 +733,7 @@ fn candidate(
     #[cfg(test)]
     placement_work::IN_TILE.set(placement_work::IN_TILE.get() + 1);
     let at = tile.locate(p);
-    let cov = at.bilinear(&tile.coverage)[species as usize];
+    let cov = at.coverage(species);
     if cov <= 0.0 {
         return None;
     }
@@ -890,6 +945,7 @@ mod tests {
             samples,
             heights,
             coverage,
+            coverage_1: Vec::new(),
             scatter: Vec::new(),
             split: TileSplit::MainDiagonal,
         }
@@ -1001,6 +1057,7 @@ mod tests {
                 [(coverage * 255.0).round() as u8, 0, 0, 0];
                 (samples * samples) as usize
             ],
+            coverage_1: Vec::new(),
             scatter: Vec::new(),
             split: TileSplit::MainDiagonal,
         }
@@ -1163,6 +1220,96 @@ mod tests {
     }
 
     #[test]
+    fn lawn_is_short_even_and_fresh() {
+        // #591: a mown lawn's blades stand 4–8 cm and even, its ground colour is its green alone
+        // (no dry share), and no blade is dry or broad.
+        let lawn = GrassSpecies::LAWN;
+        assert_eq!(lawn.cover_clumping, 0.0);
+        assert_eq!((lawn.dryness, lawn.broad_blades), (0.0, 0.0));
+        assert!(lawn.tallest() < 0.1, "{}", lawn.tallest());
+        let green = lawn.root_color.lerp(lawn.tip_color, 0.72) * (1.0 - 0.25 * lawn.root_occlusion);
+        assert!(lawn.ground_color().abs_diff_eq(green, 1e-6));
+        assert!(lawn.ground_color().y > 2.0 * lawn.ground_color().x);
+        let view = GrassView {
+            near: 100.0,
+            distance: 200.0,
+            ..GrassView::HIGH
+        };
+        let eye = Vec3::new(12.0, 1.7, 12.0);
+        let spread = |s: &GrassSpecies| {
+            let blades = place(&uniform(1.0), &[*s], &view, eye);
+            let h: Vec<f32> = blades.iter().map(|b| b.height).collect();
+            let mean = h.iter().sum::<f32>() / h.len() as f32;
+            let sd = (h.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / h.len() as f32).sqrt();
+            (blades, mean, sd / mean)
+        };
+        let (blades, mean, lawn_spread) = spread(&lawn);
+        assert!((0.04..0.08).contains(&mean), "{mean} m");
+        assert!(blades.iter().all(|b| b.height < 0.1));
+        // Evener than a meadow: about the spread of blades picked evenly from 4 to 8 cm (0.19),
+        // little clump or patch variation on top.
+        let (_, _, meadow_spread) = spread(&GrassSpecies::MEADOW);
+        assert!(lawn_spread < 0.21, "{lawn_spread}");
+        assert!(
+            lawn_spread < 0.6 * meadow_spread,
+            "{lawn_spread} {meadow_spread}"
+        );
+        // Partial coverage thins it evenly: no tufts with bare ground between.
+        let half = place(&uniform(0.5), &[lawn], &view, eye);
+        let per_metre = |b: &[Blade]| {
+            let mut cells = [0u32; 24 * 24];
+            for b in b {
+                cells[(b.root.z as usize).min(23) * 24 + (b.root.x as usize).min(23)] += 1;
+            }
+            cells
+        };
+        let (full, kept) = (per_metre(&blades), per_metre(&half));
+        let shares: Vec<f32> = (0..24 * 24)
+            .filter(|&k| full[k] > 0)
+            .map(|k| kept[k] as f32 / full[k] as f32)
+            .collect();
+        let bare = shares.iter().filter(|&&s| s < 0.2).count();
+        assert!(
+            bare * 50 < shares.len(),
+            "{bare} of {} square metres bare",
+            shares.len()
+        );
+    }
+
+    #[test]
+    fn species_four_to_seven_grow_from_the_second_set() {
+        // #591: species 4 to 7 read `coverage_1`; without it they grow nowhere, and species 0 to
+        // 3 keep exactly their blades either way.
+        let view = GrassView::HIGH;
+        let eye = Vec3::new(16.0, 1.7, 16.0);
+        let species = [
+            GrassSpecies::MEADOW,
+            GrassSpecies::SHORT,
+            GrassSpecies::TALL_DRY,
+            GrassSpecies::SHORT,
+            GrassSpecies::LAWN,
+            GrassSpecies::MEADOW,
+        ];
+        let mut ground = tile(Vec2::ZERO, 32.0, 1.0);
+        let before = place(&ground, &species, &view, eye);
+        assert!(before.iter().all(|b| b.species < 4));
+        let n = ground.samples as usize;
+        ground.coverage_1 = (0..n * n)
+            .map(|k| [if k % n < n / 2 { 255 } else { 0 }, 0, 0, 0])
+            .collect();
+        let after = place(&ground, &species, &view, eye);
+        let (low, high): (Vec<&Blade>, Vec<&Blade>) = after.iter().partition(|b| b.species < 4);
+        assert_eq!(low.len(), before.len());
+        assert!(low.iter().zip(&before).all(|(a, b)| **a == *b));
+        assert!(high.len() > 1_000);
+        // Species 4 grows on the west half only; species 5 has no coverage.
+        assert!(high.iter().all(|b| b.species == 4 && b.root.x < 16.5));
+        let parts = ground.parts();
+        assert!(parts.iter().any(|p| p.max_coverage[4] == 255));
+        assert!(parts.iter().all(|p| p.max_coverage[5] == 0));
+    }
+
+    #[test]
     fn clearings_hold_no_grass_of_the_open_species() {
         let view = GrassView::HIGH;
         let blades = place(
@@ -1301,7 +1448,8 @@ impl SpeciesUniform {
 pub(crate) struct TileUniform {
     area: Vec4,
     data: [u32; 4],
-    /// x: the first word of its scatter coverage (#368), `u32::MAX` without.
+    /// x: the first word of its scatter coverage (#368), y: of species 4 to 7's coverage (#591);
+    /// `u32::MAX` without.
     scatter: [u32; 4],
 }
 
@@ -1324,7 +1472,7 @@ pub(crate) struct TilePart {
     pub min: Vec2,
     pub max: Vec2,
     pub heights: (f32, f32),
-    pub max_coverage: [u8; 4],
+    pub max_coverage: [u8; MAX_GRASS_SPECIES],
     /// Its highest scatter coverage per channel (#368).
     pub max_scatter: [u8; 4],
 }
@@ -1336,7 +1484,8 @@ struct TileAllocation {
 }
 
 /// A world's grass species, packed CPU tile rows and GPU tile storage. Each GPU header
-/// addresses two words per ground sample, plus one more when the tile has scatter coverage.
+/// addresses two words per ground sample, plus one more when the tile has scatter coverage and
+/// one more when it has species 4 to 7's (#591).
 pub(crate) struct GrassStore {
     pub species: Vec<GrassSpecies>,
     pub species_buffer: Option<wgpu::Buffer>,
@@ -1412,7 +1561,11 @@ impl GrassStore {
         tile.validate();
         let n = tile.samples;
         let scattered = !tile.scatter.is_empty();
-        let words = (2 + usize::from(scattered)) * (n * n) as usize;
+        let more = !tile.coverage_1.is_empty();
+        let samples = (n * n) as usize;
+        // Species 4 to 7's coverage after the scatter's (#591).
+        let more_first = (2 + usize::from(scattered)) * samples;
+        let words = more_first + usize::from(more) * samples;
         let first = self.allocate(words);
         let key = self.slots.insert(TileAllocation {
             row: self.tiles.len(),
@@ -1427,6 +1580,9 @@ impl GrassStore {
         }
         for (k, c) in tile.scatter.iter().enumerate() {
             self.data[first + 2 * (n * n) as usize + k] = u32::from_le_bytes(*c);
+        }
+        for (k, c) in tile.coverage_1.iter().enumerate() {
+            self.data[first + more_first + k] = u32::from_le_bytes(*c);
         }
         if self.headers.len() <= slot as usize {
             self.headers
@@ -1446,7 +1602,11 @@ impl GrassStore {
                 } else {
                     u32::MAX
                 },
-                0,
+                if more {
+                    (first + more_first) as u32
+                } else {
+                    u32::MAX
+                },
                 0,
                 0,
             ],

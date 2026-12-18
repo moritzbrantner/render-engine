@@ -168,6 +168,7 @@ fn meadow(origin: Vec2, y: f32) -> GrassTile {
         samples,
         heights: vec![y; n],
         coverage: vec![[255, 0, 0, 0]; n],
+        coverage_1: Vec::new(),
         scatter: Vec::new(),
         split: TileSplit::MainDiagonal,
     }

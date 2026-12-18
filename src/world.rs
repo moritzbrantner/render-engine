@@ -2072,7 +2072,8 @@ impl World {
     }
 
     /// The grass species (#298, at most [`MAX_GRASS_SPECIES`](crate::grass::MAX_GRASS_SPECIES)):
-    /// species `k` grows where a [`GrassTile`]'s coverage channel `k` is above zero. Replaces the
+    /// species `k` grows where a [`GrassTile`]'s coverage channel `k` is above zero (species 4 to
+    /// 7 in [`GrassTile::coverage_1`], #591). Replaces the
     /// previous set; every viewport draws them from its next frame.
     pub fn set_grass_species(&mut self, species: &[GrassSpecies]) {
         if let Some(m) = self.mirror.as_deref_mut() {

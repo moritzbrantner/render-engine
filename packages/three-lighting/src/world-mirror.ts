@@ -139,6 +139,8 @@ export type MirrorCommand =
       heights: Span;
       /** u8 × 4 a sample. */
       coverage: Span;
+      /** Species 4 to 7's (#591), u8 × 4 a sample, or none. */
+      coverage1: Span | null;
       scatter: Span | null;
       split: 'mainDiagonal' | 'antiDiagonal';
     }
@@ -1168,10 +1170,11 @@ export class WorldMirror {
   #grassTile(c: Extract<MirrorCommand, { op: 'grassTile' }>): number {
     const heights = this.#floats(c.heights, 1);
     const coverage = this.#bytes(c.coverage, 4);
+    const coverage1 = c.coverage1 ? this.#bytes(c.coverage1, 4) : null;
     const scatter = c.scatter ? this.#bytes(c.scatter, 4) : null;
-    const handle = this.#field().addTile({ origin: c.origin, size: c.size, samples: c.samples, heights, coverage, scatter, split: c.split });
+    const handle = this.#field().addTile({ origin: c.origin, size: c.size, samples: c.samples, heights, coverage, coverage1, scatter, split: c.split });
     this.#tiles.set(c.id, handle);
-    return heights.byteLength + coverage.byteLength + (scatter?.byteLength ?? 0);
+    return heights.byteLength + coverage.byteLength + (coverage1?.byteLength ?? 0) + (scatter?.byteLength ?? 0);
   }
 
   /** The scatter with its parts' geometries and fading materials (as the engine draws every placement dithering). */

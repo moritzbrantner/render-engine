@@ -52,6 +52,7 @@ import {
 } from 'three';
 import {
   boxDistance,
+  bladeShare,
   boxIn,
   Candidates,
   clamp,
@@ -308,8 +309,8 @@ in uvec4 grassData;
 in uint grassWind;
 // Per species, five vec4s: curvature, width, stiffness, variation; root colour + translucency;
 // tip colour + root occlusion; dry colour + perceptual roughness; tallest blade, dryness, broad
-// blades (#341).
-uniform vec4 grassSpecies[20];
+// blades (#341). MAX_GRASS_SPECIES of them (#591).
+uniform vec4 grassSpecies[40];
 // GrassView: near, distance, density, lod distance.
 uniform vec4 grassView;
 // The camera's frustum, inside where dot(xyz, p) + w >= 0.
@@ -467,10 +468,11 @@ void main() {
     gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
     vRadiance = vec3(0.0);
     vec3 root = grassRoot.xyz;
-    float share = grassRoot.w;
+    // The share's sign bit is the species' third (#591, packBlade).
+    float share = abs(grassRoot.w);
     vec2 coverHeight = unpackUnorm2x16(grassData.x);
     uint traits = grassData.w;
-    int si = int(traits & 3u);
+    int si = int((traits & 3u) | ((floatBitsToUint(grassRoot.w) >> 31u) << 2u));
     vec4 sp0 = grassSpecies[si * 5];
     vec4 sp1 = grassSpecies[si * 5 + 1];
     vec4 sp2 = grassSpecies[si * 5 + 2];
@@ -874,7 +876,7 @@ export class GrassField extends Group {
 
   /**
    * @param {{ species?: object[], view?: object, budgetMs?: number, workers?: number }} options
-   * `species` (up to four, `GrassSpecies`-shaped), `view` (`GrassView.HIGH` by default),
+   * `species` (up to `MAX_GRASS_SPECIES`, eight, `GrassSpecies`-shaped), `view` (`GrassView.HIGH` by default),
    * `workers`, how many module workers place the blades (by default a quarter of the cores, 1 to
    * 4; 0 places them on the main thread, as where workers are unavailable), and `budgetMs`, the
    * main-thread time each `update` may spend placing blades (without workers) or appending the
@@ -902,7 +904,7 @@ export class GrassField extends Group {
     this.uploadSpent = 0;
     this.#bladePositions.onUpload(() => (this.#bladeLive = true));
     this.uniforms = {
-      grassSpecies: { value: Array.from({ length: 20 }, () => new Vector4()) },
+      grassSpecies: { value: Array.from({ length: 5 * MAX_GRASS_SPECIES }, () => new Vector4()) },
       grassView: { value: new Vector4() },
       grassPlanes: { value: Array.from({ length: 6 }, () => new Vector4()) },
       grassPixel: { value: 0 },
@@ -996,7 +998,7 @@ export class GrassField extends Group {
   #keptDraws = new Float32Array(2048);
 
   /**
-   * The species (up to four, `GrassSpecies`-shaped); every square places its blades again, and its
+   * The species (up to `MAX_GRASS_SPECIES`, eight, `GrassSpecies`-shaped); every square places its blades again, and its
    * plants (a scatter species may follow a grass species' lush clumps).
    */
   setSpecies(species: readonly Partial<GrassSpeciesParams>[]): void {
@@ -1411,8 +1413,8 @@ export class GrassField extends Group {
 
   /** Sends a worker its own copy of a tile, transferred. */
   #sendTile(slot: Slot, handle: number, t: ResolvedTile) {
-    const tile = { ...t, heights: t.heights.slice(), coverage: t.coverage.slice(), scatter: t.scatter?.slice() ?? null };
-    const buffers = [tile.heights.buffer, tile.coverage.buffer, ...(tile.scatter ? [tile.scatter.buffer] : [])];
+    const tile = { ...t, heights: t.heights.slice(), coverage: t.coverage.slice(), coverage1: t.coverage1?.slice() ?? null, scatter: t.scatter?.slice() ?? null };
+    const buffers = [tile.heights.buffer, tile.coverage.buffer, ...(tile.coverage1 ? [tile.coverage1.buffer] : []), ...(tile.scatter ? [tile.scatter.buffer] : [])];
     slot.worker.postMessage({ type: 'tile', id: handle, tile } satisfies GrassWorkerRequest, buffers);
   }
 
@@ -2082,17 +2084,17 @@ function disposeList(list: ScatterList) {
 /** How many of `square`'s blades (over its pages, in share order) have share ≤ `threshold`. */
 function drawnCount(square: Square, threshold: number) {
   for (const page of square.pages) {
-    if (page.count > 0 && !(page.root[(page.count - 1) * 4 + 3] <= threshold)) return page.first + upperBound(page.root, page.count, threshold);
+    if (page.count > 0 && !(bladeShare(page.root, page.count - 1) <= threshold)) return page.first + upperBound(page.root, page.count, threshold);
   }
   return square.count;
 }
 
-/** How many of a square's `count` blades (share in `root`'s w, sorted) have share ≤ `threshold`. */
+/** How many of a square's `count` blades (share in `root`'s w, `bladeShare`, sorted) have share ≤ `threshold`. */
 function upperBound(root: Float32Array, count: number, threshold: number) {
   let [lo, hi] = [0, count];
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (root[mid * 4 + 3] <= threshold) lo = mid + 1;
+    if (bladeShare(root, mid) <= threshold) lo = mid + 1;
     else hi = mid;
   }
   return lo;

@@ -46,6 +46,7 @@ fn tile(origin: Vec2, scatter: bool) -> GrassTile {
         samples,
         heights,
         coverage,
+        coverage_1: Vec::new(),
         scatter: if scatter { channels } else { Vec::new() },
         split: TileSplit::MainDiagonal,
     }
@@ -630,6 +631,7 @@ fn the_reference_fixture_matches_the_scatter() {
         samples,
         heights,
         coverage,
+        coverage_1: Vec::new(),
         scatter: channels,
         split: TileSplit::AntiDiagonal,
     };

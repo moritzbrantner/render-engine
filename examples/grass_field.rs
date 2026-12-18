@@ -11,6 +11,7 @@
 //! cargo run --release --example grass_field -- --tile-prepare # CPU cost after streaming tiles out
 //! node examples/grass_web/run.mjs                      # the same frames on WebGL 2
 //! cargo run --release --example grass_field -- --clouds # under cloud shadows (#374), for run.mjs too
+//! cargo run --release --example grass_field -- --lawn  # a mown lawn (#591, species 4) in the meadow, for run.mjs too
 //! ```
 //!
 //! Writes `target/grass_field/<pose>.<view>.native.png`, `target/grass_field/scene.{json,bin}`
@@ -40,6 +41,17 @@ const SPECIES: [GrassSpecies; 3] = [
     GrassSpecies::SHORT,
     GrassSpecies::TALL_DRY,
 ];
+/// `--lawn` (#591): worldgen's four slots taken (plains, short, dry and a bank meadow that grows
+/// nowhere here) and a mown lawn in the fifth, in the second coverage set.
+const LAWN_SPECIES: [GrassSpecies; 5] = [
+    GrassSpecies::MEADOW,
+    GrassSpecies::SHORT,
+    GrassSpecies::TALL_DRY,
+    GrassSpecies::MEADOW,
+    GrassSpecies::LAWN,
+];
+/// `--lawn`: the garden lawn's centre and half extents (m), a mown rectangle in the meadow.
+const GARDEN: (Vec2, Vec2) = (Vec2::new(-30.0, 10.0), Vec2::new(14.0, 9.0));
 const SOIL: Vec3 = Vec3::new(0.06, 0.045, 0.03);
 const WIDTH: u32 = 1920;
 const HEIGHT: u32 = 1080;
@@ -65,35 +77,52 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 /// Meadow, short and tall dry grass at `p`: a mix that drifts across the field, tall dry grass in
-/// bands, a clearing of bare soil.
-fn coverage(p: Vec2) -> [u8; 4] {
+/// bands, a clearing of bare soil; with `lawn` (#591) a mown garden lawn (species 4, the second
+/// set) in place of the meadow inside [`GARDEN`], its edge cut over 20 cm.
+fn coverage(p: Vec2, lawn: bool) -> ([u8; 4], [u8; 4]) {
     let base = (0.5 + 0.6 * (p.x * 0.031 + 1.3).sin() * (p.y * 0.027).cos()).clamp(0.0, 1.0);
     let dry = ((((p.x * 0.012 - 0.7).sin() - 0.3) * 2.0).clamp(0.0, 1.0)) * (1.0 - base);
     let open = smoothstep(5.0, 9.0, (p - Vec2::new(20.0, 10.0)).length());
+    let mown = if lawn {
+        let d = ((p - GARDEN.0).abs() - GARDEN.1).max_element();
+        1.0 - smoothstep(-0.1, 0.1, d)
+    } else {
+        0.0
+    };
     let byte = |v: f32| (v * open * 255.0).round() as u8;
-    [
-        byte(base * (1.0 - dry)),
-        byte((1.0 - base) * 0.85 * (1.0 - dry)),
-        byte(dry),
-        0,
-    ]
+    let wild = 1.0 - mown;
+    (
+        [
+            byte(base * (1.0 - dry) * wild),
+            byte((1.0 - base) * 0.85 * (1.0 - dry) * wild),
+            byte(dry * wild),
+            0,
+        ],
+        [byte(mown), 0, 0, 0],
+    )
 }
 
-fn tile(tx: i32, tz: i32, scatter: bool) -> GrassTile {
+fn tile(tx: i32, tz: i32, scatter: bool, lawn: bool) -> GrassTile {
     let origin = Vec2::new(tx as f32, tz as f32) * TILE;
     let spacing = TILE / (SAMPLES - 1) as f32;
     let mut heights = Vec::new();
-    let mut cover = Vec::new();
+    let (mut cover, mut cover_1) = (Vec::new(), Vec::new());
     let mut channels = Vec::new();
     for r in 0..SAMPLES {
         for c in 0..SAMPLES {
             let p = origin + Vec2::new(c as f32, r as f32) * spacing;
             heights.push(height(p));
-            cover.push(coverage(p));
+            let (k, k_1) = coverage(p, lawn);
+            cover.push(k);
+            cover_1.push(k_1);
             if scatter {
-                channels.push(scatter_channels(p));
+                channels.push(scatter_channels(p, lawn));
             }
         }
+    }
+    // Species 4 to 7 only where they grow (#591): a tile without the lawn carries no second set.
+    if cover_1.iter().all(|k| *k == [0; 4]) {
+        cover_1.clear();
     }
     GrassTile {
         origin,
@@ -101,6 +130,7 @@ fn tile(tx: i32, tz: i32, scatter: bool) -> GrassTile {
         samples: SAMPLES,
         heights,
         coverage: cover,
+        coverage_1: cover_1,
         scatter: channels,
         // As `ground` splits its cells.
         split: TileSplit::MainDiagonal,
@@ -109,8 +139,8 @@ fn tile(tx: i32, tz: i32, scatter: bool) -> GrassTile {
 
 /// The scatter's channels at `p` (#368, #369): flowers (channel 0) where the meadow grows,
 /// stones (channel 1) in a ring around the clearing and along the dry bands.
-fn scatter_channels(p: Vec2) -> [u8; 4] {
-    let k = coverage(p);
+fn scatter_channels(p: Vec2, lawn: bool) -> [u8; 4] {
+    let (k, _) = coverage(p, lawn);
     let d = (p - Vec2::new(20.0, 10.0)).length();
     let ring = smoothstep(5.0, 8.0, d) * (1.0 - smoothstep(10.0, 18.0, d));
     let stony = (ring + 0.5 * f32::from(k[2]) / 255.0).min(1.0);
@@ -256,10 +286,11 @@ fn scatter() -> Scatter {
 
 /// The whole field's ground: one vertex a metre, split along the grass's diagonals, coloured by
 /// what grows there (each species' `ground_color`).
-fn ground() -> MeshData {
+fn ground(lawn: bool) -> MeshData {
     let n = (TILES as u32) * (SAMPLES - 1) + 1;
     let first = Vec2::splat(-(TILES as f32) * TILE / 2.0);
-    let ground_colors = SPECIES.map(|species| species.ground_color() * 0.85);
+    let species: &[GrassSpecies] = if lawn { &LAWN_SPECIES } else { &SPECIES };
+    let ground_colors: Vec<Vec3> = species.iter().map(|s| s.ground_color() * 0.85).collect();
     let mut m = MeshData::default();
     for r in 0..n {
         for c in 0..n {
@@ -269,10 +300,11 @@ fn ground() -> MeshData {
             let dz = (height(p + Vec2::Y * e) - height(p - Vec2::Y * e)) / (2.0 * e);
             m.positions.push(Vec3::new(p.x, height(p), p.y));
             m.normals.push(Vec3::new(-dx, 1.0, -dz).normalize());
-            let k = coverage(p);
+            let (k, k_1) = coverage(p, lawn);
             let mut color = SOIL;
             for (s, &ground_color) in ground_colors.iter().enumerate() {
-                color = color.lerp(ground_color, f32::from(k[s]) / 255.0);
+                let byte = if s < 4 { k[s] } else { k_1[s - 4] };
+                color = color.lerp(ground_color, f32::from(byte) / 255.0);
             }
             m.colors.push(color.extend(1.0));
         }
@@ -297,7 +329,24 @@ fn at(x: f32, z: f32, above: f32) -> Vec3 {
     Vec3::new(x, height(Vec2::new(x, z)) + above, z)
 }
 
-fn poses() -> Vec<Pose> {
+fn poses(lawn: bool) -> Vec<Pose> {
+    if lawn {
+        // Across the lawn to the meadow beyond its far edge, and low along its east edge.
+        return vec![
+            Pose {
+                name: "lawn",
+                eye: at(-30.0, 3.0, 1.6),
+                target: at(-30.0, 40.0, 0.2),
+                hour: 15.0,
+            },
+            Pose {
+                name: "lawn_edge",
+                eye: at(-21.0, 5.0, 0.6),
+                target: at(-8.0, 13.0, 0.25),
+                hour: 10.5,
+            },
+        ];
+    }
     vec![
         Pose {
             name: "meadow",
@@ -374,6 +423,8 @@ fn export(
     ground: &MeshData,
     scatter: Option<&Scatter>,
     clouds: Option<CloudShadows>,
+    lawn: bool,
+    suffix: &str,
 ) {
     let mut bin: Vec<u8> = Vec::new();
     let mut put = |bytes: &[u8]| {
@@ -390,9 +441,11 @@ fn export(
         .map(|t| {
             let heights = put(&f32s(&t.heights));
             let coverage = put(&t.coverage.concat());
+            let coverage_1 = (!t.coverage_1.is_empty()).then(|| put(&t.coverage_1.concat()));
             let channels = (!t.scatter.is_empty()).then(|| put(&t.scatter.concat()));
             json!({ "origin": [t.origin.x, t.origin.y], "size": t.size, "samples": t.samples,
-                    "heights": heights, "coverage": coverage, "scatter": channels })
+                    "heights": heights, "coverage": coverage, "coverage1": coverage_1,
+                    "scatter": channels })
         })
         .collect();
     let flat3 = |v: &[Vec3]| f32s(&v.iter().flat_map(|p| p.to_array()).collect::<Vec<_>>());
@@ -428,22 +481,26 @@ fn export(
             })).collect::<Vec<_>>(),
         })
     });
-    let species: Vec<_> = SPECIES
-        .iter()
-        .map(|s| {
-            json!({
-                "density": s.density, "height": s.height, "width": s.width, "curvature": s.curvature,
-                "lean": s.lean, "clumpSize": s.clump_size, "clumping": s.clumping,
-                "coverClumping": s.cover_clumping,
-                "rootColor": s.root_color.to_array(), "tipColor": s.tip_color.to_array(),
-                "dryColor": s.dry_color.to_array(), "dryness": s.dryness, "variation": s.variation,
-                "perceptualRoughness": s.perceptual_roughness, "translucency": s.translucency,
-                "rootOcclusion": s.root_occlusion, "stiffness": s.stiffness, "edgeNoise": s.edge_noise,
-                "broadBlades": s.broad_blades,
-            })
+    let species: Vec<_> = if lawn {
+        &LAWN_SPECIES[..]
+    } else {
+        &SPECIES[..]
+    }
+    .iter()
+    .map(|s| {
+        json!({
+            "density": s.density, "height": s.height, "width": s.width, "curvature": s.curvature,
+            "lean": s.lean, "clumpSize": s.clump_size, "clumping": s.clumping,
+            "coverClumping": s.cover_clumping,
+            "rootColor": s.root_color.to_array(), "tipColor": s.tip_color.to_array(),
+            "dryColor": s.dry_color.to_array(), "dryness": s.dryness, "variation": s.variation,
+            "perceptualRoughness": s.perceptual_roughness, "translucency": s.translucency,
+            "rootOcclusion": s.root_occlusion, "stiffness": s.stiffness, "edgeNoise": s.edge_noise,
+            "broadBlades": s.broad_blades,
         })
-        .collect();
-    let poses: Vec<_> = poses()
+    })
+    .collect();
+    let poses: Vec<_> = poses(lawn)
         .iter()
         .map(|p| {
             json!({ "name": p.name, "eye": p.eye.to_array(), "target": p.target.to_array(),
@@ -456,6 +513,7 @@ fn export(
         "ground": ground_json,
         "scatter": scatter_json,
         "poses": poses,
+        "suffix": suffix,
         "clouds": clouds.map(|c| json!({ "height": c.height, "scale": c.scale, "coverage": c.coverage,
             "softness": c.softness, "shade": c.shade, "velocity": c.velocity.to_array() })),
     });
@@ -470,11 +528,11 @@ fn time_scatter_prepare() {
     let renderer = gpu.renderer();
     let mut world = World::new(renderer);
     world.set_grass_species(&SPECIES[..1]);
-    world.add_grass_tile(&tile(0, 0, true));
+    world.add_grass_tile(&tile(0, 0, true, false));
     let mesh_data = MeshData::shape(Shape::Cuboid(Vec3::splat(0.1)));
     let mesh = world.add_mesh(&mesh_data);
     let material = world.add_material(&StandardMaterial::default());
-    let mut s = scene(&poses()[2]);
+    let mut s = scene(&poses(false)[2]);
     for lists in [1usize, 8, 64, 512] {
         let parts = lists.min(8);
         let levels = (lists / parts).min(4);
@@ -537,10 +595,11 @@ fn time_tile_prepare() {
         samples: 2,
         heights: vec![0.0; 4],
         coverage: vec![[255, 0, 0, 0]; 4],
+        coverage_1: Vec::new(),
         scatter: Vec::new(),
         split: Default::default(),
     };
-    let s = scene(&poses()[2]);
+    let s = scene(&poses(false)[2]);
     let mut v = Viewport::new(r, 128, 128);
     v.set_grass(Some(GrassView {
         max_blades: 512,
@@ -585,7 +644,7 @@ fn time_ground() {
     let mut checksum = 0u64;
     for trial in 0..14 {
         let start = Instant::now();
-        let mesh = black_box(ground());
+        let mesh = black_box(ground(false));
         let elapsed = start.elapsed();
         if trial >= 3 {
             timings.push(elapsed);
@@ -626,20 +685,27 @@ fn main() {
     let clouds = std::env::args()
         .any(|a| a == "--clouds")
         .then_some(MEADOW_CLOUDS);
-    let suffix = if clouds.is_some() { ".clouds" } else { "" };
+    // A mown garden lawn (#591, species 4) in the meadow with `--lawn`, seen from its own poses;
+    // its frames and report are `.lawn`.
+    let lawn = std::env::args().any(|a| a == "--lawn");
+    let suffix = format!(
+        "{}{}",
+        if lawn { ".lawn" } else { "" },
+        if clouds.is_some() { ".clouds" } else { "" }
+    );
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/grass_field");
     std::fs::create_dir_all(&dir).unwrap();
     let gpu = Headless::new().expect("a wgpu adapter");
     let mut world = World::new(gpu.renderer());
-    world.set_grass_species(&SPECIES);
+    world.set_grass_species(if lawn { &LAWN_SPECIES } else { &SPECIES });
     let half = TILES / 2;
     let tiles: Vec<GrassTile> = (-half..half)
-        .flat_map(|tz| (-half..half).map(move |tx| tile(tx, tz, scattered)))
+        .flat_map(|tz| (-half..half).map(move |tx| tile(tx, tz, scattered, lawn)))
         .collect();
     for t in &tiles {
         world.add_grass_tile(t);
     }
-    let ground = ground();
+    let ground = ground(lawn);
     let plants = scattered.then(scatter);
     if let Some(s) = &plants {
         let meshes: Vec<_> = s.meshes.iter().map(|m| world.add_mesh(m)).collect();
@@ -674,7 +740,15 @@ fn main() {
             .collect();
         world.set_grass_scatter(&species);
     }
-    export(&dir, &tiles, &ground, plants.as_ref(), clouds);
+    export(
+        &dir,
+        &tiles,
+        &ground,
+        plants.as_ref(),
+        clouds,
+        lawn,
+        &suffix,
+    );
     let mesh = world.add_mesh(&ground);
     let material = world.add_material(&StandardMaterial {
         perceptual_roughness: 0.9,
@@ -693,7 +767,7 @@ fn main() {
     viewport.set_wind(Some(Wind::default()));
     viewport.set_cloud_shadows(clouds);
     let mut report = Vec::new();
-    for pose in poses() {
+    for pose in poses(lawn) {
         let s = scene(&pose);
         for (name, view) in views() {
             viewport.set_grass(Some(view));

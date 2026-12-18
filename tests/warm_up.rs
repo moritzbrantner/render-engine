@@ -579,6 +579,7 @@ fn add_grass(world: &mut World) {
         samples,
         heights: vec![0.0; n],
         coverage: vec![[200, 0, 0, 0]; n],
+        coverage_1: Vec::new(),
         scatter: Vec::new(),
         split: TileSplit::MainDiagonal,
     });

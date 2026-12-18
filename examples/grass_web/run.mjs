@@ -18,7 +18,8 @@
 // anti-aliasing (#360), the frames written as `<pose>.<view>.taa.web.png`. GRASS_SCATTER=0 leaves
 // out the flowers and stones scattered through the grass (#369; `grass_field -- --no-scatter`).
 // After `grass_field -- --clouds` the scene has cloud shadows (#374) and the frames, native and
-// web, and the native report are named `.clouds`.
+// web, and the native report are named `.clouds`; after `-- --lawn` the scene has a mown lawn
+// (#591) seen from its own poses, named `.lawn`.
 
 import { createServer } from 'node:http';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -121,8 +122,10 @@ if (process.env.GRASS_SHOTS === '0') query.set('shots', '0');
 if (process.env.GRASS_AA) query.set('aa', process.env.GRASS_AA);
 if (process.env.GRASS_SCATTER === '0') query.set('scatter', '0');
 const aa = process.env.GRASS_AA === 'taa' ? '.taa' : '';
-// Cloud shadows (#374): frames of a scene `grass_field -- --clouds` exported are named `.clouds`.
-const clouds = JSON.parse(await readFile(join(out, 'scene.json'), 'utf8')).clouds ? '.clouds' : '';
+// Cloud shadows (#374) and the lawn (#591): frames of a scene `grass_field -- --clouds` or
+// `-- --lawn` exported are named as natively (`.clouds`, `.lawn`).
+const sceneDoc = JSON.parse(await readFile(join(out, 'scene.json'), 'utf8'));
+const clouds = sceneDoc.suffix ?? (sceneDoc.clouds ? '.clouds' : '');
 await page.goto(`http://127.0.0.1:${server.address().port}/examples/grass_web/index.html?${query}`);
 const result = await (await page.waitForFunction(() => window.grassResult, null, { timeout: 1_800_000, polling: 1000 })).jsonValue();
 const version = browser.version();

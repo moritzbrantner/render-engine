@@ -466,6 +466,7 @@ impl Store {
             "samples" => tile.samples,
             "heights" => push(d, &tile.heights),
             "coverage" => push(d, &tile.coverage),
+            "coverage1" => optional(d, &tile.coverage_1),
             "scatter" => optional(d, &tile.scatter),
             "split" => match tile.split {
                 TileSplit::MainDiagonal => "mainDiagonal",
@@ -475,6 +476,7 @@ impl Store {
         self.commands.push(command);
         self.work.grass_bytes += (size_of_val(tile.heights.as_slice())
             + size_of_val(tile.coverage.as_slice())
+            + size_of_val(tile.coverage_1.as_slice())
             + size_of_val(tile.scatter.as_slice())) as u64;
         self.grass_tiles.insert(serial)
     }

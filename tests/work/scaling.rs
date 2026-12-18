@@ -67,6 +67,7 @@ fn adding_grass_outside_the_view_adds_no_placement_work() {
         samples: 2,
         heights: vec![0.0; 4],
         coverage: vec![[255, 0, 0, 0]; 4],
+        coverage_1: Vec::new(),
         scatter: Vec::new(),
         split: Default::default(),
     };
@@ -137,6 +138,7 @@ fn scatter_draw_setup_follows_mesh_edits_and_storage_follows_list_count() {
         samples: 2,
         heights: vec![0.0; 4],
         coverage: vec![[255, 0, 0, 0]; 4],
+        coverage_1: Vec::new(),
         scatter: vec![[255, 0, 0, 0]; 4],
         split: Default::default(),
     });
@@ -584,6 +586,7 @@ fn grass_storage_reuses_fragmented_gpu_buffers() {
         samples: 2,
         heights: vec![0.0; 4],
         coverage: vec![[255; 4]; 4],
+        coverage_1: Vec::new(),
         scatter: Vec::new(),
         split: Default::default(),
     };

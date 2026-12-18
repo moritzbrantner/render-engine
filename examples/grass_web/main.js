@@ -93,7 +93,9 @@ async function run() {
   const tiles = doc.tiles.map((t) => {
     const n = t.samples * t.samples;
     const scatter = SCATTER && t.scatter !== null && t.scatter !== undefined ? new Uint8Array(bin, t.scatter, n * 4) : null;
-    return { ...t, heights: new Float32Array(bin, t.heights, n), coverage: new Uint8Array(bin, t.coverage, n * 4), scatter };
+    // Species 4 to 7's coverage (#591, `grass_field -- --lawn`), where they grow.
+    const coverage1 = t.coverage1 !== null && t.coverage1 !== undefined ? new Uint8Array(bin, t.coverage1, n * 4) : null;
+    return { ...t, heights: new Float32Array(bin, t.heights, n), coverage: new Uint8Array(bin, t.coverage, n * 4), coverage1, scatter };
   });
   // The scatter's species, their meshes and materials as the native example made them (#369).
   const geometryOf = (m) => {

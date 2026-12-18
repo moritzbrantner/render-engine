@@ -1090,6 +1090,7 @@ mod tests {
             samples: 2,
             heights: vec![0.0; 4],
             coverage: vec![[255, 0, 0, 0]; 4],
+            coverage_1: Vec::new(),
             scatter: Vec::new(),
             split: Default::default(),
         };
