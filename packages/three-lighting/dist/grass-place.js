@@ -2,8 +2,13 @@
 // depend on three.js, shared by `GrassField` (grass.js), its placement workers (grass-worker.js,
 // #333) and the reference `placeGrass`. Plain data in and typed arrays out, so a module worker
 // can import it without an import map.
-/** How many species a field's grass has at most: one coverage channel each. */
-export const MAX_GRASS_SPECIES = 4;
+/**
+ * How many species a field's grass has at most: one coverage channel each, species 0 to 3 in a
+ * tile's `coverage` and 4 to 7 in its `coverage1` (render-engine `MAX_GRASS_SPECIES`, #591).
+ */
+export const MAX_GRASS_SPECIES = 8;
+/** The species a coverage set holds (render-engine `SPECIES_PER_SET`). */
+export const SPECIES_PER_SET = 4;
 /** Levels of the nested lattice (render-engine `grass::LEVELS`). */
 export const GRASS_LEVELS = 5;
 const TOP = GRASS_LEVELS - 1;
@@ -20,7 +25,7 @@ const SALT_FIELD = 0x27d4eb2f;
 const TAU = 2 * Math.PI;
 const fround = Math.fround;
 /**
- * Grass species presets (render-engine `GrassSpecies::{MEADOW, SHORT, TALL_DRY}`): lengths in
+ * Grass species presets (render-engine `GrassSpecies::{MEADOW, SHORT, TALL_DRY, LAWN}`): lengths in
  * metres, colours linear RGB. Starting points; a consumer usually keeps its species in its own
  * configuration.
  */
@@ -90,6 +95,31 @@ export const GrassSpecies = Object.freeze({
         stiffness: 0.8,
         edgeNoise: 0.5,
         broadBlades: 0.03,
+    }),
+    /**
+     * A mown lawn of gardens and parks, 4–8 cm (#591): short, even and dense, thinning evenly, a
+     * fresh uniform green, no dry or broad blades, stiff in the wind.
+     */
+    LAWN: Object.freeze({
+        density: 1400,
+        height: Object.freeze([0.04, 0.08]),
+        width: 0.008,
+        curvature: 0.2,
+        lean: 0.18,
+        clumpSize: 0.2,
+        clumping: 0.1,
+        coverClumping: 0,
+        rootColor: Object.freeze([0.03, 0.075, 0.016]),
+        tipColor: Object.freeze([0.12, 0.3, 0.045]),
+        dryColor: Object.freeze([0.2, 0.22, 0.07]),
+        dryness: 0,
+        variation: 0.15,
+        perceptualRoughness: 0.6,
+        translucency: 0.3,
+        rootOcclusion: 0.45,
+        stiffness: 2.5,
+        edgeNoise: 0.15,
+        broadBlades: 0,
     }),
 });
 /**
@@ -343,6 +373,9 @@ export function resolveTile(tile) {
     const coverage = channelBytes(tile.coverage, n);
     if (coverage.length !== n * n * 4)
         throw new Error('a grass tile needs one coverage per sample');
+    const coverage1 = tile.coverage1 && tile.coverage1.length > 0 ? channelBytes(tile.coverage1, n) : null;
+    if (coverage1 && coverage1.length !== n * n * 4)
+        throw new Error("a grass tile needs no coverage of species 4 to 7 or one per sample");
     const scatter = tile.scatter && tile.scatter.length > 0 ? channelBytes(tile.scatter, n) : null;
     if (scatter && scatter.length !== n * n * 4)
         throw new Error('a grass tile needs no scatter coverage or one per sample');
@@ -360,6 +393,7 @@ export function resolveTile(tile) {
         end: [fround(origin[0] + size), fround(origin[1] + size)],
         heights,
         coverage,
+        coverage1,
         scatter,
         anti: split === 'antiDiagonal',
         lo,
@@ -397,8 +431,11 @@ function locatedHeight(t) {
         return h00 + (h[k + 1] - h00) * LFX + (h11 - h[k + 1]) * LFZ;
     return h00 + (h11 - h[k + n]) * LFX + (h[k + n] - h00) * LFZ;
 }
-function locatedCoverage(t, channel) {
-    return locatedChannel(t, t.coverage, channel);
+/** Species `species`' coverage at the located point: 0 to 3 in `coverage`, 4 to 7 in `coverage1` (#591). */
+function locatedCoverage(t, species) {
+    if (species < SPECIES_PER_SET)
+        return locatedChannel(t, t.coverage, species);
+    return t.coverage1 ? locatedChannel(t, t.coverage1, species - SPECIES_PER_SET) : 0;
 }
 function locatedChannel(t, c, channel) {
     const n = t.samples;
@@ -449,7 +486,7 @@ export function tileParts(t) {
     for (let j = 0; j < perSide; j++) {
         for (let i = 0; i < perSide; i++) {
             let [lo, hi] = [Infinity, -Infinity];
-            const cov = [0, 0, 0, 0];
+            const cov = new Array(MAX_GRASS_SPECIES).fill(0);
             const scatter = [0, 0, 0, 0];
             for (let r = cut(j); r <= cut(j + 1); r++) {
                 for (let c = cut(i); c <= cut(i + 1); c++) {
@@ -458,6 +495,9 @@ export function tileParts(t) {
                     hi = Math.max(hi, t.heights[k]);
                     for (let s = 0; s < 4; s++)
                         cov[s] = Math.max(cov[s], t.coverage[k * 4 + s]);
+                    if (t.coverage1)
+                        for (let s = 0; s < 4; s++)
+                            cov[4 + s] = Math.max(cov[4 + s], t.coverage1[k * 4 + s]);
                     if (t.scatter)
                         for (let s = 0; s < 4; s++)
                             scatter[s] = Math.max(scatter[s], t.scatter[k * 4 + s]);
@@ -824,10 +864,12 @@ export function placeGrass(tile, species, view, eye) {
     return blades;
 }
 // ---------------------------------------------------------------------------------- packing
-// The blade's stored shape, 36 bytes: root and share (rank over cover × tuft; f32 ×4); then
-// u32 words: the canopy (#341, `canopyWord`) and full height (unorm16 of HEIGHT_RANGE m), facing
-// (snorm16 ×2), ground normal x, z (snorm16 ×2), traits (species 2 bits, tone 7, blade value 7,
-// dryness 6, lean 10 of π); the wind's u.x (10 bits), b.x (11) and b.z (11). `grassVertex` reads it.
+// The blade's stored shape, 36 bytes: root and share (rank over cover × tuft; f32 ×4, the share's
+// sign bit, never set by a share, the species' third bit, #591, so species 0 to 3 keep their
+// bytes); then u32 words: the canopy (#341, `canopyWord`) and full height (unorm16 of
+// HEIGHT_RANGE m), facing (snorm16 ×2), ground normal x, z (snorm16 ×2), traits (species' low 2
+// bits, tone 7, blade value 7, dryness 6, lean 10 of π); the wind's u.x (10 bits), b.x (11) and
+// b.z (11). `grassVertex` reads it; `bladeShare` reads a share back.
 export const HEIGHT_RANGE = 16;
 const unorm16 = (v) => Math.round(clamp(v, 0, 1) * 65535);
 const snorm16 = (v) => Math.round(clamp(v, -1, 1) * 32767) & 0xffff;
@@ -862,19 +904,22 @@ export function packCandidates(out, root, data, wind, first) {
  * clump (4), rounded.
  */
 const canopyWord = (cover, top, edge) => Math.floor(clamp(cover, 0, 1) * 63 + 0.5) | (Math.floor(clamp(top, 0, 1) * 63 + 0.5) << 6) | (Math.floor(clamp(edge, 0, 1) * 15 + 0.5) << 12);
+/** The share of packed blade `i` of `root` (its sign is the species' third bit, #591). */
+export const bladeShare = (root, i) => Math.abs(root[i * 4 + 3]);
 /** Packs the candidate at `o` of `d` as blade `i` (see `packCandidates`). */
 function packBlade(d, o, r, w, wind, i) {
     r[i * 4] = d[o + F_X];
     r[i * 4 + 1] = d[o + F_Y];
     r[i * 4 + 2] = d[o + F_Z];
-    r[i * 4 + 3] = d[o + F_RANK] / d[o + F_COVER];
+    const share = d[o + F_RANK] / d[o + F_COVER];
+    r[i * 4 + 3] = d[o + F_SPECIES] >= SPECIES_PER_SET ? -share : share;
     w[i * 4] = (canopyWord(d[o + F_COVER], d[o + F_TOP], d[o + F_EDGE]) | (unorm16(d[o + F_HEIGHT] / HEIGHT_RANGE) << 16)) >>> 0;
     w[i * 4 + 1] = (snorm16(d[o + F_FACING_X]) | (snorm16(d[o + F_FACING_Z]) << 16)) >>> 0;
     w[i * 4 + 2] = (snorm16(d[o + F_GROUND_X]) | (snorm16(d[o + F_GROUND_Z]) << 16)) >>> 0;
     // render-engine's traits (truncated like its `u32(x · 127)`), and the lean.
     const lean = Math.round(clamp(d[o + F_LEAN] / Math.PI, 0, 1) * 1023);
     w[i * 4 + 3] =
-        (d[o + F_SPECIES] |
+        ((d[o + F_SPECIES] & 3) |
             ((Math.trunc(d[o + F_TONE] * 127) & 127) << 2) |
             ((Math.trunc(d[o + F_BLADE] * 127) & 127) << 9) |
             ((Math.trunc(d[o + F_DRY] * 63) & 63) << 16) |

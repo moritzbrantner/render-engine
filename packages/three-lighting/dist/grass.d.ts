@@ -151,7 +151,7 @@ export declare class GrassField extends Group {
     readonly farMaterial: ShaderMaterial;
     /**
      * @param {{ species?: object[], view?: object, budgetMs?: number, workers?: number }} options
-     * `species` (up to four, `GrassSpecies`-shaped), `view` (`GrassView.HIGH` by default),
+     * `species` (up to `MAX_GRASS_SPECIES`, eight, `GrassSpecies`-shaped), `view` (`GrassView.HIGH` by default),
      * `workers`, how many module workers place the blades (by default a quarter of the cores, 1 to
      * 4; 0 places them on the main thread, as where workers are unavailable), and `budgetMs`, the
      * main-thread time each `update` may spend placing blades (without workers) or appending the
@@ -159,7 +159,7 @@ export declare class GrassField extends Group {
      */
     constructor({ species, view, budgetMs, workers, scatter }?: GrassFieldOptions);
     /**
-     * The species (up to four, `GrassSpecies`-shaped); every square places its blades again, and its
+     * The species (up to `MAX_GRASS_SPECIES`, eight, `GrassSpecies`-shaped); every square places its blades again, and its
      * plants (a scatter species may follow a grass species' lush clumps).
      */
     setSpecies(species: readonly Partial<GrassSpeciesParams>[]): void;

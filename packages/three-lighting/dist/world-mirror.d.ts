@@ -96,6 +96,8 @@ export type MirrorCommand = {
     heights: Span;
     /** u8 × 4 a sample. */
     coverage: Span;
+    /** Species 4 to 7's (#591), u8 × 4 a sample, or none. */
+    coverage1: Span | null;
     scatter: Span | null;
     split: 'mainDiagonal' | 'antiDiagonal';
 } | {

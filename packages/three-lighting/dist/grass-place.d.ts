@@ -1,5 +1,10 @@
-/** How many species a field's grass has at most: one coverage channel each. */
-export declare const MAX_GRASS_SPECIES: 4;
+/**
+ * How many species a field's grass has at most: one coverage channel each, species 0 to 3 in a
+ * tile's `coverage` and 4 to 7 in its `coverage1` (render-engine `MAX_GRASS_SPECIES`, #591).
+ */
+export declare const MAX_GRASS_SPECIES: 8;
+/** The species a coverage set holds (render-engine `SPECIES_PER_SET`). */
+export declare const SPECIES_PER_SET: 4;
 /** Levels of the nested lattice (render-engine `grass::LEVELS`). */
 export declare const GRASS_LEVELS: 5;
 /** One kind of grass (render-engine `GrassSpecies`): lengths in metres, colours linear RGB. */
@@ -83,6 +88,11 @@ export interface GrassTile {
     heights: ArrayLike<number>;
     coverage: ArrayLike<number> | ArrayLike<readonly [number, number, number, number]>;
     /**
+     * The coverage of species 4 to 7 (#591, render-engine `GrassTile::coverage_1`), as `coverage`,
+     * or none where none of them grows.
+     */
+    coverage1?: ArrayLike<number> | ArrayLike<readonly [number, number, number, number]> | null;
+    /**
      * The diagonal its lattice cells are split along, as the terrain under it is triangulated
      * (render-engine `TileSplit`, #308): 'mainDiagonal' (the default) from (x, z) to (x + 1, z + 1),
      * 'antiDiagonal' from (x + 1, z) to (x, z + 1).
@@ -127,6 +137,8 @@ export interface ResolvedTile {
     end: [number, number];
     heights: Float32Array;
     coverage: Uint8Array;
+    /** Species 4 to 7's coverage (samples² × 4 bytes, #591), or null without them. */
+    coverage1: Uint8Array | null;
     /** The scatter channels' coverage (samples² × 4 bytes), or null without scatter. */
     scatter: Uint8Array | null;
     anti: boolean;
@@ -155,7 +167,7 @@ export interface PlaceCursor {
     tested: number;
 }
 /**
- * Grass species presets (render-engine `GrassSpecies::{MEADOW, SHORT, TALL_DRY}`): lengths in
+ * Grass species presets (render-engine `GrassSpecies::{MEADOW, SHORT, TALL_DRY, LAWN}`): lengths in
  * metres, colours linear RGB. Starting points; a consumer usually keeps its species in its own
  * configuration.
  */
@@ -163,6 +175,7 @@ export declare const GrassSpecies: Readonly<{
     MEADOW: Readonly<GrassSpeciesParams>;
     SHORT: Readonly<GrassSpeciesParams>;
     TALL_DRY: Readonly<GrassSpeciesParams>;
+    LAWN: Readonly<GrassSpeciesParams>;
 }>;
 /**
  * How a field draws its grass (render-engine `GrassView::{HIGH, MEDIUM, LOW}`): `distance` (m)
@@ -315,6 +328,8 @@ export declare const HEIGHT_RANGE = 16;
  * (ordered like the shares, which are not negative) above its index.
  */
 export declare function packCandidates(out: Candidates, root: Float32Array, data: Uint32Array, wind: Uint32Array, first: number): void;
+/** The share of packed blade `i` of `root` (its sign is the species' third bit, #591). */
+export declare const bladeShare: (root: ArrayLike<number>, i: number) => number;
 /**
  * The blades a square needs placed next: its candidates of share in `(from, to]` for each species
  * of `species` (`speciesParams`) that grows on `part` (`{ min, max, maxCoverage }` of tile `t`),
