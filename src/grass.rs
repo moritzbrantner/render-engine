@@ -40,12 +40,20 @@
 #[cfg(test)]
 mod placement_work;
 mod scatter;
+mod trample;
 
 pub use scatter::{
     MAX_SCATTER_LEVELS, MAX_SCATTER_PARTS, MAX_SCATTER_SPECIES, Plant, SCATTER_CHANNELS,
     ScatterLevel, ScatterSpecies, scatter,
 };
 pub(crate) use scatter::{ScatterList, ScatterStore, scatter_levels};
+pub use trample::{
+    GrassInteractor, MAX_GRASS_INTERACTORS, MAX_TRAMPLE_RECOVERY, TRAMPLE_AGE_STEP,
+    TRAMPLE_MERGE_AGE, TRAMPLE_REST, TRAMPLE_REST_AGE, TRAMPLE_REST_CRUSH, TRAMPLE_TAKE_OVER,
+    TrampleBend, TrampleContact, TrampleField, TrampleWindow, contacts as trample_contacts,
+    round_f16, stamp_texel as trample_stamp_texel, trample_bend,
+};
+pub(crate) use trample::{TrampleClock, f16_to_f32};
 
 use crate::material::sampling::hash3;
 use crate::world::{Key, Slots};
@@ -134,6 +142,12 @@ pub struct GrassSpecies {
     /// The share of broad blades (#341), 0 to 1: a few blades per clump grow twice as wide and a
     /// little shorter and darker, like the broader leaves among a meadow's grasses.
     pub broad_blades: f32,
+    /// How long (s) a blade flattened by an interactor takes to stand up again (#590, at most
+    /// [`MAX_TRAMPLE_RECOVERY`]): stiff short grass springs back, dry stalks stay down.
+    pub recovery: f32,
+    /// The colour a flattened blade is multiplied by (#590), by how flat it lies: above 1 the
+    /// lighter undersides and sheen of laid grass (a lawn's stripes), 1 none.
+    pub trail_tint: Vec3,
 }
 
 impl GrassSpecies {
@@ -158,6 +172,8 @@ impl GrassSpecies {
         stiffness: 1.0,
         edge_noise: 0.6,
         broad_blades: 0.06,
+        recovery: 4.0,
+        trail_tint: Vec3::new(1.25, 1.2, 0.95),
     };
 
     /// Short grass of grazed ground and woodland floors, 8–20 cm.
@@ -181,6 +197,8 @@ impl GrassSpecies {
         stiffness: 1.6,
         edge_noise: 0.7,
         broad_blades: 0.0,
+        recovery: 1.5,
+        trail_tint: Vec3::new(1.15, 1.12, 1.0),
     };
 
     /// Tall dry grass of sunny slopes, 50–110 cm.
@@ -204,6 +222,8 @@ impl GrassSpecies {
         stiffness: 0.8,
         edge_noise: 0.5,
         broad_blades: 0.03,
+        recovery: 9.0,
+        trail_tint: Vec3::new(1.1, 1.05, 0.9),
     };
 
     /// A mown lawn of gardens and parks, 4–8 cm (#591): short, even and dense, thinning evenly
@@ -230,6 +250,8 @@ impl GrassSpecies {
         stiffness: 2.5,
         edge_noise: 0.15,
         broad_blades: 0.0,
+        recovery: 2.0,
+        trail_tint: Vec3::new(1.2, 1.18, 1.0),
     };
 
     /// The colour the ground under dense grass of this species should have, so that the grass
@@ -297,6 +319,26 @@ pub enum TileSplit {
     AntiDiagonal,
 }
 
+/// The height at `f` in a lattice cell of corner heights `[h00, h10, h01, h11]`, on the triangle
+/// `split` puts it in.
+fn cell_height([h00, h10, h01, h11]: [f32; 4], f: Vec2, split: TileSplit) -> f32 {
+    match split {
+        TileSplit::MainDiagonal if f.x >= f.y => h00 + (h10 - h00) * f.x + (h11 - h10) * f.y,
+        TileSplit::MainDiagonal => h00 + (h11 - h01) * f.x + (h01 - h00) * f.y,
+        TileSplit::AntiDiagonal if f.x + f.y <= 1.0 => h00 + (h10 - h00) * f.x + (h01 - h00) * f.y,
+        TileSplit::AntiDiagonal => h11 + (h01 - h11) * (1.0 - f.x) + (h10 - h11) * (1.0 - f.y),
+    }
+}
+
+/// The smooth slope (dy/dx, dy/dz) at `f` in a lattice cell of `spacing` metres: the gradient of
+/// its bilinear heights.
+fn cell_slope([h00, h10, h01, h11]: [f32; 4], f: Vec2, spacing: f32) -> Vec2 {
+    Vec2::new(
+        ((h10 - h00) * (1.0 - f.y) + (h11 - h01) * f.y) / spacing,
+        ((h01 - h00) * (1.0 - f.x) + (h11 - h10) * f.x) / spacing,
+    )
+}
+
 /// A world point located on the tile lattice. All terrain fields share these four corners.
 struct TileCell<'a> {
     tile: &'a GrassTile,
@@ -314,25 +356,20 @@ impl TileCell<'_> {
     fn height(&self) -> f32 {
         #[cfg(test)]
         placement_work::HEIGHTS.set(placement_work::HEIGHTS.get() + 1);
-        let [h00, h10, h01, h11] = self.corners(&self.tile.heights);
-        let f = self.fraction;
-        match self.tile.split {
-            TileSplit::MainDiagonal if f.x >= f.y => h00 + (h10 - h00) * f.x + (h11 - h10) * f.y,
-            TileSplit::MainDiagonal => h00 + (h11 - h01) * f.x + (h01 - h00) * f.y,
-            TileSplit::AntiDiagonal if f.x + f.y <= 1.0 => {
-                h00 + (h10 - h00) * f.x + (h01 - h00) * f.y
-            }
-            TileSplit::AntiDiagonal => h11 + (h01 - h11) * (1.0 - f.x) + (h10 - h11) * (1.0 - f.y),
-        }
+        cell_height(
+            self.corners(&self.tile.heights),
+            self.fraction,
+            self.tile.split,
+        )
     }
 
     fn normal(&self) -> Vec3 {
-        let [h00, h10, h01, h11] = self.corners(&self.tile.heights);
-        let f = self.fraction;
-        let s = self.tile.spacing();
-        let dx = ((h10 - h00) * (1.0 - f.y) + (h11 - h01) * f.y) / s;
-        let dz = ((h01 - h00) * (1.0 - f.x) + (h11 - h10) * f.x) / s;
-        Vec3::new(-dx, 1.0, -dz).normalize()
+        let g = cell_slope(
+            self.corners(&self.tile.heights),
+            self.fraction,
+            self.tile.spacing(),
+        );
+        Vec3::new(-g.x, 1.0, -g.y).normalize()
     }
 
     /// The coverage of `species` (0 none to 1 full; 0 where its set is empty).
@@ -524,6 +561,12 @@ pub struct GrassView {
     /// against their threshold, a share fit to the frame before's and placed again at once when
     /// it still runs out of room.
     pub max_scatter: u32,
+    /// The side (m) of the square around the eye in which grass reacts to the world's
+    /// interactors (#590, [`GrassInteractor`]): the trample map's window. Beyond it blades stand.
+    pub trample_extent: f32,
+    /// The trample map's texels per side (its resolution: `trample_extent / trample_texels`
+    /// metres a texel; 8 bytes each). Allocated only while something tramples.
+    pub trample_texels: u32,
 }
 
 impl GrassView {
@@ -535,6 +578,8 @@ impl GrassView {
         max_blades: 400_000,
         scatter_density: 1.0,
         max_scatter: 32_768,
+        trample_extent: 64.0,
+        trample_texels: 256,
     };
     pub const MEDIUM: Self = Self {
         distance: 90.0,
@@ -544,6 +589,8 @@ impl GrassView {
         max_blades: 250_000,
         scatter_density: 0.7,
         max_scatter: 16_384,
+        trample_extent: 48.0,
+        trample_texels: 160,
     };
     pub const LOW: Self = Self {
         distance: 60.0,
@@ -553,6 +600,8 @@ impl GrassView {
         max_blades: 120_000,
         scatter_density: 0.45,
         max_scatter: 8_192,
+        trample_extent: 32.0,
+        trample_texels: 96,
     };
 }
 
@@ -1501,6 +1550,8 @@ pub(crate) struct GrassStore {
     pub data_buffer: Option<wgpu::Buffer>,
     /// Bumped whenever a buffer is replaced, so viewports rebuild their bind groups.
     pub serial: u64,
+    /// This frame's interactors (#590, `World::set_grass_interactors`).
+    pub interactors: Vec<GrassInteractor>,
 }
 
 impl GrassStore {
@@ -1517,6 +1568,7 @@ impl GrassStore {
             header_buffer: None,
             data_buffer: None,
             serial: 0,
+            interactors: Vec::new(),
         }
     }
 
@@ -1770,6 +1822,35 @@ impl GrassStore {
             .iter()
             .map(GrassSpecies::tallest)
             .fold(0.0, f32::max)
+    }
+
+    /// The ground at `p` (x, z) of the first tile holding it (half-open, as blades belong to
+    /// tiles): its height on the drawn triangulation and its smooth slope (dy/dx, dy/dz); `None`
+    /// where no tile is. What an interactor's crush is measured from (#590).
+    pub fn ground_at(&self, p: Vec2) -> Option<(f32, Vec2)> {
+        let tile = self
+            .tiles
+            .iter()
+            .find(|t| p.cmpge(t.origin).all() && p.cmplt(t.origin + Vec2::splat(t.size)).all())?;
+        let header = &self.headers[tile.slot as usize];
+        let n = header.data[0] as usize;
+        let spacing = header.area.w;
+        let last = (n - 2) as f32;
+        let local = (p - tile.origin) / spacing;
+        let cell = local.clamp(Vec2::ZERO, Vec2::splat(last)).as_uvec2();
+        let f = (local - cell.as_vec2()).clamp(Vec2::ZERO, Vec2::ONE);
+        let i = header.data[1] as usize + cell.y as usize * n + cell.x as usize;
+        let h = |k: usize| f32::from_bits(self.data[k]);
+        let corners = [h(i), h(i + 1), h(i + n), h(i + n + 1)];
+        let split = if header.data[3] == 1 {
+            TileSplit::AntiDiagonal
+        } else {
+            TileSplit::MainDiagonal
+        };
+        Some((
+            cell_height(corners, f, split),
+            cell_slope(corners, f, spacing),
+        ))
     }
 }
 

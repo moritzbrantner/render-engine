@@ -72,6 +72,10 @@ export interface GrassSpeciesParams {
   edgeNoise: number;
   /** The share of broad blades (#341), 0 to 1: a few per clump, twice as wide. */
   broadBlades?: number;
+  /** How long (s) a blade flattened by an interactor takes to stand up again (#590, at most 30; MEADOW's 4 when left out). */
+  recovery?: number;
+  /** The colour a flattened blade is multiplied by (#590), by how flat it lies; [1, 1, 1] none. */
+  trailTint?: readonly [number, number, number];
 }
 
 /** How a field draws its grass (render-engine `GrassView`). */
@@ -97,6 +101,13 @@ export interface GrassViewParams {
    * (`GrassWork.scatter.thin`), as the blades do over `maxBlades`.
    */
   maxScatter?: number;
+  /**
+   * The side (m) of the square around the eye in which grass reacts to the interactors (#590,
+   * `GrassField.setInteractors`): the trample map's window (64 when left out).
+   */
+  trampleExtent?: number;
+  /** The trample map's texels per side (256 when left out); allocated only while something tramples. */
+  trampleTexels?: number;
 }
 
 /**
@@ -222,6 +233,8 @@ export const GrassSpecies = Object.freeze({
     stiffness: 1,
     edgeNoise: 0.6,
     broadBlades: 0.06,
+    recovery: 4,
+    trailTint: Object.freeze([1.25, 1.2, 0.95]),
   }),
   /** Short grass of grazed ground and woodland floors, 8–20 cm. */
   SHORT: Object.freeze({
@@ -244,6 +257,8 @@ export const GrassSpecies = Object.freeze({
     stiffness: 1.6,
     edgeNoise: 0.7,
     broadBlades: 0,
+    recovery: 1.5,
+    trailTint: Object.freeze([1.15, 1.12, 1]),
   }),
   /** Tall dry grass of sunny slopes, 50–110 cm. */
   TALL_DRY: Object.freeze({
@@ -266,6 +281,8 @@ export const GrassSpecies = Object.freeze({
     stiffness: 0.8,
     edgeNoise: 0.5,
     broadBlades: 0.03,
+    recovery: 9,
+    trailTint: Object.freeze([1.1, 1.05, 0.9]),
   }),
   /**
    * A mown lawn of gardens and parks, 4–8 cm (#591): short, even and dense, thinning evenly, a
@@ -291,6 +308,8 @@ export const GrassSpecies = Object.freeze({
     stiffness: 2.5,
     edgeNoise: 0.15,
     broadBlades: 0,
+    recovery: 2,
+    trailTint: Object.freeze([1.2, 1.18, 1]),
   }),
 }) as Readonly<{
   MEADOW: Readonly<GrassSpeciesParams>;
@@ -311,9 +330,9 @@ export const GrassView: Readonly<{
   MEDIUM: Readonly<GrassViewParams>;
   LOW: Readonly<GrassViewParams>;
 }> = Object.freeze({
-  HIGH: Object.freeze({ distance: 120, near: 12, density: 1, lodDistance: 24, maxBlades: 400_000, scatterDensity: 1, maxScatter: 32_768 }),
-  MEDIUM: Object.freeze({ distance: 90, near: 9, density: 0.7, lodDistance: 16, maxBlades: 250_000, scatterDensity: 0.7, maxScatter: 16_384 }),
-  LOW: Object.freeze({ distance: 60, near: 6, density: 0.45, lodDistance: 10, maxBlades: 120_000, scatterDensity: 0.45, maxScatter: 8_192 }),
+  HIGH: Object.freeze({ distance: 120, near: 12, density: 1, lodDistance: 24, maxBlades: 400_000, scatterDensity: 1, maxScatter: 32_768, trampleExtent: 64, trampleTexels: 256 }),
+  MEDIUM: Object.freeze({ distance: 90, near: 9, density: 0.7, lodDistance: 16, maxBlades: 250_000, scatterDensity: 0.7, maxScatter: 16_384, trampleExtent: 48, trampleTexels: 160 }),
+  LOW: Object.freeze({ distance: 60, near: 6, density: 0.45, lodDistance: 10, maxBlades: 120_000, scatterDensity: 0.45, maxScatter: 8_192, trampleExtent: 32, trampleTexels: 96 }),
 });
 
 /**

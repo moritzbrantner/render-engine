@@ -12,6 +12,8 @@
 //! node examples/grass_web/run.mjs                      # the same frames on WebGL 2
 //! cargo run --release --example grass_field -- --clouds # under cloud shadows (#374), for run.mjs too
 //! cargo run --release --example grass_field -- --lawn  # a mown lawn (#591, species 4) in the meadow, for run.mjs too
+//! cargo run --release --example grass_field -- --trample [--time] # a ball rolling through it (#590)
+//! GRASS_TRAMPLE=1 node examples/grass_web/run.mjs       # the same sequence on WebGL 2
 //! ```
 //!
 //! Writes `target/grass_field/<pose>.<view>.native.png`, `target/grass_field/scene.{json,bin}`
@@ -21,7 +23,10 @@
 use glam::{Vec2, Vec3, Vec4};
 use render_engine::{
     cloud_shadows::CloudShadows,
-    grass::{GrassSpecies, GrassTile, GrassView, ScatterLevel, ScatterSpecies, TileSplit},
+    grass::{
+        GrassInteractor, GrassSpecies, GrassTile, GrassView, ScatterLevel, ScatterSpecies,
+        TileSplit,
+    },
     headless::Headless,
     material::StandardMaterial,
     mesh::{MeshData, Shape},
@@ -665,6 +670,160 @@ fn time_ground() {
     );
 }
 
+/// `--trample` (#590): a ball of 1.2 m rolling across the meadow in front of the camera at
+/// 4 m/s, its underside a little in the ground, seen from 4 m up.
+const BALL: f32 = 0.6;
+const TRAMPLE_FPS: f32 = 30.0;
+/// The seconds whose frames are kept: the ball in the meadow with its trail behind it, leaving
+/// the view, the trail standing up again (the meadow's recovery is 4 s), and the meadow as it was.
+const TRAMPLE_STILLS: [f32; 4] = [1.5, 3.0, 5.0, 9.0];
+
+fn trample_pose() -> Pose {
+    Pose {
+        name: "trample",
+        eye: at(-5.0, -23.0, 4.0),
+        target: at(-5.0, -14.0, 0.0),
+        hour: 15.5,
+    }
+}
+
+fn ball_at(t: f32) -> Vec3 {
+    at(-14.0 + 4.0 * t, -16.0, BALL - 0.05)
+}
+
+/// The trample sequence (#590): every frame of the ball rolling through the meadow at
+/// `TRAMPLE_FPS`, keeping `trample.<t>.native.png` at `TRAMPLE_STILLS`; `trample.json` holds the
+/// sequence for `examples/grass_web` (`GRASS_TRAMPLE=1`). With `time`, the GPU time of a frame
+/// with the trail fresh against the same frame once it has recovered (no trample map), in
+/// alternating rounds; `native.trample.json` keeps both.
+fn trample(gpu: &Headless, world: &mut World, ground: Instance, dir: &Path, time: bool) {
+    let ball_mesh = world.add_mesh(&MeshData::shape(Shape::Sphere {
+        radius: BALL,
+        sectors: 32,
+        stacks: 16,
+    }));
+    let ball_material = world.add_material(&StandardMaterial {
+        perceptual_roughness: 0.4,
+        ..StandardMaterial::color(Vec3::new(0.7, 0.12, 0.08))
+    });
+    let instances = |t: f32| {
+        [
+            ground,
+            Instance {
+                mesh: ball_mesh,
+                material: ball_material,
+                world_from_local: glam::Mat4::from_translation(ball_at(t)),
+                skin: None,
+                shadow: Default::default(),
+                appearance: Default::default(),
+                previous_world_from_local: None,
+            },
+        ]
+    };
+    let pose = trample_pose();
+    let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    viewport.set_wind(Some(Wind::default()));
+    viewport.set_grass(Some(GrassView::HIGH));
+    let frames = (TRAMPLE_STILLS[3] * TRAMPLE_FPS).round() as u32;
+    let mut sequence = Vec::new();
+    let mut report = Vec::new();
+    for k in 0..=frames {
+        let t = k as f32 / TRAMPLE_FPS;
+        let ball = ball_at(t);
+        world.set_grass_interactors(&[GrassInteractor::sphere(ball, BALL)]);
+        let mut s = scene(&pose);
+        s.time = TIME + t;
+        let frame = gpu.render(&mut viewport, world, &s, &instances(t)).unwrap();
+        sequence.push(json!([t, ball.x, ball.y, ball.z]));
+        if let Some(still) = TRAMPLE_STILLS
+            .iter()
+            .find(|&&x| (x * TRAMPLE_FPS).round() as u32 == k)
+        {
+            let name = format!("t{still:.1}");
+            let file = dir.join(format!("trample.{name}.native.png"));
+            image::save_buffer(
+                &file,
+                &frame.rgba,
+                WIDTH,
+                HEIGHT,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+            let counts = pollster::block_on(gpu.renderer().read_grass_counts(&viewport));
+            let entry = json!({ "pose": "trample", "view": name,
+                "near_blades": counts.map(|c| c.near), "far_blades": counts.map(|c| c.far) });
+            println!("{entry}");
+            report.push(entry);
+        }
+    }
+    let doc = json!({
+        "pose": { "name": pose.name, "eye": pose.eye.to_array(), "target": pose.target.to_array(),
+                  "toSun": DayCycle::default().to_sun(pose.hour).to_array() },
+        "time": TIME, "fps": TRAMPLE_FPS, "radius": BALL, "stills": TRAMPLE_STILLS,
+        "color": [0.7, 0.12, 0.08], "frames": sequence,
+    });
+    std::fs::write(
+        dir.join("trample.json"),
+        serde_json::to_string(&doc).unwrap(),
+    )
+    .unwrap();
+    if time {
+        // The ball in mid-meadow, its trail fresh behind it, against the same frame once every
+        // trail has recovered (the trample map dropped): alternating rounds, medians of each.
+        let t = 1.5;
+        let grass_pass = |v: &Viewport| v.pass_labels().iter().position(|l| *l == "grass");
+        let (mut with, mut without, mut stamp, mut stamp_off) = (vec![], vec![], vec![], vec![]);
+        for round in 0..7 {
+            // The ball rolls in again, every frame drawn, so the trail behind it is fresh.
+            let start = TIME + 100.0 * (round + 1) as f32;
+            let mut s = scene(&pose);
+            for k in 0..=(t * TRAMPLE_FPS) as u32 {
+                let at = k as f32 / TRAMPLE_FPS;
+                world.set_grass_interactors(&[GrassInteractor::sphere(ball_at(at), BALL)]);
+                s.time = start + at;
+                gpu.render(&mut viewport, world, &s, &instances(at))
+                    .unwrap();
+            }
+            let a = gpu.gpu_frame_times(&mut viewport, world, &s, &instances(t), 60, None);
+            let pass = grass_pass(&viewport);
+            // A minute on, nothing touching: the map is dropped, the blades read none.
+            world.set_grass_interactors(&[]);
+            s.time += 60.0;
+            let b = gpu.gpu_frame_times(&mut viewport, world, &s, &instances(t), 60, None);
+            if let (Ok(a), Ok(b), Some(p)) = (a, b, pass) {
+                with.push(median(a.total.clone()));
+                without.push(median(b.total.clone()));
+                stamp.push(median(a.passes.iter().map(|f| f[p]).collect()));
+                stamp_off.push(median(b.passes.iter().map(|f| f[p]).collect()));
+            }
+        }
+        if !with.is_empty() {
+            // Each side's rounds: the fastest and the spread (slowest − fastest), as the shared
+            // machine's timing asks (#349).
+            let fastest = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min);
+            let spread =
+                |v: &[f64]| v.iter().copied().fold(f64::NEG_INFINITY, f64::max) - fastest(v);
+            let entry = json!({ "pose": "trample", "view": "time", "gpu_ms": {
+                "frame": median(with.clone()), "without_trample": median(without.clone()),
+                "trample": median(with.iter().zip(&without).map(|(a, b)| a - b).collect()),
+                "grass_pass": median(stamp.clone()),
+                "grass_pass_without_trample": median(stamp_off.clone()),
+                "fastest": { "frame": fastest(&with), "without_trample": fastest(&without),
+                    "grass_pass": fastest(&stamp), "grass_pass_without_trample": fastest(&stamp_off) },
+                "spread": { "frame": spread(&with), "without_trample": spread(&without),
+                    "grass_pass": spread(&stamp), "grass_pass_without_trample": spread(&stamp_off) },
+            }});
+            println!("{entry}");
+            report.push(entry);
+        }
+    }
+    std::fs::write(
+        dir.join("native.trample.json"),
+        serde_json::to_string_pretty(&report).unwrap(),
+    )
+    .unwrap();
+}
+
 fn main() {
     if std::env::args().any(|a| a == "--time-ground") {
         time_ground();
@@ -763,6 +922,11 @@ fn main() {
         appearance: Default::default(),
         previous_world_from_local: None,
     }];
+    if std::env::args().any(|a| a == "--trample") {
+        let [ground] = instances;
+        trample(&gpu, &mut world, ground, &dir, time);
+        return;
+    }
     let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
     viewport.set_wind(Some(Wind::default()));
     viewport.set_cloud_shadows(clouds);

@@ -838,7 +838,7 @@ impl Renderer {
 }
 
 /// `source` with `from` replaced by `to`, which must occur exactly once.
-fn replace_once(source: &str, from: &str, to: &str) -> String {
+pub(super) fn replace_once(source: &str, from: &str, to: &str) -> String {
     assert_eq!(
         source.matches(from).count(),
         1,

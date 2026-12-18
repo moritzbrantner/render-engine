@@ -411,6 +411,35 @@ fn bytes<'a>(data: &'a [u8], span: &Value, width: usize) -> &'a [u8] {
     &data[offset..offset + count * width]
 }
 
+/// Grass interactors (#590) cross when they changed: three-lighting's `GrassField` stamps its
+/// trample map with the last list every frame.
+#[test]
+fn grass_interactors_cross_when_they_change() {
+    use render_engine::grass::GrassInteractor;
+    let mut world = World::mirrored();
+    let ball = GrassInteractor::sphere(Vec3::new(1.0, 0.4, -2.0), 0.5);
+    let body = GrassInteractor::capsule(Vec3::new(0.0, 1.5, 0.0), Vec3::new(0.0, 0.3, 0.0), 0.3);
+    world.set_grass_interactors(&[ball, body]);
+    let (commands, _) = take(&mut world, &[]);
+    assert_eq!(ops(&commands), ["grassInteractors"]);
+    let list = commands[0]["interactors"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["start"], serde_json::json!([1, 0.4, -2]));
+    assert_eq!(list[0]["end"], list[0]["start"]);
+    assert_eq!(list[0]["radius"], 0.5);
+    assert_eq!(list[1]["end"], serde_json::json!([0, 0.3, 0]));
+    // The same list again: nothing; moved, or none: once more.
+    world.set_grass_interactors(&[ball, body]);
+    assert!(world.mirror_changes(&[]).is_empty());
+    world.set_grass_interactors(&[body]);
+    assert_eq!(ops(&take(&mut world, &[]).0), ["grassInteractors"]);
+    world.set_grass_interactors(&[]);
+    let (commands, _) = take(&mut world, &[]);
+    assert_eq!(commands[0]["interactors"], serde_json::json!([]));
+    world.set_grass_interactors(&[]);
+    assert!(world.mirror_changes(&[]).is_empty());
+}
+
 #[test]
 fn grass_crosses_once_in_order() {
     let mut world = World::mirrored();

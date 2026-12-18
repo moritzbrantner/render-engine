@@ -1022,11 +1022,14 @@ impl Renderer {
             );
         }
         // The grass blades' draws into the viewport's targets, motion vectors under temporal
-        // anti-aliasing (#298, #356): with the rest, on the workers or in the background (#371).
+        // anti-aliasing (#298, #356): with the rest, on the workers or in the background (#371);
+        // their trample variants too (#590), so the first interactor does not wait for them.
         if warmup.grass {
-            let draws = self.grass_draws(viewport.main_targets());
-            for i in 0..2 {
-                warm(draws, i);
+            for trampled in [false, true] {
+                let draws = self.grass_draws(viewport.main_targets(), trampled);
+                for i in 0..2 {
+                    warm(draws, i);
+                }
             }
         }
         // Temporal anti-aliasing's resolve, and its sharpening where the viewport sharpens
