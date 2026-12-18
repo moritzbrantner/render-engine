@@ -126,6 +126,30 @@ test('the fixture builds its resources and batches', () => {
   expect(mirror.environment).toBe(null);
 });
 
+// Grass that reacts to objects (#590): the interactors cross when they changed (render-engine's
+// `grass_interactors_cross_when_they_change`) and the field keeps the last list, which `prepare`
+// stamps every frame; the species' recovery and trail tint and the view's trample window cross
+// with them.
+test('grass interactors reach the field and stay until the next list', () => {
+  const mirror = new WorldMirror({ grass: { workers: 0 } });
+  const commands = JSON.parse(fixture('changes').commands);
+  const species = commands.find((c) => c.op === 'grassSpecies').species;
+  expect(species[0].recovery).toBeGreaterThan(0);
+  expect(species[0].trailTint.length).toBe(3);
+  const view = commands.find((c) => c.op === 'frame').view;
+  expect(view.grass.trampleExtent).toBeGreaterThan(0);
+  const ball = { start: [1, 0.4, -2], end: [1, 0.4, -2], radius: 0.5 };
+  const apply = (list) => mirror.apply({ commands: JSON.stringify(list), data: new Uint8Array(0) });
+  apply([{ op: 'grassSpecies', species }, { op: 'grassInteractors', interactors: [ball] }]);
+  expect(mirror.grass.interactors).toEqual([ball]);
+  apply([]);
+  expect(mirror.grass.interactors).toEqual([ball]);
+  apply([{ op: 'grassInteractors', interactors: [] }]);
+  expect(mirror.grass.interactors).toEqual([]);
+  expect(mirror.grass.uniforms.grassTrampleSpecies.value[0].w).toBeCloseTo(species[0].recovery, 6);
+  mirror.dispose();
+});
+
 test('a frame without a view keeps the view, and a view without grass hides the field', () => {
   const mirror = new WorldMirror({ grass: { workers: 0 } });
   mirror.apply(fixture('changes'));

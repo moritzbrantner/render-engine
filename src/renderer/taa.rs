@@ -892,7 +892,7 @@ pub(crate) fn motion_source(source: &str) -> String {
         ),
         (
             "    var out: GrassOut;\n    out.clip = frame.clip_from_world * vec4(world, 1.0);",
-            "    var out: GrassOut;\n    out.clip = frame.clip_from_world * vec4(world, 1.0);\n    out.world = world;\n    out.previous_world = grass_shape(root, h, w, facing, unpack2x16float(grass_previous_tilts[blade_index]), sp.shape.z, morph, frame.previous_eye.xyz, vertex, segments).world;",
+            "    var out: GrassOut;\n    out.clip = frame.clip_from_world * vec4(world, 1.0);\n    out.world = world;\n    out.previous_world = grass_shape(root, h, w, facing, grass_trample_tilt(unpack2x16float(grass_previous_tilts[blade_index]), trample), sp.shape.z, morph, frame.previous_eye.xyz, vertex, segments).world;",
         ),
         (
             "@fragment\nfn grass_fs(in: GrassOut) -> @location(0) vec4<f32> {",

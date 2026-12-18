@@ -31,7 +31,7 @@
 // distance keeps (fade, level, cross-fade), culls them and writes their instances into an
 // InstancedMesh per species, level and part, drawn through the kit's LitMaterials.
 
-import type { BufferGeometry, Camera, IUniform, Material } from 'three';
+import type { BufferGeometry, Camera, IUniform, Material, Texture, WebGLRenderer } from 'three';
 import {
   BufferAttribute,
   BufferGeometry as Geometry,
@@ -57,6 +57,7 @@ import {
   Candidates,
   clamp,
   grassDistanceDensity,
+  groundAt,
   GrassView,
   HEIGHT_RANGE,
   MAX_GRASS_SPECIES,
@@ -102,6 +103,8 @@ import {
 import type { PlacedPlants, PlantDraw, ScatterParams, ScatterSpeciesParams } from './scatter-place.js';
 import { litLighting, litMaterialUniforms, litPrelude, NO_LOCAL_LIGHTS } from './shaders.js';
 import { windGustShader } from './wind.js';
+import { GrassTrample, MAX_TRAMPLE_RECOVERY, noTrampleMap, TRAMPLE_AGE_STEP, trampleContacts, trampleWindow } from './grass-trample.js';
+import type { GrassInteractor } from './grass-trample.js';
 
 export {
   GRASS_LEVELS,
@@ -115,6 +118,8 @@ export {
 export type { GrassBlade, GrassSpeciesParams, GrassTile, GrassViewParams } from './grass-place.js';
 export { MAX_SCATTER_LEVELS, MAX_SCATTER_PARTS, MAX_SCATTER_SPECIES, placeScatter, SCATTER_CHANNELS, ScatterSpecies } from './scatter-place.js';
 export type { ScatterLevelLike, ScatterPlant, ScatterSpeciesParams } from './scatter-place.js';
+export { GrassTrample, MAX_GRASS_INTERACTORS, TRAMPLE_AGE_STEP, TRAMPLE_REST_AGE, TRAMPLE_REST_CRUSH, trampleContacts, trampleWindow } from './grass-trample.js';
+export type { GrassInteractor, TrampleWindow } from './grass-trample.js';
 
 /** What a `GrassField.update` did. */
 export interface GrassWork {
@@ -217,6 +222,10 @@ export interface GrassUniforms {
   grassPlanes: { value: Vector4[] };
   grassPixel: { value: number };
   reflectance: { value: number };
+  /** The trample map (#590) the blades read, its window (corner x, z, side, 1 while read) and per species the trail's tint and recovery. */
+  grassTrampleMap: { value: Texture };
+  grassTrampleWindow: { value: Vector4 };
+  grassTrampleSpecies: { value: Vector4[] };
 }
 
 /** A field's material: lit by `Lighting` like a LitMaterial. */
@@ -319,6 +328,12 @@ uniform vec4 grassPlanes[6];
 uniform float grassPixel;
 // The share this list keeps over its cap (GrassField.update), 1 under it.
 uniform float grassThin;
+// Grass that reacts to objects (#590, grass-trample.js): the trample map (push x, z, crush m
+// above the ground, age s per texel, toroidal around the eye), its window (x, z of its corner,
+// its side, 1 while read) and per species the trail's tint (rgb) and recovery (s).
+uniform highp sampler2D grassTrampleMap;
+uniform vec4 grassTrampleWindow;
+uniform vec4 grassTrampleSpecies[4];
 out vec3 vRadiance;
 #ifdef GRASS_TAA
 // Temporal anti-aliasing (#360, taa.js): the frame before's time (x) and eye; this vertex's world
@@ -387,6 +402,58 @@ vec2 grassTilt(vec3 root, vec2 facing, float leanAngle0, float stiffness, float 
         tilt += windFrame.xy * min(bend, 1.2);
     }
     return unpackHalf2x16(packHalf2x16(tilt));
+}
+
+// render-engine grass::TrampleBend: the push's direction, the lean it lays the blade at, how much
+// that takes over from the blade's own tilt and how flat the blade lies.
+struct GrassTrample {
+    vec2 dir;
+    float lean;
+    float weight;
+    float laid;
+};
+
+// grass.wgsl's grass_trample_at (Jahrmann and Wimmer's sphere collision and recovery): laid at
+// acos(crush / h) from upright while fresh, rising as its age nears its species' recovery; pushed
+// away from the interactor's axis, along its own facing where the pushes cancel. Nothing outside
+// the window.
+GrassTrample grassTrampleAt(vec3 root, float h, vec2 facing, int species) {
+    GrassTrample out_;
+    out_.dir = facing;
+    out_.lean = 0.0;
+    out_.weight = 0.0;
+    out_.laid = 0.0;
+    vec4 v = grassTrampleWindow;
+    float n = float(textureSize(grassTrampleMap, 0).x);
+    vec2 local = (root.xz - v.xy) / v.z;
+    if (any(lessThan(local, vec2(1.0 / n))) || any(greaterThan(local, vec2(1.0 - 1.0 / n)))) {
+        return out_;
+    }
+    // World coordinates wrap onto the map (it repeats): texel w is in slot w mod n.
+    vec4 s = textureLod(grassTrampleMap, root.xz / v.z, 0.0);
+    float recovery = grassTrampleSpecies[species].w;
+    float rise = smoothstep(0.0, recovery, s.w);
+    float lean = acos(clamp(max(s.z, 0.0) / max(h, 1e-3), 0.0, 1.0)) * (1.0 - rise);
+    if (lean <= 0.0) {
+        return out_;
+    }
+    vec2 push = s.xy;
+    vec2 dir = push + facing * (1.0 - clamp(4.0 * length(push), 0.0, 1.0));
+    if (dot(dir, dir) > 1e-8) {
+        out_.dir = normalize(dir);
+    }
+    out_.lean = lean;
+    out_.weight = smoothstep(0.0, 0.6, lean);
+    out_.laid = lean / (0.5 * PI);
+    return out_;
+}
+
+// grass.wgsl's grass_trample_tilt: the blade's tilt bent towards the push.
+vec2 grassTrampleTilt(vec2 tilt, GrassTrample tr) {
+    if (tr.weight <= 0.0) {
+        return tilt;
+    }
+    return mix(tilt, tr.dir * tr.lean, tr.weight);
 }
 
 // A blade vertex (grass.wgsl's grass_shape): its position, its spine's point and tangent, the
@@ -535,6 +602,14 @@ void main() {
         h *= 0.8;
     }
     facing = normalize(facing);
+    // Pushed and flattened by what moves through the grass (#590).
+    GrassTrample trample;
+    trample.weight = 0.0;
+    trample.laid = 0.0;
+    if (grassTrampleWindow.w > 0.5) {
+        trample = grassTrampleAt(root, h, facing, si);
+        tilt = grassTrampleTilt(tilt, trample);
+    }
     vec2 gxz = unpackSnorm2x16(grassData.z);
     vec3 ground = vec3(gxz.x, sqrt(max(1.0 - dot(gxz, gxz), 0.0)), gxz.y);
     vec3 toEye = cameraPosition - root;
@@ -553,7 +628,7 @@ void main() {
     float previousGust;
     vec2 previousTilt = grassTilt(root, unpackSnorm2x16(grassData.y), leanAngle0, sp0.z, taaFrame.x, previousGust);
     vGrassWorld = world;
-    vGrassPreviousWorld = grassShape(root, h, w, facing, previousTilt, sp0.x, morph, taaPreviousEye, vertex).world;
+    vGrassPreviousWorld = grassShape(root, h, w, facing, grassTrampleTilt(previousTilt, trample), sp0.x, morph, taaPreviousEye, vertex).world;
 #endif
     // Rounded across the blade: the normal turns towards each edge.
     vec3 flatNormal = normalize(cross(tangent, side));
@@ -567,6 +642,10 @@ void main() {
     float farBlade = smoothstep(grassView.x, 3.0 * grassView.x, distance);
     float tipDepth = clamp(1.0 - h / top, 0.0, 1.0);
     float depth = mix(clamp(1.0 - (spine.y - root.y) / top, 0.0, 1.0), mix(tipDepth, 1.0, 0.35), farBlade);
+    if (trample.laid > 0.0) {
+        // Laid grass has no canopy over it: its neighbours lie flat too (#590).
+        depth *= 1.0 - trample.laid;
+    }
     float canopyDensity = sp2.w * cover;
     float occlusion = exp(-GRASS_CANOPY_OCCLUSION * canopyDensity * depth);
     vec3 toSun = directionToLight;
@@ -593,6 +672,10 @@ void main() {
     }
     float gusting = gust * windFrame.z;
     color *= 1.0 + 0.35 * gusting;
+    if (trample.laid > 0.0) {
+        // The trail's tint (#590), by how flat the blade lies.
+        color *= mix(vec3(1.0), grassTrampleSpecies[si].rgb, trample.laid);
+    }
 
     // The face towards the camera; up close a third of the canopy's normal, all of it towards the
     // view's distance, so far grass shades as the terrain beyond it. Near, the canopy is each
@@ -910,6 +993,10 @@ export class GrassField extends Group {
       grassPixel: { value: 0 },
       // Every blade's reflectance (render-engine's 0.35).
       reflectance: { value: 0.35 },
+      // No trample map until something tramples (#590): the blades read none.
+      grassTrampleMap: { value: noTrampleMap() },
+      grassTrampleWindow: { value: new Vector4() },
+      grassTrampleSpecies: { value: Array.from({ length: MAX_GRASS_SPECIES }, () => new Vector4()) },
     };
     // Each list thins on its own over its cap (`update`): its own `grassThin`.
     this.nearMaterial = grassMaterial(7, { ...this.uniforms, grassThin: { value: 1 } });
@@ -930,6 +1017,15 @@ export class GrassField extends Group {
   }
 
   #species: SpeciesParams[];
+  // Grass that reacts to objects (#590): the interactors (`setInteractors`), the trample map while
+  // anything tramples or a trail is fresh, the species' tallest blade and longest recovery, and
+  // whether the context renders to half floats (checked with the first map).
+  #interactors: GrassInteractor[] = [];
+  #trample: GrassTrample | null = null;
+  #tallest = 0;
+  #recovery = TRAMPLE_AGE_STEP;
+  #trampleSupported: boolean | null = null;
+  #ground = new Float64Array(8);
   #rawSpecies: GrassSpeciesParams[];
   #tiles: Map<number, { t: ResolvedTile; squares: Square[]; plants: PlantSquare[] }>;
   #next: number;
@@ -1015,6 +1111,20 @@ export class GrassField extends Group {
       u[i * 5 + 2].set(...s.tipColor, clamp(s.rootOcclusion, 0, 1));
       u[i * 5 + 3].set(...s.dryColor, clamp(s.perceptualRoughness, 0.089, 1));
       u[i * 5 + 4].set(p.h1, clamp(s.dryness, 0, 1), clamp(s.broadBlades ?? 0, 0, 1), 0);
+    });
+    // The trail's tint and recovery (#590), and the tallest blade an interactor reaches into
+    // (render-engine `GrassSpecies::tallest`).
+    const trail = this.uniforms.grassTrampleSpecies.value;
+    trail.forEach((v) => v.set(0, 0, 0, 0));
+    this.#tallest = 0;
+    this.#recovery = TRAMPLE_AGE_STEP;
+    this.#species.forEach((p, i) => {
+      const s = p.raw;
+      const recovery = clamp(s.recovery ?? 4, TRAMPLE_AGE_STEP, MAX_TRAMPLE_RECOVERY);
+      trail[i].set(...(s.trailTint ?? [1, 1, 1]), recovery);
+      this.#recovery = Math.max(this.#recovery, recovery);
+      const tallest = Math.max(s.height[1], s.height[0]) * (1 + 0.4 * clamp(s.clumping, 0, 1)) * (1 + 0.5 * clamp(s.variation, 0, 1));
+      this.#tallest = Math.max(this.#tallest, tallest);
     });
     this.#broadcast({ type: 'species', species: this.#rawSpecies });
     // A scatter species following a grass species past the new ones follows none.
@@ -1349,6 +1459,77 @@ export class GrassField extends Group {
     work.ms = performance.now() - start;
     this.work = work;
     this.#checkSettled();
+  }
+
+  /**
+   * What moves through the grass (#590, render-engine `World::set_grass_interactors`): spheres
+   * and capsules in world space (`GrassInteractor`). Blades they reach bend away, lie flattened
+   * behind them and stand up again over their species' `recovery`, tinted by its `trailTint`;
+   * `stamp` keeps the trail in a trample map around the eye (`view.trampleExtent`). The list stays
+   * until set again; `[]` stops stamping.
+   */
+  setInteractors(interactors: readonly GrassInteractor[]): void {
+    this.#interactors = [...interactors];
+  }
+
+  /** The interactors `setInteractors` set (#590). */
+  get interactors(): readonly GrassInteractor[] {
+    return this.#interactors;
+  }
+
+  /**
+   * Stamps this frame's interactors into the trample map (#590) around the eye of the last
+   * `update`, at the scene's `time` (s, `Lighting.time`): call it after `update`, before
+   * `lighting.render`. The map is made with the first interactor over the grass and dropped once
+   * every trail has recovered; without it the blades read none and draw as they do without
+   * interactors. Needs `EXT_color_buffer_float` (half-float render targets); without it the grass
+   * does not react (a warning, once). Returns whether a map is read this frame.
+   */
+  stamp(renderer: WebGLRenderer, time: number): boolean {
+    const view = this.view;
+    const extent = view.trampleExtent ?? 64;
+    const texels = Math.floor(view.trampleTexels ?? 256);
+    const window = this.uniforms.grassTrampleWindow.value;
+    const off = () => {
+      this.#trample?.dispose();
+      this.#trample = null;
+      window.set(0, 0, 0, 0);
+      return false;
+    };
+    if (!(extent > 0) || texels < 1) return off();
+    const eye = this.#eye.toArray();
+    const w = trampleWindow(eye, extent, texels);
+    const contacts = this.#interactors.length > 0 ? trampleContacts(this.#interactors, (x, z) => this.#groundAt(x, z), eye, w, this.#tallest) : [];
+    if (this.#trample && (this.#trample.texels !== texels || this.#trample.extent !== extent)) off();
+    if (!this.#trample && contacts.length === 0) return off();
+    if (this.#trampleSupported === null) {
+      this.#trampleSupported = renderer.extensions.has('EXT_color_buffer_float');
+      if (!this.#trampleSupported) console.warn('GrassField: grass does not react to interactors without EXT_color_buffer_float (half-float render targets)');
+    }
+    if (!this.#trampleSupported) return off();
+    this.#trample ??= new GrassTrample(texels, extent);
+    const t = this.#trample;
+    t.step(renderer, w, contacts, time);
+    if (contacts.length === 0 && t.sinceContact >= this.#recovery) return off();
+    this.uniforms.grassTrampleMap.value = t.texture;
+    window.set(w.originX * w.texel, w.originZ * w.texel, w.texel * w.texels, 1);
+    return true;
+  }
+
+  /** The trample map while one is read (#590; for tests and tools). */
+  get trample(): GrassTrample | null {
+    return this.#trample;
+  }
+
+  /** The ground at (x, z) of the first tile holding it: height and slope, or null (#590). */
+  #groundAt(x: number, z: number): [number, number, number] | null {
+    for (const { t } of this.#tiles.values()) {
+      if (x < t.origin[0] || z < t.origin[1] || x >= t.origin[0] + t.size || z >= t.origin[1] + t.size) continue;
+      const g = this.#ground;
+      groundAt(t, x, z, g);
+      return [g[0], -g[1] / g[2], -g[3] / g[2]];
+    }
+    return null;
   }
 
   /**
@@ -2028,6 +2209,8 @@ export class GrassField extends Group {
     for (const lists of this.#lists) for (const list of lists) disposeList(list);
     this.#lists = [];
     this.#plantGroup.clear();
+    this.#trample?.dispose();
+    this.#trample = null;
     this.nearMaterial.dispose();
     this.farMaterial.dispose();
   }

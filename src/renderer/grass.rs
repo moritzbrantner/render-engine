@@ -12,12 +12,13 @@ use super::{
     DEPTH_FORMAT, Growable, HDR_FORMAT, MainTargets, Renderer, Stamps, TrackedPass, Viewport,
     msaa::PerTargets,
     pipelines::main_source,
+    trample::{TrampleFrame, TramplePipelines},
     warm_up::{Family, LazyPipelines},
 };
 use crate::{
     grass::{
-        GrassView, MAX_GRASS_SPECIES, SCATTER_CHANNELS, distance_density, nearest_distance,
-        scatter_levels, tile_levels,
+        GrassView, MAX_GRASS_SPECIES, SCATTER_CHANNELS, distance_density, f16_to_f32,
+        nearest_distance, scatter_levels, tile_levels,
     },
     world::World,
 };
@@ -177,12 +178,15 @@ pub(super) struct GrassPipelines {
     /// vertex, through the reference light loop (a vertex has no pixel to look its light cluster
     /// up by).
     draws: PerTargets<LazyPipelines>,
+    /// The trample map's layouts (#590): the blades' group 3.
+    trample: TramplePipelines,
 }
 
-/// The placement's compute pipelines.
+/// The placement's compute pipelines, and the trample map's stamp (#590).
 struct GrassCompute {
     place: wgpu::ComputePipeline,
     resolve: wgpu::ComputePipeline,
+    stamp: wgpu::ComputePipeline,
 }
 
 /// The near blades' draw in a [`Family::Grass`].
@@ -266,12 +270,14 @@ impl GrassPipelines {
                 entry(4, read, wgpu::ShaderStages::VERTEX),
             ],
         });
+        let trample = TramplePipelines::new(device);
         let draw_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("grass"),
             bind_group_layouts: &[
                 Some(&renderer.frame_layout),
                 Some(&renderer.lighting_layout),
                 Some(&draw_layout),
+                Some(&trample.draw_layout),
             ],
             immediate_size: 0,
         });
@@ -284,6 +290,7 @@ impl GrassPipelines {
             near_indices: index_buffer(device, NEAR_VERTICES, NEAR_BATCH),
             far_indices: index_buffer(device, FAR_VERTICES, FAR_BATCH),
             draws: Default::default(),
+            trample,
         }
     }
 
@@ -322,7 +329,12 @@ impl GrassPipelines {
                 compilation_options: Default::default(),
                 cache,
             });
-            GrassCompute { place, resolve }
+            let stamp = self.trample.stamp(device, cache);
+            GrassCompute {
+                place,
+                resolve,
+                stamp,
+            }
         })
     }
 
@@ -421,6 +433,11 @@ impl Renderer {
             .get_or_init(|| GrassPipelines::new(self))
     }
 
+    /// The trample map's layouts (#590).
+    pub(super) fn grass_trample(&self) -> &TramplePipelines {
+        &self.grass_pipelines().trample
+    }
+
     /// The grass's near and far draws into `targets`, for `Renderer::warm_up` (#371).
     pub(super) fn grass_draws(&self, targets: MainTargets) -> &LazyPipelines {
         self.grass_pipelines().draws(self, targets)
@@ -468,6 +485,8 @@ pub(super) struct GrassFrame {
     pub(super) work: GrassWork,
     /// The scatter (#368) while the world has any.
     pub(super) scatter: Option<super::scatter::ScatterFrame>,
+    /// The trample map (#590) while anything tramples or a trail is fresh.
+    pub(super) trample: Option<TrampleFrame>,
 }
 
 impl GrassFrame {
@@ -538,6 +557,7 @@ impl GrassFrame {
             groups: (0, 0),
             work: GrassWork::default(),
             scatter: None,
+            trample: None,
         }
     }
 
@@ -556,6 +576,7 @@ impl GrassFrame {
             + self.thin.size()
             + self.replace_groups.size()
             + self.previous_tilts.as_ref().map_or(0, wgpu::Buffer::size)
+            + self.trample.as_ref().map_or(0, TrampleFrame::memory)
             + self
                 .scatter
                 .as_ref()
@@ -591,6 +612,10 @@ impl GrassFrame {
         });
         if self.active() {
             let p = renderer.grass_pipelines().compute(renderer);
+            // The trample map (#590), before the blades that read it are drawn.
+            if let Some(t) = &self.trample {
+                t.encode(&mut pass, &p.stamp);
+            }
             pass.set_pipeline(&p.place);
             pass.set_bind_group(0, self.place_group.as_ref(), &[]);
             pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
@@ -624,6 +649,10 @@ impl GrassFrame {
         let p = renderer.grass_pipelines();
         let pipelines = p.draws(renderer, targets);
         let groups = self.draw_groups.as_ref().expect("prepared");
+        let trample = self
+            .trample
+            .as_ref()
+            .map_or(&p.trample.off, TrampleFrame::draw_group);
         for (k, indices) in [NEAR, FAR]
             .into_iter()
             .zip([&p.near_indices, &p.far_indices])
@@ -635,21 +664,10 @@ impl GrassFrame {
             };
             pass.pipeline(pipeline);
             pass.bind_group(2, Some(&groups[k]), &[]);
+            pass.bind_group(3, Some(trample), &[]);
             pass.index_buffer(indices.slice(..), wgpu::IndexFormat::Uint16);
             pass.draw_indexed_indirect(&self.draws, 20 * k as u64);
         }
-    }
-}
-
-/// An IEEE half's value (`unpack2x16float`'s, for reading blades back).
-fn f16_to_f32(h: u16) -> f32 {
-    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
-    let exponent = i32::from((h >> 10) & 0x1f);
-    let mantissa = f32::from(h & 0x3ff);
-    sign * match exponent {
-        0 => mantissa * 2f32.powi(-24),
-        31 => f32::INFINITY,
-        e => (1.0 + mantissa / 1024.0) * 2f32.powi(e - 15),
     }
 }
 
@@ -699,6 +717,8 @@ impl Renderer {
             viewport.work.allocations += 1;
         }
         let frame = viewport.grass.as_mut().expect("just made");
+        // Grass that reacts to objects (#590): the trample map around the eye.
+        self.prepare_trample(&mut frame.trample, world, &view, eye, time);
         // Temporal anti-aliasing (#356): the blades' tilts the frame before, while it is on.
         if previous_time.is_some() != frame.previous_tilts.is_some() {
             frame.previous_tilts = previous_time.map(|_| {
@@ -1059,13 +1079,14 @@ impl Renderer {
         let fresh = p.compute.get().is_none();
         p.compute(self);
         let scattered = self.warm_up_scatter();
-        2 * usize::from(fresh) + 2 * usize::from(scattered)
+        3 * usize::from(fresh) + 2 * usize::from(scattered)
     }
 
-    /// How many grass compute pipelines are compiled: the placement and its resolve (#365), and
-    /// the scatter's (#368). The draws count with the lazily compiled families.
+    /// How many grass compute pipelines are compiled: the placement and its resolve (#365), the
+    /// trample map's stamp (#590), and the scatter's (#368). The draws count with the lazily
+    /// compiled families.
     pub(super) fn grass_compiled(&self) -> usize {
-        2 * usize::from(
+        3 * usize::from(
             self.grass_pipelines
                 .get()
                 .is_some_and(|p| p.compute.get().is_some()),

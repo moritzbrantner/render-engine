@@ -19,7 +19,10 @@
 // out the flowers and stones scattered through the grass (#369; `grass_field -- --no-scatter`).
 // After `grass_field -- --clouds` the scene has cloud shadows (#374) and the frames, native and
 // web, and the native report are named `.clouds`; after `-- --lawn` the scene has a mown lawn
-// (#591) seen from its own poses, named `.lawn`.
+// (#591) seen from its own poses, named `.lawn`. GRASS_TRAMPLE=1, after `grass_field --
+// --trample [--time]` (#590), renders the ball rolling through the meadow instead: its stills as
+// `trample.<t>.web.png` against the native ones, and the GPU time with its trail fresh against
+// the frame without a trample map, in `web.trample.json`.
 
 import { createServer } from 'node:http';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -121,11 +124,15 @@ if (process.env.GRASS_MODES) query.set('modes', process.env.GRASS_MODES);
 if (process.env.GRASS_SHOTS === '0') query.set('shots', '0');
 if (process.env.GRASS_AA) query.set('aa', process.env.GRASS_AA);
 if (process.env.GRASS_SCATTER === '0') query.set('scatter', '0');
+// The ball rolling through the meadow (#590) that `grass_field -- --trample` rendered: its stills
+// as trample.<t>.web.png against trample.<t>.native.png, and the trample's GPU time.
+const trample = process.env.GRASS_TRAMPLE === '1';
+if (trample) query.set('trample', '1');
 const aa = process.env.GRASS_AA === 'taa' ? '.taa' : '';
 // Cloud shadows (#374) and the lawn (#591): frames of a scene `grass_field -- --clouds` or
-// `-- --lawn` exported are named as natively (`.clouds`, `.lawn`).
+// `-- --lawn` exported are named as natively (`.clouds`, `.lawn`); the trample's (#590) are not.
 const sceneDoc = JSON.parse(await readFile(join(out, 'scene.json'), 'utf8'));
-const clouds = sceneDoc.suffix ?? (sceneDoc.clouds ? '.clouds' : '');
+const clouds = trample ? '' : (sceneDoc.suffix ?? (sceneDoc.clouds ? '.clouds' : ''));
 await page.goto(`http://127.0.0.1:${server.address().port}/examples/grass_web/index.html?${query}`);
 const result = await (await page.waitForFunction(() => window.grassResult, null, { timeout: 1_800_000, polling: 1000 })).jsonValue();
 const version = browser.version();
@@ -137,7 +144,7 @@ if (result.error) {
 }
 const errors = logs.filter((l) => l.startsWith('error') || l.startsWith('pageerror'));
 if (errors.length) console.error(errors.join('\n'));
-const native = JSON.parse(await readFile(join(out, `native${clouds}.json`), 'utf8').catch(() => '[]'));
+const native = JSON.parse(await readFile(join(out, trample ? 'native.trample.json' : `native${clouds}.json`), 'utf8').catch(() => '[]'));
 console.log(`renderer: ${result.renderer} (Chromium ${version}), timer: ${result.timer}`);
 console.log('| pose | view | blades near / far (WebGL 2) | blades near / far (native) | grass GPU ms WebGL 2 (frame) | grass GPU ms native (frame) | scatter instances WebGL 2 / native | update ms | frame vs native: mean steps, > 8 steps |');
 console.log('| --- | --- | --- | --- | --- | --- | --- | --- | --- |');
@@ -155,6 +162,14 @@ for (const { png, ...shot } of result.shots) {
   console.log(
     `| ${shot.pose} | ${shot.view} | ${shot.blades.near} / ${shot.blades.far} | ${n ? `${n.near_blades} / ${n.far_blades}` : '–'} | ${f(shot.gpuMs.grass)} (${f(shot.gpuMs.frame)}) | ${f(n?.gpu_ms?.grass)} (${f(n?.gpu_ms?.frame)}) | ${shot.scatter?.instances ?? '–'} / ${n?.scatter_instances ?? '–'} | ${f(shot.cpuMs.update)} | ${diff ? `${diff.mean.toFixed(2)}, ${(100 * diff.over).toFixed(1)} %` : '–'} |`,
   );
+}
+if (result.trampleMs) {
+  const n = native.find((e) => e.view === 'time')?.gpu_ms;
+  const t = result.trampleMs;
+  console.log('\n| trample (#590) | frame GPU ms, trail fresh | without a trample map | trample GPU ms | frame CPU ms fresh / without |');
+  console.log('| --- | --- | --- | --- | --- |');
+  console.log(`| WebGL 2 | ${t.frame} (fastest ${t.fastest?.frame}, spread ${t.spread?.frame}) | ${t.withoutTrample} (fastest ${t.fastest?.withoutTrample}, spread ${t.spread?.withoutTrample}) | ${t.trample} | ${t.cpuFrame} / ${t.cpuWithoutTrample} |`);
+  if (n) console.log(`| native | ${n.frame.toFixed(3)} | ${n.without_trample.toFixed(3)} | ${n.trample.toFixed(3)} (grass pass ${n.grass_pass.toFixed(3)} / ${n.grass_pass_without_trample.toFixed(3)}) | – |`);
 }
 const ms = (s) => `${s.median} / ${s.p95} / ${s.max}`;
 console.log('\n| mode | view | pose | cold fill: s (frames) | update ms median / p95 / max | frame CPU ms median / p95 / max |');
@@ -176,6 +191,6 @@ for (const p of result.placement) {
     );
   }
 }
-const label = process.env.GRASS_LABEL ? `web.${process.env.GRASS_LABEL}.json` : 'web.json';
-await writeFile(join(out, label), JSON.stringify({ renderer: result.renderer, chromium: version, cores: result.cores, shots, placement: result.placement }, null, 2));
+const label = process.env.GRASS_LABEL ? `web.${process.env.GRASS_LABEL}.json` : trample ? 'web.trample.json' : 'web.json';
+await writeFile(join(out, label), JSON.stringify({ renderer: result.renderer, chromium: version, cores: result.cores, shots, placement: result.placement, trampleMs: result.trampleMs ?? null }, null, 2));
 process.exit(errors.length ? 1 : 0);

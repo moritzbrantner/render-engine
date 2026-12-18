@@ -13,7 +13,7 @@
 // `Lighting.temporalAntiAliasing`, settled for 64 still frames before each shot). Leaves
 // `{ shots, placement, renderer }` or `{ error }` in `window.grassResult`.
 
-import { BufferAttribute, BufferGeometry, Mesh, PerspectiveCamera, RGBAFormat, SRGBColorSpace, Scene, UnsignedByteType, WebGLRenderTarget, WebGLRenderer } from 'three';
+import { BufferAttribute, BufferGeometry, Mesh, PerspectiveCamera, RGBAFormat, SRGBColorSpace, Scene, SphereGeometry, UnsignedByteType, WebGLRenderTarget, WebGLRenderer } from 'three';
 
 const params = new URLSearchParams(location.search);
 const pkg = params.get('pkg') ?? '/packages/three-lighting/dist';
@@ -29,6 +29,10 @@ const SHOTS = params.get('shots') !== '0';
 const TAA = params.get('aa') === 'taa';
 // The scatter (#369): flowers and stones through the grass, as natively; `?scatter=0` leaves them out.
 const SCATTER = params.get('scatter') !== '0';
+// `trample=1` (#590): the ball rolling through the meadow that `grass_field -- --trample` rendered
+// (target/grass_field/trample.json), every frame stamped into the field's trample map, the stills'
+// frames kept, and the GPU time with the trail fresh against the same frame once it recovered.
+const TRAMPLE = params.get('trample') === '1';
 // Frames a still pose renders under TAA before its shot, so the history settles.
 const SETTLE = 64;
 const FRAMES = 30;
@@ -189,6 +193,76 @@ async function run() {
     const url = png.toDataURL('image/png');
     return url.slice(url.indexOf(',') + 1);
   };
+
+  if (TRAMPLE) {
+    const tr = await (await fetch('/target/grass_field/trample.json')).json();
+    const field = makeField(MODES[0], { budgetMs: Infinity });
+    field.view = GrassView.HIGH;
+    scene.add(field);
+    const ball = new Mesh(new SphereGeometry(tr.radius, 32, 16), new LitMaterial({ baseColor: tr.color, perceptualRoughness: 0.4 }));
+    ball.castShadow = true;
+    ball.receiveShadow = true;
+    scene.add(ball);
+    pose(tr.pose);
+    field.update(camera, height);
+    for (let k = 0; k < 100 && (field.work.pending > 0 || field.work.scatter.pending > 0); k++) {
+      await field.settled?.();
+      field.update(camera, height);
+    }
+    /** Frame `[t, x, y, z]` of the sequence (or the ball gone, at `t`): the ball, the stamp, the render. */
+    const draw = ([t, x, y, z], touching = true) => {
+      ball.visible = touching;
+      ball.position.set(x, y, z);
+      field.setInteractors(touching ? [{ start: [x, y, z], radius: tr.radius }] : []);
+      field.update(camera, height);
+      lighting.time = tr.time + t;
+      field.stamp(renderer, lighting.time);
+      lighting.render(renderer, scene, camera, target);
+    };
+    const trampleShots = [];
+    for (const f of tr.frames) {
+      draw(f);
+      const still = tr.stills.find((s) => Math.round(s * tr.fps) === Math.round(f[0] * tr.fps));
+      if (still === undefined) continue;
+      trampleShots.push({
+        pose: 'trample',
+        view: `t${still.toFixed(1)}`,
+        png: shot(),
+        blades: field.work.blades,
+        trampled: field.trample !== null,
+        gpuMs: { grass: null, frame: null },
+        cpuMs: { update: null },
+      });
+    }
+    // The ball in mid-meadow with its trail fresh behind it, against the same frame a minute on
+    // (nothing touching: the map dropped, the blades read none), in alternating rounds.
+    const mid = tr.frames.findIndex((f) => Math.round(f[0] * tr.fps) === Math.round(1.5 * tr.fps));
+    const rounds = { with: [], without: [], cpu: [], cpuWithout: [] };
+    for (let r = 0; r < ROUNDS; r++) {
+      const shift = 100 * (r + 1);
+      for (const f of tr.frames.slice(0, mid + 1)) draw([f[0] + shift, f[1], f[2], f[3]]);
+      const [t, x, y, z] = tr.frames[mid];
+      const a = await timed(FRAMES, () => draw([t + shift, x, y, z]));
+      const b = await timed(FRAMES, () => draw([t + shift + 60, x, y, z], false));
+      rounds.with.push(a.gpu);
+      rounds.without.push(b.gpu);
+      rounds.cpu.push(a.cpu);
+      rounds.cpuWithout.push(b.cpu);
+    }
+    const ok = (v) => v.filter((x) => x !== null);
+    const trampleMs = {
+      frame: round(median(ok(rounds.with))),
+      withoutTrample: round(median(ok(rounds.without))),
+      trample: round(median(ok(rounds.with.map((a, i) => (a === null || rounds.without[i] === null ? null : a - rounds.without[i]))))),
+      cpuFrame: round(median(rounds.cpu)),
+      cpuWithoutTrample: round(median(rounds.cpuWithout)),
+      // Each side's fastest round and the spread (slowest − fastest), as the shared machine's
+      // timing asks.
+      fastest: { frame: round(Math.min(...ok(rounds.with))), withoutTrample: round(Math.min(...ok(rounds.without))) },
+      spread: { frame: round(Math.max(...ok(rounds.with)) - Math.min(...ok(rounds.with))), withoutTrample: round(Math.max(...ok(rounds.without)) - Math.min(...ok(rounds.without))) },
+    };
+    return { shots: trampleShots, placement: [], trampleMs, renderer: rendererName, timer: Boolean(timer), userAgent: navigator.userAgent, cores: navigator.hardwareConcurrency };
+  }
 
   const shots = [];
   if (SHOTS) {

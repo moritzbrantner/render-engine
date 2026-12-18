@@ -125,6 +125,11 @@ On WebGL 2, three-lighting's `GrassField` draws the same blades ([below](#webgl-
   per `ScatterSpecies` by the tiles' scatter channels, and drawn as instances of their kit meshes
   through their own materials. On WebGL 2 three-lighting places the same plants in its workers
   ([#369](#scatter-on-webgl-2-369)).
+- **Grass that reacts to objects** (#590, [below](#grass-that-reacts-to-objects-590)). Spheres
+  and capsules the consumer sets every frame (`World::set_grass_interactors`) push blades away,
+  lay them flat behind them and let them stand up again over each species' `recovery`, tinted by
+  its `trail_tint`, through a trample map around the eye; on both ports, and free while nothing
+  tramples.
 
 Presets: `GrassSpecies::{MEADOW, SHORT, TALL_DRY, LAWN}` (`LAWN`, a mown lawn, #591,
 [below](#a-mown-lawn-and-more-than-four-species-591)); `GrassView::{HIGH, MEDIUM, LOW}` (120, 90 and
@@ -145,6 +150,17 @@ density, the view is the game's choice; the quality profiles leave it alone.
   blades are the reference's at `density` × each list's share (within 3 per mille); a view
   exactly within its cap renders as with no cap, and a view back within it renders, a frame
   later, as if it had never been over.
+- `tests/grass_trample.rs` (#590): over 19 frames of a ball rolling up a twisted slope while
+  a body stands in the grass, something hovers above it and the window follows the eye, the GPU's
+  trample map is the CPU reference's (`grass::TrampleField`) texel for texel (half-float
+  rounding, at most 4 edge texels a frame); a ball leaves a trail that is half up after 2 s and,
+  past every species' recovery, the frame is byte-identical to the untouched one and the map is
+  gone; with a slower species keeping the map alive, recovered blades still draw byte-identically;
+  something above the grass allocates nothing and changes nothing; trampled blades draw under
+  temporal anti-aliasing. The reference's frames are `tests/fixtures/grass/trample.json`
+  (`GRASS_FIXTURE=write`), which three-lighting's `grass-trample.test.js` stamps on WebGL 2.
+  `grass::trample::tests`: crush and push of spheres and capsules on slopes, the toroidal window,
+  a pass keeping its deepest crush, the bend's lean and rise, the clock's whole steps.
 - `grass::tests`: ranks keep exactly the threshold share; skipped levels keep nothing; one 32 m
   tile and four 16 m tiles give the same blades; farther ground keeps a subset; clearings stay
   clear; roots lie on the triangulated ground.
@@ -749,6 +765,95 @@ before; `--impostor-gate <m>` renders the far and elevated poses with every tree
 full detail, as today and as its impostor, and measures FLIP against full detail. The kits switch
 at 450 m, beyond the valley; at the benchmark's own 220 m the impostor is nearer full detail than
 today's hull. Numbers, stills and cost: [impostors](impostors.md#in-the-vegetation-benchmark).
+
+## Grass that reacts to objects (#590)
+
+Blades bend away from what moves through them, lie flattened behind it and stand back up over a
+few seconds, optionally tinted along the trail: a player walking through the meadow, a ball, a
+cart. The technique is Jahrmann and Wimmer's, *Responsive Real-Time Grass Rendering for General
+3D Scenes* (I3D 2017): a sphere pushes a blade's tip out of it, and a recovery force stands the
+blade up again; our blades are already their length-preserving Beziers. Their blades keep their
+state from frame to frame; ours are placed again every frame and keep none, so the state lives in
+a **trample map**, the top-down render target of interactors faded every frame that Horizon Zero
+Dawn's foliage and the many Unity and Unreal "interactive grass" tutorials use, sampled in the
+blade's vertex stage. How to drive it: [consumer
+integration](consumer-integration.md#grass-that-reacts-to-objects-590).
+
+- **Interactors.** `World::set_grass_interactors(&[GrassInteractor])`, set every frame they move:
+  spheres (`GrassInteractor::sphere`) and capsules (`capsule`, an upright body or a lying log) in
+  world space. The consumer owns where they are; the engine owns the map and the bend. Each is
+  resolved on the CPU against the ground under its lower end (the grass tiles' heights and slope
+  there, `GrassStore::ground_at`), so the map holds heights above the ground; those that reach no
+  grass (their underside above the tallest blade) or lie outside the window are left out, and a
+  frame stamps the 16 nearest the eye (`MAX_GRASS_INTERACTORS`).
+- **The map** (`grass/trample.rs`, `renderer/trample.rs`, `grass_trample.wgsl`). A square of
+  `GrassView::trample_extent` metres around the eye (64, 48 and 32 m at `HIGH`, `MEDIUM` and
+  `LOW`) in `trample_texels` texels a side (256, 160 and 96: 25–33 cm), `Rgba16Float`, on a
+  toroidal window: world texel `w` lives in slot `w mod n`, so the window follows the eye without
+  moving what it holds, and texels it newly covers start at rest. Per texel: the push's direction
+  on the ground (away from the interactor's axis), the crush (how high above the ground its
+  underside reached, the deepest of a pass while the texel was touched within a second) and the
+  age since the last touch. Each frame a compute pass in the grass's pass (before the placement)
+  writes the next map from the last: ages advance by whole 1/32 s steps of the scene's clock
+  (exact in half floats, so recovery does not depend on the frame rate; the rest carries over),
+  then the deepest interactor over the texel's centre stamps it.
+- **The bend** (`grass.wgsl`'s `grass_trample_at`). A blade reads the map at its root (bilinear,
+  the sampler repeating as the window wraps) and is laid at `acos(crush / h)` from upright, so its
+  tip stays under the interactor's underside, rising with `smoothstep(0, recovery, age)` over its
+  species' `GrassSpecies::recovery` (meadow 4 s, short grass 1.5 s, tall dry stalks 9 s); a lean
+  of 0.6 rad or more takes the push's direction over from the blade's own lean and wind, a
+  lighter one mixes them. Where the pushes cancel (under the axis) a blade lies along its own
+  facing. The Bezier keeps its length as for any lean. A laid blade loses its canopy darkening
+  (its neighbours lie flat too) and takes `GrassSpecies::trail_tint` by how flat it lies (lighter
+  and warmer by default: laid grass shows its undersides and sheen, a lawn's stripes; `Vec3::ONE`
+  for none). Temporal anti-aliasing shapes the frame before's blade with the same bend.
+- **Nothing tramples, nothing costs.** The map is made with the first interactor over the
+  viewport's grass and dropped once nothing has touched it for longer than every species'
+  recovery; without it the blades bind a group whose view says not to read any map, and draw
+  exactly as before: `tests/grass_trample.rs` compares the frames byte for byte, and
+  `grass_field`'s nine stills with no interactors are those of `main` (one still of each run
+  differs by the same two pixels between runs of `main` itself, a blade-order tie of the atomic
+  appends).
+- **WebGL 2.** three-lighting's `GrassField` does the same (`grass-trample.ts`):
+  `setInteractors`, then `stamp(renderer, time)` after `update` renders the next map from the last
+  into a half-float render target (two, ping-ponged; `EXT_color_buffer_float`, which the lane's
+  temporal anti-aliasing needs too), and the blade's vertex shader fetches it. A mirrored world's
+  interactors cross when they change (`grassInteractors`) and `WorldMirror.prepare` stamps them
+  at the scene's time; the species' `recovery` and `trailTint` and the view's `trampleExtent`
+  and `trampleTexels` cross with them. Its contacts, window and stamp are checked against the
+  reference's frames (worst texel 1.5·10⁻⁵ off).
+
+`cargo run --release --example grass_field -- --trample [--time]` rolls a ball of 1.2 m across
+the meadow at 4 m/s, seen from 4 m up, every frame at 30 Hz, and keeps four stills;
+`GRASS_TRAMPLE=1 node examples/grass_web/run.mjs` renders the same sequence on WebGL 2 and
+compares the stills (2.1 mean steps, 7 % of pixels over 8: the pose's near blades and wind; the
+recovered still differs as much). Native above, WebGL 2 below where both are shown:
+
+| 1.5 s | 3 s (WebGL 2 below) | 5 s (WebGL 2 below) | 9 s |
+| --- | --- | --- | --- |
+| ![](vegetation/trample.t1.5.native.jpg) | ![](vegetation/trample.t3.0.native.jpg) ![](vegetation/trample.t3.0.web.jpg) | ![](vegetation/trample.t5.0.native.jpg) ![](vegetation/trample.t5.0.web.jpg) | ![](vegetation/trample.t9.0.native.jpg) |
+
+The trail is the ball's width, laid along and away from its path and lighter; at 5 s its far end
+is back up and its near end rising; at 9 s the meadow is as it was.
+
+Cost (RTX 3060 Ti, 2026-12-18, 1920×1080, `HIGH`: 177 thousand near and 202 thousand far
+blades; the frame with the trail fresh behind the ball against the same frame once the map is
+dropped, 7 alternating rounds of 60 frames natively and 30 on WebGL 2, under the GPU lease; only
+the desktop's apps beside it):
+
+TRAMPLE_COST_TABLE
+
+The stamp itself is a microsecond (65 536 texels; the grass pass's time does not move); the rest
+is each blade vertex's fetch and bend in the window. Without interactors the grass costs what it
+did before this change: TRAMPLE_OFF_LINE
+
+Limits: the scatter's flowers and stones (#368) do not react (they stand in the trail; their
+instance rows would need the same fetch); the push leads away from the axis, so a trail lies
+outwards rather than along the motion (a velocity per interactor would lay it along); at most 16
+interactors a frame, within the window; the map's 25 cm texels blur a narrow foot to a soft
+patch; the frame before's blade under temporal anti-aliasing is bent by this frame's map, so a
+blade crushed this frame has a motion vector of its stand-up, not of its fall (a frame's
+ghost at most).
 
 ## WebGL 2 (three-lighting, #304)
 

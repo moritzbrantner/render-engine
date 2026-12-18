@@ -2175,6 +2175,24 @@ impl World {
         self.grass.remove_tile(id.0);
     }
 
+    /// What moves through the grass this frame (#590): spheres and capsules in world space, the
+    /// player's body, a ball, a wheel. Blades they reach bend away, lie flattened behind them and
+    /// stand up again over their species' [`recovery`](GrassSpecies::recovery); each viewport
+    /// keeps the trail in a trample map around its eye ([`GrassView::trample_extent`]). Set the
+    /// list every frame the interactors move (it stays until set again); an empty list stops
+    /// stamping, and once every trail has recovered the grass costs what it did without
+    /// interactors. On a mirrored world the list crosses when it changed, and three-lighting's
+    /// `GrassField` does the same on WebGL 2.
+    ///
+    /// [`GrassView::trample_extent`]: crate::grass::GrassView::trample_extent
+    pub fn set_grass_interactors(&mut self, interactors: &[crate::grass::GrassInteractor]) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return m.set_grass_interactors(interactors);
+        }
+        self.grass.interactors.clear();
+        self.grass.interactors.extend_from_slice(interactors);
+    }
+
     pub(crate) fn grass(&self) -> &crate::grass::GrassStore {
         &self.grass
     }

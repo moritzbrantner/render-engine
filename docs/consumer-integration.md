@@ -2904,6 +2904,54 @@ quarter of the cores, 1 to 4); `workers: 0`, a browser without `Worker` or a wor
 load places on the main thread, within `budgetMs` (4 ms) an update, as before #333. With workers,
 `budgetMs` bounds the update's appending instead.
 
+### Grass that reacts to objects (#590)
+
+Things moving through the grass push the blades aside, lay them flat behind them and let them
+stand up again: give the world the frame's interactors, spheres or capsules in world space, every
+frame they move. The consumer owns where they are (its physics' player capsule, a ball's body);
+the engine keeps the trail in a trample map around each viewport's eye and bends the blades
+(technique and numbers: [vegetation](vegetation.md#grass-that-reacts-to-objects-590)).
+
+```rust
+use render_engine::grass::GrassInteractor;
+
+// Each frame, before `Renderer::prepare`: the player's capsule (feet to head) and a ball.
+world.set_grass_interactors(&[
+    GrassInteractor::capsule(feet + Vec3::Y * radius, head - Vec3::Y * radius, radius),
+    GrassInteractor::sphere(ball_centre, ball_radius),
+]);
+// Nothing moving: an empty list. The trails recover over the species' `recovery`.
+world.set_grass_interactors(&[]);
+```
+
+- The list stays until set again: set it every frame something moves, or once for still ones.
+  The scene's `time` is the trample's clock (recovery advances with it; a clock going back or
+  standing still holds the trails).
+- Only what reaches into the grass counts: each interactor's underside is measured against the
+  grass tiles' ground under its lower end, so an interactor over no tile, or above the tallest
+  blade, does nothing. A frame stamps the 16 nearest the eye within the window.
+- Per species: `GrassSpecies::recovery` (seconds to stand up again, at most 30) and `trail_tint`
+  (the colour a laid blade is multiplied by, `Vec3::ONE` for none). Per view:
+  `GrassView::trample_extent` (the window's side around the eye, m) and `trample_texels` (its
+  resolution); `HIGH` keeps 64 m in 256 texels (25 cm).
+- While nothing tramples, nothing is allocated and the blades draw exactly as without
+  interactors; the map (2 × texels² × 8 bytes, 1 MiB at `HIGH`) exists from the first contact
+  until every trail has recovered.
+- The scatter (#368) does not react yet: its flowers and stones stand in a trail.
+
+On WebGL 2, a mirrored world's interactors cross the mirror when they change and
+`WorldMirror.prepare` (given its `renderer`) stamps them at the scene's time. A page driving
+three-lighting's `GrassField` itself does the same in two calls after `update`:
+
+```js
+field.setInteractors([{ start: [x, y, z], radius: 0.4 }, { start: feet, end: head, radius: 0.3 }]);
+field.update(camera, height);
+field.stamp(renderer, lighting.time); // before lighting.render
+```
+
+`stamp` needs `EXT_color_buffer_float` (half-float render targets, which the lane's temporal
+anti-aliasing needs too); without it the grass does not react and the field warns once.
+
 ## Alpha-to-coverage foliage (#276)
 
 Leaf and grass cards cut out with `AlphaMode::Mask` get hard edges that shimmer as they move,

@@ -95,7 +95,8 @@ test('grass ground colour reads only its palette properties', async () => {
 });
 
 test('presets and helpers follow render-engine', () => {
-  expect(GrassView.HIGH).toEqual({ distance: 120, near: 12, density: 1, lodDistance: 24, maxBlades: 400_000, scatterDensity: 1, maxScatter: 32_768 });
+  expect(GrassView.HIGH).toEqual({ distance: 120, near: 12, density: 1, lodDistance: 24, maxBlades: 400_000, scatterDensity: 1, maxScatter: 32_768, trampleExtent: 64, trampleTexels: 256 });
+  expect([GrassSpecies.MEADOW.recovery, GrassSpecies.SHORT.recovery, GrassSpecies.TALL_DRY.recovery]).toEqual([4, 1.5, 9]);
   expect(GrassView.LOW.density).toBe(0.45);
   expect(grassDistanceDensity(GrassView.HIGH, 6)).toBe(1);
   expect(grassDistanceDensity(GrassView.HIGH, 24)).toBeCloseTo(0.25, 12);

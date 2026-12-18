@@ -61,6 +61,7 @@ import {
   cubemapFromImage,
   samplerAnisotropy,
   textureFromData,
+  type GrassInteractor,
   type GrassSpeciesParams,
   type GrassViewParams,
   type Lighting,
@@ -144,6 +145,7 @@ export type MirrorCommand =
       scatter: Span | null;
       split: 'mainDiagonal' | 'antiDiagonal';
     }
+  | { op: 'grassInteractors'; interactors: GrassInteractor[] }
   | { op: 'environment'; diffuse: MirrorCubemap | null; specular: MirrorCubemap | null }
   | { op: 'frame'; scene: MirrorScene; view: MirrorView | null }
   | { op: 'dropBatch' | 'dropMesh' | 'dropTexture' | 'dropMaterial' | 'dropSkin' | 'dropGrassTile'; id: number };
@@ -654,6 +656,8 @@ export class WorldMirror {
         }
         field.update(camera, height);
         if (renderer) this.#uploadGrass(renderer, field, camera as PerspectiveCamera, work);
+        // Grass that reacts to the world's interactors (#590): the trample map, at the scene's time.
+        if (renderer) field.stamp(renderer, lighting.time);
       }
     }
     work.pending = this.pending;
@@ -1106,6 +1110,10 @@ export class WorldMirror {
           this.#tiles.delete(c.id);
           break;
         }
+        case 'grassInteractors':
+          // Stamped every frame in `prepare` until the next list (#590).
+          this.#field().setInteractors(c.interactors);
+          break;
         case 'environment':
           work.uploadBytes += this.#setEnvironment(c);
           break;

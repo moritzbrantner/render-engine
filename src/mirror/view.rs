@@ -34,6 +34,8 @@ pub(crate) fn grass_species(s: &GrassSpecies) -> J {
         "stiffness" => s.stiffness,
         "edgeNoise" => s.edge_noise,
         "broadBlades" => s.broad_blades,
+        "recovery" => s.recovery,
+        "trailTint" => s.trail_tint,
     }
 }
 
@@ -80,6 +82,8 @@ fn grass_view(v: &GrassView) -> J {
         "maxBlades" => v.max_blades,
         "scatterDensity" => v.scatter_density,
         "maxScatter" => v.max_scatter,
+        "trampleExtent" => v.trample_extent,
+        "trampleTexels" => v.trample_texels,
     }
 }
 

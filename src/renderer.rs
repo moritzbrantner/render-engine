@@ -48,6 +48,7 @@ mod taa;
 #[cfg(test)]
 mod test_readback;
 mod textures;
+mod trample;
 mod view_settings;
 mod viewport;
 mod warm_up;

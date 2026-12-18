@@ -17,7 +17,9 @@ use super::{
 };
 use crate::{
     cull::Aabb,
-    grass::{GrassSpecies, GrassTile, MAX_GRASS_SPECIES, ScatterSpecies, TileSplit},
+    grass::{
+        GrassInteractor, GrassSpecies, GrassTile, MAX_GRASS_SPECIES, ScatterSpecies, TileSplit,
+    },
     material::{AlphaMode, StandardMaterial, TextureData, WaterMaterial},
     mesh::MeshData,
     renderer::ViewSettings,
@@ -120,6 +122,8 @@ pub(crate) struct Store {
     work: MirrorWork,
     /// Grass tile serials by the world's tile handles (#551, slice 2).
     grass_tiles: Slots<u32>,
+    /// The interactors last sent (#590).
+    grass_interactors: Vec<GrassInteractor>,
     /// The scene's environment maps the page has (`mirror_frame`), by identity.
     environment: Option<(Arc<Cubemap>, Arc<Cubemap>)>,
     /// Whether any frame was sent, and the view settings it last sent.
@@ -486,6 +490,21 @@ impl Store {
             self.commands
                 .push(obj! { "op" => "dropGrassTile", "id" => serial });
         }
+    }
+
+    /// The frame's interactors (#590): they cross when they changed, and `GrassField` stamps
+    /// its trample map with them every frame until they change again.
+    pub fn set_grass_interactors(&mut self, interactors: &[GrassInteractor]) {
+        if self.grass_interactors == interactors {
+            return;
+        }
+        self.grass_interactors = interactors.to_vec();
+        let list: Vec<J> = interactors
+            .iter()
+            .map(|i| obj! { "start" => i.start, "end" => i.end, "radius" => i.radius })
+            .collect();
+        self.commands
+            .push(obj! { "op" => "grassInteractors", "interactors" => J::Arr(list) });
     }
 
     // The frame (#551, slice 4): the scene's environment maps when they changed, then the scene
