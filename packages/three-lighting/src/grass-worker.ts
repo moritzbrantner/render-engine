@@ -5,17 +5,16 @@
 // so a job cancelled before it starts never runs. Only relative imports: a module worker sees no
 // import map.
 
-import { Candidates, placeBand, speciesParams, tileParts } from './grass-place.js';
+import { Candidates, keyTile, partKey, placeBand, speciesParams, tileParts } from './grass-place.js';
 import type { GrassSpeciesParams, PlacedBand, ResolvedTile, SpeciesParams, SquareMemo, TilePart } from './grass-place.js';
 import { lushGrass, placePlantBand, Plants, scatterParams } from './scatter-place.js';
 import type { PlacedPlants, ScatterParams, ScatterSpeciesParams } from './scatter-place.js';
 
-/** A square of a job: blades or plants, its tile and part, its key in the memo, and the band of shares to place. */
+/** A square of a job: blades or plants, its tile and part (its lattices' key, `partKey`), and the band of shares to place. */
 export interface PlaceSquare {
   kind: 'blades' | 'plants';
   tile: number;
   part: number;
-  square: number;
   from: number;
   to: number;
 }
@@ -56,7 +55,7 @@ let grass: GrassSpeciesParams[] = [];
 let rawScatter: readonly ScatterSpeciesParams<number>[] = [];
 let scatter: ScatterParams[] = [];
 const tiles = new Map<number, { t: ResolvedTile; parts: TilePart[] }>();
-// Per square (`job.square`), its lattices by species index; oldest first.
+// Per square (`partKey`), its lattices by species index; oldest first.
 const memos = new Map<number, (SquareMemo | undefined)[]>();
 const queue: PlaceJob[] = [];
 const out = new Candidates();
@@ -100,7 +99,7 @@ function run(job: PlaceJob) {
   const bands = job.squares.map((s) => {
     const tile = tiles.get(s.tile)!;
     if (s.kind === 'plants') return placePlantBand(tile.t, tile.parts[s.part], scatter, grass, s.from, s.to, plants);
-    return placeBand(tile.t, tile.parts[s.part], species, memo(s.square), s.from, s.to, out);
+    return placeBand(tile.t, tile.parts[s.part], species, memo(partKey(s.tile, s.part)), s.from, s.to, out);
   });
   const ms = performance.now() - start;
   const buffers = bands.flatMap((b) => ('root' in b ? [b.root.buffer, b.data.buffer, b.wind.buffer] : [b.data.buffer]));
@@ -124,7 +123,7 @@ self.onmessage = ({ data: m }) => {
       break;
     case 'removeTile':
       tiles.delete(m.id);
-      for (const key of memos.keys()) if (Math.floor(key / 16) === m.id) memos.delete(key);
+      for (const key of memos.keys()) if (keyTile(key) === m.id) memos.delete(key);
       break;
     case 'place':
       queue.push(m);

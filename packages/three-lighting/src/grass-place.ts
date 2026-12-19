@@ -700,6 +700,21 @@ export function coverageAt(t: ResolvedTile, px: number, pz: number, species: num
   return locatedCoverage(t, species);
 }
 
+/** The most parts `tileParts` cuts a tile into a side. */
+const PARTS_PER_SIDE = 8;
+/** The most parts `tileParts` cuts a tile into. */
+export const MAX_TILE_PARTS = PARTS_PER_SIDE * PARTS_PER_SIDE;
+
+/**
+ * A tile part's key, unique over every part of every tile of a field: the field and its workers
+ * name a square by it (#594: keys of 16 parts a tile let a worker place a square on another's
+ * lattices).
+ */
+export const partKey = (tile: number, part: number): number => tile * MAX_TILE_PARTS + part;
+
+/** The tile whose part `key` names (`partKey`). */
+export const keyTile = (key: number): number => Math.floor(key / MAX_TILE_PARTS);
+
 /**
  * Cull and choose density and blade LOD on roughly 8 m regions. A large region submits
  * the density of its nearest corner even for blades far outside the view. Bound the
@@ -708,7 +723,7 @@ export function coverageAt(t: ResolvedTile, px: number, pz: number, species: num
  */
 export function tileParts(t: ResolvedTile): TilePart[] {
   const cells = t.samples - 1;
-  const perSide = Math.min(cells, 8, Math.max(4, Math.ceil(t.size / 8)));
+  const perSide = Math.min(cells, PARTS_PER_SIDE, Math.max(4, Math.ceil(t.size / 8)));
   const cut = (k: number) => Math.floor(k * cells / perSide);
   const n = t.samples;
   const edge = (k: number) => (k === perSide ? t.size : fround(cut(k) * t.spacing));
