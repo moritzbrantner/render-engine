@@ -4,7 +4,7 @@
 // sending them back packed in transferable arrays. Jobs wait in its own queue, one run at a time,
 // so a job cancelled before it starts never runs. Only relative imports: a module worker sees no
 // import map.
-import { Candidates, placeBand, speciesParams, tileParts } from './grass-place.js';
+import { Candidates, keyTile, partKey, placeBand, speciesParams, tileParts } from './grass-place.js';
 import { lushGrass, placePlantBand, Plants, scatterParams } from './scatter-place.js';
 /** How many squares' lattices (noise and clump grids per species, up to about 60 kB a square) a
  * worker keeps: a square's next band reuses them; they cost tens of microseconds to make again. */
@@ -14,7 +14,7 @@ let grass = [];
 let rawScatter = [];
 let scatter = [];
 const tiles = new Map();
-// Per square (`job.square`), its lattices by species index; oldest first.
+// Per square (`partKey`), its lattices by species index; oldest first.
 const memos = new Map();
 const queue = [];
 const out = new Candidates();
@@ -59,7 +59,7 @@ function run(job) {
         const tile = tiles.get(s.tile);
         if (s.kind === 'plants')
             return placePlantBand(tile.t, tile.parts[s.part], scatter, grass, s.from, s.to, plants);
-        return placeBand(tile.t, tile.parts[s.part], species, memo(s.square), s.from, s.to, out);
+        return placeBand(tile.t, tile.parts[s.part], species, memo(partKey(s.tile, s.part)), s.from, s.to, out);
     });
     const ms = performance.now() - start;
     const buffers = bands.flatMap((b) => ('root' in b ? [b.root.buffer, b.data.buffer, b.wind.buffer] : [b.data.buffer]));
@@ -83,7 +83,7 @@ self.onmessage = ({ data: m }) => {
         case 'removeTile':
             tiles.delete(m.id);
             for (const key of memos.keys())
-                if (Math.floor(key / 16) === m.id)
+                if (keyTile(key) === m.id)
                     memos.delete(key);
             break;
         case 'place':

@@ -263,6 +263,16 @@ export declare function resolveTile(tile: GrassTile): ResolvedTile;
 export declare function groundAt(t: ResolvedTile, px: number, pz: number, out: Float64Array): void;
 /** A grass species' coverage (channel `species`) at (px, pz) of a tile (`GrassTile::coverage_at`). */
 export declare function coverageAt(t: ResolvedTile, px: number, pz: number, species: number): number;
+/** The most parts `tileParts` cuts a tile into. */
+export declare const MAX_TILE_PARTS: number;
+/**
+ * A tile part's key, unique over every part of every tile of a field: the field and its workers
+ * name a square by it (#594: keys of 16 parts a tile let a worker place a square on another's
+ * lattices).
+ */
+export declare const partKey: (tile: number, part: number) => number;
+/** The tile whose part `key` names (`partKey`). */
+export declare const keyTile: (key: number) => number;
 /**
  * Cull and choose density and blade LOD on roughly 8 m regions. A large region submits
  * the density of its nearest corner even for blades far outside the view. Bound the

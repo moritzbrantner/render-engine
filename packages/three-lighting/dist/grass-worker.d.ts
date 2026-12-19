@@ -1,11 +1,10 @@
 import type { GrassSpeciesParams, PlacedBand, ResolvedTile } from './grass-place.js';
 import type { PlacedPlants, ScatterSpeciesParams } from './scatter-place.js';
-/** A square of a job: blades or plants, its tile and part, its key in the memo, and the band of shares to place. */
+/** A square of a job: blades or plants, its tile and part (its lattices' key, `partKey`), and the band of shares to place. */
 export interface PlaceSquare {
     kind: 'blades' | 'plants';
     tile: number;
     part: number;
-    square: number;
     from: number;
     to: number;
 }
