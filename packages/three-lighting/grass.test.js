@@ -352,32 +352,59 @@ test('a field over its cap thins evenly, as a lower density would (#341)', async
   field.dispose();
 });
 
-test('the workers draw what the main thread draws', async () => {
-  const view = { ...fixture.view, maxBlades: 1e9 };
-  const cam = camera(fixture.eye, [0, 0, 0]);
-  const fields = [0, 3].map((workers) => new GrassField({ species: fixture.species, view, budgetMs: Infinity, workers }));
+/**
+ * Every blade `field` draws, packed as stored (root, data, wind) by species and root: fields that
+ * placed in other bands, pages or threads compare blade for blade.
+ */
+function packedBlades(field) {
+  const all = new Map();
+  for (const m of field.children.filter((m) => m.visible && m.geometry?.attributes.grassRoot)) {
+    const { grassRoot, grassData, grassWind } = m.geometry.attributes;
+    for (let i = 0; i < m.geometry.instanceCount; i++) {
+      const r = grassRoot.array.subarray(i * 4, i * 4 + 4);
+      all.set(`${grassData.array[i * 4 + 3] & 3},${r[0]},${r[2]}`, [...r, ...grassData.array.subarray(i * 4, i * 4 + 4), grassWind.array[i]].join());
+    }
+  }
+  return all;
+}
+
+/** A field per count of `workers` over `tiles`, settled for `cam`: what each draws, packed. */
+async function placedOn(workers, tiles, view, cam) {
+  const fields = workers.map((n) => new GrassField({ species: fixture.species, view, budgetMs: Infinity, workers: n }));
   for (const field of fields) {
-    field.addTile(fixture.tile);
+    for (const tile of tiles) field.addTile(tile);
     await settle(field, cam);
   }
+  const blades = fields.map(packedBlades);
+  console.log(JSON.stringify({ workers, tiles: tiles.length, blades: blades.map((b) => b.size), meshes: fields.map((f) => f.children.filter((m) => m.visible).length) }));
+  for (const f of fields) f.dispose();
+  return blades;
+}
+
+test('the workers draw what the main thread draws', async () => {
+  const view = { ...fixture.view, maxBlades: 1e9 };
   // Every blade drawn, packed as stored: the same, though placed in bands (and kept over pages)
   // of other sizes.
-  const blades = fields.map((f) => {
-    const all = new Map();
-    for (const m of f.children.filter((m) => m.visible)) {
-      const { grassRoot, grassData, grassWind } = m.geometry.attributes;
-      for (let i = 0; i < m.geometry.instanceCount; i++) {
-        const r = grassRoot.array.subarray(i * 4, i * 4 + 4);
-        all.set(`${grassData.array[i * 4 + 3] & 3},${r[0]},${r[2]}`, [...r, ...grassData.array.subarray(i * 4, i * 4 + 4), grassWind.array[i]].join());
-      }
-    }
-    return all;
-  });
-  expect(blades[0].size).toBeGreaterThan(1000);
-  expect(blades[1].size).toBe(blades[0].size);
-  for (const [key, packed] of blades[0]) expect(blades[1].get(key)).toBe(packed);
-  console.log(JSON.stringify({ blades: blades[0].size, meshes: fields.map((f) => f.children.filter((m) => m.visible).length) }));
-  for (const f of fields) f.dispose();
+  const [main, workers] = await placedOn([0, 3], [fixture.tile], view, camera(fixture.eye, [0, 0, 0]));
+  expect(main.size).toBeGreaterThan(1000);
+  expect(workers.size).toBe(main.size);
+  for (const [key, packed] of main) expect(workers.get(key)).toBe(packed);
+});
+
+// A tile is cut into up to 8 × 8 squares (`tileParts`; worldgen's 64 m tiles are): a worker keeps
+// each square's lattices under a key of its own, so squares of neighbouring tiles never share them
+// (#594: keys of 16 squares a tile collided, and a worker placed a square on another's lattices,
+// a third fewer blades and the wrong clumps there, by how the jobs fell to the workers).
+test('a worker keeps the squares of neighbouring large tiles apart (#594)', async () => {
+  const view = { ...fixture.view, distance: 80, near: 9, lodDistance: 12, maxBlades: 1e9 };
+  const tiles = [-64, 0].map((x) => ({ ...fixture.tile, origin: [x, 0], size: 64 }));
+  expect(tileParts(resolveTile(tiles[0])).length).toBe(64);
+  // One worker places every square: a key two squares shared would hand it the other's lattices.
+  const [main, worker] = await placedOn([0, 1], tiles, view, camera([0, 6, -8], [0, 0, 40]));
+  expect(main.size).toBeGreaterThan(10_000);
+  let differ = 0;
+  for (const [key, packed] of main) if (worker.get(key) !== packed) differ++;
+  expect({ differ, size: worker.size }).toEqual({ differ: 0, size: main.size });
 });
 
 // A new page goes up whole: under an upload budget no page holds more than the budget sends in
@@ -390,17 +417,6 @@ test('under an upload budget no page outgrows it, no update uploads past it, and
   const view = { ...fixture.view, density: 1, near: 24, lodDistance: 24, maxBlades: 1e9 };
   const cam = camera(fixture.eye, [0, 0, 0]);
   const pages = (f) => f.children.filter((m) => m.geometry?.attributes.grassWind).map((m) => m.geometry.attributes.grassWind.count);
-  const blades = (f) => {
-    const all = new Map();
-    for (const m of f.children.filter((m) => m.visible && m.geometry?.attributes.grassRoot)) {
-      const { grassRoot, grassData, grassWind } = m.geometry.attributes;
-      for (let i = 0; i < m.geometry.instanceCount; i++) {
-        const r = grassRoot.array.subarray(i * 4, i * 4 + 4);
-        all.set(`${grassData.array[i * 4 + 3] & 3},${r[0]},${r[2]}`, [...r, ...grassData.array.subarray(i * 4, i * 4 + 4), grassWind.array[i]].join());
-      }
-    }
-    return all;
-  };
   const run = (budget) => {
     const field = new GrassField({ species, view, budgetMs: 1, workers: 0 });
     field.uploadBudget = budget;
@@ -423,7 +439,7 @@ test('under an upload budget no page outgrows it, no update uploads past it, and
   expect(held.field.work.pending).toBe(0);
   expect(largest(held) * 36).toBeLessThanOrEqual(budget);
   expect(held.uploads.every((b) => b <= budget)).toBe(true);
-  const [ours, theirs] = [blades(held.field), blades(free.field)];
+  const [ours, theirs] = [packedBlades(held.field), packedBlades(free.field)];
   expect(ours.size).toBeGreaterThan(100_000);
   expect(ours.size).toBe(theirs.size);
   for (const [key, packed] of theirs) expect(ours.get(key)).toBe(packed);

@@ -1097,6 +1097,50 @@ new page has room for what its square should still get, at most 4× what it will
 the tiles (here 64 tiles of 33² samples, 0.5 MB) and the lattices of its last 64 squares (up to
 about 4 MB).
 
+### Each square's own lattices (#594)
+
+A worker keeps a square's lattices (its noise and clump grids per species) under the square's
+key, `partKey(tile, part)` in `grass-place.ts`: the tile's handle times `MAX_TILE_PARTS` (the
+8 × 8 parts `tileParts` cuts a tile into at most) plus the part. The field and its workers both
+key by it. The key used to be the handle times 16. A tile of 64 m has 64 parts, so a part past
+the sixteenth shared its key with a part of the tile handled after it. A worker that placed one
+of them placed the other on the wrong square's clumps and noise, with about a third fewer blades
+and other clumps there. How many squares were hit depended on which worker got which jobs, so it
+changed from run to run and grew as the camera moved and placed new squares. render-engine's
+tests used one tile or tiles of 16 parts and never saw it. worldgen's 64 m tiles did. In its
+review view (`green hills`, `?view=-60,-176,215,-25`), after the player walked 6 m backwards, the
+square under the camera held 24 170 blades placed on the workers, where the main thread places
+33 807 for the same threshold. Bare ground showed between the blades, dark in the tree's shade
+and pale in the sun, and that read as the WebGL 2 lane shading its grass darker and hiding the
+trail. The grass's shading was not at fault. Where the field is placed alike (the player
+standing at the view), the near field's mean colour on the two lanes agrees within 3 %, both
+drawn unlit and lit as usual.
+`grass.test.js`'s "a worker keeps the squares of neighbouring large tiles apart" places two
+64 m tiles on one worker and on the main thread, and the two place the same blades. Before the
+fix, 3 100 of 28 189 blades differed.
+
+worldgen's review view on both lanes (WebGPU left, WebGL 2 right; worldgen `8f3c419`, this
+three-lighting swapped into its `node_modules`, the page built clean; 1280 × 720, Chromium on
+ANGLE's Vulkan). The player walked 6 m backwards through the meadow, and the stills are taken
+0.2 s and 10 s after it stopped. The noon still is `?hour=12` at the view, the player standing.
+
+| | before | after |
+| --- | --- | --- |
+| trail, 0.2 s | ![trail at 0.2 s before](vegetation/lanes-594.trail-0.2s.before.jpg) | ![trail at 0.2 s after](vegetation/lanes-594.trail-0.2s.after.jpg) |
+| trail, 10 s | ![trail at 10 s before](vegetation/lanes-594.trail-10s.before.jpg) | ![trail at 10 s after](vegetation/lanes-594.trail-10s.after.jpg) |
+| noon, sunlit | ![noon before](vegetation/lanes-594.noon.before.jpg) | ![noon after](vegetation/lanes-594.noon.after.jpg) |
+
+The trail at 0.2 s, cropped (before above, after below; WebGPU left). Before the fix, bare ground
+shows on WebGL 2 where WebGPU draws a full sward. After it, both lanes draw the same sward and the
+same laid trail: ![trail crop](vegetation/lanes-594.trail-crop.jpg)
+
+Cost: the fix changes a key, not the work. At the walked view the WebGL 2 field now draws the
+blades the placement keeps there, 319 000–325 000 instead of 307 000–310 000 (3–5 % more). The
+frame's wall time (the lane's `measure`: 240 renders of the frame, each read back) was 7.7 ms at
+best before and after (two alternating rounds of two each, all under the GPU timing lease;
+before 7.7–18.4 ms, after 7.7–19.5 ms). The machine's CPU was loaded (load 6–8). The GPU ran
+only the desktop's apps.
+
 ### worldgen's river route (#333)
 
 worldgen's flight (`apps/web-three/scripts/river-route.py`, WebGL 2 lane, worldgen `a0951f9`

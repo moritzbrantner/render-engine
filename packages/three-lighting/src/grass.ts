@@ -836,7 +836,6 @@ class Square {
   declare part: TilePart;
   declare tileId: number;
   declare index: number;
-  declare key: number;
   declare cached: number;
   declare placing: number;
   declare job: number;
@@ -857,10 +856,9 @@ class Square {
     this.kind = 'blades';
     this.tile = tile;
     this.part = part;
-    // The tile's handle, and the square's key in the workers (its tile's handle × 16 + its part).
+    // The tile's handle and its part: the workers key the square by both (`partKey`).
     this.tileId = id;
     this.index = index;
-    this.key = id * 16 + index;
     // Every candidate with share ≤ `cached` is in its arrays (-1: none yet; a share may be 0), and
     // every one with share ≤ `placing` in them or on its way (a job in flight, a band received).
     this.cached = -1;
@@ -897,7 +895,6 @@ class PlantSquare {
   declare part: TilePart;
   declare tileId: number;
   declare index: number;
-  declare key: number;
   cached = -1;
   placing = -1;
   job = 0;
@@ -917,7 +914,6 @@ class PlantSquare {
     this.part = part;
     this.tileId = id;
     this.index = index;
-    this.key = id * 16 + index;
   }
 }
 
@@ -1680,7 +1676,7 @@ export class GrassField extends Group {
         s.placing = to;
         blades += s.perRank * (to - Math.max(from, 0));
         squares.push({ square: s, epoch: s.epoch, from, to });
-        message.push({ kind: s.kind, tile: s.tileId, part: s.index, square: s.key, from, to });
+        message.push({ kind: s.kind, tile: s.tileId, part: s.index, from, to });
       }
       if (squares.length === 0) return;
       this.#nextJob++;
