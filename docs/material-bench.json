@@ -60,62 +60,6 @@
         "label": "Twill wool",
         "metres_per_tile": 0.7,
         "preset_sha256": "45869e0330bf16afcf00d07747a6d078361b11d6e1397f072442b6ea86f53aa9"
-      },
-      {
-        "key": "procedural.ground.grass",
-        "material": "ground.grass",
-        "family": "ground",
-        "label": "Meadow grass",
-        "metres_per_tile": 2,
-        "preset_sha256": "a6549b2b630487e583f1ddaa155f444ee64266509030d332c06063a3df87085c"
-      },
-      {
-        "key": "procedural.ground.dirt",
-        "material": "ground.dirt",
-        "family": "ground",
-        "label": "Packed dirt",
-        "metres_per_tile": 2,
-        "preset_sha256": "77f23b38c26fb056d45d226a5e203d18c7f1bbe9c67be5f7b5d6b60479494685"
-      },
-      {
-        "key": "procedural.ground.mud",
-        "material": "ground.mud",
-        "family": "ground",
-        "label": "Wet mud",
-        "metres_per_tile": 1.3,
-        "preset_sha256": "d377468638a422d706ec95b4d77381b0a9f9a8605cf746dee2a8148160405683"
-      },
-      {
-        "key": "procedural.ground.moss",
-        "material": "ground.moss",
-        "family": "ground",
-        "label": "Moss carpet",
-        "metres_per_tile": 1.5,
-        "preset_sha256": "c82116bc1f81220a7051e313318e62b9262677639e2c2f7ce0c3e5fcf227c2b0"
-      },
-      {
-        "key": "procedural.ground.sand",
-        "material": "ground.sand",
-        "family": "ground",
-        "label": "Sand",
-        "metres_per_tile": 1.5,
-        "preset_sha256": "fda24e1438193be3b6bba4c14a89af4abd76940cd003e255e537047201be3390"
-      },
-      {
-        "key": "procedural.ground.sand.rippled",
-        "material": "ground.sand.rippled",
-        "family": "ground",
-        "label": "Rippled sand",
-        "metres_per_tile": 1.5,
-        "preset_sha256": "3cb4f027f027b79375b3052439991cecbf936e5b8188e62069b4870707b8d389"
-      },
-      {
-        "key": "procedural.ground.snow",
-        "material": "ground.snow",
-        "family": "ground",
-        "label": "Snow",
-        "metres_per_tile": 3,
-        "preset_sha256": "59d850d2e962cffbe34b6ba3793a75a094399839cead4fd8a6cab5068937d64c"
       }
     ],
     "variants": [
