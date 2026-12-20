@@ -331,8 +331,8 @@ fn measure(reference: &Shot, test: &Shot) -> Measure {
     let rgb =
         |img: &RgbaImage| -> Vec<u8> { img.pixels().flat_map(|p| [p[0], p[1], p[2]]).collect() };
     let error = nv_flip::flip(
-        nv_flip::FlipImageRgb8::with_data(w, h, &rgb(&reference.rgba)),
-        nv_flip::FlipImageRgb8::with_data(w, h, &rgb(&test.rgba)),
+        &nv_flip::FlipImageRgb8::with_data(w, h, &rgb(&reference.rgba)),
+        &nv_flip::FlipImageRgb8::with_data(w, h, &rgb(&test.rgba)),
         nv_flip::DEFAULT_PIXELS_PER_DEGREE,
     );
     let flip = f64::from(nv_flip::FlipPool::from_image(&error).mean());

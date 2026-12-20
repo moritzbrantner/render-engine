@@ -71,7 +71,7 @@ fn flip(w: u32, h: u32, reference: &[u8], test: &[u8]) -> (f32, f32) {
     };
     let reference = nv_flip::FlipImageRgb8::with_data(w, h, &rgb(reference));
     let test = nv_flip::FlipImageRgb8::with_data(w, h, &rgb(test));
-    let error = nv_flip::flip(reference, test, nv_flip::DEFAULT_PIXELS_PER_DEGREE);
+    let error = nv_flip::flip(&reference, &test, nv_flip::DEFAULT_PIXELS_PER_DEGREE);
     let mut pool = nv_flip::FlipPool::from_image(&error);
     (pool.mean(), pool.get_percentile(0.99, false))
 }

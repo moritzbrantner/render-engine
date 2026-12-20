@@ -28,7 +28,7 @@ web-sys = { version = "0.3.107", features = ["console", "HtmlCanvasElement", "Pe
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The image comparison and the native baseline (`src/bin/compare.rs`).
-nv-flip = "0.1.2"
+nv-flip = "0.2.0"
 pollster = "1.0.1"
 # The browser showcase's shooter frames, built natively for `compare showcase` (#128).
 glam = "0.34.1"
