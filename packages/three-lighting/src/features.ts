@@ -9,6 +9,7 @@ export type Feature =
   | 'unlit'
   | 'cutOut'
   | 'normalMap'
+  | 'objectNormalMap'
   | 'occlusionMap'
   | 'layered'
   | 'layeredAttributeMasks'
@@ -29,6 +30,7 @@ export const FEATURES: readonly Feature[] = Object.freeze([
   'unlit',
   'cutOut',
   'normalMap',
+  'objectNormalMap',
   'occlusionMap',
   'layered',
   'layeredAttributeMasks',

@@ -1,11 +1,15 @@
 //! Object-space normal maps (#329, `NormalMapSpace::Object`): a map of the flat normal draws as no
 //! map; the map's normals turn with their instance; and the case they are for, a level of detail:
 //! a flat two-triangle plane with an object-space map baked from finely bumped ground shades like
-//! the bumped ground, far closer than the plane alone, under a non-uniform scale as well.
+//! the bumped ground, far closer than the plane alone, under a non-uniform scale as well. Under a
+//! layered surface (#609, worldgen#158's coarse terrain rings) the map is the base its layers
+//! build on: a flat map draws as none, and a coarse plane with a baked map shades closer to the
+//! bumped ground, layers on, than the plane alone, on either UV set.
 
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
-    headless::Headless, material::*, mesh::*, renderer::Viewport, scene::*, wgpu, world::*,
+    headless::Headless, layered::*, material::*, mesh::*, renderer::Viewport, scene::*, wgpu,
+    world::*,
 };
 use std::f32::consts::{PI, TAU};
 
@@ -257,5 +261,136 @@ fn flat_level_with_a_baked_map_shades_like_the_full_detail() {
             with_map < 0.2 * alone,
             "scale {scale}: {with_map} vs {alone}"
         );
+    }
+}
+
+/// A constant tangent-space layer normal map tilted along the map's x by `slope`.
+fn tilted(slope: f32) -> TextureData {
+    let v = Vec3::new(slope, 0.0, 1.0).normalize() * 0.5 + 0.5;
+    TextureData {
+        width: 4,
+        height: 4,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        levels: vec![
+            [v.x, v.y, v.z, 1.0]
+                .map(|c| (c * 255.0).round() as u8)
+                .repeat(16),
+        ],
+        sampler: Sampler::default(),
+    }
+}
+
+fn solid(rgb: [u8; 3]) -> TextureData {
+    TextureData {
+        width: 4,
+        height: 4,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        levels: vec![[rgb[0], rgb[1], rgb[2], 255].repeat(16)],
+        sampler: Sampler::default(),
+    }
+}
+
+/// Textured ground as worldgen lays it (#393): rock with a tilted normal map, and grass over it
+/// where the ground faces up (a slope term on the base normal), world-mapped.
+fn layered_ground(world: &mut World) -> LayeredSurface {
+    let library = LayerLibrary {
+        colors: world.add_texture_array(&[solid([150, 140, 125]), solid([70, 110, 40])]),
+        normals: Some(world.add_texture_array(&[tilted(0.5)])),
+    };
+    let mut surface = LayeredSurface {
+        projection: LayerProjection::World,
+        masks: LayerMasks::Texture { second: None },
+        ..LayeredSurface::new(
+            library,
+            SurfaceLayer {
+                normal: Some(0),
+                ..SurfaceLayer::new(0, 0.5)
+            },
+        )
+    };
+    surface.overlays[0] = Some(Overlay {
+        layer: SurfaceLayer::new(1, 0.5),
+        cover: Cover {
+            mask: None,
+            threshold: None,
+            amount: 1.0,
+            slope: Some(Slope {
+                facing: 0.93,
+                softness: 0.04,
+            }),
+            aspect: None,
+        },
+    });
+    surface
+}
+
+fn layered_material(
+    surface: LayeredSurface,
+    map: Option<TextureId>,
+    channel: UvChannel,
+) -> StandardMaterial {
+    StandardMaterial {
+        layered: Some(surface),
+        normal_map_channel: channel,
+        ..grey(map)
+    }
+}
+
+/// The coarse plane, its UVs on both sets.
+fn ground_both_sets() -> MeshData {
+    let mut mesh = ground();
+    mesh.uvs_1 = mesh.uvs.clone();
+    mesh
+}
+
+#[test]
+fn flat_object_map_under_layers_draws_as_without() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let mesh = world.add_mesh(&ground_both_sets());
+    let up = world.add_texture(&normal_map(8, 8, |_| Vec3::Y));
+    let surface = layered_ground(&mut world);
+    let scene = scene(Vec3::new(0.0, 4.0, 3.0), Vec3::new(-1.0, -1.0, 0.3));
+    let plain = world.add_material(&layered_material(surface, None, UvChannel::Uv0));
+    let a = render(&gpu, &world, mesh, plain, Mat4::IDENTITY, &scene);
+    for channel in [UvChannel::Uv0, UvChannel::Uv1] {
+        let mapped = world.add_material(&layered_material(surface, Some(up), channel));
+        let b = render(&gpu, &world, mesh, mapped, Mat4::IDENTITY, &scene);
+        // The map's 8 bits put +Y at 128/255, a tilt of 0.2°.
+        let d = max_difference(&a, &b);
+        assert!(d <= 2, "{channel:?}: {d}");
+    }
+}
+
+#[test]
+fn coarse_layered_level_with_a_baked_map_shades_like_the_full_detail() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let fine = world.add_mesh(&bumped_ground(256));
+    let coarse = world.add_mesh(&ground_both_sets());
+    let baked = world.add_texture(&normal_map(256, 256, |uv| {
+        bump(uv.x * 4.0 - 2.0, uv.y * 4.0 - 2.0).1
+    }));
+    let surface = layered_ground(&mut world);
+    let plain = world.add_material(&layered_material(surface, None, UvChannel::Uv0));
+    let scene = scene(Vec3::new(0.4, 3.6, 2.4), Vec3::new(-0.6, -0.5, 0.3));
+    let reference = render(&gpu, &world, fine, plain, Mat4::IDENTITY, &scene);
+    // The layers show: the grass's slope term and the rock's normal map follow the bumps.
+    let unlayered = world.add_material(&grey(None));
+    let bare = render(&gpu, &world, fine, unlayered, Mat4::IDENTITY, &scene);
+    let layers = mean_difference(&reference, &bare);
+    assert!(layers > 4.0, "the layers show: {layers}");
+    let alone = mean_difference(
+        &reference,
+        &render(&gpu, &world, coarse, plain, Mat4::IDENTITY, &scene),
+    );
+    for channel in [UvChannel::Uv0, UvChannel::Uv1] {
+        let mapped = world.add_material(&layered_material(surface, Some(baked), channel));
+        let with_map = mean_difference(
+            &reference,
+            &render(&gpu, &world, coarse, mapped, Mat4::IDENTITY, &scene),
+        );
+        eprintln!("{channel:?}: the flat level alone {alone:.2}, with its baked map {with_map:.2}");
+        assert!(with_map < 0.2 * alone, "{channel:?}: {with_map} vs {alone}");
     }
 }

@@ -691,7 +691,10 @@ pub enum NormalMapSpace {
     /// Rigid meshes only (on skinned ones it turns with the instance, not the bones). With a
     /// [`Sampling`], only on [`UvChannel::Uv1`] (#337), which the sampling leaves alone: on
     /// `Uv0` its hex tiling and projections would turn it like a tangent-space map. Double-sided
-    /// back faces flip or mirror it as [`BackFaceNormals`] says.
+    /// back faces flip or mirror it as [`BackFaceNormals`] says. Under a layered surface (#609,
+    /// `StandardMaterial::layered`) it stays, read at `normal_map_channel`: it replaces the
+    /// vertex normal as the base the layers' projections, slope and aspect terms and normal maps
+    /// build on (a tangent-space map falls back there).
     Object,
 }
 
@@ -1439,10 +1442,13 @@ impl StandardMaterial {
 
     /// The features it asks for (#399), before [`crate::features::resolve`] decides how they
     /// compose: a detail normal of positive strength, moss and wetness of positive amount,
-    /// sampling that is not plain, and the other features when set.
+    /// sampling that is not plain, the normal map by its space (an impostor's is in object
+    /// space), and the other features when set.
     pub fn requested_features(&self) -> crate::features::FeatureSet {
         use crate::features::Feature as F;
         let positive = |amount: f32| amount > 0.0;
+        let object_space =
+            self.normal_map_space == NormalMapSpace::Object || self.impostor.is_some();
         crate::features::FeatureSet::EMPTY
             .with(F::Unlit, self.unlit)
             .with(
@@ -1452,7 +1458,14 @@ impl StandardMaterial {
                     AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage
                 ),
             )
-            .with(F::NormalMap, self.normal_map_texture.is_some())
+            .with(
+                F::NormalMap,
+                self.normal_map_texture.is_some() && !object_space,
+            )
+            .with(
+                F::ObjectNormalMap,
+                self.normal_map_texture.is_some() && object_space,
+            )
             .with(F::OcclusionMap, self.occlusion_texture.is_some())
             .with(F::Layered, self.layered.is_some())
             .with(

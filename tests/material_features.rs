@@ -114,7 +114,13 @@ fn material(world: &mut World, requested: FeatureSet) -> StandardMaterial {
         } else {
             AlphaMode::Opaque
         },
-        normal_map_texture: on(requested, Feature::NormalMap, tex),
+        normal_map_texture: (has(Feature::NormalMap) || has(Feature::ObjectNormalMap))
+            .then_some(tex),
+        normal_map_space: if has(Feature::ObjectNormalMap) {
+            NormalMapSpace::Object
+        } else {
+            NormalMapSpace::Tangent
+        },
         occlusion_texture: on(requested, Feature::OcclusionMap, tex),
         layered: on(
             requested,
