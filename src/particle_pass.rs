@@ -114,11 +114,46 @@ struct Variant {
 }
 
 impl Variant {
+    fn of(emitter: &Emitter, samples: u32) -> Self {
+        Self {
+            single: samples == 1,
+            soft: emitter.depth_fade > 0.0,
+            shaded: emitter.lighting.is_some() || emitter.fog,
+            blend: blend_index(emitter.blend),
+        }
+    }
+
+    fn slot(self) -> usize {
+        usize::from(self.soft) * 4 + usize::from(self.shaded) * 2 + self.blend
+    }
+
     fn index(self) -> usize {
-        usize::from(self.single) * 8
-            + usize::from(self.soft) * 4
-            + usize::from(self.shaded) * 2
-            + self.blend
+        usize::from(self.single) * PER_PASS + self.slot()
+    }
+}
+
+/// The particle variants to prepare for a viewport. The default is empty.
+/// [`crate::renderer::Warmup::of`] includes all the world's emitters, even
+/// inactive bursts. Use [`Self::ALL`] for unknown effects that arrive later.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParticleWarmup(u8);
+
+impl ParticleWarmup {
+    /// Every combination of blend, soft depth and shading.
+    pub const ALL: Self = Self(u8::MAX);
+
+    /// Also prepare the variant of an emitter that will be added later.
+    #[must_use]
+    pub fn with(self, emitter: &Emitter) -> Self {
+        let slot = Variant::of(emitter, SAMPLE_COUNT).slot();
+        Self(self.0 | (1 << slot))
+    }
+
+    fn indices(self, samples: u32) -> impl Iterator<Item = usize> {
+        let first = usize::from(samples == 1) * PER_PASS;
+        (0..PER_PASS)
+            .filter(move |slot| self.0 & (1 << slot) != 0)
+            .map(move |slot| first + slot)
     }
 }
 
@@ -150,14 +185,9 @@ struct ParticleVariants {
     shaders: [OnceLock<wgpu::ShaderModule>; 4],
 }
 
-/// Single-sampled or not × soft or not × shaded or not × two blends.
-const VARIANTS: usize = 16;
-
-/// The variants of one main pass's samples per pixel.
-fn variants_of(samples: u32) -> std::ops::Range<usize> {
-    let first = usize::from(samples == 1) * VARIANTS / 2;
-    first..first + VARIANTS / 2
-}
+/// Soft or not × shaded or not × two blends, with two sample counts.
+const PER_PASS: usize = 8;
+const VARIANTS: usize = 2 * PER_PASS;
 
 fn blend_index(b: ParticleBlend) -> usize {
     match b {
@@ -274,27 +304,34 @@ impl ParticlePipelines {
         }
     }
 
-    /// Queues every variant for a main pass of `samples` per pixel that is not compiled on the
+    /// Queues each selected variant for a main pass of `samples` per pixel that is not compiled on the
     /// pipeline workers (#335), for `Renderer::warm_up` to wait for.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn start(&self, samples: u32) {
-        for i in variants_of(samples) {
+    pub(crate) fn start(&self, samples: u32, selection: ParticleWarmup) {
+        for i in selection.indices(samples) {
             self.variants.start(i);
         }
     }
 
-    /// How many variants for a main pass of `samples` per pixel are not compiled.
-    pub(crate) fn uncompiled(&self, samples: u32) -> usize {
-        variants_of(samples)
+    /// How many selected variants for a main pass of `samples` per pixel are not compiled.
+    pub(crate) fn uncompiled(&self, samples: u32, selection: ParticleWarmup) -> usize {
+        selection
+            .indices(samples)
             .filter(|&i| !self.variants.is_compiled(i))
             .count()
     }
 
-    /// Compiles every variant for a main pass of `samples` per pixel that is not yet, or with
+    /// Compiles each selected variant for a main pass of `samples` per pixel that is not yet, or with
     /// `asynchronous` starts compiling it in the background (#322, #335); how many it compiled or
     /// started (`Renderer::warm_up`).
-    pub(crate) fn warm_up(&self, samples: u32, asynchronous: bool) -> usize {
-        variants_of(samples)
+    pub(crate) fn warm_up(
+        &self,
+        samples: u32,
+        selection: ParticleWarmup,
+        asynchronous: bool,
+    ) -> usize {
+        selection
+            .indices(samples)
             .filter(|&i| self.variants.warm(i, asynchronous))
             .count()
     }
@@ -323,7 +360,7 @@ impl Variants for ParticleVariants {
     fn create(&self, index: usize) -> wgpu::RenderPipeline {
         let device = &self.device;
         let (single, soft, shaded, blend) = (
-            index / 8 == 1,
+            index / PER_PASS == 1,
             index / 4 % 2 == 1,
             index / 2 % 2 == 1,
             index % 2,
@@ -539,12 +576,7 @@ impl ParticleFrame {
             .filter_map(|(id, e)| {
                 let depth = (e.transform.w_axis.truncate() - eye).dot(forward);
                 let draw = EmitterDraw {
-                    variant: Variant {
-                        single: samples == 1,
-                        soft: e.desc.depth_fade > 0.0,
-                        shaded: e.desc.lighting.is_some() || e.desc.fog,
-                        blend: blend_index(e.desc.blend),
-                    },
+                    variant: Variant::of(&e.desc, samples),
                     id,
                     base: e.base?,
                     capacity: e.desc.capacity,

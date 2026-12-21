@@ -2367,11 +2367,6 @@ impl World {
         self.materials.values()
     }
 
-    /// Whether the world has particle emitters, for `Warmup::of`.
-    pub(crate) fn has_emitters(&self) -> bool {
-        self.emitters.values().next().is_some()
-    }
-
     /// Whether any mesh is in compact vertices, for `Warmup::of`.
     pub(crate) fn has_compact(&self) -> bool {
         self.meshes.values().any(|m| m.compact.is_some())

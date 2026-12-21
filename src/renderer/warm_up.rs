@@ -10,7 +10,7 @@
 //! for a variant: it starts compiling it and leaves out the draws that need it until it is ready.
 
 use super::{
-    HDR_FORMAT, MainTargets, Renderer, Viewport,
+    HDR_FORMAT, MainTargets, ParticleWarmup, Renderer, Viewport,
     pipelines::{
         DEPTH_PHASES, DrawVariant, FACE_VARIANTS, LIT_SLOTS, MaterialVariant, tonemap_index,
     },
@@ -51,8 +51,8 @@ pub struct Warmup {
     pub underwater: bool,
     /// Spot and point light shadows as well as the sun's.
     pub local_shadows: bool,
-    /// Particle emitters: every blend, shaded and soft variant of the particle pass.
-    pub particles: bool,
+    /// Particle variants at the viewport's sample count.
+    pub particles: ParticleWarmup,
     /// A `Scene::sky`: the atmosphere's LUT, environment and sky passes.
     pub sky: bool,
     /// Materials moving in the wind (`StandardMaterial::wind`, #273): an opaque one's shadows
@@ -85,7 +85,7 @@ impl Warmup {
         water: true,
         underwater: true,
         local_shadows: true,
-        particles: true,
+        particles: ParticleWarmup::ALL,
         sky: true,
         wind: true,
         alpha_to_coverage: true,
@@ -109,10 +109,12 @@ impl Warmup {
             surface_mask_1: world.has_mask1(),
             mirrored,
             masked: fading,
-            particles: world.has_emitters(),
             grass: !world.grass().is_empty(),
             ..Self::default()
         };
+        for (_, emitter) in world.emitter_ids() {
+            warmup.particles = warmup.particles.with(&emitter.desc);
+        }
         for gpu in world.materials() {
             // A water material's wind moves nothing (its shadows are the water's).
             let wind = warmup.wind;
@@ -919,24 +921,21 @@ impl Renderer {
     pub fn warm_up(&self, viewport: &Viewport, warmup: &Warmup) -> usize {
         let asynchronous = self.async_pipelines();
         let variants = self.warm_up_variants(viewport, warmup);
+        let samples = viewport.targets.samples;
         let mut compiled = 0;
         if asynchronous {
             compiled += variants
                 .iter()
                 .filter(|(set, i)| set.warm(*i, true))
                 .count();
-            if warmup.particles {
-                compiled += self.particles.warm_up(viewport.targets.samples, true);
-            }
+            compiled += self.particles.warm_up(samples, warmup.particles, true);
         } else {
             // Counted before any compiles, whichever thread compiles them.
             compiled += variants
                 .iter()
                 .filter(|(set, i)| !set.is_compiled(*i))
                 .count();
-            if warmup.particles {
-                compiled += self.particles.uncompiled(viewport.targets.samples);
-            }
+            compiled += self.particles.uncompiled(samples, warmup.particles);
             // Natively everything goes to the pipeline workers first, so it compiles in
             // parallel with what this thread compiles below.
             #[cfg(not(target_arch = "wasm32"))]
@@ -944,13 +943,10 @@ impl Renderer {
                 for (set, i) in &variants {
                     set.start(*i);
                 }
-                if warmup.particles {
-                    self.particles.start(viewport.targets.samples);
-                }
+                self.particles.start(samples, warmup.particles);
             }
         }
         // The underwater part: a family of its own, compiled whole.
-        let samples = viewport.targets.samples;
         if warmup.underwater
             && self.underwater_pipelines[usize::from(samples == 1)]
                 .get()
@@ -991,9 +987,7 @@ impl Renderer {
             for (set, i) in &variants {
                 set.warm(*i, false);
             }
-            if warmup.particles {
-                self.particles.warm_up(viewport.targets.samples, false);
-            }
+            self.particles.warm_up(samples, warmup.particles, false);
         }
         compiled
     }
