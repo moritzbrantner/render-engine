@@ -19,7 +19,8 @@ import { FrameBlock, frameBlockBytes } from './frame-block.js';
 import { PassLists } from './pass-lists.js';
 import { BufferUploads } from './upload.js';
 import { WEAR_KINDS } from './wear.js';
-import { resolveSurfaceDetail } from './surface-detail.js';
+import { DETAIL_NORMAL_DEFAULTS, MOSS_FOREST, resolveSurfaceDetail, WETNESS_SOAKED } from './surface-detail.js';
+import { resolveFeatures } from './features.js';
 import { resolveFoliageVolume } from './foliage-volume.js';
 import { impostorLayout, resolveImpostor } from './impostor.js';
 import { resolveParallax } from './parallax.js';
@@ -40,6 +41,7 @@ export * from './backend.js';
 export * from './particles.js';
 export * from './wear.js';
 export * from './surface-detail.js';
+export * from './features.js';
 export * from './foliage-volume.js';
 export * from './impostor.js';
 export * from './parallax.js';
@@ -704,9 +706,6 @@ export class LitMaterial extends ShaderMaterial {
         // Its normal map is in the mesh's frame.
         if (impostor)
             normalMapSpace = 'object';
-        // Its atlas takes the maps: no layered surface (#393) on an impostor, as render-engine.
-        if (impostor)
-            layered = null;
         if (!ALPHA_MODES.includes(alphaMode))
             throw new Error(`unknown alphaMode ${alphaMode}`);
         if (!BACK_FACE_NORMALS.includes(backFaceNormals))
@@ -727,6 +726,52 @@ export class LitMaterial extends ShaderMaterial {
                 throw new Error(`unknown ${name.replace('Texture', 'Channel')} ${channel}`);
         }
         const plant = resolveWind(wind);
+        // How its features compose (#399, render-engine `StandardMaterial::features`): resolved once
+        // here; what falls back is dropped before anything below reads it.
+        const sampledRequest = resolveSampling(sampling);
+        const asked = [
+            ['unlit', unlit],
+            ['cutOut', alphaMode === 'mask' || alphaMode === 'alphaToCoverage'],
+            ['normalMap', normalMapTexture],
+            ['occlusionMap', occlusionTexture],
+            ['layered', layered],
+            ['layeredAttributeMasks', layered && (layered.masks ?? 'attribute') === 'attribute'],
+            ['impostor', impostor],
+            ['detailNormal', detailNormal && { ...DETAIL_NORMAL_DEFAULTS, ...detailNormal }.strength > 0],
+            ['moss', moss && { ...MOSS_FOREST, ...(moss === true ? {} : moss) }.amount > 0],
+            ['wetness', wetness && { ...WETNESS_SOAKED, ...(wetness === true ? {} : wetness) }.amount > 0],
+            ['wear', wear],
+            ['sampling', sampledRequest],
+            ['parallax', depthMap],
+            ['cardFade', cardFade],
+            ['bakedOcclusion', bakedOcclusion],
+            ['foliageVolume', foliageVolume],
+            ['windAttribute', plant?.weights === 'attribute'],
+        ];
+        const features = resolveFeatures(asked.filter(([, on]) => Boolean(on)).map(([f]) => f));
+        const on = new Set(features.active);
+        if (!on.has('normalMap'))
+            normalMapTexture = null;
+        if (!on.has('occlusionMap'))
+            occlusionTexture = null;
+        if (!on.has('layered'))
+            layered = null;
+        if (!on.has('detailNormal'))
+            detailNormal = null;
+        if (!on.has('moss'))
+            moss = null;
+        if (!on.has('wetness'))
+            wetness = null;
+        if (!on.has('wear'))
+            wear = null;
+        if (!on.has('parallax'))
+            depthMap = null;
+        if (!on.has('cardFade'))
+            cardFade = null;
+        if (!on.has('bakedOcclusion'))
+            bakedOcclusion = null;
+        if (!on.has('foliageVolume'))
+            foliageVolume = null;
         // A layered surface (#393) reads its layers in place of the material's own maps.
         const textures = layered ? {} : { baseColorTexture, emissiveTexture, metallicRoughnessTexture, normalMapTexture, occlusionTexture };
         const defines = { ...NO_LOCAL_LIGHTS };
@@ -765,7 +810,7 @@ export class LitMaterial extends ShaderMaterial {
         // From the geometry's `_wind` attribute (#312): the colour keeps tinting.
         if (plant?.weights === 'attribute')
             defines.LIT_WIND_ATTRIBUTE = '';
-        if (wear && !layered) {
+        if (wear) {
             if (!(wear.kind in WEAR_KINDS))
                 throw new Error(`unknown wear kind ${wear.kind}`);
             if (!wear.mask)
@@ -779,7 +824,7 @@ export class LitMaterial extends ShaderMaterial {
             defines.LIT_SPECULAR_AA = '';
         // Baked occlusion (#373): `true` for both terms, or { microShadowing, specularOcclusion };
         // lit materials with an occlusion map only.
-        const baked = bakedOcclusion && occlusionTexture && !unlit ? Object.freeze({ ...BAKED_OCCLUSION_DEFAULTS, ...(bakedOcclusion === true ? {} : bakedOcclusion) }) : null;
+        const baked = bakedOcclusion ? Object.freeze({ ...BAKED_OCCLUSION_DEFAULTS, ...(bakedOcclusion === true ? {} : bakedOcclusion) }) : null;
         if (baked?.microShadowing)
             defines.LIT_MICRO_SHADOWING = '';
         if (baked?.specularOcclusion)
@@ -794,9 +839,8 @@ export class LitMaterial extends ShaderMaterial {
         if (translucent)
             defines.LIT_TRANSLUCENCY = '';
         // Edge-on card fade (#299): `true` for FOLIAGE_CARD_FADE, or { start, end }; cut-out cards
-        // only, the camera's pass only (shadows keep the whole card).
-        const cutOut = alphaMode === 'mask' || alphaMode === 'alphaToCoverage';
-        const cardFaded = cardFade && cutOut && !impostor ? Object.freeze(clampCardFade({ ...FOLIAGE_CARD_FADE, ...(cardFade === true ? {} : cardFade) })) : null;
+        // only (not impostors, #399), the camera's pass only (shadows keep the whole card).
+        const cardFaded = cardFade ? Object.freeze(clampCardFade({ ...FOLIAGE_CARD_FADE, ...(cardFade === true ? {} : cardFade) })) : null;
         if (cardFaded)
             defines.LIT_CARD_FADE = '';
         // Detail normals, moss and wetness (#314); lit materials only.
@@ -812,7 +856,7 @@ export class LitMaterial extends ShaderMaterial {
         // Parallax mapping (#362), unlit materials too (Bevy parallaxes before it reads any texture).
         // Its pixel depth offset (#382) where the material writes depth.
         const depthOffset = parallaxDepthOffset && alphaMode !== 'blend';
-        const parallax = resolveParallax({ depthMap: layered ? null : depthMap, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset: depthOffset });
+        const parallax = resolveParallax({ depthMap, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset: depthOffset });
         Object.assign(defines, parallax.defines);
         if (parallax.parallax && depthMapChannel === 'uv1')
             defines.LIT_DEPTH_MAP_UV1 = '';
@@ -824,7 +868,7 @@ export class LitMaterial extends ShaderMaterial {
         // An octahedral impostor (#388): its card faces the camera and samples the atlas.
         const impostorAtlas = resolveImpostor(impostor, Boolean(normalMapTexture));
         Object.assign(defines, impostorAtlas.defines);
-        const sampled = layered ? null : resolveSampling(sampling);
+        const sampled = on.has('sampling') ? sampledRequest : null;
         if (sampled)
             Object.assign(defines, samplingDefines(sampled));
         const samplingUniforms = sampled
@@ -901,7 +945,7 @@ export class LitMaterial extends ShaderMaterial {
         // Each bound texture's UV set (#337).
         this.uvChannels = Object.freeze(Object.fromEntries(Object.entries(channels).filter(([name]) => (name === 'surfaceMaskTexture' ? maskTexture : name === 'depthMap' ? parallax.parallax : textures[name]))));
         this.unlit = unlit;
-        this.wearKind = wear && !layered ? wear.kind : null;
+        this.wearKind = wear ? wear.kind : null;
         this.sampling = sampled;
         this.specularAntiAliasing = specularAa;
         this.bakedOcclusion = baked && (baked.microShadowing || baked.specularOcclusion) ? baked : null;
@@ -915,6 +959,7 @@ export class LitMaterial extends ShaderMaterial {
         this.parallax = parallax.parallax;
         this.impostor = impostorAtlas.impostor;
         this.layered = layers?.surface ?? null;
+        this.features = features;
     }
     static fromGltf(material) {
         const channel = (texture) => (texture?.channel === 1 ? 'uv1' : 'uv0');

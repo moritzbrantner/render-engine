@@ -1,6 +1,7 @@
 import { BufferGeometry, CubeTexture, Data3DTexture, DataTexture, OrthographicCamera, PerspectiveCamera, Scene, ShaderMaterial, WebGLCubeRenderTarget, WebGLRenderTarget } from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { ShadowCulling } from './culling.js';
+import type { ResolvedFeatures } from './features.js';
 import type { LayeredSurface } from './layered.js';
 import { type Fog } from './distance-fog.js';
 import type { CloudShadows } from './cloud-shadows.js';
@@ -24,6 +25,7 @@ export * from './backend.js';
 export * from './particles.js';
 export * from './wear.js';
 export * from './surface-detail.js';
+export * from './features.js';
 export * from './foliage-volume.js';
 export * from './impostor.js';
 export * from './parallax.js';
@@ -681,6 +683,8 @@ export declare class LitMaterial extends ShaderMaterial {
     readonly impostor: ResolvedImpostor['impostor'];
     /** The layered surface (#393), or null without one. */
     readonly layered: Readonly<LayeredSurface> | null;
+    /** The features it is drawn with and why the others asked for fall back (#399, `resolveFeatures`). */
+    readonly features: ResolvedFeatures;
     constructor({ baseColor, alpha, metallic, perceptualRoughness, reflectance, emissive, baseColorTexture, baseColorChannel, emissiveTexture, emissiveChannel, metallicRoughnessTexture, metallicRoughnessChannel, normalMapTexture, normalMapSpace, normalMapChannel, occlusionTexture, occlusionChannel, depthMap, depthMapChannel, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset, alphaMode, alphaCutoff, blendShadowAlphaCutoff, doubleSided, backFaceNormals, unlit, wear, sampling, specularAntiAliasing, bakedOcclusion, instanceFade, wind, translucency, cardFade, detailNormal, moss, wetness, surfaceMaskTexture, surfaceMaskChannel, foliageVolume, impostor, layered, }?: LitMaterialParameters);
     /**
      * The LitMaterial for a material three's GLTFLoader made: `MeshStandardMaterial` (or
