@@ -874,7 +874,7 @@ dependencies = [
 [[package]]
 name = "bevy_hanabi"
 version = "0.20.0"
-source = "git+https://github.com/djeedai/bevy_hanabi?rev=f7ab245a1fb3c3115280e371fda7bf26de037044#f7ab245a1fb3c3115280e371fda7bf26de037044"
+source = "git+https://github.com/djeedai/bevy_hanabi?rev=e5d32795d0c1f70c5730661ddf79cb53d3ce3b6d#e5d32795d0c1f70c5730661ddf79cb53d3ce3b6d"
 dependencies = [
  "bevy",
  "bitflags 2.13.2",
