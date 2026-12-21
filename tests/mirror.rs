@@ -511,8 +511,9 @@ fn species_four_to_seven_cross_with_their_coverage() {
         size: 4.0,
         samples: 3,
         heights: vec![0.0; 9],
-        coverage: vec![[0; 4]; 9],
-        coverage_1: (0..9).map(|k| [k as u8 * 20, 0, 0, 255]).collect(),
+        // The coverage spans are independent of the terrain sample count.
+        coverage: vec![[0; 4]; 25],
+        coverage_1: (0..25).map(|k| [k as u8 * 10, 0, 0, 255]).collect(),
         scatter: Vec::new(),
         split: TileSplit::MainDiagonal,
     };
@@ -529,7 +530,7 @@ fn species_four_to_seven_cross_with_their_coverage() {
         bytes(&changes.data, &commands[1]["coverage1"], 4),
         tile.coverage_1.as_flattened()
     );
-    assert_eq!(changes.work.grass_bytes, 9 * 4 + 2 * 9 * 4);
+    assert_eq!(changes.work.grass_bytes, 9 * 4 + 2 * 25 * 4);
     let nine = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         world.set_grass_species(&[GrassSpecies::LAWN; MAX_GRASS_SPECIES + 1])
     }));

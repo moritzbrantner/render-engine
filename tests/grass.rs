@@ -669,6 +669,45 @@ fn more_than_four_species_place_and_draw_on_the_gpu() {
     check(&gpu, &mut viewport, &world, full, above, &[&t], &species);
     world.remove_grass_tile(id);
 
+    // A metre-wide walk between 2 m terrain vertices. Keep the two coverage sets
+    // at 25 cm spacing with a coarse scatter layer packed between them.
+    let mut garden = resample(&t, 17);
+    garden.scatter = vec![[127; 4]; 17 * 17];
+    garden.coverage.clear();
+    garden.coverage_1.clear();
+    for _ in 0..129 {
+        for x in 0..129 {
+            garden
+                .coverage
+                .push([if x < 66 { 255 } else { 0 }, 0, 0, 0]);
+            garden
+                .coverage_1
+                .push([if x > 70 { 255 } else { 0 }, 0, 0, 0]);
+        }
+    }
+    assert_eq!(garden.coverage_at(Vec2::new(0.375, 0.0))[0], 0.5);
+    assert_eq!(garden.coverage_at(Vec2::splat(16.0))[4], 1.0);
+    let blades = place(&garden, &species, &full, above);
+    assert!(blades.iter().all(|b| !(0.5..=1.5).contains(&b.root.x)));
+    for s in [0, 4] {
+        assert!(
+            blades
+                .iter()
+                .any(|b| b.species == s && (b.root.x - 1.0).abs() < 1.0)
+        );
+    }
+    let id = world.add_grass_tile(&garden);
+    check(
+        &gpu,
+        &mut viewport,
+        &world,
+        full,
+        above,
+        &[&garden],
+        &species,
+    );
+    world.remove_grass_tile(id);
+
     // Species 5 alone, then species 1 alone, over the whole tile, from above.
     let mut viewport = Viewport::new(gpu.renderer(), 48, 48);
     viewport.set_grass(Some(full));

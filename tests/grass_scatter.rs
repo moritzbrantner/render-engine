@@ -340,6 +340,36 @@ fn the_gpu_keeps_the_plants_the_reference_keeps() {
 }
 
 #[test]
+fn flowers_read_fine_grass_lushness_and_coarse_scatter_channels() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    world.set_grass_species(&GRASS);
+    let mut flowers = species(&mut world);
+    flowers.truncate(1);
+    flowers[0].lushness = 1.0;
+    world.set_grass_scatter(&flowers);
+    let mut ground = tile(Vec2::splat(-16.0), true);
+    // Alternating bands, all original terrain vertices bare.
+    ground.coverage = (0..129 * 129)
+        .map(|k| [if k % 129 % 4 == 2 { 255 } else { 0 }, 0, 0, 0])
+        .collect();
+    world.add_grass_tile(&ground);
+    let eye = Vec3::new(0.0, 40.0, 0.01);
+    let view = GrassView {
+        distance: 200.0,
+        ..GrassView::HIGH
+    };
+    let mut viewport = Viewport::new(gpu.renderer(), 64, 64);
+    viewport.set_grass(Some(view));
+    gpu.render(&mut viewport, &world, &scene(eye, Vec3::ZERO, 0.0), &[])
+        .unwrap();
+    let plants = scatter(&ground, &GRASS, &flowers, &view, eye);
+    assert!(!plants.is_empty());
+    let rows = pollster::block_on(gpu.renderer().read_grass_scatter_rows(&viewport)).unwrap();
+    assert_matches(&reference_rows(&plants, &flowers), &rows, "fine grass");
+}
+
+#[test]
 fn plants_draw_hold_still_and_take_temporal_anti_aliasing() {
     let gpu = Headless::new().expect("a wgpu adapter");
     let (world, _) = world_with_scatter(&gpu, true);
