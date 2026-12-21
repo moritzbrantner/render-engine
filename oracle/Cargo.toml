@@ -24,7 +24,7 @@ bevy = { version = "0.20.1", default-features = false, features = [
 # Particle oracle (technical decisions D9). The latest release (0.19) is on Bevy 0.19; Bevy 0.20
 # support (djeedai/bevy_hanabi#576) is on main, so the oracle pins a main commit until 0.20 ships.
 bevy_hanabi = { git = "https://github.com/djeedai/bevy_hanabi", rev = "e5d32795d0c1f70c5730661ddf79cb53d3ce3b6d", default-features = false, features = ["3d"] }
-nv-flip = "0.1.2"
+nv-flip = "0.2.0"
 image = { version = "0.25.10", default-features = false, features = ["hdr", "png"] }
 pollster = "1.0.1"
 # Seeds bevy_hanabi's CPU `Random` resource (its own type).

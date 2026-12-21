@@ -1155,8 +1155,8 @@ fn impostor_gate(
     let covered = mask.iter().filter(|m| **m).count();
     let flip = |test: &render_engine::headless::Frame, map: Option<&str>| {
         let error = nv_flip::flip(
-            nv_flip::FlipImageRgb8::with_data(w, h, &rgb(&frames[0])),
-            nv_flip::FlipImageRgb8::with_data(w, h, &rgb(test)),
+            &nv_flip::FlipImageRgb8::with_data(w, h, &rgb(&frames[0])),
+            &nv_flip::FlipImageRgb8::with_data(w, h, &rgb(test)),
             nv_flip::DEFAULT_PIXELS_PER_DEGREE,
         );
         if let Some(name) = map {

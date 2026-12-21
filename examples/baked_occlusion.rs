@@ -664,8 +664,8 @@ fn flip(reference: &[u8], test: &[u8]) -> f64 {
         out
     };
     let error = nv_flip::flip(
-        nv_flip::FlipImageRgb8::with_data(w, h, &crop(reference)),
-        nv_flip::FlipImageRgb8::with_data(w, h, &crop(test)),
+        &nv_flip::FlipImageRgb8::with_data(w, h, &crop(reference)),
+        &nv_flip::FlipImageRgb8::with_data(w, h, &crop(test)),
         nv_flip::DEFAULT_PIXELS_PER_DEGREE,
     );
     f64::from(nv_flip::FlipPool::from_image(&error).mean())
