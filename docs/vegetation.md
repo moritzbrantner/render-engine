@@ -145,8 +145,9 @@ density, the view is the game's choice; the quality profiles leave it alone.
   `max_blades` a quarter of the larger list, from above (all far; near and far each over at
   their own share) and from beside at the default thinning, every quadrant of the tile keeps
   its list's share within 5 %, the frame's grass covers its quadrants alike (within 0.1), three
-  consecutive frames keep the same blades and are byte-identical (the first one placed again at
-  once), four more under temporal anti-aliasing's jittered frustum keep the same blades, and the
+  consecutive frames keep the same blades in the same order (#413) and are byte-identical (the
+  first one placed again at once), four more under temporal anti-aliasing's jittered frustum keep
+  the same blades in the same order, and the
   blades are the reference's at `density` × each list's share (within 3 per mille); a view
   exactly within its cap renders as with no cap, and a view back within it renders, a frame
   later, as if it had never been over.
@@ -586,6 +587,50 @@ ones covering what the dropped ones left bare; the close and forest-edge grass 0
 less). A viewport holds 6 KB more (the bins and the re-place's arguments). So a consumer can
 size `max_blades` as a budget: worldgen's view can return to the default cap.
 
+### The same blades in the same order (#413)
+
+The placement appended blades with an atomic counter, so the lists held the same blades in a
+different order from placement to placement. Where two blades' depths tie at a sample (the
+depth test keeps the one drawn last), the order showed: a still, capped frame changed one pixel
+now and then on an RTX 3060 Ti (lavapipe happened to keep the order). Now:
+
+- **Runs.** Each placement workgroup marks its kept blades in a 64-bit mask per list and appends
+  them as one run per list (one atomic per workgroup and list instead of one per blade), in the
+  order of its candidates, and records where each run went and how many it kept.
+- **Order.** Three passes after the re-place (`grass_order.wgsl`): the runs' offsets within
+  blocks of 256 workgroups (each slot as placed marked with its run's workgroup), the blocks'
+  offsets (one workgroup), and a copy of every placed blade to its place, an invocation per slot.
+  The drawn lists are then in the order of the workgroups: the jobs' order, nearest square first.
+- **Memory.** The lists as placed are a second copy (32 bytes a blade of each list's capacity,
+  4 more for its run, and the previous tilts under temporal anti-aliasing): 28.8 MB more at
+  `HIGH`'s 400 000-blade cap. The runs take 24 bytes per placement workgroup.
+
+`tests/grass.rs`' capped still frames now compare the blades in their order, not sorted: `main`
+fails that on the first frame on the RTX 3060 Ti; this passes it on the GPU five runs out of five
+and on lavapipe.
+
+Cost (RTX 3060 Ti, Vulkan, 1920×1080, 2026-12-21, `grass_field --time --no-scatter`, `main`
+against #413 alternated, fastest of three rounds under the GPU lease, spreads within 0.01 ms; the
+lease reported an idle text editor and Blender holding GPU contexts; grass: the frame less the
+same frame without it; placement: the compute pass, now in `grass_field`'s report):
+
+| Pose, view | blades near / far | grass ms: main, #413 | placement ms: main, #413 |
+| --- | --- | --- | --- |
+| meadow, high | 173 061 / 209 315 | 2.389, 2.578 | 0.816, 1.003 |
+| meadow, medium | 58 944 / 90 159 | 1.058, 1.113 | 0.339, 0.414 |
+| meadow, low | 12 938 / 27 749 | 0.468, 0.485 | 0.149, 0.180 |
+| close, high | 182 860 / 209 063 | 2.756, 3.074 | 0.536, 0.689 |
+| close, medium | 65 585 / 89 430 | 1.359, 1.510 | 0.260, 0.336 |
+| close, low | 18 174 / 26 986 | 0.706, 0.733 | 0.116, 0.145 |
+| elevated, high | 0 / 146 716 | 0.736, 0.803 | 0.314, 0.383 |
+| elevated, medium | 0 / 41 610 | 0.280, 0.302 | 0.110, 0.134 |
+| elevated, low | 0 / 5 319 | 0.061, 0.075 | 0.030, 0.043 |
+
+The order costs 0.07–0.19 ms of placement at `HIGH` (about 0.09 ms of it the copy, the rest the
+workgroups' masks and barriers in `place`), and up close the blades draw 0.17 ms slower in the
+strict order than in the atomics' interleaved one (neighbouring blades drawn back to back cover
+the same pixels; interleaving them within a batch was measured and did not clearly help).
+
 ### A mown lawn and more than four species (#591)
 
 Gardens, parks and towns (worldgen#255) want mown lawns in the same grass field, not a second
@@ -817,8 +862,8 @@ integration](consumer-integration.md#grass-that-reacts-to-objects-590).
   Warm-ups compile both variants. `tests/grass_trample.rs` compares the frames byte for byte;
   `grass_field`'s stills with no interactors are those of `main` (one still differs by the same
   pixel or two between runs of `main` itself: two blades' depths tie, and the atomic appends
-  order them differently from run to run, which also makes `tests/grass.rs`'s still-frame
-  check fail now and then on main on this GPU).
+  order them differently from run to run, which also made `tests/grass.rs`'s still-frame
+  check fail now and then on this GPU; the lists keep one order since #413).
 - **WebGL 2.** three-lighting's `GrassField` does the same (`grass-trample.ts`):
   `setInteractors`, then `stamp(renderer, time)` after `update` renders the next map from the last
   into a half-float render target (two, ping-ponged; `EXT_color_buffer_float`, which the lane's

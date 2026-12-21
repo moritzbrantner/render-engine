@@ -956,26 +956,36 @@ fn main() {
             if time {
                 // With and without the grass in alternating rounds, so a busy machine slows both
                 // alike; the medians of the rounds.
+                // The frame, and its placement (the grass's compute pass).
                 let mut frame_ms = |viewport: &mut Viewport| {
-                    gpu.gpu_frame_times(viewport, &mut world, &s, &instances, 30, None)
-                        .map(|t| median(t.total))
-                        .ok()
+                    let t = gpu
+                        .gpu_frame_times(viewport, &mut world, &s, &instances, 30, None)
+                        .ok()?;
+                    let place = viewport
+                        .pass_labels()
+                        .iter()
+                        .position(|l| *l == "grass")
+                        .map(|i| median(t.passes.iter().map(|p| p[i]).collect()));
+                    Some((median(t.total), place))
                 };
                 let (mut with, mut without, mut grass) = (Vec::new(), Vec::new(), Vec::new());
+                let mut placement = Vec::new();
                 for _ in 0..7 {
                     viewport.set_grass(Some(view));
                     let a = frame_ms(&mut viewport);
                     viewport.set_grass(None);
                     let b = frame_ms(&mut viewport);
-                    if let (Some(a), Some(b)) = (a, b) {
+                    if let (Some((a, place)), Some((b, _))) = (a, b) {
                         with.push(a);
                         without.push(b);
                         grass.push(a - b);
+                        placement.extend(place);
                     }
                 }
                 if !grass.is_empty() {
                     entry["gpu_ms"] = json!({ "frame": median(with), "without_grass": median(without),
-                        "grass": median(grass) });
+                        "grass": median(grass),
+                        "placement": (!placement.is_empty()).then(|| median(placement)) });
                 }
             }
             println!("{entry}");

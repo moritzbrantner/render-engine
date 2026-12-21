@@ -163,9 +163,14 @@ pub struct GrassWork {
 /// pipeline compiles on its first use.
 pub(super) struct GrassPipelines {
     place_layout: wgpu::BindGroupLayout,
-    /// The thinning's share per list and the re-place's arguments (#365), after the placement.
+    /// The thinning's share per list and the re-place's arguments (#365), after the placement:
+    /// its group 0 (the frame, the draws and the thinning) and 1.
+    resolve_frame_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
-    /// The placement and its resolve.
+    /// The blades' order (#413, `grass_order.wgsl`): the lists as placed, their runs, and the
+    /// lists drawn.
+    order_layout: wgpu::BindGroupLayout,
+    /// The placement, its resolve and the blades' order.
     compute: OnceLock<GrassCompute>,
     draw_layout: wgpu::BindGroupLayout,
     /// The draws' groups: the frame, the lighting and `draw_layout`.
@@ -189,6 +194,11 @@ pub(super) struct GrassPipelines {
 struct GrassCompute {
     place: wgpu::ComputePipeline,
     resolve: wgpu::ComputePipeline,
+    /// The blades' order (#413): the runs' offsets per block of workgroups, the blocks', and the
+    /// runs copied into the drawn lists.
+    order_blocks: wgpu::ComputePipeline,
+    order_top: wgpu::ComputePipeline,
+    order: wgpu::ComputePipeline,
     stamp: wgpu::ComputePipeline,
 }
 
@@ -218,6 +228,25 @@ fn place_source() -> String {
         include_str!("../shaders/grass_place.wgsl"),
     ]
     .join("\n")
+}
+
+/// The blades' order's module (#413): `place_source`'s prefix, then `grass_order.wgsl`.
+fn order_source() -> String {
+    [
+        lit_block("sampling-hash"),
+        lit_block("wind-gust"),
+        include_str!("../shaders/grass_common.wgsl"),
+        include_str!("../shaders/grass_order.wgsl"),
+    ]
+    .join("\n")
+}
+
+/// Placement workgroups per block of the blades' order (`ORDER_BLOCK` in `grass_order.wgsl`).
+const ORDER_BLOCK: u32 = 256;
+
+/// Bytes of the runs buffer for `groups` placement workgroups (`runs` in `grass_order.wgsl`).
+fn runs_bytes(groups: u32) -> u64 {
+    u64::from(6 * groups + 2 * groups.div_ceil(ORDER_BLOCK)) * 4
 }
 
 impl GrassPipelines {
@@ -252,13 +281,43 @@ impl GrassPipelines {
                 entry(7, write, compute),
                 // The thinning over the capacity (#365).
                 entry(8, write, compute),
+                // The workgroups' runs of blades (#413).
+                entry(9, write, compute),
             ],
         });
+        // `resolve`'s group 0: what it reads of the placement's (all of it would be one storage
+        // buffer more than a stage may have, with group 1).
+        let resolve_frame_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("grass resolve frame"),
+                entries: &[
+                    entry(0, uniform, compute),
+                    entry(6, write, compute),
+                    entry(8, write, compute),
+                ],
+            });
         // The re-place's indirect arguments, bound for `resolve` alone: the re-place reads them
         // as arguments, so its own groups must not hold them writable.
         let resolve_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("grass resolve"),
             entries: &[entry(0, write, compute)],
+        });
+        // The blades' order (#413): the frame, the lists as placed, their counts and previous
+        // tilts, each slot's run, the runs, and the lists drawn and their previous tilts (the two
+        // tilts' bindings writable: without temporal anti-aliasing both are the same empty
+        // buffer).
+        let order_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("grass order"),
+            entries: &[
+                entry(0, uniform, compute),
+                entry(5, read, compute),
+                entry(6, read, compute),
+                entry(7, write, compute),
+                entry(8, write, compute),
+                entry(9, write, compute),
+                entry(10, write, compute),
+                entry(11, write, compute),
+            ],
         });
         let draw = wgpu::ShaderStages::VERTEX_FRAGMENT;
         let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -286,7 +345,9 @@ impl GrassPipelines {
         });
         Self {
             place_layout,
+            resolve_frame_layout,
             resolve_layout,
+            order_layout,
             compute: OnceLock::new(),
             draw_layout,
             draw_pipeline_layout,
@@ -298,7 +359,7 @@ impl GrassPipelines {
         }
     }
 
-    /// The placement and its resolve, compiled now if this is their first use.
+    /// The placement, its resolve and the blades' order, compiled now if this is their first use.
     fn compute(&self, renderer: &Renderer) -> &GrassCompute {
         self.compute.get_or_init(|| {
             let (device, cache) = (&renderer.device, renderer.pipeline_cache());
@@ -324,7 +385,10 @@ impl GrassPipelines {
                 layout: Some(
                     &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                         label: Some("grass resolve"),
-                        bind_group_layouts: &[Some(&self.place_layout), Some(&self.resolve_layout)],
+                        bind_group_layouts: &[
+                            Some(&self.resolve_frame_layout),
+                            Some(&self.resolve_layout),
+                        ],
                         immediate_size: 0,
                     }),
                 ),
@@ -333,10 +397,32 @@ impl GrassPipelines {
                 compilation_options: Default::default(),
                 cache,
             });
+            let order_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("grass order"),
+                source: wgpu::ShaderSource::Wgsl(order_source().into()),
+            });
+            let order_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("grass order"),
+                bind_group_layouts: &[Some(&self.order_layout)],
+                immediate_size: 0,
+            });
+            let order = |entry_point| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry_point),
+                    layout: Some(&order_layout),
+                    module: &order_module,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    cache,
+                })
+            };
             let stamp = self.trample.stamp(device, cache);
             GrassCompute {
                 place,
                 resolve,
+                order_blocks: order("order_blocks"),
+                order_top: order("order_top"),
+                order: order("order"),
                 stamp,
             }
         })
@@ -469,7 +555,15 @@ pub(super) struct GrassFrame {
     view_buffer: wgpu::Buffer,
     pub(super) jobs: Growable,
     jobs_cpu: Vec<Job>,
+    /// The near and far lists drawn: `placed` in the order of the placement's workgroups (#413).
     blades: wgpu::Buffer,
+    /// The lists as placed, each workgroup's run where it was appended.
+    placed: wgpu::Buffer,
+    /// Per slot of `placed`, the placement workgroup whose run holds it.
+    slot_runs: wgpu::Buffer,
+    /// Each placement workgroup's runs and their places in the drawn lists (`runs` in
+    /// `grass_order.wgsl`).
+    runs: Growable,
     near_capacity: u32,
     far_capacity: u32,
     /// The two indirect draws, whose instance counts the placement appends to.
@@ -486,14 +580,19 @@ pub(super) struct GrassFrame {
     resolve_group: Option<wgpu::BindGroup>,
     /// Under temporal anti-aliasing (#356): each kept blade's tilt at the frame before's time,
     /// the near ones from 0, the far ones from `far_tilts`, a 256-byte boundary.
-    previous_tilts: Option<wgpu::Buffer>,
+    /// And as placed (`placed_tilts`, #413), the same size.
+    previous_tilts: Option<[wgpu::Buffer; 2]>,
     far_tilts: u32,
     place_group: Option<wgpu::BindGroup>,
+    resolve_frame_group: Option<wgpu::BindGroup>,
+    order_group: Option<wgpu::BindGroup>,
     draw_groups: Option<[wgpu::BindGroup; 2]>,
     /// The world and its grass buffers' serial the groups were built for.
     bound: (u64, u64),
     /// Workgroups to dispatch along x and y; none when no tile is in view.
     groups: (u32, u32),
+    /// And in all.
+    group_count: u32,
     pub(super) work: GrassWork,
     /// The scatter (#368) while the world has any.
     pub(super) scatter: Option<super::scatter::ScatterFrame>,
@@ -527,6 +626,19 @@ impl GrassFrame {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }),
+            placed: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("grass blades placed"),
+                size: u64::from(near_capacity + far_capacity) * BLADE_BYTES,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
+            slot_runs: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("grass slot runs"),
+                size: u64::from(near_capacity + far_capacity) * 4,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
+            runs: Growable::new(device, "grass runs", wgpu::BufferUsages::STORAGE),
             previous_tilts: None,
             far_tilts: near_capacity.next_multiple_of(64),
             near_capacity,
@@ -564,9 +676,12 @@ impl GrassFrame {
                 mapped_at_creation: false,
             }),
             place_group: None,
+            resolve_frame_group: None,
+            order_group: None,
             draw_groups: None,
             bound: (0, 0),
             groups: (0, 0),
+            group_count: 0,
             work: GrassWork::default(),
             scatter: None,
             trample: None,
@@ -583,11 +698,17 @@ impl GrassFrame {
             + self.view_buffer.size()
             + self.jobs.buffer.size()
             + self.blades.size()
+            + self.placed.size()
+            + self.slot_runs.size()
+            + self.runs.buffer.size()
             + self.draws.size()
             + self.draws_reset.size()
             + self.thin.size()
             + self.replace_groups.size()
-            + self.previous_tilts.as_ref().map_or(0, wgpu::Buffer::size)
+            + self
+                .previous_tilts
+                .as_ref()
+                .map_or(0, |t| t[0].size() + t[1].size())
             + self.trample.as_ref().map_or(0, TrampleFrame::memory)
             + self
                 .scatter
@@ -634,10 +755,21 @@ impl GrassFrame {
             // Over the capacity (#365): the cut that fits, and the lists that ran out of room
             // placed again at it (no workgroups otherwise).
             pass.set_pipeline(&p.resolve);
+            pass.set_bind_group(0, self.resolve_frame_group.as_ref(), &[]);
             pass.set_bind_group(1, self.resolve_group.as_ref(), &[]);
             pass.dispatch_workgroups(1, 1, 1);
             pass.set_pipeline(&p.place);
+            pass.set_bind_group(0, self.place_group.as_ref(), &[]);
             pass.dispatch_workgroups_indirect(&self.replace_groups, 0);
+            // The blades' order (#413): the workgroups' runs laid out in their order.
+            pass.set_pipeline(&p.order_blocks);
+            pass.set_bind_group(0, self.order_group.as_ref(), &[]);
+            pass.dispatch_workgroups(self.group_count.div_ceil(ORDER_BLOCK), 1, 1);
+            pass.set_pipeline(&p.order_top);
+            pass.dispatch_workgroups(1, 1, 1);
+            pass.set_pipeline(&p.order);
+            let slots = (self.near_capacity + self.far_capacity).div_ceil(ORDER_BLOCK);
+            pass.dispatch_workgroups(slots.min(65_535), slots.div_ceil(65_535), 1);
         }
         // The scatter (#368): its plants into their lists, thinned over its capacity.
         if let Some(s) = scatter {
@@ -734,11 +866,13 @@ impl Renderer {
         // Temporal anti-aliasing (#356): the blades' tilts the frame before, while it is on.
         if previous_time.is_some() != frame.previous_tilts.is_some() {
             frame.previous_tilts = previous_time.map(|_| {
-                device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("grass previous tilts"),
-                    size: u64::from(frame.far_tilts + frame.far_capacity) * 4,
-                    usage: wgpu::BufferUsages::STORAGE,
-                    mapped_at_creation: false,
+                ["grass previous tilts", "grass previous tilts placed"].map(|label| {
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some(label),
+                        size: u64::from(frame.far_tilts + frame.far_capacity) * 4,
+                        usage: wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    })
                 })
             });
             frame.place_group = None;
@@ -829,6 +963,7 @@ impl Renderer {
         } else {
             (groups.min(65_535), groups.div_ceil(65_535))
         };
+        frame.group_count = groups;
         if frame.jobs_cpu.is_empty() {
             if let Some(s) = &mut frame.scatter {
                 s.groups = (0, 0);
@@ -840,6 +975,7 @@ impl Renderer {
         let queue = &self.queue;
         let jobs_bytes = (frame.jobs_cpu.len() * std::mem::size_of::<Job>()) as u64;
         let jobs_grown = frame.jobs.reserve(device, jobs_bytes);
+        let runs_grown = frame.runs.reserve(device, runs_bytes(groups));
         queue.write_buffer(&frame.jobs.buffer, 0, bytemuck::cast_slice(&frame.jobs_cpu));
         let (wind, mut wind_gust) = crate::wind::frame_fields(viewport.wind);
         wind_gust.z = 2.0 * (0.5 * fov_y).tan() / viewport.render_height.max(1) as f32;
@@ -863,7 +999,7 @@ impl Renderer {
                         0
                     },
                 ],
-                groups: [frame.groups.0, frame.groups.1, 0, 0],
+                groups: [frame.groups.0, frame.groups.1, groups, 0],
                 scatter: [
                     grass_jobs,
                     frame.jobs_cpu.len() as u32,
@@ -888,12 +1024,16 @@ impl Renderer {
             )),
         );
         let bound = (world.id(), store.serial);
-        if jobs_grown || frame.bound != bound || frame.place_group.is_none() {
+        if jobs_grown || runs_grown || frame.bound != bound || frame.place_group.is_none() {
             let p = self.grass_pipelines();
             let species = store.species_buffer.as_ref().expect("species set");
             fn whole(b: &wgpu::Buffer) -> wgpu::BindingResource<'_> {
                 b.as_entire_binding()
             }
+            let (drawn_tilts, placed_tilts) = match &frame.previous_tilts {
+                Some([drawn, placed]) => (drawn, placed),
+                None => (&self.no_previous, &self.no_previous),
+            };
             frame.place_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("grass place"),
                 layout: &p.place_layout,
@@ -920,7 +1060,7 @@ impl Renderer {
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
-                        resource: whole(&frame.blades),
+                        resource: whole(&frame.placed),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
@@ -928,11 +1068,72 @@ impl Renderer {
                     },
                     wgpu::BindGroupEntry {
                         binding: 7,
-                        resource: whole(frame.previous_tilts.as_ref().unwrap_or(&self.no_previous)),
+                        resource: whole(placed_tilts),
                     },
                     wgpu::BindGroupEntry {
                         binding: 8,
                         resource: whole(&frame.thin),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: whole(&frame.runs.buffer),
+                    },
+                ],
+            }));
+            frame.resolve_frame_group =
+                Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("grass resolve frame"),
+                    layout: &p.resolve_frame_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: whole(&frame.frame_buffer),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: whole(&frame.draws),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: whole(&frame.thin),
+                        },
+                    ],
+                }));
+            frame.order_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("grass order"),
+                layout: &p.order_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: whole(&frame.frame_buffer),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: whole(&frame.placed),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: whole(&frame.draws),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: whole(placed_tilts),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: whole(&frame.slot_runs),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: whole(&frame.runs.buffer),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: whole(&frame.blades),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 11,
+                        resource: whole(drawn_tilts),
                     },
                 ],
             }));
@@ -945,7 +1146,7 @@ impl Renderer {
                 }],
             }));
             let tilts = |offset: u32, blades: u32| match &frame.previous_tilts {
-                Some(buffer) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                Some([buffer, _]) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer,
                     offset: u64::from(offset) * 4,
                     size: wgpu::BufferSize::new(u64::from(blades) * 4),
