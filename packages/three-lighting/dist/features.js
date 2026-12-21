@@ -8,6 +8,7 @@ export const FEATURES = Object.freeze([
     'unlit',
     'cutOut',
     'normalMap',
+    'objectNormalMap',
     'occlusionMap',
     'layered',
     'layeredAttributeMasks',

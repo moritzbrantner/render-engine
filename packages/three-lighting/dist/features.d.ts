@@ -1,5 +1,5 @@
 /** A material feature whose composition with others `resolveFeatures` decides. */
-export type Feature = 'unlit' | 'cutOut' | 'normalMap' | 'occlusionMap' | 'layered' | 'layeredAttributeMasks' | 'impostor' | 'detailNormal' | 'moss' | 'wetness' | 'wear' | 'sampling' | 'parallax' | 'cardFade' | 'bakedOcclusion' | 'foliageVolume' | 'windAttribute';
+export type Feature = 'unlit' | 'cutOut' | 'normalMap' | 'objectNormalMap' | 'occlusionMap' | 'layered' | 'layeredAttributeMasks' | 'impostor' | 'detailNormal' | 'moss' | 'wetness' | 'wear' | 'sampling' | 'parallax' | 'cardFade' | 'bakedOcclusion' | 'foliageVolume' | 'windAttribute';
 /** Every feature, in render-engine's `Feature::ALL` order. */
 export declare const FEATURES: readonly Feature[];
 /** Why an asked-for feature is not used: displaced by an active feature, or missing one it needs. */

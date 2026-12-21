@@ -1664,6 +1664,9 @@ void main() {
     // An octahedral impostor (#388): its atlas's frames blended at the surface they find.
     MaterialSample m = impostorMaterial();
 #else
+#ifdef LIT_LAYERED
+    litLayeredNormal = layeredBaseNormal();
+#endif
     MaterialSample m = sampleMaterial();
 #endif
 #if defined(LIT_ALPHA_MASK)
@@ -1709,7 +1712,13 @@ void main() {
     }
 #endif
     bool hasTangents = vHasTangents > 0.5;
-    vec3 worldNormal = vNormal;
+    // A layered surface's base (#609, layeredBaseNormal) stands in for the vertex normal.
+#ifdef LIT_LAYERED
+    vec3 vertexNormal = litLayeredNormal;
+#else
+    vec3 vertexNormal = vNormal;
+#endif
+    vec3 worldNormal = vertexNormal;
 #ifdef LIT_IMPOSTOR
     worldNormal = litImpostorNormal;
 #endif
@@ -1719,7 +1728,7 @@ void main() {
     vec3 faceNormal = cross(dFdx(vWorld), dFdy(vWorld));
     float faceLength2 = dot(faceNormal, faceNormal);
     if (!gl_FrontFacing && faceLength2 > 0.0) {
-        worldNormal = vNormal - (2.0 * dot(vNormal, faceNormal) / faceLength2) * faceNormal;
+        worldNormal = vertexNormal - (2.0 * dot(vertexNormal, faceNormal) / faceLength2) * faceNormal;
     }
 #elif defined(LIT_DOUBLE_SIDED) && defined(LIT_BACK_FACE_KEEP)
     // Kept back faces (#278): the authored normal and normal map as on the front.

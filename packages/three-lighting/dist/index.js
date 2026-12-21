@@ -732,7 +732,8 @@ export class LitMaterial extends ShaderMaterial {
         const asked = [
             ['unlit', unlit],
             ['cutOut', alphaMode === 'mask' || alphaMode === 'alphaToCoverage'],
-            ['normalMap', normalMapTexture],
+            ['normalMap', normalMapTexture && normalMapSpace === 'tangent'],
+            ['objectNormalMap', normalMapTexture && normalMapSpace === 'object'],
             ['occlusionMap', occlusionTexture],
             ['layered', layered],
             ['layeredAttributeMasks', layered && (layered.masks ?? 'attribute') === 'attribute'],
@@ -750,7 +751,7 @@ export class LitMaterial extends ShaderMaterial {
         ];
         const features = resolveFeatures(asked.filter(([, on]) => Boolean(on)).map(([f]) => f));
         const on = new Set(features.active);
-        if (!on.has('normalMap'))
+        if (!on.has('normalMap') && !on.has('objectNormalMap'))
             normalMapTexture = null;
         if (!on.has('occlusionMap'))
             occlusionTexture = null;
@@ -772,8 +773,9 @@ export class LitMaterial extends ShaderMaterial {
             bakedOcclusion = null;
         if (!on.has('foliageVolume'))
             foliageVolume = null;
-        // A layered surface (#393) reads its layers in place of the material's own maps.
-        const textures = layered ? {} : { baseColorTexture, emissiveTexture, metallicRoughnessTexture, normalMapTexture, occlusionTexture };
+        // A layered surface (#393) reads its layers in place of the material's own maps, on an
+        // object-space normal map's normal (#609, the only normal map left active under it).
+        const textures = layered ? { normalMapTexture } : { baseColorTexture, emissiveTexture, metallicRoughnessTexture, normalMapTexture, occlusionTexture };
         const defines = { ...NO_LOCAL_LIGHTS };
         for (const [name, define] of Object.entries(TEXTURE_DEFINES)) {
             if (textures[name])

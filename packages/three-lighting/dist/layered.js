@@ -561,8 +561,21 @@ void layerHex(LayerFrame f, int k, uint index, float perMetre, float strength, b
 }
 #endif
 
+// The normal the surface builds on (render-engine layered_object_base, #609): the vertex normal or,
+// over an object-space normal map (coarse terrain), the map's normal through the object's normal
+// matrix: its layers' projections, cover terms and normals, the detail normal's projections, the
+// facing and the shading take it. The fragment's main sets it before it samples the material.
+vec3 litLayeredNormal;
+vec3 layeredBaseNormal() {
+#ifdef LIT_OBJECT_NORMAL_MAP
+    return normalize(vObjectNormal * (LIT_SAMPLE(normalMapTexture, LIT_NORMAL_MAP_UV).rgb * 2.0 - 1.0));
+#else
+    return vNormal;
+#endif
+}
+
 MaterialSample layeredSample() {
-    vec3 n = vNormal * inversesqrt(max(dot(vNormal, vNormal), 1e-20));
+    vec3 n = litLayeredNormal * inversesqrt(max(dot(litLayeredNormal, litLayeredNormal), 1e-20));
     LayerFrame f = layerFrame(n);
 #if defined(LIT_LAYERED_MASK_TEXTURE)
     vec4 mask = texture(layerMaskTexture, LIT_SURFACE_MASK_UV);
