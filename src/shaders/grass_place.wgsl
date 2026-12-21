@@ -23,13 +23,15 @@ struct GrassBlade {
     traits: u32,
 }
 
+// The near and far lists as placed, their runs in the order the workgroups appended them
+// (`grass_order.wgsl` orders them into the drawn lists, #413).
 @group(0) @binding(5) var<storage, read_write> blades: array<GrassBlade>;
 // The two indexed indirect draws, near (words 0–4) then far (5–9), `index_count,
 // instance_count, first_index, base_vertex, first_instance` each, an instance per batch of
 // blades; then the near and far blade counts (10, 11).
 @group(0) @binding(6) var<storage, read_write> draws: array<atomic<u32>, 12>;
 // Under temporal anti-aliasing (#356): each kept blade's tilt at the frame before's time (f16
-// x, z), the near ones from 0, the far ones from `gf.counts.w`, for its motion vectors.
+// x, z), the near ones from 0, the far ones from `gf.counts.w`, for its motion vectors; as placed.
 @group(0) @binding(7) var<storage, read_write> previous_tilts: array<u32>;
 
 // Thinning over the capacity (#365), per list (0 near, 1 far). A list keeping the share
@@ -62,6 +64,10 @@ struct GrassThin {
 
 @group(0) @binding(8) var<storage, read_write> thin: GrassThin;
 
+// The blades' order (#413, `grass_order.wgsl`): first, per placement workgroup, where its near
+// run starts in `blades` and how many it kept, then the same of its far run.
+@group(0) @binding(9) var<storage, read_write> runs: array<u32>;
+
 // The wind's bend of a blade standing at `p` at `time` (#273: the gust field there and the
 // blade's own sway and flick, `bh` and `phase` its own), and the gust.
 fn blade_bend(p: vec2<f32>, time: f32, bh: vec3<f32>, phase: f32, stiffness: f32) -> vec2<f32> {
@@ -92,24 +98,29 @@ fn canopy_word(cover: f32, top: f32, edge: f32) -> u32 {
 }
 
 
-@compute @workgroup_size(64)
-fn place(
-    @builtin(workgroup_id) wid: vec3<u32>,
-    @builtin(local_invocation_index) lid: u32,
-) {
-    let group = wid.x + wid.y * 65535u;
+// A candidate blade as `place_blade` shapes it: kept in list 0 (near) or 1 (far), or in none (2).
+struct Placed {
+    list: u32,
+    blade: GrassBlade,
+    previous_tilt: u32,
+}
+
+// The candidate blade `lid` of workgroup `group`, placed, culled and shaped.
+fn place_blade(group: u32, lid: u32) -> Placed {
+    var none: Placed;
+    none.list = 2u;
     if (gf.counts.x == 0u) {
-        return;
+        return none;
     }
     let job = jobs[find_job(group, 0u, gf.counts.x)];
     let k = (group - job.first_group) * 64u + lid;
     if (k >= job.count.x * job.count.y) {
-        return;
+        return none;
     }
     // `LevelBlocks::cell`.
     let b = job.start + vec2<i32>(vec2(k % job.count.x, k / job.count.x));
     if (job.level < GRASS_TOP && (b.x & 1) == 0 && (b.y & 1) == 0) {
-        return;
+        return none;
     }
     let cell = b << vec2<u32>(job.level);
     let si = job.species;
@@ -123,12 +134,12 @@ fn place(
     let p = vec2((f32(cell.x) + u.x * block) * c, (f32(cell.y) + u.y * block) * c);
     let r = job.rect;
     if (p.x < r.x || p.y < r.y || p.x >= r.z || p.y >= r.w) {
-        return;
+        return none;
     }
     let at = locate(tile, p);
     var cov = tile_coverage(tile, at, si);
     if (cov <= 0.0) {
-        return;
+        return none;
     }
     // Cheap rejections first: ground the edge noise cannot raise above no coverage (`upper`), a
     // rank above the distance's share (a kept clump keeps every blade, #340, and the tuft only
@@ -143,11 +154,11 @@ fn place(
     let g = grass_rank(job.level, u.z);
     let upper = clamp((cov - 0.5) * (1.0 + 2.0 * edge_noise) + 0.5 + 0.5 * edge_noise, 0.0, 1.0);
     if (upper <= 0.0 || g > falloff * fade * density) {
-        return;
+        return none;
     }
     let tallest = sp.heights.y * (1.0 + 0.4 * sp.heights.w) * (1.0 + 0.5 * sp.tone.y);
     if (!in_frustum(root + vec3(0.0, 0.5 * tallest, 0.0), 0.6 * tallest + 0.05)) {
-        return;
+        return none;
     }
     let edge = wind_noise(p / 1.3, species_salt(si, SALT_EDGE));
     cov = clamp((cov - 0.5) * (1.0 + 2.0 * edge_noise) + 0.5 + edge_noise * (edge - 0.5), 0.0, 1.0);
@@ -177,7 +188,7 @@ fn place(
     let tuft = 1.0 - 0.5 * clumping * edge_share;
     let threshold = cover * tuft * falloff * fade * density;
     if (g > threshold) {
-        return;
+        return none;
     }
     let bh = sampling_hash3(cell, species_salt(si, SALT_BLADE));
     let height_share = bh.x + (tr.x - bh.x) * clumping;
@@ -190,7 +201,7 @@ fn place(
     let canopy_top = (sp.heights.x + (sp.heights.y - sp.heights.x) * mix(0.75, tr.x, clumping))
         * scale;
     if (!in_frustum(root + vec3(0.0, 0.5 * height, 0.0), 0.6 * height + 0.05)) {
-        return;
+        return none;
     }
 
     // This frame's shape: grown in as the rank nears the threshold, shrunk into the ground over
@@ -198,7 +209,7 @@ fn place(
     var grow = smoothstep(0.0, 1.0, (threshold - g) / max(0.25 * threshold, 1e-12));
     let sink = mix(0.35, 1.0, fade);
     if (height * grow * sink < 0.004) {
-        return;
+        return none;
     }
     let lod = gf.view.w;
     let near = d < lod;
@@ -215,13 +226,13 @@ fn place(
     if (thin.redo == 0u) {
         atomicAdd(&thin.hist[list * THIN_BINS + bin], 1u);
     } else if ((thin.redo & (1u << list)) == 0u) {
-        return;
+        return none;
     }
     let cut = thin.cut[list];
     var share = 1.0;
     if (cut != 0u) {
         if (bin < cut) {
-            return;
+            return none;
         }
         share = exp2(-f32(cut) / THIN_PER_OCTAVE);
         let kept = threshold * share;
@@ -229,7 +240,7 @@ fn place(
     }
     height = height * grow * sink;
     if (height < 0.004) {
-        return;
+        return none;
     }
     // A quarter wider up close (#341). Never narrower than about a pixel at the blade's
     // distance (`wind_gust.z`: metres per pixel per metre of distance): thinner blades alias and
@@ -287,24 +298,86 @@ fn place(
     blade.tilt = pack2x16float(tilt);
     blade.traits = traits;
 
-    // Append: an index past the capacity hands its increment back, so the count ends at the
-    // capacity, and has `resolve` thin the list and place it again (#365).
-    let counter = select(11u, 10u, near);
-    let capacity = select(gf.counts.z, gf.counts.y, near);
-    let index = atomicAdd(&draws[counter], 1u);
-    if (index >= capacity) {
-        atomicSub(&draws[counter], 1u);
-        atomicOr(&thin.overflow, 1u << list);
-        return;
+    var placed: Placed;
+    placed.list = list;
+    placed.blade = blade;
+    placed.previous_tilt = pack2x16float(previous_tilt);
+    return placed;
+}
+
+// Each list's blades of this workgroup (bit `lid`, two words a list), and where they went.
+var<workgroup> kept_bits: array<atomic<u32>, 4>;
+var<workgroup> run_start: array<u32, 2>;
+var<workgroup> run_kept: array<u32, 2>;
+
+// The placement (#413): each workgroup appends its kept blades to their lists as one run per
+// list, in the order of its candidates, and records where each run went and how many it kept
+// (`runs`), so `grass_order.wgsl` lays the runs out in the order of the workgroups: the lists, and
+// so the frame (depth ties go to the blade drawn last), are the same from placement to placement,
+// whichever workgroups ran first.
+@compute @workgroup_size(64)
+fn place(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_index) lid: u32,
+) {
+    let group = wid.x + wid.y * 65535u;
+    if (lid < 4u) {
+        atomicStore(&kept_bits[lid], 0u);
     }
-    // The first blade of a batch opens its instance.
-    let batch = select(FAR_BATCH, NEAR_BATCH, near);
-    if (index % batch == 0u) {
-        atomicMax(&draws[select(6u, 1u, near)], index / batch + 1u);
+    workgroupBarrier();
+    let placed = place_blade(group, lid);
+    let list = placed.list;
+    if (list < 2u) {
+        atomicOr(&kept_bits[2u * list + (lid >> 5u)], 1u << (lid & 31u));
     }
-    blades[select(gf.counts.y + index, index, near)] = blade;
-    if (gf.counts.w != 0u) {
-        previous_tilts[select(gf.counts.w + index, index, near)] = pack2x16float(previous_tilt);
+    workgroupBarrier();
+    if (lid < 2u) {
+        // An invocation per list appends its run: a run past the capacity hands back what does
+        // not fit, so the count ends at the capacity and `resolve` thins the list and places it
+        // again (#365). The re-place leaves the runs of the lists it does not place as they are.
+        let n = countOneBits(atomicLoad(&kept_bits[2u * lid]))
+            + countOneBits(atomicLoad(&kept_bits[2u * lid + 1u]));
+        var start = 0u;
+        var kept = 0u;
+        if (thin.redo == 0u || (thin.redo & (1u << lid)) != 0u) {
+            if (n > 0u) {
+                let capacity = select(gf.counts.z, gf.counts.y, lid == 0u);
+                start = atomicAdd(&draws[10u + lid], n);
+                kept = min(n, capacity - min(start, capacity));
+                if (kept < n) {
+                    atomicSub(&draws[10u + lid], n - kept);
+                    atomicOr(&thin.overflow, 1u << lid);
+                }
+                // The run's last batch opens its instance (and so every one before it).
+                if (kept > 0u) {
+                    let batch = select(FAR_BATCH, NEAR_BATCH, lid == 0u);
+                    atomicMax(&draws[select(6u, 1u, lid == 0u)], (start + kept - 1u) / batch + 1u);
+                }
+            }
+            if (group < gf.groups.z) {
+                runs[4u * group + 2u * lid] = start;
+                runs[4u * group + 2u * lid + 1u] = kept;
+            }
+        }
+        run_start[lid] = start;
+        run_kept[lid] = kept;
+    }
+    workgroupBarrier();
+    if (list < 2u) {
+        // The blade's place in its run: the list's blades of the candidates before it.
+        let word = atomicLoad(&kept_bits[2u * list + (lid >> 5u)]);
+        var rank = countOneBits(word & ((1u << (lid & 31u)) - 1u));
+        if (lid >= 32u) {
+            rank += countOneBits(atomicLoad(&kept_bits[2u * list]));
+        }
+        if (rank < run_kept[list]) {
+            let index = run_start[list] + rank;
+            blades[select(gf.counts.y + index, index, list == 0u)] = placed.blade;
+            if (gf.counts.w != 0u) {
+                previous_tilts[select(gf.counts.w + index, index, list == 0u)] =
+                    placed.previous_tilt;
+            }
+        }
     }
 }
 

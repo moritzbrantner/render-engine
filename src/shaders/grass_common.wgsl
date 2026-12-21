@@ -19,7 +19,8 @@ struct GrassFrame {
     // x: jobs, y: near capacity, z: far capacity (blades), w: under temporal anti-aliasing (#356)
     // where the far blades' previous tilts start in `previous_tilts` (0 without).
     counts: vec4<u32>,
-    // x, y: the placement's workgroups along x and y (the re-place's, #365).
+    // x, y: the placement's workgroups along x and y (the re-place's, #365); z: its workgroups
+    // in all (#413, `grass_order.wgsl`).
     groups: vec4<u32>,
     // The scatter (#368): x the first of its jobs, y the end of them, z the capacity (instances
     // in all, and per list), w the lists.

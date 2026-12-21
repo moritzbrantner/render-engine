@@ -475,15 +475,18 @@ fn a_list_over_its_cap_thins_evenly_and_holds_still() {
             );
             assert_matches(&thinned_reference(&t, view, eye, thinned), &blades, &what);
             // Still: the same blades and frame as the frame before, the first one included
-            // (placed again over the cap at once).
-            let mut roots: Vec<[u32; 3]> = blades
+            // (placed again over the cap at once), in the same order (#413: blades that tie in
+            // depth then cover each other alike, whichever placement workgroups ran first).
+            let roots: Vec<[u32; 3]> = blades
                 .iter()
                 .map(|b| [b.x.to_bits(), b.y.to_bits(), b.z.to_bits()])
                 .collect();
-            roots.sort_unstable();
             if let Some((rgba_before, counts_before, roots_before)) = &previous {
                 assert_eq!(&thinned, counts_before, "{what}");
-                assert!(&roots == roots_before, "{what}: the kept blades moved");
+                assert!(
+                    &roots == roots_before,
+                    "{what}: the kept blades moved or changed order"
+                );
                 assert!(&rgba == rgba_before, "{what}: the frame changed");
             }
             previous = Some((rgba, thinned, roots));
@@ -496,11 +499,10 @@ fn a_list_over_its_cap_thins_evenly_and_holds_still() {
         viewport.set_temporal_anti_aliasing(r, Some(TemporalAntiAliasing::DEFAULT));
         for k in 0..4 {
             let (_, thinned, blades) = frame(&mut viewport, capped);
-            let mut roots: Vec<[u32; 3]> = blades
+            let roots: Vec<[u32; 3]> = blades
                 .iter()
                 .map(|b| [b.x.to_bits(), b.y.to_bits(), b.z.to_bits()])
                 .collect();
-            roots.sort_unstable();
             assert_eq!(thinned, held, "{view:?} under TAA, frame {k}");
             assert!(
                 roots == held_roots,
