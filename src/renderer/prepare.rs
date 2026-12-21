@@ -7,7 +7,7 @@ use super::{
     gpu_cut::{self, CutBatch, CutCulled, CutFrame, GpuCut},
     grid::{Member, Side, ViewKind},
     lights::LocalLights,
-    pipelines::face_variant,
+    pipelines::{MaterialVariant, face_variant},
     projection::{look_at, looking_to, perspective_infinite_reverse},
     retained::RetainedInstances,
     stagger::FrameCascade,
@@ -19,7 +19,6 @@ use super::{
 };
 use crate::{
     cull::{Frustum, Obb},
-    material::AlphaMode,
     mesh_pool::VertexKind,
     scene::{FogFalloff, MAX_CASCADES, OverlayQuad, Scene, ShadowFilter, Tonemapping},
     sky::SkyTargets,
@@ -971,17 +970,8 @@ pub(super) fn derive_instance(
         _ => {}
     }
     let key = DrawKey {
-        phase: match material.alpha_mode {
-            _ if gpu_material.water => Phase::Water,
-            // A fading opaque instance dithers (#277): the masked pipelines, so the opaque ones
-            // keep their early depth test.
-            AlphaMode::Opaque if instance.appearance.fades() => Phase::Mask,
-            // An impostor always cuts out (#388).
-            AlphaMode::Opaque | AlphaMode::Blend if material.impostor.is_some() => Phase::Mask,
-            AlphaMode::Opaque => Phase::Opaque,
-            AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage => Phase::Mask,
-            AlphaMode::Blend => Phase::Blend,
-        },
+        phase: MaterialVariant::of_world(gpu_material)
+            .draw_phase(gpu_material.water, instance.appearance.fades()),
         face: face_variant(
             Mat3::from_mat4(m).determinant() < 0.0,
             material.double_sided,

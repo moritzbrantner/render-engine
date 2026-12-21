@@ -5,12 +5,11 @@ use super::{
     bindings::{EncodeWork, TrackedPass},
     gpu_culling,
     gpu_culling::GpuCulling,
-    pipelines::{Masked, lit_pipeline_index, shadow_pipeline_index, tonemap_index},
-    ssao::prepass_index,
+    pipelines::{DEPTH_PHASES, DrawVariant, Masked, MaterialVariant, SHADOW_PHASES, tonemap_index},
     viewport::{Draw, Phase, SHADOW_VIEW_STRIDE, Targets, Viewport},
     warm_up::LazyPipelines,
 };
-use crate::{material::AlphaMode, world::World};
+use crate::world::World;
 use std::ops::Range;
 
 /// Where a frame writes GPU timestamps: a begin and an end query per pass, in pass order from
@@ -68,17 +67,12 @@ struct SceneDraws<'a> {
 }
 
 impl<'a> SceneDraws<'a> {
-    /// Whether a draw's shadow caster reads its material and surface streams: masked and
-    /// blended cut-outs, and casters moving in the wind (#273). Others take the opaque path.
-    fn shadow_reads_material(&self, d: &Draw) -> bool {
-        d.phase != Phase::Opaque || self.world.material(d.material).material.wind.is_some()
-    }
-
-    /// Whether a draw writes a pixel depth offset (#382): its masked draws skip the masked depth
-    /// prepass's depth part and are cut out and shaded at once in its shading part.
-    fn depth_offset(&self, d: &Draw) -> bool {
-        let m = self.world.material(d.material);
-        m.material.writes_depth_offset(m.features)
+    /// What selects a draw's pipeline in each pass (#400), the same as warm-up names it.
+    fn variant(&self, d: &Draw) -> DrawVariant {
+        DrawVariant::of(
+            d,
+            MaterialVariant::of_world(self.world.material(d.material)),
+        )
     }
 
     /// Records `draws` of `phases` with `pipelines[index(d)]`. Each draw sets what its pipeline
@@ -156,7 +150,7 @@ impl<'a> SceneDraws<'a> {
                 pass.pipeline(ready);
                 pipeline_bound = Some(pipeline);
             }
-            let surface = !shadow || self.shadow_reads_material(d);
+            let surface = !shadow || self.variant(d).shadow_reads_material;
             if surface && material_bound != Some(d.material) {
                 pass.bind_group(2, Some(&world.material(d.material).group), &[]);
                 material_bound = Some(d.material);
@@ -250,7 +244,7 @@ impl<'a> SceneDraws<'a> {
             pass,
             pipelines,
             draws.clone(),
-            |i, d| d.phase == Phase::Mask && both_ready(i) && !self.depth_offset(d),
+            |i, d| d.phase == Phase::Mask && both_ready(i) && self.variant(d).depth_part(),
             false,
             |d| index(d, Masked::Depth),
             |_| None,
@@ -259,7 +253,7 @@ impl<'a> SceneDraws<'a> {
             let depth_part: Vec<bool> = scatter_ready
                 .iter()
                 .zip(&s.draws)
-                .map(|(ready, d)| *ready && !self.depth_offset(d))
+                .map(|(ready, d)| *ready && self.variant(d).depth_part())
                 .collect();
             draw_scatter(pass, self.world, s, pipelines, &depth_part, |d| {
                 index(d, Masked::Depth)
@@ -433,16 +427,9 @@ impl Renderer {
                 &mut pass,
                 &self.shadow_pipelines,
                 shadow.draws.clone(),
-                Phase::Opaque..Phase::End,
+                SHADOW_PHASES,
                 true,
-                |d: &Draw| {
-                    shadow_pipeline_index(
-                        d.vertex,
-                        shadow.local,
-                        d.face,
-                        scene.shadow_reads_material(d),
-                    )
-                },
+                |d: &Draw| scene.variant(d).shadow(shadow.local),
             );
         }
         viewport
@@ -462,16 +449,9 @@ impl Renderer {
                     &mut pass,
                     &p.prepass,
                     viewport.main_draws.clone(),
-                    Phase::Opaque..Phase::Water,
+                    DEPTH_PHASES,
                     false,
-                    |d: &Draw| {
-                        prepass_index(
-                            d.vertex,
-                            d.face,
-                            d.phase == Phase::Mask,
-                            scene.depth_offset(d),
-                        )
-                    },
+                    |d: &Draw| scene.variant(d).prepass(),
                 );
             }
             ssao.encode_compute(encoder, self, &stamps);
@@ -501,19 +481,9 @@ impl Renderer {
                     &mut pass,
                     &p.lit,
                     plane.draws.clone(),
-                    Phase::Opaque..Phase::Water,
+                    DEPTH_PHASES,
                     false,
-                    // Single-sampled: alpha-to-coverage materials cut out like masked ones.
-                    |d: &Draw| {
-                        lit_pipeline_index(
-                            d.vertex,
-                            d.face ^ 1,
-                            d.phase,
-                            false,
-                            Masked::Whole,
-                            scene.depth_offset(d),
-                        )
-                    },
+                    |d: &Draw| scene.variant(d).reflected(),
                 );
                 drop(pass);
                 // With a sky, its aerial perspective over the mirrored scene (#272), as the sky
@@ -559,18 +529,7 @@ impl Renderer {
         let soft = viewport.particles.soft();
         let last = if soft { Resolve::Keep } else { Resolve::Hdr };
         let clear_color = viewport.clear_color;
-        let lit_index = |d: &Draw, masked: Masked| {
-            let coverage = d.phase == Phase::Mask
-                && world.material(d.material).material.alpha_mode == AlphaMode::AlphaToCoverage;
-            lit_pipeline_index(
-                d.vertex,
-                d.face,
-                d.phase,
-                coverage,
-                masked,
-                scene.depth_offset(d),
-            )
-        };
+        let lit_index = |d: &Draw, masked: Masked| scene.variant(d).lit(masked);
         // Blended draws are never masked.
         let blended_index = |d: &Draw| lit_index(d, Masked::Whole);
         let set = self.main_set(viewport);

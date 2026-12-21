@@ -49,6 +49,8 @@ mod taa;
 mod test_readback;
 mod textures;
 mod trample;
+#[cfg(test)]
+mod variant_tests;
 mod view_settings;
 mod viewport;
 mod warm_up;
