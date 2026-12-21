@@ -77,10 +77,8 @@ impl<'a> SceneDraws<'a> {
     /// Whether a draw writes a pixel depth offset (#382): its masked draws skip the masked depth
     /// prepass's depth part and are cut out and shaded at once in its shading part.
     fn depth_offset(&self, d: &Draw) -> bool {
-        self.world
-            .material(d.material)
-            .material
-            .writes_depth_offset()
+        let m = self.world.material(d.material);
+        m.material.writes_depth_offset(m.features)
     }
 
     /// Records `draws` of `phases` with `pipelines[index(d)]`. Each draw sets what its pipeline
