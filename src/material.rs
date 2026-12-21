@@ -1490,6 +1490,16 @@ impl StandardMaterial {
         crate::features::resolve(self.requested_features())
     }
 
+    /// The alpha mode its draws cut out or blend with: an impostor (#388) always cuts out, at
+    /// 0.5 unless it is masked or alpha-to-coverage already. One reading for its uniforms and its
+    /// pipeline variants (#400).
+    pub(crate) fn drawn_alpha_mode(&self) -> AlphaMode {
+        match self.alpha_mode {
+            AlphaMode::Opaque | AlphaMode::Blend if self.impostor.is_some() => AlphaMode::Mask(0.5),
+            mode => mode,
+        }
+    }
+
     /// Whether its draws write a pixel depth offset (#382): asked for, with parallax among its
     /// `active` features (a depth map to march), on a material that writes depth (not blended).
     pub(crate) fn writes_depth_offset(&self, active: crate::features::FeatureSet) -> bool {

@@ -12,16 +12,11 @@
 use super::{
     HDR_FORMAT, MainTargets, Renderer, Viewport,
     pipelines::{
-        FACE_VARIANTS, LIT_SLOTS, Masked, lit_pipeline_index, shadow_pipeline_index, tonemap_index,
+        DEPTH_PHASES, DrawVariant, FACE_VARIANTS, LIT_SLOTS, MaterialVariant, tonemap_index,
     },
-    ssao::prepass_index,
     viewport::Phase,
 };
-use crate::{
-    material::{AlphaMode, StandardMaterial},
-    mesh_pool::VertexKind,
-    world::World,
-};
+use crate::{material::StandardMaterial, mesh_pool::VertexKind, world::World};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -138,27 +133,24 @@ impl Warmup {
     /// own, so the variants this adds cover every combination of them. Water materials are
     /// [`Warmup::water`].
     #[must_use]
-    pub fn material(mut self, material: &StandardMaterial) -> Self {
-        self.double_sided |= material.double_sided;
-        self.wind |= material.wind.is_some();
-        self.depth_offset |= material.writes_depth_offset(
+    pub fn material(self, material: &StandardMaterial) -> Self {
+        self.material_variant(MaterialVariant::of(
+            material,
             material
                 .features()
                 .map_or_else(|_| Default::default(), |r| r.active),
-        );
-        match material.alpha_mode {
-            // An impostor always cuts out (#388).
-            AlphaMode::Opaque | AlphaMode::Blend if material.impostor.is_some() => {
-                self.masked = true
-            }
-            AlphaMode::Opaque => {}
-            AlphaMode::Mask(_) => self.masked = true,
-            AlphaMode::Blend => self.blended = true,
-            AlphaMode::AlphaToCoverage => {
-                self.masked = true;
-                self.alpha_to_coverage = true;
-            }
-        }
+        ))
+    }
+
+    /// Adds the variants a material of `variant` draws with.
+    #[must_use]
+    pub(super) fn material_variant(mut self, variant: MaterialVariant) -> Self {
+        self.double_sided |= variant.double_sided;
+        self.wind |= variant.wind;
+        self.depth_offset |= variant.depth_offset;
+        self.masked |= variant.phase == Phase::Mask;
+        self.blended |= variant.phase == Phase::Blend;
+        self.alpha_to_coverage |= variant.coverage;
         self
     }
 
@@ -168,6 +160,120 @@ impl Warmup {
     pub fn materials<'a>(self, materials: impl IntoIterator<Item = &'a StandardMaterial>) -> Self {
         materials.into_iter().fold(self, Self::material)
     }
+
+    /// The vertex kinds it names.
+    fn kinds(&self) -> impl Iterator<Item = VertexKind> + '_ {
+        VertexKind::ALL.into_iter().filter(|k| {
+            if *k == VertexKind::Compact {
+                return self.compact;
+            }
+            (self.skinned || !k.skinned())
+                && (self.uv1 || !k.uv1())
+                && (self.surface_mask_1 || !k.mask1())
+        })
+    }
+
+    /// The face variants it names.
+    fn faces(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..FACE_VARIANTS)
+            .filter(|f| (self.mirrored || f & 1 == 0) && (self.double_sided || f & 2 == 0))
+    }
+
+    /// The material variants it names, crossed with each other: opaque always, masked,
+    /// alpha-to-coverage and blended draws as flagged, each with and without a pixel depth
+    /// offset (#382, never blended) and wind (#273).
+    fn material_variants(&self) -> Vec<MaterialVariant> {
+        let mut list = Vec::new();
+        for depth_offset in [false, self.depth_offset] {
+            for wind in [false, self.wind] {
+                let opaque = MaterialVariant {
+                    phase: Phase::Opaque,
+                    coverage: false,
+                    depth_offset,
+                    wind,
+                    double_sided: false,
+                };
+                list.push(opaque);
+                let mask = MaterialVariant {
+                    phase: Phase::Mask,
+                    ..opaque
+                };
+                if self.masked {
+                    list.push(mask);
+                }
+                if self.alpha_to_coverage {
+                    list.push(MaterialVariant {
+                        coverage: true,
+                        ..mask
+                    });
+                }
+                if self.blended && !depth_offset {
+                    list.push(MaterialVariant {
+                        phase: Phase::Blend,
+                        ..opaque
+                    });
+                }
+            }
+        }
+        list
+    }
+
+    /// The draw variants it names (#400): its vertex kinds, faces and material variants
+    /// crossed, each once. `Renderer::warm_up` compiles each one's pipelines in every pass that
+    /// draws it, through the [`DrawVariant`] methods `encode` picks them with.
+    pub(super) fn draw_variants(&self) -> Vec<DrawVariant> {
+        let materials = self.material_variants();
+        let mut seen = std::collections::HashSet::new();
+        let mut list = Vec::new();
+        for vertex in self.kinds() {
+            for face in self.faces() {
+                for &m in &materials {
+                    let v = DrawVariant::new(vertex, face, m.phase, m);
+                    if seen.insert(v) {
+                        list.push(v);
+                    }
+                }
+            }
+        }
+        list
+    }
+
+    /// The scene draws' pipelines it names, by pass, with the ambient occlusion `prepass` and
+    /// the water `reflections` where the viewport draws them: each draw variant through the
+    /// passes that draw it, indexed as `encode` indexes them. A pipeline may be named twice.
+    pub(super) fn draw_pipelines(
+        &self,
+        prepass: bool,
+        reflections: bool,
+    ) -> Vec<(DrawPass, usize)> {
+        let mut list = Vec::new();
+        for v in self.draw_variants() {
+            list.extend(v.main().map(|i| (DrawPass::Main, i)));
+            for local in [false, self.local_shadows] {
+                list.push((DrawPass::Shadow, v.shadow(local)));
+            }
+            if DEPTH_PHASES.contains(&v.phase) {
+                if prepass {
+                    list.push((DrawPass::Prepass, v.prepass()));
+                }
+                if reflections {
+                    list.push((DrawPass::Reflection, v.reflected()));
+                }
+            }
+        }
+        list
+    }
+}
+
+/// The passes that draw the scene's meshes, each with its own family of draw pipelines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum DrawPass {
+    Main,
+    Shadow,
+    /// The ambient occlusion's depth and normal prepass (#232).
+    Prepass,
+    /// The water reflections' mirrored views (#228).
+    Reflection,
 }
 
 /// What a [`LazyPipelines`] family compiles, and over which layouts.
@@ -901,121 +1007,24 @@ impl Renderer {
     ) -> Vec<(&'r LazyPipelines, usize)> {
         let mut variants = Vec::new();
         let mut warm = |set: &'r LazyPipelines, index: usize| variants.push((set, index));
-        let kinds: Vec<VertexKind> = VertexKind::ALL
-            .into_iter()
-            .filter(|k| {
-                if *k == VertexKind::Compact {
-                    return warmup.compact;
-                }
-                (warmup.skinned || !k.skinned())
-                    && (warmup.uv1 || !k.uv1())
-                    && (warmup.surface_mask_1 || !k.mask1())
-            })
-            .collect();
-        let faces: Vec<usize> = (0..FACE_VARIANTS)
-            .filter(|f| (warmup.mirrored || f & 1 == 0) && (warmup.double_sided || f & 2 == 0))
-            .collect();
-        let mut phases = vec![Phase::Opaque];
-        if warmup.masked {
-            phases.push(Phase::Mask);
-        }
-        if warmup.blended {
-            phases.push(Phase::Blend);
-        }
         let set = self.main_set(viewport);
         let (lit, water) = (&set.lit, &set.water);
-        let cutout = warmup.masked || warmup.blended || warmup.wind;
-        for &vertex in &kinds {
-            for &face in &faces {
-                // Masked draws into the depth, then shaded over it (#327).
-                for &phase in &phases {
-                    for part in [Masked::Depth, Masked::Shade] {
-                        warm(
-                            lit,
-                            lit_pipeline_index(vertex, face, phase, false, part, false),
-                        );
-                    }
-                }
-                if warmup.alpha_to_coverage {
-                    for part in [Masked::Depth, Masked::Shade] {
-                        warm(
-                            lit,
-                            lit_pipeline_index(vertex, face, Phase::Mask, true, part, false),
-                        );
-                    }
-                }
-                // A pixel depth offset's (#382): opaque, masked and alpha-to-coverage.
-                let offsets: &[bool] = if warmup.depth_offset {
-                    &[false, true]
-                } else {
-                    &[false]
-                };
-                if warmup.depth_offset {
-                    for &phase in phases.iter().filter(|p| **p != Phase::Blend) {
-                        warm(
-                            lit,
-                            lit_pipeline_index(vertex, face, phase, false, Masked::Shade, true),
-                        );
-                    }
-                    if warmup.alpha_to_coverage {
-                        warm(
-                            lit,
-                            lit_pipeline_index(
-                                vertex,
-                                face,
-                                Phase::Mask,
-                                true,
-                                Masked::Shade,
-                                true,
-                            ),
-                        );
-                    }
-                }
-                for local in [false, warmup.local_shadows] {
-                    for masked in [false, cutout] {
-                        warm(
-                            &self.shadow_pipelines,
-                            shadow_pipeline_index(vertex, local, face, masked),
-                        );
-                    }
-                }
-                if viewport
-                    .ssao
-                    .as_ref()
-                    .is_some_and(|s| !s.reads_main_depth())
-                {
-                    for masked in [false, warmup.masked] {
-                        for &offset in offsets {
-                            warm(
-                                &self.ssao_pipelines().prepass,
-                                prepass_index(vertex, face, masked, offset),
-                            );
-                        }
-                    }
-                }
-                if warmup.water && viewport.reflections.is_some() {
-                    // The mirrored views draw the opaque and masked phases with the winding
-                    // flipped (`Renderer::encode`).
-                    for &phase in phases.iter().filter(|p| **p != Phase::Blend) {
-                        for &offset in offsets {
-                            warm(
-                                &self.reflection_pipelines().lit,
-                                lit_pipeline_index(
-                                    vertex,
-                                    face ^ 1,
-                                    phase,
-                                    false,
-                                    Masked::Whole,
-                                    offset,
-                                ),
-                            );
-                        }
-                    }
-                }
-            }
+        let prepass = viewport
+            .ssao
+            .as_ref()
+            .is_some_and(|s| !s.reads_main_depth());
+        let reflections = warmup.water && viewport.reflections.is_some();
+        for (pass, i) in warmup.draw_pipelines(prepass, reflections) {
+            let set = match pass {
+                DrawPass::Main => lit,
+                DrawPass::Shadow => &self.shadow_pipelines,
+                DrawPass::Prepass => &self.ssao_pipelines().prepass,
+                DrawPass::Reflection => &self.reflection_pipelines().lit,
+            };
+            warm(set, i);
         }
         if warmup.water {
-            for &face in &faces {
+            for face in warmup.faces() {
                 warm(water, face);
             }
         }

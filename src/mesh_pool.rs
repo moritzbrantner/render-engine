@@ -21,7 +21,7 @@ pub(crate) struct Placement {
 }
 
 /// The vertex streams a slab holds (#221, #165, #337, #549).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum VertexKind {
     /// Positions, normals and the surface stream.
     Plain,

@@ -4,10 +4,12 @@ use super::{
     DEPTH_FORMAT, HDR_FORMAT, MainTargets, Renderer,
     msaa::PerTargets,
     textures::{load_lut, upload_cube},
-    viewport::{OverlayInstance, Phase},
+    viewport::{Draw, OverlayInstance, Phase},
     warm_up::{Family, LazyPipelines},
 };
 use crate::{
+    features::FeatureSet,
+    material::{AlphaMode, StandardMaterial},
     mesh_pool::VertexKind,
     particle_pass::ParticlePipelines,
     particle_sim::SimPipelines,
@@ -15,6 +17,7 @@ use crate::{
     sky::SkyPipelines,
     world::streams,
 };
+use std::ops::Range;
 use wgpu::util::DeviceExt;
 
 const TONY_MC_MAPFACE_LUT: &[u8] = include_bytes!("../luts/tony_mc_mapface.ktx2");
@@ -92,6 +95,159 @@ pub(super) fn lit_pipeline_index(
         _ => 2,
     };
     (vertex as usize * FACE_VARIANTS + face) * LIT_SLOTS + slot
+}
+
+/// What a material decides of its draws' pipeline variants (#400): one reading of its alpha
+/// mode, impostor, wind and pixel depth offset, for `prepare` (a draw's phase), `encode` (a
+/// draw's [`DrawVariant`]) and `Warmup::material` (the variants to compile ahead).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MaterialVariant {
+    /// Its draws' phase: opaque, masked or blended (water is the world's to decide, and an
+    /// opaque instance that fades draws masked, #277).
+    pub(super) phase: Phase,
+    /// Alpha-to-coverage (#276).
+    pub(super) coverage: bool,
+    /// Writes a pixel depth offset (#382).
+    pub(super) depth_offset: bool,
+    /// Moves in the wind (#273): its opaque shadow casters read the material.
+    pub(super) wind: bool,
+    pub(super) double_sided: bool,
+}
+
+impl MaterialVariant {
+    /// `material`'s, with `active` its resolved features (#399).
+    pub(super) fn of(material: &StandardMaterial, active: FeatureSet) -> Self {
+        let alpha_mode = material.drawn_alpha_mode();
+        Self {
+            phase: match alpha_mode {
+                AlphaMode::Opaque => Phase::Opaque,
+                AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage => Phase::Mask,
+                AlphaMode::Blend => Phase::Blend,
+            },
+            coverage: alpha_mode == AlphaMode::AlphaToCoverage,
+            depth_offset: material.writes_depth_offset(active),
+            wind: material.wind.is_some(),
+            double_sided: material.double_sided,
+        }
+    }
+
+    /// A world material's, its features resolved when it was added or set.
+    pub(super) fn of_world(material: &crate::world::GpuMaterial) -> Self {
+        Self::of(&material.material, material.features)
+    }
+
+    /// The phase of an instance's draw with it: a `water` material's own, and the masked one for
+    /// an opaque instance that `fades` (#277: the masked pipelines dither, so the opaque ones keep
+    /// their early depth test).
+    pub(super) fn draw_phase(self, water: bool, fades: bool) -> Phase {
+        match self.phase {
+            _ if water => Phase::Water,
+            Phase::Opaque if fades => Phase::Mask,
+            phase => phase,
+        }
+    }
+}
+
+/// The phases the shadow passes draw.
+pub(super) const SHADOW_PHASES: Range<Phase> = Phase::Opaque..Phase::End;
+/// The phases the ambient occlusion prepass (#232) and the water reflections (#228) draw.
+pub(super) const DEPTH_PHASES: Range<Phase> = Phase::Opaque..Phase::Water;
+
+/// Everything that selects a draw's pipeline in each pass that draws it (#400): `encode` reads
+/// it from the draw and its material, [`Warmup`](super::Warmup) enumerates the ones it names,
+/// and both map it to the same pipelines through these methods.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct DrawVariant {
+    pub(super) vertex: VertexKind,
+    pub(super) face: usize,
+    pub(super) phase: Phase,
+    /// A masked draw of an alpha-to-coverage material (#276).
+    pub(super) coverage: bool,
+    /// Writes a pixel depth offset (#382).
+    pub(super) depth_offset: bool,
+    /// Its shadow caster reads the material and surface streams: masked and blended cut-outs,
+    /// and casters in the wind (#273). Others take the opaque path (#174).
+    pub(super) shadow_reads_material: bool,
+}
+
+impl DrawVariant {
+    pub(super) fn of(d: &Draw, material: MaterialVariant) -> Self {
+        Self::new(d.vertex, d.face, d.phase, material)
+    }
+
+    /// A draw of `vertex` kind, `face` variant and `phase` with `material`.
+    pub(super) fn new(
+        vertex: VertexKind,
+        face: usize,
+        phase: Phase,
+        material: MaterialVariant,
+    ) -> Self {
+        Self {
+            vertex,
+            face,
+            phase,
+            coverage: phase == Phase::Mask && material.coverage,
+            depth_offset: material.depth_offset,
+            shadow_reads_material: phase != Phase::Opaque || material.wind,
+        }
+    }
+
+    /// Whether the main pass draws it into the masked depth part first (#327): masked draws
+    /// without a pixel depth offset, which cut out and shade at once (#382).
+    pub(super) fn depth_part(self) -> bool {
+        self.phase == Phase::Mask && !self.depth_offset
+    }
+
+    /// Its main-pass pipeline for `masked`'s part.
+    pub(super) fn lit(self, masked: Masked) -> usize {
+        lit_pipeline_index(
+            self.vertex,
+            self.face,
+            self.phase,
+            self.coverage,
+            masked,
+            self.depth_offset,
+        )
+    }
+
+    /// The main-pass pipelines it draws with: the depth and shading parts of a masked draw,
+    /// the shading part of an opaque one and a blended one whole.
+    pub(super) fn main(self) -> impl Iterator<Item = usize> {
+        let parts: &[Masked] = match self.phase {
+            Phase::Blend => &[Masked::Whole],
+            _ if self.depth_part() => &[Masked::Depth, Masked::Shade],
+            _ => &[Masked::Shade],
+        };
+        parts.iter().map(move |&part| self.lit(part))
+    }
+
+    /// Its pipeline in a water reflection's mirrored view (#228): single-sampled, so
+    /// alpha-to-coverage cuts out like a mask, cut out and shaded at once, the winding flipped.
+    pub(super) fn reflected(self) -> usize {
+        lit_pipeline_index(
+            self.vertex,
+            self.face ^ 1,
+            self.phase,
+            false,
+            Masked::Whole,
+            self.depth_offset,
+        )
+    }
+
+    /// Its shadow caster's pipeline, into a local light's map with `local`.
+    pub(super) fn shadow(self, local: bool) -> usize {
+        shadow_pipeline_index(self.vertex, local, self.face, self.shadow_reads_material)
+    }
+
+    /// Its ambient occlusion prepass pipeline (#232).
+    pub(super) fn prepass(self) -> usize {
+        super::ssao::prepass_index(
+            self.vertex,
+            self.face,
+            self.phase == Phase::Mask,
+            self.depth_offset,
+        )
+    }
 }
 
 pub(super) fn primitive(face: usize) -> wgpu::PrimitiveState {

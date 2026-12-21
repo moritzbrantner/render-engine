@@ -2646,9 +2646,10 @@ impl World {
         // An impostor (#388): lit materials only, always cut out (at 0.5 unless masked or
         // alpha-to-coverage), its normal map in the mesh's frame.
         let impostor = m.impostor.filter(|_| water.is_none());
-        let alpha_mode = match m.alpha_mode {
-            AlphaMode::Opaque | AlphaMode::Blend if impostor.is_some() => AlphaMode::Mask(0.5),
-            mode => mode,
+        let alpha_mode = if impostor.is_some() {
+            m.drawn_alpha_mode()
+        } else {
+            m.alpha_mode
         };
         if impostor.is_some() {
             f |= flags::IMPOSTOR;
