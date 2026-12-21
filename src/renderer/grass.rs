@@ -1367,7 +1367,8 @@ mod tests {
         let frame = GrassFrame::new(gpu.renderer().device(), &view);
         // Nine far blades and a near list aligned to eight blades. The live draw arguments
         // and the template copied over them each occupy twelve words.
-        let blades = (9 + 16) * BLADE_BYTES;
+        // Drawn and as placed, and each placed slot's run (#413).
+        let blades = 2 * (9 + 16) * BLADE_BYTES + (9 + 16) * 4;
         let arguments = 2 * size_of_val(&DRAW_RESET) as u64;
         let thinning = THIN_HEADER + u64::from(2 * THIN_BINS) * 4 + 12;
         assert_eq!(
@@ -1378,6 +1379,7 @@ mod tests {
                 + frame.frame_buffer.size()
                 + frame.view_buffer.size()
                 + frame.jobs.buffer.size()
+                + frame.runs.buffer.size()
         );
     }
 }
