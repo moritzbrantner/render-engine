@@ -137,7 +137,11 @@ jq -n \
       tar_sha256: $pin,
       descriptor_sha256: $descriptor,
       generator: $descriptor_json[0].generator,
-      materials: [$descriptor_json[0].materials[] | {key, material, family, label, metres_per_tile: .metresPerTile, preset_sha256: .presetSha256}],
+      # The materials the bench draws (examples/material_bench/scene.rs MATERIALS), not every
+      # material the kit ships: the ones some run measured a swatch of.
+      materials: ([$runs[].results[] | select(.workload == "swatch") | .material] as $measured
+        | [$descriptor_json[0].materials[] | select(.key as $k | $measured | index($k))
+          | {key, material, family, label, metres_per_tile: .metresPerTile, preset_sha256: .presetSha256}]),
       variants: [$descriptor_json[0].variants[] | {variant, size, normal_size: .normalSize}]
     },
     protocol: ($meta.protocol + {frames: $frames}),
