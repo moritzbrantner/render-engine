@@ -2998,6 +2998,32 @@ difference to the full detail 11.4 for the plane alone and 0.78 with its map (8.
 1.4 × 1 × 0.7 scale); three-lighting 8.2 and 0.64. The bakes themselves are asset-tooling#1024
 (kit LOD chains) and worldgen#158 (terrain).
 
+### Layered surfaces over an object-space normal map (#609)
+
+Textured ground (`StandardMaterial::layered`, #393) keeps an object-space map: one material per
+terrain chunk, the shared `LayerLibrary` plus the chunk's own baked map.
+
+```rust
+let chunk = world.add_material(&StandardMaterial {
+    layered: Some(ground_layers),              // shared: grass, litter, gravel, rock
+    normal_map_texture: Some(chunk_normals),   // this chunk's bake
+    normal_map_space: NormalMapSpace::Object,
+    normal_map_channel: UvChannel::Uv0,        // or Uv1
+    ..StandardMaterial::default()
+});
+```
+
+The map's normal, through the instance's normal matrix, replaces the vertex normal as the base
+everything layered builds on: the layers' triplanar weights, their slope and aspect cover terms,
+their world-mapped normal maps, the detail normal's projections, the back-face facing, the lit
+pass, the SSAO prepass and reflections. A flat map draws as no map. A tangent-space map still
+falls back under layers (feature `normalMap`; the object-space one is `objectNormalMap`).
+three-lighting: `new LitMaterial({ layered, normalMapTexture, normalMapSpace: 'object' })`.
+
+`tests/normal_map_space.rs` checks it with rock under grass on slopes over the egg crate above:
+mean 8-bit difference to the layered full detail 4.4 for the plane alone and 0.42 with its map, on
+either UV set; three-lighting 4.8 and 0.59.
+
 ## Masked depth prepass (#327)
 
 Cut-outs write their depth only after their fragment shader ran, so drawn by material and mesh
@@ -3481,7 +3507,8 @@ three-lighting's `resolveFeatures` makes the same decisions and `LitMaterial.fea
 | `impostor` | | always cut out (`cutOut` active) |
 | `layered` | `impostor` | layered falls back: the atlas takes its slots |
 | `cardFade` | `impostor` | card fade falls back: the card always faces the camera |
-| `normalMap`, `occlusionMap`, `wear`, `sampling`, `parallax` | `layered` | each falls back: the layers replace them |
+| `normalMap` (tangent space), `occlusionMap`, `wear`, `sampling`, `parallax` | `layered` | each falls back: the layers replace them |
+| `objectNormalMap` (`NormalMapSpace::Object`, an impostor's) | `layered` | composes: the layers build on it ([#609](#layered-surfaces-over-an-object-space-normal-map-609)) |
 | `detailNormal`, `moss`, `wetness`, `foliageVolume`, `bakedOcclusion` | `unlit` | each falls back: nothing is shaded |
 | `cardFade` | not `cutOut` | falls back |
 | `bakedOcclusion` | no active `occlusionMap` | falls back |

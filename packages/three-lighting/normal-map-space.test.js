@@ -1,7 +1,9 @@
 // Object-space normal maps (render-engine `NormalMapSpace::Object`, #329), as render-engine's
 // tests/normal_map_space.rs checks: in headless Chromium (SwiftShader) a map of the flat normal
 // draws as no map, the map's normals turn with their mesh, and a flat two-triangle plane with a
-// map baked from finely bumped ground shades like the bumped ground, under a non-uniform scale too.
+// map baked from finely bumped ground shades like the bumped ground, under a non-uniform scale too;
+// and under a layered surface (#609) the map is the base its layers build on: flat it draws as
+// none, baked it brings the coarse plane close to the bumped ground with the layers on.
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
@@ -14,6 +16,13 @@ test('normalMapSpace is checked and defines only with a normal map', () => {
   const map = { isTexture: true };
   expect(new LitMaterial({ normalMapTexture: map, normalMapSpace: 'object' }).defines.LIT_OBJECT_NORMAL_MAP).toBe('');
   expect(new LitMaterial({ normalMapTexture: map }).defines.LIT_OBJECT_NORMAL_MAP).toBeUndefined();
+  // Under a layered surface (#609) an object-space map stays, on its UV set; a tangent-space one falls back.
+  const layered = { library: { colors: { isTexture: true } }, base: { color: 0, metresPerTile: 1 } };
+  const under = new LitMaterial({ layered, normalMapTexture: map, normalMapSpace: 'object', normalMapChannel: 'uv1' });
+  expect(under.defines.LIT_OBJECT_NORMAL_MAP).toBe('');
+  expect(under.defines.LIT_NORMAL_MAP_UV1).toBe('');
+  expect(under.uvChannels.normalMapTexture).toBe('uv1');
+  expect(new LitMaterial({ layered, normalMapTexture: map }).defines.LIT_NORMAL_MAP).toBeUndefined();
 });
 
 const root = resolve(import.meta.dir, '../..');
@@ -24,7 +33,7 @@ const page = String.raw`<!doctype html>
 </script>
 <script type="module">
   import * as THREE from 'three';
-  import { Lighting, LitMaterial, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
+  import { Lighting, LitMaterial, layerArray, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
 
   const luts = await loadToneMappingLuts();
   window.run = () => {
@@ -121,7 +130,46 @@ const page = String.raw`<!doctype html>
         withMap: mean(reference, frame(plane, grey(baked), { scale })),
       };
     });
-    return { flat, ridges, turned, lod, error: renderer.getContext().getError() };
+    // Under a layered surface (#609): rock with a tilted normal map, grass over it where the
+    // base normal faces up, world-mapped; the object-space map is the base they build on.
+    const layerTexture = (rgb, srgb) => {
+      const t = new THREE.DataTexture(new Uint8Array(Array.from({ length: 16 }, () => [...rgb, 255]).flat()), 4, 4);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.magFilter = t.minFilter = THREE.LinearFilter;
+      t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      t.needsUpdate = true;
+      return t;
+    };
+    const tilt = Math.hypot(0.5, 1);
+    const library = {
+      colors: layerArray([layerTexture([150, 140, 125], true), layerTexture([70, 110, 40], true)]),
+      normals: layerArray([layerTexture([Math.round((0.5 / tilt / 2 + 0.5) * 255), 128, Math.round((1 / tilt / 2 + 0.5) * 255)], false)]),
+    };
+    const layered = (normalMapTexture = null, normalMapChannel = 'uv0') =>
+      new LitMaterial({
+        perceptualRoughness: 0.6,
+        normalMapTexture,
+        normalMapSpace: 'object',
+        normalMapChannel,
+        layered: {
+          library,
+          base: { color: 0, normal: 0, metresPerTile: 0.5 },
+          overlays: [{ layer: { color: 1, metresPerTile: 0.5 }, cover: { slope: { facing: 0.93, softness: 0.04 } } }],
+          masks: 'texture',
+          projection: 'world',
+        },
+      });
+    const both = ground();
+    both.setAttribute('uv1', both.attributes.uv.clone());
+    const layeredPlain = frame(both, layered());
+    const layeredReference = frame(bumped(), layered());
+    const layers = {
+      flat: ['uv0', 'uv1'].map((channel) => mean(layeredPlain, frame(both, layered(normalMap(8, () => [0, 1, 0]), channel)))),
+      shows: mean(layeredReference, frame(bumped(), grey())),
+      alone: mean(layeredReference, layeredPlain),
+      withMap: ['uv0', 'uv1'].map((channel) => mean(layeredReference, frame(both, layered(baked, channel)))),
+    };
+    return { flat, ridges, turned, lod, layers, error: renderer.getContext().getError() };
   };
   window.ready = true;
 </script>`;
@@ -168,4 +216,8 @@ test.skipIf(!browser)('object-space maps draw flat as none, turn with their mesh
   expect(r.ridges).toBeGreaterThan(4);
   expect(r.turned).toBeLessThan(0.1 * r.ridges);
   for (const { alone, withMap } of r.lod) expect(withMap).toBeLessThan(0.2 * alone);
+  // Under a layered surface (#609), on either UV set.
+  for (const flat of r.layers.flat) expect(flat).toBeLessThan(0.5);
+  expect(r.layers.shows).toBeGreaterThan(4);
+  for (const withMap of r.layers.withMap) expect(withMap).toBeLessThan(0.2 * r.layers.alone);
 }, 180_000);

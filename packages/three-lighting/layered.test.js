@@ -638,7 +638,7 @@ test.skipIf(!browser)('GLSL layered texture reads follow retained layers and axe
             ${shading}
             void main() {
               vNormal = vec3[3](vec3(1,.01,.02),vec3(1,1,.01),vec3(1))[int(gl_FragCoord.y)];
-              vWorld = vec3(gl_FragCoord.xy,0.3); colorsRead = 0; normalsRead = 0;
+              vWorld = vec3(gl_FragCoord.xy,0.3); colorsRead = 0; normalsRead = 0; litLayeredNormal = layeredBaseNormal();
               MaterialSample m = layeredSample();
               result = vec4(float(colorsRead)/255.0,float(normalsRead)/255.0,m.baseColor.r,m.Nt.z);
             }`,

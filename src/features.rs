@@ -21,8 +21,13 @@ pub enum Feature {
     Unlit,
     /// Cut out: `AlphaMode::Mask` or `AlphaMode::AlphaToCoverage` (and every impostor).
     CutOut,
-    /// A normal map (`normal_map_texture`).
+    /// A tangent-space normal map (`normal_map_texture` in
+    /// [`NormalMapSpace::Tangent`](crate::material::NormalMapSpace::Tangent)).
     NormalMap,
+    /// An object-space normal map (`normal_map_texture` in
+    /// [`NormalMapSpace::Object`](crate::material::NormalMapSpace::Object), #329): the mesh's own
+    /// normal, which a layered surface's layers build on (#609).
+    ObjectNormalMap,
     /// An occlusion map (`occlusion_texture`).
     OcclusionMap,
     /// A layered surface (`layered`, #393).
@@ -57,10 +62,11 @@ pub enum Feature {
 
 impl Feature {
     /// Every feature, in declaration order.
-    pub const ALL: [Feature; 17] = [
+    pub const ALL: [Feature; 18] = [
         Feature::Unlit,
         Feature::CutOut,
         Feature::NormalMap,
+        Feature::ObjectNormalMap,
         Feature::OcclusionMap,
         Feature::Layered,
         Feature::LayeredAttributeMasks,
@@ -83,6 +89,7 @@ impl Feature {
             Feature::Unlit => "unlit",
             Feature::CutOut => "cutOut",
             Feature::NormalMap => "normalMap",
+            Feature::ObjectNormalMap => "objectNormalMap",
             Feature::OcclusionMap => "occlusionMap",
             Feature::Layered => "layered",
             Feature::LayeredAttributeMasks => "layeredAttributeMasks",
@@ -219,7 +226,8 @@ pub const IMPLIES: [(Feature, Feature); 1] = [(Feature::Impostor, Feature::CutOu
 
 /// The first falls back while the second is active: an impostor's atlas takes the texture slots
 /// a layered surface would; its card always faces the camera (no card fade); a layered surface
-/// reads its layers in place of the material's own maps, wear, sampling and parallax; an unlit
+/// reads its layers in place of the material's own maps, wear, sampling and parallax, but builds
+/// them on an object-space normal map (#609), the mesh's own normal; an unlit
 /// material is not shaded, so nothing that changes its shading normal or light applies.
 pub const CONFLICTS: [(Feature, Feature); 12] = [
     (Feature::Layered, Feature::Impostor),

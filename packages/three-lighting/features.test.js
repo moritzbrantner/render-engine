@@ -36,6 +36,7 @@ const parameters = (requested) => {
   if (has('unlit')) p.unlit = true;
   if (has('cutOut')) p.alphaMode = 'mask';
   if (has('normalMap')) p.normalMapTexture = map;
+  if (has('objectNormalMap')) Object.assign(p, { normalMapTexture: map, normalMapSpace: 'object' });
   if (has('occlusionMap')) p.occlusionTexture = map;
   if (has('layered')) p.layered = { library: { colors: texture('colors') }, base: { color: 0, metresPerTile: 1 }, masks: has('layeredAttributeMasks') ? 'attribute' : 'texture' };
   if (has('impostor')) p.impostor = { layout: 'hemi-octahedral', frames: 8, center: [0, 0, 0], radius: 1 };
@@ -57,7 +58,8 @@ const draws = (m, feature) =>
   ({
     unlit: m.unlit,
     cutOut: m.defines.LIT_ALPHA_MASK !== undefined,
-    normalMap: m.defines.LIT_NORMAL_MAP !== undefined,
+    normalMap: m.defines.LIT_NORMAL_MAP !== undefined && m.defines.LIT_OBJECT_NORMAL_MAP === undefined,
+    objectNormalMap: m.defines.LIT_NORMAL_MAP !== undefined && m.defines.LIT_OBJECT_NORMAL_MAP !== undefined,
     occlusionMap: m.defines.LIT_OCCLUSION_TEXTURE !== undefined,
     layered: m.layered !== null && m.defines.LIT_LAYERED !== undefined,
     layeredAttributeMasks: m.layered !== null && (m.layered.masks ?? 'attribute') === 'attribute' && m.defines.LIT_LAYERED_MASK_WHITE === undefined,

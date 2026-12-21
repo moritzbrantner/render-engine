@@ -1809,9 +1809,11 @@ fn sampling_uv1_maps(maps: ptr<function, SampledMaps>, uv1: vec2<f32>) {
 }
 
 // Whether a sampled material's normal is world-mapped (#263): a world mapping's normal map, unless
-// it is on TEXCOORD_1 (#337).
+// it is on TEXCOORD_1 (#337). A layered surface's always is: an object-space map on TEXCOORD_1
+// under it is its base (#609, `layered_object_base`), not its normal.
 fn world_mapped_normal(m: MaterialSample) -> bool {
-    return m.world_mapped && (material.uv_channels & MATERIAL_NORMAL_MAP) == 0u;
+    return m.world_mapped
+        && ((material.uv_channels & MATERIAL_NORMAL_MAP) == 0u || (material.flags & MATERIAL_LAYERED) != 0u);
 }
 
 // `sample_material` through the material's sampling.
@@ -2288,6 +2290,22 @@ fn layered_normal(in: VertexOut, is_front: bool) -> vec3<f32> {
     return normalize(m.Nw + m.Nt.z * facing.normal);
 }
 
+// A layered surface over an object-space normal map (#609, coarse terrain): the map's normal,
+// through the instance's normal matrix, replaces the vertex normal as the base its layers'
+// projections, cover terms and normal maps, its facing and its shading build on, as an
+// impostor's texel normal does (`impostor_fragment`). Every fragment stage reads its fragment
+// through it (`parallax_march`). Called in uniform control flow.
+fn layered_object_base(in: VertexOut) -> VertexOut {
+    var out = in;
+    let both = MATERIAL_LAYERED | MATERIAL_OBJECT_NORMAL_MAP;
+    if ((material.flags & both) == both) {
+        let uv = uv_of(MATERIAL_NORMAL_MAP, in.uv, in.uv1);
+        let Nt = textureSample(normal_map_texture, normal_map_sampler, uv).rgb * 2.0 - 1.0;
+        out.normal = normalize(instance_normal_matrix(in.instance) * Nt);
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------- wear (#215)
 
 // asset-tooling's Outpost kit wear masks (its docs/outpost-kit.md#wear-masks), aged as mmorpg's
@@ -2513,7 +2531,8 @@ struct Parallaxed {
 // `parallaxed`, with its shift: the depth the ray met the depth map at, in UV units of the marched
 // set, into metres through the set's scale on the surface (the screen-space gradients of the
 // position and the set: their areas' ratio, exact over a triangle), along the view ray.
-fn parallax_march(in: VertexOut) -> Parallaxed {
+fn parallax_march(vertex: VertexOut) -> Parallaxed {
+    let in = layered_object_base(vertex);
     var out = Parallaxed(in, vec3(0.0));
     if ((material.flags & MATERIAL_DEPTH_MAP) == 0u) {
         return out;

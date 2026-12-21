@@ -27,6 +27,18 @@
       }
     },
     {
+      "name": "layered over an object-space normal map (coarse terrain, #609)",
+      "requested": ["layered", "objectNormalMap", "detailNormal"],
+      "active": ["objectNormalMap", "layered", "detailNormal"],
+      "fallbacks": {}
+    },
+    {
+      "name": "a baked level's object-space map beside its occlusion map",
+      "requested": ["objectNormalMap", "occlusionMap", "bakedOcclusion"],
+      "active": ["objectNormalMap", "occlusionMap", "bakedOcclusion"],
+      "fallbacks": {}
+    },
+    {
       "name": "baked occlusion without the occlusion map a layered surface displaced",
       "requested": ["layered", "occlusionMap", "bakedOcclusion"],
       "active": ["layered"],
@@ -37,8 +49,8 @@
     },
     {
       "name": "an impostor's atlas displaces a layered surface",
-      "requested": ["impostor", "normalMap", "layered", "layeredAttributeMasks"],
-      "active": ["impostor", "cutOut", "normalMap"],
+      "requested": ["impostor", "objectNormalMap", "layered", "layeredAttributeMasks"],
+      "active": ["objectNormalMap", "impostor", "cutOut"],
       "fallbacks": {
         "layered": { "conflictsWith": "impostor" },
         "layeredAttributeMasks": { "requires": "layered" }
@@ -58,8 +70,8 @@
     },
     {
       "name": "an impostor with parallax and a detail normal",
-      "requested": ["impostor", "normalMap", "parallax", "detailNormal"],
-      "active": ["impostor", "cutOut", "normalMap", "parallax", "detailNormal"],
+      "requested": ["impostor", "objectNormalMap", "parallax", "detailNormal"],
+      "active": ["objectNormalMap", "impostor", "cutOut", "parallax", "detailNormal"],
       "fallbacks": {}
     },
     {

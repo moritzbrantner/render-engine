@@ -417,8 +417,12 @@ fn uv_channel_bits(m: &StandardMaterial, lit: bool, active: crate::features::Fea
     };
     if lit && active.contains(crate::features::Feature::Layered) {
         // A layered surface's (#393) slots hold its layers, which are projected: only the mask
-        // texture is read at a UV set.
-        return bit(m.surface_mask_texture, m.surface_mask_channel, 7);
+        // texture and an object-space normal map (#609) are read at a UV set.
+        let object_map = m
+            .normal_map_texture
+            .filter(|_| active.contains(crate::features::Feature::ObjectNormalMap));
+        return bit(object_map, m.normal_map_channel, 4)
+            | bit(m.surface_mask_texture, m.surface_mask_channel, 7);
     }
     bit(m.base_color_texture, m.base_color_channel, 0)
         | bit(m.emissive_texture, m.emissive_channel, 1)
@@ -2514,8 +2518,9 @@ impl World {
             None => &gpu!(self).white.bound,
         };
         // A layered surface (#393, #549): its library's arrays take the emissive's and the depth
-        // map's slots, a second mask texture the occlusion's; its detail normal and the surface
-        // mask keep theirs. Not on an impostor (#388), whose atlas needs them.
+        // map's slots, a second mask texture the occlusion's; its detail normal, the surface mask
+        // and an object-space normal map (#609) keep theirs. Not on an impostor (#388), whose
+        // atlas needs them.
         let layered = m
             .layered
             .as_ref()
@@ -2548,12 +2553,19 @@ impl World {
                 crate::layered::LayerMasks::Texture { second } => second,
                 crate::layered::LayerMasks::Attribute => None,
             };
+            // An object-space normal map (#609) keeps its slot: the base the layers build on.
+            let object_map = m
+                .normal_map_texture
+                .filter(|_| active.contains(F::ObjectNormalMap));
+            if object_map.is_some() {
+                f |= flags::NORMAL_MAP;
+            }
             [
                 &gpu!(self).white.bound,
                 colors,
                 &gpu!(self).white.bound,
                 gpu_texture(second_mask),
-                &gpu!(self).white.bound,
+                gpu_texture(object_map),
                 &gpu!(self).white.bound,
                 gpu_texture(detail.map(|d| d.texture)),
                 gpu_texture(m.surface_mask_texture),
