@@ -411,11 +411,11 @@ pub(crate) const ARRAY_SLOTS: [usize; 2] = [LAYER_COLOR_SLOT, LAYER_NORMAL_SLOT]
 /// The first five bits are the texture flags' own, bit 8 the depth map's (#362). Unbound slots, the
 /// wear mask and the detail normal (which tile with `TEXCOORD_0`) and a water material's (`lit`
 /// false) stay clear, so a material without a texture on `Uv1` is byte-identical.
-fn uv_channel_bits(m: &StandardMaterial, lit: bool) -> u32 {
+fn uv_channel_bits(m: &StandardMaterial, lit: bool, active: crate::features::FeatureSet) -> u32 {
     let bit = |texture: Option<TextureId>, channel: UvChannel, slot: u32| {
         u32::from(texture.is_some() && channel == UvChannel::Uv1) << slot
     };
-    if lit && m.layered.is_some() && m.impostor.is_none() {
+    if lit && active.contains(crate::features::Feature::Layered) {
         // A layered surface's (#393) slots hold its layers, which are projected: only the mask
         // texture is read at a UV set.
         return bit(m.surface_mask_texture, m.surface_mask_channel, 7);
@@ -435,6 +435,15 @@ fn uv_channel_bits(m: &StandardMaterial, lit: bool) -> u32 {
             7,
         )
         | bit(m.depth_map.filter(|_| lit), m.depth_map_channel, 8)
+}
+
+/// The features a lit material is drawn with (#399): resolved once per add or set.
+///
+/// # Panics
+///
+/// On conflicting features, naming them.
+fn lit_features(m: &StandardMaterial) -> crate::features::ResolvedFeatures {
+    m.features().unwrap_or_else(|conflict| panic!("{conflict}"))
 }
 
 /// `MaterialUniform::sampling_mode.x` (mirrored in `lit.wgsl`'s `SAMPLING_*`): the mapping in
@@ -726,6 +735,9 @@ struct GpuTexture {
 
 pub(crate) struct GpuMaterial {
     pub material: StandardMaterial,
+    /// The features it is drawn with, resolved when it was built or set (#399): draws read
+    /// these instead of deciding again.
+    pub features: crate::features::FeatureSet,
     /// A [`WaterMaterial`] (`World::add_water_material`): drawn in the water part of the main
     /// pass, never into shadow maps.
     pub water: bool,
@@ -1932,9 +1944,16 @@ impl World {
         );
     }
 
-    /// Adds a material; its textures must be in this world.
+    /// Adds a material; its textures must be in this world. Its features are resolved here, once
+    /// ([`StandardMaterial::features`], #399).
+    ///
+    /// # Panics
+    ///
+    /// On a material whose features conflict ([`crate::features::FeatureConflict`]).
     pub fn add_material(&mut self, material: &StandardMaterial) -> MaterialId {
         if let Some(m) = self.mirror.as_deref_mut() {
+            // three-lighting resolves them again; reject here as the GPU path does.
+            lit_features(material);
             return m.add_material(material, None);
         }
         let gpu = self.gpu_material(material, None);
@@ -1956,9 +1975,11 @@ impl World {
 
     /// Replaces a material in place; instances using it pick up the change next frame. With
     /// the same textures it only writes the material's uniform buffer, so per-frame tints
-    /// create no GPU objects; other texture choices build it again.
+    /// create no GPU objects; other texture choices build it again. Panics as
+    /// [`World::add_material`] does on conflicting features.
     pub fn set_material(&mut self, id: MaterialId, material: &StandardMaterial) {
         if let Some(m) = self.mirror.as_deref_mut() {
+            lit_features(material);
             m.set_material(id, material, None);
             return;
         }
@@ -1989,7 +2010,7 @@ impl World {
             self.grass.scatter.draw_revision += 1;
         }
         // A removed texture's old handle still names what this material binds through it.
-        let (uniform, textures) = self.material_uniform(material, water, &gpu.textures);
+        let (uniform, textures, active) = self.material_uniform(material, water, &gpu.textures);
         if gpu.water != water.is_some()
             || textures
                 .iter()
@@ -1997,7 +2018,7 @@ impl World {
                 .any(|(t, b)| t.serial() != b.serial())
         {
             let textures = textures.map(BoundTexture::clone);
-            let mut built = self.build_material(material, water, &uniform, textures);
+            let mut built = self.build_material(material, water, &uniform, textures, active);
             built.changed = self.touch_content();
             *self.materials.get_mut(id.0).expect("checked above") = built;
             return;
@@ -2010,6 +2031,7 @@ impl World {
         let changed = self.touch_content();
         let gpu = self.materials.get_mut(id.0).expect("checked above");
         gpu.material = *material;
+        gpu.features = active;
         gpu.changed = changed;
     }
 
@@ -2420,9 +2442,9 @@ impl World {
 
     /// Builds a new material from live texture handles.
     fn gpu_material(&mut self, m: &StandardMaterial, water: Option<&WaterMaterial>) -> GpuMaterial {
-        let (uniform, textures) = self.material_uniform(m, water, &[]);
+        let (uniform, textures, active) = self.material_uniform(m, water, &[]);
         let textures = textures.map(BoundTexture::clone);
-        self.build_material(m, water, &uniform, textures)
+        self.build_material(m, water, &uniform, textures, active)
     }
 
     /// Builds a material's buffer and bind group. Only replacing an existing resource can
@@ -2433,6 +2455,7 @@ impl World {
         water: Option<&WaterMaterial>,
         uniform: &MaterialUniform,
         textures: [BoundTexture; MATERIAL_TEXTURES],
+        features: crate::features::FeatureSet,
     ) -> GpuMaterial {
         self.work.material_builds += 1;
         self.work.upload_bytes += size_of::<MaterialUniform>() as u64;
@@ -2446,6 +2469,7 @@ impl World {
         let group = self.material_group(&uniform, &textures, water.is_some());
         GpuMaterial {
             material: *m,
+            features,
             water: water.is_some(),
             group,
             textures,
@@ -2456,17 +2480,29 @@ impl World {
 
     /// A material's uniform and the textures its bind group holds, in binding order. A handle
     /// resolves to the live texture it names, else to the texture `retained` (the material's
-    /// current bindings) holds through it: a removed texture the material keeps.
+    /// current bindings) holds through it: a removed texture the material keeps. With them the
+    /// features it is drawn with (#399): a lit material's resolved ones; a water material's as
+    /// asked, of which it reads its own few.
     ///
     /// # Panics
     ///
-    /// On a removed texture's handle that `retained` does not hold.
+    /// On a removed texture's handle that `retained` does not hold, and on a lit material's
+    /// conflicting features.
     fn material_uniform<'a>(
         &'a self,
         m: &StandardMaterial,
         water: Option<&WaterMaterial>,
         retained: &'a [BoundTexture],
-    ) -> (MaterialUniform, [&'a BoundTexture; MATERIAL_TEXTURES]) {
+    ) -> (
+        MaterialUniform,
+        [&'a BoundTexture; MATERIAL_TEXTURES],
+        crate::features::FeatureSet,
+    ) {
+        use crate::features::Feature as F;
+        let active = match water {
+            None => lit_features(m).active,
+            Some(_) => m.requested_features(),
+        };
         let mut f = 0;
         let gpu_texture = |texture: Option<TextureId>| match texture {
             Some(id) => self
@@ -2483,7 +2519,7 @@ impl World {
         let layered = m
             .layered
             .as_ref()
-            .filter(|_| water.is_none() && m.impostor.is_none());
+            .filter(|_| water.is_none() && active.contains(F::Layered));
         let textures = if let Some(l) = layered {
             f |= flags::LAYERED;
             let colors = gpu_texture(Some(l.library.colors));
@@ -2504,7 +2540,7 @@ impl World {
                     );
                 }
             }
-            let detail = m.detail_normal.filter(|d| d.strength > 0.0);
+            let detail = m.detail_normal.filter(|_| active.contains(F::DetailNormal));
             if detail.is_some() {
                 f |= flags::DETAIL_NORMAL;
             }
@@ -2543,7 +2579,7 @@ impl World {
                 // Lit materials only (#314): a water material's group holds the slots before these.
                 slot(
                     m.detail_normal
-                        .filter(|d| water.is_none() && d.strength > 0.0)
+                        .filter(|_| water.is_none() && active.contains(F::DetailNormal))
                         .map(|d| d.texture),
                     flags::DETAIL_NORMAL,
                 ),
@@ -2590,10 +2626,10 @@ impl World {
                 crate::wind::WindWeights::Attribute => flags::WIND_ATTRIBUTE,
             };
         }
-        // Baked occlusion (#373): lit materials with an occlusion map only.
+        // Baked occlusion (#373): shaded lit materials with an occlusion map only.
         if let Some(b) = m
             .baked_occlusion
-            .filter(|_| water.is_none() && !m.unlit && f & flags::OCCLUSION_TEXTURE != 0)
+            .filter(|_| water.is_none() && active.contains(F::BakedOcclusion))
         {
             if b.micro_shadowing {
                 f |= flags::MICRO_SHADOWING;
@@ -2647,25 +2683,26 @@ impl World {
                 )
             });
         let mask_texture = m.surface_mask_texture.is_some();
+        // Shaded lit materials only (#314, #399).
         let moss = m
             .moss
-            .filter(|s| water.is_none() && s.amount > 0.0 && !s.amount.is_nan());
+            .filter(|_| water.is_none() && active.contains(F::Moss));
         if moss.is_some() {
             f |= flags::MOSS;
         }
         let wetness = m
             .wetness
-            .filter(|w| water.is_none() && w.amount > 0.0 && !w.amount.is_nan());
+            .filter(|_| water.is_none() && active.contains(F::Wetness));
         if let Some(w) = wetness {
             f |= flags::WETNESS;
             if w.height.is_some() {
                 f |= flags::WET_HEIGHT;
             }
         }
-        // The edge-on card fade (#299): cut-out cards only.
+        // The edge-on card fade (#299): cut-out cards only, not impostors (#399).
         let card_fade = m
             .card_fade
-            .filter(|_| f & flags::ALPHA_MASK != 0 && water.is_none());
+            .filter(|_| water.is_none() && active.contains(F::CardFade));
         if card_fade.is_some() {
             f |= flags::CARD_FADE;
         }
@@ -2675,7 +2712,9 @@ impl World {
             f |= flags::OBJECT_NORMAL_MAP;
         }
         // The crown's volume (#342): lit materials only.
-        let volume = m.foliage_volume.filter(|_| water.is_none() && !m.unlit);
+        let volume = m
+            .foliage_volume
+            .filter(|_| water.is_none() && active.contains(F::FoliageVolume));
         if volume.is_some() {
             f |= flags::FOLIAGE_VOLUME;
         }
@@ -2688,7 +2727,7 @@ impl World {
             reflectance: m.reflectance,
             alpha_cutoff,
             flags: f,
-            uv_channels: uv_channel_bits(m, water.is_none()),
+            uv_channels: uv_channel_bits(m, water.is_none(), active),
             card_fade: card_fade.map_or([0.0; 2], |c| {
                 let start = c.start.clamp(0.0, 1.0);
                 [start, c.end.clamp(0.0, start)]
@@ -2854,7 +2893,7 @@ impl World {
             layered_hex: layered_uniform.hex,
             layered_seed: layered_uniform.seed,
         };
-        (uniform, textures)
+        (uniform, textures, active)
     }
 }
 

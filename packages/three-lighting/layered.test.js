@@ -4,8 +4,9 @@
 // them as `layered::uniform`, and in headless Chromium (SwiftShader) a layered plane draws the
 // colour the reference blends by vertex masks, mask textures, slope and aspect, with four layers
 // and with eight; its layers stick to the object in its frame and to the world in the world's;
-// their normal maps tilt the shading normal without UVs or tangents; and a hex-tiled layer
-// (#550) draws what a hex-sampled material draws, continuous across pieces in the world.
+// their normal maps tilt the shading normal without UVs or tangents, the third overlay's beside a
+// detail normal (#399); and a hex-tiled layer (#550) draws what a hex-sampled material draws,
+// continuous across pieces in the world.
 import { afterAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -354,6 +355,20 @@ const page = String.raw`<!doctype html>
     }
     // With a detail normal and moss on top.
     result.detail = mean(frame(plane([90, 200, 160, 120]), new LitMaterial({ layered: blend([0.25, 1]), detailNormal: { texture: tilted(0.3), uvScale: 4 }, moss: true })));
+    // The third overlay's normal map (towards the sun) and a detail normal (away) both shade
+    // (#399), as render-engine's gpu_third_overlay_normal_and_detail_normal_both_shade: overlays 1
+    // and 2 cover nothing, the third all.
+    const flatLayer = { color: 0, metresPerTile: 1 };
+    const third = (overlayNormal, detail) =>
+      mean(frame(plane([0, 255, 0, 0]), new LitMaterial({
+        layered: {
+          library: { colors: grey, normals: layerArray([tilted(0.6)]) },
+          base: flatLayer,
+          overlays: [{ layer: flatLayer, cover: { mask: 'r' } }, { layer: flatLayer, cover: { mask: 'b' } }, { layer: { ...flatLayer, normal: overlayNormal ? 0 : null }, cover: { mask: 'g' } }],
+        },
+        detailNormal: detail ? { texture: tilted(-0.8), uvScale: 1 } : null,
+      })));
+    result.third = { flat: third(false, false), overlay: third(true, false), detail: third(false, true), both: third(true, true) };
     result.hex = hexChecks();
     result.error = renderer.getContext().getError();
     return result;
@@ -547,6 +562,12 @@ test.skipIf(!browser)('layered surfaces on WebGL 2', async () => {
     expect(t.away).toBeLessThan(t.flat - 5);
   }
   expect(r.detail).toBeGreaterThan(10);
+  // The third overlay's normal and the detail normal: each its own way, together neither alone.
+  const t3 = r.third;
+  expect(t3.overlay, JSON.stringify(t3)).toBeGreaterThan(t3.flat + 5);
+  expect(t3.detail, JSON.stringify(t3)).toBeLessThan(t3.flat - 2);
+  expect(t3.both, JSON.stringify(t3)).toBeLessThan(t3.overlay - 2);
+  expect(t3.both, JSON.stringify(t3)).toBeGreaterThan(t3.detail + 2);
   // Hex tiling per layer (#550): the hex-sampled material's frame, unlit and lit, planar and
   // triplanar; continuous across pieces; in the object's frame or the world's; blended by the
   // shares on every layer; a hex-tiled overlay that covers nothing keeps the frame.

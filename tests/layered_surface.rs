@@ -5,8 +5,8 @@
 //! vertex masks (both streams, eight layers), mask textures (both), slope and aspect; a mesh
 //! without the second mask reads it as zero; its layers stick to the instance in its frame and
 //! to the world in the world's; their normal maps tilt the shading normal without UVs or
-//! tangents; it draws under the SSAO prepass, temporal anti-aliasing and a detail normal; and its
-//! layers take hex tiling (#550, `hex.rs`).
+//! tangents, the third overlay's beside a detail normal (#399); it draws under the SSAO prepass,
+//! temporal anti-aliasing and a detail normal; and its layers take hex tiling (#550, `hex.rs`).
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
@@ -933,6 +933,65 @@ fn gpu_layer_normals_tilt_the_surface() {
             "{projection:?}, overlay {overlay:?}, turned {turned}: {flat} flat, {bright} towards, {dark} away"
         );
     }
+}
+
+/// The third overlay's normal map and a detail normal both shade (#399; three-lighting's
+/// `layered.test.js` checks the same on WebGL 2): the overlay tilted towards the sun and the
+/// detail away from it, each moves the frame from the flat one its own way, and together they
+/// draw neither alone.
+#[test]
+fn gpu_third_overlay_normal_and_detail_normal_both_shade() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let library = LayerLibrary {
+        colors: world.add_texture_array(&[solid([150, 150, 150])]),
+        normals: Some(world.add_texture_array(&[tilted(0.6)])),
+    };
+    let detail = world.add_texture(&tilted(-0.8));
+    let mesh = world.add_mesh(&plane([0, 255, 0, 0]));
+    let mut viewport = Viewport::new(gpu.renderer(), SIZE, SIZE);
+    let mut frame = |overlay_normal: bool, detail_normal: bool| {
+        let flat = SurfaceLayer::new(0, 1.0);
+        let mut surface = LayeredSurface::new(library, flat);
+        // Overlays 1 and 2 cover nothing (R and B are zero); the third covers all (G).
+        surface.overlays[0] = Some(Overlay {
+            layer: flat,
+            cover: Cover::mask(Channel::R),
+        });
+        surface.overlays[1] = Some(Overlay {
+            layer: flat,
+            cover: Cover::mask(Channel::B),
+        });
+        surface.overlays[2] = Some(Overlay {
+            layer: SurfaceLayer {
+                normal: overlay_normal.then_some(0),
+                ..flat
+            },
+            cover: Cover::mask(Channel::G),
+        });
+        let material = StandardMaterial {
+            detail_normal: detail_normal.then(|| DetailNormal::new(detail, 1.0)),
+            ..layered(surface)
+        };
+        let r = material.features().unwrap();
+        assert_eq!(r.fallbacks().count(), 0);
+        let material = world.add_material(&material);
+        brightness(&render(
+            &gpu,
+            &mut viewport,
+            &world,
+            &above(),
+            &[instance(mesh, material, Mat4::IDENTITY)],
+        ))
+    };
+    let flat = frame(false, false);
+    let overlay = frame(true, false);
+    let detail = frame(false, true);
+    let both = frame(true, true);
+    let what = format!("{flat} flat, {overlay} overlay, {detail} detail, {both} both");
+    assert!(overlay > flat + 5.0, "{what}");
+    assert!(detail < flat - 2.0, "{what}");
+    assert!(both < overlay - 2.0 && both > detail + 2.0, "{what}");
 }
 
 /// A layered surface draws under the SSAO prepass (its normal), temporal anti-aliasing (the

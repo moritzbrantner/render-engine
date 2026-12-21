@@ -1,0 +1,134 @@
+{
+  "about": "Material feature resolution (#399): render-engine's features::resolve and three-lighting's resolveFeatures decide these cases alike. Each case asks for features; it resolves to the active ones and, for each asked-for one that is not active, why (conflictsWith or requires another feature), or it is rejected.",
+  "cases": [
+    { "name": "plain", "requested": [], "active": [], "fallbacks": {} },
+    {
+      "name": "third overlay normal with a detail normal",
+      "requested": ["layered", "layeredAttributeMasks", "detailNormal"],
+      "active": ["layered", "layeredAttributeMasks", "detailNormal"],
+      "fallbacks": {}
+    },
+    {
+      "name": "layered with surface detail",
+      "requested": ["layered", "layeredAttributeMasks", "detailNormal", "moss", "wetness"],
+      "active": ["layered", "layeredAttributeMasks", "detailNormal", "moss", "wetness"],
+      "fallbacks": {}
+    },
+    {
+      "name": "layered replaces the material's own maps, wear, sampling and parallax",
+      "requested": ["layered", "normalMap", "occlusionMap", "wear", "sampling", "parallax"],
+      "active": ["layered"],
+      "fallbacks": {
+        "normalMap": { "conflictsWith": "layered" },
+        "occlusionMap": { "conflictsWith": "layered" },
+        "wear": { "conflictsWith": "layered" },
+        "sampling": { "conflictsWith": "layered" },
+        "parallax": { "conflictsWith": "layered" }
+      }
+    },
+    {
+      "name": "baked occlusion without the occlusion map a layered surface displaced",
+      "requested": ["layered", "occlusionMap", "bakedOcclusion"],
+      "active": ["layered"],
+      "fallbacks": {
+        "occlusionMap": { "conflictsWith": "layered" },
+        "bakedOcclusion": { "requires": "occlusionMap" }
+      }
+    },
+    {
+      "name": "an impostor's atlas displaces a layered surface",
+      "requested": ["impostor", "normalMap", "layered", "layeredAttributeMasks"],
+      "active": ["impostor", "cutOut", "normalMap"],
+      "fallbacks": {
+        "layered": { "conflictsWith": "impostor" },
+        "layeredAttributeMasks": { "requires": "layered" }
+      }
+    },
+    {
+      "name": "an impostor keeps wear the displaced layered surface would have displaced",
+      "requested": ["impostor", "layered", "wear"],
+      "active": ["impostor", "cutOut", "wear"],
+      "fallbacks": { "layered": { "conflictsWith": "impostor" } }
+    },
+    {
+      "name": "an impostor faces the camera: no card fade",
+      "requested": ["impostor", "cardFade"],
+      "active": ["impostor", "cutOut"],
+      "fallbacks": { "cardFade": { "conflictsWith": "impostor" } }
+    },
+    {
+      "name": "an impostor with parallax and a detail normal",
+      "requested": ["impostor", "normalMap", "parallax", "detailNormal"],
+      "active": ["impostor", "cutOut", "normalMap", "parallax", "detailNormal"],
+      "fallbacks": {}
+    },
+    {
+      "name": "foliage cards",
+      "requested": ["cutOut", "cardFade", "windAttribute", "foliageVolume", "detailNormal", "moss", "wetness"],
+      "active": ["cutOut", "cardFade", "windAttribute", "foliageVolume", "detailNormal", "moss", "wetness"],
+      "fallbacks": {}
+    },
+    {
+      "name": "card fade on an opaque material",
+      "requested": ["cardFade"],
+      "active": [],
+      "fallbacks": { "cardFade": { "requires": "cutOut" } }
+    },
+    {
+      "name": "unlit: nothing that shades",
+      "requested": ["unlit", "occlusionMap", "detailNormal", "moss", "wetness", "foliageVolume", "bakedOcclusion"],
+      "active": ["unlit", "occlusionMap"],
+      "fallbacks": {
+        "detailNormal": { "conflictsWith": "unlit" },
+        "moss": { "conflictsWith": "unlit" },
+        "wetness": { "conflictsWith": "unlit" },
+        "foliageVolume": { "conflictsWith": "unlit" },
+        "bakedOcclusion": { "conflictsWith": "unlit" }
+      }
+    },
+    {
+      "name": "unlit layered",
+      "requested": ["unlit", "layered", "layeredAttributeMasks"],
+      "active": ["unlit", "layered", "layeredAttributeMasks"],
+      "fallbacks": {}
+    },
+    {
+      "name": "baked occlusion without an occlusion map",
+      "requested": ["bakedOcclusion"],
+      "active": [],
+      "fallbacks": { "bakedOcclusion": { "requires": "occlusionMap" } }
+    },
+    {
+      "name": "baked occlusion with its map",
+      "requested": ["occlusionMap", "bakedOcclusion", "normalMap"],
+      "active": ["occlusionMap", "bakedOcclusion", "normalMap"],
+      "fallbacks": {}
+    },
+    {
+      "name": "parallax, sampling, wear and a normal map",
+      "requested": ["parallax", "sampling", "wear", "normalMap"],
+      "active": ["parallax", "sampling", "wear", "normalMap"],
+      "fallbacks": {}
+    },
+    {
+      "name": "wind weights and layered masks share a vertex stream",
+      "requested": ["windAttribute", "layered", "layeredAttributeMasks"],
+      "rejected": ["windAttribute", "layeredAttributeMasks"]
+    },
+    {
+      "name": "wind weights beside layered mask textures",
+      "requested": ["windAttribute", "layered"],
+      "active": ["windAttribute", "layered"],
+      "fallbacks": {}
+    },
+    {
+      "name": "wind weights where an impostor displaced the layered surface",
+      "requested": ["windAttribute", "layered", "layeredAttributeMasks", "impostor"],
+      "active": ["windAttribute", "impostor", "cutOut"],
+      "fallbacks": {
+        "layered": { "conflictsWith": "impostor" },
+        "layeredAttributeMasks": { "requires": "layered" }
+      }
+    }
+  ]
+}

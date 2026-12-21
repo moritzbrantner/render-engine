@@ -259,9 +259,10 @@ pub struct StandardMaterial {
     /// emissive, metallic-roughness, occlusion, normal map, wear, depth map) and no
     /// [`Sampling`]; `base_color` and the vertex colour still tint it, `metallic` and
     /// `reflectance` hold, its layers set the roughness. Detail normals (world-mapped by the base
-    /// layer's tile), moss and wetness (#314) apply on top; a `detail_normal` takes the slot of
-    /// the third overlay's normal map, which is then not read. Ignored on water materials and
-    /// impostors (#388).
+    /// layer's tile), moss and wetness (#314) apply on top, the detail normal in a slot of its own
+    /// beside the layers' normal maps (every layer's normal map is read, #399). Ignored on water
+    /// materials and impostors (#388). How it composes with the other features:
+    /// [`crate::features`].
     pub layered: Option<crate::layered::LayeredSurface>,
 }
 
@@ -1436,12 +1437,64 @@ impl StandardMaterial {
         }
     }
 
-    /// Whether its draws write a pixel depth offset (#382): asked for, with a depth map to march,
-    /// on a material that writes depth (not blended).
-    pub(crate) fn writes_depth_offset(&self) -> bool {
+    /// The features it asks for (#399), before [`crate::features::resolve`] decides how they
+    /// compose: a detail normal of positive strength, moss and wetness of positive amount,
+    /// sampling that is not plain, and the other features when set.
+    pub fn requested_features(&self) -> crate::features::FeatureSet {
+        use crate::features::Feature as F;
+        let positive = |amount: f32| amount > 0.0;
+        crate::features::FeatureSet::EMPTY
+            .with(F::Unlit, self.unlit)
+            .with(
+                F::CutOut,
+                matches!(
+                    self.alpha_mode,
+                    AlphaMode::Mask(_) | AlphaMode::AlphaToCoverage
+                ),
+            )
+            .with(F::NormalMap, self.normal_map_texture.is_some())
+            .with(F::OcclusionMap, self.occlusion_texture.is_some())
+            .with(F::Layered, self.layered.is_some())
+            .with(
+                F::LayeredAttributeMasks,
+                self.layered
+                    .is_some_and(|l| l.masks == crate::layered::LayerMasks::Attribute),
+            )
+            .with(F::Impostor, self.impostor.is_some())
+            .with(
+                F::DetailNormal,
+                self.detail_normal.is_some_and(|d| positive(d.strength)),
+            )
+            .with(F::Moss, self.moss.is_some_and(|s| positive(s.amount)))
+            .with(F::Wetness, self.wetness.is_some_and(|w| positive(w.amount)))
+            .with(F::Wear, self.wear.is_some())
+            .with(F::Sampling, self.sampling.is_some_and(|s| !s.is_plain()))
+            .with(F::Parallax, self.depth_map.is_some())
+            .with(F::CardFade, self.card_fade.is_some())
+            .with(F::BakedOcclusion, self.baked_occlusion.is_some())
+            .with(F::FoliageVolume, self.foliage_volume.is_some())
+            .with(
+                F::WindAttribute,
+                self.wind
+                    .is_some_and(|w| w.weights == crate::wind::WindWeights::Attribute),
+            )
+    }
+
+    /// How its features compose as a lit material (#399, [`crate::features`]): those it is drawn
+    /// with, those that fall back and why, or the conflict that rejects it.
+    /// [`World::add_material`](crate::world::World::add_material) and
+    /// [`World::set_material`](crate::world::World::set_material) panic on a conflict.
+    pub fn features(
+        &self,
+    ) -> Result<crate::features::ResolvedFeatures, crate::features::FeatureConflict> {
+        crate::features::resolve(self.requested_features())
+    }
+
+    /// Whether its draws write a pixel depth offset (#382): asked for, with parallax among its
+    /// `active` features (a depth map to march), on a material that writes depth (not blended).
+    pub(crate) fn writes_depth_offset(&self, active: crate::features::FeatureSet) -> bool {
         self.parallax_depth_offset
-            && self.depth_map.is_some()
-            && (self.layered.is_none() || self.impostor.is_some())
+            && active.contains(crate::features::Feature::Parallax)
             && !matches!(self.alpha_mode, AlphaMode::Blend)
     }
 

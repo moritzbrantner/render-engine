@@ -141,7 +141,11 @@ impl Warmup {
     pub fn material(mut self, material: &StandardMaterial) -> Self {
         self.double_sided |= material.double_sided;
         self.wind |= material.wind.is_some();
-        self.depth_offset |= material.writes_depth_offset();
+        self.depth_offset |= material.writes_depth_offset(
+            material
+                .features()
+                .map_or_else(|_| Default::default(), |r| r.active),
+        );
         match material.alpha_mode {
             // An impostor always cuts out (#388).
             AlphaMode::Opaque | AlphaMode::Blend if material.impostor.is_some() => {

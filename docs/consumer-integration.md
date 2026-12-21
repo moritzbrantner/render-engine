@@ -3466,6 +3466,40 @@ streams), the blend, the slots, the evidence at the Greyhaven game camera agains
 and its cost (about +0.3 ms on a frame of 258 rocks; four against eight layers; hex tiling off
 and on) are in [layered rock and ground](layered-materials.md).
 
+## How material features compose (#399)
+
+A material's features are resolved once, when it is added or set, into the features it is drawn
+with; draws read that result and never decide again. `StandardMaterial::features()` returns it
+(`render_engine::features::ResolvedFeatures`): `active`, and for each feature asked for but not
+used, `fallback(feature)` says why (`Cause::ConflictsWith(f)` or `Cause::Requires(f)`).
+three-lighting's `resolveFeatures` makes the same decisions and `LitMaterial.features` holds them
+(`{ active, fallbacks }`). Both are checked against the shared cases in
+`tests/fixtures/material-features.json`.
+
+| Asked for | With | Result |
+| --- | --- | --- |
+| `impostor` | | always cut out (`cutOut` active) |
+| `layered` | `impostor` | layered falls back: the atlas takes its slots |
+| `cardFade` | `impostor` | card fade falls back: the card always faces the camera |
+| `normalMap`, `occlusionMap`, `wear`, `sampling`, `parallax` | `layered` | each falls back: the layers replace them |
+| `detailNormal`, `moss`, `wetness`, `foliageVolume`, `bakedOcclusion` | `unlit` | each falls back: nothing is shaded |
+| `cardFade` | not `cutOut` | falls back |
+| `bakedOcclusion` | no active `occlusionMap` | falls back |
+| `windAttribute` (`WindWeights::Attribute`) | `layered` with `LayerMasks::Attribute` | **rejected**: both live in the same four bytes of a native vertex |
+
+Everything else composes: a layered surface keeps its detail normal, moss and wetness (every
+layer's normal map is read beside the detail normal, the third overlay's included); an impostor
+keeps parallax, a detail normal and wear; foliage cards keep wind, card fade, the crown's volume
+and surface detail. `World::add_material` and `set_material` panic on a rejected material (with a
+mirror too), `new LitMaterial` throws, both naming the two features. A fallback is not an error:
+the material draws without the feature, as before.
+
+Resolution adds nothing per draw, no texture uploads and no vertex bytes: a material without these
+features resolves to an empty set and its uniform and bind group are byte-identical. On native
+the wind weights and the first layered mask still share one vertex stream (no new stream for
+every mesh); WebGL 2 has two attributes, but rejects the same materials so both backends accept
+the same content.
+
 ## Cloud shadows (#374)
 
 A cloud layer the scene does not draw can dim the sun's direct light in broad patches drifting
