@@ -53,7 +53,7 @@ struct GrassTile {
     // along the anti-diagonal (`TileSplit::AntiDiagonal`, #308).
     data: vec4<u32>,
     // x: the first word of its scatter coverage (#368), y: of species 4 to 7's coverage (#591);
-    // 0xffffffff without.
+    // 0xffffffff without. z: coverage samples per side, w: subdivisions per terrain cell.
     scatter: vec4<u32>,
 }
 
@@ -96,6 +96,7 @@ fn species_salt(s: u32, stream: u32) -> u32 {
 // The lattice cell `p` (world x, z) falls in on `tile`, clamped to it, and where in it.
 struct Located {
     base: u32,
+    cell: vec2<u32>,
     n: u32,
     f: vec2<f32>,
 }
@@ -108,6 +109,7 @@ fn locate(tile: GrassTile, p: vec2<f32>) -> Located {
     var out: Located;
     out.f = clamp(local - c, vec2(0.0), vec2(1.0));
     out.n = n;
+    out.cell = vec2<u32>(c);
     out.base = u32(c.y) * n + u32(c.x);
     return out;
 }
@@ -157,15 +159,25 @@ fn tile_coverage(tile: GrassTile, l: Located, channel: u32) -> f32 {
         }
         first = tile.scatter.y;
     }
-    let k = first + l.base;
+    var at = l;
+    let scale = tile.scatter.w;
+    if (scale > 1u) {
+        let offset = l.f * f32(scale);
+        let sub = min(vec2<u32>(offset), vec2(scale - 1u));
+        at.cell = l.cell * scale + sub;
+        at.n = tile.scatter.z;
+        at.base = at.cell.y * at.n + at.cell.x;
+        at.f = offset - vec2<f32>(sub);
+    }
+    let k = first + at.base;
     let shift = 8u * (channel & 3u);
     let a = coverage_word(k, shift);
     let b = coverage_word(k + 1u, shift);
-    let c = coverage_word(k + l.n, shift);
-    let d = coverage_word(k + l.n + 1u, shift);
-    let bottom = a + (b - a) * l.f.x;
-    let top = c + (d - c) * l.f.x;
-    return bottom + (top - bottom) * l.f.y;
+    let c = coverage_word(k + at.n, shift);
+    let d = coverage_word(k + at.n + 1u, shift);
+    let bottom = a + (b - a) * at.f.x;
+    let top = c + (d - c) * at.f.x;
+    return bottom + (top - bottom) * at.f.y;
 }
 
 // `grass::rank`.

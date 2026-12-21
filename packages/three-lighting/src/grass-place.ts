@@ -113,7 +113,10 @@ export interface GrassViewParams {
 /**
  * A square of ground the grass grows on (render-engine `GrassTile`): `samples × samples` points
  * over `size` metres from `origin` ([x, z]) along +x and +z, rows along +z; heights are world y
- * (m), coverage one byte per species (0 none, 255 full), flat (`samples² × 4`) or per sample.
+ * (m), coverage one byte per species (0 none, 255 full), flat or per sample.
+ * Both grass sets use the same square grid spanning the tile. Give
+ * `(1 + subdivisions * (samples - 1))²` four-byte entries for any positive integer
+ * subdivisions (1 for terrain spacing). Scatter always uses the terrain grid.
  */
 export interface GrassTile {
   origin: readonly [number, number];
@@ -173,7 +176,9 @@ export interface ResolvedTile {
   end: [number, number];
   heights: Float32Array;
   coverage: Uint8Array;
-  /** Species 4 to 7's coverage (samples² × 4 bytes, #591), or null without them. */
+  coverageSamples: number;
+  subdivisions: number;
+  /** Species 4 to 7's coverage (coverageSamples² × 4 bytes, #591), or null without them. */
   coverage1: Uint8Array | null;
   /** The scatter channels' coverage (samples² × 4 bytes), or null without scatter. */
   scatter: Uint8Array | null;
@@ -576,22 +581,17 @@ class ClumpGrid {
 
 // ---------------------------------------------------------------------------------- tiles
 
-/**
- * A tile checked and flattened: `{ origin: [x, z], size, samples, heights, coverage, split }` with
- * heights `samples²` world y (m, rows along +z) and coverage `samples² × 4` bytes (one channel
- * per species, 0 none to 255 full), or `samples²` arrays of four; `split` the diagonal its cells
- * are split along (render-engine `TileSplit`, #308): 'mainDiagonal' (the default) or
- * 'antiDiagonal'.
- */
 const TILE_SPLITS: readonly string[] = ['mainDiagonal', 'antiDiagonal'];
-/** Four bytes a sample, flat (`samples² × 4`) or per sample, as a new Uint8Array. */
-function channelBytes(bytes: GrassTile['coverage'], n: number): Uint8Array {
-  if (bytes.length === n * n && typeof bytes[0] !== 'number') {
-    const flat = new Uint8Array(n * n * 4);
-    (bytes as unknown as readonly (readonly number[])[]).forEach((c, i) => flat.set(c, i * 4));
-    return flat;
+/** Copy either of the two public four-channel formats into packed bytes. */
+function channelBytes(bytes: GrassTile['coverage']): Uint8Array {
+  if (!bytes.length || typeof bytes[0] === 'number') return Uint8Array.from(bytes as ArrayLike<number>);
+  const flat = new Uint8Array(bytes.length * 4);
+  for (let i = 0; i < bytes.length; i++) {
+    const sample = bytes[i];
+    if (typeof sample === 'number' || sample.length !== 4) throw new Error('expected four channels per sample');
+    flat.set(sample, i * 4);
   }
-  return Uint8Array.from(bytes as ArrayLike<number>);
+  return flat;
 }
 
 export function resolveTile(tile: GrassTile): ResolvedTile {
@@ -601,11 +601,15 @@ export function resolveTile(tile: GrassTile): ResolvedTile {
   if (!(Number.isInteger(n) && n >= 2)) throw new Error('a grass tile needs at least 2 samples per side');
   if (!(tile.size > 0)) throw new Error('a grass tile needs a positive size');
   if (tile.heights.length !== n * n) throw new Error('a grass tile needs one height per sample');
-  const coverage = channelBytes(tile.coverage, n);
-  if (coverage.length !== n * n * 4) throw new Error('a grass tile needs one coverage per sample');
-  const coverage1 = tile.coverage1 && tile.coverage1.length > 0 ? channelBytes(tile.coverage1, n) : null;
-  if (coverage1 && coverage1.length !== n * n * 4) throw new Error("a grass tile needs no coverage of species 4 to 7 or one per sample");
-  const scatter = tile.scatter && tile.scatter.length > 0 ? channelBytes(tile.scatter, n) : null;
+  const coverage = channelBytes(tile.coverage);
+  const coverageSamples = Math.sqrt(coverage.length / 4);
+  const subdivisions = (coverageSamples - 1) / (n - 1);
+  if (!Number.isInteger(subdivisions) || subdivisions < 1) {
+    throw new Error('coverage must be a square grid subdividing every terrain cell equally');
+  }
+  const coverage1 = tile.coverage1 && tile.coverage1.length > 0 ? channelBytes(tile.coverage1) : null;
+  if (coverage1 && coverage1.length !== coverage.length) throw new Error('species 4 to 7 must use the same coverage grid');
+  const scatter = tile.scatter && tile.scatter.length > 0 ? channelBytes(tile.scatter) : null;
   if (scatter && scatter.length !== n * n * 4) throw new Error('a grass tile needs no scatter coverage or one per sample');
   const heights = Float32Array.from(tile.heights);
   let [lo, hi] = [Infinity, -Infinity];
@@ -620,6 +624,8 @@ export function resolveTile(tile: GrassTile): ResolvedTile {
     end: [fround(origin[0] + size), fround(origin[1] + size)],
     heights,
     coverage,
+    coverageSamples,
+    subdivisions,
     coverage1,
     scatter,
     anti: split === 'antiDiagonal',
@@ -661,17 +667,25 @@ function locatedHeight(t: ResolvedTile) {
 
 /** Species `species`' coverage at the located point: 0 to 3 in `coverage`, 4 to 7 in `coverage1` (#591). */
 function locatedCoverage(t: ResolvedTile, species: number) {
-  if (species < SPECIES_PER_SET) return locatedChannel(t, t.coverage, species);
-  return t.coverage1 ? locatedChannel(t, t.coverage1, species - SPECIES_PER_SET) : 0;
+  const bytes = species < SPECIES_PER_SET ? t.coverage : t.coverage1;
+  if (!bytes) return 0;
+  const channel = species % SPECIES_PER_SET;
+  const scale = t.subdivisions;
+  if (scale === 1) return locatedChannel(bytes, channel, t.samples);
+  // Keep the terrain location intact for height and slope, including at the far edge.
+  const x = LFX * scale;
+  const z = LFZ * scale;
+  const u = Math.min(Math.floor(x), scale - 1);
+  const v = Math.min(Math.floor(z), scale - 1);
+  return locatedChannel(bytes, channel, t.coverageSamples, LC * scale + u, LR * scale + v, x - u, z - v);
 }
 
-function locatedChannel(t: ResolvedTile, c: Uint8Array, channel: number) {
-  const n = t.samples;
-  const k = (LR * n + LC) * 4 + channel;
+function locatedChannel(c: Uint8Array, channel: number, n: number, col = LC, row = LR, fx = LFX, fz = LFZ) {
+  const k = (row * n + col) * 4 + channel;
   const n4 = n * 4;
-  const bottom = c[k] / 255 + (c[k + 4] / 255 - c[k] / 255) * LFX;
-  const top = c[k + n4] / 255 + (c[k + n4 + 4] / 255 - c[k + n4] / 255) * LFX;
-  return bottom + (top - bottom) * LFZ;
+  const bottom = c[k] / 255 + (c[k + 4] / 255 - c[k] / 255) * fx;
+  const top = c[k + n4] / 255 + (c[k + n4 + 4] / 255 - c[k + n4] / 255) * fx;
+  return bottom + (top - bottom) * fz;
 }
 
 /**
@@ -691,7 +705,7 @@ export function groundAt(t: ResolvedTile, px: number, pz: number, out: Float64Ar
   out[1] = -dx / l;
   out[2] = 1 / l;
   out[3] = -dz / l;
-  for (let c = 0; c < 4; c++) out[4 + c] = t.scatter ? locatedChannel(t, t.scatter, c) : 0;
+  for (let c = 0; c < 4; c++) out[4 + c] = t.scatter ? locatedChannel(t.scatter, c, n) : 0;
 }
 
 /** A grass species' coverage (channel `species`) at (px, pz) of a tile (`GrassTile::coverage_at`). */
@@ -738,9 +752,15 @@ export function tileParts(t: ResolvedTile): TilePart[] {
           const k = r * n + c;
           lo = Math.min(lo, t.heights[k]);
           hi = Math.max(hi, t.heights[k]);
+          if (t.scatter) for (let s = 0; s < 4; s++) scatter[s] = Math.max(scatter[s], t.scatter[k * 4 + s]);
+        }
+      }
+      const scale = t.subdivisions;
+      for (let r = cut(j) * scale; r <= cut(j + 1) * scale; r++) {
+        for (let c = cut(i) * scale; c <= cut(i + 1) * scale; c++) {
+          const k = r * t.coverageSamples + c;
           for (let s = 0; s < 4; s++) cov[s] = Math.max(cov[s], t.coverage[k * 4 + s]);
           if (t.coverage1) for (let s = 0; s < 4; s++) cov[4 + s] = Math.max(cov[4 + s], t.coverage1[k * 4 + s]);
-          if (t.scatter) for (let s = 0; s < 4; s++) scatter[s] = Math.max(scatter[s], t.scatter[k * 4 + s]);
         }
       }
       parts.push({

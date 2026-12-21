@@ -2854,6 +2854,14 @@ lighting.render(renderer, scene, camera);
 // Before a capture: grass.update(camera, h); await grass.settled(); grass.update(camera, h).
 ```
 
+For paths or beds narrower than a terrain cell, choose an integer subdivision count
+`q >= 1`. Both grass sets span the tile with `1 + q * (samples - 1)` points per side,
+row-major, four bytes per point. For example, 17 terrain samples across 32 m and
+`q = 8` give 129 × 129 coverage points at 25 cm spacing. Zero all four corners of
+every fine cell that must stay bare because coverage interpolates bilinearly.
+Heights, terrain diagonals and scatter still use the original 17 × 17 grid.
+Omit the second set if unused (`coverage_1` in Rust, `coverage1` in JavaScript).
+
 `lighting.wind` and `lighting.time` bend it, the sun's cascades shadow it (it casts none) and the
 fog covers it, as a `LitMaterial`. `placeGrass` is `grass::place` in JavaScript (the same blades,
 checked against `tests/fixtures/grass/place.json`); `grass.work` reports each update's squares,

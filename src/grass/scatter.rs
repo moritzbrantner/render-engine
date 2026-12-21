@@ -287,7 +287,7 @@ fn basis(up: Vec3) -> Mat3 {
 /// on `tile` for an eye at `eye`; the reference of `grass_scatter.wgsl`'s `scatter`.
 #[allow(clippy::too_many_arguments)]
 fn candidate(
-    tile: &GrassTile,
+    grid: super::CoverageGrid<'_>,
     grass: &[GrassSpecies],
     s: &ScatterSpecies,
     k: u32,
@@ -298,6 +298,7 @@ fn candidate(
 ) -> Option<Plant> {
     #[cfg(test)]
     super::placement_work::CANDIDATES.set(super::placement_work::CANDIDATES.get() + 1);
+    let tile = grid.tile;
     let c = s.cell();
     let block = (1u32 << level) as f32;
     let u = hash3(cell, scatter_salt(k, salt::CANDIDATE));
@@ -326,7 +327,7 @@ fn candidate(
         .filter(|&g| (g as usize) < grass.len().min(MAX_GRASS_SPECIES))
     {
         let a = s.lushness.clamp(0.0, 1.0);
-        cover *= 1.0 + a * (lushness(&at, &grass[g as usize], g, p) - 1.0);
+        cover *= 1.0 + a * (lushness(&at.on_coverage(grid), &grass[g as usize], g, p) - 1.0);
     }
     let cover = cover.clamp(0.0, 1.0);
     let ground = Vec3::new(p.x, at.height(), p.y);
@@ -436,12 +437,13 @@ pub fn scatter(
     }
     let nearest = nearest_distance(tile.origin, tile.size, tile.height_range(), eye);
     let end = tile.origin + Vec2::splat(tile.size);
+    let grid = tile.coverage_grid();
     let mut plants = Vec::new();
     for (k, s) in species.iter().enumerate().take(MAX_SCATTER_SPECIES) {
         for job in scatter_levels(tile.origin, end, s, view, nearest) {
             for i in 0..job.candidates() {
                 let Some(cell) = job.cell(i) else { continue };
-                if let Some(plant) = candidate(tile, grass, s, k as u32, cell, job.level, view, eye)
+                if let Some(plant) = candidate(grid, grass, s, k as u32, cell, job.level, view, eye)
                 {
                     plants.push(plant);
                 }

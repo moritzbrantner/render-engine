@@ -8,7 +8,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { PerspectiveCamera } from 'three';
-import { resolveTile, tileParts } from './dist/grass-place.js';
+import { coverageAt, groundAt, resolveTile, tileParts } from './dist/grass-place.js';
 import { GrassField, GrassSpecies, GrassView, grassDistanceDensity, grassGroundColor, grassSupport, hash3, MAX_GRASS_SPECIES, placeGrass } from './dist/index.js';
 
 const root = resolve(import.meta.dir, '../..');
@@ -28,6 +28,35 @@ test('placeGrass keeps the reference’s blades of species 4 to 7 (#591)', () =>
   const first = placeGrass({ ...eight.tile, coverage1: null }, eight.species, eight.view, eight.eye);
   expect(first.every((b) => b.species < 4)).toBe(true);
   expect(first).toEqual(placeGrass(eight.tile, eight.species, eight.view, eight.eye).filter((b) => b.species < 4));
+});
+
+test('fine grass coverage preserves the terrain and scatter grid and interior patches', () => {
+  const coverage = Array.from({ length: 17 ** 2 }, (_, k) => [Math.abs(k % 17 - 4) <= 2 ? 0 : 255, 0, 0, 0]);
+  const coverage1 = new Uint8Array(coverage.length * 4);
+  coverage1[(4 * 17 + 4) * 4] = 255;
+  const tile = {
+    origin: [0, 0], size: 4, samples: 3, heights: [0, 0, 1, 0, 2, 1, 0, 0, 0],
+    coverage, coverage1, scatter: new Uint8Array(36).fill(127),
+  };
+  const t = resolveTile(tile);
+  expect(coverageAt(t, 0.375, 1, 0)).toBe(0.5);
+  expect(coverageAt(t, 4, 4, 0)).toBe(1);
+  expect(coverageAt(t, 1, 1, 4)).toBe(1);
+  expect(tileParts(t).map((part) => part.maxCoverage[4])).toEqual([255, 0, 0, 0]);
+  const ground = new Float64Array(8);
+  groundAt(t, 1, 1, ground);
+  expect(ground[0]).toBe(1);
+  expect(ground[4]).toBeCloseTo(127 / 255);
+  const blades = placeGrass(tile, eight.species, eight.view, [1, 2, 1]);
+  const lawn = blades.filter((b) => b.species === 0);
+  expect(lawn.some((b) => b.root[0] < 0.5)).toBe(true);
+  expect(lawn.some((b) => b.root[0] > 1.5)).toBe(true);
+  expect(lawn.every((b) => b.root[0] < 0.5 || b.root[0] > 1.5)).toBe(true);
+  for (const length of [0, 10, 16]) {
+    expect(() => resolveTile({ ...tile, coverage: new Uint8Array(length * 4), coverage1: null })).toThrow();
+  }
+  expect(() => resolveTile({ ...tile, coverage1: tile.scatter })).toThrow();
+  expect(() => resolveTile({ ...tile, scatter: coverage1 })).toThrow();
 });
 
 /** `placeGrass` against a fixture render-engine's `tests/grass.rs` writes. */
@@ -389,6 +418,16 @@ test('the workers draw what the main thread draws', async () => {
   expect(main.size).toBeGreaterThan(1000);
   expect(workers.size).toBe(main.size);
   for (const [key, packed] of main) expect(workers.get(key)).toBe(packed);
+});
+
+test('workers preserve coverage subdivisions independently of the height grid', async () => {
+  const view = { ...fixture.view, maxBlades: 1e9 };
+  const n = (fixture.tile.samples - 1) * 3 + 1;
+  const coverage = Array.from({ length: n * n }, (_, i) => [i % n < n / 2 ? 255 : 0, 0, 0, 0]);
+  const tile = { ...fixture.tile, coverage };
+  const [main, worker] = await placedOn([0, 1], [tile], view, camera(fixture.eye, [0, 0, 0]));
+  expect(main.size).toBeGreaterThan(0);
+  expect(worker).toEqual(main);
 });
 
 // A tile is cut into up to 8 × 8 squares (`tileParts`; worldgen's 64 m tiles are): a worker keeps

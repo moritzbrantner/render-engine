@@ -57,7 +57,7 @@ pub(crate) use trample::{TrampleClock, f16_to_f32};
 
 use crate::material::sampling::hash3;
 use crate::world::{Key, Slots};
-use glam::{IVec2, Vec2, Vec3, Vec4};
+use glam::{IVec2, UVec2, Vec2, Vec3, Vec4};
 use std::collections::VecDeque;
 
 /// How many species a world's grass has at most: one coverage channel each (#591: eight, in two
@@ -276,7 +276,7 @@ impl GrassSpecies {
     }
 }
 
-/// A square of ground the grass grows on: heights and the coverage of each species on a lattice
+/// A square of ground the grass grows on, with heights and scatter on a lattice
 /// of `samples × samples` points spanning `size` metres from `origin` along +x and +z, rows along
 /// +z. Tiles of one world may have different `samples` (a chunk's level of detail, #308); they may
 /// overlap or leave gaps (a blade belongs to the tile its root falls in, half-open:
@@ -295,10 +295,11 @@ pub struct GrassTile {
     pub samples: u32,
     /// World y of every sample (m), `samples²`, row-major.
     pub heights: Vec<f32>,
-    /// Coverage of species 0 to 3 at every sample.
+    /// Row-major coverage of species 0 to 3 over the same square. Supply
+    /// `(1 + subdivisions * (samples - 1))²` entries for any positive integer
+    /// `subdivisions`. Use 1 for the terrain lattice or 4 for four times finer spacing.
     pub coverage: Vec<[u8; 4]>,
-    /// Coverage of species 4 to 7 at every sample (#591), or empty where none of them grows: a
-    /// world of at most four species, or a tile without them, carries and places nothing more.
+    /// Coverage of species 4 to 7 on the same grid as `coverage`, or empty where none grow.
     pub coverage_1: Vec<[u8; 4]>,
     /// The coverage of scatter channels 0 to 3 at every sample (#368,
     /// [`ScatterSpecies::channel`]), or empty where nothing is scattered.
@@ -339,17 +340,27 @@ fn cell_slope([h00, h10, h01, h11]: [f32; 4], f: Vec2, spacing: f32) -> Vec2 {
     )
 }
 
-/// A world point located on the tile lattice. All terrain fields share these four corners.
+/// The coverage grid inferred once per placement pass.
+#[derive(Clone, Copy)]
+struct CoverageGrid<'a> {
+    tile: &'a GrassTile,
+    samples: u32,
+    subdivisions: u32,
+}
+
+/// A world point located on a lattice.
+#[derive(Clone, Copy)]
 struct TileCell<'a> {
     tile: &'a GrassTile,
-    base: usize,
+    cell: UVec2,
+    stride: u32,
     fraction: Vec2,
 }
 
 impl TileCell<'_> {
     fn corners<T: Copy>(&self, samples: &[T]) -> [T; 4] {
-        let i = self.base;
-        let j = i + self.tile.samples as usize;
+        let i = (self.cell.y * self.stride + self.cell.x) as usize;
+        let j = i + self.stride as usize;
         [samples[i], samples[i + 1], samples[j], samples[j + 1]]
     }
 
@@ -370,6 +381,22 @@ impl TileCell<'_> {
             self.tile.spacing(),
         );
         Vec3::new(-g.x, 1.0, -g.y).normalize()
+    }
+
+    /// Reuse the terrain location. At the far edge keep fraction 1 in the last subcell.
+    fn on_coverage(self, grid: CoverageGrid<'_>) -> Self {
+        let scale = grid.subdivisions;
+        if scale == 1 {
+            return self;
+        }
+        let offset = self.fraction * scale as f32;
+        let sub = offset.as_uvec2().min(UVec2::splat(scale - 1));
+        Self {
+            cell: self.cell * scale + sub,
+            stride: grid.samples,
+            fraction: offset - sub.as_vec2(),
+            ..self
+        }
     }
 
     /// The coverage of `species` (0 none to 1 full; 0 where its set is empty).
@@ -400,6 +427,21 @@ impl GrassTile {
         self.size / (self.samples - 1) as f32
     }
 
+    fn coverage_grid(&self) -> CoverageGrid<'_> {
+        let samples = self.coverage.len().isqrt() as u32;
+        assert!(
+            samples >= self.samples
+                && samples as usize * samples as usize == self.coverage.len()
+                && (samples - 1).is_multiple_of(self.samples - 1),
+            "coverage must be a square grid subdividing every terrain cell equally"
+        );
+        CoverageGrid {
+            tile: self,
+            samples,
+            subdivisions: (samples - 1) / (self.samples - 1),
+        }
+    }
+
     pub(crate) fn validate(&self) {
         let n = self.samples as usize;
         assert!(
@@ -408,10 +450,10 @@ impl GrassTile {
         );
         assert!(self.size > 0.0, "a grass tile needs a positive size");
         assert_eq!(self.heights.len(), n * n, "one height per sample");
-        assert_eq!(self.coverage.len(), n * n, "one coverage per sample");
+        self.coverage_grid();
         assert!(
-            self.coverage_1.is_empty() || self.coverage_1.len() == n * n,
-            "species 4 to 7's coverage: none, or one per sample"
+            self.coverage_1.is_empty() || self.coverage_1.len() == self.coverage.len(),
+            "species 4 to 7 must use the same coverage grid"
         );
         assert!(
             self.scatter.is_empty() || self.scatter.len() == n * n,
@@ -430,7 +472,8 @@ impl GrassTile {
         let f = (local - cell.as_vec2()).clamp(Vec2::ZERO, Vec2::ONE);
         TileCell {
             tile: self,
-            base: cell.y as usize * self.samples as usize + cell.x as usize,
+            cell,
+            stride: self.samples,
             fraction: f,
         }
     }
@@ -448,7 +491,7 @@ impl GrassTile {
     /// The coverage of every species at `p`, 0 to 1 (species 4 to 7 are 0 without
     /// [`coverage_1`](Self::coverage_1)).
     pub fn coverage_at(&self, p: Vec2) -> [f32; MAX_GRASS_SPECIES] {
-        let at = self.locate(p);
+        let at = self.locate(p).on_coverage(self.coverage_grid());
         std::array::from_fn(|s| at.coverage(s as u32))
     }
 
@@ -480,6 +523,8 @@ impl GrassTile {
             .find(|s| cells.is_multiple_of(*s))
             .unwrap_or(1);
         let step = cells / per_side;
+        let grid = self.coverage_grid();
+        let fine_step = step * grid.subdivisions;
         let n = self.samples as usize;
         let edge = |k: u32| {
             if k == per_side {
@@ -498,13 +543,20 @@ impl GrassTile {
                         let k = r as usize * n + c as usize;
                         lo = lo.min(self.heights[k]);
                         hi = hi.max(self.heights[k]);
+                        if let Some(v) = self.scatter.get(k) {
+                            for s in 0..4 {
+                                scatter[s] = scatter[s].max(v[s]);
+                            }
+                        }
+                    }
+                }
+                for r in (j * fine_step)..=((j + 1) * fine_step) {
+                    for c in (i * fine_step)..=((i + 1) * fine_step) {
+                        let k = (r * grid.samples + c) as usize;
                         for s in 0..4 {
                             cov[s] = cov[s].max(self.coverage[k][s]);
                             if let Some(v) = self.coverage_1.get(k) {
                                 cov[SPECIES_PER_SET + s] = cov[SPECIES_PER_SET + s].max(v[s]);
-                            }
-                            if let Some(v) = self.scatter.get(k) {
-                                scatter[s] = scatter[s].max(v[s]);
                             }
                         }
                     }
@@ -758,7 +810,7 @@ use crate::wind::noise as value_noise;
 /// The candidate of `cell` (a level-`level` cell of `species`) and whether it is kept on `tile`
 /// for an eye `distance`-weighted by `view`; the reference of `grass_place.wgsl`'s `candidate`.
 fn candidate(
-    tile: &GrassTile,
+    grid: CoverageGrid<'_>,
     s: &GrassSpecies,
     species: u32,
     cell: IVec2,
@@ -768,6 +820,7 @@ fn candidate(
 ) -> Option<Blade> {
     #[cfg(test)]
     placement_work::CANDIDATES.set(placement_work::CANDIDATES.get() + 1);
+    let tile = grid.tile;
     let c = s.cell();
     let block = (1u32 << level) as f32;
     let u = hash3(cell, species_salt(species, salt::CANDIDATE));
@@ -782,7 +835,7 @@ fn candidate(
     #[cfg(test)]
     placement_work::IN_TILE.set(placement_work::IN_TILE.get() + 1);
     let at = tile.locate(p);
-    let cov = at.coverage(species);
+    let cov = at.on_coverage(grid).coverage(species);
     if cov <= 0.0 {
         return None;
     }
@@ -953,6 +1006,7 @@ pub fn place(
         return Vec::new();
     }
     let (lo, hi) = tile.height_range();
+    let grid = tile.coverage_grid();
     let mut blades = Vec::new();
     for (k, s) in species.iter().enumerate().take(MAX_GRASS_SPECIES) {
         let tall = s.height[1];
@@ -961,7 +1015,7 @@ pub fn place(
         for job in tile_levels(tile.origin, end, s, view, nearest) {
             for i in 0..job.candidates() {
                 let Some(cell) = job.cell(i) else { continue };
-                if let Some(blade) = candidate(tile, s, k as u32, cell, job.level, view, eye) {
+                if let Some(blade) = candidate(grid, s, k as u32, cell, job.level, view, eye) {
                     blades.push(blade);
                 }
             }
@@ -998,6 +1052,48 @@ mod tests {
             scatter: Vec::new(),
             split: TileSplit::MainDiagonal,
         }
+    }
+
+    #[test]
+    fn interior_coverage_survives_culling_on_both_grids() {
+        let mut ground = tile(Vec2::ZERO, 4.0, 2.0);
+        ground.scatter = vec![[127; 4]; 9];
+        let p = Vec2::new(1.0, 1.0);
+        let height = ground.height_at(p);
+        let normal = ground.normal_at(p);
+        ground.coverage = vec![[0; 4]; 17 * 17];
+        ground.coverage_1 = ground.coverage.clone();
+        ground.coverage_1[4 * 17 + 4][0] = 255;
+        ground.coverage[4 * 17 + 8][1] = 200;
+        ground.validate();
+        let parts = ground.parts();
+        assert_eq!(
+            parts.iter().map(|p| p.max_coverage[4]).collect::<Vec<_>>(),
+            [255, 0, 0, 0]
+        );
+        assert_eq!(
+            parts.iter().map(|p| p.max_coverage[1]).collect::<Vec<_>>(),
+            [200, 200, 0, 0]
+        );
+        assert_eq!(ground.coverage_at(p)[4], 1.0);
+        assert_eq!(ground.height_at(p), height);
+        assert_eq!(ground.normal_at(p), normal);
+        assert_eq!(ground.scatter_at(p), Vec4::splat(127.0 / 255.0));
+    }
+
+    #[test]
+    fn reject_malformed_or_misaligned_coverage() {
+        let mut ground = tile(Vec2::ZERO, 4.0, 2.0);
+        for count in [0, 10, 16] {
+            ground.coverage = vec![[0; 4]; count];
+            assert!(std::panic::catch_unwind(|| ground.validate()).is_err());
+        }
+        ground.coverage = vec![[0; 4]; 25];
+        ground.coverage_1 = vec![[0; 4]; 9];
+        assert!(std::panic::catch_unwind(|| ground.validate()).is_err());
+        ground.coverage_1.clear();
+        ground.scatter = ground.coverage.clone();
+        assert!(std::panic::catch_unwind(|| ground.validate()).is_err());
     }
 
     #[test]
@@ -1498,7 +1594,7 @@ pub(crate) struct TileUniform {
     area: Vec4,
     data: [u32; 4],
     /// x: the first word of its scatter coverage (#368), y: of species 4 to 7's coverage (#591);
-    /// `u32::MAX` without.
+    /// `u32::MAX` without. z and w hold coverage samples per side and subdivisions.
     scatter: [u32; 4],
 }
 
@@ -1533,8 +1629,8 @@ struct TileAllocation {
 }
 
 /// A world's grass species, packed CPU tile rows and GPU tile storage. Each GPU header
-/// addresses two words per ground sample, plus one more when the tile has scatter coverage and
-/// one more when it has species 4 to 7's (#591).
+/// addresses a height word and optional scatter word per terrain point, plus one word
+/// per coverage point for each grass set.
 pub(crate) struct GrassStore {
     pub species: Vec<GrassSpecies>,
     pub species_buffer: Option<wgpu::Buffer>,
@@ -1614,10 +1710,10 @@ impl GrassStore {
         let n = tile.samples;
         let scattered = !tile.scatter.is_empty();
         let more = !tile.coverage_1.is_empty();
-        let samples = (n * n) as usize;
-        // Species 4 to 7's coverage after the scatter's (#591).
-        let more_first = (2 + usize::from(scattered)) * samples;
-        let words = more_first + usize::from(more) * samples;
+        let grid = tile.coverage_grid();
+        let scatter_first = tile.heights.len() + tile.coverage.len();
+        let more_first = scatter_first + tile.scatter.len();
+        let words = more_first + tile.coverage_1.len();
         let first = self.allocate(words);
         let key = self.slots.insert(TileAllocation {
             row: self.tiles.len(),
@@ -1628,10 +1724,10 @@ impl GrassStore {
             self.data[first + k] = h.to_bits();
         }
         for (k, c) in tile.coverage.iter().enumerate() {
-            self.data[first + (n * n) as usize + k] = u32::from_le_bytes(*c);
+            self.data[first + tile.heights.len() + k] = u32::from_le_bytes(*c);
         }
         for (k, c) in tile.scatter.iter().enumerate() {
-            self.data[first + 2 * (n * n) as usize + k] = u32::from_le_bytes(*c);
+            self.data[first + scatter_first + k] = u32::from_le_bytes(*c);
         }
         for (k, c) in tile.coverage_1.iter().enumerate() {
             self.data[first + more_first + k] = u32::from_le_bytes(*c);
@@ -1645,12 +1741,12 @@ impl GrassStore {
             data: [
                 n,
                 first as u32,
-                (first + (n * n) as usize) as u32,
+                (first + tile.heights.len()) as u32,
                 u32::from(tile.split == TileSplit::AntiDiagonal),
             ],
             scatter: [
                 if scattered {
-                    (first + 2 * (n * n) as usize) as u32
+                    (first + scatter_first) as u32
                 } else {
                     u32::MAX
                 },
@@ -1659,8 +1755,8 @@ impl GrassStore {
                 } else {
                     u32::MAX
                 },
-                0,
-                0,
+                grid.samples,
+                grid.subdivisions,
             ],
         };
         self.tiles.push(TileMeta {
