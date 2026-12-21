@@ -90,7 +90,10 @@ export interface GrassViewParams {
 /**
  * A square of ground the grass grows on (render-engine `GrassTile`): `samples × samples` points
  * over `size` metres from `origin` ([x, z]) along +x and +z, rows along +z; heights are world y
- * (m), coverage one byte per species (0 none, 255 full), flat (`samples² × 4`) or per sample.
+ * (m), coverage one byte per species (0 none, 255 full), flat or per sample.
+ * Both grass sets use the same square grid spanning the tile. Give
+ * `(1 + subdivisions * (samples - 1))²` four-byte entries for any positive integer
+ * subdivisions (1 for terrain spacing). Scatter always uses the terrain grid.
  */
 export interface GrassTile {
     origin: readonly [number, number];
@@ -148,7 +151,9 @@ export interface ResolvedTile {
     end: [number, number];
     heights: Float32Array;
     coverage: Uint8Array;
-    /** Species 4 to 7's coverage (samples² × 4 bytes, #591), or null without them. */
+    coverageSamples: number;
+    subdivisions: number;
+    /** Species 4 to 7's coverage (coverageSamples² × 4 bytes, #591), or null without them. */
     coverage1: Uint8Array | null;
     /** The scatter channels' coverage (samples² × 4 bytes), or null without scatter. */
     scatter: Uint8Array | null;

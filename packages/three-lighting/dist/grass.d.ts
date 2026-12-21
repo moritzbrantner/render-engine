@@ -191,7 +191,8 @@ export declare class GrassField extends Group {
     /**
      * Adds a tile of ground (`{ origin: [x, z], size, samples, heights, coverage, scatter }`,
      * render-engine `GrassTile`: heights `samples²` world y in metres, rows along +z; coverage
-     * `samples² × 4` bytes, one channel per species; `scatter` likewise, one channel per scatter
+     * four bytes per point on the same or finer grid (see `GrassTile`), `scatter` four bytes per terrain
+     * sample, one channel per scatter
      * channel, or none; `split` the terrain's diagonal, `TileSplit`; tiles may differ in `samples`, as
      * a chunk's levels of detail do, #308). Returns its handle for `removeTile`.
      */
