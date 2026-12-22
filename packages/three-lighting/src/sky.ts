@@ -495,6 +495,9 @@ export class SkyPasses {
 
   /** The inputs the environment cubes were last filtered for (null: not filtered). */
   #filtered: EnvironmentInputs | null = null;
+  // A sky-view LUT replacement (including context restoration) invalidates
+  // all unfinished work that samples it. Never publish a partial cube.
+  #filtering: { view: LutKey; position: Vector3; passes: Generator<void> } | null = null;
 
   /** Whether the cubes filtered for `#filtered` still stand for `inputs`. */
   #environmentCurrent(inputs: EnvironmentInputs): boolean {
@@ -612,11 +615,13 @@ export class SkyPasses {
 
   /**
    * Updates the LUTs (and, with `environment`, the environment cubes when their inputs changed)
-   * for a frame.
+   * for a frame. A deadline requests cold preparation only, returning false
+   * while filtering is incomplete and leaving a live environment untouched.
+   * Without a deadline, always finish the current frame before sampling.
    * @param lights the directional lights in Bevy's order: `{ directionToLight, color, diskSize,
    *   diskIntensity }`, colour × illuminance
    */
-  render(renderer: WebGLRenderer, { groundAlbedo, lights, worldFromView, clipFromView, exposure, environment, reuse = NO_SKY_REUSE }: SkyFrame): void {
+  render(renderer: WebGLRenderer, { groundAlbedo, lights, worldFromView, clipFromView, exposure, environment, reuse = NO_SKY_REUSE }: SkyFrame, deadline?: number): boolean {
     const u = this.uniforms;
     u.groundAlbedo.value.set(...groundAlbedo);
     u.worldFromView.value.copy(worldFromView);
@@ -648,6 +653,10 @@ export class SkyPasses {
       this.#drawn = { texture, multiscattering: null, skyView: null, aerialView: null };
       this.#filtered = null;
       this.#lutPass(renderer, m.transmittance, this.transmittance);
+    } else if (deadline !== undefined && this.#filtered) {
+      // Only prewarm a cold environment. A live sky may draw between steps.
+      // Keep its complete cubes and leave any change of sky to the real draw.
+      return true;
     }
     // Each LUT is redrawn when any of its inputs changed at all (exact comparison), so a kept LUT
     // holds what this frame would draw. With `reuse`, the sky-view and aerial-view LUTs are also
@@ -675,7 +684,8 @@ export class SkyPasses {
     }
     if (!environment) {
       this.#filtered = null;
-      return;
+      this.#filtering = null;
+      return true;
     }
     // The cubes sample the sky-view LUT at the camera's distance from the planet centre.
     const inputs: EnvironmentInputs = {
@@ -688,14 +698,31 @@ export class SkyPasses {
         diskIntensity: l.diskIntensity,
       })),
     };
-    if (this.#environmentCurrent(inputs)) return;
+    if (this.#environmentCurrent(inputs)) return true;
+    const view = this.#drawn.skyView!;
+    if (this.#filtering?.view !== view || !this.#filtering.position.equals(camWorld)) {
+      this.#filtered = null;
+      this.#filtering = { view, position: camWorld, passes: this.#filterEnvironment(renderer) };
+      if (deadline !== undefined && performance.now() >= deadline) return false;
+    }
+    while (!this.#filtering.passes.next().done) {
+      if (deadline !== undefined && performance.now() >= deadline) return false;
+    }
+    this.#filtering = null;
     this.#filtered = inputs;
     this.environmentFilters++;
+    return true;
+  }
 
+  *#filterEnvironment(renderer: WebGLRenderer): Generator<void> {
+    const m = this.materials;
     for (let face = 0; face < 6; face++) {
       m.environment.uniforms.face.value = face;
       this.#draw(renderer, m.environment, this.source, face);
     }
+    // The six source faces must use the same camera uniforms, even when
+    // reuse tolerances let a moving camera keep its sky-view LUT.
+    yield;
     // Bevy `prepare_generated_environment_map_bind_groups`: radiance roughness `mip / 7` with
     // `32 · 2^⌊4·roughness⌋` samples, irradiance 1024 samples.
     for (let mip = 1; mip < ENVIRONMENT_MIPS; mip++) {
@@ -708,6 +735,7 @@ export class SkyPasses {
         m.copyLevel.uniforms.face.value = face;
         m.copyLevel.uniforms.mipLevel.value = mip;
         this.#draw(renderer, m.copyLevel, this.source, face, mip);
+        yield;
       }
     }
     // Each level's six faces in one atlas draw (as Bevy dispatches them together), then copied
@@ -731,6 +759,7 @@ export class SkyPasses {
       r.size.value = size;
       this.#draw(renderer, m.radiance, this.atlas, 0, 0, 6 * size, size);
       toCube(this.specular, size, mip);
+      yield;
     }
     const d = m.irradiance.uniforms;
     d.inputTexture.value = this.source.texture;
@@ -791,6 +820,7 @@ export class SkyPasses {
   }
 
   dispose(): void {
+    this.#filtering = null;
     for (const t of [
       this.transmittance,
       this.multiscattering,
