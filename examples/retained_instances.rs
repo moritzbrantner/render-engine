@@ -7,7 +7,10 @@
 //! - `retained`: the scenery added once with `World::add_instance`, the units listed.
 //! - `edited`: the same scenery and units, with the moving units retained and edited in place.
 //!
-//! All three print the median `prepare` time and the frame's `PrepareWork`.
+//! - `proxied`: half of that scenery casting into the far cascades through another kind's mesh, as
+//!   a forest's trees do through their hulls.
+//!
+//! All print the median `prepare` time and the frame's `PrepareWork`.
 //!
 //! `cargo run --release --example retained_instances`
 
@@ -18,7 +21,7 @@ use render_engine::{
     mesh::{MeshData, Shape},
     renderer::Viewport,
     scene::*,
-    world::{Instance, World},
+    world::{Instance, ShadowCasting, World},
 };
 use std::time::Instant;
 
@@ -187,9 +190,7 @@ fn main() {
         all.extend(units(f));
         all
     });
-    for instance in &scenery {
-        world.add_instance(*instance);
-    }
+    let retained: Vec<_> = scenery.iter().map(|&i| world.add_instance(i)).collect();
     time("retained", &mut world, &mut |_, f| units(f));
     let ids: Vec<_> = units(0)
         .into_iter()
@@ -201,4 +202,22 @@ fn main() {
         }
         Vec::new()
     });
+    for (&id, instance) in retained.iter().zip(&scenery) {
+        let kind = kinds.iter().position(|k| k.0 == instance.mesh).unwrap();
+        if kind % 2 == 0 {
+            let hull = Some(kinds[kind + 1].0);
+            let shadow = ShadowCasting {
+                proxies: [None, None, hull, hull],
+                ..ShadowCasting::ALL
+            };
+            world.set_instance(
+                id,
+                Instance {
+                    shadow,
+                    ..*instance
+                },
+            );
+        }
+    }
+    time("proxied", &mut world, &mut |_, f| units(f));
 }

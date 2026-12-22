@@ -5,6 +5,8 @@
 //! `MIRROR_FIXTURE=write cargo test --test mirror` rewrites `tests/fixtures/mirror/` after a
 //! deliberate change of the protocol or the fixture scene.
 
+#[path = "work/evidence.rs"]
+mod evidence;
 #[path = "mirror/scene.rs"]
 mod scene;
 
@@ -959,6 +961,78 @@ fn large_loads_cross_in_segments() {
         let level = bytes(&changes.data.contiguous(), &command["levels"][0], 1).to_vec();
         assert!(level.iter().all(|&b| b == i as u8 + 1), "texture {i}");
     }
+}
+
+/// What a deformed mesh sends does not grow with the world around it (`mirror-mesh-edit`; its
+/// milliseconds in wasm: `scripts/web-boundary.sh`).
+#[test]
+fn a_mesh_edits_work_does_not_follow_the_world() {
+    for instances in [256u32, 2048, 16_384] {
+        let mut world = World::mirrored();
+        let (rock, cloth) = (world.add_mesh(&cube()), world.add_mesh(&cube()));
+        let material = world.add_material(&StandardMaterial::default());
+        for i in 0..instances {
+            let at = Vec3::new((i % 128) as f32, 0.0, (i / 128) as f32);
+            world.add_instance(instance(rock, material, at));
+        }
+        world.add_instance(instance(cloth, material, Vec3::ONE));
+        world.mirror_changes(&[]);
+        let raised: Vec<Vec3> = cube().positions.iter().map(|p| p * 1.5).collect();
+        world.set_mesh_positions_normals(cloth, &raised, &cube().normals);
+        let work = world.mirror_changes(&[]).work;
+        let bytes = work.data_bytes + work.command_bytes;
+        evidence::record(
+            "mirror-mesh-edit",
+            serde_json::json!({ "instances": instances }),
+            serde_json::json!({ "rows": work.rows, "bytes": bytes }),
+        );
+        assert_eq!(work.rows, 0, "{instances} instances");
+        assert!(bytes < 2048, "{instances} instances: {bytes} bytes");
+    }
+}
+
+/// Staging a load takes its bytes and at most a segment more, however large it is
+/// (`mirror-load-staging`): in wasm, the heap's peak stays.
+#[test]
+fn a_loads_staging_takes_little_more_than_its_bytes() {
+    let map = TextureData {
+        width: 512,
+        height: 512,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        levels: vec![vec![7; 1 << 20]],
+        sampler: Sampler::default(),
+    };
+    for maps in [4u64, 32, 128] {
+        let mut world = World::mirrored();
+        let heap = allocation_counter::measure(|| {
+            for _ in 0..maps {
+                world.add_texture(&map);
+            }
+            std::hint::black_box(world.mirror_changes(&[]));
+        });
+        let extra = heap.bytes_max.saturating_sub(maps << 20);
+        evidence::record(
+            "mirror-load-staging",
+            serde_json::json!({ "mebibytes": maps }),
+            serde_json::json!({ "extra_heap_bytes": extra }),
+        );
+        assert!(extra <= 8 << 20, "{maps} MiB: {extra} more at the peak");
+    }
+}
+
+/// The default cell draws a streamed ring of 64 m chunks (448 m) in few batches per kind of
+/// instance (#560): each is a draw in every view that sees it (`scripts/mirror-bench.mjs`).
+#[test]
+fn the_default_cell_batches_across_chunks() {
+    let mut world = World::mirrored();
+    let mesh = world.add_mesh(&cube());
+    let material = world.add_material(&StandardMaterial::default());
+    for chunk in 0..49 {
+        let at = Vec3::new((chunk % 7) as f32 - 3.0, 0.0, (chunk / 7) as f32 - 3.0) * 64.0;
+        world.add_instance(instance(mesh, material, at + Vec3::splat(32.0)));
+    }
+    world.mirror_changes(&[]);
+    assert!(world.mirror_batches() <= 9, "{}", world.mirror_batches());
 }
 
 #[test]

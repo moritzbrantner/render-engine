@@ -109,12 +109,10 @@ impl<F: Files> Kit<F> {
         self.files.read(path)
     }
 
-    /// A texture's levels: as its [`Files`] transcoded it, else read and decoded here.
-    pub(crate) fn texture_data(
-        &self,
-        t: &TextureRef,
-        encoding: Encoding,
-    ) -> Result<TextureData, Error> {
+    /// A texture's levels: as its [`Files`] transcoded it to `encoding`, else read and decoded
+    /// here. What [`Loader`](crate::Loader) uploads; a consumer that keeps or merges the levels
+    /// itself takes them here too, so that maps transcoded in a worker reach it.
+    pub fn texture_data(&self, t: &TextureRef, encoding: Encoding) -> Result<TextureData, Error> {
         let data = match self.files.decoded(&t.path, encoding) {
             Some(map) if map.encoding() == encoding => Ok(map.texture(t.srgb, t.sampler)),
             Some(map) => Err(format!(

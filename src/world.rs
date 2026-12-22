@@ -1787,16 +1787,16 @@ impl World {
         }
         let levels = (0..first.levels.len())
             .map(|mip| {
-                layers
-                    .iter()
-                    .flat_map(|l| &l.levels[mip])
-                    .copied()
-                    .collect()
+                let layers: Vec<&[u8]> = layers.iter().map(|l| l.levels[mip].as_slice()).collect();
+                layers.concat()
             })
             .collect();
         let packed = TextureData {
+            width: first.width,
+            height: first.height,
+            format: first.format,
             levels,
-            ..first.clone()
+            sampler: first.sampler,
         };
         if let Some(m) = self.mirror.as_deref_mut() {
             self.work.texture_uploads += 1;

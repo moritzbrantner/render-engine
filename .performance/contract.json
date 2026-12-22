@@ -1195,6 +1195,78 @@
         {"name": "file_reads", "unit": "reads", "signal": "operation-count", "growth": [{"dimension": "references", "bound": "constant"}], "budget": {"max": 2}},
         {"name": "texture_uploads", "unit": "uploads", "signal": "operation-count", "growth": [{"dimension": "references", "bound": "constant"}], "budget": {"max": 2}}
       ]
+    },
+    {
+      "id": "mirror-mesh-edit",
+      "description": "Deform one mesh of a mirrored world and take the changes that cross to JavaScript.",
+      "dimensions": {"instances": {}},
+      "scalePoints": [
+        {"instances": 256},
+        {"instances": 2048},
+        {"instances": 16384}
+      ],
+      "metrics": [
+        {"name": "rows", "unit": "rows", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "instances", "bound": "constant"}], "budget": {"max": 2048}}
+      ]
+    },
+    {
+      "id": "mirror-load-staging",
+      "description": "Peak Rust heap beyond the maps' own bytes while a mirrored world stages a load.",
+      "dimensions": {"mebibytes": {}},
+      "scalePoints": [
+        {"mebibytes": 4},
+        {"mebibytes": 32},
+        {"mebibytes": 128}
+      ],
+      "metrics": [
+        {"name": "extra_heap_bytes", "unit": "bytes", "signal": "memory", "budget": {"max": 8388608}}
+      ]
+    },
+    {
+      "id": "texture-array-join",
+      "description": "Heap allocated beyond the joined and staged bytes when a mirrored world takes a texture array.",
+      "dimensions": {"layers": {}, "texels": {}},
+      "scalePoints": [
+        {"layers": 2, "texels": 256},
+        {"layers": 2, "texels": 4096},
+        {"layers": 2, "texels": 65536},
+        {"layers": 4, "texels": 256},
+        {"layers": 4, "texels": 4096},
+        {"layers": 4, "texels": 65536},
+        {"layers": 16, "texels": 256},
+        {"layers": 16, "texels": 4096},
+        {"layers": 16, "texels": 65536}
+      ],
+      "metrics": [
+        {"name": "extra_heap_bytes", "unit": "bytes", "signal": "memory", "budget": {"max": 16384}}
+      ]
+    },
+    {
+      "id": "shadow-proxy-groups",
+      "description": "Look up the groups four kinds of instance cast through their shadow proxies in.",
+      "dimensions": {"instances": {}},
+      "scalePoints": [
+        {"instances": 64},
+        {"instances": 512},
+        {"instances": 4096}
+      ],
+      "metrics": [
+        {"name": "group_lookups", "unit": "lookups", "signal": "operation-count", "growth": [{"dimension": "instances", "bound": "constant"}], "budget": {"max": 16}}
+      ]
+    },
+    {
+      "id": "kit-supplied-maps",
+      "description": "Load KTX2 maps the kit's files supply already transcoded.",
+      "dimensions": {"maps": {}},
+      "scalePoints": [
+        {"maps": 1},
+        {"maps": 16},
+        {"maps": 128}
+      ],
+      "metrics": [
+        {"name": "files_read", "unit": "files", "signal": "operation-count", "budget": {"max": 0}}
+      ]
     }
   ]
 }

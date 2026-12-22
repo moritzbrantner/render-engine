@@ -1,13 +1,17 @@
 //! The kit reader fills a mirrored world (render-engine#551) as it fills one on a device: the
 //! same calls, unchanged, and every mesh, texture and material crosses to three-lighting.
 
+#[path = "../../tests/work/evidence.rs"]
+mod evidence;
+
 use render_engine::{glam::Mat4, world::World};
 use render_engine_kits::{
     Dir, Error, Files, Kit, Loader,
+    scene::TextureRef,
     texture::{Decoded, Encoding, transcode},
 };
 use serde_json::Value;
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::Cell, collections::HashMap, time::Instant};
 
 #[test]
 fn a_kit_loads_into_a_mirrored_world() {
@@ -124,4 +128,110 @@ fn decoded_maps_load_as_their_files_do() {
     assert!(files == load(true, Encoding::Bc7).unwrap());
     // A map in another encoding than the loader's is refused, not drawn wrong.
     assert!(load(true, Encoding::Rgba8).is_err());
+}
+
+/// Any number of KTX2 maps, all supplied decoded; counts the files read all the same.
+#[derive(Default)]
+struct Supplied(Cell<usize>);
+
+impl Files for Supplied {
+    fn read(&self, path: &str) -> Result<Cow<'_, [u8]>, Error> {
+        if path == "manifest.json" {
+            return Ok(Cow::Borrowed(br#"{"assets":[]}"#));
+        }
+        self.0.set(self.0.get() + 1);
+        Ok(Cow::Borrowed(MAP))
+    }
+
+    fn decoded(&self, _: &str, encoding: Encoding) -> Option<Decoded> {
+        transcode(MAP, encoding).ok()
+    }
+}
+
+/// The loader's thread reads, and so transcodes, none of the maps it is supplied
+/// (`kit-supplied-maps`), through the loader or `Kit::texture_data`.
+#[test]
+fn supplied_maps_cost_the_loader_no_transcoding() {
+    for maps in [1, 16, 128] {
+        let kit = Kit::open(Supplied::default()).unwrap();
+        let mut world = World::mirrored();
+        let mut loader = Loader::new(Encoding::Bc7);
+        for i in 0..maps {
+            let map = TextureRef {
+                path: format!("resources/{i}.ktx2"),
+                srgb: i % 2 == 0,
+                sampler: Default::default(),
+            };
+            loader.texture(&mut world, &kit, &map).unwrap();
+            let data = kit.texture_data(&map, Encoding::Rgba8).unwrap();
+            assert_eq!(data.format, Encoding::Rgba8.format(map.srgb));
+        }
+        assert_eq!(loader.texture_count(), maps);
+        let reads = kit.files().0.get();
+        evidence::record(
+            "kit-supplied-maps",
+            serde_json::json!({ "maps": maps }),
+            serde_json::json!({ "files_read": reads }),
+        );
+        assert_eq!(reads, 0);
+    }
+}
+
+/// Loading every entry of the kit in `KIT` (a directory; the fixture without it) from its files
+/// and from maps transcoded before (#559), and what the transcoding took:
+/// `KIT=<dir> cargo test --release -p render-engine-kits --test mirrored -- --ignored --nocapture`.
+#[test]
+#[ignore = "release CPU benchmark"]
+fn time_supplied_maps() {
+    struct Kept {
+        dir: Dir,
+        maps: HashMap<String, Decoded>,
+    }
+    impl Files for Kept {
+        fn read(&self, path: &str) -> Result<Cow<'_, [u8]>, Error> {
+            self.dir.read(path)
+        }
+        fn decoded(&self, path: &str, _: Encoding) -> Option<Decoded> {
+            self.maps.get(path).cloned()
+        }
+    }
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/kit");
+    let dir = Dir(std::env::var("KIT")
+        .unwrap_or_else(|_| fixture.into())
+        .into());
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir.0.join("resources")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.ends_with(".ktx2") {
+            let path = format!("resources/{name}");
+            files.push((path.clone(), dir.read(&path).unwrap().into_owned()));
+        }
+    }
+    let start = Instant::now();
+    let maps: HashMap<_, _> = files
+        .iter()
+        .map(|(path, bytes)| (path.clone(), transcode(bytes, Encoding::Bc7).unwrap()))
+        .collect();
+    println!("{} maps transcoded in {:.1?}", maps.len(), start.elapsed());
+    for (label, maps) in [("files", HashMap::new()), ("supplied", maps)] {
+        let kit = Kit::open(Kept {
+            dir: dir.clone(),
+            maps,
+        })
+        .unwrap();
+        let keys: Vec<String> = kit.keys().map(str::to_owned).collect();
+        let best = (0..5)
+            .map(|_| {
+                let (mut world, mut loader) = (World::mirrored(), Loader::new(Encoding::Bc7));
+                let start = Instant::now();
+                for key in &keys {
+                    // An entry without geometry (a texture set) has no levels to load.
+                    let _ = loader.lods(&mut world, &kit, key, false);
+                }
+                start.elapsed()
+            })
+            .min()
+            .unwrap();
+        println!("{label}: {best:.1?}");
+    }
 }
