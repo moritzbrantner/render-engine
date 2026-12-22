@@ -58,7 +58,9 @@ export async function pipelineWork() {
     syncCalls++;
     return sync.apply(this, args);
   };
+  let descriptors = [];
   proto.createRenderPipelineAsync = function (...args) {
+    descriptors.push(args[0]);
     const compiled = asyncCreate.apply(this, args);
     const promise = rejectNext ? compiled.then(() => { throw Error('rejection fixture'); }) : compiled;
     rejectNext = false;
@@ -134,6 +136,30 @@ export async function pipelineWork() {
           metrics[action + '_sync_compiles'] = created;
         }
         timings.push({ renderers, action, queued, issued, created, queueMs, transitionMs, elapsedMs: performance.now() - start });
+      }
+      {
+        // A draw waiting for variants a warm-up queued last: they compile before its others.
+        const kind = (d) => [d.label, d.fragment?.entryPoint, d.primitive?.cullMode, d.depthStencil?.depthCompare, d.fragment?.targets?.[0]?.blend != null].join();
+        fixture.reset(1);
+        promises = [];
+        descriptors = [];
+        require(fixture.draw_double_sided() > 0, 'a background frame must leave out draws it has no pipeline for');
+        await drain();
+        const drawn = new Set(descriptors.map(kind));
+        fixture.reset(renderers);
+        promises = [];
+        descriptors = [];
+        fixture.warm_crossed();
+        const issued = promises.length;
+        const start = performance.now();
+        fixture.draw_double_sided();
+        await drain();
+        const later = descriptors.slice(issued).map(d => drawn.has(kind(d)));
+        require(later.includes(true) && later.includes(false), 'the warm-up must queue both drawn and spare variants');
+        metrics.requests_before_waiting_draws = later.slice(0, later.lastIndexOf(true)).filter(waited => !waited).length;
+        require(metrics.requests_before_waiting_draws === 0, metrics.requests_before_waiting_draws + ' spare compiles went before a waiting draw');
+        require(fixture.draw_double_sided() === 0, 'the settled frame omitted a draw');
+        timings.push({ renderers, action: 'waiting', elapsedMs: performance.now() - start });
       }
       if (renderers > 1) {
         // Only the first renderer has work in flight. Its removal must leave every other

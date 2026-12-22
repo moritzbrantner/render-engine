@@ -547,6 +547,7 @@ fn warm_up_of_the_world_covers_its_draws() {
             particles: ParticleWarmup::default().with(&emitter()),
             wind: true,
             alpha_to_coverage: true,
+            named: of.named,
             ..Warmup::default()
         }
     );

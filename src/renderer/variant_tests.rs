@@ -355,3 +355,72 @@ fn warm_up_of_everything_keeps_its_pipeline_count() {
     assert_eq!(count(true, false), 388 + kinds * faces * 4);
     assert_eq!(count(true, true), 388 + kinds * faces * 8);
 }
+
+/// `Warmup::likely_variants` are the draws of the materials it was given, among those its flags
+/// cross into, and none that only the crossing makes.
+#[test]
+fn a_warm_up_knows_its_materials_own_draws() {
+    let mut warmup = Warmup::default();
+    assert!(warmup.likely_variants().is_empty());
+    let mut own = HashSet::new();
+    for (name, spec) in specs() {
+        let m = spec.variant();
+        warmup = warmup.material_variant(m);
+        let draw = DrawVariant::new(
+            VertexKind::Plain,
+            face_variant(false, m.double_sided),
+            m.phase,
+            m,
+        );
+        own.insert(draw);
+        let likely: HashSet<_> = warmup.likely_variants().into_iter().collect();
+        assert_eq!(likely, own, "{name}");
+        let all: HashSet<_> = warmup.draw_variants().into_iter().collect();
+        assert!(likely.is_subset(&all), "{name}");
+    }
+}
+
+/// `Renderer::warm_up` compiles what the declared materials draw with before the variants its
+/// flags only cross into: worldgen's opaque ground and double-sided leaves in the wind, with
+/// compact meshes, name 40 more that its start never drew with.
+#[test]
+fn a_warm_up_compiles_the_declared_materials_first() {
+    let Ok(gpu) = crate::headless::Headless::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let renderer = gpu.renderer();
+    let viewport = crate::renderer::Viewport::new(renderer, 32, 32);
+    let leaves = Spec {
+        alpha: MASK,
+        wind: true,
+        double_sided: true,
+        ..Spec::default()
+    };
+    let materials = [Spec::default().material(), leaves.material()];
+    let warmup = Warmup {
+        compact: true,
+        grass: true,
+        ..Warmup::default()
+    }
+    .materials(&materials);
+    let order = renderer.warm_up_variants(&viewport, &warmup);
+    let place = |pass: DrawPass, index: usize| {
+        let set = match pass {
+            DrawPass::Main => &renderer.main_set(&viewport).lit,
+            DrawPass::Shadow => &renderer.shadow_pipelines,
+            _ => unreachable!("neither occlusion nor reflections"),
+        };
+        (order.iter()).position(|(s, i)| std::ptr::eq(*s, set) && *i == index)
+    };
+    let own: HashSet<_> = (warmup.pipelines_of(warmup.likely_variants(), false, false))
+        .into_iter()
+        .collect();
+    let last = own.iter().map(|&(p, i)| place(p, i).expect("warmed up"));
+    assert_eq!(last.max(), Some(own.len() - 1), "nothing goes between them");
+    let all: HashSet<_> = warmup.draw_pipelines(false, false).into_iter().collect();
+    assert!(all.len() >= 2 * own.len(), "{} of {}", own.len(), all.len());
+    for (pass, index) in all {
+        assert!(place(pass, index).is_some(), "every variant still compiles");
+    }
+}

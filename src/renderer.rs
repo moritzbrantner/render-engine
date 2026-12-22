@@ -85,8 +85,8 @@ pub(crate) use viewport::Growable;
 pub use viewport::{
     Culling, GpuCullingUnsupported, MIN_RENDER_SCALE, PrepareWork, Viewport, ViewportMemory,
 };
-pub use warm_up::Warmup;
 pub(crate) use warm_up::{Lazy, Variants};
+pub use warm_up::{NamedMaterials, Warmup};
 
 use crate::{particle_pass::ParticlePipelines, particle_sim::SimPipelines, sky::SkyPipelines};
 
