@@ -491,6 +491,8 @@ export interface PrepareStepsOptions {
      * uploads none of them.
      */
     upload?: boolean;
+    /** Draw atmosphere LUTs and filter sky lighting offscreen before the first frame (default false). */
+    warmSky?: boolean;
 }
 /** What a stepped preparation (`Lighting.prepareSteps`, #580) did so far. */
 export interface PrepareStepWork {
@@ -527,8 +529,8 @@ export interface PrepareSteps {
     step(budgetMs?: number): boolean;
     /** Whether every step is done. */
     readonly done: boolean;
-    /** What is being done: creating programs, waiting for and first using their links, uploading. */
-    readonly phase: 'programs' | 'links' | 'uploads' | 'done';
+    /** What is being done: creating programs, waiting for and first using their links, uploading, warming the sky. */
+    readonly phase: 'programs' | 'links' | 'uploads' | 'sky' | 'done';
     readonly work: PrepareStepWork;
 }
 /** `PrepareSteps.step`'s default budget: about a quarter of the 100 ms that makes a long task janky. */
@@ -1029,7 +1031,8 @@ export declare class Lighting {
      * 3. Uploads (`upload`, default true): the vertex, index and instance buffers of the scene's
      *    visible meshes (`BufferUploads`, the uploads `WorldMirror.prepare` makes, #569) and the
      *    textures their materials sample, a few per step, so the first frame uploads none of them.
+     * 4. Sky (optional): draw its LUTs offscreen, yielding between environment filter passes.
      */
-    prepareSteps(renderer: WebGLRenderer, scene: Scene, camera: PerspectiveCamera, target?: WebGLRenderTarget | null, width?: number | undefined, height?: number | undefined, { upload }?: PrepareStepsOptions): PrepareSteps;
+    prepareSteps(renderer: WebGLRenderer, scene: Scene, camera: PerspectiveCamera, target?: WebGLRenderTarget | null, width?: number | undefined, height?: number | undefined, { upload, warmSky }?: PrepareStepsOptions): PrepareSteps;
     dispose(): void;
 }

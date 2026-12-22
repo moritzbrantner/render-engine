@@ -117,11 +117,13 @@ export declare class SkyPasses {
     constructor();
     /**
      * Updates the LUTs (and, with `environment`, the environment cubes when their inputs changed)
-     * for a frame.
+     * for a frame. A deadline requests cold preparation only, returning false
+     * while filtering is incomplete and leaving a live environment untouched.
+     * Without a deadline, always finish the current frame before sampling.
      * @param lights the directional lights in Bevy's order: `{ directionToLight, color, diskSize,
      *   diskIntensity }`, colour × illuminance
      */
-    render(renderer: WebGLRenderer, { groundAlbedo, lights, worldFromView, clipFromView, exposure, environment, reuse }: SkyFrame): void;
+    render(renderer: WebGLRenderer, { groundAlbedo, lights, worldFromView, clipFromView, exposure, environment, reuse }: SkyFrame, deadline?: number): boolean;
     /**
      * Blends the sky and aerial perspective into `target` (the current MSAA HDR target, its frame
      * stored top row first) after the opaque draws, whose resolved depth is `depthTexture`.

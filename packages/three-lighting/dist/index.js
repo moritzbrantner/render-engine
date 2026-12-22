@@ -1935,8 +1935,8 @@ export class Lighting {
         const ordered = this.sun?.shadows ? [moon, sun] : [sun, moon];
         return ordered.filter(Boolean);
     }
-    #renderSky(renderer, camera, aspect) {
-        this.skyPasses.render(renderer, {
+    #renderSky(renderer, camera, aspect, deadline) {
+        return this.skyPasses.render(renderer, {
             groundAlbedo: this.sky.groundAlbedo,
             lights: this.#skyLights(),
             worldFromView: camera.matrixWorld,
@@ -1944,7 +1944,7 @@ export class Lighting {
             exposure: exposureFromEv100(this.ev100),
             environment: (this.sky.environmentIntensity ?? null) !== null,
             reuse: this.skyReuse,
-        });
+        }, deadline);
     }
     /**
      * Renders `scene` from `camera` into `target` (null: the canvas), sized `width × height`.
@@ -2052,8 +2052,9 @@ export class Lighting {
      * 3. Uploads (`upload`, default true): the vertex, index and instance buffers of the scene's
      *    visible meshes (`BufferUploads`, the uploads `WorldMirror.prepare` makes, #569) and the
      *    textures their materials sample, a few per step, so the first frame uploads none of them.
+     * 4. Sky (optional): draw its LUTs offscreen, yielding between environment filter passes.
      */
-    prepareSteps(renderer, scene, camera, target = null, width = target?.width, height = target?.height, { upload = true } = {}) {
+    prepareSteps(renderer, scene, camera, target = null, width = target?.width, height = target?.height, { upload = true, warmSky = false } = {}) {
         const view = camera.clone();
         // What three compiles: every mesh, line, point cloud and sprite, hidden ones too.
         const meshes = [];
@@ -2082,6 +2083,7 @@ export class Lighting {
         const before = new Set(renderer.info.programs);
         const work = { steps: 0, runs: 0, meshes: 0, programs: 0, firstUses: 0, geometries: 0, uploadBytes: 0, textures: 0, longestStepMs: 0 };
         let phase = 'programs';
+        const finish = warmSky && this.sky ? 'sky' : 'done';
         let next = 0;
         // What a mesh new to this preparation costs to compile, and a megabyte to upload, in
         // milliseconds: measured as runs go (a dearer run counts at once, a cheaper one by half), they
@@ -2247,6 +2249,24 @@ export class Lighting {
             }
             return uploads.length === 0 && textures.length === 0;
         };
+        const stepSky = (deadline) => {
+            if (!this.sky)
+                return true;
+            const previous = renderer.getRenderTarget();
+            const face = renderer.getActiveCubeFace();
+            const mip = renderer.getActiveMipmapLevel();
+            const autoClear = renderer.autoClear;
+            try {
+                renderer.autoClear = false;
+                const size = width === undefined ? renderer.getDrawingBufferSize(new Vector2()) : null;
+                const aspect = size ? size.x / size.y : width / height;
+                return this.#renderSky(renderer, view, aspect, deadline);
+            }
+            finally {
+                renderer.setRenderTarget(previous, face, mip);
+                renderer.autoClear = autoClear;
+            }
+        };
         return {
             get done() {
                 return phase === 'done';
@@ -2265,6 +2285,8 @@ export class Lighting {
                 const deadline = start + budgetMs;
                 work.steps += 1;
                 try {
+                    if (phase === 'sky' && stepSky(deadline))
+                        phase = 'done';
                     if (phase === 'programs' && stepPrograms(deadline)) {
                         phase = 'links';
                         // Without a nonblocking link status query, let the driver work before
@@ -2273,9 +2295,9 @@ export class Lighting {
                             return false;
                     }
                     if (phase === 'links' && performance.now() < deadline && stepLinks(deadline))
-                        phase = upload ? 'uploads' : 'done';
+                        phase = upload ? 'uploads' : finish;
                     if (phase === 'uploads' && performance.now() < deadline && stepUploads(deadline))
-                        phase = 'done';
+                        phase = finish;
                 }
                 finally {
                     work.longestStepMs = Math.max(work.longestStepMs, performance.now() - start);
