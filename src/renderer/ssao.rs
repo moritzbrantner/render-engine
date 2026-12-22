@@ -238,33 +238,25 @@ struct ViewUniform {
     settings: [f32; 4],
 }
 
-/// Fixed state shared by every viewport with ambient occlusion: the prepass and compute
-/// pipelines (but the occlusion pass's, which depends on the quality), layouts, samplers and the
-/// noise table. Compiled by the first viewport that turns it on.
+/// Shared state for all viewports with ambient occlusion. Only the depth source
+/// a viewport actually uses gets its shaders and pipelines (#616).
 pub(super) struct SsaoPipelines {
     format: wgpu::TextureFormat,
     /// The renderer's pipeline cache (#391), for the variants compiled later.
     cache: Option<wgpu::PipelineCache>,
-    /// Indexed by [`prepass_index`].
-    pub(super) prepass: super::warm_up::LazyPipelines,
-    /// Bound as the prepass's group 1, which its shaders do not read.
-    pub(super) empty_group: wgpu::BindGroup,
+    pub(super) prepass: std::sync::OnceLock<PrepassPipelines>,
     common_layout: wgpu::BindGroupLayout,
-    preprocess_layout: wgpu::BindGroupLayout,
     ssao_layout: wgpu::BindGroupLayout,
-    denoise_layout: wgpu::BindGroupLayout,
     ssao_pipeline_layout: wgpu::PipelineLayout,
     ssao_module: wgpu::ShaderModule,
     /// The occlusion pass's pipelines compiled so far, by slice and sample count and whether it
     /// rebuilds the normals (#285, #301): a viewport's targets are rebuilt on every resize and
     /// render-scale change, and compiling the pipeline again each time stalled those frames.
     ssao_compiled: std::sync::Mutex<Vec<(SsaoKey, wgpu::ComputePipeline)>>,
-    preprocess: wgpu::ComputePipeline,
-    denoise: wgpu::ComputePipeline,
     /// The depth chain and denoise of [`AmbientOcclusionDepth::MainPass`], compiled by the first
     /// viewport that uses it.
     /// Over a multisampled and a single-sampled main pass (#356).
-    main_pass: [std::sync::OnceLock<MainPassPipelines>; 2],
+    main_pass: [std::sync::OnceLock<DepthPipelines>; 2],
     point_sampler: wgpu::Sampler,
     linear_sampler: wgpu::Sampler,
     hilbert_lut: wgpu::TextureView,
@@ -273,9 +265,17 @@ pub(super) struct SsaoPipelines {
 /// An occlusion pipeline's slices, samples per slice side and whether it rebuilds the normals.
 type SsaoKey = (u32, u32, bool);
 
-/// [`AmbientOcclusionDepth::MainPass`]'s depth chain, from the main pass's MSAA depth, and
-/// denoise, which keeps the depth beside the visibility (#301).
-struct MainPassPipelines {
+/// The extra geometry pass and the compute passes that read its depth.
+pub(super) struct PrepassPipelines {
+    /// Indexed by [`prepass_index`].
+    pub(super) draws: super::warm_up::LazyPipelines,
+    /// Bound as the prepass's group 1, which its shaders do not read.
+    pub(super) empty_group: wgpu::BindGroup,
+    depth: DepthPipelines,
+}
+
+/// Depth chain and denoise for a given input depth and output format.
+struct DepthPipelines {
     preprocess_layout: wgpu::BindGroupLayout,
     denoise_layout: wgpu::BindGroupLayout,
     preprocess: wgpu::ComputePipeline,
@@ -413,9 +413,6 @@ impl SsaoPipelines {
                 ),
             ],
         );
-        let mut preprocess_entries = vec![entry(0, texture(wgpu::TextureSampleType::Depth))];
-        preprocess_entries.extend((1..=DEPTH_MIPS).map(|b| entry(b, storage(format))));
-        let preprocess_layout = layout("ssao depth", &preprocess_entries);
         let ssao_layout = layout(
             "ssao",
             &[
@@ -432,64 +429,17 @@ impl SsaoPipelines {
                 entry(4, storage(wgpu::TextureFormat::R32Uint)),
             ],
         );
-        let denoise_layout = layout(
-            "ssao denoise",
-            &[
-                entry(
-                    0,
-                    texture(wgpu::TextureSampleType::Float { filterable: false }),
-                ),
-                entry(1, texture(wgpu::TextureSampleType::Uint)),
-                entry(2, storage(format)),
-            ],
-        );
-        let pipeline_layout = |label, group: &wgpu::BindGroupLayout| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &[Some(group), Some(&common_layout)],
-                immediate_size: 0,
-            })
-        };
-        let module = |label, header, pass| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(source(header, pass, format).into()),
-            })
-        };
-        let compute_pipeline = |label, layout: &wgpu::PipelineLayout, module, entry_point| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                module,
-                entry_point: Some(entry_point),
-                compilation_options: Default::default(),
-                cache,
-            })
-        };
-        let preprocess_module = module(
-            "ssao depth",
-            PREPASS_INPUT,
-            include_str!("../shaders/ssao_preprocess_depth.wgsl"),
-        );
-        let preprocess = compute_pipeline(
-            "ssao depth",
-            &pipeline_layout("ssao depth", &preprocess_layout),
-            &preprocess_module,
-            "preprocess_depth",
-        );
-        let denoise_module = module(
-            "ssao denoise",
-            PREPASS_OUTPUT,
-            include_str!("../shaders/ssao_denoise.wgsl"),
-        );
-        let denoise = compute_pipeline(
-            "ssao denoise",
-            &pipeline_layout("ssao denoise", &denoise_layout),
-            &denoise_module,
-            "spatial_denoise",
-        );
-        let ssao_pipeline_layout = pipeline_layout("ssao", &ssao_layout);
-        let ssao_module = module("ssao", "", include_str!("../shaders/ssao.wgsl"));
+        let ssao_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ssao"),
+            bind_group_layouts: &[Some(&ssao_layout), Some(&common_layout)],
+            immediate_size: 0,
+        });
+        let ssao_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ssao"),
+            source: wgpu::ShaderSource::Wgsl(
+                source("", include_str!("../shaders/ssao.wgsl"), format).into(),
+            ),
+        });
 
         let sampler = |filter| {
             device.create_sampler(&wgpu::SamplerDescriptor {
@@ -527,27 +477,14 @@ impl SsaoPipelines {
         )
         .create_view(&Default::default());
 
-        let empty_layout = layout("ssao prepass group 1", &[]);
-        let empty_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ssao prepass group 1"),
-            layout: &empty_layout,
-            entries: &[],
-        });
-        let prepass = super::pipelines::prepass_pipelines(renderer, &empty_layout);
-
         Self {
             format,
-            prepass,
-            empty_group,
+            prepass: Default::default(),
             common_layout,
-            preprocess_layout,
             ssao_layout,
-            denoise_layout,
             ssao_pipeline_layout,
             ssao_module,
             ssao_compiled: Default::default(),
-            preprocess,
-            denoise,
             main_pass: Default::default(),
             point_sampler: sampler(wgpu::FilterMode::Nearest),
             linear_sampler: sampler(wgpu::FilterMode::Linear),
@@ -626,97 +563,147 @@ impl SsaoPipelines {
         pipeline
     }
 
-    /// [`AmbientOcclusionDepth::MainPass`]'s depth chain and denoise, compiled once.
-    fn main_pass(&self, device: &wgpu::Device, samples: u32) -> &MainPassPipelines {
-        self.main_pass[usize::from(samples == 1)].get_or_init(|| {
-            let compute = wgpu::ShaderStages::COMPUTE;
-            let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
-                binding,
-                visibility: compute,
-                ty,
-                count: None,
-            };
-            let texture = |sample_type, multisampled| wgpu::BindingType::Texture {
-                sample_type,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled,
-            };
-            let storage = |format| wgpu::BindingType::StorageTexture {
-                access: wgpu::StorageTextureAccess::WriteOnly,
-                format,
-                view_dimension: wgpu::TextureViewDimension::D2,
-            };
-            let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
-                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                    label: Some(label),
-                    entries,
-                })
-            };
-            let unfilterable = wgpu::TextureSampleType::Float { filterable: false };
-            // The main pass's depth, multisampled like it (#356).
-            let mut preprocess_entries = vec![entry(
-                0,
-                texture(wgpu::TextureSampleType::Depth, samples > 1),
-            )];
-            preprocess_entries.extend((1..=DEPTH_MIPS).map(|b| entry(b, storage(self.format))));
-            let preprocess_layout = layout("ssao main-pass depth", &preprocess_entries);
-            let denoise_layout = layout(
-                "ssao main-pass denoise",
-                &[
-                    entry(0, texture(unfilterable, false)),
-                    entry(1, texture(wgpu::TextureSampleType::Uint, false)),
-                    entry(2, storage(MAIN_PASS_AO_FORMAT)),
-                    // The depth chain's first level, kept beside the visibility.
-                    entry(3, texture(unfilterable, false)),
-                ],
-            );
-            let pipeline = |label, group: &wgpu::BindGroupLayout, source: String, entry_point| {
-                let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some(label),
-                    bind_group_layouts: &[Some(group), Some(&self.common_layout)],
-                    immediate_size: 0,
-                });
-                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some(label),
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
-                });
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&layout),
-                    module: &module,
-                    entry_point: Some(entry_point),
-                    compilation_options: Default::default(),
-                    cache: self.cache.as_ref(),
-                })
-            };
-            let input = super::msaa::source_for(MAIN_PASS_INPUT, samples);
-            let preprocess = pipeline(
-                "ssao main-pass depth",
-                &preprocess_layout,
-                source(
-                    &input,
-                    include_str!("../shaders/ssao_preprocess_depth.wgsl"),
-                    self.format,
-                ),
-                "preprocess_depth",
-            );
-            let denoise = pipeline(
-                "ssao main-pass denoise",
-                &denoise_layout,
-                source(
-                    MAIN_PASS_OUTPUT,
-                    include_str!("../shaders/ssao_denoise.wgsl"),
-                    MAIN_PASS_AO_FORMAT,
-                ),
-                "spatial_denoise",
-            );
-            MainPassPipelines {
-                preprocess_layout,
-                denoise_layout,
-                preprocess,
-                denoise,
+    pub(super) fn prepass(&self, renderer: &Renderer) -> &PrepassPipelines {
+        self.prepass.get_or_init(|| {
+            let device = &renderer.device;
+            let empty_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("ssao prepass group 1"),
+                entries: &[],
+            });
+            PrepassPipelines {
+                empty_group: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("ssao prepass group 1"),
+                    layout: &empty_layout,
+                    entries: &[],
+                }),
+                draws: super::pipelines::prepass_pipelines(renderer, &empty_layout),
+                depth: self.compile_depth(device, AmbientOcclusionDepth::Prepass, 1),
             }
         })
+    }
+
+    fn depth(
+        &self,
+        renderer: &Renderer,
+        depth: AmbientOcclusionDepth,
+        samples: u32,
+    ) -> &DepthPipelines {
+        match depth {
+            AmbientOcclusionDepth::Prepass => &self.prepass(renderer).depth,
+            AmbientOcclusionDepth::MainPass => self.main_pass[usize::from(samples == 1)]
+                .get_or_init(|| self.compile_depth(&renderer.device, depth, samples)),
+        }
+    }
+
+    fn compile_depth(
+        &self,
+        device: &wgpu::Device,
+        depth: AmbientOcclusionDepth,
+        samples: u32,
+    ) -> DepthPipelines {
+        let main = depth == AmbientOcclusionDepth::MainPass;
+        let (depth_label, denoise_label, input, output, ao_format) = match depth {
+            AmbientOcclusionDepth::Prepass => (
+                "ssao depth",
+                "ssao denoise",
+                PREPASS_INPUT.into(),
+                PREPASS_OUTPUT,
+                self.format,
+            ),
+            AmbientOcclusionDepth::MainPass => (
+                "ssao main-pass depth",
+                "ssao main-pass denoise",
+                super::msaa::source_for(MAIN_PASS_INPUT, samples),
+                MAIN_PASS_OUTPUT,
+                MAIN_PASS_AO_FORMAT,
+            ),
+        };
+        let compute = wgpu::ShaderStages::COMPUTE;
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: compute,
+            ty,
+            count: None,
+        };
+        let texture = |sample_type, multisampled| wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled,
+        };
+        let storage = |format| wgpu::BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::WriteOnly,
+            format,
+            view_dimension: wgpu::TextureViewDimension::D2,
+        };
+        let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries,
+            })
+        };
+        let unfilterable = wgpu::TextureSampleType::Float { filterable: false };
+        // Only a main-pass depth input can be multisampled (#356).
+        let mut preprocess_entries = vec![entry(
+            0,
+            texture(wgpu::TextureSampleType::Depth, samples > 1),
+        )];
+        preprocess_entries.extend((1..=DEPTH_MIPS).map(|b| entry(b, storage(self.format))));
+        let preprocess_layout = layout(depth_label, &preprocess_entries);
+        let mut denoise_entries = vec![
+            entry(0, texture(unfilterable, false)),
+            entry(1, texture(wgpu::TextureSampleType::Uint, false)),
+            entry(2, storage(ao_format)),
+        ];
+        if main {
+            // Keep the depth beside the visibility for reprojection.
+            denoise_entries.push(entry(3, texture(unfilterable, false)));
+        }
+        let denoise_layout = layout(denoise_label, &denoise_entries);
+        let pipeline = |label, group: &wgpu::BindGroupLayout, source: String, entry_point| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[Some(group), Some(&self.common_layout)],
+                immediate_size: 0,
+            });
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                cache: self.cache.as_ref(),
+            })
+        };
+        let preprocess = pipeline(
+            depth_label,
+            &preprocess_layout,
+            source(
+                &input,
+                include_str!("../shaders/ssao_preprocess_depth.wgsl"),
+                self.format,
+            ),
+            "preprocess_depth",
+        );
+        let denoise = pipeline(
+            denoise_label,
+            &denoise_layout,
+            source(
+                output,
+                include_str!("../shaders/ssao_denoise.wgsl"),
+                ao_format,
+            ),
+            "spatial_denoise",
+        );
+        DepthPipelines {
+            preprocess_layout,
+            denoise_layout,
+            preprocess,
+            denoise,
+        }
     }
 }
 
@@ -784,8 +771,8 @@ impl SsaoTargets {
     ) -> Self {
         let device = &renderer.device;
         let p = renderer.ssao_pipelines();
-        let main_pass = (settings.depth == AmbientOcclusionDepth::MainPass)
-            .then(|| p.main_pass(device, samples));
+        let main_pass = settings.depth == AmbientOcclusionDepth::MainPass;
+        let depth = p.depth(renderer, settings.depth, samples);
         let mut memory = 0u64;
         // A texture has no more levels than its larger side has halvings: the depth chain of a
         // target under 16 pixels (a window dragged almost shut) is padded to hold its five, at
@@ -824,7 +811,7 @@ impl SsaoTargets {
         let attachment =
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let compute = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
-        let prepass = main_pass.is_none().then(|| {
+        let prepass = (!main_pass).then(|| {
             (
                 view(&texture("ssao prepass depth", DEPTH_FORMAT, 1, attachment)),
                 view(&texture(
@@ -839,7 +826,7 @@ impl SsaoTargets {
         let noisy = texture("ssao noisy", p.format, 1, compute);
         let ao = texture(
             "ssao",
-            if main_pass.is_some() {
+            if main_pass {
                 MAIN_PASS_AO_FORMAT
             } else {
                 p.format
@@ -889,11 +876,7 @@ impl SsaoTargets {
                 .enumerate()
                 .map(|(i, v)| tv(i as u32 + 1, v)),
         );
-        let preprocess_group = group(
-            "ssao depth",
-            main_pass.map_or(&p.preprocess_layout, |m| &m.preprocess_layout),
-            &preprocess_entries,
-        );
+        let preprocess_group = group("ssao depth", &depth.preprocess_layout, &preprocess_entries);
         // Without a prepass the occlusion pass rebuilds the normals and binds the depth chain
         // in their place, unread.
         let normals = prepass.as_ref().map_or(&chain_view, |(_, normals)| normals);
@@ -908,27 +891,21 @@ impl SsaoTargets {
                 tv(4, &differences_view),
             ],
         );
-        let denoise_group = match main_pass {
-            None => group(
-                "ssao denoise",
-                &p.denoise_layout,
-                &[
-                    tv(0, &noisy_view),
-                    tv(1, &differences_view),
-                    tv(2, &ao_view),
-                ],
-            ),
-            Some(m) => group(
-                "ssao denoise",
-                &m.denoise_layout,
-                &[
-                    tv(0, &noisy_view),
-                    tv(1, &differences_view),
-                    tv(2, &ao_view),
-                    tv(3, &mip_views[0]),
-                ],
-            ),
-        };
+        let denoise_entries = [
+            tv(0, &noisy_view),
+            tv(1, &differences_view),
+            tv(2, &ao_view),
+            tv(3, &mip_views[0]),
+        ];
+        let denoise_group = group(
+            "ssao denoise",
+            &depth.denoise_layout,
+            if main_pass {
+                &denoise_entries
+            } else {
+                &denoise_entries[..3]
+            },
+        );
         Self {
             settings,
             pending: None,
@@ -941,7 +918,7 @@ impl SsaoTargets {
             preprocess_group,
             ssao_group,
             denoise_group,
-            ssao_pipeline: p.ssao_pipeline(device, settings.quality, main_pass.is_some()),
+            ssao_pipeline: p.ssao_pipeline(device, settings.quality, main_pass),
             depth_camera: None,
             prepared_camera: None,
             ao_clip_from_world: None,
@@ -1089,17 +1066,12 @@ impl SsaoTargets {
         stamps: &Stamps<'_>,
     ) {
         let p = renderer.ssao_pipelines();
-        let (preprocess, denoise) = if self.prepass.is_some() {
-            (&p.preprocess, &p.denoise)
-        } else {
-            let m = p.main_pass(&renderer.device, self.samples);
-            (&m.preprocess, &m.denoise)
-        };
+        let depth = p.depth(renderer, self.settings.depth, self.samples);
         let (w, h) = self.size;
         let passes: [(&str, &wgpu::ComputePipeline, &wgpu::BindGroup, (u32, u32)); 3] = [
             (
                 "ssao depth",
-                preprocess,
+                &depth.preprocess,
                 &self.preprocess_group,
                 (w.div_ceil(16), h.div_ceil(16)),
             ),
@@ -1111,7 +1083,7 @@ impl SsaoTargets {
             ),
             (
                 "ssao denoise",
-                denoise,
+                &depth.denoise,
                 &self.denoise_group,
                 (w.div_ceil(8), h.div_ceil(8)),
             ),
@@ -1202,6 +1174,47 @@ fn hilbert_index(mut x: u16, mut y: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_selected_depth_source_compiles_and_switching_back_reuses_it() {
+        use super::super::Msaa;
+        let Ok(gpu) = crate::headless::Headless::new() else {
+            return;
+        };
+        let renderer = gpu.renderer();
+        if renderer.supports_ambient_occlusion().is_err() {
+            return;
+        }
+        let mut viewport = Viewport::new(renderer, 64, 36);
+        let main = AmbientOcclusion {
+            depth: AmbientOcclusionDepth::MainPass,
+            ..AmbientOcclusion::DEFAULT
+        };
+        viewport
+            .set_ambient_occlusion(renderer, Some(main))
+            .unwrap();
+        let pipelines = renderer.ssao_pipelines();
+        let multi = pipelines.main_pass[0].get().unwrap().preprocess.clone();
+        assert!(pipelines.main_pass[1].get().is_none());
+        viewport.set_msaa(renderer, Msaa::Off);
+        let single = pipelines.main_pass[1].get().unwrap().preprocess.clone();
+        assert_ne!(multi, single);
+        renderer.warm_up(&viewport, &Default::default());
+        assert_eq!(renderer.pipelines_compiling(), 0);
+        assert!(pipelines.prepass.get().is_none());
+        viewport
+            .set_ambient_occlusion(renderer, Some(AmbientOcclusion::DEFAULT))
+            .unwrap();
+        let prepass = pipelines.prepass.get().unwrap().depth.preprocess.clone();
+        assert_ne!(single, prepass);
+        renderer.warm_up(&viewport, &Default::default());
+        viewport
+            .set_ambient_occlusion(renderer, Some(main))
+            .unwrap();
+        assert_eq!(pipelines.main_pass[1].get().unwrap().preprocess, single);
+        viewport.set_msaa(renderer, Msaa::Sample4);
+        assert_eq!(pipelines.main_pass[0].get().unwrap().preprocess, multi);
+    }
 
     #[test]
     fn quality_levels_follow_bevy() {

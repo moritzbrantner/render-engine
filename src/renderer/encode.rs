@@ -442,12 +442,12 @@ impl Renderer {
         // reads.
         if let Some(ssao) = viewport.ssao.as_ref().filter(|s| s.runs()) {
             if let Some(pass) = ssao.begin_prepass(encoder, &stamps) {
-                let p = self.ssao_pipelines();
+                let p = self.ssao_pipelines().prepass(self);
                 let mut pass = TrackedPass::new(pass, &mut work);
                 pass.bind_group(1, Some(&p.empty_group), &[]);
                 scene.draw(
                     &mut pass,
-                    &p.prepass,
+                    &p.draws,
                     viewport.main_draws.clone(),
                     DEPTH_PHASES,
                     false,

@@ -1115,6 +1115,9 @@ it off the frame is bit-identical to a viewport that never had it. It returns
   depth, reprojected, with normals rebuilt from the depth (no normal maps), and the first frame
   after turning it on or a resize has no occlusion ([SSAO](ssao.md#from-the-main-passs-depth-301)).
   Worth it where the prepass costs more than about 0.1 ms (dense masked foliage and grass).
+  The renderer prepares each depth source on first use (#616). A main-pass viewport skips the
+  prepass shader and its depth and denoise pipelines. If the game switches sources, prepare
+  the new one during loading. Later switches reuse the pipelines on the same renderer.
 - **Render scale and resize.** Its targets follow the render size.
 - **Cost.** `pass_labels()` lists `ssao prepass`, `ssao depth`, `ssao` and `ssao denoise`, and
   `memory().ambient_occlusion_texture_bytes` its textures (16.4 MiB at 1280×720).
