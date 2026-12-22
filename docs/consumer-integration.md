@@ -720,8 +720,8 @@ renderer.prepare(&mut viewport, &world, &scene, &units);
 Bevy's retained render world is the model: a mesh entity's render data persists, and only changed
 entities are extracted again. Each viewport keeps a copy of the world's retained instances and,
 in `prepare`, derives rows for instances added, changed or removed since its last `prepare`
-(`set_instance` with an unchanged value is no change), plus those whose mesh or material was
-edited. The viewport uploads listed rows together. Adjacent dirty retained rows share that write,
+(`set_instance` with an unchanged value is no change), plus those whose mesh was
+edited, or whose material was in a way that moves their draws (its alpha mode, sides or features). The viewport uploads listed rows together. Adjacent dirty retained rows share that write,
 bridging up to 16 clean rows. More distant edits keep separate destination ranges.
 `work().instance_uploads` counts those ranges and `work().upload_bytes` includes the clean
 rows they span. On browser WebGPU, when dirty and listed rows total at least 8 KiB before
@@ -735,6 +735,10 @@ Mesh uploads use the same threshold per mesh (#588). One transfer supplies its v
 streams and padded indices across buffers. A pose update writes only positions and normals,
 leaving the topology intact. Mesh batches estimated above the device's single-buffer
 limit keep direct writes.
+Textures of 8 KiB and more go the same way in browsers, every mip in one mapped buffer: a queue write
+waits while the browser's GPU process is busy, as it is while a page loads and compiles. worldgen's
+startup spent 283 ms inside its texture writes and 85 this way (`write_texture` for a region still
+writes).
 
 An added, removed or changed instance joins or leaves its grid cell, draw or list by
 itself (`work().regrouped`), so nothing is re-sorted whole however many instances the game adds

@@ -2,17 +2,21 @@
 import { PipelineTickets } from './pkg/first_draws.js';
 
 // A fresh staging buffer is completely overwritten. Count the bytes crossing
-// its real WebGPU mapping in both directions, outside the pipeline timings.
-function checkMeshUpload(fixture) {
+// its real WebGPU mapping in both directions, outside the pipeline timings, and
+// what goes through a queue write instead, which waits while the GPU process is
+// busy. A new world's own small textures may.
+function checkUpload(label, upload) {
   const buffers = new WeakSet();
   const range = GPUBuffer.prototype.getMappedRange;
   const set = Uint8Array.prototype.set;
   const inherited = !Object.hasOwn(Uint8Array.prototype, 'set');
-  let mapped = 0, read = 0, written = 0;
+  const queue = GPUQueue.prototype;
+  const writes = { writeTexture: queue.writeTexture, writeBuffer: queue.writeBuffer };
+  let mapped = 0, read = 0, written = 0, queued = 0;
   try {
     GPUBuffer.prototype.getMappedRange = function (...args) {
       const buffer = range.apply(this, args);
-      if (this.label === 'staged buffer writes') {
+      if (this.label === label) {
         mapped += buffer.byteLength;
         buffers.add(buffer);
       }
@@ -23,14 +27,22 @@ function checkMeshUpload(fixture) {
       if (buffers.has(this.buffer)) written += src.byteLength;
       return set.call(this, src, ...args);
     };
-    fixture.upload_mesh();
+    for (const [name, write] of Object.entries(writes)) {
+      queue[name] = function (...args) {
+        const data = name === 'writeTexture' ? args[1] : args[2];
+        if (data.byteLength >= 8192) queued += data.byteLength;
+        return write.apply(this, args);
+      };
+    }
+    upload();
   } finally {
+    Object.assign(queue, writes);
     GPUBuffer.prototype.getMappedRange = range;
     if (inherited) delete Uint8Array.prototype.set;
     else Uint8Array.prototype.set = set;
   }
-  if (!mapped || read || written !== mapped) {
-    throw Error(`staging upload: ${mapped} mapped, ${read} read, ${written} written`);
+  if (!mapped || read || written !== mapped || queued) {
+    throw Error(`${label}: ${mapped} mapped, ${read} read, ${written} written, ${queued} through the queue`);
   }
 }
 
@@ -72,7 +84,10 @@ export async function pipelineWork() {
       const metrics = {};
       for (const action of ['pending', 'settled', 'drop', 'rejected', 'draw']) {
         fixture.reset(renderers);
-        if (renderers === 1 && action === 'pending') checkMeshUpload(fixture);
+        if (renderers === 1 && action === 'pending') {
+          checkUpload('staged buffer writes', () => fixture.upload_mesh());
+          checkUpload('staged texture levels', () => fixture.upload_texture());
+        }
         promises = [];
         syncCalls = 0;
         rejectNext = action === 'rejected';

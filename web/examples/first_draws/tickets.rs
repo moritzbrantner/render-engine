@@ -42,6 +42,22 @@ impl PipelineTickets {
         }));
     }
 
+    /// One texture with every mip: rows that are aligned for a copy and rows that are not.
+    pub fn upload_texture(&self) {
+        use render_engine::{
+            material::{Sampler, TextureData},
+            wgpu,
+        };
+        let mut world = World::new(&self.renderers[0].0);
+        world.add_texture(&TextureData {
+            width: 256,
+            height: 256,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            levels: (0..9).map(|mip| vec![127; 4 << (2 * (8 - mip))]).collect(),
+            sampler: Sampler::default(),
+        });
+    }
+
     pub fn drop_first(&mut self) {
         self.renderers.remove(0);
     }
