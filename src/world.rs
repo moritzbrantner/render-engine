@@ -538,9 +538,24 @@ fn sampling_uniform(s: &crate::material::Sampling) -> ([u32; 4], [Vec4; 3]) {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct MaterialUniform {
+struct MaterialColors {
     base_color: Vec4,
     emissive: Vec4,
+}
+
+impl MaterialColors {
+    fn new(base_color: Vec4, emissive: Vec3) -> Self {
+        Self {
+            base_color,
+            emissive: emissive.extend(1.0),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct MaterialUniform {
+    colors: MaterialColors,
     metallic: f32,
     perceptual_roughness: f32,
     reflectance: f32,
@@ -2007,12 +2022,21 @@ impl World {
             .get(id.0)
             .expect("set_material_colors on a removed material");
         assert!(!gpu.water, "set_material_colors on a water material");
-        let material = StandardMaterial {
-            base_color,
-            emissive,
-            ..gpu.material
-        };
-        self.replace_material(id, &material, None);
+        // Neither colour selects features or texture bindings. Keep the rest of the
+        // uniform and the material's retained textures in place.
+        let colors = MaterialColors::new(base_color, emissive);
+        gpu!(self).queue.write_buffer(
+            &gpu.uniform,
+            std::mem::offset_of!(MaterialUniform, colors) as u64,
+            bytemuck::bytes_of(&colors),
+        );
+        self.work.material_rewrites += 1;
+        self.work.upload_bytes += size_of::<MaterialColors>() as u64;
+        let changed = self.touch_content();
+        let gpu = self.materials.get_mut(id.0).expect("checked above");
+        gpu.material.base_color = base_color;
+        gpu.material.emissive = emissive;
+        gpu.changed = changed;
     }
 
     /// Replaces a material in place with a water material ([`World::add_water_material`]);
@@ -2758,8 +2782,7 @@ impl World {
         }
         let layered_uniform = layered.map_or_else(Default::default, crate::layered::uniform);
         let uniform = MaterialUniform {
-            base_color: m.base_color,
-            emissive: m.emissive.extend(1.0),
+            colors: MaterialColors::new(m.base_color, m.emissive),
             metallic: m.metallic,
             perceptual_roughness: m.perceptual_roughness,
             reflectance: m.reflectance,
