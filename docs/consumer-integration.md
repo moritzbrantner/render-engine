@@ -2333,6 +2333,17 @@ A real sky draw always finishes its own environment before sampling it. Preparat
 already filtered environment in place, so changing an active sky still takes effect on draw.
 The default skips this phase.
 
+For a loaded scene about to enable sun shadows, pass `{ warmSun: true }` (#640).
+The optional `sun` phase follows the sky if both are requested. It draws casters into a
+one-pixel target, yielding between cascades. This prepares meshes outside the main camera,
+shadow proxies, culled instances and vertex arrays even with `upload: false`. It adds draw
+calls and one cascade can exceed the budget. The default skips this work.
+
+Use the scene that will receive shadows. Each sun step visits its current visible objects,
+runs their normal shadow draw callbacks and uses the camera captured at preparation.
+Objects added or moved later can still need uploads. The live maps and their refresh schedule
+stay intact if you abandon the job. The first displayed frame draws its own shadows.
+
 The HDR pass renders upside down, as wgpu stores a frame, so its MSAA samples match Bevy's; the
 output pass flips it back and the canvas or target comes out upright. Other three.js materials
 in the scene still render correctly, since the projection and the winding flip together. The
