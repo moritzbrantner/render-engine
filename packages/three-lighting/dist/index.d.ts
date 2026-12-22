@@ -954,7 +954,6 @@ export declare class Lighting {
     size: [number, number];
     hdrTarget: WebGLRenderTarget;
     postTarget: WebGLRenderTarget;
-    shadowTargetsReady: boolean | undefined;
     /**
      * `shadowMapSize`: texels per side of each sun cascade and spot map (Bevy
      * `DirectionalLightShadowMap`, default 2048); `pointShadowMapSize`: per point-light cube face

@@ -1265,6 +1265,7 @@ export class Lighting {
      * Extra lights still draw. Shadow counts and filtering still select their own programs. */
     pointLightCapacity = 0;
     spotLightCapacity = 0;
+    #unusedSunMap = comparisonDepth(new DepthTexture(1, 1, FloatType));
     // A grade is mutable. Its white point alone determines the tone mapper's balance matrix.
     #balance = null;
     /**
@@ -1326,6 +1327,9 @@ export class Lighting {
         // Per shadow view, an InstancedMesh draws only its instances inside (culling.js).
         this.shadowCulling = new ShadowCulling(this.noShadow);
         this.shadowTargets = Array.from({ length: MAX_CASCADES }, () => shadowTarget(shadowMapSize));
+        // Three r186 leaves the fallback for a null shadow sampler uninitialized.
+        // Share one comparison texture across all inactive cascades on both versions.
+        this.#unusedSunMap.needsUpdate = true;
         this.shadowCamera = new OrthographicCamera();
         this.shadowMaterial = new ShaderMaterial({
             glslVersion: GLSL3,
@@ -1484,7 +1488,7 @@ export class Lighting {
             u.cascadeParams.value.set([c.far, c.texelSize, 0, 0], i * 4);
         });
         for (let i = 0; i < MAX_CASCADES; i++) {
-            u[`shadowMap${i}`].value = this.shadowTargets[i].depthTexture;
+            u[`shadowMap${i}`].value = i < cascades.length ? this.shadowTargets[i].depthTexture : this.#unusedSunMap;
         }
         const moon = this.moon;
         u.moonDirectionToLight.value.set(0, 0, 0, 0);
@@ -1542,16 +1546,6 @@ export class Lighting {
     #renderShadows(renderer, scene, casters, instanced, cascades, local, compile) {
         const cam = this.shadowCamera;
         const state = renderer.state;
-        if (!compile && !this.shadowTargetsReady) {
-            // Unused cascades stay bound to the shader: give every depth texture its comparison
-            // sampler state (set when three.js first sets up the target) and a cleared map.
-            state.buffers.depth.setClear(0);
-            for (const target of this.shadowTargets) {
-                renderer.setRenderTarget(target);
-                renderer.clear(false, true, false);
-            }
-            this.shadowTargetsReady = true;
-        }
         // No view draws (no shadowed light, or every cascade keeps its map this frame): no caster
         // needs its shadow material, its spheres or its stand-ins.
         if (!compile && !cascades.some((c) => c.redraw) && !local.spotViews.length && !local.pointViews.length) {
@@ -1973,11 +1967,33 @@ export class Lighting {
             return 0;
         const before = new Set(renderer.info.programs);
         const compile = (object, view) => renderer.compile(object, view);
+        this.#prepareSunMaps(renderer);
         this.#prepareSky(renderer, compile);
         this.#frame(renderer, scene, camera, target, width, height, compile);
         const programs = renderer.info.programs.filter((p) => !before.has(p));
         await linkPrograms(renderer, programs, this.#block.group ? [this.#block.group] : []);
         return programs.length;
+    }
+    // Compilation skips cascades with the same programs. Allocate their storage
+    // here too so the first prepared draw never has to create a shadow map.
+    #prepareSunMaps(renderer, next = 0, deadline = Infinity) {
+        const count = this.sun?.shadows?.numCascades ?? 0;
+        if (next >= count)
+            return null;
+        const target = renderer.getRenderTarget();
+        const face = renderer.getActiveCubeFace();
+        const mip = renderer.getActiveMipmapLevel();
+        try {
+            while (next < count && next < MAX_CASCADES) {
+                renderer.initRenderTarget(this.shadowTargets[next++]);
+                if (performance.now() >= deadline)
+                    return next;
+            }
+            return null;
+        }
+        finally {
+            renderer.setRenderTarget(target, face, mip);
+        }
     }
     #prepareSky(renderer, compile, next = 0, deadline = Infinity) {
         if (!this.sky)
@@ -2115,11 +2131,17 @@ export class Lighting {
                 stage.children = [];
             }
         };
+        let nextMap = 0;
         let nextSky = 0;
         const stepPrograms = (deadline) => {
             while (bound < bounds.length) {
                 bounds[bound++]();
                 if (left(deadline) <= 0)
+                    return false;
+            }
+            if (nextMap !== null) {
+                nextMap = this.#prepareSunMaps(renderer, nextMap, deadline);
+                if (nextMap !== null || left(deadline) <= 0)
                     return false;
             }
             // Compile the sky once across the whole preparation, even with many runs of meshes.
@@ -2541,6 +2563,7 @@ export class Lighting {
         renderer.setTransparentSort(null);
     }
     dispose() {
+        this.#unusedSunMap.dispose();
         for (const t of [...this.shadowTargets, ...this.spotShadowTargets, ...this.pointShadowTargets])
             t.dispose();
         this.hdrTarget?.dispose();
