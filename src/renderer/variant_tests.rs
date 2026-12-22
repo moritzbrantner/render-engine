@@ -382,7 +382,7 @@ fn a_warm_up_knows_its_materials_own_draws() {
 
 /// `Renderer::warm_up` compiles what the declared materials draw with before the variants its
 /// flags only cross into: worldgen's opaque ground and double-sided leaves in the wind, with
-/// compact meshes, name 40 more that its start never drew with.
+/// compact meshes, name 38 that its start never drew with.
 #[test]
 fn a_warm_up_compiles_the_declared_materials_first() {
     let Ok(gpu) = crate::headless::Headless::new() else {

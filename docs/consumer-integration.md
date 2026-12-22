@@ -215,7 +215,7 @@ between checks). Once ready, the pipeline is the same one, and so are the frames
   wgpu's WebGL 2 backend the switch changes nothing.
 
 **The order they compile in** matters, since the flags of a `Warmup` are crossed: worldgen's name
-55 background variants, and its first five seconds draw with 14. `warm_up` therefore starts with
+48 background variants, and its first five seconds draw with 10. `warm_up` therefore starts with
 what the declared materials themselves draw with (`Warmup::named`), then tone mapping, temporal
 anti-aliasing and the grass, the water and its reflections, and last the rest of the cross
 product. In the browser a variant that a frame leaves a draw out for goes before all of them.
