@@ -12,7 +12,7 @@
 //! rows and counts it is sent.
 
 use super::{
-    MIRROR_CELL, MirrorChanges, MirrorWork,
+    MIRROR_CELL, MirrorChanges, MirrorData, MirrorWork,
     json::{J, obj},
 };
 use crate::{
@@ -27,7 +27,10 @@ use crate::{
     world::{Instance, Key, MaterialId, MeshId, Slots, TextureId},
 };
 use glam::{IVec3, Mat4, Vec3, Vec4};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 pub(crate) struct MeshEntry {
     pub serial: u32,
@@ -104,7 +107,7 @@ pub(crate) struct Store {
     /// Resource commands in order, then removals, which go after the batch updates.
     commands: Vec<J>,
     removals: Vec<J>,
-    data: Vec<u8>,
+    data: MirrorData,
     /// Per retained-instance slot, its row; the slots edited since the last changes.
     retained: Vec<Option<Placed>>,
     dirty: Vec<u32>,
@@ -112,8 +115,11 @@ pub(crate) struct Store {
     /// Last changes' listed instances and their rows.
     listed: Vec<Instance>,
     listed_placed: Vec<Option<Placed>>,
-    /// Every listed instance is sorted again (a mesh or material they may use changed).
+    /// Every instance is sorted again (the cell changed).
     relist: bool,
+    /// Serials of the meshes and materials whose batches are sorted again: a mesh's new bounds
+    /// may move its instances to other cells, a material may start to blend.
+    resort: HashSet<u32>,
     batches: Vec<Option<Batch>>,
     free_batches: Vec<u32>,
     by_key: HashMap<BatchKey, u32>,
@@ -148,14 +154,12 @@ impl Default for Slots<MaterialEntry> {
 }
 
 /// Appends `bytes` 4-byte aligned; returns `[offset, length]` in elements of `T`.
-fn push<T: bytemuck::Pod>(data: &mut Vec<u8>, items: &[T]) -> J {
-    let offset = data.len();
-    data.extend_from_slice(bytemuck::cast_slice(items));
-    data.resize(data.len().next_multiple_of(4), 0);
+fn push<T: bytemuck::Pod>(data: &mut MirrorData, items: &[T]) -> J {
+    let offset = data.push(bytemuck::cast_slice(items));
     J::Arr(vec![offset.into(), items.len().into()])
 }
 
-fn optional<T: bytemuck::Pod>(data: &mut Vec<u8>, items: &[T]) -> J {
+fn optional<T: bytemuck::Pod>(data: &mut MirrorData, items: &[T]) -> J {
     if items.is_empty() {
         J::Null
     } else {
@@ -227,7 +231,7 @@ impl Store {
         entry.vertex_count = mesh.positions.len() as u32;
         entry.skinned = !mesh.joints.is_empty();
         entry.compact = false;
-        self.relist = true;
+        self.resort.insert(serial);
     }
 
     pub fn set_positions_normals(
@@ -259,7 +263,7 @@ impl Store {
         self.commands.push(command);
         self.work.mesh_bytes += (size_of_val(positions) + size_of_val(normals)) as u64;
         self.meshes.get_mut(id.0).expect("checked above").aabb = aabb;
-        self.relist = true;
+        self.resort.insert(serial);
     }
 
     pub fn remove_mesh(&mut self, id: MeshId) -> bool {
@@ -401,7 +405,7 @@ impl Store {
         let moved = entry.blend != blend || entry.water != was_water;
         *self.materials.get_mut(id.0).expect("checked above") = entry;
         if moved {
-            self.relist = true;
+            self.resort.insert(serial);
         }
         moved
     }
@@ -782,26 +786,28 @@ impl Store {
             self.work.skin_bytes += (joints.len() * 4) as u64;
         }
 
-        // Which owners to sort again.
+        // Which owners to sort again: those edited, then those whose instance is as it was but
+        // whose batch may not be.
         let mut owners: Vec<Owner> = std::mem::take(&mut self.dirty)
             .into_iter()
             .map(Owner::Retained)
             .collect();
-        if std::mem::take(&mut self.relist) {
-            // A mesh or material changed: every retained instance of it may sort elsewhere or
-            // move its batch's sphere. Checking them all is rare (resource edits) and cheap.
-            for (slot, placed) in self.retained.iter().enumerate() {
-                if placed.is_some() && !self.dirty_flags.get(slot).copied().unwrap_or(false) {
-                    owners.push(Owner::Retained(slot as u32));
-                }
-            }
-            for i in 0..self.listed.len().max(listed.len()) {
+        for i in 0..self.listed.len().max(listed.len()) {
+            if self.listed.get(i) != listed.get(i) {
                 owners.push(Owner::Listed(i as u32));
             }
-        } else {
-            for i in 0..self.listed.len().max(listed.len()) {
-                if self.listed.get(i) != listed.get(i) {
-                    owners.push(Owner::Listed(i as u32));
+        }
+        let edited = owners.len();
+        let relist = std::mem::take(&mut self.relist);
+        let resort = std::mem::take(&mut self.resort);
+        if relist || !resort.is_empty() {
+            for batch in self.batches.iter().flatten() {
+                let key = &batch.key;
+                if relist || resort.contains(&key.mesh) || resort.contains(&key.material) {
+                    owners.extend(batch.rows.iter().filter(|&&owner| match owner {
+                        Owner::Retained(s) => !self.dirty_flags[s as usize],
+                        Owner::Listed(i) => self.listed.get(i as usize) == listed.get(i as usize),
+                    }));
                 }
             }
         }
@@ -820,7 +826,7 @@ impl Store {
         let mut new_batches = Vec::new();
         let mut rows: Vec<u32> = Vec::new();
         let mut moved = Vec::new();
-        for &owner in &owners {
+        for (n, &owner) in owners.iter().enumerate() {
             let current = *self.placed_mut(owner);
             let wanted = instance_of(owner).map(|i| (self.key(owner, i), i));
             match (current, wanted) {
@@ -831,7 +837,14 @@ impl Store {
                 }
                 (current, Some((key, instance))) => {
                     let row = match current {
-                        Some(at) if self.batch(at.batch).key == key => at,
+                        Some(at) if self.batch(at.batch).key == key => {
+                            if n >= edited {
+                                // The page has this row; the batch's sphere may have moved.
+                                self.batch_mut(at.batch).touched = true;
+                                continue;
+                            }
+                            at
+                        }
                         _ => {
                             if let Some(at) = current {
                                 self.unplace(at, &mut moved);

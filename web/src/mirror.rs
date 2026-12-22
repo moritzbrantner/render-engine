@@ -38,7 +38,14 @@ pub fn to_js(changes: &MirrorChanges) -> Object {
         Reflect::set(&object, &key.into(), &value).expect("a plain object");
     };
     set("commands", JsValue::from_str(&changes.commands));
-    set("data", Uint8Array::from(changes.data.as_slice()).into());
+    let data = Uint8Array::new_with_length(changes.data.len() as u32);
+    let mut at = 0;
+    for segment in changes.data.segments() {
+        let end = at + segment.len() as u32;
+        data.subarray(at, end).copy_from(segment);
+        at = end;
+    }
+    set("data", data.into());
     let w = &changes.work;
     let work = Object::new();
     for (key, value) in [

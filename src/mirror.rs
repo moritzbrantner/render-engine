@@ -57,6 +57,7 @@ pub(crate) mod store;
 mod view;
 
 use crate::scene::Scene;
+use std::borrow::Cow;
 
 /// The edge of the cells retained and listed instances are batched by, in metres: a batch holds
 /// the instances of one mesh and material whose boxes' centres lie in one cell, so the page draws
@@ -71,7 +72,7 @@ pub struct MirrorChanges {
     /// A JSON array of commands (module docs).
     pub commands: String,
     /// The bytes the commands point into.
-    pub data: Vec<u8>,
+    pub data: MirrorData,
     pub work: MirrorWork,
 }
 
@@ -79,6 +80,56 @@ impl MirrorChanges {
     /// Whether there is nothing to apply.
     pub fn is_empty(&self) -> bool {
         self.commands == "[]"
+    }
+}
+
+/// The bytes of one [`MirrorChanges`], in segments of up to 4 MiB (or one larger item): a world
+/// staging a kit's maps never copies what it staged into a larger buffer. In wasm that growth
+/// would stay: its memory never shrinks. The commands' offsets count through the segments in
+/// order; an item never straddles two.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MirrorData {
+    segments: Vec<Vec<u8>>,
+    len: usize,
+}
+
+impl MirrorData {
+    const SEGMENT: usize = 4 << 20;
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn segments(&self) -> impl Iterator<Item = &[u8]> {
+        self.segments.iter().map(Vec::as_slice)
+    }
+
+    /// All bytes as one slice, copied only when they are in several segments (a frame that
+    /// loads; most frames' fit one).
+    pub fn contiguous(&self) -> Cow<'_, [u8]> {
+        match self.segments.as_slice() {
+            [] => Cow::Borrowed(&[]),
+            [one] => Cow::Borrowed(one),
+            many => Cow::Owned(many.concat()),
+        }
+    }
+
+    /// Appends `bytes`, padded to 4; returns their offset.
+    fn push(&mut self, bytes: &[u8]) -> usize {
+        let offset = self.len;
+        let size = bytes.len().next_multiple_of(4);
+        let segment = match self.segments.last_mut() {
+            Some(last) if last.len() + size <= Self::SEGMENT => last,
+            _ => self.segments.push_mut(Vec::with_capacity(size)),
+        };
+        segment.extend_from_slice(bytes);
+        segment.resize(segment.len().next_multiple_of(4), 0);
+        self.len += size;
+        offset
     }
 }
 
