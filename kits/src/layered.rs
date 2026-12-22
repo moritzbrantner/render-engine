@@ -333,10 +333,7 @@ impl Loader {
                     ))
                 })
                 .collect();
-        let decode = |t: &TextureRef| {
-            texture::decode(&kit.read(&t.path)?, t.srgb, t.sampler, self.encoding)
-                .map_err(|e| Error::new(t.path.clone(), e))
-        };
+        let decode = |t: &TextureRef| kit.texture_data(t, self.encoding);
         let (mut colors, mut normals, mut layers) = (Vec::new(), Vec::new(), BTreeMap::new());
         for (name, l) in &block.layers {
             let m = materials.get(&l.material).ok_or_else(|| {

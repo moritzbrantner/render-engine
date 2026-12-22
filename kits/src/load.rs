@@ -2,7 +2,7 @@ use crate::{
     Error, Files, Kit,
     lod::LodChain,
     scene::{KitMaterial, Scene, TextureRef},
-    texture::{self, Encoding},
+    texture::Encoding,
 };
 use render_engine::{
     glam::{Mat4, Vec3},
@@ -198,8 +198,7 @@ impl Loader {
         if let Some(&id) = self.textures.get(&key) {
             return Ok(id);
         }
-        let data = texture::decode(&kit.read(&t.path)?, t.srgb, t.sampler, self.encoding)
-            .map_err(|e| Error::new(t.path.clone(), e))?;
+        let data = kit.texture_data(t, self.encoding)?;
         let id = world.add_texture(&data);
         self.textures
             .insert((kit.id, Cow::Owned(t.path.clone()), t.srgb), id);

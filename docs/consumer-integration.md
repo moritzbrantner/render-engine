@@ -3383,6 +3383,17 @@ for (i, part) in oak.levels[l].parts.iter().enumerate() {
 }
 ```
 
+**Transcoding in a worker (#559).** The loader transcodes each KTX2 map as it reads it, on the
+`World`'s thread. A page on WebGPU has its `World` on the main thread, so it can transcode there
+beforehand: a worker built from the same crate runs `texture::transcode(bytes, encoding)` and posts
+the map's size and `Decoded::to_bytes()`; the page answers `Files::decoded(path, encoding)` with
+`Decoded::from_bytes(…)`. The loader then neither reads nor transcodes that file, for models and
+layered libraries alike. The bytes are the same for colour and data, and `None` falls back to the
+file. PNG maps are always decoded by the loader. A `Files` that wraps another must pass `decoded`
+on (`&T` and `Box<T>` do). In wasm (Node, 2026-12-22, median of four), loading every entry of a kit
+took 557 ms from its files and 41 ms from transcoded maps for `greyhaven-trees` (74 maps, 17 MiB
+in BC7), 218 and 17 ms for the outpost kit (21 maps, 9 MiB).
+
 What it reads, so a consumer no longer does:
 
 - **Manifest and descriptor.** `Kit::keys`, `variants`, `has`, `files_of` (a scene's glTF,
