@@ -66,6 +66,9 @@ Recorded on 2026-12-22, partly on a busy machine, so as shares:
   (330 of 1790 ms), then no single item. Its frame is half drawing, a sixth simulation.
 - The Shooter's startup spreads: reading kits, waiting for its texture worker and the browser take
   about a fifth each. Its frame is a third simulation and a third engine.
+- worldgen's longest own task while it starts was the forest going into the `World`, 0.31 s: its
+  texture writes waited for the browser's GPU process. Through mapped buffers it takes 0.19 s. The
+  number of writes was not the cost: 700 take 12 ms when nothing else runs.
 - worldgen's walk is 3 ms of work in a frame of 16.7, a third of it the engine's `prepare`; the
   Shooter's scripted fight is 3 ms too, a third engine and a third simulation.
 - worldgen's startup took 4 or 5 seconds at random. No phase of worldgen was in it: the recordings

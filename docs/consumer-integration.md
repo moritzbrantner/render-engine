@@ -726,6 +726,10 @@ bridging up to 16 clean rows. More distant edits keep separate destination range
 `work().instance_uploads` counts those ranges and `work().upload_bytes` includes the clean
 rows they span. On browser WebGPU, when dirty and listed rows total at least 8 KiB before
 merging, one temporary mapped buffer supplies all ranges with ordered GPU copies (#586).
+Textures of 8 KiB and more go the same way in browsers, every mip in one mapped buffer: a queue write
+waits while the browser's GPU process is busy, as it is while a page loads and compiles. worldgen's
+startup spent 283 ms inside its texture writes and 85 this way (`write_texture` for a region still
+writes).
 The browser fills that fresh mapping directly from WASM in one write, avoiding a copy
 of its initial contents into WASM (#621). The browser pipeline test checks both
 directions of the transfer on a mesh upload.
