@@ -19,12 +19,12 @@
 // gate: tests/scenarios.rs bounds what whole frames do. Tracing slows the page a little: compare
 // trees with trees.
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
-import { extname, join, normalize, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
+import { withDistribution } from './distribution.mjs';
 import { plain, readTrace, reads, table, timeTree } from './tree.mjs';
 
 const { values, positionals } = parseArgs({
@@ -40,25 +40,6 @@ const { values, positionals } = parseArgs({
 });
 const scenario = await import(pathToFileURL(resolve(positionals[0])));
 const runs = Number(values.runs);
-
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml' };
-async function serve(dir) {
-  const root = resolve(dir);
-  await readFile(join(root, 'index.html'));
-  const server = createServer(async (req, res) => {
-    const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-    const file = normalize(join(root, path.endsWith('/') ? `${path}index.html` : path));
-    if (!file.startsWith(root)) return res.writeHead(403).end();
-    try {
-      const body = await readFile(file);
-      res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'max-age=3600' }).end(body);
-    } catch {
-      res.writeHead(404).end();
-    }
-  });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return `http://127.0.0.1:${server.address().port}/`;
-}
 
 const GPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-vulkan=native', '--use-angle=vulkan', '--ignore-gpu-blocklist', '--enable-gpu', '--disable-gpu-vsync', '--disable-frame-rate-limit'];
 const CATEGORIES = ['devtools.timeline', 'blink.user_timing', 'disabled-by-default-v8.cpu_profiler', 'v8.execute', 'toplevel', 'v8.wasm', '__metadata'];
@@ -139,27 +120,31 @@ if (values.from) {
 const profiles = await mkdtemp(join(tmpdir(), 'time-tree-'));
 try {
   for (const [label, dir] of (values.dist ?? []).map((d) => d.split(/=(.*)/s))) {
-    const url = `${await serve(dir)}?${[scenario.query, values.query].filter(Boolean).join('&')}`;
-    const context = await chromium.launchPersistentContext(join(profiles, label), { headless: true, args: [...GPU, '--remote-debugging-port=0'], viewport: { width: 1920, height: 1080 } });
-    const browser = { contexts: () => [context], newBrowserCDPSession: () => context.browser()?.newBrowserCDPSession() ?? context.newCDPSession(context.pages()[0]) };
-    // The first use of the browser's GPU process and of its caches is no part of the page.
-    await context.pages()[0].evaluate(async () => {
-      document.createElement('canvas').getContext('2d').fillRect(0, 0, 1, 1);
+    const launch = () => chromium.launchPersistentContext(join(profiles, label), {
+      headless: true, args: [...GPU, '--remote-debugging-port=0'], viewport: { width: 1920, height: 1080 },
     });
-    const loads = [];
-    for (let run = -1; run < runs; run++) {
-      const events = await record(browser, url);
-      if (run < 0) continue;
-      if (values.keep) {
-        await mkdir(values.keep, { recursive: true });
-        await writeFile(join(values.keep, `${label}-${run}.json`), JSON.stringify(events));
+    const loads = await withDistribution(dir, launch, async (context, origin) => {
+      const url = `${origin}?${[scenario.query, values.query].filter(Boolean).join('&')}`;
+      const browser = { contexts: () => [context], newBrowserCDPSession: () => context.browser()?.newBrowserCDPSession() ?? context.newCDPSession(context.pages()[0]) };
+      // The first use of the browser's GPU process and of its caches is no part of the page.
+      await context.pages()[0].evaluate(async () => {
+        document.createElement('canvas').getContext('2d').fillRect(0, 0, 1, 1);
+      });
+      const samples = [];
+      for (let run = -1; run < runs; run++) {
+        const events = await record(browser, url);
+        if (run < 0) continue;
+        if (values.keep) {
+          await mkdir(values.keep, { recursive: true });
+          await writeFile(join(values.keep, `${label}-${run}.json`), JSON.stringify(events));
+        }
+        samples.push(read(events));
+        const load = loadavg()[0];
+        busiest = Math.max(busiest, load);
+        console.error(`${label} ${run + 1}/${runs}: startup ${samples.at(-1).startup.root.ms.toFixed(0)} ms, load ${load.toFixed(1)}`);
       }
-      loads.push(read(events));
-      const load = loadavg()[0];
-      busiest = Math.max(busiest, load);
-      console.error(`${label} ${run + 1}/${runs}: startup ${loads.at(-1).startup.root.ms.toFixed(0)} ms, load ${load.toFixed(1)}`);
-    }
-    await context.close();
+      return samples;
+    });
     results[label] = report(label, loads);
   }
 } finally {
