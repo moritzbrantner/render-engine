@@ -11,8 +11,8 @@ use render_engine::{
     mesh::{MeshData, Shape},
     particles::*,
     renderer::{
-        AmbientOcclusion, Bloom, EncodeWork, LightAssignment, Msaa, Renderer, TemporalAntiAliasing,
-        Viewport, Warmup,
+        AmbientOcclusion, Bloom, EncodeWork, LightAssignment, Msaa, ParticleWarmup, Renderer,
+        TemporalAntiAliasing, Viewport, Warmup,
     },
     scene::*,
     wgpu,
@@ -349,35 +349,118 @@ fn mixed_world(renderer: &Renderer, particles: bool) -> (World, Vec<Instance>) {
         )
     });
     if particles {
-        world.add_emitter(&Emitter {
-            capacity: 32,
-            spawner: Spawner::once(32.0),
-            seed: 7,
-            init: vec![
-                InitModifier::PositionSphere {
-                    center: Vec3::new(0.0, 1.5, 0.0),
-                    radius: 0.5,
-                    dimension: ShapeDimension::Volume,
-                },
-                InitModifier::Lifetime(Value::Const(10.0)),
-                InitModifier::Size(Value::Const(0.1)),
-                InitModifier::Color(Value::Const(Vec4::new(1.0, 0.8, 0.6, 0.8))),
-            ],
-            accel: Vec3::ZERO,
-            size_over_life: None,
-            color_over_life: None,
-            orient: Orient::CameraPlane,
-            texture: None,
-            roundness: 0.0,
-            depth_fade: 0.0,
-            blend: ParticleBlend::Alpha,
-            lighting: None,
-            fog: false,
-            active: true,
-            cosmetic: false,
-        });
+        world.add_emitter(&emitter());
     }
     (world, instances)
+}
+
+fn emitter() -> Emitter {
+    Emitter {
+        capacity: 32,
+        spawner: Spawner::once(32.0),
+        seed: 7,
+        init: vec![
+            InitModifier::PositionSphere {
+                center: Vec3::new(0.0, 1.5, 0.0),
+                radius: 0.5,
+                dimension: ShapeDimension::Volume,
+            },
+            InitModifier::Lifetime(Value::Const(10.0)),
+            InitModifier::Size(Value::Const(0.1)),
+            InitModifier::Color(Value::Const(Vec4::new(1.0, 0.8, 0.6, 0.8))),
+        ],
+        accel: Vec3::ZERO,
+        size_over_life: None,
+        color_over_life: None,
+        orient: Orient::CameraPlane,
+        texture: None,
+        roundness: 0.0,
+        depth_fade: 0.0,
+        blend: ParticleBlend::Alpha,
+        lighting: None,
+        fog: false,
+        active: true,
+        cosmetic: false,
+    }
+}
+
+#[test]
+fn particle_warmup_selects_only_the_drawn_variants() {
+    let Ok(gpu) = Headless::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let renderer = gpu.renderer();
+    let mut viewport = Viewport::new(renderer, SIZE.0, SIZE.1);
+    for (msaa, background) in [(Msaa::Sample4, false), (Msaa::Off, true)] {
+        viewport.set_msaa(renderer, msaa);
+        let mut world = World::new(renderer);
+        renderer.warm_up(&viewport, &Warmup::default());
+        let initial = renderer.compiled_pipelines();
+        renderer.set_async_pipelines(background);
+        let warm = |world: &World, expected| {
+            let count = renderer.warm_up(&viewport, &Warmup::of(world));
+            assert_eq!(count, expected);
+            let start = std::time::Instant::now();
+            while renderer.pipelines_compiling() != 0 {
+                assert!(start.elapsed().as_secs() < 60, "particle warm-up stalled");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        warm(&world, 0);
+        world.add_emitter(&emitter());
+        let burst = world.add_emitter(&Emitter {
+            active: false,
+            ..emitter()
+        });
+        warm(&world, 1);
+        // An inactive burst still needs its variant before the first shot.
+        let soft = Emitter {
+            depth_fade: 0.3,
+            blend: ParticleBlend::Add,
+            ..emitter()
+        };
+        world.set_emitter(
+            burst,
+            &Emitter {
+                active: false,
+                ..soft.clone()
+            },
+        );
+        warm(&world, 1);
+        world.set_emitter(burst, &soft);
+        // Fog and lighting share the shaded module and the same draw variant.
+        world.add_emitter(&Emitter {
+            fog: true,
+            ..soft.clone()
+        });
+        world.add_emitter(&Emitter {
+            lighting: Some(ParticleLighting::default()),
+            ..soft
+        });
+        warm(&world, 1);
+        warm(&world, 0);
+        assert_eq!(renderer.compiled_pipelines(), initial + 3);
+        let work = encode(&gpu, &mut viewport, &mut world, &scene(), &[]);
+        assert_eq!(work.compiling, 0);
+        assert_eq!(renderer.compiled_pipelines(), initial + 3);
+
+        // A later effect remains available on demand. Preparing all variants
+        // explicitly still covers the other four for this viewport.
+        renderer.set_async_pipelines(false);
+        world.add_emitter(&Emitter {
+            depth_fade: 0.2,
+            ..emitter()
+        });
+        encode(&gpu, &mut viewport, &mut world, &scene(), &[]);
+        assert_eq!(renderer.compiled_pipelines(), initial + 4);
+        let all = Warmup {
+            particles: ParticleWarmup::ALL,
+            ..Warmup::default()
+        };
+        assert_eq!(renderer.warm_up(&viewport, &all), 4);
+        assert_eq!(renderer.compiled_pipelines(), initial + 8);
+    }
 }
 
 /// The mixed world's scene: the sun and a point light, both casting shadows.
@@ -461,7 +544,7 @@ fn warm_up_of_the_world_covers_its_draws() {
             masked: true,
             blended: true,
             water: true,
-            particles: true,
+            particles: ParticleWarmup::default().with(&emitter()),
             wind: true,
             alpha_to_coverage: true,
             ..Warmup::default()

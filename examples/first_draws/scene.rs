@@ -14,7 +14,7 @@ use render_engine::{
     material::*,
     mesh::{MeshData, Shape},
     particles::*,
-    renderer::{Msaa, Renderer, TemporalAntiAliasing, Viewport, Warmup},
+    renderer::{Msaa, ParticleWarmup, Renderer, TemporalAntiAliasing, Viewport, Warmup},
     scene::*,
     wgpu,
     wind::{FoliageWind, Wind, WindWeights},
@@ -55,7 +55,7 @@ pub fn warmup(world: &World) -> Warmup {
         mirrored: true,
         masked: true,
         local_shadows: true,
-        particles: true,
+        particles: ParticleWarmup::ALL,
         grass: true,
         ..Warmup::of(world)
     }

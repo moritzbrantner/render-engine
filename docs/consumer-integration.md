@@ -134,7 +134,17 @@ every variant the world's meshes, materials, emitters, grass and retained instan
 with: skinned and compact meshes, mirrored and fading retained instances (#277: a fading opaque
 instance draws with the masked variants), double-sided, masked, blended, alpha-to-coverage, wind
 and water materials, particles and grass (`tests/warm_up.rs` draws such a world after its
-warm-up and checks that nothing more compiles). Natively the main-pass, water, shadow, prepass,
+warm-up and checks that nothing more compiles).
+
+For particles, `Warmup::of` selects the exact combinations of blend, soft depth and
+shading used by the world's emitters, including inactive bursts (#614). Lit and fogged
+particles share a shaded variant. To include a future emitter, set
+`warmup.particles = warmup.particles.with(&emitter)`. Use
+`render_engine::renderer::ParticleWarmup::ALL` in place of the old `particles: true`
+when the effects are unknown. The default selects no particles. New variants can
+still compile on first use. The viewport selects the sample count at warm-up time.
+
+Natively the main-pass, water, shadow, prepass,
 tone-mapping, particle, grass-blade and temporal anti-aliasing variants compile in parallel on the
 pipeline workers (half the machine's threads, at most four, #335, #371) while the calling thread compiles the rest. The renderer
 is `Sync`, so the warm-up can also run on a thread of its own while the game loads:

@@ -56,6 +56,7 @@ mod viewport;
 mod warm_up;
 mod water_occlusion;
 
+pub use crate::particle_pass::ParticleWarmup;
 pub(crate) use bindings::TrackedPass;
 pub use bindings::{EncodeWork, StateCalls};
 pub use bloom::{Bloom, BloomComposite, bloom_format};
