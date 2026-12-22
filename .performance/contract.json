@@ -1267,6 +1267,84 @@
       "metrics": [
         {"name": "files_read", "unit": "files", "signal": "operation-count", "budget": {"max": 0}}
       ]
+    },
+    {
+      "id": "scene-forest-walk",
+      "description": "The most a steady frame does walking through a streamed forest: levels of detail, hull shadow proxies, wind, a row of trees out and in; on a device and mirrored.",
+      "dimensions": {"trees": {}},
+      "scalePoints": [
+        {"trees": 1024},
+        {"trees": 4096},
+        {"trees": 16384}
+      ],
+      "metrics": [
+        {"name": "instance_writes", "unit": "rows", "signal": "operation-count", "budget": {"max": 128}, "growth": [{"dimension": "trees", "bound": "constant"}]},
+        {"name": "slots_examined", "unit": "slots", "signal": "operation-count", "budget": {"max": 256}, "growth": [{"dimension": "trees", "bound": "constant"}]},
+        {"name": "regrouped", "unit": "instances", "signal": "operation-count", "budget": {"max": 128}, "growth": [{"dimension": "trees", "bound": "constant"}]},
+        {"name": "culling_tests", "unit": "tests", "signal": "operation-count", "budget": {"max": 104000}, "growth": [{"dimension": "trees", "bound": "linear"}]},
+        {"name": "draws", "unit": "draws", "signal": "operation-count", "budget": {"max": 16}, "growth": [{"dimension": "trees", "bound": "constant"}]},
+        {"name": "upload_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 152000}, "growth": [{"dimension": "trees", "bound": "linear"}]},
+        {"name": "allocations", "unit": "buffers", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "resource_builds", "unit": "resources", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "mirror_rows", "unit": "rows", "signal": "operation-count", "budget": {"max": 256}, "growth": [{"dimension": "trees", "bound": "constant"}]},
+        {"name": "mirror_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 20000}}
+      ]
+    },
+    {
+      "id": "scene-battle",
+      "description": "The most a steady frame does in a battle among 4096 standing rocks: soldiers posed with their weapons, eight cloths deforming, eight armours flashing; on a device and mirrored.",
+      "dimensions": {"soldiers": {}},
+      "scalePoints": [
+        {"soldiers": 32},
+        {"soldiers": 128},
+        {"soldiers": 512}
+      ],
+      "metrics": [
+        {"name": "instance_writes", "unit": "rows", "signal": "operation-count", "budget": {"max": 1100}, "growth": [{"dimension": "soldiers", "bound": "linear"}]},
+        {"name": "slots_examined", "unit": "slots", "signal": "operation-count", "budget": {"max": 5400}, "growth": [{"dimension": "soldiers", "bound": "linear"}]},
+        {"name": "regrouped", "unit": "instances", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "culling_tests", "unit": "tests", "signal": "operation-count", "budget": {"max": 6800}, "growth": [{"dimension": "soldiers", "bound": "linear"}]},
+        {"name": "draws", "unit": "draws", "signal": "operation-count", "budget": {"max": 92}, "growth": [{"dimension": "soldiers", "bound": "constant"}]},
+        {"name": "upload_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 1350000}, "growth": [{"dimension": "soldiers", "bound": "linear"}]},
+        {"name": "allocations", "unit": "buffers", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "resource_builds", "unit": "resources", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "mirror_rows", "unit": "rows", "signal": "operation-count", "budget": {"max": 1100}, "growth": [{"dimension": "soldiers", "bound": "linear"}]},
+        {"name": "mirror_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 1350000}}
+      ]
+    },
+    {
+      "id": "scene-shooter-fight",
+      "description": "The most a steady frame does in two recorded Shooter fights with the camera and the weapon lights in motion; on a device and mirrored.",
+      "dimensions": {"recording": {}},
+      "scalePoints": [
+        {"recording": 1},
+        {"recording": 2}
+      ],
+      "metrics": [
+        {"name": "instance_writes", "unit": "rows", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "slots_examined", "unit": "slots", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "regrouped", "unit": "instances", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "culling_tests", "unit": "tests", "signal": "operation-count", "budget": {"max": 160}},
+        {"name": "draws", "unit": "draws", "signal": "operation-count", "budget": {"max": 96}},
+        {"name": "upload_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 66000}},
+        {"name": "allocations", "unit": "buffers", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "resource_builds", "unit": "resources", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "mirror_rows", "unit": "rows", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "mirror_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 2400}}
+      ]
+    },
+    {
+      "id": "material-look-edit",
+      "description": "Change the colours, then the roughness of a material its instances share.",
+      "dimensions": {"instances": {}},
+      "scalePoints": [
+        {"instances": 64},
+        {"instances": 1024},
+        {"instances": 16384}
+      ],
+      "metrics": [
+        {"name": "instance_writes", "unit": "rows", "signal": "operation-count", "budget": {"max": 0}}
+      ]
     }
   ]
 }

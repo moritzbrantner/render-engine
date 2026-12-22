@@ -4,6 +4,9 @@
 //! and material changes, a mix of retained and listed instances, camera cuts and (where the
 //! device has it) GPU culling.
 
+#[path = "work/evidence.rs"]
+mod evidence;
+
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use render_engine::{
     headless::Headless,
@@ -471,4 +474,67 @@ fn region_unload_preserves_mixed_retained_draws_and_slot_reuse() {
         expected.rgba == actual.rgba,
         "rebuilt water reflections differ"
     );
+}
+
+/// A material's look (colours, roughness) is no part of its instances: editing it writes none of
+/// them again, however many share it. An edit that moves their draws reaches every one.
+#[test]
+fn a_materials_look_leaves_its_instances_alone() {
+    let gpu = Headless::new().unwrap();
+    for instances in [64u32, 1024, 16_384] {
+        let mut world = World::new(gpu.renderer());
+        let mesh = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
+        let look = StandardMaterial::default();
+        let material = world.add_material(&look);
+        for i in 0..instances {
+            world.add_instance(Instance {
+                mesh,
+                material,
+                world_from_local: Mat4::from_translation(Vec3::new(
+                    (i % 128) as f32 * 2.0,
+                    0.0,
+                    -((i / 128) as f32) * 2.0,
+                )),
+                skin: None,
+                shadow: Default::default(),
+                appearance: Default::default(),
+                previous_world_from_local: None,
+            });
+        }
+        let mut viewport = Viewport::new(gpu.renderer(), 64, 64);
+        let mut writes = |world: &World| {
+            gpu.renderer().prepare(&mut viewport, world, &scene(), &[]);
+            viewport.work().instance_writes
+        };
+        assert_eq!(writes(&world), instances);
+        world.set_material_colors(material, Vec4::ONE, Vec3::splat(5.0));
+        let colors = writes(&world);
+        world.set_material(
+            material,
+            &StandardMaterial {
+                perceptual_roughness: 0.2,
+                ..look
+            },
+        );
+        let rough = writes(&world);
+        evidence::record(
+            "material-look-edit",
+            serde_json::json!({ "instances": instances }),
+            serde_json::json!({ "instance_writes": colors + rough }),
+        );
+        assert_eq!((colors, rough), (0, 0), "{instances} instances");
+        for draws in [
+            StandardMaterial {
+                double_sided: true,
+                ..look
+            },
+            StandardMaterial {
+                alpha_mode: AlphaMode::Blend,
+                ..look
+            },
+        ] {
+            world.set_material(material, &draws);
+            assert_eq!(writes(&world), instances);
+        }
+    }
 }

@@ -71,6 +71,9 @@ jobs:
       - name: Function coverage collector tests
         run: python3 -m unittest discover -s scripts/tests
 
+      - name: Time tree tests
+        run: node --test scripts/time-tree/tree.test.mjs
+
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
