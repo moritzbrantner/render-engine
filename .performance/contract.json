@@ -1281,7 +1281,7 @@
         {"name": "instance_writes", "unit": "rows", "signal": "operation-count", "budget": {"max": 128}, "growth": [{"dimension": "trees", "bound": "constant"}]},
         {"name": "slots_examined", "unit": "slots", "signal": "operation-count", "budget": {"max": 256}, "growth": [{"dimension": "trees", "bound": "constant"}]},
         {"name": "regrouped", "unit": "instances", "signal": "operation-count", "budget": {"max": 128}, "growth": [{"dimension": "trees", "bound": "constant"}]},
-        {"name": "culling_tests", "unit": "tests", "signal": "operation-count", "budget": {"max": 104000}, "growth": [{"dimension": "trees", "bound": "linear"}]},
+        {"name": "culling_tests", "unit": "tests", "signal": "operation-count", "budget": {"max": 15500}, "growth": [{"dimension": "trees", "bound": "linear"}]},
         {"name": "draws", "unit": "draws", "signal": "operation-count", "budget": {"max": 16}, "growth": [{"dimension": "trees", "bound": "constant"}]},
         {"name": "upload_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 152000}, "growth": [{"dimension": "trees", "bound": "linear"}]},
         {"name": "allocations", "unit": "buffers", "signal": "operation-count", "budget": {"max": 0}},

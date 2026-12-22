@@ -62,6 +62,9 @@ Recorded on 2026-12-22, partly on a busy machine, so as shares:
 - worldgen's startup took 4 or 5 seconds at random. The trees showed no phase of worldgen in it:
   Chromium's teardown of the page before took 0.1 to 1 s, and other processes on the machine
   stretched the rest.
+- `scene-forest-walk` counted 94 000 culling tests a frame for 16 000 trees and 12 draws: an
+  instance with a shadow proxy was tested on its own in every view. It is in the culling grid now
+  (14 000 tests; `retained_instances`' `proxied` case).
 - `scene-battle`'s first run counted every instance of a flashing material written again each
   frame: any `set_material` or `set_material_colors` did that. A look no longer touches instances
   (`material-look-edit`; `retained_instances`' `flash` case).

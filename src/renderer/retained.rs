@@ -19,16 +19,24 @@ use super::{
 };
 use crate::{
     cull::Obb,
+    scene::MAX_CASCADES,
     world::{MaterialId, MeshId, ShadowCasting, World},
 };
 use bytemuck::Zeroable;
 use std::collections::HashMap;
 
+/// The meshes instances cast into the sun cascades with (`ShadowCasting::proxies`).
+pub(super) type Proxies = [Option<MeshId>; MAX_CASCADES];
+pub(super) const NO_PROXIES: Proxies = [None; MAX_CASCADES];
+/// What the instances of one retained draw share: a tree and its hulls are one kind, so a cell
+/// a view takes whole takes them in every view without looking at one.
+type DrawId = (Phase, usize, MaterialId, MeshId, Proxies);
+
 /// Whether an instance belongs in a grid cell: static (its box changes only when it is edited)
 /// and in a draw sorted by pipeline, material and mesh. Skinned instances are boxed and blended
-/// ones sorted each frame; one with a shadow proxy casts in another draw than its own.
-fn gridded(key: &DrawKey, shadow: &ShadowCasting) -> bool {
-    !key.vertex.skinned() && !key.phase.sorted() && !shadow.has_proxy() && !key.virtual_mesh
+/// ones sorted each frame.
+fn gridded(key: &DrawKey) -> bool {
+    !key.vertex.skinned() && !key.phase.sorted() && !key.virtual_mesh
 }
 
 /// How an instance with `key` casts: as it asks, except water, which never casts (#200).
@@ -61,6 +69,8 @@ const CHURN_SLACK: usize = 1024;
 pub(super) struct RetainedDraw {
     /// Its first instance's key.
     pub(super) key: DrawKey,
+    /// The proxies they all cast through.
+    pub(super) proxies: Proxies,
     /// Its instances, over every cell; a draw whose instances all left stays, empty, until
     /// the grid is rebuilt.
     pub(super) count: u32,
@@ -99,7 +109,7 @@ pub(super) struct RetainedInstances {
     pub(super) draws: Vec<RetainedDraw>,
     /// The draws' ids in draw order.
     pub(super) draw_order: Vec<u32>,
-    draw_ids: HashMap<(Phase, usize, MaterialId, MeshId), u32>,
+    draw_ids: HashMap<DrawId, u32>,
     /// The other opaque and alpha-masked instances' keys (skinned or large), in draw order.
     pub(super) loose: Vec<DrawKey>,
     /// Blended instances' slots, ordered by depth each frame.
@@ -224,7 +234,7 @@ impl RetainedInstances {
                     // Skinned instances get their joints and box each frame.
                     let (key, obb, data) = derive_instance(world, i, slot, None);
                     let radius = obb.radius();
-                    let cell = if gridded(&key, &i.shadow) {
+                    let cell = if gridded(&key) {
                         // Grows the cell it belongs in (creating it).
                         self.grid.insert(&obb, caster(radius, &i.shadow))
                     } else {
@@ -245,6 +255,7 @@ impl RetainedInstances {
                     // hierarchy (`set_mesh`) is listed again.
                     let stays = old
                         .is_some_and(|a| a.same_draw(&key) && a.virtual_mesh == key.virtual_mesh)
+                        && self.shadows[slot as usize].proxies == casting(&key, i.shadow).proxies
                         && cell == self.cells[slot as usize];
                     if !stays {
                         self.leave(slot);
@@ -311,7 +322,7 @@ impl RetainedInstances {
 
     fn join_cell(&mut self, slot: u32, cell: u32, key: &DrawKey) {
         let s = slot as usize;
-        let draw = self.draw_id(key);
+        let draw = self.draw_id(key, self.shadows[s].proxies);
         self.draws[draw as usize].count += 1;
         self.cells[s] = cell;
         self.slot_draws[s] = draw;
@@ -337,8 +348,8 @@ impl RetainedInstances {
     }
 
     /// The id of `key`'s draw among those in cells, added in draw order when new.
-    fn draw_id(&mut self, key: &DrawKey) -> u32 {
-        let group = (key.phase, key.face, key.material, key.mesh);
+    fn draw_id(&mut self, key: &DrawKey, proxies: Proxies) -> u32 {
+        let group = (key.phase, key.face, key.material, key.mesh, proxies);
         if let Some(&id) = self.draw_ids.get(&group) {
             // `set_mesh` may have changed the mesh's vertex streams since the draw was added;
             // every instance of the mesh is derived again in the same sync, so the draw's
@@ -349,6 +360,7 @@ impl RetainedInstances {
         let id = self.draws.len() as u32;
         self.draws.push(RetainedDraw {
             key: *key,
+            proxies,
             count: 0,
         });
         self.draw_ids.insert(group, id);
@@ -478,7 +490,7 @@ impl RetainedInstances {
             + (self.cells.capacity() + self.positions.capacity() + self.slot_draws.capacity())
                 * size_of::<u32>()
             + self.draw_order.capacity() * size_of::<u32>()
-            + self.draw_ids.capacity() * (size_of::<(Phase, usize, MaterialId, MeshId)>() + 4)
+            + self.draw_ids.capacity() * (size_of::<DrawId>() + 4)
             + self.draws.capacity() * size_of::<RetainedDraw>()
             + self.loose.capacity() * size_of::<DrawKey>()
             + self.blended.capacity() * size_of::<u32>()

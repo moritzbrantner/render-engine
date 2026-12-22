@@ -611,7 +611,7 @@ frame.present();
     an alpha-masked material. Culling keeps using the instance's own box.
 
   A static retained instance with a cascade limit stays in its grid cell (cells know the range
-  of their instances' limits); one with a proxy is culled on its own. Under
+  of their instances' limits); a proxy costs no test of its own (#647). Under
   `Culling::GpuIndirect` an instance with anything but the default is culled on the CPU, with a
   CPU draw beside its group's indirect one.
 - **Virtual geometry (opt-in experiment, #165).** `World::add_cluster_mesh` takes a mesh with a

@@ -2,7 +2,7 @@
 // startup to a playable menu, then a conquest of 24 a side with everyone on AI.
 export const query = 'mode=conquest';
 export const ready = "document.getElementById('watch')?.disabled === false";
-export const frames = 600;
+export const frames = Number(process.env.FRAMES ?? 600);
 export const play = async (page) => {
   await page.click('#battle');
   await page.click('#watch');
@@ -24,6 +24,7 @@ export const rules = [
       { name: 'HUD', match: '^hud$' },
     ],
   },
+  { name: 'decode and pack textures', match: '^(pixels|pack|decodeLayer|layers)$' },
   { name: 'load models and textures', match: 'GLTF|parse|[Ll]oader|[Mm]eshopt|decode|texImage|uploadTexture' },
   { name: 'build the field', match: '^create$|terrain|scenery|ground' },
   { name: 'compile programs', match: 'compile|getProgram|WebGLProgram|linkProgram|getProgramParameter' },

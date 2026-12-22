@@ -538,3 +538,129 @@ fn a_materials_look_leaves_its_instances_alone() {
         }
     }
 }
+
+/// A forest whose trees cast through different proxies, culled by grid cell when retained and one
+/// by one when listed: the same frame, views, draws and triangles, before and after edits that
+/// change proxies, casting and places. The cells spare the retained one most of its tests.
+#[test]
+fn proxied_instances_in_cells_draw_as_listed_ones() {
+    use render_engine::world::ShadowCasting;
+    let gpu = Headless::new().unwrap();
+    let mut world = World::new(gpu.renderer());
+    let ball = |radius, sectors| {
+        MeshData::shape(Shape::Sphere {
+            radius,
+            sectors,
+            stacks: 4,
+        })
+    };
+    let tree = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::new(1.0, 3.0, 1.0))));
+    let hulls = [6, 8].map(|sectors| world.add_mesh(&ball(1.2, sectors)));
+    let material = world.add_material(&StandardMaterial::default());
+    let casting = |i: usize| {
+        let [a, b] = hulls.map(Some);
+        match i % 6 {
+            0 => ShadowCasting::ALL,
+            1 => ShadowCasting::proxy(hulls[0]),
+            2 => ShadowCasting {
+                proxies: [None, None, a, b],
+                ..ShadowCasting::ALL
+            },
+            3 => ShadowCasting {
+                proxies: [None, None, b, b],
+                sun_cascades: 3,
+                ..ShadowCasting::ALL
+            },
+            4 => ShadowCasting::NONE,
+            _ => ShadowCasting {
+                proxies: [a, b, None, None],
+                ..ShadowCasting::ALL
+            },
+        }
+    };
+    let place = |i: usize, shift: f32| Instance {
+        mesh: tree,
+        material,
+        world_from_local: Mat4::from_translation(Vec3::new(
+            (i % 64) as f32 * 3.0 - 96.0 + shift,
+            1.5,
+            20.0 - (i / 64) as f32 * 3.0,
+        )),
+        skin: None,
+        shadow: casting(i),
+        appearance: Default::default(),
+        previous_world_from_local: None,
+    };
+    let mut scene = scene();
+    scene.point_lights.push(PointLight {
+        position: Vec3::new(3.0, 6.0, 0.0),
+        range: 25.0,
+        intensity: 500_000.0,
+        shadows: Some(LightShadows::POINT),
+        ..PointLight::default()
+    });
+    let mut instances: Vec<Instance> = (0..4096).map(|i| place(i, 0.0)).collect();
+    let ids: Vec<_> = instances.iter().map(|&i| world.add_instance(i)).collect();
+    let mut retained = Viewport::new(gpu.renderer(), 160, 90);
+    let mut check = |world: &World, instances: &[Instance], what: &str| {
+        let kept = gpu.render(&mut retained, world, &scene, &[]).unwrap();
+        let cells = retained.work();
+        // The same trees listed, in a world that retains none.
+        let mut bare = World::new(gpu.renderer());
+        let tree = bare.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::new(1.0, 3.0, 1.0))));
+        let own = [6, 8].map(|sectors| bare.add_mesh(&ball(1.2, sectors)));
+        let material = bare.add_material(&StandardMaterial::default());
+        let listed: Vec<Instance> = instances
+            .iter()
+            .map(|i| {
+                let mut i = *i;
+                (i.mesh, i.material) = (tree, material);
+                i.shadow.proxies = i
+                    .shadow
+                    .proxies
+                    .map(|p| p.map(|p| own[hulls.iter().position(|&h| h == p).expect("a hull")]));
+                i
+            })
+            .collect();
+        let mut viewport = Viewport::new(gpu.renderer(), 160, 90);
+        let one_by_one = gpu.render(&mut viewport, &bare, &scene, &listed).unwrap();
+        let tested = viewport.work();
+        let same = |w: &PrepareWork| {
+            (
+                (w.visible, w.shadow_visible, w.views),
+                (w.draws, w.shadow_draws),
+                (w.cpu_triangles, w.cpu_shadow_triangles),
+            )
+        };
+        assert_eq!(same(&cells), same(&tested), "{what}");
+        assert_eq!(kept.rgba, one_by_one.rgba, "{what}");
+        assert!(cells.shadow_visible > 0 && cells.visible > 0, "{what}");
+        let tests = |w: &PrepareWork| w.bounds_tests + w.cell_tests;
+        assert!(
+            tests(&cells) * 2 < tests(&tested),
+            "{what}: {} tests in cells, {} one by one",
+            tests(&cells),
+            tests(&tested)
+        );
+    };
+    check(&world, &instances, "as added");
+    for (i, instance) in instances.iter_mut().enumerate() {
+        match i % 7 {
+            // Other proxies where it stands, another place, or both.
+            0 => instance.shadow = casting(i + 1),
+            1 => *instance = place(i, 1.0),
+            2 => {
+                *instance = place(i, -40.0);
+                instance.shadow = casting(i + 3);
+            }
+            _ => continue,
+        }
+        world.set_instance(ids[i], *instance);
+    }
+    check(&world, &instances, "edited");
+    for &id in &ids[2048..] {
+        world.remove_instance(id);
+    }
+    instances.truncate(2048);
+    check(&world, &instances, "half removed");
+}
