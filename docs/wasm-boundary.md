@@ -30,6 +30,35 @@ fell from 0.116 to 0.010 ms. With every pose changing both builds sent
 133,378 bytes and median Rust time stayed at 0.064 ms. These measurements
 exclude GPU drawing.
 
+## Applying joint and vertex updates
+
+On WebGL 2 the mirror reads a joint matrix into a bone and writes edited
+positions and normals into existing attributes. These reads finish inside
+`apply`, so they can use views of the incoming data. New geometry and texture
+levels must keep their own copies. When adding another command, use a view
+only if the consumer copies the values before `apply` returns.
+
+`packages/three-lighting/mirror-stream.test.js` overwrites the input after each
+call and checks the retained data. It also reports `webgl-mirror-stream` to
+the work contract. The count covers bytes copied by temporary float slices
+during aligned updates. An unaligned frame still needs one aligned buffer.
+
+After building with `scripts/web-boundary.sh 300 64`, run
+`node web/boundary/run.mjs target/web-boundary 300 64 --json` against each
+JavaScript build. On 2026-12-22 four runs per build used the same Wasm module.
+The table shows median JavaScript application time in microseconds per frame,
+with the range of run medians in parentheses.
+
+| Edit | Before | With views |
+| --- | ---: | ---: |
+| 32 moving poses | 198.5 (122.9–203.9) | 93.7 (93.5–163.7) |
+| One moving pose of 32 | 10.1 (9.6–10.7) | 9.1 (9.0–9.2) |
+| Deform 325 vertices | 14.5 (13.0–17.9) | 11.9 (11.5–21.4) |
+
+Bytes crossing the boundary stayed the same. Timing varied, especially for
+the mesh edit, whose median p99 rose from 65.5 to 76.5 µs. The benchmark
+isolates application time and cannot predict whole-game FPS.
+
 ## Results
 
 2026-12-22, Node on the development machine, 300 frames an edit, one run before and one after,

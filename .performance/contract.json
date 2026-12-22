@@ -1197,6 +1197,15 @@
       ]
     },
     {
+      "id": "webgl-mirror-stream",
+      "description": "Apply joint matrices and edits to existing position and normal attributes from aligned frame data.",
+      "dimensions": {"edits": {}},
+      "scalePoints": [{"edits": 1}, {"edits": 8}, {"edits": 64}],
+      "metrics": [
+        {"name": "temporary_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "mirror-held-poses",
       "description": "Set every mirrored skin with 64 joints per skin and change just one pose.",
       "dimensions": {"skins": {}},
