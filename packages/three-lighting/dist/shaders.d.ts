@@ -6,6 +6,7 @@ export declare const MAX_SPOT_SHADOWS = 4;
 export declare const NO_LOCAL_LIGHTS: Readonly<{
     LIT_POINT_LIGHTS: 0;
     LIT_SPOT_LIGHTS: 0;
+    LIT_VARIABLE_LIGHTS: 0;
     LIT_POINT_SHADOWS: 0;
     LIT_SPOT_SHADOWS: 0;
 }>;

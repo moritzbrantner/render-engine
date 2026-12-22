@@ -39,10 +39,12 @@ export const LOCAL_LIGHTS = CLOUDS + CLOUD_FLOATS;
 /** The block's name in GLSL. */
 export const FRAME_BLOCK = 'LitFrame';
 // Room for the local lights grows by this many floats (16 lights of five vec4s).
-const LIGHT_ROOM = 16 * 5 * 4;
-/** The block's size in bytes in a program compiled for `lights` floats of local lights. */
+const LIGHT_VECTORS = 5;
+const LIGHT_FLOATS = LIGHT_VECTORS * 4;
+const LIGHT_ROOM = 16 * LIGHT_FLOATS;
+/** The block's size in bytes in a program compiled for `lights` local lights. */
 export function frameBlockBytes(lights) {
-    return (LOCAL_LIGHTS + lights) * 4;
+    return (LOCAL_LIGHTS + lights * LIGHT_FLOATS) * 4;
 }
 export class FrameBlock {
     /** The group a material lists in `uniformsGroups`; a new one when the lights outgrow it. */
@@ -59,10 +61,10 @@ export class FrameBlock {
         this.group.add(new Uniform(this.data));
     }
     /**
-     * Writes the frame's values (`Lighting`'s, by uniform name) and the local lights' flat vec4s.
+     * Writes the frame's values (`Lighting`'s, by uniform name) and the local lights' packed vec4s.
      */
-    write(v, lights) {
-        this.#room(lights.length);
+    write(v, lights, pointCount, capacity) {
+        this.#room(capacity * LIGHT_FLOATS);
         const f = this.data;
         f.set(v.cascadeClipFromWorld.value, CASCADE_CLIP_FROM_WORLD);
         v.worldToAtmosphere.value.toArray(f, WORLD_TO_ATMOSPHERE);
@@ -91,13 +93,15 @@ export class FrameBlock {
         f.set(h.color, HEIGHT_FOG);
         f.set(h.params, HEIGHT_FOG + 4);
         f.set(h.glow, HEIGHT_FOG + 8);
-        f.set([h.count, 0, 0, 0], HEIGHT_FOG + 12);
+        // The local lights start with points, then spots. Never shade unused capacity.
+        f.set([h.count, pointCount, lights.length / LIGHT_VECTORS, 0], HEIGHT_FOG + 12);
         f.set(h.mist, HEIGHT_FOG + 16);
         const c = v.cloudShadows.value;
         f.set(c.params, CLOUDS);
         f.set(c.cover, CLOUDS + 4);
         f.set(c.drift, CLOUDS + 8);
-        f.set(lights, LOCAL_LIGHTS);
+        for (let i = 0; i < lights.length; i++)
+            lights[i].toArray(f, LOCAL_LIGHTS + i * 4);
     }
     dispose() {
         this.group?.dispose();

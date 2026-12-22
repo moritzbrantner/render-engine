@@ -95,7 +95,7 @@ export interface FrameValues {
         };
     };
 }
-/** The block's size in bytes in a program compiled for `lights` floats of local lights. */
+/** The block's size in bytes in a program compiled for `lights` local lights. */
 export declare function frameBlockBytes(lights: number): number;
 export declare class FrameBlock {
     #private;
@@ -104,9 +104,9 @@ export declare class FrameBlock {
     /** The block's floats. */
     data: Float32Array<ArrayBuffer>;
     /**
-     * Writes the frame's values (`Lighting`'s, by uniform name) and the local lights' flat vec4s.
+     * Writes the frame's values (`Lighting`'s, by uniform name) and the local lights' packed vec4s.
      */
-    write(v: FrameValues, lights: ArrayLike<number>): void;
+    write(v: FrameValues, lights: readonly ToArray[], pointCount: number, capacity: number): void;
     dispose(): void;
 }
 export {};

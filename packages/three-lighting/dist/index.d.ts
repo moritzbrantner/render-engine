@@ -815,6 +815,10 @@ export declare class Lighting {
      * off the axis, and `SPOT_LIGHT_SHADOWS`-shaped shadows or null.
      */
     spotLights: SpotLight[];
+    /** Minimum point and spot light slots compiled into shaders. Zero keeps exact counts.
+     * Extra lights still draw. Shadow counts and filtering still select their own programs. */
+    pointLightCapacity: number;
+    spotLightCapacity: number;
     /**
      * `{ direction, color, illuminance }`: an unshadowed directional light, the moon (lux; its
      * disc shows under a sky). Shaded with the sun (unshadowed lights first, Bevy's order).
