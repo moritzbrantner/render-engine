@@ -1718,7 +1718,9 @@ instances are batches of one placed by their object's matrix, so three.js sorts 
 front by origin as the engine does; skinned ones are a `SkinnedMesh` each; mirrored ones (a negative
 determinant) batch apart under an object that mirrors in x, so three.js turns their winding as the
 engine does. `World::set_mirror_cell` sets the cell (`f32::INFINITY`: no cells). An unchanged frame
-sends `[]`; a moved instance its row and its batch's count and sphere.
+sends `[]`; a moved instance its row and its batch's count and sphere; a deformed mesh its vertices and
+its batches' spheres. [What crosses between WebAssembly and JavaScript](wasm-boundary.md) has the cost
+of each kind of edit.
 
 **What crosses.** `MirrorChanges::commands` is a JSON array, `data` the bytes it points into
 (`src/mirror.rs` lists every command). Meshes cross with every vertex stream they have (positions,

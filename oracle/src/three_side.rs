@@ -178,7 +178,7 @@ fn scene_document(
             .map(|&t| world.mirror_texture_id(t).expect("a mirrored texture"))
             .collect::<Vec<_>>(),
     });
-    (doc, changes.data)
+    (doc, changes.data.contiguous().into_owned())
 }
 
 /// Renders the exported scenarios in headless Chromium (`oracle/three/render.mjs`, WebGL through

@@ -73,6 +73,13 @@ name = "first_draws"
 path = "examples/first_draws/main.rs"
 crate-type = ["cdylib"]
 
+# What crosses between wasm and JavaScript on the WebGL 2 lane (`web/boundary/`,
+# `scripts/web-boundary.sh`): `examples/mirror_scene/scene.rs` edited as games edit their worlds.
+[[example]]
+name = "boundary_bench"
+path = "examples/boundary_bench/main.rs"
+crate-type = ["cdylib"]
+
 [dev-dependencies]
 # Derive the procedural stone benchmark's material stream with the kit generator's key function.
 hash-kernels = { git = "https://github.com/moritzbrantner/rust-kernels", branch = "main" }

@@ -12,7 +12,7 @@ use glam::{Mat4, Vec2, Vec3, Vec4};
 use render_engine::{
     grass::{GrassSpecies, GrassTile, MAX_GRASS_SPECIES, ScatterLevel, ScatterSpecies, TileSplit},
     height_fog::LightShafts,
-    material::{AlphaMode, StandardMaterial},
+    material::{AlphaMode, Sampler, StandardMaterial, TextureData},
     mesh::{MeshData, Shape},
     mirror::{MIRROR_CELL, scene_json},
     quality::QualityProfile,
@@ -25,7 +25,10 @@ use serde_json::Value;
 fn take(world: &mut World, listed: &[Instance]) -> (Vec<Value>, Vec<u8>) {
     let changes = world.mirror_changes(listed);
     let commands: Value = serde_json::from_str(&changes.commands).expect("JSON commands");
-    (commands.as_array().expect("an array").clone(), changes.data)
+    (
+        commands.as_array().expect("an array").clone(),
+        changes.data.contiguous().into_owned(),
+    )
 }
 
 fn ops(commands: &[Value]) -> Vec<&str> {
@@ -507,13 +510,16 @@ fn grass_crosses_once_in_order() {
         (Some(6.0), Some(9))
     );
     assert_eq!(t["split"], "antiDiagonal");
-    assert_eq!(f32s(&changes.data, &t["heights"]), tile.heights);
     assert_eq!(
-        bytes(&changes.data, &t["coverage"], 4),
+        f32s(&changes.data.contiguous(), &t["heights"]),
+        tile.heights
+    );
+    assert_eq!(
+        bytes(&changes.data.contiguous(), &t["coverage"], 4),
         tile.coverage.as_flattened()
     );
     assert_eq!(
-        bytes(&changes.data, &t["scatter"], 4),
+        bytes(&changes.data.contiguous(), &t["scatter"], 4),
         tile.scatter.as_flattened()
     );
     assert_eq!(commands[2]["scatter"], Value::Null);
@@ -558,7 +564,7 @@ fn species_four_to_seven_cross_with_their_coverage() {
     assert_eq!(ops(&commands), ["grassSpecies", "grassTile"]);
     assert_eq!(commands[0]["species"].as_array().unwrap().len(), 8);
     assert_eq!(
-        bytes(&changes.data, &commands[1]["coverage1"], 4),
+        bytes(&changes.data.contiguous(), &commands[1]["coverage1"], 4),
         tile.coverage_1.as_flattened()
     );
     assert_eq!(changes.work.grass_bytes, 9 * 4 + 2 * 25 * 4);
@@ -658,7 +664,10 @@ fn grass_tiles_are_checked_as_on_a_device() {
 fn frame(world: &mut World, scene: &Scene, view: &ViewSettings) -> (Vec<Value>, Vec<u8>) {
     let changes = world.mirror_frame(scene, view, &[]);
     let commands: Value = serde_json::from_str(&changes.commands).expect("JSON commands");
-    (commands.as_array().expect("an array").clone(), changes.data)
+    (
+        commands.as_array().expect("an array").clone(),
+        changes.data.contiguous().into_owned(),
+    )
 }
 
 #[test]
@@ -855,11 +864,11 @@ fn the_fixture_is_as_committed() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mirror");
     let files = [
         ("changes.json", changes.commands.clone().into_bytes()),
-        ("changes.bin", changes.data.clone()),
+        ("changes.bin", changes.data.contiguous().into_owned()),
         ("edits.json", edits.commands.into_bytes()),
-        ("edits.bin", edits.data),
+        ("edits.bin", edits.data.contiguous().into_owned()),
         ("edited.json", at_once.commands.into_bytes()),
-        ("edited.bin", at_once.data),
+        ("edited.bin", at_once.data.contiguous().into_owned()),
         ("scene.json", scene_json(&scene::scene()).into_bytes()),
     ];
     if std::env::var("MIRROR_FIXTURE").as_deref() == Ok("write") {
@@ -875,6 +884,80 @@ fn the_fixture_is_as_committed() {
             &committed == bytes,
             "{name} differs from the committed fixture (MIRROR_FIXTURE=write after a deliberate change)"
         );
+    }
+}
+
+/// A deformed mesh sorts its own instances again, whatever else the world holds, and sends no
+/// row the page has: only the batch's sphere, or the rows of an instance its new bounds move.
+#[test]
+fn a_deformed_mesh_sends_none_of_the_worlds_rows() {
+    let mut world = World::mirrored();
+    let (rock, cloth) = (world.add_mesh(&cube()), world.add_mesh(&cube()));
+    let material = world.add_material(&StandardMaterial::default());
+    for i in 0..100 {
+        world.add_instance(instance(rock, material, Vec3::X * i as f32));
+    }
+    let flag = world.add_instance(instance(cloth, material, Vec3::ONE));
+    let listed = [instance(cloth, material, Vec3::ONE * 2.0)];
+    let (commands, data) = take(&mut world, &listed);
+    assert_eq!(rows(&commands, &data).len(), 102);
+    let shifted =
+        |by: f32| -> Vec<Vec3> { cube().positions.iter().map(|&p| p + Vec3::Y * by).collect() };
+    world.set_mesh_positions_normals(cloth, &shifted(1.0), &cube().normals);
+    let (commands, _) = take(&mut world, &listed);
+    assert_eq!(ops(&commands), ["positionsNormals", "count"]);
+    assert_eq!(commands[1]["count"], 2);
+    assert!(commands[1]["sphere"][1].as_f64().unwrap() > 2.0);
+    // Edited in the same frame, an instance's row crosses once.
+    world.set_mesh_positions_normals(cloth, &shifted(2.0), &cube().normals);
+    world.set_instance(flag, instance(cloth, material, Vec3::ONE * 3.0));
+    let (commands, data) = take(&mut world, &listed);
+    assert_eq!(rows(&commands, &data).len(), 1);
+    // Bounds a cell away take their instances to another batch.
+    world.set_mesh_positions_normals(cloth, &shifted(MIRROR_CELL), &cube().normals);
+    let (commands, data) = take(&mut world, &listed);
+    assert_eq!(rows(&commands, &data).len(), 2);
+    assert_eq!(
+        ops(&commands),
+        ["positionsNormals", "batch", "rows", "dropBatch", "count"]
+    );
+    // A material that starts to blend sorts its instances into batches of one.
+    world.set_material(
+        material,
+        &StandardMaterial {
+            alpha_mode: AlphaMode::Blend,
+            ..StandardMaterial::default()
+        },
+    );
+    take(&mut world, &listed);
+    assert_eq!(world.mirror_batches(), 102);
+}
+
+/// A load larger than a segment crosses with every offset where the bytes are.
+#[test]
+fn large_loads_cross_in_segments() {
+    let mut world = World::mirrored();
+    let texture = |side: u32, value: u8| TextureData {
+        width: side,
+        height: side,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        levels: vec![vec![value; (side * side * 4) as usize]],
+        sampler: Sampler::default(),
+    };
+    // 1 MiB, 16 MiB (a segment of its own) and 3 of 2 MiB or so.
+    for (side, value) in [(512, 1), (2048, 2), (724, 3), (724, 4), (724, 5)] {
+        world.add_texture(&texture(side, value));
+    }
+    let changes = world.mirror_changes(&[]);
+    assert!(changes.data.segments().count() > 2);
+    assert_eq!(
+        changes.data.segments().map(<[u8]>::len).sum::<usize>(),
+        changes.data.len()
+    );
+    let commands: Value = serde_json::from_str(&changes.commands).unwrap();
+    for (i, command) in commands.as_array().unwrap().iter().enumerate() {
+        let level = bytes(&changes.data.contiguous(), &command["levels"][0], 1).to_vec();
+        assert!(level.iter().all(|&b| b == i as u8 + 1), "texture {i}");
     }
 }
 
@@ -896,7 +979,8 @@ fn the_cell_sets_how_finely_instances_batch() {
         commands.iter().filter(|c| c["op"] == "dropBatch").count(),
         9
     );
-    assert_eq!(rows(&commands, &data).len(), 10);
+    // Its own row was there already.
+    assert_eq!(rows(&commands, &data).len(), 9);
     world.set_mirror_cell(MIRROR_CELL * 5.0);
     take(&mut world, &[]);
     assert_eq!(world.mirror_batches(), 2);
