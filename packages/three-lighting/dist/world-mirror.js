@@ -777,6 +777,28 @@ export class WorldMirror {
     textures() {
         return [...this.#textures.values()].map((t) => t.texture);
     }
+    /**
+     * Take ownership of decoded RGBA8 levels under the id from `World::reserve_mirror_texture`.
+     * Call before applying commands that reference it. The arrays become texture storage and must
+     * not be reused, detached or backed by growable Wasm memory. Returns the bytes to upload.
+     */
+    importTexture(id, image) {
+        const { width, height, levels } = image;
+        if (!Number.isSafeInteger(id) || id <= 0 || this.#textures.has(id))
+            throw new Error('WorldMirror: invalid or duplicate texture id');
+        if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 ||
+            !levels.length || levels.length > 1 + Math.floor(Math.log2(Math.max(width, height)))) {
+            throw new Error('WorldMirror: invalid texture dimensions or level count');
+        }
+        let w = width, h = height;
+        for (const level of levels) {
+            if (!(level instanceof Uint8Array) || level.byteLength !== w * h * 4)
+                throw new Error('WorldMirror: invalid RGBA8 level');
+            w = Math.max(1, Math.floor(w / 2));
+            h = Math.max(1, Math.floor(h / 2));
+        }
+        return this.#storeTexture(id, textureFromData({ ...image, anisotropy: this.#anisotropy }), levels);
+    }
     /** Applies one `World::mirror_changes`, in order. */
     apply(changes) {
         const start = performance.now();
@@ -1101,8 +1123,11 @@ export class WorldMirror {
         else {
             throw new Error(`WorldMirror: texture format ${c.format} is not drawn on WebGL 2 (RGBA8 or BC7)`);
         }
+        return this.#storeTexture(c.id, texture, levels);
+    }
+    #storeTexture(id, texture, levels) {
         const bytes = levels.reduce((n, l) => n + l.byteLength, 0);
-        this.#textures.set(c.id, { texture, bytes, live: true, users: 0 });
+        this.#textures.set(id, { texture, bytes, live: true, users: 0 });
         return bytes;
     }
     #writeTexture(c) {

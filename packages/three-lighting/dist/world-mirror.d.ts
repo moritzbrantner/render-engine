@@ -1,6 +1,6 @@
 import { BufferGeometry, Group, InstancedMesh, SkinnedMesh } from 'three';
 import type { Camera, CubeTexture, Material, PerspectiveCamera, Texture, WebGLRenderer } from 'three';
-import { GrassField, type GrassInteractor, type GrassSpeciesParams, type GrassViewParams, type Lighting, type Sampler, type ScatterSpeciesParams, type WaterParameters } from './index.js';
+import { GrassField, type GrassInteractor, type GrassSpeciesParams, type GrassViewParams, type Lighting, type Sampler, type TextureData, type ScatterSpeciesParams, type WaterParameters } from './index.js';
 /** `[offset, count]` into the changes' data, in elements of the attribute's type. */
 type Span = [number, number];
 type Sphere4 = [number, number, number, number];
@@ -269,6 +269,12 @@ export declare class WorldMirror {
     batch(id: number): InstancedMesh | SkinnedMesh | undefined;
     /** Every texture still alive, for `applyTextureQuality`. */
     textures(): Texture[];
+    /**
+     * Take ownership of decoded RGBA8 levels under the id from `World::reserve_mirror_texture`.
+     * Call before applying commands that reference it. The arrays become texture storage and must
+     * not be reused, detached or backed by growable Wasm memory. Returns the bytes to upload.
+     */
+    importTexture(id: number, image: Omit<TextureData, 'anisotropy'>): number;
     /** Applies one `World::mirror_changes`, in order. */
     apply(changes: MirrorChanges): MirrorApplyWork;
     /** Every batch, mesh, texture and material, freed. */
