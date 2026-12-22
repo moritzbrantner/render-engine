@@ -755,18 +755,29 @@ export class SkyPasses {
   /**
    * Compiles every program `render` and `composite` draw with, drawing nothing
    * (`Lighting.prepare`): `compile(object, camera)` on each pass's mesh. They all draw into
-   * render targets, so one bound target stands for theirs.
+   * render targets, so one bound target stands for theirs. Return the next pass to compile
+   * when the budget runs out, or null once the composite is also compiled.
    */
-  compile(renderer: WebGLRenderer, compile: (object: Object3D, camera: Camera) => void): void {
-    // The aerial march's program depends on the context's draw buffers.
-    this.#aerialPasses(renderer);
-    renderer.setRenderTarget(this.transmittance);
-    for (const material of Object.values(this.materials)) {
-      this.quad.material = material;
-      // FullScreenQuad.render draws this mesh.
-      compile((this.quad as unknown as { _mesh: Mesh })._mesh, this.compositeCamera);
+  compile(renderer: WebGLRenderer, compile: (object: Object3D, camera: Camera) => void, next = 0, deadline = Infinity): number | null {
+    const target = renderer.getRenderTarget();
+    const face = renderer.getActiveCubeFace();
+    const mip = renderer.getActiveMipmapLevel();
+    try {
+      // The aerial march's program depends on the context's draw buffers.
+      this.#aerialPasses(renderer);
+      renderer.setRenderTarget(this.transmittance);
+      const materials = Object.values(this.materials);
+      while (next < materials.length) {
+        this.quad.material = materials[next++];
+        // FullScreenQuad.render draws this mesh.
+        compile((this.quad as unknown as { _mesh: Mesh })._mesh, this.compositeCamera);
+        if (performance.now() >= deadline) return next;
+      }
+      compile(this.compositeMesh, this.compositeCamera);
+      return null;
+    } finally {
+      renderer.setRenderTarget(target, face, mip);
     }
-    compile(this.compositeMesh, this.compositeCamera);
   }
 
   #fullscreenTriangle(): BufferGeometry {

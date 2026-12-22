@@ -2298,8 +2298,11 @@ block. If they exceed the context limit the renderer uses the actual counts, and
 also exceed the limit. Set both capacities to zero to restore the default (#620).
 
 `Lighting.prepareSteps(renderer, scene, camera)` (#580) does the same in steps the consumer drives,
-so a world's preparation never blocks the page: `step(budgetMs)` does about that much of the main
-thread's work (one task, or one idle slice) and returns true once it is done. It creates the
+so the page can draw between steps. `step(budgetMs)` does about that much of the main
+thread's work (one task, or one idle slice) and returns true once it is done. With a sky, it
+checks shadow extension support before submitting sky programs and can yield between them
+(#624). Without parallel shader compilation it leaves the first use of newly linked
+programs to a later step. A single driver call can still exceed the budget. It creates the
 programs over runs of the scene's meshes sized to the budget (each run a compile of the frame over
 a stage listing those meshes and the scene's lights: three's programs depend on a mesh, its
 material and the lights, not on other meshes), first uses them a few per step once all have

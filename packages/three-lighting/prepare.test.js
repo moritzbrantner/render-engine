@@ -69,6 +69,12 @@ const page = String.raw`<!doctype html>
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
     const gl = renderer.getContext();
     const counts = { links: 0, firstUses: 0, blocks: 0 };
+    const shadowLookups = [];
+    const getExtension = gl.getExtension.bind(gl);
+    gl.getExtension = name => {
+      if (name === 'EXT_clip_control' || name === 'EXT_depth_clamp') shadowLookups.push(counts.links);
+      return getExtension(name);
+    };
     // Links, first uses (three reads a program's link log then) and uniform block lookups: each
     // waits for a link (#564).
     for (const [name, key] of [['linkProgram', 'links'], ['getProgramInfoLog', 'firstUses'], ['getUniformBlockIndex', 'blocks']]) {
@@ -89,11 +95,11 @@ const page = String.raw`<!doctype html>
         blocks: counts.blocks - before.blocks,
       };
     };
-    return { renderer, during };
+    return { renderer, during, shadowLookups };
   }
 
   window.run = async () => {
-    const { renderer, during } = counted();
+    const { renderer, during, shadowLookups } = counted();
     const { scene, camera } = world();
     const l = lighting();
     const prepared = await l.prepare(renderer, scene, camera);
@@ -120,7 +126,7 @@ const page = String.raw`<!doctype html>
     return {
       parallel: renderer.extensions.has('KHR_parallel_shader_compile'),
       error: renderer.getContext().getError(),
-      prepared, first, reprepared, afterChange, controlFirst, lostPrepared,
+      prepared, first, reprepared, afterChange, controlFirst, lostPrepared, shadowLookups,
     };
   };
 
@@ -224,6 +230,39 @@ const page = String.raw`<!doctype html>
     };
   }
 
+  // A preset change on a loaded scene needs programs only. Charge one whole
+  // step per new program so a fast driver cannot hide a batch of sky links.
+  window.runSkySteps = async () => {
+    const { renderer, during, shadowLookups } = counted();
+    const l = lighting();
+    const { scene, camera } = world();
+    const has = renderer.extensions.has.bind(renderer.extensions);
+    renderer.extensions.has = name => name !== 'KHR_parallel_shader_compile' && has(name);
+    const steps = l.prepareSteps(renderer, scene, camera, null, undefined, undefined, { upload: false });
+    const target = new THREE.WebGLRenderTarget(32, 32);
+    renderer.setRenderTarget(target);
+    const gl = renderer.getContext();
+    const link = gl.linkProgram;
+    let now = 0;
+    gl.linkProgram = program => { now++; link(program); };
+    performance.now = () => now;
+    const batches = [];
+    const targets = [];
+    while (steps.work.runs === 0 && steps.phase === 'programs' && batches.length < 20) {
+      const counts = during(() => steps.step(1));
+      batches.push(counts.links);
+      targets.push(renderer.getRenderTarget() === target);
+    }
+    delete performance.now;
+    gl.linkProgram = link;
+    // Without parallel linking, a first use can block on all programs just submitted.
+    while (steps.phase === 'programs') steps.step(10000);
+    const earlyUses = steps.work.firstUses;
+    while (!steps.step(4)) await new Promise(resolve => setTimeout(resolve, 0));
+    const first = during(() => l.render(renderer, scene, camera));
+    return { batches, targets, first, shadowLookups, earlyUses, work: steps.work, error: gl.getError() };
+  };
+
   window.runSteps = async () => {
     const c = counted();
     const during = uploadsCounted(c);
@@ -303,6 +342,7 @@ test.skipIf(!browser)('after Lighting.prepare the first frame creates and links 
   // three's compileAsync compiles variants the frame does not draw: the frame links its own.
   expect(r.controlFirst.programs).toBeGreaterThan(0);
   expect(r.lostPrepared).toBe(0);
+  expect(r.shadowLookups).toEqual([0, 0]);
 }, 180_000);
 
 test.skipIf(!browser)('after Lighting.prepareMaterials declared materials arriving later compile nothing (#322)', async () => {
@@ -338,6 +378,23 @@ test.skipIf(!browser)('after Lighting.prepare a caster that grows or casts a pro
   expect(r.grown).toEqual(NOTHING);
   await tab.close();
 }, 180_000);
+
+test.skipIf(!browser)('preparing a sky can yield between programs without uploading the scene (#624)', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  await tab.waitForFunction(() => window.ready);
+  const r = await tab.evaluate(() => window.runSkySteps());
+  await tab.close();
+  expect(r.error).toBe(0);
+  expect(r.batches.length).toBeGreaterThan(2);
+  // Only the final run (tone mapping and output) can compile several programs.
+  expect(r.batches.slice(0, -1).every(n => n === 1)).toBe(true);
+  expect(r.targets.slice(0, -1).every(Boolean)).toBe(true);
+  expect(r.shadowLookups).toEqual([0, 0]);
+  expect(r.earlyUses).toBe(0);
+  expect(r.work.uploadBytes).toBe(0);
+  expect(r.first).toEqual(NOTHING);
+}, 60_000);
 
 test.skipIf(!browser)('Lighting.prepareSteps prepares in steps, uploads ahead and keeps the scene it began with (#580)', async () => {
   const tab = await browser.newPage();
