@@ -722,6 +722,9 @@ bridging up to 16 clean rows. More distant edits keep separate destination range
 `work().instance_uploads` counts those ranges and `work().upload_bytes` includes the clean
 rows they span. On browser WebGPU, when dirty and listed rows total at least 8 KiB before
 merging, one temporary mapped buffer supplies all ranges with ordered GPU copies (#586).
+The browser fills that fresh mapping directly from WASM in one write, avoiding a copy
+of its initial contents into WASM (#621). The browser pipeline test checks both
+directions of the transfer on a mesh upload.
 This trades one allocation (included in `work().allocations`) and a submission for fewer
 blocking browser writes. Small updates and native rendering keep direct queue writes.
 Mesh uploads use the same threshold per mesh (#588). One transfer supplies its vertex
