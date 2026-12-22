@@ -1197,6 +1197,15 @@
       ]
     },
     {
+      "id": "mirror-held-poses",
+      "description": "Set every mirrored skin with 64 joints per skin and change just one pose.",
+      "dimensions": {"skins": {}},
+      "scalePoints": [{"skins": 8}, {"skins": 64}, {"skins": 512}],
+      "metrics": [
+        {"name": "skin_bytes", "unit": "bytes", "signal": "operation-count", "growth": [{"dimension": "skins", "bound": "constant"}], "budget": {"max": 4096}}
+      ]
+    },
+    {
       "id": "mirror-mesh-edit",
       "description": "Deform one mesh of a mirrored world and take the changes that cross to JavaScript.",
       "dimensions": {"instances": {}},
