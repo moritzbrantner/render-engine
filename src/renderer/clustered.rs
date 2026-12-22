@@ -33,7 +33,7 @@ use super::{
 };
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, UVec4, Vec3, Vec4};
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 /// The grid and the overflow limit of [`LightAssignment::Clustered`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +103,7 @@ impl std::error::Error for ClusteredLightingUnsupported {}
 /// The far edge of depth slice 0 (m): Bevy's `first_slice_depth` default.
 const FIRST_SLICE_DEPTH: f32 = 5.0;
 /// `(offset, points, spots)` per cluster.
-const CLUSTER_ROW: usize = 3;
+type ClusterRow = [u32; 3];
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -134,11 +134,10 @@ pub(super) struct ClusteredLights {
     pub(super) group: Option<wgpu::BindGroup>,
     /// Scratch: `(cluster, light)` pairs of this frame's assignment, kept with its allocation.
     pairs: Vec<(u32, u32)>,
-    rows: Vec<u32>,
+    rows: Vec<ClusterRow>,
     list: Vec<u32>,
-    /// Whether the table on the GPU is the one of a frame without local lights (every cluster
-    /// empty), which the next such frame keeps.
-    empty: bool,
+    /// Rows outside this span are zero on both the CPU and GPU.
+    occupied: Range<usize>,
 }
 
 impl Renderer {
@@ -217,7 +216,7 @@ impl ClusteredLights {
             pairs: Vec::new(),
             rows: Vec::new(),
             list: Vec::new(),
-            empty: false,
+            occupied: 0..0,
         })
     }
 }
@@ -323,8 +322,8 @@ impl ClusteredLights {
     /// Bytes of CPU scratch retained between frames.
     pub(super) fn cpu_memory(&self) -> u64 {
         (self.pairs.capacity() * std::mem::size_of::<(u32, u32)>()
-            + (self.rows.capacity() + self.list.capacity()) * std::mem::size_of::<u32>())
-            as u64
+            + self.rows.capacity() * size_of::<ClusterRow>()
+            + self.list.capacity() * size_of::<u32>()) as u64
     }
 
     /// Assigns this frame's lights and writes the table, the list and (when a buffer was
@@ -447,77 +446,58 @@ impl ClusteredLights {
             ),
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
-        let all = lights.point_count + lights.spot_count;
-        // Without local lights every cluster is empty, as the table the last such frame wrote
-        // says: nothing to build or upload again (a daylit frame outdoors).
-        if all == 0 && self.empty && self.group.is_some() {
-            if let Some(diag) = &self.diagnostic {
-                queue.write_buffer(diag, 0, &[0u8; 8]);
-            }
+        work.light_cluster_tests = tests;
+        work.light_cluster_entries = self.pairs.len() as u64;
+        if let Some(diag) = &self.diagnostic {
+            queue.write_buffer(diag, 0, &[0u8; 8]);
+        }
+        // An empty grid stays valid even when lights move behind the camera.
+        if self.pairs.is_empty() && self.occupied.is_empty() && self.group.is_some() {
             return;
         }
 
         let cluster_count = (grid.x * grid.y * grid.z) as usize;
-        // The all-lights run comes first; an overflowing cluster points at it.
-        self.rows.clear();
-        self.rows.resize(cluster_count * CLUSTER_ROW, 0);
-        self.list.clear();
-        self.list.extend(0..all);
-        // `pairs` is in light order for each cluster (the outer loop): a stable sort by cluster
-        // keeps every cluster's lights in the buffer's order.
-        let mut counts = vec![0u32; cluster_count];
-        for &(cluster, _) in &self.pairs {
-            counts[cluster as usize] += 1;
-        }
-        let cap = grid.max_lights_per_cluster;
-        let mut overflows = 0u32;
-        let mut fill: Vec<u32> = vec![0; cluster_count];
-        for (cluster, &count) in counts.iter().enumerate() {
-            let row = cluster * CLUSTER_ROW;
-            if count > cap {
-                overflows += 1;
-                self.rows[row + 1] = lights.point_count;
-                self.rows[row + 2] = lights.spot_count;
-            } else {
-                self.rows[row] = self.list.len() as u32;
-                fill[cluster] = self.list.len() as u32;
-                self.list.extend(std::iter::repeat_n(0, count as usize));
-            }
-        }
-        for &(cluster, light) in &self.pairs {
-            let c = cluster as usize;
-            if counts[c] > cap {
-                continue;
-            }
-            self.list[fill[c] as usize] = light;
-            fill[c] += 1;
-            let is_point = light < lights.point_count;
-            self.rows[c * CLUSTER_ROW + if is_point { 1 } else { 2 }] += 1;
-        }
-
-        work.light_cluster_tests = tests;
-        work.light_cluster_entries = self.pairs.len() as u64;
+        self.rows.resize(cluster_count, [0; 3]);
+        self.rows[self.occupied.clone()].fill([0; 3]);
+        let (occupied, overflows) = build_lists(
+            &mut self.rows,
+            &mut self.list,
+            &self.pairs,
+            lights.point_count,
+            lights.spot_count,
+            grid.max_lights_per_cluster,
+        );
         work.cluster_overflows = overflows;
-        self.empty = all == 0;
 
-        // Never empty: storage bindings need at least one element.
-        let mut written = |buffer: &mut Growable, data: &[u32]| -> bool {
-            let empty = [0u32];
-            let bytes: &[u8] = bytemuck::cast_slice(if data.is_empty() { &empty } else { data });
-            work.upload_bytes += bytes.len() as u64;
-            let grown = buffer.write(device, queue, bytes);
-            work.allocations += u32::from(grown);
-            grown
+        // Initialise the whole table once. Then include the previous span to clear
+        // vacated clusters, keeping a single queue write even across a camera cut.
+        let dirty = if self.group.is_none() {
+            0..cluster_count
+        } else if occupied.is_empty() {
+            self.occupied.clone()
+        } else if self.occupied.is_empty() {
+            occupied.clone()
+        } else {
+            self.occupied.start.min(occupied.start)..self.occupied.end.max(occupied.end)
         };
-        let rows = std::mem::take(&mut self.rows);
-        let list = std::mem::take(&mut self.list);
-        let table_grown = written(&mut self.table, &rows);
-        let indices_grown = written(&mut self.indices, &list);
-        self.rows = rows;
-        self.list = list;
-        if let Some(diag) = &self.diagnostic {
-            queue.write_buffer(diag, 0, &[0u8; 8]);
-        }
+        self.occupied = occupied;
+        let table = bytemuck::cast_slice(&self.rows[dirty.clone()]);
+        let table_grown = self.table.write_at(
+            device,
+            queue,
+            (dirty.start * size_of::<ClusterRow>()) as u64,
+            table,
+            (cluster_count * size_of::<ClusterRow>()) as u64,
+        );
+        // Storage bindings need at least one element.
+        let indices = bytemuck::cast_slice(if self.list.is_empty() {
+            &[0u32]
+        } else {
+            self.list.as_slice()
+        });
+        let indices_grown = self.indices.write(device, queue, indices);
+        work.upload_bytes += (table.len() + indices.len()) as u64;
+        work.allocations += u32::from(table_grown) + u32::from(indices_grown);
         if table_grown || indices_grown || self.group.is_none() {
             let mut entries = vec![
                 wgpu::BindGroupEntry {
@@ -546,6 +526,65 @@ impl ClusteredLights {
             }));
         }
     }
+}
+
+/// Build the shader's rows in place, starting from a zero table. The first
+/// word holds the count, then the fill cursor, and finally the list offset.
+fn build_lists(
+    rows: &mut [ClusterRow],
+    list: &mut Vec<u32>,
+    pairs: &[(u32, u32)],
+    points: u32,
+    spots: u32,
+    cap: u32,
+) -> (Range<usize>, u32) {
+    list.clear();
+    for &(cluster, _) in pairs {
+        rows[cluster as usize][0] += 1;
+    }
+    let mut used = rows.iter().enumerate().filter(|(_, row)| row[0] != 0);
+    let Some((first, _)) = used.next() else {
+        return (0..0, 0);
+    };
+    let last = used.next_back().map_or(first, |(i, _)| i);
+    let occupied = first..last + 1;
+
+    // Overflow rows keep offset zero and use the all-lights run.
+    let all = points + spots;
+    list.extend(0..all);
+    let mut end = all;
+    let mut overflows = 0;
+    for row in &mut rows[occupied.clone()] {
+        let count = row[0];
+        if count > cap {
+            overflows += 1;
+            *row = [0, points, spots];
+        } else if count != 0 {
+            end += count;
+            row[0] = end;
+        }
+    }
+    if end == all {
+        return (occupied, overflows);
+    }
+    // Pairs arrive in light order. Fill backwards from each exclusive end,
+    // leaving the start offset and the original point-then-spot order.
+    list.resize(end as usize, 0);
+    let mut fill = |pairs: &[(u32, u32)], count: usize| {
+        for &(cluster, light) in pairs.iter().rev() {
+            let row = &mut rows[cluster as usize];
+            if row[0] != 0 {
+                row[0] -= 1;
+                list[row[0] as usize] = light;
+                row[count] += 1;
+            }
+        }
+    };
+    let split = pairs.partition_point(|&(_, light)| light < points);
+    let (point_pairs, spot_pairs) = pairs.split_at(split);
+    fill(spot_pairs, 2);
+    fill(point_pairs, 1);
+    (occupied, overflows)
 }
 
 /// The view-space lights the assignment tests, from what the shader reads, so both agree.
@@ -670,6 +709,26 @@ fn clustered_shader(diagnostic: bool, early_depth: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_offsets_keep_light_order_across_holes_and_overflow() {
+        let pairs = [(4, 0), (1, 1), (4, 1), (1, 2), (4, 2), (3, 3), (4, 3)];
+        let mut rows = [[0; 3]; 6];
+        let mut list = Vec::new();
+        let (used, overflows) = build_lists(&mut rows, &mut list, &pairs, 2, 2, 2);
+        assert_eq!((used, overflows), (1..5, 1));
+        assert_eq!(list, [0, 1, 2, 3, 1, 2, 3]);
+        assert_eq!(
+            rows,
+            [[0; 3], [4, 1, 1], [0; 3], [6, 0, 1], [0, 2, 2], [0; 3]]
+        );
+
+        rows.fill([0; 3]);
+        let (used, overflows) = build_lists(&mut rows, &mut list, &[(5, 0), (5, 1)], 2, 0, 0);
+        assert_eq!((used, overflows), (5..6, 1));
+        assert_eq!(rows[5], [0, 2, 0]);
+        assert_eq!(list, [0, 1]);
+    }
 
     #[test]
     fn the_loop_markers_are_replaced() {

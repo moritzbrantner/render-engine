@@ -205,6 +205,44 @@ fn clustered_matches_the_reference_through_cuts_and_light_changes() {
 }
 
 #[test]
+fn sparse_lights_write_a_partial_table_and_clear_the_previous_cells() {
+    let f = fixture();
+    let renderer = f.gpu.renderer();
+    if !renderer.supports_clustered_lighting() {
+        return;
+    }
+    let mut reference = f.viewport(LightAssignment::PerFragment);
+    let config = ClusterConfig {
+        diagnostic: true,
+        ..ClusterConfig::default()
+    };
+    let mut clustered = f.viewport(LightAssignment::Clustered(config));
+    let mut s = scene();
+    s.spot_lights.clear();
+    s.point_lights.truncate(1);
+    s.point_lights[0].range = 2.0;
+    s.point_lights[0].position = Vec3::new(-4.0, 1.0, 0.0);
+    f.compare("first upload", &mut reference, &mut clustered, &s);
+    let first = clustered.work().upload_bytes;
+    f.compare("steady light", &mut reference, &mut clustered, &s);
+    let steady = clustered.work().upload_bytes;
+    let table = u64::from(config.x * config.y * config.z) * 12;
+    assert!(steady + table / 2 < first, "{steady} of {first}");
+    assert!(clustered.work().light_cluster_entries > 0);
+
+    s.point_lights[0].position.x = 4.0;
+    f.compare("opposite side", &mut reference, &mut clustered, &s);
+    let (_, lights) = pollster::block_on(renderer.read_cluster_diagnostic(&clustered)).unwrap();
+    assert!(lights > 0);
+    s.point_lights.clear();
+    f.compare("cleared", &mut reference, &mut clustered, &s);
+    let (fragments, lights) =
+        pollster::block_on(renderer.read_cluster_diagnostic(&clustered)).unwrap();
+    assert!(fragments > 0);
+    assert_eq!(lights, 0);
+}
+
+#[test]
 fn overflow_and_grids_keep_the_output_and_are_counted() {
     let f = fixture();
     if !f.gpu.renderer().supports_clustered_lighting() {
