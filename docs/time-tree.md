@@ -25,7 +25,7 @@ performance work starts from a real page of a game and goes down, never from a f
 CARGO_PROFILE_RELEASE_STRIP=none wasm-pack build … --no-opt
 bunx vite build --minify false --outDir /tmp/named
 heavy --gpu bash scripts/gpu-timing.sh run -- \
-  node scripts/time-tree/run.mjs <scenario.mjs> --dist now=/tmp/named --runs 6
+  timeout -k 6 600 node scripts/time-tree/run.mjs <scenario.mjs> --dist now=/tmp/named --runs 6
 ```
 
 A scenario is a module (`run.mjs` lists its fields): `scripts/time-tree/scenarios` has the
@@ -68,9 +68,8 @@ Recorded on 2026-12-22, partly on a busy machine, so as shares:
   about a fifth each. Its frame is a third simulation and a third engine.
 - worldgen's walk is 3 ms of work in a frame of 16.7, a third of it the engine's `prepare`; the
   Shooter's scripted fight is 3 ms too, a third engine and a third simulation.
-- worldgen's startup took 4 or 5 seconds at random. The trees showed no phase of worldgen in it:
-  Chromium's teardown of the page before took 0.1 to 1 s, and other processes on the machine
-  stretched the rest.
+- worldgen's startup took 4 or 5 seconds at random. No phase of worldgen was in it: the recordings
+  ran uncapped, and at the display's rate sixteen loads began within 0.4 s of each other.
 - `scene-forest-walk` counted 94 000 culling tests a frame for 16 000 trees and 12 draws: an
   instance with a shadow proxy was tested on its own in every view. It is in the culling grid now
   (14 000 tests; `retained_instances`' `proxied` case).
