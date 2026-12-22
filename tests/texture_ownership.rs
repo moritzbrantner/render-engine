@@ -119,6 +119,36 @@ fn anisotropy_builds(world: &mut World, level: u16) -> u64 {
 }
 
 #[test]
+fn colour_edits_upload_only_the_two_vectors_and_draw_like_replacement() {
+    let mut f = Fixture::new();
+    let texture = f.world.add_texture(&flat([220, 120, 20, 255]));
+    let mut material = StandardMaterial {
+        base_color_texture: Some(texture),
+        alpha_mode: AlphaMode::Mask(0.5),
+        ..Default::default()
+    };
+    let edited = f.world.add_material(&material);
+    let reference = f.world.add_material(&material);
+    let dark = f.centre(edited);
+    for alpha in [1.0, 0.25, 0.75] {
+        material.base_color = Vec4::new(0.2, 0.8, 0.4, alpha);
+        material.emissive = Vec3::new(0.5, 0.2, 1.0) * alpha;
+        f.world.set_material(reference, &material);
+        let before = f.world.work();
+        f.world
+            .set_material_colors(edited, material.base_color, material.emissive);
+        let work = f.world.work() - before;
+        assert_eq!((work.material_rewrites, work.material_builds), (1, 0));
+        assert_eq!(work.upload_bytes, 32);
+        let pixel = f.centre(edited);
+        assert_eq!(pixel, f.centre(reference));
+        if alpha > 0.5 {
+            assert_ne!(pixel, dark);
+        }
+    }
+}
+
+#[test]
 fn removed_textures_stay_bound_through_slot_reuse_quality_changes_and_edits() {
     let mut f = Fixture::new();
     let red = f.world.add_texture(&flat(RED));
