@@ -1990,6 +1990,31 @@ impl World {
         self.replace_material(id, material, None);
     }
 
+    /// Updates a standard material's linear base colour (including alpha) and emissive
+    /// radiance. Keeps its textures and all other settings. On a mirrored world only the
+    /// colours cross to the page, including for batches drawn with instance fade.
+    ///
+    /// # Panics
+    ///
+    /// If the material was removed or is a water material.
+    pub fn set_material_colors(&mut self, id: MaterialId, base_color: Vec4, emissive: Vec3) {
+        if let Some(mirror) = self.mirror.as_deref_mut() {
+            mirror.set_material_colors(id, base_color, emissive);
+            return;
+        }
+        let gpu = self
+            .materials
+            .get(id.0)
+            .expect("set_material_colors on a removed material");
+        assert!(!gpu.water, "set_material_colors on a water material");
+        let material = StandardMaterial {
+            base_color,
+            emissive,
+            ..gpu.material
+        };
+        self.replace_material(id, &material, None);
+    }
+
     /// Replaces a material in place with a water material ([`World::add_water_material`]);
     /// from a water material it only writes the uniform buffer.
     pub fn set_water_material(&mut self, id: MaterialId, water: &WaterMaterial) {

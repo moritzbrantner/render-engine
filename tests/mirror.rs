@@ -150,6 +150,37 @@ fn textures_are_referenced_by_id_and_stay_alive_with_their_materials() {
 }
 
 #[test]
+fn material_colors_cross_in_order_without_replacing_the_material_or_its_rows() {
+    let mut world = World::mirrored();
+    let mesh = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
+    let id = world.add_material(&StandardMaterial::default());
+    world.add_instance(instance(mesh, id, Vec3::ZERO));
+    let (initial, _) = take(&mut world, &[]);
+    let serial = &initial[1]["id"];
+    let tint = Vec4::new(0.25, 0.5, 1.0, 0.75);
+    world.set_material_colors(id, tint, Vec3::new(1.0, 2.0, 3.0));
+    let (changes, data) = take(&mut world, &[]);
+    assert!(data.is_empty());
+    assert_eq!(ops(&changes), ["materialColors"]);
+    assert_eq!(&changes[0]["id"], serial);
+    assert_eq!(changes[0]["baseColor"], serde_json::json!([0.25, 0.5, 1]));
+    assert_eq!(changes[0]["alpha"], 0.75);
+    assert_eq!(changes[0]["emissive"], serde_json::json!([1, 2, 3]));
+    world.set_material(id, &StandardMaterial::default());
+    world.set_material_colors(id, Vec4::ONE, Vec3::ZERO);
+    let (changes, _) = take(&mut world, &[]);
+    assert_eq!(ops(&changes), ["material", "materialColors"]);
+}
+
+#[test]
+#[should_panic(expected = "water material")]
+fn water_has_no_standard_colors() {
+    let mut world = World::mirrored();
+    let id = world.add_water_material(&Default::default());
+    world.set_material_colors(id, Vec4::ONE, Vec3::ZERO);
+}
+
+#[test]
 fn instances_batch_by_mesh_material_and_cell() {
     let mut world = World::mirrored();
     let mesh = world.add_mesh(&cube());

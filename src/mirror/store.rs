@@ -26,7 +26,7 @@ use crate::{
     scene::{Cubemap, MAX_CASCADES, Scene},
     world::{Instance, Key, MaterialId, MeshId, Slots, TextureId},
 };
-use glam::{IVec3, Mat4};
+use glam::{IVec3, Mat4, Vec3, Vec4};
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) struct MeshEntry {
@@ -404,6 +404,18 @@ impl Store {
             self.relist = true;
         }
         moved
+    }
+
+    pub fn set_material_colors(&mut self, id: MaterialId, base_color: Vec4, emissive: Vec3) {
+        let entry = self
+            .materials
+            .get(id.0)
+            .expect("set_material_colors on a removed material");
+        assert!(!entry.water, "set_material_colors on a water material");
+        self.commands.push(obj! {
+            "op" => "materialColors", "id" => entry.serial,
+            "baseColor" => base_color.truncate(), "alpha" => base_color.w, "emissive" => emissive,
+        });
     }
 
     pub fn remove_material(&mut self, id: MaterialId) {
