@@ -551,18 +551,31 @@ export class SkyPasses {
     /**
      * Compiles every program `render` and `composite` draw with, drawing nothing
      * (`Lighting.prepare`): `compile(object, camera)` on each pass's mesh. They all draw into
-     * render targets, so one bound target stands for theirs.
+     * render targets, so one bound target stands for theirs. Return the next pass to compile
+     * when the budget runs out, or null once the composite is also compiled.
      */
-    compile(renderer, compile) {
-        // The aerial march's program depends on the context's draw buffers.
-        this.#aerialPasses(renderer);
-        renderer.setRenderTarget(this.transmittance);
-        for (const material of Object.values(this.materials)) {
-            this.quad.material = material;
-            // FullScreenQuad.render draws this mesh.
-            compile(this.quad._mesh, this.compositeCamera);
+    compile(renderer, compile, next = 0, deadline = Infinity) {
+        const target = renderer.getRenderTarget();
+        const face = renderer.getActiveCubeFace();
+        const mip = renderer.getActiveMipmapLevel();
+        try {
+            // The aerial march's program depends on the context's draw buffers.
+            this.#aerialPasses(renderer);
+            renderer.setRenderTarget(this.transmittance);
+            const materials = Object.values(this.materials);
+            while (next < materials.length) {
+                this.quad.material = materials[next++];
+                // FullScreenQuad.render draws this mesh.
+                compile(this.quad._mesh, this.compositeCamera);
+                if (performance.now() >= deadline)
+                    return next;
+            }
+            compile(this.compositeMesh, this.compositeCamera);
+            return null;
         }
-        compile(this.compositeMesh, this.compositeCamera);
+        finally {
+            renderer.setRenderTarget(target, face, mip);
+        }
     }
     #fullscreenTriangle() {
         const geometry = new BufferGeometry();

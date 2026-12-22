@@ -130,9 +130,10 @@ export declare class SkyPasses {
     /**
      * Compiles every program `render` and `composite` draw with, drawing nothing
      * (`Lighting.prepare`): `compile(object, camera)` on each pass's mesh. They all draw into
-     * render targets, so one bound target stands for theirs.
+     * render targets, so one bound target stands for theirs. Return the next pass to compile
+     * when the budget runs out, or null once the composite is also compiled.
      */
-    compile(renderer: WebGLRenderer, compile: (object: Object3D, camera: Camera) => void): void;
+    compile(renderer: WebGLRenderer, compile: (object: Object3D, camera: Camera) => void, next?: number, deadline?: number): number | null;
     dispose(): void;
 }
 export {};
