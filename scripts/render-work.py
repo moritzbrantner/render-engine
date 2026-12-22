@@ -63,6 +63,7 @@ else:
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "timer_readback_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "render_scale::tests::quantization_work"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "layered::work::layered_work"],
+            ["bun", "test", "packages/three-lighting/mirror-stream.test.js"],
             ["bun", "test", "packages/three-lighting/day-cycle.test.js"],
             ["bun", "test", "packages/three-lighting/cascades.test.js", "-t", "cascade split work"],
             ["bun", "test", "packages/three-lighting/particles.test.js", "-t", "particle simulation visits live slots"],
