@@ -23,7 +23,9 @@ const TASK = /RunTask$/;
 /** The events of a trace `readTrace` reads; the rest of a recording can go. */
 export const reads = (e) =>
   READ.has(e.name) || (e.cat?.includes('blink.user_timing') ?? false) || (e.ph === 'X' && e.dur >= 100 && (TASK.test(e.name) || BROWSER.some(([, match]) => match.test(e.name))));
-const READ = new Set(['thread_name', 'Profile', 'ProfileChunk', 'ResourceSendRequest', 'ResourceFinish', 'FireAnimationFrame']);
+const READ = new Set(['thread_name', 'Profile', 'ProfileChunk', 'ResourceSendRequest', 'ResourceFinish']);
+/** The `performance.mark` that starts each frame of the page. */
+export const FRAME_MARK = 'time-tree:frame';
 
 /** A function's name without Rust's hashes and generic shims' noise. */
 export const functionName = ({ functionName: name, url = '', lineNumber = 0 }) =>
@@ -31,7 +33,7 @@ export const functionName = ({ functionName: name, url = '', lineNumber = 0 }) =
 
 /**
  * A trace's threads with their samples (`{ ts, dur, stack }`, microseconds, root first), its
- * `performance.mark`s, animation frames and network requests.
+ * `performance.mark`s, frame starts and network requests.
  */
 export function readTrace(events) {
   const names = new Map();
@@ -74,8 +76,9 @@ export function readTrace(events) {
       case 'ResourceFinish':
         if (requests.has(`${e.pid}/${data.requestId}`)) requests.get(`${e.pid}/${data.requestId}`).end = e.ts;
         break;
-      case 'FireAnimationFrame':
-        frames.push({ ts: e.ts, thread: `${e.pid}/${e.tid}` });
+      // The recorder's own mark, once a frame: a page may fire several callbacks in one.
+      case FRAME_MARK:
+        frames.push(e.ts);
         break;
       default:
         if (e.cat?.includes('blink.user_timing')) marks.set(e.name, { ts: e.ts, thread: `${e.pid}/${e.tid}` });
@@ -121,10 +124,12 @@ export const UNEXPLAINED = '(unexplained)';
  * further in fits. A stack no rule fits is unexplained, and so is time in a rule
  * that has children none of which fit.
  *
+ * `paced`: the window is frames at the display's rate, where idle time is what is left of them.
+ *
  * Returns `{ root, unexplained, functions }`: the tree, its unexplained milliseconds, and the
  * functions they were spent in (self time), largest first.
  */
-export function timeTree(trace, thread, from, to, rules) {
+export function timeTree(trace, thread, from, to, rules, { paced = false } = {}) {
   const compiled = compile(rules);
   const root = node('total');
   const functions = new Map();
@@ -150,6 +155,7 @@ export function timeTree(trace, thread, from, to, rules) {
     const running = [...new Set(others.filter((o) => within(o.busy, middle)).map((o) => o.name))].sort();
     if (running.length) spend(['waiting', `workers: ${running.join(', ')}`], ms);
     else if (trace.requests.some((r) => r.start <= middle && middle < r.end)) spend(['waiting', 'network'], ms);
+    else if (paced) spend(['waiting', 'for the next frame'], ms);
     else spend(['waiting', UNEXPLAINED], ms, 'idle, no worker or request running');
   };
   for (const s of main.samples) {

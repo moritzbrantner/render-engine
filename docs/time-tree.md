@@ -48,6 +48,12 @@ The startup's columns are the fastest, the median and the slowest load. When the
 the rows: a row that grows alone is a cause, and all rows growing together is a busy machine. The
 tool prints the load and says when it was too high to compare milliseconds.
 
+Frames run at the display's rate. `--uncapped` runs them as fast as they go, and then a page that
+outruns the GPU waits for it inside its own draw calls: the same 1 100 draws of worldgen's walk took
+0.3 ms of encoding or 1.5 that way, and a build that showed its world sooner looked half as fast.
+Two recordings of one build differ by up to about 18 % in a row of a frame, so read smaller
+differences as none, or time them with a benchmark.
+
 It does not see the GPU's time (`--time` of the examples, the oracle) or native builds (`perf` with
 the same rules in mind). Tracing slows a page a little: compare trees with trees.
 
@@ -60,6 +66,8 @@ Recorded on 2026-12-22, partly on a busy machine, so as shares:
   (330 of 1790 ms), then no single item. Its frame is half drawing, a sixth simulation.
 - The Shooter's startup spreads: reading kits, waiting for its texture worker and the browser take
   about a fifth each. Its frame is a third simulation and a third engine.
+- worldgen's walk is 3 ms of work in a frame of 16.7, a third of it the engine's `prepare`; the
+  Shooter's scripted fight is 3 ms too, a third engine and a third simulation.
 - worldgen's startup took 4 or 5 seconds at random. The trees showed no phase of worldgen in it:
   Chromium's teardown of the page before took 0.1 to 1 s, and other processes on the machine
   stretched the rest.

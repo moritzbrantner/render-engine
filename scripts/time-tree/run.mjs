@@ -3,6 +3,7 @@
 //
 //   heavy --gpu bash scripts/gpu-timing.sh run -- node scripts/time-tree/run.mjs <scenario.mjs> \
 //     --dist <label>=<dir> [--dist <label>=<dir>] [--runs 6] [--json <file>] [--keep <dir>]
+//     [--uncapped]    # frames as fast as they go, not at the display's rate
 //   node scripts/time-tree/run.mjs <scenario.mjs> --from <dir>     # traces --keep kept
 //
 // The build keeps its names (docs/time-tree.md says how). A scenario is a module of
@@ -25,7 +26,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { withDistribution } from './distribution.mjs';
-import { plain, readTrace, reads, table, timeTree } from './tree.mjs';
+import { FRAME_MARK, plain, readTrace, reads, table, timeTree } from './tree.mjs';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -36,16 +37,20 @@ const { values, positionals } = parseArgs({
     json: { type: 'string' },
     keep: { type: 'string' },
     from: { type: 'string' },
+    uncapped: { type: 'boolean', default: false },
   },
 });
 const scenario = await import(pathToFileURL(resolve(positionals[0])));
 const runs = Number(values.runs);
 
-const GPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-vulkan=native', '--use-angle=vulkan', '--ignore-gpu-blocklist', '--enable-gpu', '--disable-gpu-vsync', '--disable-frame-rate-limit'];
+const GPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-vulkan=native', '--use-angle=vulkan', '--ignore-gpu-blocklist', '--enable-gpu'];
+// Uncapped, a page outruns the GPU and then waits for it inside its own draw calls: the same work
+// read as 0.3 ms of encoding or 1.5. At the display's rate that wait is idle time.
+if (values.uncapped) GPU.push('--disable-gpu-vsync', '--disable-frame-rate-limit');
 const CATEGORIES = ['devtools.timeline', 'blink.user_timing', 'disabled-by-default-v8.cpu_profiler', 'v8.execute', 'toplevel', 'v8.wasm', '__metadata'];
 
 /** Marks the start, the scenario's `ready` and the end of the frames after it. */
-const MARKS = ({ ready, frames, plays }) => {
+const MARKS = ({ ready, frames, plays, frameMark }) => {
   globalThis.timeTreePlaying = !plays;
   performance.mark('time-tree:start');
   let left = null;
@@ -62,7 +67,7 @@ const MARKS = ({ ready, frames, plays }) => {
         left = frames;
       }
     } else if (globalThis.timeTreePlaying) {
-      if (left === frames) performance.mark('time-tree:frames');
+      performance.mark(frameMark);
       left--;
     }
     if (left !== null && left <= 0) {
@@ -79,7 +84,7 @@ async function record(browser, url) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   if (scenario.init) await page.addInitScript(scenario.init);
-  await page.addInitScript(MARKS, { ready: scenario.ready, frames: scenario.frames ?? 0, plays: Boolean(scenario.play) });
+  await page.addInitScript(MARKS, { ready: scenario.ready, frames: scenario.frames ?? 0, plays: Boolean(scenario.play), frameMark: FRAME_MARK });
   const cdp = await browser.newBrowserCDPSession();
   const events = [];
   cdp.on('Tracing.dataCollected', ({ value }) => {
@@ -156,13 +161,12 @@ if (values.json) await writeFile(values.json, JSON.stringify(results, null, 1));
 
 function read(events) {
   const trace = readTrace(events);
-  const [start, ready, end] = ['start', 'ready', 'end'].map((m) => trace.marks.get(`time-tree:${m}`));
-  const tree = (from, to) => timeTree(trace, ready.thread, from, to, scenario.rules);
-  const ticks = trace.frames.filter((f) => f.thread === ready.thread && f.ts >= (trace.marks.get('time-tree:frames') ?? ready).ts && f.ts <= end.ts).map((f) => f.ts);
-  // One animation frame may fire several callbacks.
-  const edges = ticks.filter((t, i) => i === 0 || t - ticks[i - 1] > 500);
-  const frames = edges.slice(1).map((to, i) => tree(edges[i], to));
-  return { startup: tree(start.ts, ready.ts), whole: frames.length ? tree(edges[0], edges.at(-1)) : null, frames };
+  const [start, ready] = ['start', 'ready'].map((m) => trace.marks.get(`time-tree:${m}`));
+  const tree = (from, to, options) => timeTree(trace, ready.thread, from, to, scenario.rules, options);
+  const paced = { paced: !values.uncapped };
+  const edges = trace.frames;
+  const frames = edges.slice(1).map((to, i) => tree(edges[i], to, paced));
+  return { startup: tree(start.ts, ready.ts), whole: frames.length ? tree(edges[0], edges.at(-1), paced) : null, frames };
 }
 
 function report(label, loads) {
