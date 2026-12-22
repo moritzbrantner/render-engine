@@ -26,6 +26,16 @@ export const rules = [
   },
   { name: 'decode and pack textures', match: '^(pixels|pack|decodeLayer|layers)$' },
   { name: 'load models and textures', match: 'GLTF|parse|[Ll]oader|[Mm]eshopt|decode|texImage|uploadTexture' },
-  { name: 'build the field', match: '^create$|terrain|scenery|ground' },
+  {
+    name: 'build the field',
+    match: '^create$|terrain|scenery|ground',
+    children: [
+      { name: 'navigation', match: 'nav::' },
+      { name: 'terrain', match: 'terrain::' },
+      { name: 'layout', match: 'layout::' },
+      { name: 'physics', match: '[Pp]hysics' },
+      { name: 'ground and scenery meshes', match: '^(Ground|Field|Scenery|raise|build)' },
+    ],
+  },
   { name: 'compile programs', match: 'compile|getProgram|WebGLProgram|linkProgram|getProgramParameter' },
 ];
