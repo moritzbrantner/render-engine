@@ -263,6 +263,59 @@ const page = String.raw`<!doctype html>
     return { batches, targets, first, shadowLookups, earlyUses, work: steps.work, error: gl.getError() };
   };
 
+  window.runWarmSky = async () => {
+    const { renderer } = counted();
+    const gl = renderer.getContext();
+    const { scene, camera } = world();
+    const l = new Lighting(luts, { shadowMapSize: 256 });
+    l.sun = { direction: [0.4, -1, 0.3], color: [1, 1, 1], illuminance: RAW_SUNLIGHT };
+    l.sky = DEFAULT_SKY;
+    const job = l.prepareSteps(renderer, scene, camera, null, undefined, undefined, { upload: false, warmSky: true });
+    const target = new THREE.WebGLRenderTarget(32, 32);
+    let steps = 0;
+    while (!job.done) {
+      if (job.phase === 'sky') {
+        renderer.setRenderTarget(target);
+        const bound = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+        job.step(0);
+        if (gl.getParameter(gl.FRAMEBUFFER_BINDING) !== bound || !renderer.autoClear) {
+          throw new Error('Sky preparation changed the caller’s render state');
+        }
+        renderer.setRenderTarget(null);
+        if (++steps > 200) throw new Error('Sky preparation made no progress');
+        if (steps === 2) {
+          // A frame of the old preset while the environment is incomplete.
+          l.sky = null;
+          l.render(renderer, scene, camera);
+          l.sky = DEFAULT_SKY;
+        }
+      } else {
+        job.step(5);
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+    }
+    const pixels = lighting => {
+      lighting.render(renderer, scene, camera);
+      const data = new Uint8Array(128 * 128 * 4);
+      gl.readPixels(0, 0, 128, 128, gl.RGBA, gl.UNSIGNED_BYTE, data);
+      return data;
+    };
+    const filtered = l.skyPasses.environmentFilters;
+    const passes = l.skyPasses.lutPasses;
+    const warm = pixels(l);
+    const cold = new Lighting(luts, { shadowMapSize: 256 });
+    cold.sun = l.sun;
+    cold.sky = l.sky;
+    const reference = pixels(cold);
+    const same = warm.every((v, i) => v === reference[i]);
+    const result = { error: gl.getError(), same, steps, filtered, passes,
+      filtersAfter: l.skyPasses.environmentFilters, passesAfter: l.skyPasses.lutPasses };
+    target.dispose();
+    cold.dispose();
+    l.dispose();
+    return result;
+  };
+
   window.runSteps = async () => {
     const c = counted();
     const during = uploadsCounted(c);
@@ -394,6 +447,24 @@ test.skipIf(!browser)('preparing a sky can yield between programs without upload
   expect(r.earlyUses).toBe(0);
   expect(r.work.uploadBytes).toBe(0);
   expect(r.first).toEqual(NOTHING);
+}, 60_000);
+
+test.skipIf(!browser)('sky warm-up prepares the same pixels across disabled draws (#638)', async () => {
+  const tab = await browser.newPage();
+  try {
+    await tab.goto(`http://127.0.0.1:${server.port}/`);
+    await tab.waitForFunction(() => window.ready);
+    const r = await tab.evaluate(() => window.runWarmSky());
+    expect(r.error).toBe(0);
+    expect(r.steps).toBeGreaterThan(2);
+    expect(r.same).toBe(true);
+    expect(r.filtered).toBe(1);
+    expect(r.filtersAfter).toBe(1);
+    expect(r.passes).toBeGreaterThan(0);
+    expect(r.passesAfter).toBe(r.passes);
+  } finally {
+    await tab.close();
+  }
 }, 60_000);
 
 test.skipIf(!browser)('Lighting.prepareSteps prepares in steps, uploads ahead and keeps the scene it began with (#580)', async () => {

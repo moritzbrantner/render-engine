@@ -67,6 +67,51 @@ const lutPasses = (sky, renderer, f) => {
   return sky.lutPasses - before;
 };
 
+test('sky filtering yields between passes and only reuses complete cubes (#638)', () => {
+  const renderer = countingRenderer();
+  const sky = new SkyPasses();
+  const current = frame(sunAt(0.5));
+  const next = frame(sunAt(0.9));
+  const step = (inputs) => sky.render(renderer, inputs, 0);
+  expect(step(current)).toBe(false);
+  const luts = renderer.draws;
+  expect(luts).toBe(sky.lutPasses);
+  expect(step(current)).toBe(false);
+  expect(renderer.draws).toBeGreaterThan(luts);
+  expect(sky.environmentFilters).toBe(0);
+  // A real draw for a different sky interrupts preparation. It must finish
+  // its own environment, and another draw for that sky does no more work.
+  sky.render(renderer, next);
+  expect(sky.environmentFilters).toBe(1);
+  const after = renderer.draws;
+  sky.render(renderer, next);
+  expect(renderer.draws).toBe(after);
+
+  // A new preparation leaves the live sky intact.
+  expect(step(current)).toBe(true);
+  expect(sky.render(renderer, current, Infinity)).toBe(true);
+  sky.render(renderer, next);
+  expect(renderer.draws).toBe(after);
+
+  // Interrupt a partial filter with context loss. The new textures need
+  // every pass, including the first one submitted before the loss.
+  renderer.loseContext();
+  expect(step(current)).toBe(false);
+  expect(step(current)).toBe(false);
+  renderer.loseContext();
+  const before = renderer.draws;
+  let steps = 0;
+  while (!step(current) && steps < 200) steps++;
+  expect(steps).toBeGreaterThan(2);
+  expect(steps).toBeLessThan(200);
+  expect(sky.environmentFilters).toBe(2);
+  const cold = countingRenderer();
+  new SkyPasses().render(cold, current);
+  expect(renderer.draws - before).toBe(cold.draws);
+  sky.render(renderer, current);
+  expect(renderer.draws - before).toBe(cold.draws);
+});
+
 test('the Earth scattering table matches the direct sum across altitude and angle', () => {
   const { medium } = new SkyPasses();
   const { width, height, data } = medium.scattering.image;

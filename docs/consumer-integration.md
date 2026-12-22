@@ -2321,6 +2321,14 @@ textures their materials sample, so the first frame uploads none of them. It pre
 as it was when it began, so other content may draw between steps; the lighting must be configured
 for the prepared frame whenever a step runs. `{ upload: false }` leaves the uploads to the frame.
 
+When switching from a view without a sky, pass `{ warmSky: true }` to draw the atmosphere
+tables offscreen and filter the first environment before the switch (#638). This adds a
+`sky` phase after linking and any uploads. It also works with `upload: false`. Filtering can
+yield between mip levels and face copies. Keep drawing the previous view between steps.
+A real sky draw always finishes its own environment before sampling it. Preparation leaves an
+already filtered environment in place, so changing an active sky still takes effect on draw.
+The default skips this phase.
+
 The HDR pass renders upside down, as wgpu stores a frame, so its MSAA samples match Bevy's; the
 output pass flips it back and the canvas or target comes out upright. Other three.js materials
 in the scene still render correctly, since the projection and the winding flip together. The
