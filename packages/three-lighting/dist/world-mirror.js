@@ -782,7 +782,8 @@ export class WorldMirror {
         const start = performance.now();
         const commands = typeof changes.commands === 'string' ? JSON.parse(changes.commands) : changes.commands;
         // Typed views need 4-byte alignment; a Node Buffer or a wasm view may not have it.
-        this.#data = changes.data.byteOffset % 4 === 0 ? changes.data : changes.data.slice();
+        // Buffer.slice() would keep the same unaligned offset.
+        this.#data = changes.data.byteOffset % 4 === 0 ? changes.data : new Uint8Array(changes.data);
         const work = { commands: commands.length, rows: 0, uploadBytes: 0, batches: 0, drops: 0, ms: 0 };
         for (const c of commands) {
             switch (c.op) {
@@ -982,16 +983,20 @@ export class WorldMirror {
         this.#environmentBytes = bytes;
         return bytes;
     }
-    // Data views (copied: the changes' bytes are not kept).
-    /** `count` elements of `width` floats each. */
-    #floats([offset, count], width) {
-        return new Float32Array(this.#data.buffer, this.#data.byteOffset + offset, count * width).slice();
+    /** Only for immediate reads during apply. The caller can reuse the bytes afterwards. */
+    #floatView([offset, count], width) {
+        return new Float32Array(this.#data.buffer, this.#data.byteOffset + offset, count * width);
+    }
+    /** Retained attributes own their storage. */
+    #floats(span, width) {
+        return this.#floatView(span, width).slice();
     }
     #u32([offset, count]) {
         return new Uint32Array(this.#data.buffer, this.#data.byteOffset + offset, count);
     }
     #bytes([offset, count], width = 1) {
-        return this.#data.slice(offset, offset + count * width);
+        // Buffer.slice() aliases the input even when it is aligned.
+        return Uint8Array.prototype.slice.call(this.#data, offset, offset + count * width);
     }
     // Meshes.
     #mesh(c) {
@@ -1045,10 +1050,10 @@ export class WorldMirror {
         const g = this.#meshes.get(c.id).geometry;
         const positions = g.getAttribute('position');
         const normals = g.getAttribute('normal');
-        positions.array.set(this.#floats(c.positions, 3));
+        positions.array.set(this.#floatView(c.positions, 3));
         positions.needsUpdate = true;
         if (normals) {
-            normals.array.set(this.#floats(c.normals, 3));
+            normals.array.set(this.#floatView(c.normals, 3));
             normals.needsUpdate = true;
         }
         g.boundingSphere = new Sphere(new Vector3(c.sphere[0], c.sphere[1], c.sphere[2]), c.sphere[3]);
@@ -1249,7 +1254,7 @@ export class WorldMirror {
     // Skins: a three Skeleton whose bones' world matrices are the palette (kept outside the scene
     // graph, so nothing recomputes them) and inverses identity, so it skins with the palette.
     #skin(c) {
-        const palette = this.#floats(c.joints, 1);
+        const palette = this.#floatView(c.joints, 1);
         const joints = palette.length / 16;
         const old = this.#skins.get(c.id);
         if (old && old.skeleton.bones.length === joints) {
