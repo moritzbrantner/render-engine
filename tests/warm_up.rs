@@ -129,7 +129,7 @@ fn pipelines_compile_on_first_use_and_warm_up_ahead() {
     // `Warmup::of` reads the world: a water material adds the water variants.
     assert_eq!(
         Warmup::of(&world),
-        Warmup::default(),
+        Warmup::default().material(&StandardMaterial::default()),
         "an opaque, rigid world needs only the base variants"
     );
     world.add_water_material(&WaterMaterial::default());
@@ -183,12 +183,14 @@ fn declared_materials_compile_before_their_first_draw() {
             },
         ]
     };
+    let warmup = Warmup::default().materials(&declared(&mut World::new(gpu.renderer())));
     assert_eq!(
-        Warmup::default().materials(&declared(&mut World::new(gpu.renderer()))),
+        warmup,
         Warmup {
             masked: true,
             double_sided: true,
             blended: true,
+            named: warmup.named,
             ..Warmup::default()
         },
         "surface features add no variant; alpha modes and faces do"
@@ -547,6 +549,7 @@ fn warm_up_of_the_world_covers_its_draws() {
             particles: ParticleWarmup::default().with(&emitter()),
             wind: true,
             alpha_to_coverage: true,
+            named: of.named,
             ..Warmup::default()
         }
     );

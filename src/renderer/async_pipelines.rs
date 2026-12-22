@@ -21,7 +21,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     rc::Rc,
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -48,6 +48,17 @@ pub(super) fn settled(ticket: Ticket) -> bool {
 pub(super) fn forget(ticket: Ticket) {
     WAITING.with_borrow_mut(|waiting| waiting.remove(&ticket.0));
     PENDING.with_borrow_mut(|(_, pending)| pending.remove(&ticket.0));
+}
+
+/// Moves `ticket`'s compile, if it still waits for its turn, before those no frame has asked for:
+/// a draw is left out until it is done, while a warm-up's others may never be drawn with.
+pub(super) fn hurry(ticket: Ticket) {
+    let newly = WAITING.with_borrow_mut(|waiting| {
+        (waiting.get_mut(&ticket.0)).is_some_and(|job| !std::mem::replace(&mut job.wanted, true))
+    });
+    if newly {
+        WANTED.with_borrow_mut(|wanted| wanted.push_back(ticket.0));
+    }
 }
 
 /// Runs `create` (one wgpu `create_render_pipeline` call) with the device's `createRenderPipeline`
@@ -98,6 +109,7 @@ pub(super) fn start(
                 create_async,
                 descriptor,
                 outcome,
+                wanted: false,
             },
         );
     });
@@ -112,11 +124,15 @@ struct Waiting {
     create_async: js_sys::Function,
     descriptor: JsValue,
     outcome: Outcome,
+    /// A frame asked for it ([`hurry`]).
+    wanted: bool,
 }
 
 thread_local! {
     // Tickets increase in submission order, so the oldest live descriptor issues first.
     static WAITING: RefCell<BTreeMap<u64, Waiting>> = RefCell::default();
+    /// The tickets frames asked for ([`hurry`]), oldest first; some may be forgotten since.
+    static WANTED: RefCell<VecDeque<u64>> = RefCell::default();
     /// Compiles handed to the browser and not settled.
     static IN_FLIGHT: Cell<usize> = const { Cell::new(0) };
     /// How many compile at once: a quarter of `navigator.hardwareConcurrency`, 1 to 4 (#335).
@@ -133,11 +149,22 @@ thread_local! {
     };
 }
 
+/// The next compile to issue: the oldest a frame waits for, else the oldest.
+fn next() -> Option<Waiting> {
+    WAITING.with_borrow_mut(|waiting| {
+        WANTED
+            .with_borrow_mut(|wanted| {
+                std::iter::from_fn(|| wanted.pop_front()).find_map(|t| waiting.remove(&t))
+            })
+            .or_else(|| waiting.pop_first().map(|(_, job)| job))
+    })
+}
+
 /// Hands waiting compiles to `createRenderPipelineAsync` while fewer than [`CONCURRENCY`] are
-/// in flight, in the order they were queued; one forgotten meanwhile is never compiled.
+/// in flight, in [`next`]'s order; one forgotten meanwhile is never compiled.
 fn issue() {
     while IN_FLIGHT.get() < CONCURRENCY.with(|c| *c) {
-        let Some((_, job)) = WAITING.with_borrow_mut(BTreeMap::pop_first) else {
+        let Some(job) = next() else {
             return;
         };
         let promise = match job.create_async.call1(&job.gpu, &job.descriptor) {

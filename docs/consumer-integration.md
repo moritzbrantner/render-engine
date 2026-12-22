@@ -214,6 +214,25 @@ between checks). Once ready, the pipeline is the same one, and so are the frames
   once (#335): handed every variant at once, Chromium's GPU process held frames up (below). On
   wgpu's WebGL 2 backend the switch changes nothing.
 
+**The order they compile in** matters, since the flags of a `Warmup` are crossed: worldgen's name
+48 background variants, and its first five seconds draw with 10. `warm_up` therefore starts with
+what the declared materials themselves draw with (`Warmup::named`), then tone mapping, temporal
+anti-aliasing and the grass, the water and its reflections, and last the rest of the cross
+product. In the browser a variant that a frame leaves a draw out for goes before all of them.
+So declare materials rather than set `masked` or `double_sided` by hand where you can. worldgen
+on WebGPU in Chromium, seconds from opening the page until the first draw of each, medians
+(2026-12-22, RTX 3060 Ti shared with Blender; twelve loads with warm shader caches, five in a
+fresh profile with NVIDIA's disk cache off):
+
+| | terrain | grass | trees | last variant ready |
+| --- | ---: | ---: | ---: | ---: |
+| warm, in the order named | 1.94 | 2.03 | 2.66 | 3.26 |
+| warm, needed first | 1.53 | 1.70 | 2.72 | 3.28 |
+| cold, in the order named | 5.67 | 13.00 | 10.97 | 13.05 |
+| cold, needed first | 5.54 | 6.64 | 8.64 | 13.33 |
+
+On the native pipeline workers the same warm-up order holds, but a frame's draw does not overtake.
+
 The sky, the grass's placement, the underwater part, light shafts, mist grid and the first
 frame's fixed passes (the pipelines `Renderer::new`, `Viewport::new`, `World::new` and the viewport's setters create) still
 compile on the frame that first needs them, or in `warm_up`. The default, off, keeps every frame

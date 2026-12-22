@@ -12,7 +12,8 @@
 use super::{
     HDR_FORMAT, MainTargets, ParticleWarmup, Renderer, Viewport,
     pipelines::{
-        DEPTH_PHASES, DrawVariant, FACE_VARIANTS, LIT_SLOTS, MaterialVariant, tonemap_index,
+        DEPTH_PHASES, DrawVariant, FACE_VARIANTS, LIT_SLOTS, MaterialVariant, face_variant,
+        tonemap_index,
     },
     viewport::Phase,
 };
@@ -69,6 +70,43 @@ pub struct Warmup {
     /// depth map, #382): their opaque, masked and alpha-to-coverage draws (as `masked` and
     /// `alpha_to_coverage` say) in the main pass, the SSAO prepass and the water reflections.
     pub depth_offset: bool,
+    /// The materials [`Warmup::material`] and [`Warmup::of`] were given. They add no variant:
+    /// the flags cross into many that no material draws with, and `warm_up` compiles these
+    /// materials' own first.
+    pub named: NamedMaterials,
+}
+
+/// Which kinds of material a [`Warmup`] was given one of ([`Warmup::named`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NamedMaterials(u64);
+
+/// The phases a material's own draws can have.
+const MATERIAL_PHASES: [Phase; 3] = [Phase::Opaque, Phase::Mask, Phase::Blend];
+
+impl NamedMaterials {
+    /// None.
+    pub const NONE: Self = Self(0);
+
+    fn insert(&mut self, m: MaterialVariant) {
+        let phase = MATERIAL_PHASES.iter().position(|p| *p == m.phase);
+        let flags = [m.coverage, m.depth_offset, m.wind, m.double_sided];
+        let flags = (flags.iter().rev()).fold(0, |bits, &flag| bits << 1 | usize::from(flag));
+        self.0 |= 1 << (flags * MATERIAL_PHASES.len() + phase.expect("a material's phase"));
+    }
+
+    fn iter(self) -> impl Iterator<Item = MaterialVariant> {
+        let kinds = MATERIAL_PHASES.len() << 4;
+        (0..kinds).filter(move |k| self.0 >> k & 1 != 0).map(|k| {
+            let flag = |bit: usize| (k / MATERIAL_PHASES.len()) >> bit & 1 != 0;
+            MaterialVariant {
+                phase: MATERIAL_PHASES[k % MATERIAL_PHASES.len()],
+                coverage: flag(0),
+                depth_offset: flag(1),
+                wind: flag(2),
+                double_sided: flag(3),
+            }
+        })
+    }
 }
 
 impl Warmup {
@@ -91,6 +129,7 @@ impl Warmup {
         alpha_to_coverage: true,
         grass: true,
         depth_offset: true,
+        named: NamedMaterials::NONE,
     };
 
     /// The variants `world`'s meshes, materials, emitters, grass and retained instances can
@@ -117,11 +156,12 @@ impl Warmup {
         }
         for gpu in world.materials() {
             // A water material's wind moves nothing (its shadows are the water's).
-            let wind = warmup.wind;
+            let (wind, named) = (warmup.wind, warmup.named);
             warmup = warmup.material(&gpu.material);
             if gpu.water {
                 warmup.water = true;
                 warmup.wind = wind;
+                warmup.named = named;
             }
         }
         warmup
@@ -153,6 +193,7 @@ impl Warmup {
         self.masked |= variant.phase == Phase::Mask;
         self.blended |= variant.phase == Phase::Blend;
         self.alpha_to_coverage |= variant.coverage;
+        self.named.insert(variant);
         self
     }
 
@@ -240,6 +281,24 @@ impl Warmup {
         list
     }
 
+    /// The draw variants of the materials it was given ([`Warmup::named`]) on each vertex kind,
+    /// compact meshes last (they carry no maps, so few materials are theirs): some of
+    /// [`Warmup::draw_variants`], the likeliest to be drawn.
+    pub(super) fn likely_variants(&self) -> Vec<DrawVariant> {
+        let mut kinds: Vec<_> = self.kinds().collect();
+        kinds.sort_by_key(|k| *k == VertexKind::Compact);
+        let mut list = Vec::new();
+        for vertex in kinds {
+            for mirrored in [false, self.mirrored] {
+                list.extend(self.named.iter().map(|m| {
+                    let face = face_variant(mirrored, m.double_sided);
+                    DrawVariant::new(vertex, face, m.phase, m)
+                }));
+            }
+        }
+        list
+    }
+
     /// The scene draws' pipelines it names, by pass, with the ambient occlusion `prepass` and
     /// the water `reflections` where the viewport draws them: each draw variant through the
     /// passes that draw it, indexed as `encode` indexes them. A pipeline may be named twice.
@@ -248,8 +307,18 @@ impl Warmup {
         prepass: bool,
         reflections: bool,
     ) -> Vec<(DrawPass, usize)> {
+        self.pipelines_of(self.draw_variants(), prepass, reflections)
+    }
+
+    /// [`Warmup::draw_pipelines`] of `variants`.
+    pub(super) fn pipelines_of(
+        &self,
+        variants: Vec<DrawVariant>,
+        prepass: bool,
+        reflections: bool,
+    ) -> Vec<(DrawPass, usize)> {
         let mut list = Vec::new();
-        for v in self.draw_variants() {
+        for v in variants {
             list.extend(v.main().map(|i| (DrawPass::Main, i)));
             for local in [false, self.local_shadows] {
                 list.push((DrawPass::Shadow, v.shadow(local)));
@@ -459,7 +528,13 @@ impl<V: Variants> Lazy<V> {
                 if let Some(pipeline) = self.finish(index) {
                     return Some(pipeline);
                 }
-                if self.tickets().contains_key(&index) || self.start(index) {
+                let waiting = self.tickets().contains_key(&index);
+                if waiting || self.start(index) {
+                    // The draw is left out until then: before a warm-up's other variants.
+                    let ticket = self.tickets().get(&index).copied();
+                    if let Some(ticket) = ticket {
+                        super::async_pipelines::hurry(ticket);
+                    }
                     return None;
                 }
             }
@@ -993,62 +1068,75 @@ impl Renderer {
     }
 
     /// The main-pass, water, shadow, prepass, reflection and tone-mapping variants `warmup`
-    /// names for draws into `viewport`, by family.
-    fn warm_up_variants<'r>(
+    /// names for draws into `viewport`, by family, in the order to compile them (in the
+    /// background a few at a time, so the last wait seconds on a cold shader cache): what the
+    /// named materials draw with, the frame's own passes and the grass, the water and its
+    /// reflections, then every other variant the flags cross into.
+    pub(super) fn warm_up_variants<'r>(
         &'r self,
         viewport: &'r Viewport,
         warmup: &Warmup,
     ) -> Vec<(&'r LazyPipelines, usize)> {
         let mut variants = Vec::new();
-        let mut warm = |set: &'r LazyPipelines, index: usize| variants.push((set, index));
         let set = self.main_set(viewport);
-        let (lit, water) = (&set.lit, &set.water);
         let prepass = viewport
             .ssao
             .as_ref()
             .is_some_and(|s| !s.reads_main_depth());
         let reflections = warmup.water && viewport.reflections.is_some();
-        for (pass, i) in warmup.draw_pipelines(prepass, reflections) {
+        let family = |(pass, index): (DrawPass, usize)| {
             let set = match pass {
-                DrawPass::Main => lit,
+                DrawPass::Main => &set.lit,
                 DrawPass::Shadow => &self.shadow_pipelines,
                 DrawPass::Prepass => &self.ssao_pipelines().prepass(self).draws,
                 DrawPass::Reflection => &self.reflection_pipelines().lit,
             };
-            warm(set, i);
-        }
-        if warmup.water {
-            for face in warmup.faces() {
-                warm(water, face);
-            }
-        }
-        for scaled in [false, true] {
-            warm(
-                &self.tonemap_pipelines,
-                tonemap_index(viewport.tonemapping, scaled),
-            );
-        }
+            (set, index)
+        };
+        let tonemap = |scaled| {
+            let index = tonemap_index(viewport.tonemapping, scaled);
+            (&self.tonemap_pipelines, index)
+        };
         // The grass blades' draws into the viewport's targets, motion vectors under temporal
         // anti-aliasing (#298, #356): with the rest, on the workers or in the background (#371);
         // their trample variants too (#590), so the first interactor does not wait for them.
-        if warmup.grass {
-            for trampled in [false, true] {
-                let draws = self.grass_draws(viewport.main_targets(), trampled);
-                for i in 0..2 {
-                    warm(draws, i);
-                }
-            }
-        }
+        let grass = |trampled| {
+            (warmup.grass)
+                .then(|| self.grass_draws(viewport.main_targets(), trampled))
+                .into_iter()
+                .flat_map(|draws| (0..2).map(move |i| (draws, i)))
+        };
+        let likely = warmup.likely_variants();
+        variants.extend(
+            (warmup
+                .pipelines_of(likely.clone(), prepass, false)
+                .into_iter())
+            .map(family),
+        );
+        variants.push(tonemap(false));
         // Temporal anti-aliasing's resolve, and its sharpening where the viewport sharpens
         // (#356, #371).
         if let Some(t) = &viewport.taa {
             let taa = &self.taa_pipelines(viewport.targets.samples).pipelines;
-            warm(taa, super::taa::RESOLVE);
+            variants.push((taa, super::taa::RESOLVE));
             if t.settings.sharpening > 0.0 {
-                warm(taa, super::taa::SHARPEN);
+                variants.push((taa, super::taa::SHARPEN));
             }
         }
-        // A family's variant once, though the loops above name some twice.
+        variants.extend(grass(false));
+        if warmup.water {
+            variants.extend(warmup.faces().map(|face| (&set.water, face)));
+        }
+        variants.extend(
+            (warmup
+                .pipelines_of(likely, prepass, reflections)
+                .into_iter())
+            .map(family),
+        );
+        variants.extend(grass(true));
+        variants.push(tonemap(true));
+        variants.extend((warmup.draw_pipelines(prepass, reflections).into_iter()).map(family));
+        // A family's variant once, though the lists above name many twice.
         let mut seen = std::collections::HashSet::new();
         variants.retain(|(set, i)| seen.insert((std::ptr::from_ref(*set), *i)));
         variants

@@ -1,8 +1,12 @@
 //! Browser work fixture for a renderer whose asynchronously warmed variants are needed now.
 use render_engine::{
+    glam::{Mat4, Vec3},
+    material::StandardMaterial,
+    mesh::{MeshData, Shape},
     renderer::{Renderer, Viewport, Warmup},
+    scene::Scene,
     wgpu,
-    world::World,
+    world::{Instance, ShadowCasting, World},
 };
 use render_engine_web::{Gpu, Options};
 use wasm_bindgen::prelude::*;
@@ -78,6 +82,58 @@ impl PipelineTickets {
 
     /// Draw a frame synchronously while some of its pipelines are already queued.
     pub fn draw(&mut self) -> usize {
+        self.frame(false, |world| {
+            let scene = super::scene::build(world, super::scene::Ground::Plain);
+            (super::scene::scene(0), scene.instances(0))
+        })
+    }
+
+    /// Queues a warm-up that crosses into variants no draw below uses.
+    pub fn warm_crossed(&self) {
+        for (renderer, viewport) in &self.renderers {
+            renderer.set_async_pipelines(true);
+            renderer.warm_up(
+                viewport,
+                &Warmup {
+                    masked: true,
+                    blended: true,
+                    double_sided: true,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
+    /// One frame of a double-sided shape with background compiles, whose variants that warm-up
+    /// queues behind the single-sided ones: how many draws it left out.
+    pub fn draw_double_sided(&mut self) -> usize {
+        self.frame(true, |world| {
+            let mesh = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
+            let material = world.add_material(&StandardMaterial {
+                double_sided: true,
+                ..Default::default()
+            });
+            let instance = Instance {
+                mesh,
+                material,
+                world_from_local: Mat4::IDENTITY,
+                previous_world_from_local: None,
+                skin: None,
+                shadow: ShadowCasting::ALL,
+                appearance: Default::default(),
+            };
+            (super::scene::scene(0), vec![instance])
+        })
+    }
+}
+
+impl PipelineTickets {
+    /// Draws `build`'s scene with every renderer, and counts the draws left out.
+    fn frame(
+        &mut self,
+        asynchronous: bool,
+        build: impl Fn(&mut World) -> (Scene, Vec<Instance>),
+    ) -> usize {
         let target = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("pipeline ticket work target"),
             size: wgpu::Extent3d {
@@ -95,15 +151,10 @@ impl PipelineTickets {
         let view = target.create_view(&Default::default());
         let mut omitted = 0;
         for (renderer, viewport) in &mut self.renderers {
-            renderer.set_async_pipelines(false);
+            renderer.set_async_pipelines(asynchronous);
             let mut world = World::new(renderer);
-            let scene = super::scene::build(&mut world, super::scene::Ground::Plain);
-            renderer.prepare(
-                viewport,
-                &world,
-                &super::scene::scene(0),
-                &scene.instances(0),
-            );
+            let (scene, instances) = build(&mut world);
+            renderer.prepare(viewport, &world, &scene, &instances);
             let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
             omitted += renderer
                 .encode(&mut encoder, viewport, &world, &view, None)
@@ -112,7 +163,10 @@ impl PipelineTickets {
         }
         omitted
     }
+}
 
+#[wasm_bindgen]
+impl PipelineTickets {
     pub fn pending(&self) -> usize {
         self.renderers
             .iter()
