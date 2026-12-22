@@ -219,41 +219,31 @@ fn earth_medium() -> (Vec<Vec4>, Vec<Vec4>) {
             }
         }
     };
-    let n = FALLOFF_RESOLUTION;
-    let p_at = |i: u32| (i as f32 + 0.5) / n as f32;
-    let mut density: Vec<Vec4> = (0..n)
-        .map(|i| {
-            terms
-                .iter()
-                .map(|t| t.absorption.extend(0.0) * falloff(&t.falloff, p_at(i)))
-                .sum()
-        })
-        .collect();
-    density.extend((0..n).map(|i| {
-        terms
-            .iter()
-            .map(|t| t.scattering.extend(0.0) * falloff(&t.falloff, p_at(i)))
-            .sum::<Vec4>()
-    }));
-    let inv_n = 1.0 / 0.5f32;
-    let scattering = (0..FALLOFF_RESOLUTION * PHASE_RESOLUTION)
-        .map(|raw_i| {
-            // Bevy indexes the falloff with `raw_i % phase_resolution`; both are 256 here.
-            let i = raw_i % PHASE_RESOLUTION;
-            let j = raw_i / PHASE_RESOLUTION;
-            let f = (i as f32 + 0.5) / FALLOFF_RESOLUTION as f32;
+    let n = FALLOFF_RESOLUTION as usize;
+    let mut density = vec![Vec4::ZERO; 2 * n];
+    let mut scattering = vec![Vec4::ZERO; n * PHASE_RESOLUTION as usize];
+    // Falloff depends only on the column, phase only on the row. Keep the
+    // order of the terms and multiply scattering by phase before falloff.
+    let mut samples = [0.0; FALLOFF_RESOLUTION as usize];
+    for t in terms {
+        for (i, sample) in samples.iter_mut().enumerate() {
+            *sample = falloff(&t.falloff, (i as f32 + 0.5) / n as f32);
+            density[i] += t.absorption.extend(0.0) * *sample;
+            density[n + i] += t.scattering.extend(0.0) * *sample;
+        }
+        if t.scattering == Vec3::ZERO {
+            continue;
+        }
+        for (j, row) in scattering.chunks_exact_mut(n).enumerate() {
             let ph = (j as f32 + 0.5) / PHASE_RESOLUTION as f32;
             let s = 2.0 * ph - 1.0;
-            let neg_l_dot_v = s.signum() * (1.0 - (1.0 - s.abs()).powf(inv_n));
-            terms
-                .iter()
-                .map(|t| {
-                    (t.scattering * phase(&t.phase, neg_l_dot_v) * falloff(&t.falloff, f))
-                        .extend(0.0)
-                })
-                .sum::<Vec4>()
-        })
-        .collect();
+            let neg_l_dot_v = s.signum() * (1.0 - (1.0 - s.abs()).powf(2.0));
+            let color = (t.scattering * phase(&t.phase, neg_l_dot_v)).extend(0.0);
+            for (texel, &sample) in row.iter_mut().zip(&samples) {
+                *texel += color * sample;
+            }
+        }
+    }
     (density, scattering)
 }
 
