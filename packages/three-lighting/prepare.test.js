@@ -389,6 +389,85 @@ const page = String.raw`<!doctype html>
     return result;
   };
 
+  window.runCasterSteps = async () => {
+    const c = counted();
+    const { renderer } = c;
+    const gl = renderer.getContext();
+    const during = uploadsCounted(c);
+    const target = new THREE.WebGLRenderTarget(16, 16);
+    const run = async (warmSun, count) => {
+      const { scene, camera } = world();
+      const [ground, box] = scene.children;
+      ground.add(box);
+      const material = box.material;
+      const geometry = box.geometry;
+      box.userData.shadowGeometry = [null, new THREE.BoxGeometry(1, 1, 1)];
+      const l = new Lighting(luts, { shadowMapSize: 256 });
+      const sun = { direction: [0.4, -1, 0.3], color: [1, 1, 1], illuminance: RAW_SUNLIGHT, shadows: DEFAULT_SUN_SHADOWS };
+      const shadows = count ? { ...sun.shadows, numCascades: count } : null;
+      l.sun = { ...sun, shadows: null };
+      const pixels = () => {
+        l.render(renderer, scene, camera);
+        const data = new Uint8Array(128 * 128 * 4);
+        gl.readPixels(0, 0, 128, 128, gl.RGBA, gl.UNSIGNED_BYTE, data);
+        return data;
+      };
+      const before = pixels();
+      l.sun.shadows = shadows;
+      const job = l.prepareSteps(renderer, scene, camera, null, undefined, undefined, { upload: false, warmSun });
+      let views = 0;
+      let buffers = 0;
+      while (!job.done) {
+        if (job.phase === 'sun') {
+          renderer.setRenderTarget(target);
+          const framebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+          const work = during(() => job.step(0));
+          if (gl.getParameter(gl.FRAMEBUFFER_BINDING) !== framebuffer || !renderer.autoClear ||
+              !scene.matrixWorldAutoUpdate || ground.children[0] !== box || box.geometry !== geometry ||
+              box.material !== material || work.links) throw new Error('Sun step leaked state or linked a program');
+          renderer.setRenderTarget(null);
+          buffers += work.buffers;
+          views++;
+          l.sun.shadows = null;
+          if (!pixels().every((v, i) => v === before[i])) throw new Error('Sun preparation changed the unshadowed frame');
+          l.sun.shadows = shadows;
+        } else {
+          job.step(5);
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
+      }
+      // Move a caster after preparation. The first draw must use the current scene.
+      box.position.set(1, 0, 1);
+      let image;
+      const first = during(() => { image = pixels(); });
+      if (views) {
+        // Start another preparation while these maps are in use. Abandon it after
+        // one cascade with a different scene. The next frame keeps the old maps.
+        l.cascadeUpdateIntervals = [60, 60];
+        const kept = pixels();
+        const empty = new THREE.Scene();
+        const cancelled = l.prepareSteps(renderer, empty, camera, null, undefined, undefined, { warmSun: true });
+        while (cancelled.phase !== 'sun' && !cancelled.done) {
+          cancelled.step(5);
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
+        if (cancelled.step(0)) throw new Error('Expected to yield after the first cascade');
+        if (!pixels().every((v, i) => v === kept[i]) || l.frameWork.passes.some(p => p.pass.startsWith('cascade'))) {
+          throw new Error('Partial preparation invalidated the displayed shadows');
+        }
+      }
+      l.dispose();
+      return { image, work: { views, buffers, first } };
+    };
+    const cold = await run(false, 2);
+    const warm = await run(true, 2);
+    const off = await run(true, 0);
+    target.dispose();
+    return { same: cold.image.every((v, i) => v === warm.image[i]),
+      changed: warm.image.some((v, i) => v !== off.image[i]), error: gl.getError(),
+      cold: cold.work, warm: warm.work, off: off.work };
+  };
+
   window.runSteps = async () => {
     const c = counted();
     const during = uploadsCounted(c);
@@ -583,4 +662,23 @@ test.skipIf(!browser)('Lighting.prepareSteps prepares in steps, uploads ahead an
   expect(r.first.buffers).toBeLessThan(r.controlFirst.buffers);
   expect(r.first.textures).toBeLessThan(r.controlFirst.textures);
   await tab.close();
+}, 180_000);
+
+test.skipIf(!browser)('sun caster preparation moves uploads ahead of the first shadowed frame (#640)', async () => {
+  const tab = await browser.newPage();
+  const errors = [];
+  tab.on('console', m => m.type() === 'error' && errors.push(m.text()));
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  await tab.waitForFunction(() => window.ready || null, null, { timeout: 60_000 });
+  const r = await tab.evaluate(() => window.runCasterSteps());
+  console.log(JSON.stringify(r));
+  expect(errors).toEqual([]);
+  expect(r.error).toBe(0);
+  expect(r.same && r.changed).toBe(true);
+  expect(r.cold.views).toBe(0);
+  expect(r.off.views).toBe(0);
+  expect(r.warm.views).toBe(2);
+  expect(r.warm.buffers).toBeGreaterThan(0);
+  expect(r.warm.first.buffers).toBeLessThan(r.cold.first.buffers);
+  expect(r.warm.first.links).toBe(0);
 }, 180_000);
