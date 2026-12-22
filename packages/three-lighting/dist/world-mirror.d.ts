@@ -54,6 +54,12 @@ export type MirrorCommand = {
     lit?: Record<string, unknown>;
     water?: WaterParameters;
 } | {
+    op: 'materialColors';
+    id: number;
+    baseColor: [number, number, number];
+    alpha: number;
+    emissive: [number, number, number];
+} | {
     op: 'skin';
     id: number;
     joints: Span;

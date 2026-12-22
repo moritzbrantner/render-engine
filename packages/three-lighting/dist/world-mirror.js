@@ -10,7 +10,7 @@
 // it is sent; `Lighting`'s `ShadowCulling` culls its instances per shadow view.
 //
 // Commands (`src/mirror.rs` documents each): mesh, setMesh, positionsNormals, texture,
-// writeTexture, anisotropy, material, skin, batch, rows, count, the grass (grassSpecies,
+// writeTexture, anisotropy, material, materialColors, skin, batch, rows, count, the grass (grassSpecies,
 // grassScatter, grassTile; #551 slice 2: a `GrassField` places and draws it, #304), the drops,
 // and with `World::mirror_frame` the scene's environment and the frame (scene and view settings,
 // slice 4), which `prepare` sets on `Lighting` and the grass field.
@@ -805,6 +805,9 @@ export class WorldMirror {
                 case 'material':
                     this.#material(c);
                     break;
+                case 'materialColors':
+                    this.#materialColors(c);
+                    break;
                 case 'skin':
                     this.#skin(c);
                     break;
@@ -1189,6 +1192,24 @@ export class WorldMirror {
         // One that batches draw compiles with them (and their twins with the other fade).
         if (this.#renderer && entry.batches.size === 0)
             this.#warming.add(entry);
+    }
+    // The colours are uniforms, shared with the shadow pass. Keep the parameters
+    // current too, since the first fading batch can arrive after this edit.
+    #materialColors(c) {
+        const m = this.#materials.get(c.id);
+        if (!m?.params) {
+            throw new Error(`WorldMirror: expected a standard material at ${c.id}`);
+        }
+        const [r, g, b] = c.baseColor;
+        m.params.baseColor = [r, g, b];
+        m.params.alpha = c.alpha;
+        m.params.emissive = [...c.emissive];
+        for (const material of [m.base, m.fading]) {
+            if (material) {
+                material.uniforms.baseColor.value.set(r, g, b, c.alpha);
+                material.uniforms.emissive.value.set(...c.emissive);
+            }
+        }
     }
     #batchMaterial(b) {
         const m = this.#materials.get(b.material);
