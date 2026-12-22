@@ -377,6 +377,61 @@ fn fades_shadows_blends_and_skins_sort_apart() {
 }
 
 #[test]
+fn mirrored_poses_keep_the_latest_joint_bits_and_palette_length() {
+    let mut world = World::mirrored();
+    let mut pose = [Mat4::IDENTITY; 2];
+    let skin = world.add_skin(&pose);
+    world.set_skin(skin, &pose);
+    let (commands, data) = take(&mut world, &[]);
+    assert_eq!(ops(&commands), ["skin"]);
+    assert_eq!(data, bytemuck::cast_slice::<_, u8>(&pose));
+
+    world.set_skin(skin, &pose);
+    assert!(take(&mut world, &[]).0.is_empty());
+
+    pose[1].w_axis.z = -0.0;
+    world.set_skin(skin, &pose);
+    world.set_skin(skin, &pose);
+    let (commands, data) = take(&mut world, &[]);
+    assert_eq!(ops(&commands), ["skin"]);
+    assert_eq!(data, bytemuck::cast_slice::<_, u8>(&pose));
+
+    world.set_skin(skin, &pose[..1]);
+    let (commands, data) = take(&mut world, &[]);
+    assert_eq!(ops(&commands), ["skin"]);
+    assert_eq!(data, bytemuck::bytes_of(&pose[0]));
+}
+
+/// One animated figure among held poses. Games can set all their palettes
+/// each frame, even when only a robot's legs are moving.
+#[test]
+fn mirrored_pose_work_follows_changed_skins() {
+    for skins in [8u32, 64, 512] {
+        let mut world = World::mirrored();
+        let held = [Mat4::IDENTITY; 64];
+        let ids: Vec<_> = (0..skins).map(|_| world.add_skin(&held)).collect();
+        world.mirror_changes(&[]);
+        let mut moving = held;
+        moving[63] = Mat4::from_translation(Vec3::Y);
+        for (i, &id) in ids.iter().enumerate() {
+            world.set_skin(id, if i == 0 { &moving } else { &held });
+        }
+        let changes = world.mirror_changes(&[]);
+        let bytes = changes.work.skin_bytes;
+        evidence::record(
+            "mirror-held-poses",
+            serde_json::json!({ "skins": skins }),
+            serde_json::json!({ "skin_bytes": bytes }),
+        );
+        assert_eq!(bytes, 4096);
+        assert_eq!(
+            changes.data.contiguous().as_ref(),
+            bytemuck::cast_slice::<_, u8>(&moving)
+        );
+    }
+}
+
+#[test]
 fn removals_follow_the_batches_that_used_them() {
     let mut world = World::mirrored();
     let mesh = world.add_mesh(&cube());

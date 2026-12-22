@@ -22,6 +22,7 @@ const EDITS = {
   units: '1000 instances move',
   cloth: '1 mesh of 325 vertices deforms',
   figures: '32 skins of 64 joints pose',
+  held: '32 skins of 64 joints, one pose changes',
   colors: '64 materials change colour',
   route: 'a walk: levels of detail change, chunks stream',
 };

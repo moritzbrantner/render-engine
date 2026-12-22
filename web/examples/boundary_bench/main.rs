@@ -121,9 +121,10 @@ impl Boundary {
                 }
                 world.set_mesh_positions_normals(*mesh, &cloth.positions, &cloth.normals);
             }
-            "figures" => {
-                for &skin in &self.skins {
-                    world.set_skin(skin, &palette(f));
+            "figures" | "held" => {
+                for (i, &skin) in self.skins.iter().enumerate() {
+                    let pose = if kind == "held" && i != 0 { 0 } else { f };
+                    world.set_skin(skin, &palette(pose));
                 }
             }
             "colors" => {

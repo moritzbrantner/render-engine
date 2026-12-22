@@ -1716,13 +1716,18 @@ impl World {
     /// A skin's next pose: the whole palette, uploaded by the next [`Renderer::prepare`] that
     /// draws it.
     pub fn set_skin(&mut self, id: SkinId, joints: &[Mat4]) {
-        if let Some(m) = self.mirror.as_deref_mut() {
-            m.skin_set(id.0.index);
-        }
         let palette = self
             .skins
             .get_mut(id.0)
             .expect("set_skin on a removed skin");
+        if let Some(m) = self.mirror.as_deref_mut() {
+            // Moving a figure need not change its local pose. Compare the exact
+            // bytes the mirror sends, keeping signed zero and NaN payloads.
+            if bytemuck::cast_slice::<_, u8>(palette) == bytemuck::cast_slice::<_, u8>(joints) {
+                return;
+            }
+            m.skin_set(id.0.index);
+        }
         palette.clear();
         palette.extend_from_slice(joints);
     }

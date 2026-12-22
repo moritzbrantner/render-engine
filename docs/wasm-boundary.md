@@ -5,7 +5,7 @@ in Rust (the game's edits and `World::mirror_frame`), copying the changes to Jav
 (`render_engine_web::mirror::to_js`) and applying them (`WorldMirror.apply`), the bytes and rows
 that cross, and the size of the wasm heap, which never shrinks. It runs the wasm in Node (V8, as
 Chromium), without a GPU, a renderer or a lease. Evidence, not a gate; `tests/mirror.rs` holds
-the counts that must not grow (`mirror-mesh-edit`, `mirror-load-staging` in
+the counts that must not grow (`mirror-mesh-edit`, `mirror-held-poses`, `mirror-load-staging` in
 `.performance/contract.json`, checked by CI).
 
 The world is `mirror_bench`'s (`examples/mirror_scene/scene.rs`, 37 681 retained instances and
@@ -13,6 +13,22 @@ The world is `mirror_bench`'s (`examples/mirror_scene/scene.rs`, 37 681 retained
 `scripts/mirror-bench.mjs` measures what this leaves out: drawing, uploads and shader compiles, on
 frames recorded natively. To add an edit, give it a name in `EDITS` (`web/boundary/run.mjs`) and
 an arm in `Boundary::edit` (`web/examples/boundary_bench/main.rs`).
+
+## Repeated joint poses
+
+A figure can move without changing its local joint matrices. A mirrored
+`World::set_skin` compares the palette bytes before queuing a change. Initial
+palettes and changes in joint count still cross. For moving joints the mirror
+copies the matrix columns directly into the outgoing data.
+
+Run `scripts/web-boundary.sh 300 64` to compare `figures` (all poses change)
+and `held` (one changes). Both set 32 palettes of 64 joints every frame.
+In one Node run per build on 2026-12-22, the median frame with one changing
+pose fell from 133,378 to 5,002 bytes including commands and frame data.
+Median Rust time rose from 0.061 to 0.090 ms while JavaScript application
+fell from 0.116 to 0.010 ms. With every pose changing both builds sent
+133,378 bytes and median Rust time stayed at 0.064 ms. These measurements
+exclude GPU drawing.
 
 ## Results
 

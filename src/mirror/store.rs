@@ -779,9 +779,9 @@ impl Store {
                 continue;
             };
             let serial = *serial;
-            let joints: Vec<f32> = palette.iter().flat_map(|m| m.to_cols_array()).collect();
+            let joints: &[f32] = bytemuck::cast_slice(palette);
             commands.push(
-                obj! { "op" => "skin", "id" => serial, "joints" => push(&mut self.data, &joints) },
+                obj! { "op" => "skin", "id" => serial, "joints" => push(&mut self.data, joints) },
             );
             self.work.skin_bytes += (joints.len() * 4) as u64;
         }

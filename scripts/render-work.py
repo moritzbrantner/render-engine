@@ -53,6 +53,7 @@ else:
             ["cargo", "test", "--locked", "--test", "scenarios"],
             ["cargo", "test", "--locked", "--test", "retained_instances", "a_materials_look"],
             ["cargo", "test", "--locked", "--test", "mirror", "a_mesh_edits_work"],
+            ["cargo", "test", "--locked", "--test", "mirror", "mirrored_pose_work"],
             ["cargo", "test", "--locked", "--test", "mirror", "a_loads_staging"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "proxy_group_work"],
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--test", "mirrored", "supplied_maps"],
