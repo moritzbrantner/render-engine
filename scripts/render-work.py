@@ -50,6 +50,8 @@ else:
             ["cargo", "test", "--locked", "-p", "render-engine-kits", "--lib", "kit::tests::species_"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "compact_quantization_follows_vertices"],
             ["cargo", "test", "--locked", "--test", "compact_vertices", "upload::"],
+            ["cargo", "test", "--locked", "--test", "scenarios"],
+            ["cargo", "test", "--locked", "--test", "retained_instances", "a_materials_look"],
             ["cargo", "test", "--locked", "--test", "mirror", "a_mesh_edits_work"],
             ["cargo", "test", "--locked", "--test", "mirror", "a_loads_staging"],
             ["cargo", "test", "--locked", "-p", "render-engine", "--lib", "proxy_group_work"],

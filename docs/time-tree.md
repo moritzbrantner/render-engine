@@ -1,0 +1,60 @@
+# Performance from the whole down
+
+An operation can be cheap in its own benchmark and still run once per tree and frame. So
+performance work starts from a real page of a game and goes down, never from a function up:
+
+1. **Record a scenario** of a game as a time tree (below).
+2. **Take its largest item**, the unexplained ones included. An item that is small in every tree
+   is left alone, however easy it looks.
+3. **Fix it and guard it**: a count in [the work contract](../.performance/contract.json) that fails
+   when the cost comes back, and a benchmark that times it.
+4. **Bound the whole**: the `scene-*` operations of the contract, `tests/scenarios.rs`, count what
+   one steady frame of a combined scene does, through both drawers. CI checks them.
+
+| Level | Tool | Gate |
+| --- | --- | --- |
+| A game's startup or frame, in milliseconds by phase | `scripts/time-tree` | none: times depend on the machine |
+| A whole frame, in counts | `tests/scenarios.rs` (`scene-forest-walk`, `scene-battle`, `scene-shooter-fight`) | CI |
+| One operation, in counts | the contract's other operations | CI |
+| One operation, in time | the `time_*` tests, `examples/` and `scripts/bench-*` | none |
+
+## Recording a tree
+
+```sh
+# A build that keeps its function names: no wasm-opt, no stripping, no minifying.
+CARGO_PROFILE_RELEASE_STRIP=none wasm-pack build … --no-opt
+bunx vite build --minify false --outDir /tmp/named
+heavy --gpu bash scripts/gpu-timing.sh run -- \
+  node scripts/time-tree/run.mjs <scenario.mjs> --dist now=/tmp/named --runs 6
+```
+
+A scenario is a module in the game's repository (`run.mjs` lists its fields; worldgen's is
+`apps/web-three/scripts/time-tree-river.mjs`). Its rules name phases by function; the engine's are
+shared in `scripts/time-tree/rules.mjs`. Several `--dist` compare builds. `--keep <dir>` keeps the
+traces, and `--from <dir>` reads them again with other rules.
+
+The tree is the main thread's wall-clock time. Every millisecond is in one row:
+
+- **A phase** by the rules, innermost last.
+- **`(unexplained)`**, at each level: time no rule names. The functions it was spent in follow the
+  tree. Name them in the rules, or fix them.
+- **`waiting`**: the thread was idle, with what ran meanwhile: named workers, the network, or
+  nothing the trace shows.
+- **`browser`**: the browser's own tasks. `tear down the page before` is Chromium closing the page
+  that was there, up to a second whatever the new page does.
+
+The startup's columns are the fastest, the median and the slowest load. When they differ, compare
+the rows: a row that grows alone is a cause, and all rows growing together is a busy machine. The
+tool prints the load and says when it was too high to compare milliseconds.
+
+It does not see the GPU's time (`--time` of the examples, the oracle) or native builds (`perf` with
+the same rules in mind). Tracing slows a page a little: compare trees with trees.
+
+## What the first ones found
+
+- worldgen's startup took 4 or 5 seconds at random. The trees showed no phase of worldgen in it:
+  Chromium's teardown of the page before took 0.1 to 1 s, and other processes on the machine
+  stretched the rest.
+- `scene-battle`'s first run counted every instance of a flashing material written again each
+  frame: any `set_material` or `set_material_colors` did that. A look no longer touches instances
+  (`material-look-edit`; `retained_instances`' `flash` case).

@@ -1,5 +1,7 @@
 # Render coverage
 
+Performance work goes [from the whole down](time-tree.md): this table is its lower levels.
+
 Run `cargo test --workspace --locked` for the native renderer and kit reader, and
 `bun install --frozen-lockfile` followed by `bun test packages` for three-lighting.
 The Bevy oracle compares final images and measures GPU time. The table lists the

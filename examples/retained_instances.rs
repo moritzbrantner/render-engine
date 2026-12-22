@@ -10,6 +10,9 @@
 //! - `proxied`: half of that scenery casting into the far cascades through another kind's mesh, as
 //!   a forest's trees do through their hulls.
 //!
+//! - `cloth`: the retained scenery and units while one other mesh deforms each frame.
+//! - `flash`: the same while the colours of the scenery's materials change each frame.
+//!
 //! All print the median `prepare` time and the frame's `PrepareWork`.
 //!
 //! `cargo run --release --example retained_instances`
@@ -192,6 +195,27 @@ fn main() {
     });
     let retained: Vec<_> = scenery.iter().map(|&i| world.add_instance(i)).collect();
     time("retained", &mut world, &mut |_, f| units(f));
+    let mut flag = MeshData::shape(Shape::Cuboid(Vec3::ONE));
+    let cloth = world.add_mesh(&flag);
+    let mut banner = units(0)[0];
+    banner.mesh = cloth;
+    let banner = world.add_instance(banner);
+    time("cloth", &mut world, &mut |world, f| {
+        flag.positions[0].y += (f as f32).sin() * 0.01;
+        world.set_mesh_positions_normals(cloth, &flag.positions, &flag.normals);
+        units(f)
+    });
+    world.remove_instance(banner);
+    time("flash", &mut world, &mut |world, f| {
+        for &(_, material) in &kinds {
+            world.set_material_colors(
+                material,
+                Vec3::splat(f as f32 * 0.001).extend(1.0),
+                Vec3::ZERO,
+            );
+        }
+        units(f)
+    });
     let ids: Vec<_> = units(0)
         .into_iter()
         .map(|unit| world.add_instance(unit))

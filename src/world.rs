@@ -767,8 +767,21 @@ pub(crate) struct GpuMaterial {
     /// The textures the bind group holds, in binding order: removed textures stay alive here
     /// for as long as the material binds them.
     textures: [BoundTexture; MATERIAL_TEXTURES],
-    /// The [`World`] tick of its last build or rewrite, like [`GpuMesh::changed`].
+    /// The [`World`] tick of the last edit that changed how its instances draw
+    /// ([`Self::draws_as`]).
     pub changed: u64,
+}
+
+impl GpuMaterial {
+    /// All of a material an instance's draw, face and phase depend on; an edit that leaves it
+    /// (a colour, a roughness) leaves every instance's row and draw as they are.
+    fn draws_as(&self) -> impl PartialEq + use<> {
+        (
+            std::mem::discriminant(&self.material.alpha_mode),
+            self.material.double_sided,
+            self.features,
+        )
+    }
 }
 
 /// Slot storage with stable, dense indices; removed slots are reused under a new generation
@@ -952,7 +965,7 @@ pub struct World {
     /// Counts the edits retained instances depend on (instances, meshes, materials); every
     /// such edit stamps what it changed with the new value.
     tick: u64,
-    /// The tick of the last mesh or material edit.
+    /// The tick of the last mesh edit, or material edit its instances' draws depend on.
     content_tick: u64,
     /// Tells worlds apart, so a viewport's retained copy follows the world it is given.
     id: u64,
@@ -1292,7 +1305,7 @@ impl World {
         self.tick
     }
 
-    /// The tick of the last mesh or material edit.
+    /// The tick of the last mesh edit, or material edit its instances' draws depend on.
     pub(crate) fn content_tick(&self) -> u64 {
         self.content_tick
     }
@@ -2032,11 +2045,10 @@ impl World {
         );
         self.work.material_rewrites += 1;
         self.work.upload_bytes += size_of::<MaterialColors>() as u64;
-        let changed = self.touch_content();
+        // No instance's row, box or draw depends on them: `content_tick` stays.
         let gpu = self.materials.get_mut(id.0).expect("checked above");
         gpu.material.base_color = base_color;
         gpu.material.emissive = emissive;
-        gpu.changed = changed;
     }
 
     /// Replaces a material in place with a water material ([`World::add_water_material`]);
@@ -2081,11 +2093,14 @@ impl World {
             .write_buffer(&gpu.uniform, 0, bytemuck::bytes_of(&uniform));
         self.work.material_rewrites += 1;
         self.work.upload_bytes += size_of::<MaterialUniform>() as u64;
-        let changed = self.touch_content();
         let gpu = self.materials.get_mut(id.0).expect("checked above");
+        let before = gpu.draws_as();
         gpu.material = *material;
         gpu.features = active;
-        gpu.changed = changed;
+        if gpu.draws_as() != before {
+            let changed = self.touch_content();
+            self.materials.get_mut(id.0).expect("checked above").changed = changed;
+        }
     }
 
     /// Frees a material's handle, and the removed textures only it still bound.
