@@ -772,6 +772,8 @@ draw or warm-up with compiles in flight, adoption after the promises settle, a s
 rejected promise, and disposal while another renderer still has queued work.
 The `webgpu-pipeline-tickets` contract counts browser calls and outstanding tickets.
 The number of initially submitted compiles stays bounded by the device concurrency limit.
+`requests_before_waiting_draws` counts the warm-up's spare compiles that go before one a frame
+left a draw out for: 0.
 
 | Four renderers, 28 variants in Chromium | Before | After |
 | --- | ---: | ---: |
