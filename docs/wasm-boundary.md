@@ -4,8 +4,9 @@
 in Rust (the game's edits and `World::mirror_frame`), copying the changes to JavaScript
 (`render_engine_web::mirror::to_js`) and applying them (`WorldMirror.apply`), the bytes and rows
 that cross, and the size of the wasm heap, which never shrinks. It runs the wasm in Node (V8, as
-Chromium), without a GPU, a renderer or a lease. Evidence, not a gate; `tests/mirror.rs` holds the
-row counts.
+Chromium), without a GPU, a renderer or a lease. Evidence, not a gate; `tests/mirror.rs` holds
+the counts that must not grow (`mirror-mesh-edit`, `mirror-load-staging` in
+`.performance/contract.json`, checked by CI).
 
 The world is `mirror_bench`'s (`examples/mirror_scene/scene.rs`, 37 681 retained instances and
 204 MiB of maps and meshes), edited one way at a time. `mirror_bench` with

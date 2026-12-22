@@ -3408,7 +3408,8 @@ on (`&T` and `Box<T>` do). A consumer that keeps or merges a texture's levels it
 through `Loader`, takes them from `Kit::texture_data`; `texture::decode` on the file's bytes would
 transcode it again. In wasm (Node, 2026-12-22, median of four), loading every entry of a kit
 took 557 ms from its files and 41 ms from transcoded maps for `greyhaven-trees` (74 maps, 17 MiB
-in BC7), 218 and 17 ms for the outpost kit (21 maps, 9 MiB).
+in BC7), 218 and 17 ms for the outpost kit (21 maps, 9 MiB). `time_supplied_maps` in
+`kits/tests/mirrored.rs` times a kit natively both ways (`KIT=<dir>`).
 
 What it reads, so a consumer no longer does:
 

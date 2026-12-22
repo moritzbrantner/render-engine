@@ -1330,6 +1330,8 @@ fn write_instances(
                     key.vertex != VertexKind::Compact && world.mesh(mesh).compact.is_none(),
                     "compact meshes take and are no shadow proxies"
                 );
+                #[cfg(test)]
+                proxy_work::GROUP_LOOKUPS.set(proxy_work::GROUP_LOOKUPS.get() + 1);
                 *by_draw
                     .entry((key.phase, key.face, key.material, mesh))
                     .or_insert_with(|| {
@@ -2231,3 +2233,6 @@ impl Culler<'_> {
         start..draws.len()
     }
 }
+
+#[cfg(test)]
+mod proxy_work;

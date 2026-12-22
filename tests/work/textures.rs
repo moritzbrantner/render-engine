@@ -283,3 +283,53 @@ fn invalid_texture_regions_leave_work_unchanged() {
         assert_invalid_write(&mut world, id, origin, size, &vec![0; bytes]);
     }
 }
+
+/// Joining an array's layers takes the joined bytes, and no copy of a layer beside them.
+#[test]
+fn array_layers_join_without_spare_copies() {
+    for layers in [2, 4, 16] {
+        for side in [16, 64, 256] {
+            let maps = vec![rgba_atlas(side, true); layers];
+            let joined: u64 = maps
+                .iter()
+                .flat_map(|m| &m.levels)
+                .map(|l| l.len() as u64)
+                .sum();
+            // What a mirrored world stages beside them: level 0 of every layer.
+            let staged = layers as u64 * u64::from(side * side * 4);
+            let mut world = World::mirrored();
+            let heap = allocation_counter::measure(|| {
+                world.add_texture_array(&maps);
+            });
+            let extra = heap.bytes_total.saturating_sub(joined + staged);
+            record(
+                "texture-array-join",
+                json!({ "layers": layers, "texels": side * side }),
+                json!({ "extra_heap_bytes": extra }),
+            );
+            assert!(
+                extra <= 16 * 1024,
+                "{layers} layers of {side}²: {extra} extra heap bytes"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "release CPU benchmark"]
+fn time_texture_array_join() {
+    println!("layers side best_ms");
+    for (layers, side) in [(8, 256), (8, 1024), (8, 2048)] {
+        let maps = vec![rgba_atlas(side, true); layers];
+        let best = (0..12)
+            .map(|_| {
+                let mut world = World::mirrored();
+                let start = Instant::now();
+                world.add_texture_array(&maps);
+                start.elapsed()
+            })
+            .min()
+            .unwrap();
+        println!("{layers} {side} {:.2}", best.as_secs_f64() * 1e3);
+    }
+}
