@@ -676,6 +676,11 @@ impl ParticleFrame {
         let mut pipeline = None;
         let mut texture = None;
         for (i, d) in self.draws.iter().enumerate() {
+            // A step between prepare and encode can wake a previously empty
+            // emitter. Keep its uniform slot and check at the last moment.
+            if !world.emitter_may_have_particles(d.id) {
+                continue;
+            }
             let v = d.variant;
             // Shaded pipelines put the particle groups after the lit pass's two.
             let first = if v.shaded { 2 } else { 0 };

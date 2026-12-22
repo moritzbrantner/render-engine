@@ -821,8 +821,13 @@ history too old for the journal use a complete slot scan. Rebuilding the grid af
 churn is counted separately by `regrouped`.
 
 `world.work().particle_step_rows` counts parameter rows uploaded to the particle simulation.
-Every emitter has an update row. A burst needs an additional row only if it can spawn at
-least one particle after cosmetic thinning and the preceding bursts' capacity claims.
+An emitter starts with no update row or indirect draw (#626). Its CPU spawner, seed
+and cosmetic budget advance every step. The first spawn or live snapshot enables GPU
+work, even for an inactive spawner. Only an empty snapshot (after filtering) or a change
+in capacity resets it. The CPU never reads back counts to find the last death. Preparation
+keeps the uniform slot so a burst stepped before encode can draw in that same frame.
+A burst needs an additional row only if it can spawn at least one particle after cosmetic
+thinning and the preceding bursts' capacity claims.
 `spawn_count` continues to include requests beyond capacity.
 
 With `N` instances (retained plus listed, `N_l` of them listed), `k` of them visible to the

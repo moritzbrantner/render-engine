@@ -531,6 +531,9 @@ pub(crate) struct EmitterState {
     pub bursts: Vec<(u32, Mat4)>,
     /// First slot of the emitter's range in the pool, once a step has allocated it.
     pub base: Option<u32>,
+    /// Only the GPU knows when the last particle dies. A spawn keeps the
+    /// emitter in the simulation until a snapshot or a resize proves it empty.
+    pub may_have_particles: bool,
     /// The fraction of a spawn the cosmetic particle budget has not yet let through.
     budget_carry: f32,
 }
@@ -545,6 +548,7 @@ impl EmitterState {
             spawn_count: 0,
             bursts: Vec::new(),
             base: None,
+            may_have_particles: false,
             budget_carry: 0.0,
         }
     }

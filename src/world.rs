@@ -2104,6 +2104,7 @@ impl World {
             && let Some(base) = e.base.take()
         {
             gpu_mut!(self).particles.free(base, e.desc.capacity);
+            e.may_have_particles = false;
         }
         e.desc.replace_description(emitter);
     }
@@ -2357,6 +2358,10 @@ impl World {
     /// `(slot, emitter)` of every emitter; the slot indexes the particle pool.
     pub(crate) fn emitter_ids(&self) -> impl Iterator<Item = (u32, &EmitterState)> {
         self.emitters.iter().map(|(key, e)| (key.index, e))
+    }
+
+    pub(crate) fn emitter_may_have_particles(&self, slot: u32) -> bool {
+        self.emitters.at(slot).is_some_and(|e| e.may_have_particles)
     }
 
     pub(crate) fn particle_pool(&self) -> &ParticlePool {
