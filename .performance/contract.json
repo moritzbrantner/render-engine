@@ -1197,6 +1197,15 @@
       ]
     },
     {
+      "id": "webgl-import-texture",
+      "description": "Take ownership of decoded RGBA8 levels for a mirrored texture.",
+      "dimensions": {"width": {}},
+      "scalePoints": [{"width": 16}, {"width": 128}, {"width": 1024}],
+      "metrics": [
+        {"name": "copied_bytes", "unit": "bytes", "signal": "operation-count", "budget": {"max": 0}}
+      ]
+    },
+    {
       "id": "webgl-mirror-stream",
       "description": "Apply joint matrices and edits to existing position and normal attributes from aligned frame data.",
       "dimensions": {"edits": {}},

@@ -1608,6 +1608,9 @@ function frame() {
 // A still waits for mirror.pending === 0, as it waits for Renderer::pipelines_compiling on WebGPU.
 ```
 
+When a worker already decoded the texture, [import its RGBA levels directly](wasm-boundary.md#textures-decoded-outside-wasm)
+with `World::reserve_mirror_texture` and `WorldMirror.importTexture` before the frame that uses it.
+
 `mirror.prepare` is this lane's `Renderer::prepare`: it sets `Lighting` to the frame's scene
 (`applyScene`: lights, sky, fog, exposure, tone mapping, time), the scene's environment cube maps
 at its intensity, and the view settings (`applyView`: `wind`, `waterEffects`, `heightFog`,

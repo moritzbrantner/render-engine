@@ -74,3 +74,50 @@ test('streamed poses and mesh edits make no temporary float copies', async () =>
   }
   for (const sample of samples) expect(sample.metrics.temporary_bytes).toBe(0);
 });
+
+test('imported RGBA mip levels become the texture storage without copying', async () => {
+  const samples = [];
+  for (const width of [16, 128, 1024]) {
+    const mirror = new WorldMirror();
+    const levels = [new Uint8Array(width * 2 * 4), new Uint8Array(width / 2 * 4)];
+    const image = { width, height: 2, srgb: true, levels };
+    const apply = (...commands) => mirror.apply({ commands, data: new Uint8Array([5, 6, 7, 8]) });
+    apply({ op: 'anisotropy', level: 2 });
+    const bytes = mirror.importTexture(1, image);
+    expect(bytes).toBe(levels[0].length + levels[1].length);
+    const texture = mirror.texture(1);
+    expect(texture.image.data).toBe(levels[0]);
+    expect(texture.colorSpace).toBe('srgb');
+    expect(texture.anisotropy).toBe(2);
+    const copied_bytes = levels.reduce((n, level, i) => n + (texture.mipmaps[i].data === level ? 0 : level.length), 0);
+    samples.push({ dimensions: { width }, metrics: { copied_bytes } });
+    expect(copied_bytes).toBe(0);
+    expect(() => mirror.importTexture(1, image)).toThrow();
+    apply({ op: 'material', id: 2, lit: { baseColorTexture: { $texture: 1 } } },
+      { op: 'writeTexture', id: 1, origin: [1, 0], size: [1, 1], pixels: [0, 4] },
+      { op: 'anisotropy', level: 4 }, { op: 'dropTexture', id: 1 });
+    expect(mirror.material(2).uniforms.baseColorTexture.value).toBe(texture);
+    expect(Array.from(levels[0].subarray(4, 8))).toEqual([5, 6, 7, 8]);
+    expect(texture.anisotropy).toBe(4);
+    apply({ op: 'dropMaterial', id: 2 });
+    expect(mirror.texture(1)).toBeUndefined();
+    mirror.dispose();
+  }
+  if (process.env.RENDER_WORK_DIR) {
+    await Bun.write(resolve(process.env.RENDER_WORK_DIR, 'webgl-import-texture.jsonl'), samples.map(s => JSON.stringify(s)).join('\n'));
+  }
+});
+
+test('rejects invalid imported levels before registering the texture', () => {
+  const mirror = new WorldMirror();
+  const level = new Uint8Array(4);
+  const image = { width: 1, height: 1, srgb: false, levels: [level] };
+  for (const patch of [{ width: 0 }, { height: 0.5 }, { levels: [] }, { levels: [level, level] },
+    { levels: [new Uint8Array(3)] }, { levels: [new Float32Array(1)] }]) {
+    expect(() => mirror.importTexture(1, { ...image, ...patch })).toThrow();
+    expect(mirror.texture(1)).toBeUndefined();
+  }
+  mirror.importTexture(1, image);
+  expect(mirror.texture(1).colorSpace).toBe('srgb-linear');
+  mirror.dispose();
+});

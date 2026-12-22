@@ -290,10 +290,15 @@ impl Store {
 
     // Textures.
 
+    pub fn reserve_texture(&mut self) -> (TextureId, u32) {
+        let serial = self.serial();
+        (TextureId(self.textures.insert(serial)), serial)
+    }
+
     /// A texture, or with `layers` above 1 a 2D texture array whose levels hold its layers in
     /// order. An array crosses at level 0 alone: WebGL 2 builds its mips (`mipmapped`).
     pub fn add_texture(&mut self, texture: &TextureData, layers: u32) -> TextureId {
-        let serial = self.serial();
+        let (id, serial) = self.reserve_texture();
         let crossing = if layers > 1 {
             &texture.levels[..1]
         } else {
@@ -313,7 +318,7 @@ impl Store {
         };
         self.commands.push(command);
         self.work.texture_bytes += crossing.iter().map(|l| l.len() as u64).sum::<u64>();
-        TextureId(self.textures.insert(serial))
+        id
     }
 
     pub fn remove_texture(&mut self, id: TextureId) {

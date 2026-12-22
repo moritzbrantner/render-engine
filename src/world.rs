@@ -1134,6 +1134,21 @@ impl World {
         mirror.changes(&self.instances, &self.skins, listed, Some((scene, view)))
     }
 
+    /// Reserve a handle for texels already on the page, without staging them in this world.
+    /// Call `WorldMirror.importTexture` with the returned numeric id and owned RGBA8 levels
+    /// before applying any changes that use the handle. Writes and removal use the ordinary
+    /// texture methods. For texels in Rust use [`World::add_texture`].
+    ///
+    /// # Panics
+    ///
+    /// On a world on a device.
+    pub fn reserve_mirror_texture(&mut self) -> (TextureId, u32) {
+        self.mirror
+            .as_deref_mut()
+            .expect("reserve_mirror_texture of a World on a device")
+            .reserve_texture()
+    }
+
     /// The id a mirrored world's texture has on the page (`WorldMirror.texture(id)`), for page
     /// code that uses the texture beside the world (an emitter's or an overlay's on WebGL 2);
     /// `None` on a device or for a removed texture.
