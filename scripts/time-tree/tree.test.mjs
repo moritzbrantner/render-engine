@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { withDistribution } from './distribution.mjs';
 import { UNEXPLAINED, functionName, readTrace, table, timeTree } from './tree.mjs';
 
 const MAIN = '1/10';
@@ -109,4 +113,27 @@ test('trees print side by side', () => {
   assert.match(lines[1], /^total +1 +3$/);
   assert.match(lines[2], /^ {2}kits +0 +2$/);
   assert.equal(functionName({ functionName: 'a[0123456789abcdef]::b::h0123456789abcdef' }), 'a::b');
+});
+
+test('each distribution closes its browser and local server even after a failed trace', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'time-tree-site-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'index.html'), 'ready');
+  for (const fail of [false, true]) {
+    let url;
+    let closed = 0;
+    const context = { async close() { closed++; } };
+    const recording = withDistribution(dir, async () => context, async (browser, origin) => {
+      assert.equal(browser, context);
+      url = origin;
+      const response = await fetch(url, { headers: { connection: 'close' } });
+      const body = await response.text();
+      if (fail) throw new Error('trace failed');
+      return body;
+    });
+    if (fail) await assert.rejects(recording, /trace failed/);
+    else assert.equal(await recording, 'ready');
+    assert.equal(closed, 1);
+    await assert.rejects(fetch(url), (error) => error.cause?.code === 'ECONNREFUSED');
+  }
 });
