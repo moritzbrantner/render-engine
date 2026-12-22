@@ -1012,7 +1012,7 @@ impl Renderer {
             let set = match pass {
                 DrawPass::Main => lit,
                 DrawPass::Shadow => &self.shadow_pipelines,
-                DrawPass::Prepass => &self.ssao_pipelines().prepass,
+                DrawPass::Prepass => &self.ssao_pipelines().prepass(self).draws,
                 DrawPass::Reflection => &self.reflection_pipelines().lit,
             };
             warm(set, i);
@@ -1132,8 +1132,8 @@ impl Renderer {
         if let Some(r) = self.reflection_pipelines.get() {
             sets.push(&r.lit);
         }
-        if let Some(s) = self.ssao_pipelines.get() {
-            sets.push(&s.prepass);
+        if let Some(s) = self.ssao_pipelines.get().and_then(|p| p.prepass.get()) {
+            sets.push(&s.draws);
         }
         sets.extend(
             self.taa_pipelines
