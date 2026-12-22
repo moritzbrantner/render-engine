@@ -2286,8 +2286,11 @@ sky and scene as for the frame first (a new light count or material is a new pro
 it while nothing needs to draw, such as during a loading screen (#147).
 
 `Lighting.prepareSteps(renderer, scene, camera)` (#580) does the same in steps the consumer drives,
-so a world's preparation never blocks the page: `step(budgetMs)` does about that much of the main
-thread's work (one task, or one idle slice) and returns true once it is done. It creates the
+so the page can draw between steps. `step(budgetMs)` does about that much of the main
+thread's work (one task, or one idle slice) and returns true once it is done. With a sky, it
+checks shadow extension support before submitting sky programs and can yield between them
+(#624). Without parallel shader compilation it leaves the first use of newly linked
+programs to a later step. A single driver call can still exceed the budget. It creates the
 programs over runs of the scene's meshes sized to the budget (each run a compile of the frame over
 a stage listing those meshes and the scene's lights: three's programs depend on a mesh, its
 material and the lights, not on other meshes), first uses them a few per step once all have

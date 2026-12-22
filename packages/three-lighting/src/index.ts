@@ -638,6 +638,14 @@ interface ClipControlExtension {
   NEGATIVE_ONE_TO_ONE_EXT: GLenum;
   clipControlEXT(origin: GLenum, depth: GLenum): void;
 }
+
+function shadowExtensions(renderer: WebGLRenderer) {
+  const ext = <T,>(name: string): T | null => (renderer.extensions.has(name) ? (renderer.extensions.get(name) as T) : null);
+  const clipControl = ext<ClipControlExtension>('EXT_clip_control');
+  const depthClamp = ext<{ DEPTH_CLAMP_EXT: GLenum }>('EXT_depth_clamp');
+  return { clipControl, depthClamp };
+}
+
 /** The fields of the materials three's GLTFLoader makes that `LitMaterial.fromGltf` reads. */
 /** Vertex attribute defaults beyond the ones three's typings list (`defaultAttributeValues`). */
 type AttributeDefaults = ShaderMaterial['defaultAttributeValues'];
@@ -2536,9 +2544,7 @@ export class Lighting {
     }
     // Bevy's shadow pipeline where the browser allows it: zero-to-one clip space and unclipped
     // depth clamped by the rasterizer (EXT_clip_control + EXT_depth_clamp).
-    const ext = <T,>(name: string): T | null => (renderer.extensions.has(name) ? (renderer.extensions.get(name) as T) : null);
-    const clipControl = ext<ClipControlExtension>('EXT_clip_control');
-    const depthClamp = ext<{ DEPTH_CLAMP_EXT: GLenum }>('EXT_depth_clamp');
+    const { clipControl, depthClamp } = shadowExtensions(renderer);
     const native = Boolean(clipControl && depthClamp);
     if (native !== Boolean(this.shadowMaterial.defines.NATIVE_DEPTH)) {
       if (native) this.shadowMaterial.defines.NATIVE_DEPTH = '';
@@ -2945,11 +2951,22 @@ export class Lighting {
     width: number | undefined = target?.width,
     height: number | undefined = target?.height,
   ): Promise<number> {
+    if (renderer.getContext().isContextLost()) return 0;
     const before = new Set(renderer.info.programs!);
-    this.#frame(renderer, scene, camera, target, width, height, (object, view) => renderer.compile(object, view));
+    const compile: Compile = (object, view) => renderer.compile(object, view);
+    this.#prepareSky(renderer, compile);
+    this.#frame(renderer, scene, camera, target, width, height, compile);
     const programs = renderer.info.programs!.filter((p) => !before.has(p));
     await linkPrograms(renderer, programs, this.#block.group ? [this.#block.group] : []);
     return programs.length;
+  }
+
+  #prepareSky(renderer: WebGLRenderer, compile: Compile, next = 0, deadline = Infinity): number | null {
+    if (!this.sky) return null;
+    // The first extension query can wait for every program submitted before it.
+    // Let three cache the shadow capabilities before linking any sky pass (#624).
+    if (next === 0) shadowExtensions(renderer);
+    return this.skyPasses.compile(renderer, compile, next, deadline);
   }
 
   /**
@@ -3087,13 +3104,20 @@ export class Lighting {
         stage.children = [];
       }
     };
+    let nextSky: number | null = 0;
     const stepPrograms = (deadline: number): boolean => {
       while (bound < bounds.length) {
         bounds[bound++]();
         if (left(deadline) <= 0) return false;
       }
-      // The carriers' program, which uploads draw indices with, links with the others; and the
-      // lighting's own passes (sky, tone mapping, output) with a run of no mesh.
+      // Compile the sky once across the whole preparation, even with many runs of meshes.
+      if (nextSky !== null) {
+        const count = programs();
+        nextSky = this.#prepareSky(renderer, compile, nextSky, deadline);
+        work.programs += Math.max(0, programs() - count);
+        if (nextSky !== null || left(deadline) <= 0) return false;
+      }
+      // Link the carrier and compile tone mapping and output with a run of no mesh.
       if (work.runs === 0) {
         if (upload && bufferUploads.compileCarrier(renderer, view)) work.programs += 1;
         const count = programs();
@@ -3194,7 +3218,12 @@ export class Lighting {
         const deadline = start + budgetMs;
         work.steps += 1;
         try {
-          if (phase === 'programs' && stepPrograms(deadline)) phase = 'links';
+          if (phase === 'programs' && stepPrograms(deadline)) {
+            phase = 'links';
+            // Without a nonblocking link status query, let the driver work before
+            // the first uniform lookup can wait for the programs just submitted.
+            if (work.programs && !renderer.extensions.has('KHR_parallel_shader_compile')) return false;
+          }
           if (phase === 'links' && performance.now() < deadline && stepLinks(deadline)) phase = upload ? 'uploads' : 'done';
           if (phase === 'uploads' && performance.now() < deadline && stepUploads(deadline)) phase = 'done';
         } finally {
@@ -3275,8 +3304,7 @@ export class Lighting {
     while (this.pointShadowTargets.length < local.pointViews.length / 6) {
       this.pointShadowTargets.push(pointShadowTarget(this.pointShadowMapSize));
     }
-    if (this.sky && compile) this.skyPasses.compile(renderer, compile);
-    else if (this.sky) this.#renderSky(renderer, camera, width / height);
+    if (this.sky && !compile) this.#renderSky(renderer, camera, width / height);
     this.#updateUniforms(camera, cascades, local);
     const frameGroup = this.#block.group;
     // A program's block holds every local light: the context bounds its size.
