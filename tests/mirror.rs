@@ -124,6 +124,32 @@ fn resources_cross_in_order_with_their_bytes() {
 }
 
 #[test]
+fn a_page_texture_has_an_ordinary_handle_without_staging_pixels() {
+    let mut world = World::mirrored();
+    let (texture, id) = world.reserve_mirror_texture();
+    assert_eq!(world.mirror_texture_id(texture), Some(id));
+    let changes = world.mirror_changes(&[]);
+    assert!(changes.is_empty());
+    assert!(changes.data.is_empty());
+    assert_eq!(changes.work.texture_bytes, 0);
+    world.add_material(&StandardMaterial {
+        base_color_texture: Some(texture),
+        ..StandardMaterial::default()
+    });
+    world.write_texture(texture, (1, 0), (1, 1), &[5, 6, 7, 8]);
+    world.remove_texture(texture);
+    let (_, next) = world.reserve_mirror_texture();
+    assert_ne!(id, next);
+    assert_eq!(world.mirror_texture_id(texture), None);
+    let (commands, data) = take(&mut world, &[]);
+    assert_eq!(ops(&commands), ["material", "writeTexture", "dropTexture"]);
+    assert_eq!(commands[0]["lit"]["baseColorTexture"]["$texture"], id);
+    assert_eq!(commands[1]["id"], id);
+    assert_eq!(commands[2]["id"], id);
+    assert_eq!(data, [5, 6, 7, 8]);
+}
+
+#[test]
 fn textures_are_referenced_by_id_and_stay_alive_with_their_materials() {
     let mut world = World::mirrored();
     let texture = world.add_texture(&render_engine::material::TextureData {

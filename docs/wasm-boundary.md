@@ -14,6 +14,30 @@ The world is `mirror_bench`'s (`examples/mirror_scene/scene.rs`, 37 681 retained
 frames recorded natively. To add an edit, give it a name in `EDITS` (`web/boundary/run.mjs`) and
 an arm in `Boundary::edit` (`web/examples/boundary_bench/main.rs`).
 
+## Textures decoded outside Wasm
+
+When the browser already owns RGBA8 levels, call `World::reserve_mirror_texture()`.
+Use its handle in Rust and pass its numeric id to
+`mirror.importTexture(id, { width, height, srgb, levels, sampler })` before applying
+changes that use it. The optional sampler defaults to repeat and trilinear filtering.
+The mirror keeps the original arrays, including for writes to level zero.
+A render worker can receive the buffers by transfer before importing them.
+Use owned arrays for this path. Keep using `World::add_texture` for pixels edited
+in Rust, views into Wasm memory, and device uploads.
+
+The work check `webgl-import-texture` checks the backing arrays at three widths.
+To measure a real consumer, build both Shooter revisions with `scripts/build-web.sh`
+(keep names) and run the [time tree](time-tree.md) with
+`scripts/time-tree/scenarios/shooter-menu.mjs`. It stops on the first rendered
+Potato menu frame with both kits installed.
+
+In three Chromium runs per build on 2026-12-22, a local Shooter integration
+imported 14 textures and kept two weathered maps on the Rust path. That saved
+36,350,616 bytes into Wasm and the same texel payload back out. Median texture
+staging fell from 107 to 34 ms, the mirror row rose from 33 to 55 ms, and total
+startup went from 945 (939–992) to 878 (868–885) ms. Other applications shared
+the GPU. Treat the timings as advisory.
+
 ## Repeated joint poses
 
 A figure can move without changing its local joint matrices. A mirrored
