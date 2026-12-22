@@ -612,3 +612,6 @@ fn recycled_slots_follow_the_snapshot_or_emitter_that_owns_them() {
 
 #[path = "particle_emitters/updates.rs"]
 mod updates;
+
+#[path = "particle_emitters/empty.rs"]
+mod empty;

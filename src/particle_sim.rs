@@ -3,9 +3,9 @@
 //! step.
 //!
 //! Each emitter owns a range of `capacity` slots in the pool, allocated on its first step. The
-//! per-emitter counters (alive count, draw arguments) are indexed by its id. A step uploads every
-//! emitter's spawn count, seed and modifiers by copies from a staging buffer recorded into the
-//! encoder, so several steps can be recorded into one encoder.
+//! per-emitter counters (alive count, draw arguments) are indexed by its id. A step uploads spawn
+//! counts, seeds and modifiers for emitters that can have particles, using staging copies
+//! recorded into the encoder so several steps can share one encoder.
 
 use crate::{
     free_ranges::FreeRanges,
@@ -641,6 +641,7 @@ impl ParticlePool {
             .take(capacity as usize)
             .collect();
         let n = states.len() as u32;
+        e.may_have_particles = n > 0;
         let particles: Vec<GpuParticle> = states
             .iter()
             .map(|p| GpuParticle {
@@ -741,13 +742,20 @@ impl ParticlePool {
                 total_spawn += count;
                 row_offset += count;
             }
+            // Only skip after ticking the spawner, seed and cosmetic carry. Even
+            // an inactive emitter can have a triggered burst or surviving particles.
+            e.may_have_particles |= row_offset > 0 || spawn > 0;
+            if !e.may_have_particles {
+                continue;
+            }
             let spawn = spawn.min(capacity - row_offset);
             let mut s = emitter_step(*id, e, spawn, total_spawn, seed);
             s.row_offset = row_offset;
             steps.push(s);
             total_spawn += spawn;
         }
-        self.reserve_for(encoder, ids, steps.len() as u32);
+        // Keep room for each emitter to wake without reallocating the pool.
+        self.reserve_for(encoder, ids, steps.len().max(emitters.len()) as u32);
         for id in fresh {
             encoder.clear_buffer(
                 &self.buffers.counters,
@@ -762,10 +770,17 @@ impl ParticlePool {
             dt,
             _pad: 0,
         };
-        let mut bytes = bytemuck::bytes_of(&header).to_vec();
-        bytes.extend_from_slice(bytemuck::cast_slice(&steps));
-        self.uploads.write(&b.step, 0, &bytes);
-        self.uploads.flush(encoder);
+        if steps.is_empty() {
+            // Honour requested timestamps even when the pass has no dispatches.
+            if timestamps.is_none() {
+                return 0;
+            }
+        } else {
+            let mut bytes = bytemuck::bytes_of(&header).to_vec();
+            bytes.extend_from_slice(bytemuck::cast_slice(&steps));
+            self.uploads.write(&b.step, 0, &bytes);
+            self.uploads.flush(encoder);
+        }
 
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("particle simulation"),
