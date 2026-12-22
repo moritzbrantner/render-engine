@@ -46,12 +46,15 @@ impl<'a> BufferWrites<'a> {
             return false;
         }
         let device = self.device;
-        use wgpu::util::DeviceExt;
-        let staging = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        // Every range below is a buffer copy, already aligned to COPY_BUFFER_ALIGNMENT.
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("staged buffer writes"),
-            contents: &self.bytes,
+            size: self.bytes.len() as u64,
             usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
         });
+        fill_staging(&staging, &self.bytes);
+        staging.unmap();
         let mut encoder = device.create_command_encoder(&Default::default());
         let mut source = 0;
         for (target, destination, size) in self.copies {
@@ -61,6 +64,22 @@ impl<'a> BufferWrites<'a> {
         self.queue.submit([encoder.finish()]);
         true
     }
+}
+
+/// Fill the entire fresh mapping before any views or GPU copies use it.
+fn fill_staging(buffer: &wgpu::Buffer, bytes: &[u8]) {
+    // wgpu's mutable web mapping first copies the mapped bytes into WASM, then
+    // writes them back on drop. Write once to the browser's own range instead (#621).
+    #[cfg(target_arch = "wasm32")]
+    if let Some(web) = buffer.as_webgpu() {
+        let range = web.get_mapped_range().expect("fresh staging buffer");
+        js_sys::Uint8Array::new(&range).copy_from(bytes);
+        return;
+    }
+    buffer
+        .get_mapped_range_mut(..)
+        .expect("fresh staging buffer")
+        .copy_from_slice(bytes);
 }
 
 /// Creates an unmapped destination buffer and transfers its initial contents through the queue.

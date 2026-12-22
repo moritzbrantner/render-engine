@@ -31,6 +31,17 @@ impl PipelineTickets {
         }
     }
 
+    /// One mesh large enough to stage its vertex and index streams together.
+    pub fn upload_mesh(&self) {
+        use render_engine::mesh::{MeshData, Shape};
+        let mut world = World::new(&self.renderers[0].0);
+        world.add_mesh(&MeshData::shape(Shape::Sphere {
+            radius: 1.0,
+            sectors: 32,
+            stacks: 16,
+        }));
+    }
+
     pub fn drop_first(&mut self) {
         self.renderers.remove(0);
     }

@@ -1,6 +1,39 @@
 // Observe real WebGPU calls. The renderer can only receive their promise outcomes between tasks.
 import { PipelineTickets } from './pkg/first_draws.js';
 
+// A fresh staging buffer is completely overwritten. Count the bytes crossing
+// its real WebGPU mapping in both directions, outside the pipeline timings.
+function checkMeshUpload(fixture) {
+  const buffers = new WeakSet();
+  const range = GPUBuffer.prototype.getMappedRange;
+  const set = Uint8Array.prototype.set;
+  const inherited = !Object.hasOwn(Uint8Array.prototype, 'set');
+  let mapped = 0, read = 0, written = 0;
+  try {
+    GPUBuffer.prototype.getMappedRange = function (...args) {
+      const buffer = range.apply(this, args);
+      if (this.label === 'staged buffer writes') {
+        mapped += buffer.byteLength;
+        buffers.add(buffer);
+      }
+      return buffer;
+    };
+    Uint8Array.prototype.set = function (src, ...args) {
+      if (buffers.has(src.buffer)) read += src.byteLength;
+      if (buffers.has(this.buffer)) written += src.byteLength;
+      return set.call(this, src, ...args);
+    };
+    fixture.upload_mesh();
+  } finally {
+    GPUBuffer.prototype.getMappedRange = range;
+    if (inherited) delete Uint8Array.prototype.set;
+    else Uint8Array.prototype.set = set;
+  }
+  if (!mapped || read || written !== mapped) {
+    throw Error(`staging upload: ${mapped} mapped, ${read} read, ${written} written`);
+  }
+}
+
 export async function pipelineWork() {
   const fixture = await PipelineTickets.create();
   const proto = GPUDevice.prototype;
@@ -39,6 +72,7 @@ export async function pipelineWork() {
       const metrics = {};
       for (const action of ['pending', 'settled', 'drop', 'rejected', 'draw']) {
         fixture.reset(renderers);
+        if (renderers === 1 && action === 'pending') checkMeshUpload(fixture);
         promises = [];
         syncCalls = 0;
         rejectNext = action === 'rejected';
