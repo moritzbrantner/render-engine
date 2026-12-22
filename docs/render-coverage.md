@@ -874,11 +874,16 @@ asset streaming I/O and window presentation are outside the measurement.
 `hud-overlay` draws a grid of 16, 64 or 256 rounded rectangles, with 1, 4 or 16
 consecutive image runs at each size. It subtracts a warmed empty frame's upload bytes
 and encoded draws, then checks the image colour at the centre of every rectangle.
-The renderer uploads 60 bytes per quad and draws once per image run. Clearing the
-overlay restores the empty frame's counts. Independent native test and benchmark profiles
-reached the five rectangle/image constructors and builders and `prepare_overlay`.
-At 256 quads the upload fell from
-86,016 to 15,360 bytes across all three batch arrangements.
+Each packed quad takes 60 bytes. The renderer draws once per image run.
+At 256 quads a fresh buffer receives 15,360 bytes. Switching between the three
+batch arrangements changes only the images, so the subsequent uploads are zero.
+Clearing the overlay restores the empty frame's counts.
+
+The edit test checks a repeated frame, a buffer replacement, a texture change,
+a single 60-byte colour edit and a four-quad span between a radius change and a UV
+change. It also checks shrinking and clearing the list and compares a resized frame
+to a fresh viewport. The timing table below covers the earlier change from
+86,016 to 15,360 bytes for 256 quads, before reuse across frames.
 
 The release benchmark draws 4 × 4 pixel atlas quads into a 256 × 256 viewport.
 It measures CPU preparation, encoding and submission, and the sum of GPU pass times.

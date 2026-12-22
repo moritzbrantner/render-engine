@@ -665,7 +665,9 @@ frame.present();
   (white texels, the glyph's coverage in alpha, at the size it is drawn) and grows with
   `World::write_texture(texture, origin, size, pixels)`, which rewrites a region of level 0 in
   place. The quads cost one draw per run of quads sharing an image in the tone-mapping pass, no
-  extra pass.
+  extra pass. Each viewport keeps the packed rectangles. Only the span from the first to
+  the last changed rectangle uploads, or the whole list when the buffer grows. Changing
+  only the texture handle updates the draw bindings without uploading rectangle data.
 
   ```rust
   let centre = Vec2::new(width as f32, height as f32) / 2.0;

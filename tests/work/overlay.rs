@@ -82,6 +82,59 @@ fn overlay_upload_follows_quads_and_draws_follow_image_runs() {
 }
 
 #[test]
+fn overlay_writes_only_the_changed_span_and_rebuilds_after_growth() {
+    let gpu = Headless::new().unwrap();
+    let mut world = World::new(gpu.renderer());
+    let images = images(&mut world);
+    let mut view = Viewport::new(gpu.renderer(), 64, 64);
+    let mut scene = scene(Lights::None);
+    let render = |view: &mut Viewport, scene: &Scene| {
+        let frame = gpu.render(view, &world, scene, &[]).unwrap();
+        (view.work().upload_bytes, frame.rgba)
+    };
+    render(&mut view, &scene);
+    let (base, empty) = render(&mut view, &scene);
+    scene.overlay = grid(4, 1, 16, images);
+    let (initial, first) = render(&mut view, &scene);
+    assert_eq!(initial - base, 4 * 60);
+    assert_ne!(first, empty);
+    let (steady, repeated) = render(&mut view, &scene);
+    assert_eq!(steady, base);
+    assert_eq!(repeated, first);
+
+    // Crossing the initial 256-byte buffer size must restore the unchanged prefix.
+    scene.overlay = grid(16, 1, 16, images);
+    let (grown, full) = render(&mut view, &scene);
+    assert_eq!(grown - base, 16 * 60);
+    let centre = |x: usize| (2 * 64 + x) * 4;
+    assert_eq!(full[centre(2)..centre(2) + 3], [255, 0, 0]);
+    scene.overlay[8].image = Some(OverlayImage::whole(images[1]));
+    let (rebound, green) = render(&mut view, &scene);
+    assert_eq!(rebound, base);
+    assert_eq!(green[centre(34)..centre(34) + 3], [0, 255, 0]);
+
+    scene.overlay[8].color = Vec4::ZERO;
+    let (one, hidden) = render(&mut view, &scene);
+    assert_eq!(one - base, 60);
+    assert_eq!(
+        hidden[centre(34)..centre(34) + 4],
+        empty[centre(34)..centre(34) + 4]
+    );
+    scene.overlay[1].corner_radius = 0.0;
+    scene.overlay[4].image.as_mut().unwrap().uv_min.x = 0.25;
+    assert_eq!(render(&mut view, &scene).0 - base, 4 * 60);
+    scene.overlay.truncate(4);
+    assert_eq!(render(&mut view, &scene).0, base);
+    scene.overlay.clear();
+    assert_eq!(render(&mut view, &scene), (base, empty));
+    view.resize(gpu.renderer(), 128, 64);
+    scene.overlay = grid(4, 1, 16, images);
+    let (_, resized) = render(&mut view, &scene);
+    let mut fresh = Viewport::new(gpu.renderer(), 128, 64);
+    assert_eq!(resized, render(&mut fresh, &scene).1);
+}
+
+#[test]
 #[ignore = "hardware GPU and CPU frame timing"]
 fn time_overlay_frames() {
     let gpu = Headless::new().unwrap();
