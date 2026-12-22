@@ -3,7 +3,7 @@
 // `WorldMirror.apply`, the bytes that cross, and how far the wasm heap grew (it never shrinks).
 // Run by scripts/web-boundary.sh; docs/wasm-boundary.md reads the numbers.
 //
-//   node web/boundary/run.mjs <pkg dir> [frames, default 300] [cells, default 64,inf] [--json]
+//   node web/boundary/run.mjs <pkg dir> [frames, default 300] [cells, default 256,inf] [--json]
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,7 +13,7 @@ const args = process.argv.slice(2).filter((a) => a !== '--json');
 const json = process.argv.includes('--json');
 const pkg = resolve(args[0]);
 const frames = Number(args[1] ?? 300);
-const cells = (args[2] ?? '64,inf').split(',');
+const cells = (args[2] ?? '256,inf').split(',');
 
 /** The edits of one frame, by name (web/examples/boundary_bench/main.rs). */
 const EDITS = {

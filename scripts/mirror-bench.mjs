@@ -215,6 +215,9 @@ const page = String.raw`<!doctype html>
   phase = "flight";
   const texts = frames.map((f) => JSON.stringify(f.commands));
   const samples = { steady: [], streaming: [], all: [] };
+  // The frames' GPU time (#560), read once the flight is over; 0 without the extension.
+  const timer = gl.getExtension("EXT_disjoint_timer_query_webgl2");
+  const queries = [];
   if (profile) await window.profileMark('start');
   // The flight's GL work in all, apply included (#571: buffers deleted as batches drop).
   const flightGl = { ...glWork };
@@ -239,7 +242,11 @@ const page = String.raw`<!doctype html>
     const before = renderer.info.programs.length;
     const g1 = { ...glWork };
     inRender = true;
+    const query = timer && gl.createQuery();
+    if (query) gl.beginQuery(timer.TIME_ELAPSED_EXT, query);
     lighting.render(renderer, view, camera);
+    if (query) gl.endQuery(timer.TIME_ELAPSED_EXT);
+    queries.push(query);
     inRender = false;
     const d = performance.now();
     const prepareGl = glSince(g0);
@@ -259,6 +266,8 @@ const page = String.raw`<!doctype html>
       uploadBytes: prepared.uploadBytes ?? 0,
       renderPrograms: renderer.info.programs.length - before,
       calls: renderer.info.render.calls,
+      triangles: renderer.info.render.triangles,
+      gpu: 0,
       renderBufferMs: renderGl.bufferMs,
       renderBufferBytes: renderGl.bufferBytes,
       renderBufferCalls: renderGl.bufferCalls,
@@ -292,13 +301,17 @@ const page = String.raw`<!doctype html>
   }
   const flightGlWork = glSince(flightGl);
   if (profile) await window.profileMark('stop');
+  if (timer) {
+    while (!gl.getQueryParameter(queries.at(-1), gl.QUERY_RESULT_AVAILABLE)) await new Promise((r) => setTimeout(r, 10));
+    queries.forEach((q, i) => (samples.all[i].gpu = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6));
+  }
   const stats = (list, key) => {
     const v = list.map((s) => s[key]).sort((x, y) => x - y);
     const at = (q) => v[Math.min(v.length - 1, Math.floor(q * v.length))];
     return { p50: at(0.5), p95: at(0.95), max: v[v.length - 1] };
   };
   const summary = (list) =>
-    Object.fromEntries(['apply', 'prepare', 'grass', 'render', 'total', 'interval', 'blades', 'calls', 'rows', 'pending', 'uploadBytes', 'renderBufferMs', 'renderBufferBytes', 'renderProgramMs', 'prepareBufferMs', 'prepareProgramMs', 'prepareBufferCalls', 'prepareVertexArrayMs', 'uploads', 'prepareVertexArraysCreated'].map((k) => [k, stats(list, k)]));
+    Object.fromEntries(['apply', 'prepare', 'grass', 'render', 'total', 'interval', 'gpu', 'blades', 'calls', 'triangles', 'rows', 'pending', 'uploadBytes', 'renderBufferMs', 'renderBufferBytes', 'renderProgramMs', 'prepareBufferMs', 'prepareProgramMs', 'prepareBufferCalls', 'prepareVertexArrayMs', 'uploads', 'prepareVertexArraysCreated'].map((k) => [k, stats(list, k)]));
   const over = (list, key, ms) => list.filter((s) => s[key] > ms).length;
   const sum = (list, key) => list.reduce((n, s) => n + s[key], 0);
   window.result = {

@@ -1710,7 +1710,7 @@ handles and their lifetimes (a removed texture stays alive while a material bind
 which batch each retained and listed instance draws in. A batch is one mesh, material, fade
 (`Appearance::fade` below 1 draws through the material's `instanceFade` variant, as the engine
 switches to its masked pipelines), shadow casting (`ShadowCasting`: none, its sun cascades, its
-proxies) and `MIRROR_CELL` (64 m) cell of the instance box's centre; its rows stay dense (a removed
+proxies) and `MIRROR_CELL` (256 m) cell of the instance box's centre; its rows stay dense (a removed
 instance's place takes the last row) and its bounding sphere is computed there. On the page a
 batch is an `InstancedMesh` with `instanceColor` (the tint), culled whole by three.js against
 that sphere and per instance in each shadow view by `Lighting`'s `ShadowCulling`. Blended
@@ -1844,8 +1844,7 @@ of three): 20 000 retained instances of 8 meshes and 4 materials over 1 km² tak
 first `mirror_changes` with 64 m cells (7 329 batches, 1.8 MB of commands) and 5.4 ms batched by
 mesh and material alone (`set_mirror_cell(f32::INFINITY)`, 32 batches, 13 KB); 1.7 MB of rows
 either way. An unchanged frame takes 1–40 µs; moving 200 of them 0.09–0.26 ms and 2 000 0.24–1.3 ms
-(the cells' bounds are recomputed over their rows). Fine cells cull closer and draw more batches:
-pick the cell from the scene's density, not the default.
+(the cells' bounds are recomputed over their rows). Fine cells cull closer and draw more batches.
 
 **At worldgen's scale, on the page** (#551, slices 2 and 4, measured before #558 gave the bench
 its maps and its late kit; `cargo run --release --example mirror_bench -- target/mirror-bench
@@ -1965,7 +1964,7 @@ over the flight, as cascades move over batches spanning the ring) and the grass 
 (about 0.4 GB). It costs at most 2–3 ms a frame here. The startup's program work in the render is
 the `Lighting`'s own passes and the grass field linking in the first frame.
 
-**The batching cell after #564** (#560; `mirror_bench` with the default 64 m cell against `inf`,
+**The batching cell after #564** (#560; `mirror_bench` with the 64 m cell, then the default, against `inf`,
 the same three-lighting, two alternating rounds, contaminated as above). Edits upload about the
 same either way now (15 MB against 14 MB over the flight), so the cell trades draws against
 culling alone:
@@ -1976,6 +1975,21 @@ culling alone:
 | Frame p50 / p95 (ms) | 10.5 / 16.2 (10.5–15.6 / 16.2–24.8) | 6.3 / 9.8 (6.3–6.5 / 9.8–10.4) |
 | Chunk crossing p50 (ms) | 47 (47–66) | 33 (33–33) |
 | Frames over 50 ms of the flight | 2 (2–8) | 1 (1–1) |
+
+**The default cell is 256 m** (#560). `mirror_bench` with four cells, held, 899 frames after the
+startup, two alternating rounds under the lease on 2026-12-22 (RTX 3060 Ti, contaminated by
+Blender and an editor); the fastest of each, with the other round:
+
+| Cell | Draw calls, p50 | Triangles | Main thread, p50 (ms) | p95 (ms) | GPU, p50 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 64 m (the default before) | 1 626 | 4.41 M | 7.4 (8.2) | 10.3 (13.4) | 5.74 (5.77) |
+| 128 m | 1 074 | 4.49 M | 5.9 (8.2) | 9.5 (12.4) | 5.71 (5.75) |
+| 256 m | 913 | 4.84 M | 5.3 (7.9) | 7.9 (11.6) | 5.76 (5.81) |
+| `inf` | 706 | 5.23 M | 5.0 (5.9) | 7.8 (8.8) | 5.78 (5.82) |
+
+The triangles a coarser cell fails to cull cost this GPU nothing measurable; the draws it saves are
+the main thread's time. 256 m keeps a world much larger than the view culled. A game that streams
+a ring around the camera, as worldgen does, sets `f32::INFINITY`. A weaker GPU was not measured.
 
 **Uploads without building stand-ins** (#569). After #564, every frame of worldgen's WebGL 2
 river route took about 3 ms longer (moritzbrantner/worldgen#204). Its 30 s flight spent 5.7 s in
@@ -2073,7 +2087,7 @@ positions, whose blade arrays went up whole at full capacity. Dropping a batch d
   draw what new objects draw.
 
 The setup is `mirror_bench`, held, 16 MiB a frame, 1 799 frames after the startup, with the `inf`
-cell (`target/mirror-bench-inf 1800 inf`) and with the default 64 m cell, whose batches drop as
+cell (`target/mirror-bench-inf 1800 inf`) and with the 64 m cell, then the default, whose batches drop as
 chunks stream. Before is `main` at 9f318c4, after is this change, each served with `--dist`. The
 machine is the same as above. Three alternating rounds a cell under the lease
 (`gpu-timing.sh ab`, inside `heavy --gpu`) on 2026-12-14; each cell is the fastest, with the
