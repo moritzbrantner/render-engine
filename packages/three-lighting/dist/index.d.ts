@@ -493,6 +493,8 @@ export interface PrepareStepsOptions {
     upload?: boolean;
     /** Draw atmosphere LUTs and filter sky lighting offscreen before the first frame (default false). */
     warmSky?: boolean;
+    /** Draw sun casters from the live scene into a single pixel before enabling shadows (default false). */
+    warmSun?: boolean;
 }
 /** What a stepped preparation (`Lighting.prepareSteps`, #580) did so far. */
 export interface PrepareStepWork {
@@ -529,8 +531,8 @@ export interface PrepareSteps {
     step(budgetMs?: number): boolean;
     /** Whether every step is done. */
     readonly done: boolean;
-    /** What is being done: creating programs, waiting for and first using their links, uploading, warming the sky. */
-    readonly phase: 'programs' | 'links' | 'uploads' | 'sky' | 'done';
+    /** What is being done: creating programs, waiting for and first using their links, uploading, warming the sky or sun casters. */
+    readonly phase: 'programs' | 'links' | 'uploads' | 'sky' | 'sun' | 'done';
     readonly work: PrepareStepWork;
 }
 /** `PrepareSteps.step`'s default budget: about a quarter of the 100 ms that makes a long task janky. */
@@ -1032,7 +1034,9 @@ export declare class Lighting {
      *    visible meshes (`BufferUploads`, the uploads `WorldMirror.prepare` makes, #569) and the
      *    textures their materials sample, a few per step, so the first frame uploads none of them.
      * 4. Sky (optional): draw its LUTs offscreen, yielding between environment filter passes.
+     * 5. Sun (optional): warm shadow draws one cascade at a time. This phase visits the live scene
+     *    afresh each step, so it never submits a removed mesh or walks a flattened scene twice.
      */
-    prepareSteps(renderer: WebGLRenderer, scene: Scene, camera: PerspectiveCamera, target?: WebGLRenderTarget | null, width?: number | undefined, height?: number | undefined, { upload, warmSky }?: PrepareStepsOptions): PrepareSteps;
+    prepareSteps(renderer: WebGLRenderer, scene: Scene, camera: PerspectiveCamera, target?: WebGLRenderTarget | null, width?: number | undefined, height?: number | undefined, { upload, warmSky, warmSun }?: PrepareStepsOptions): PrepareSteps;
     dispose(): void;
 }

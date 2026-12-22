@@ -1543,12 +1543,12 @@ export class Lighting {
      * the first's, but for shadow proxies), so it compiles one of each, and each cascade a proxy
      * first casts in. `instanced` holds the visible InstancedMeshes that cast (`PassLists`).
      */
-    #renderShadows(renderer, scene, casters, instanced, cascades, local, compile) {
+    #renderShadows(renderer, scene, casters, instanced, cascades, local, compile, warmTarget) {
         const cam = this.shadowCamera;
         const state = renderer.state;
         // No view draws (no shadowed light, or every cascade keeps its map this frame): no caster
         // needs its shadow material, its spheres or its stand-ins.
-        if (!compile && !cascades.some((c) => c.redraw) && !local.spotViews.length && !local.pointViews.length) {
+        if (!compile && !cascades.some((c) => c.redraw) && !local?.spotViews.length && !local?.pointViews.length) {
             state.buffers.depth.setClear(1);
             return;
         }
@@ -1617,7 +1617,7 @@ export class Lighting {
         // proxy there that it cast in none of them: other attributes (a shell without normals) are
         // other programs (#564). Each cascade that has one compiles again.
         const compiledGeometries = compile ? new Map() : null;
-        cascades.forEach((c, i) => {
+        const drawCascade = (c, i) => {
             if (compiledGeometries) {
                 let fresh = i === 0;
                 for (const [o] of proxied) {
@@ -1659,7 +1659,7 @@ export class Lighting {
             else
                 culling.view(i, cam, minRadius);
             this.shadowMaterial.uniforms.cascadeClip.value.fromArray(c.clipFromWorld);
-            renderer.setRenderTarget(this.shadowTargets[i]);
+            renderer.setRenderTarget(warmTarget ?? this.shadowTargets[i]);
             if (compile) {
                 compile(scene, cam);
             }
@@ -1672,24 +1672,33 @@ export class Lighting {
             culling.reset();
             for (const [o, m] of limited)
                 o.material = m;
-        });
-        if (native)
-            gl.disable(depthClamp.DEPTH_CLAMP_EXT);
-        if (local.spotViews.length || local.pointViews.length) {
-            for (const [o] of proxied)
-                o.geometry = shadowGeometry(o, 0);
-            this.#renderLocalShadows(renderer, scene, local, () => assign(true), compile);
+        };
+        try {
+            try {
+                cascades.forEach(drawCascade);
+            }
+            finally {
+                if (native)
+                    gl.disable(depthClamp.DEPTH_CLAMP_EXT);
+            }
+            if (local && (local.spotViews.length || local.pointViews.length)) {
+                for (const [o] of proxied)
+                    o.geometry = shadowGeometry(o, 0);
+                this.#renderLocalShadows(renderer, scene, local, () => assign(true), compile);
+            }
         }
-        culling.end();
-        for (const [o, g] of proxied)
-            o.geometry = g;
-        for (const [o, m] of casters)
-            o.material = m;
-        if (clipControl) {
-            const reversed = state.buffers.depth.getReversed();
-            clipControl.clipControlEXT(clipControl.LOWER_LEFT_EXT, reversed ? clipControl.ZERO_TO_ONE_EXT : clipControl.NEGATIVE_ONE_TO_ONE_EXT);
+        finally {
+            culling.end();
+            for (const [o, g] of proxied)
+                o.geometry = g;
+            for (const [o, m] of casters)
+                o.material = m;
+            if (clipControl) {
+                const reversed = state.buffers.depth.getReversed();
+                clipControl.clipControlEXT(clipControl.LOWER_LEFT_EXT, reversed ? clipControl.ZERO_TO_ONE_EXT : clipControl.NEGATIVE_ONE_TO_ONE_EXT);
+            }
+            state.buffers.depth.setClear(1);
         }
-        state.buffers.depth.setClear(1);
     }
     /**
      * The shadow material `material`'s casters draw with: a LitMaterial's own variant when it is
@@ -2053,8 +2062,10 @@ export class Lighting {
      *    visible meshes (`BufferUploads`, the uploads `WorldMirror.prepare` makes, #569) and the
      *    textures their materials sample, a few per step, so the first frame uploads none of them.
      * 4. Sky (optional): draw its LUTs offscreen, yielding between environment filter passes.
+     * 5. Sun (optional): warm shadow draws one cascade at a time. This phase visits the live scene
+     *    afresh each step, so it never submits a removed mesh or walks a flattened scene twice.
      */
-    prepareSteps(renderer, scene, camera, target = null, width = target?.width, height = target?.height, { upload = true, warmSky = false } = {}) {
+    prepareSteps(renderer, scene, camera, target = null, width = target?.width, height = target?.height, { upload = true, warmSky = false, warmSun = false } = {}) {
         const view = camera.clone();
         // What three compiles: every mesh, line, point cloud and sprite, hidden ones too.
         const meshes = [];
@@ -2083,7 +2094,8 @@ export class Lighting {
         const before = new Set(renderer.info.programs);
         const work = { steps: 0, runs: 0, meshes: 0, programs: 0, firstUses: 0, geometries: 0, uploadBytes: 0, textures: 0, longestStepMs: 0 };
         let phase = 'programs';
-        const finish = warmSky && this.sky ? 'sky' : 'done';
+        const afterSky = warmSun && this.sun?.shadows?.numCascades ? 'sun' : 'done';
+        const finish = warmSky && this.sky ? 'sky' : afterSky;
         let next = 0;
         // What a mesh new to this preparation costs to compile, and a megabyte to upload, in
         // milliseconds: measured as runs go (a dearer run counts at once, a cheaper one by half), they
@@ -2249,9 +2261,39 @@ export class Lighting {
             }
             return uploads.length === 0 && textures.length === 0;
         };
-        const stepSky = (deadline) => {
-            if (!this.sky)
+        let nextCascade = 0;
+        const stepSun = (aspect, deadline) => {
+            // Fit independently of the staggered updates. Neither the live maps nor their
+            // refresh schedule belongs to preparation, even if the caller stops mid-switch.
+            view.updateMatrixWorld();
+            const cascades = this.cascades(view, aspect).map(c => ({ ...c, redraw: false }));
+            if (nextCascade >= cascades.length)
                 return true;
+            const lists = this.#lists;
+            scene.updateMatrixWorld();
+            lists.walk(scene, () => { }, notShadowCaster);
+            const autoUpdate = scene.matrixWorldAutoUpdate;
+            const frameWork = this.frameWork;
+            lists.enter(scene);
+            try {
+                scene.matrixWorldAutoUpdate = false;
+                this.frameWork = { nodes: lists.nodes, passes: [] };
+                this.#renderFrame = renderer.info.render.frame;
+                const casters = lists.materials;
+                do {
+                    cascades[nextCascade].redraw = true;
+                    this.#renderShadows(renderer, scene, casters, lists.instanced, cascades, null, null, bufferUploads.target);
+                    cascades[nextCascade++].redraw = false;
+                } while (nextCascade < cascades.length && left(deadline) > 0);
+                return nextCascade === cascades.length;
+            }
+            finally {
+                lists.leave(scene);
+                scene.matrixWorldAutoUpdate = autoUpdate;
+                this.frameWork = frameWork;
+            }
+        };
+        const stepOffscreen = (deadline) => {
             const previous = renderer.getRenderTarget();
             const face = renderer.getActiveCubeFace();
             const mip = renderer.getActiveMipmapLevel();
@@ -2260,7 +2302,13 @@ export class Lighting {
                 renderer.autoClear = false;
                 const size = width === undefined ? renderer.getDrawingBufferSize(new Vector2()) : null;
                 const aspect = size ? size.x / size.y : width / height;
-                return this.#renderSky(renderer, view, aspect, deadline);
+                if (phase === 'sun') {
+                    if (stepSun(aspect, deadline))
+                        phase = 'done';
+                }
+                else if (!this.sky || this.#renderSky(renderer, view, aspect, deadline)) {
+                    phase = afterSky;
+                }
             }
             finally {
                 renderer.setRenderTarget(previous, face, mip);
@@ -2285,8 +2333,8 @@ export class Lighting {
                 const deadline = start + budgetMs;
                 work.steps += 1;
                 try {
-                    if (phase === 'sky' && stepSky(deadline))
-                        phase = 'done';
+                    if (phase === 'sky' || phase === 'sun')
+                        stepOffscreen(deadline);
                     if (phase === 'programs' && stepPrograms(deadline)) {
                         phase = 'links';
                         // Without a nonblocking link status query, let the driver work before
@@ -2585,6 +2633,7 @@ export class Lighting {
         renderer.setTransparentSort(null);
     }
     dispose() {
+        this.#bufferUploads?.dispose();
         this.#unusedSunMap.dispose();
         for (const t of [...this.shadowTargets, ...this.spotShadowTargets, ...this.pointShadowTargets])
             t.dispose();
