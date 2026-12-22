@@ -364,6 +364,82 @@ test.skipIf(!browser)('particle shading changes bind only the resources each fra
   expect(result[5].red).toBe(result[0].red);
 }, 60_000);
 
+test.skipIf(!browser)('reserved point and spot lights shade only active entries without relinking', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  const result = await tab.evaluate(async () => {
+    const THREE = await import('three');
+    const { Lighting, LitMaterial, loadToneMappingLuts, POINT_LIGHT_SHADOWS, SPOT_LIGHT_SHADOWS } =
+      await import('/packages/three-lighting/dist/index.js');
+    const renderer = new THREE.WebGLRenderer();
+    const gl = renderer.getContext();
+    const link = gl.linkProgram.bind(gl);
+    let links = 0;
+    gl.linkProgram = program => { links++; link(program); };
+    const scene = new THREE.Scene();
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), new LitMaterial());
+    scene.add(mesh);
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 10);
+    camera.position.z = 4;
+    const target = new THREE.WebGLRenderTarget(32, 32);
+    const lighting = new Lighting(await loadToneMappingLuts(), { shadowMapSize: 64, pointShadowMapSize: 64 });
+    const point = { position: [-1, 0, 2], color: [1, 0, 0], intensity: 4000, range: 6, radius: 0.1 };
+    const spot = { ...point, position: [1, 0, 2], color: [0, 1, 0], direction: [0, 0, -1], innerAngle: 0.2, outerAngle: 0.6 };
+    const frame = (points, spots, shadows = false) => {
+      lighting.pointLights = Array(points).fill(point);
+      lighting.spotLights = Array(spots).fill(spot);
+      if (shadows) {
+        lighting.pointLights.push({ ...point, shadows: POINT_LIGHT_SHADOWS });
+        lighting.spotLights.push({ ...spot, shadows: SPOT_LIGHT_SHADOWS });
+      }
+      links = 0;
+      lighting.render(renderer, scene, camera, target);
+      const pixels = new Uint8Array(32 * 32 * 4);
+      renderer.readRenderTargetPixels(target, 0, 0, 32, 32, pixels);
+      return { pixels, links };
+    };
+    const sequence = [[0, 0], [1, 0], [0, 1], [3, 2], [0, 0], [4, 3], [1, 1], [0, 0, true], [2, 1, true]];
+    lighting.pointLightCapacity = 3;
+    lighting.spotLightCapacity = 2;
+    const reserved = sequence.map(args => frame(...args));
+    lighting.pointLightCapacity = lighting.spotLightCapacity = 0;
+    const exact = sequence.map(args => frame(...args));
+    // An oversized reservation gives way to real lights. Excess real lights still fail.
+    const tooMany = gl.getParameter(gl.MAX_UNIFORM_BLOCK_SIZE) / 16;
+    lighting.pointLightCapacity = tooMany;
+    const fallback = frame(3, 2);
+    const rejected = [];
+    for (const [capacity, active] of [[-1, 0], [1.5, 0], [3, tooMany]]) {
+      lighting.pointLightCapacity = capacity;
+      try { frame(active, 0); } catch (error) { rejected.push(error.message); }
+    }
+    const delta = (a, b) => a.pixels.reduce((max, v, i) => Math.max(max, Math.abs(v - b.pixels[i])), 0);
+    const error = gl.getError();
+    lighting.dispose();
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+    target.dispose();
+    renderer.dispose();
+    return {
+      links: reserved.map(r => r.links), error, rejected, fallback: delta(fallback, exact[3]),
+      differences: reserved.map((r, i) => delta(r, exact[i])),
+      effects: [delta(exact[0], exact[1]), delta(exact[0], exact[2]), delta(exact[3], exact[5])],
+    };
+  });
+  await tab.close();
+  expect(result.error).toBe(0);
+  expect(result.effects.every(d => d > 0)).toBe(true);
+  expect(result.fallback).toBe(0);
+  expect(result.rejected).toEqual([expect.stringContaining('non-negative'), expect.stringContaining('non-negative'),
+    expect.stringContaining('uniform block')]);
+  expect(result.differences).toEqual(result.links.map(() => 0));
+  expect(result.links[0]).toBeGreaterThan(0);
+  expect(result.links.slice(1, 5)).toEqual([0, 0, 0, 0]);
+  expect(result.links[5]).toBeGreaterThan(0); // overflow
+  expect(result.links[6]).toBe(0); // reuse
+  expect(result.links[8]).toBe(0); // same shadow maps
+}, 60_000);
+
 test.skipIf(!browser)('only shaded particle materials update their shaders when lights change', async () => {
   const tab = await browser.newPage();
   await tab.goto(`http://127.0.0.1:${server.port}/`);

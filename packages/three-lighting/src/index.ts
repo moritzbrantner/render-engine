@@ -591,6 +591,8 @@ interface LocalView {
 
 /** The packed local lights of a frame (`packLocalLights`). */
 interface LocalLights {
+  pointCount: number;
+  capacity: number;
   data: Vector4[];
   pointViews: LocalView[];
   spotViews: LocalView[];
@@ -1153,7 +1155,25 @@ function worldFromView(position: Readonly<Vec3>, [x, y, z]: [Vector3, Vector3, V
  * `LocalLights`): the packed uniform data, point lights then spot lights with the shadow casters
  * first, and one shadow view per spot map and point-light cube face.
  */
-function packLocalLights(pointLights: readonly PointLight[], spotLights: readonly SpotLight[], directionalSize: number, pointSize: number): LocalLights {
+function packLocalLights(
+  pointLights: readonly PointLight[], spotLights: readonly SpotLight[], directionalSize: number, pointSize: number,
+  pointCapacity: number, spotCapacity: number, maxBlockBytes: number,
+): LocalLights {
+  if (!Number.isSafeInteger(pointCapacity) || pointCapacity < 0 || !Number.isSafeInteger(spotCapacity) || spotCapacity < 0) {
+    throw new RangeError('local light capacities must be non-negative integers');
+  }
+  // Keep the active entries contiguous. Discard spare room before rejecting a frame
+  // whose lights fit the context but would overflow with both reservations.
+  let points = Math.max(pointCapacity, pointLights.length);
+  let spots = Math.max(spotCapacity, spotLights.length);
+  if (frameBlockBytes(points + spots) > maxBlockBytes) {
+    points = pointLights.length;
+    spots = spotLights.length;
+    const bytes = frameBlockBytes(points + spots);
+    if (bytes > maxBlockBytes) {
+      throw new Error(`${points + spots} local lights need a uniform block of ${bytes} bytes; this context allows ${maxBlockBytes}`);
+    }
+  }
   const data: Vector4[] = [];
   const pointViews: LocalView[] = [];
   const spotViews: LocalView[] = [];
@@ -1217,11 +1237,14 @@ function packLocalLights(pointLights: readonly PointLight[], spotLights: readonl
   }
   return {
     data,
+    pointCount: pointLights.length,
+    capacity: points + spots,
     pointViews,
     spotViews,
     defines: {
-      LIT_POINT_LIGHTS: pointLights.length,
-      LIT_SPOT_LIGHTS: spotLights.length,
+      LIT_POINT_LIGHTS: points,
+      LIT_SPOT_LIGHTS: spots,
+      LIT_VARIABLE_LIGHTS: pointCapacity || spotCapacity ? 1 : 0,
       LIT_POINT_SHADOWS: pointViews.length / 6,
       LIT_SPOT_SHADOWS: spotViews.length,
       ...(softShadows ? { LIT_SOFT_SHADOWS: '' } : {}),
@@ -2089,6 +2112,10 @@ export class Lighting {
    * off the axis, and `SPOT_LIGHT_SHADOWS`-shaped shadows or null.
    */
   declare spotLights: SpotLight[];
+  /** Minimum point and spot light slots compiled into shaders. Zero keeps exact counts.
+   * Extra lights still draw. Shadow counts and filtering still select their own programs. */
+  pointLightCapacity = 0;
+  spotLightCapacity = 0;
   /**
    * `{ direction, color, illuminance }`: an unshadowed directional light, the moon (lux; its
    * disc shows under a sky). Shaded with the sun (unshadowed lights first, Bevy's order).
@@ -2415,9 +2442,6 @@ export class Lighting {
   #updateUniforms(camera: Camera, cascades: readonly FrameCascade[], local: LocalLights): void {
     // The frame's textures (plain uniforms) and values (the uniform block), by name.
     const u: Record<string, IUniform> = { ...this.uniforms, ...this.#values };
-    const lights = local.data;
-    if (this.#localLights.length !== lights.length * 4) this.#localLights = new Float32Array(lights.length * 4);
-    for (let i = 0; i < lights.length; i++) lights[i].toArray(this.#localLights, i * 4);
     for (let i = 0; i < MAX_POINT_SHADOWS; i++) {
       const t = this.pointShadowTargets[i];
       u[`pointShadowMap${i}`].value = t?.depthTexture ?? null;
@@ -2492,7 +2516,7 @@ export class Lighting {
     u.diffuseEnvironmentMap.value = env?.diffuse ?? null;
     u.specularEnvironmentMap.value = env?.specular ?? null;
     writeDistanceFog(this.#values, this.fog);
-    this.#block.write(this.#values, this.#localLights);
+    this.#block.write(this.#values, local.data, local.pointCount, local.capacity);
   }
 
   // The frame's values and the uniform block they are written into (frame-block.js).
@@ -2828,8 +2852,6 @@ export class Lighting {
   }
 
   #sky: SkyPasses | null = null;
-  // The local lights' uniform data, flat.
-  #localLights = new Float32Array(0);
   #staggered: StaggeredCascades;
   // three's render count when this frame began (#renderScene).
   #renderFrame = 0;
@@ -3263,11 +3285,15 @@ export class Lighting {
   ): void {
     const cascades = this.#frameCascades(camera, width / height, scene, compile);
     const eye = camera.getWorldPosition(new Vector3()).toArray();
+    this.#maxBlockBytes ??= renderer.getContext().getParameter((renderer.getContext() as WebGL2RenderingContext).MAX_UNIFORM_BLOCK_SIZE) as number;
     const local = packLocalLights(
       shadowBudget(this.pointLights, this.maxShadowedPointLights, eye),
       shadowBudget(this.spotLights, this.maxShadowedSpotLights, eye),
       this.shadowMapSize,
       this.pointShadowMapSize,
+      this.pointLightCapacity,
+      this.spotLightCapacity,
+      this.#maxBlockBytes,
     );
     while (this.spotShadowTargets.length < local.spotViews.length) {
       this.spotShadowTargets.push(spotShadowTarget(this.shadowMapSize));
@@ -3279,12 +3305,6 @@ export class Lighting {
     else if (this.sky) this.#renderSky(renderer, camera, width / height);
     this.#updateUniforms(camera, cascades, local);
     const frameGroup = this.#block.group;
-    // A program's block holds every local light: the context bounds its size.
-    const blockBytes = frameBlockBytes(local.data.length * 4);
-    this.#maxBlockBytes ??= renderer.getContext().getParameter((renderer.getContext() as WebGL2RenderingContext).MAX_UNIFORM_BLOCK_SIZE) as number;
-    if (blockBytes > this.#maxBlockBytes!) {
-      throw new Error(`${local.data.length / 5} local lights need a uniform block of ${blockBytes} bytes; this context allows ${this.#maxBlockBytes}`);
-    }
     const definesKey = JSON.stringify(local.defines);
     const sceneMaterials = new Set<AnyMaterial>();
     // Soft particles read the opaque draws' depth (particles.js); water their depth and colour.
@@ -3309,7 +3329,7 @@ export class Lighting {
       if (m.uniforms.shadowMap0 !== this.uniforms.shadowMap0) Object.assign(m.uniforms, this.uniforms);
       // And the frame's values, as the uniform block (a new group when the lights outgrew it).
       if (m.uniformsGroups[0] !== frameGroup) m.uniformsGroups = [frameGroup];
-      // Light counts size the shader's loops and samplers: a change recompiles, as in three.
+      // Light capacities and shadow samplers select the shader program.
       if (m.userData.localLights !== definesKey) {
         delete m.defines.LIT_SOFT_SHADOWS;
         Object.assign(m.defines, local.defines);
