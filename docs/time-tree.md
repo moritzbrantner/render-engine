@@ -28,8 +28,9 @@ heavy --gpu bash scripts/gpu-timing.sh run -- \
   node scripts/time-tree/run.mjs <scenario.mjs> --dist now=/tmp/named --runs 6
 ```
 
-A scenario is a module in the game's repository (`run.mjs` lists its fields; worldgen's is
-`apps/web-three/scripts/time-tree-river.mjs`). Its rules name phases by function; the engine's are
+A scenario is a module (`run.mjs` lists its fields): `scripts/time-tree/scenarios` has the
+Shooter's scripted battle and Crusader's conquest, worldgen's river route is in its own repository
+(`apps/web-three/scripts/time-tree-river.mjs`). Its rules name phases by function; the engine's are
 shared in `scripts/time-tree/rules.mjs`. Several `--dist` compare builds. `--keep <dir>` keeps the
 traces, and `--from <dir>` reads them again with other rules.
 
@@ -52,6 +53,12 @@ the same rules in mind). Tracing slows a page a little: compare trees with trees
 
 ## What the first ones found
 
+Recorded on 2026-12-22, partly on a busy machine, so as shares:
+
+- Crusader's browser startup is one function to 60 %: `pixels`, which paints its textures on the
+  main thread. Its frame is half drawing, a sixth simulation.
+- The Shooter's startup spreads: reading kits, waiting for its texture worker and the browser take
+  about a fifth each. Its frame is a third simulation and a third engine.
 - worldgen's startup took 4 or 5 seconds at random. The trees showed no phase of worldgen in it:
   Chromium's teardown of the page before took 0.1 to 1 s, and other processes on the machine
   stretched the rest.

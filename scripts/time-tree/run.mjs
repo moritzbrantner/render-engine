@@ -8,9 +8,11 @@
 // The build keeps its names (docs/time-tree.md says how). A scenario is a module of
 //   query     the page's query string
 //   ready     an expression true in the page once the startup is over
+//   init      optional: a function run in the page before its scripts, for a `ready` it needs
 //   frames    how many animation frames to follow then (0 for none)
 //   rules     tree.mjs's rules for the main thread, the engine's from rules.mjs
-//   play      optional: `async (page) => …` once ready, to walk or fight while frames run
+//   play      optional: `async (page) => …` once ready, to start a walk or a fight; the frames
+//             are counted from when it returns
 //
 // Startup columns are the fastest, the median and the slowest run, so a second that comes and
 // goes shows where it goes; frame columns are the mean frame and the slowest. Evidence, not a
@@ -62,7 +64,8 @@ const GPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use
 const CATEGORIES = ['devtools.timeline', 'blink.user_timing', 'disabled-by-default-v8.cpu_profiler', 'v8.execute', 'toplevel', 'v8.wasm', '__metadata'];
 
 /** Marks the start, the scenario's `ready` and the end of the frames after it. */
-const MARKS = ({ ready, frames }) => {
+const MARKS = ({ ready, frames, plays }) => {
+  globalThis.timeTreePlaying = !plays;
   performance.mark('time-tree:start');
   let left = null;
   const tick = () => {
@@ -77,7 +80,10 @@ const MARKS = ({ ready, frames }) => {
         performance.mark('time-tree:ready');
         left = frames;
       }
-    } else left--;
+    } else if (globalThis.timeTreePlaying) {
+      if (left === frames) performance.mark('time-tree:frames');
+      left--;
+    }
     if (left !== null && left <= 0) {
       performance.mark('time-tree:end');
       globalThis.timeTreeDone = true;
@@ -91,7 +97,8 @@ async function record(browser, url) {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.addInitScript(MARKS, { ready: scenario.ready, frames: scenario.frames ?? 0 });
+  if (scenario.init) await page.addInitScript(scenario.init);
+  await page.addInitScript(MARKS, { ready: scenario.ready, frames: scenario.frames ?? 0, plays: Boolean(scenario.play) });
   const cdp = await browser.newBrowserCDPSession();
   const events = [];
   cdp.on('Tracing.dataCollected', ({ value }) => {
@@ -100,7 +107,10 @@ async function record(browser, url) {
   await cdp.send('Tracing.start', { traceConfig: { includedCategories: CATEGORIES }, transferMode: 'ReportEvents' });
   await page.goto(url);
   await page.waitForFunction(scenario.ready, null, { timeout: 120_000 });
-  await scenario.play?.(page);
+  if (scenario.play) {
+    await scenario.play(page);
+    await page.evaluate('void (globalThis.timeTreePlaying = true)');
+  }
   await page.waitForFunction('globalThis.timeTreeDone', null, { timeout: 300_000 });
   const complete = new Promise((r) => cdp.once('Tracing.tracingComplete', r));
   await cdp.send('Tracing.end');
@@ -163,7 +173,7 @@ function read(events) {
   const trace = readTrace(events);
   const [start, ready, end] = ['start', 'ready', 'end'].map((m) => trace.marks.get(`time-tree:${m}`));
   const tree = (from, to) => timeTree(trace, ready.thread, from, to, scenario.rules);
-  const ticks = trace.frames.filter((f) => f.thread === ready.thread && f.ts >= ready.ts && f.ts <= end.ts).map((f) => f.ts);
+  const ticks = trace.frames.filter((f) => f.thread === ready.thread && f.ts >= (trace.marks.get('time-tree:frames') ?? ready).ts && f.ts <= end.ts).map((f) => f.ts);
   // One animation frame may fire several callbacks.
   const edges = ticks.filter((t, i) => i === 0 || t - ticks[i - 1] > 500);
   const frames = edges.slice(1).map((to, i) => tree(edges[i], to));
