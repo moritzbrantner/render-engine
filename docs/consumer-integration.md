@@ -2452,6 +2452,10 @@ lighting.moon = { direction: negate(cycle.toMoon(hours)), color: [0.8, 0.85, 1],
 lighting.ev100 = 14.5;                            // the oracle's views: 14.5 noon … 3.5 night
 ```
 
+On first use, the WebGL and wgpu renderers build the same size Earth medium tables
+as Bevy (#628). Each term samples density falloff once per column and scattering
+phase once per row. The tables stay with the sky resources across frames.
+
 Each frame `Lighting.render` recomputes the atmosphere LUTs, renders the sky into a 128² cube and
 filters it into the specular and diffuse cubes (Bevy's `GeneratedEnvironmentMapLight`), all as
 fullscreen WebGL 2 passes (about 220 small draws; the oracle's sky frames take 3.1–3.7 ms of GPU

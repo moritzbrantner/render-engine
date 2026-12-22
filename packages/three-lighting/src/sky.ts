@@ -239,27 +239,31 @@ function earthMedium(): { density: DataTexture; scattering: DataTexture } {
   }
   const n = FALLOFF_RESOLUTION;
   const density = new Float32Array(n * 2 * 4);
-  for (let i = 0; i < n; i++) {
-    const p = (i + 0.5) / n;
-    for (const t of terms) {
-      const f = t.falloff(p);
+  const scattering = new Float32Array(n * PHASE_RESOLUTION * 4);
+  // Falloff depends only on the column, phase only on the row. Keep falloff at
+  // JS precision and round into the textures after each term, as in the direct sum.
+  const falloff = new Float64Array(n);
+  for (const t of terms) {
+    for (let i = 0; i < n; i++) {
+      const f = t.falloff((i + 0.5) / n);
+      falloff[i] = f;
       for (let c = 0; c < 3; c++) {
         density[i * 4 + c] += t.absorption[c] * f;
         density[(n + i) * 4 + c] += t.scattering[c] * f;
       }
     }
-  }
-  const scattering = new Float32Array(n * PHASE_RESOLUTION * 4);
-  for (let rawI = 0; rawI < n * PHASE_RESOLUTION; rawI++) {
-    // Bevy indexes the falloff with `raw_i % phase_resolution`; both are 256 here.
-    const i = rawI % PHASE_RESOLUTION;
-    const j = Math.floor(rawI / PHASE_RESOLUTION);
-    const f = (i + 0.5) / FALLOFF_RESOLUTION;
-    const s = (2 * (j + 0.5)) / PHASE_RESOLUTION - 1;
-    const negLdotV = Math.sign(s) * (1 - Math.pow(1 - Math.abs(s), 2));
-    for (const t of terms) {
-      const k = t.phase(negLdotV) * t.falloff(f);
-      for (let c = 0; c < 3; c++) scattering[rawI * 4 + c] += t.scattering[c] * k;
+    const [r, g, b] = t.scattering;
+    if (r === 0 && g === 0 && b === 0) continue;
+    for (let j = 0; j < PHASE_RESOLUTION; j++) {
+      const s = (2 * (j + 0.5)) / PHASE_RESOLUTION - 1;
+      const phase = t.phase(Math.sign(s) * (1 - Math.pow(1 - Math.abs(s), 2)));
+      for (let i = 0; i < n; i++) {
+        const k = phase * falloff[i];
+        const at = (j * n + i) * 4;
+        scattering[at] += r * k;
+        scattering[at + 1] += g * k;
+        scattering[at + 2] += b * k;
+      }
     }
   }
   const texture = (data: Float32Array, height: number) => {

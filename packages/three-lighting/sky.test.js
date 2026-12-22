@@ -67,6 +67,34 @@ const lutPasses = (sky, renderer, f) => {
   return sky.lutPasses - before;
 };
 
+test('the Earth scattering table matches the direct sum across altitude and angle', () => {
+  const { medium } = new SkyPasses();
+  const { width, height, data } = medium.scattering.image;
+  const density = medium.density.image.data;
+  // Include endpoints, both sides of the phase midpoint and the ozone layer.
+  for (const i of [0, 100, 191, width - 1]) {
+    const p = (i + 0.5) / width;
+    const falloff = (scale) => (Math.exp((p - 1) / scale) - Math.exp(-1 / scale)) / (1 - Math.exp(-1 / scale));
+    const air = falloff(8 / 60);
+    const dust = falloff(1.2 / 60);
+    const ozone = Math.max(1 - Math.abs(p - 0.75) / 0.15, 0);
+    for (let c = 0; c < 3; c++) {
+      const rayleigh = [5.802e-6, 13.558e-6, 33.1e-6][c];
+      const absorption = [0.65e-6, 1.881e-6, 0.085e-6][c];
+      const sum = (a, b) => Math.fround(Math.fround(a) + b);
+      expect(density[i * 4 + c]).toBe(sum(3.996e-6 * dust, absorption * ozone));
+      expect(density[(width + i) * 4 + c]).toBe(sum(rayleigh * air, 0.444e-6 * dust));
+      for (const j of [0, 73, 127, 128, height - 1]) {
+        const s = (2 * (j + 0.5)) / height - 1;
+        const x = Math.sign(s) * (1 - (1 - Math.abs(s)) ** 2);
+        const phase = (3 / (16 * Math.PI)) * (1 + x * x);
+        const mie = (1 - 0.8 ** 2) / (4 * Math.PI * (1 + 0.8 ** 2 - 1.6 * x) ** 1.5);
+        expect(data[(j * width + i) * 4 + c]).toBe(sum(rayleigh * (phase * air), 0.444e-6 * (mie * dust)));
+      }
+    }
+  }
+});
+
 test('a static sky filters its environment cubes once', () => {
   const sky = new SkyPasses();
   const renderer = countingRenderer();
