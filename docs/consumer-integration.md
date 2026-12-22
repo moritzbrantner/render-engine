@@ -2285,8 +2285,17 @@ programs that frame will draw with, without drawing, and resolves once they have
 draws the shadow views with its own materials into its own targets only inside `render`, so the
 first frame would still compile and link synchronously. `prepare` runs the passes of `render` with
 a compile in place of each draw, so it compiles exactly what they set up. Configure the lights,
-sky and scene as for the frame first (a new light count or material is a new program), then call
-it while nothing needs to draw, such as during a loading screen (#147).
+sky and scene as for the frame first, then call it while nothing needs to draw, such as during a
+loading screen (#147).
+
+By default each point and spot light count selects a shader program. For changing lights such as
+weapon flashes, set `lighting.pointLightCapacity = 16` before `prepare` to share a program from
+zero through sixteen point lights. Set `lighting.spotLightCapacity` independently for spots.
+Pass just the active lights. The shader loops over those, with the spots immediately after the
+points. Extra lights still draw and can require a new program. Shadow map counts, soft shadows
+and new materials can also trigger compilation. The reservations use space in the frame uniform
+block. If they exceed the context limit the renderer uses the actual counts, and throws if those
+also exceed the limit. Set both capacities to zero to restore the default (#620).
 
 `Lighting.prepareSteps(renderer, scene, camera)` (#580) does the same in steps the consumer drives,
 so a world's preparation never blocks the page: `step(budgetMs)` does about that much of the main

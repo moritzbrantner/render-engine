@@ -42,7 +42,9 @@ export const LOCAL_LIGHTS = CLOUDS + CLOUD_FLOATS;
 export const FRAME_BLOCK = 'LitFrame';
 
 // Room for the local lights grows by this many floats (16 lights of five vec4s).
-const LIGHT_ROOM = 16 * 5 * 4;
+const LIGHT_VECTORS = 5;
+const LIGHT_FLOATS = LIGHT_VECTORS * 4;
+const LIGHT_ROOM = 16 * LIGHT_FLOATS;
 
 /** A frame value three writes into the block (`Vector3`, `Vector4`, `Color`, `Matrix4`). */
 interface ToArray {
@@ -80,9 +82,9 @@ export interface FrameValues {
   cloudShadows: { value: { params: ArrayLike<number>; cover: ArrayLike<number>; drift: ArrayLike<number> } };
 }
 
-/** The block's size in bytes in a program compiled for `lights` floats of local lights. */
+/** The block's size in bytes in a program compiled for `lights` local lights. */
 export function frameBlockBytes(lights: number): number {
-  return (LOCAL_LIGHTS + lights) * 4;
+  return (LOCAL_LIGHTS + lights * LIGHT_FLOATS) * 4;
 }
 
 export class FrameBlock {
@@ -101,10 +103,10 @@ export class FrameBlock {
   }
 
   /**
-   * Writes the frame's values (`Lighting`'s, by uniform name) and the local lights' flat vec4s.
+   * Writes the frame's values (`Lighting`'s, by uniform name) and the local lights' packed vec4s.
    */
-  write(v: FrameValues, lights: ArrayLike<number>): void {
-    this.#room(lights.length);
+  write(v: FrameValues, lights: readonly ToArray[], pointCount: number, capacity: number): void {
+    this.#room(capacity * LIGHT_FLOATS);
     const f = this.data;
     f.set(v.cascadeClipFromWorld.value, CASCADE_CLIP_FROM_WORLD);
     v.worldToAtmosphere.value.toArray(f, WORLD_TO_ATMOSPHERE);
@@ -133,13 +135,14 @@ export class FrameBlock {
     f.set(h.color, HEIGHT_FOG);
     f.set(h.params, HEIGHT_FOG + 4);
     f.set(h.glow, HEIGHT_FOG + 8);
-    f.set([h.count, 0, 0, 0], HEIGHT_FOG + 12);
+    // The local lights start with points, then spots. Never shade unused capacity.
+    f.set([h.count, pointCount, lights.length / LIGHT_VECTORS, 0], HEIGHT_FOG + 12);
     f.set(h.mist, HEIGHT_FOG + 16);
     const c = v.cloudShadows.value;
     f.set(c.params, CLOUDS);
     f.set(c.cover, CLOUDS + 4);
     f.set(c.drift, CLOUDS + 8);
-    f.set(lights, LOCAL_LIGHTS);
+    for (let i = 0; i < lights.length; i++) lights[i].toArray(f, LOCAL_LIGHTS + i * 4);
   }
 
   dispose(): void {

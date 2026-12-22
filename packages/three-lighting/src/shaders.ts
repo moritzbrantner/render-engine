@@ -22,7 +22,7 @@ export const MAX_CASCADES = 4;
 export const MAX_POINT_SHADOWS = 4;
 export const MAX_SPOT_SHADOWS = 4;
 /** The light-count defines of `litShading` before `Lighting` sets a frame's. */
-export const NO_LOCAL_LIGHTS = Object.freeze({ LIT_POINT_LIGHTS: 0, LIT_SPOT_LIGHTS: 0, LIT_POINT_SHADOWS: 0, LIT_SPOT_SHADOWS: 0 });
+export const NO_LOCAL_LIGHTS = Object.freeze({ LIT_POINT_LIGHTS: 0, LIT_SPOT_LIGHTS: 0, LIT_VARIABLE_LIGHTS: 0, LIT_POINT_SHADOWS: 0, LIT_SPOT_SHADOWS: 0 });
 
 // Bevy skin_model: four-influence linear blend skinning through three's SkinnedMesh (USE_SKINNING,
 // skinIndex/skinWeight, boneTexture = bone.matrixWorld × boneInverse per joint). The blended
@@ -423,7 +423,7 @@ layout(std140) uniform LitFrame {
     vec4 heightFogColor;
     vec4 heightFog;
     vec4 heightFogGlow;
-    vec4 mistCount;
+    vec4 frameCounts; // mist volumes, point lights, total local lights, unused
     vec4 mist[24];
     // Cloud shadows (render-engine cloud_shadows, #374): x the layer's height, y 1 / scale, z
     // shade, w 1 when on; x the coverage's bias, y 1 / softness; each octave's drift.
@@ -1251,8 +1251,15 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
     // The main pass renders upside down (Lighting.render), so these are wgpu's (y down).
     vec2 fragCoord = LIT_FRAG_COORD;
 #endif
+#if LIT_VARIABLE_LIGHTS
+    int pointEnd = int(frameCounts.y);
+    int localEnd = int(frameCounts.z);
+#else
+    const int pointEnd = LIT_POINT_LIGHTS;
+    const int localEnd = LIT_LOCAL_LIGHTS;
+#endif
 #if LIT_POINT_LIGHTS > 0
-    for (int i = 0; i < LIT_POINT_LIGHTS; i++) {
+    for (int i = 0; i < pointEnd; i++) {
         float shadow = 1.0;
 #if LIT_POINT_SHADOWS > 0
         if (lightData(i, 4).z > 0.5) {
@@ -1276,7 +1283,7 @@ vec3 litRadiance(vec3 worldNormal, vec3 N, MaterialSample m) {
     }
 #endif
 #if LIT_SPOT_LIGHTS > 0
-    for (int i = LIT_POINT_LIGHTS; i < LIT_LOCAL_LIGHTS; i++) {
+    for (int i = pointEnd; i < localEnd; i++) {
         float shadow = 1.0;
 #if LIT_SPOT_SHADOWS > 0
         if (lightData(i, 4).z > 0.5) {
@@ -1568,7 +1575,7 @@ vec3 applyHeightFog(vec3 inputColor, vec3 viewToWorld, float shadow) {
     }
     vec3 dir = viewToWorld / full;
     float depth = heightLayerDepth(cameraPosition.y, cameraPosition.y + dir.y * full, full);
-    int count = int(mistCount.x + 0.5);
+    int count = int(frameCounts.x + 0.5);
     for (int i = 0; i < count; i++) {
         depth += mistDepth(i, cameraPosition, dir, full);
     }
