@@ -3,12 +3,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-<<<<<<< Updated upstream
 import { withDistribution } from './distribution.mjs';
-import { UNEXPLAINED, functionName, readTrace, table, timeTree } from './tree.mjs';
-=======
 import { FRAME_MARK, UNEXPLAINED, functionName, readTrace, table, timeTree } from './tree.mjs';
->>>>>>> Stashed changes
 
 const MAIN = '1/10';
 /** A trace whose main thread runs `stacks` (root first) for 1 ms each from t = 0. */
@@ -123,7 +119,6 @@ test('trees print side by side', () => {
   assert.equal(functionName({ functionName: 'a[0123456789abcdef]::b::h0123456789abcdef' }), 'a::b');
 });
 
-<<<<<<< Updated upstream
 test('each distribution closes its browser and local server even after a failed trace', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'time-tree-site-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -145,11 +140,11 @@ test('each distribution closes its browser and local server even after a failed 
     assert.equal(closed, 1);
     await assert.rejects(fetch(url), (error) => error.cause?.code === 'ECONNREFUSED');
   }
-=======
+});
+
 test('a frame starts at the recorder\'s mark, however many callbacks it fires', () => {
   const at = (name, ts, cat) => ({ name, cat, ph: 'I', pid: 1, tid: 10, ts });
   const mark = (ts) => at(FRAME_MARK, ts, 'blink.user_timing');
   const t = trace([['draw']], [mark(100), at('FireAnimationFrame', 110, 'devtools.timeline'), at('FireAnimationFrame', 900, 'devtools.timeline'), mark(16_100)]);
   assert.deepEqual(t.frames, [100, 16_100]);
->>>>>>> Stashed changes
 });

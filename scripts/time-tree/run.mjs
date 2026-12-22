@@ -25,12 +25,8 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-<<<<<<< Updated upstream
 import { withDistribution } from './distribution.mjs';
-import { plain, readTrace, reads, table, timeTree } from './tree.mjs';
-=======
 import { FRAME_MARK, plain, readTrace, reads, table, timeTree } from './tree.mjs';
->>>>>>> Stashed changes
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -47,33 +43,10 @@ const { values, positionals } = parseArgs({
 const scenario = await import(pathToFileURL(resolve(positionals[0])));
 const runs = Number(values.runs);
 
-<<<<<<< Updated upstream
-const GPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-vulkan=native', '--use-angle=vulkan', '--ignore-gpu-blocklist', '--enable-gpu', '--disable-gpu-vsync', '--disable-frame-rate-limit'];
-=======
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml' };
-async function serve(dir) {
-  const root = resolve(dir);
-  await readFile(join(root, 'index.html'));
-  const server = createServer(async (req, res) => {
-    const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-    const file = normalize(join(root, path.endsWith('/') ? `${path}index.html` : path));
-    if (!file.startsWith(root)) return res.writeHead(403).end();
-    try {
-      const body = await readFile(file);
-      res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'max-age=3600' }).end(body);
-    } catch {
-      res.writeHead(404).end();
-    }
-  });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return `http://127.0.0.1:${server.address().port}/`;
-}
-
 const GPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-vulkan=native', '--use-angle=vulkan', '--ignore-gpu-blocklist', '--enable-gpu'];
 // Uncapped, a page outruns the GPU and then waits for it inside its own draw calls: the same work
 // read as 0.3 ms of encoding or 1.5. At the display's rate that wait is idle time.
 if (values.uncapped) GPU.push('--disable-gpu-vsync', '--disable-frame-rate-limit');
->>>>>>> Stashed changes
 const CATEGORIES = ['devtools.timeline', 'blink.user_timing', 'disabled-by-default-v8.cpu_profiler', 'v8.execute', 'toplevel', 'v8.wasm', '__metadata'];
 
 /** Marks the start, the scenario's `ready` and the end of the frames after it. */
