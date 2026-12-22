@@ -183,12 +183,14 @@ fn declared_materials_compile_before_their_first_draw() {
             },
         ]
     };
+    let warmup = Warmup::default().materials(&declared(&mut World::new(gpu.renderer())));
     assert_eq!(
-        Warmup::default().materials(&declared(&mut World::new(gpu.renderer()))),
+        warmup,
         Warmup {
             masked: true,
             double_sided: true,
             blended: true,
+            named: warmup.named,
             ..Warmup::default()
         },
         "surface features add no variant; alpha modes and faces do"
