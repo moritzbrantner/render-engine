@@ -2297,6 +2297,10 @@ a compile in place of each draw, so it compiles exactly what they set up. Config
 sky and scene as for the frame first, then call it while nothing needs to draw, such as during a
 loading screen (#147).
 
+Only active sun cascades allocate shadow maps. Both `prepare` and `prepareSteps` allocate them
+ahead of the first draw. Without preparation, the first draw of each cascade allocates its map.
+Reducing the cascade count keeps the maps for reuse until `Lighting.dispose()` (#636).
+
 By default each point and spot light count selects a shader program. For changing lights such as
 weapon flashes, set `lighting.pointLightCapacity = 16` before `prepare` to share a program from
 zero through sixteen point lights. Set `lighting.spotLightCapacity` independently for spots.

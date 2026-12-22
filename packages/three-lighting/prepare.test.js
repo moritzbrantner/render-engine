@@ -230,6 +230,79 @@ const page = String.raw`<!doctype html>
     };
   }
 
+  // #636: count actual sun-sized depth allocations, including any moved to a
+  // first draw after preparation. Keep drawing without shadows between steps.
+  window.runCascades = async () => {
+    const { renderer, during } = counted();
+    const gl = renderer.getContext();
+    const { scene, camera } = world();
+    const l = new Lighting(luts, { shadowMapSize: 256 });
+    const set = n => {
+      l.sun = { direction: [0.4, -1, 0.3], color: [1, 1, 1], illuminance: RAW_SUNLIGHT,
+        shadows: n ? { ...DEFAULT_SUN_SHADOWS, numCascades: n } : null };
+    };
+    let maps = 0;
+    let placeholders = 0;
+    for (const method of ['texImage2D', 'texStorage2D']) {
+      const allocate = gl[method].bind(gl);
+      gl[method] = (...args) => {
+        if (args[2] === gl.DEPTH_COMPONENT32F) {
+          if (args[3] === 256 && args[4] === 256) maps++;
+          if (args[3] === 1 && args[4] === 1) placeholders++;
+        }
+        return allocate(...args);
+      };
+    }
+    const counts = [];
+    let lateLinks = 0;
+    const images = new Map();
+    const draw = n => {
+      set(n);
+      const { links } = during(() => l.render(renderer, scene, camera));
+      if (images.size) lateLinks += links;
+      counts.push(maps);
+      const pixels = new Uint8Array(128 * 128 * 4);
+      gl.readPixels(0, 0, 128, 128, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      if (images.has(n) && pixels.some((v, i) => v !== images.get(n)[i])) {
+        throw new Error('Changed image after switching back to ' + n + ' cascades');
+      }
+      images.set(n, pixels);
+    };
+    draw(0);
+    set(2);
+    await l.prepare(renderer, scene, camera);
+    counts.push(maps);
+    draw(2);
+    draw(0);
+    set(4);
+    const job = l.prepareSteps(renderer, scene, camera, null, undefined, undefined, { upload: false });
+    // Charge a full step for each new target, even on a fast driver.
+    const target = new THREE.WebGLRenderTarget(32, 32);
+    renderer.setRenderTarget(target);
+    const framebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    performance.now = () => maps;
+    job.step(1);
+    delete performance.now;
+    const firstStep = { maps, restored: gl.getParameter(gl.FRAMEBUFFER_BINDING) === framebuffer };
+    renderer.setRenderTarget(null);
+    target.dispose();
+    draw(0);
+    set(4);
+    while (!job.step(1)) {
+      set(0);
+      l.render(renderer, scene, camera);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      set(4);
+    }
+    counts.push(maps);
+    draw(4);
+    draw(2);
+    draw(0);
+    const changed = images.get(4).some((v, i) => v !== images.get(0)[i]);
+    l.dispose();
+    return { counts, changed, firstStep, lateLinks, placeholders, error: gl.getError() };
+  };
+
   // A preset change on a loaded scene needs programs only. Charge one whole
   // step per new program so a fast driver cannot hide a batch of sky links.
   window.runSkySteps = async () => {
@@ -378,6 +451,23 @@ test.skipIf(!browser)('after Lighting.prepare a caster that grows or casts a pro
   expect(r.grown).toEqual(NOTHING);
   await tab.close();
 }, 180_000);
+
+test.skipIf(!browser)('only active sun cascades allocate maps, ahead of the prepared draw (#636)', async () => {
+  const tab = await browser.newPage();
+  try {
+    await tab.goto(`http://127.0.0.1:${server.port}/`);
+    await tab.waitForFunction(() => window.ready);
+    const r = await tab.evaluate(() => window.runCascades());
+    expect(r.error).toBe(0);
+    expect(r.changed).toBe(true);
+    expect(r.lateLinks).toBe(0);
+    expect(r.placeholders).toBe(1);
+    expect(r.counts).toEqual([0, 2, 2, 2, 3, 4, 4, 4, 4]);
+    expect(r.firstStep).toEqual({ maps: 3, restored: true });
+  } finally {
+    await tab.close();
+  }
+}, 60_000);
 
 test.skipIf(!browser)('preparing a sky can yield between programs without uploading the scene (#624)', async () => {
   const tab = await browser.newPage();
