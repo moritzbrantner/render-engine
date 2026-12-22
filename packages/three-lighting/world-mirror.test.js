@@ -58,7 +58,7 @@ test('the fixture builds its resources and batches', () => {
   expect(layered.layered.base.hex).toBeNull();
   expect(layered.defines.LIT_LAYERED_HEX).toBe('');
 
-  // The stones' field is an InstancedMesh per 64 m cell (it straddles x = 0 and z = 0) and the
+  // The stones' field is an InstancedMesh per cell (it straddles x = 0 and z = 0) and the
   // mirrored stone one of its own, each
   // stone's tint; the faded one draws through the material's instanceFade variant with its proxy's
   // shadow; the spheres are one each at their place (f32 matrices).

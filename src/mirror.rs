@@ -61,8 +61,11 @@ use std::borrow::Cow;
 
 /// The edge of the cells retained and listed instances are batched by, in metres: a batch holds
 /// the instances of one mesh and material whose boxes' centres lie in one cell, so the page draws
-/// a few instanced draws per cell in view and three.js culls whole cells.
-pub const MIRROR_CELL: f32 = 64.0;
+/// a few instanced draws per cell in view and three.js culls whole cells. Draws cost the page more
+/// than the triangles outside the view: 256 m drew a streamed world with 44 % fewer than 64 m in the
+/// same GPU time (#560). A world streamed around the camera may do without cells
+/// (`World::set_mirror_cell(f32::INFINITY)`).
+pub const MIRROR_CELL: f32 = 256.0;
 
 /// What a mirrored world changed since the last time ([`World::mirror_changes`]).
 ///

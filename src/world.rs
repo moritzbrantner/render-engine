@@ -1129,7 +1129,7 @@ impl World {
     }
 
     /// The edge of the cells a mirrored world batches its instances by, in metres
-    /// ([`MIRROR_CELL`](crate::mirror::MIRROR_CELL), 64 m, by default): smaller cells cull closer
+    /// ([`MIRROR_CELL`](crate::mirror::MIRROR_CELL), 256 m, by default): smaller cells cull closer
     /// to the view, larger ones draw fewer batches; `f32::INFINITY` batches by mesh, material,
     /// fade and shadow casting alone. Every instance is sorted again with the next changes.
     ///

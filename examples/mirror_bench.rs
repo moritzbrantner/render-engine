@@ -25,7 +25,7 @@
 //! commands and its bytes' range in `frames.bin`, and whether it streams) and prints the Rust
 //! side's time per kind of frame. CPU only; evidence, not a gate.
 //!
-//!   cargo run --release --example mirror_bench -- [out dir, default target/mirror-bench] [frames, default 700] [cell: metres or inf, default 64] [kits-first]
+//!   cargo run --release --example mirror_bench -- [out dir, default target/mirror-bench] [frames, default 700] [cell: metres or inf, default 256] [kits-first]
 
 #[path = "mirror_scene/scene.rs"]
 mod scene;
