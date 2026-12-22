@@ -56,7 +56,8 @@ the same rules in mind). Tracing slows a page a little: compare trees with trees
 Recorded on 2026-12-22, partly on a busy machine, so as shares:
 
 - Crusader's browser startup is one function to 60 %: `pixels`, which decodes its ground
-  textures on the main thread. Its frame is half drawing, a sixth simulation.
+  textures on the main thread. In workers it left the navigation the largest
+  (330 of 1790 ms), then no single item. Its frame is half drawing, a sixth simulation.
 - The Shooter's startup spreads: reading kits, waiting for its texture worker and the browser take
   about a fifth each. Its frame is a third simulation and a third engine.
 - worldgen's startup took 4 or 5 seconds at random. The trees showed no phase of worldgen in it:
