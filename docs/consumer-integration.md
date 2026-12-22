@@ -3404,7 +3404,9 @@ the map's size and `Decoded::to_bytes()`; the page answers `Files::decoded(path,
 `Decoded::from_bytes(…)`. The loader then neither reads nor transcodes that file, for models and
 layered libraries alike. The bytes are the same for colour and data, and `None` falls back to the
 file. PNG maps are always decoded by the loader. A `Files` that wraps another must pass `decoded`
-on (`&T` and `Box<T>` do). In wasm (Node, 2026-12-22, median of four), loading every entry of a kit
+on (`&T` and `Box<T>` do). A consumer that keeps or merges a texture's levels itself, rather than
+through `Loader`, takes them from `Kit::texture_data`; `texture::decode` on the file's bytes would
+transcode it again. In wasm (Node, 2026-12-22, median of four), loading every entry of a kit
 took 557 ms from its files and 41 ms from transcoded maps for `greyhaven-trees` (74 maps, 17 MiB
 in BC7), 218 and 17 ms for the outpost kit (21 maps, 9 MiB).
 

@@ -1308,8 +1308,17 @@ fn write_instances(
             .enumerate()
             .map(|(g, d)| ((d.phase, d.face, d.material, d.mesh), g as u32))
             .collect();
+        // The keys come sorted by group, and a group's instances mostly name the same proxies: a
+        // forest looks its groups up once per kind of tree, not per tree.
+        let mut last = None;
         for &(own, row, key) in &proxied_keys {
             let shadow = shadow_of(retained, row);
+            if let Some((group, proxies, targets)) = last
+                && (group, proxies) == (own, shadow.proxies)
+            {
+                proxied.push(Proxied { own, row, targets });
+                continue;
+            }
             let targets = shadow.proxies.map(|proxy| {
                 let Some(mesh) = proxy else { return own };
                 assert_eq!(
@@ -1339,6 +1348,7 @@ fn write_instances(
                         groups.len() as u32 - 1
                     })
             });
+            last = Some((own, shadow.proxies, targets));
             proxied.push(Proxied { own, row, targets });
         }
     }

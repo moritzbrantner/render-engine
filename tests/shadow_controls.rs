@@ -463,6 +463,32 @@ mod per_instance {
             }
         }
     }
+
+    /// Instances of one group with different proxies, in any order, each cast with their own:
+    /// together they cost the shadow triangles they cost one by one.
+    #[test]
+    fn a_groups_instances_cast_through_their_own_proxies() {
+        let Some(f) = fixture() else { return };
+        let everywhere = ShadowCasting::proxy(f.sphere);
+        let mut far = everywhere;
+        far.proxies[0] = None;
+        let mut own = everywhere;
+        own.proxies = [Some(f.cube); MAX_CASCADES];
+        let triangles = |shadows: &[ShadowCasting]| {
+            let cubes: Vec<_> = shadows.iter().map(|&s| cube(&f, s)).collect();
+            let mut viewport = Viewport::new(f.gpu.renderer(), SIZE, SIZE);
+            f.gpu
+                .render(&mut viewport, &f.world, &lit(), &cubes)
+                .unwrap();
+            viewport.work().cpu_shadow_triangles
+        };
+        let none = triangles(&[]);
+        let order = [everywhere, everywhere, far, own, everywhere, far, far];
+        let alone: u64 = order.iter().map(|&s| triangles(&[s]) - none).sum();
+        assert_ne!(triangles(&[far]), triangles(&[everywhere]));
+        assert_ne!(triangles(&[own]), triangles(&[far]));
+        assert_eq!(triangles(&order) - none, alone);
+    }
 }
 
 /// CPU cost of the public fit and retained-slice checks without a GPU or a counting allocator.
