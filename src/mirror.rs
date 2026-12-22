@@ -36,6 +36,7 @@
 //! | `writeTexture` | `id`, `origin`, `size`, `pixels` |
 //! | `anisotropy` | `level`: the world's texture anisotropy |
 //! | `material` | `id` and `lit` (`LitMaterialParameters`, textures as `{"$texture": id}`) or `water` (`WaterParameters`); an existing id replaces it |
+//! | `materialColors` | `id` of a standard material, `baseColor` (linear RGB), `alpha`, `emissive` (RGB radiance). Updates the existing material in place |
 //! | `skin` | `id`, `joints` (f32 × 16 per joint, the palette) |
 //! | `grassSpecies` | `species`: `GrassSpeciesParams` (`World::set_grass_species`) |
 //! | `grassScatter` | `species`: `ScatterSpeciesParams`, each level's `parts` as `[mesh, material]` ids (`World::set_grass_scatter`) |

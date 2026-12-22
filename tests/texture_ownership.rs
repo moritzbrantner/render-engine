@@ -157,6 +157,19 @@ fn removed_textures_stay_bound_through_slot_reuse_quality_changes_and_edits() {
     assert_eq!(anisotropy_builds(&mut f.world, 16), 0, "unchanged level");
     let _ = plain;
 
+    // A tint keeps the removed red texture. Green times red gives black, then
+    // restoring white must reveal the same red texel without rebuilding.
+    let before = f.world.work();
+    f.world
+        .set_material_colors(only_removed, Vec4::new(0., 1., 0., 1.), Vec3::ZERO);
+    let work = f.world.work() - before;
+    assert_eq!((work.material_rewrites, work.material_builds), (1, 0));
+    let dark = f.centre(only_removed);
+    assert!(dark[..3].iter().all(|v| *v < 20), "{dark:?}");
+    f.world
+        .set_material_colors(only_removed, Vec4::ONE, Vec3::ZERO);
+    assert!(is_red(f.centre(only_removed)));
+
     // Editing a material with the removed texture's old handle keeps what it binds through it.
     let set = |f: &mut Fixture, id, material: &StandardMaterial| {
         let before = f.world.work();

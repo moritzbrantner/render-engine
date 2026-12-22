@@ -182,6 +182,40 @@ test('a frame without a view keeps the view, and a view without grass hides the 
   mirror.dispose();
 });
 
+test('colour edits keep the texture and update present and future fading variants', () => {
+  const changes = fixture('changes');
+  const commands = JSON.parse(changes.commands);
+  const batch = commands.find((c) => c.op === 'batch' && c.fade);
+  const id = batch.material;
+  const mirror = new WorldMirror({ grass: { workers: 0 } });
+  const first = { op: 'materialColors', id, baseColor: [0.2, 0.3, 0.4], alpha: 0.6, emissive: [1, 2, 3] };
+  // Before any batch or grass scatter asks for a fading variant.
+  commands.splice(commands.findIndex((c) => c.op === 'material' && c.id === id) + 1, 0, first);
+  mirror.apply({ commands, data: changes.data });
+  const base = mirror.material(id);
+  const faded = mirror.batch(batch.id).material;
+  const normal = base.uniforms.normalMapTexture.value;
+  expect(normal.isTexture).toBe(true);
+  const check = (edit) => {
+    expect(mirror.material(id)).toBe(base);
+    expect(mirror.batch(batch.id).material).toBe(faded);
+    for (const material of [base, faded]) {
+      expect(material.uniforms.normalMapTexture.value).toBe(normal);
+      expect(material.uniforms.baseColor.value.toArray()).toEqual([...edit.baseColor, edit.alpha]);
+      expect(material.uniforms.emissive.value.toArray()).toEqual(edit.emissive);
+    }
+  };
+  check(first);
+  const second = { ...first, baseColor: [1, 0, 0], alpha: 1, emissive: [3, 0, 0] };
+  mirror.apply({ commands: JSON.stringify([second]), data: new Uint8Array() });
+  check(second);
+  const water = commands.find((c) => c.op === 'material' && c.water);
+  for (const invalid of [water.id, -1]) {
+    expect(() => mirror.apply({ commands: [{ ...first, id: invalid }], data: new Uint8Array() })).toThrow('standard material');
+  }
+  mirror.dispose();
+});
+
 test('edits leave what the same world built at once has', () => {
   const grass = { workers: 0, budgetMs: Infinity };
   const edited = new WorldMirror({ grass });
@@ -308,6 +342,16 @@ const page = String.raw`<!doctype html>
     atOnce.add(fresh.root);
     fresh.apply(fixtures.edited);
     const builtAtOnce = mirrorFrame(atOnce, fresh);
+    // Retint an already drawn material, including its faded and scattered batches.
+    // The full replacement on a second world must show the same flash.
+    const commands = JSON.parse(fixtures.edited.commands);
+    const id = commands.find((c) => c.op === 'grassScatter').species[0].levels[0].parts[0][1];
+    const { lit } = commands.find((c) => c.op === 'material' && c.id === id);
+    const flash = { baseColor: [1, 0.1, 0.2], alpha: 1, emissive: [5000, 0, 0] };
+    mirror.apply({ commands: [{ op: 'materialColors', id, ...flash }], data: new Uint8Array() });
+    fresh.apply({ commands: [{ op: 'material', id, lit: { ...lit, ...flash } }], data: new Uint8Array() });
+    const flashed = mirrorFrame(scene, mirror);
+    const replaced = mirrorFrame(atOnce, fresh);
     // Lit: the frame is not one colour.
     const first = mirrored.subarray(0, 4);
     const varied = mirrored.some((v, i) => v !== first[i % 4]);
@@ -315,6 +359,8 @@ const page = String.raw`<!doctype html>
       varied,
       blades: mirror.grass.work.blades,
       vsDirect: differing(mirrored, byHand),
+      colorVsReplacement: differing(flashed, replaced),
+      changedByColor: differing(flashed, edited).n,
       grassPixels: differing(sceneOnly, withoutGrass).n,
       settingsPixels: differing(mirrored, sceneOnly).n,
       editedVsAtOnce: differing(edited, builtAtOnce),
@@ -365,6 +411,8 @@ test.skipIf(!browser)('the mirror draws what three-lighting draws built by hand,
   expect(r.error).toBe(0);
   expect(r.varied).toBe(true);
   expect(r.vsDirect.n).toBe(0);
+  expect(r.colorVsReplacement.n).toBe(0);
+  expect(r.changedByColor).toBeGreaterThan(0);
   expect(r.editedVsAtOnce.n).toBe(0);
   expect(r.changedByEdits).toBeGreaterThan(100);
   // The grass and the frame's settings (environment, wind, fog, clouds, grading) show.

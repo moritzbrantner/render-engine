@@ -1726,6 +1726,7 @@ uses it beside the world (an emitter's, until emitters are mirrored).
 | `add_texture`, `remove_texture`, `write_texture`, `set_texture_anisotropy` | `textureFromData` (RGBA8, sRGB or linear) or a BC7 `CompressedTexture` (`EXT_texture_compression_bptc`); anything else is refused |
 | `add_texture_array` (a layered surface's `LayerLibrary`, #549) | A `DataArrayTexture` of its layers (RGBA8), crossing at level 0: WebGL 2 builds its mips, as `layerArray` does, so they are box-filtered rather than the consumer's |
 | `add_material`, `set_material`, `remove_material` | `LitMaterial` with every `StandardMaterial` field (textures and UV channels, normal map space, baked occlusion, parallax and its depth offset, alpha modes and `blend_shadow_alpha_cutoff`, double-sided back faces, unlit, wear, sampling, specular AA, wind, translucency, card fade, detail normal, moss, wetness, foliage volume, impostor, layered surface with its library arrays, second mask and hex-tiled layers) |
+| `set_material_colors` | For hit flashes or a team changing colour, send just the standard material's linear RGBA and emissive RGB. The base and fading variants update in place. Use `set_material` for changes to textures or alpha mode |
 | `add_water_material`, `set_water_material` | `WaterMaterial`; casts no shadow |
 | `add_skin`, `set_skin`, `remove_skin` | A `Skeleton` per skin whose palette is the engine's |
 | `add_instance`, `set_instance`, `remove_instance`, listed instances | Batches as above: transform, tint, fade, shadow casting and proxies |
