@@ -4,7 +4,7 @@
 // applies the world's `mirror_changes` to a `WorldMirror` and renders `root` with `Lighting`.
 //
 // The world's bookkeeping stays in Rust (`src/mirror.rs`): handles and their lifetimes, which
-// batch each instance draws in (per mesh, material, fade, shadow casting and 64 m cell), dense
+// batch each instance draws in (per mesh, material, fade, shadow casting and 256 m cell), dense
 // rows and bounding spheres. Here a batch is an InstancedMesh (a blended or skinned instance a
 // Mesh of its own), its rows are written where they are sent, and three.js culls it by the sphere
 // it is sent; `Lighting`'s `ShadowCulling` culls its instances per shadow view.
