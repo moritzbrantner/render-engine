@@ -1,10 +1,11 @@
 use crate::{
     Error, Files,
     lod::{LodChain, LodPolicy},
-    scene::{self, Scene},
+    scene::{self, Scene, TextureRef},
     surface::SurfaceDetailFields,
+    texture::{self, Encoding},
 };
-use render_engine::glam::Vec3;
+use render_engine::{glam::Vec3, material::TextureData};
 use serde_json::Value as Json;
 use std::{
     borrow::Cow,
@@ -106,6 +107,24 @@ impl<F: Files> Kit<F> {
     /// The bytes of a kit-relative file.
     pub fn read(&self, path: &str) -> Result<Cow<'_, [u8]>, Error> {
         self.files.read(path)
+    }
+
+    /// A texture's levels: as its [`Files`] transcoded it, else read and decoded here.
+    pub(crate) fn texture_data(
+        &self,
+        t: &TextureRef,
+        encoding: Encoding,
+    ) -> Result<TextureData, Error> {
+        let data = match self.files.decoded(&t.path, encoding) {
+            Some(map) if map.encoding() == encoding => Ok(map.texture(t.srgb, t.sampler)),
+            Some(map) => Err(format!(
+                "decoded to {}, not {}",
+                map.encoding().name(),
+                encoding.name()
+            )),
+            None => texture::decode(&self.read(&t.path)?, t.srgb, t.sampler, encoding),
+        };
+        data.map_err(|e| Error::new(t.path.clone(), e))
     }
 
     /// Every entry key, sorted.

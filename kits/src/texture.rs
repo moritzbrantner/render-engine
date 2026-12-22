@@ -48,6 +48,14 @@ impl Encoding {
         }
     }
 
+    /// The bytes of one `width` × `height` level.
+    fn level_bytes(self, width: u32, height: u32) -> usize {
+        match self {
+            Self::Rgba8 => width as usize * height as usize * 4,
+            Self::Bc7 => width.div_ceil(4) as usize * height.div_ceil(4) as usize * 16,
+        }
+    }
+
     fn target(self) -> basisu::TargetFormat {
         match self {
             Self::Rgba8 => basisu::TargetFormat::Rgba32,
@@ -64,6 +72,101 @@ pub fn is_ktx2(bytes: &[u8]) -> bool {
     bytes.starts_with(KTX2)
 }
 
+/// A KTX2 map transcoded for the GPU: what [`transcode`] makes, in a worker or anywhere else, and
+/// [`Files::decoded`](crate::Files::decoded) hands the [`Loader`](crate::Loader). The same for
+/// colour and data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decoded {
+    width: u32,
+    height: u32,
+    encoding: Encoding,
+    levels: Vec<Vec<u8>>,
+}
+
+impl Decoded {
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn encoding(&self) -> Encoding {
+        self.encoding
+    }
+
+    /// Its levels in one buffer, level 0 first: what a worker posts, with the size.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.levels.concat()
+    }
+
+    /// The map [`Self::to_bytes`] gave the bytes of. An error when they are not whole levels of
+    /// a `width` × `height` map in `encoding`.
+    pub fn from_bytes(
+        width: u32,
+        height: u32,
+        encoding: Encoding,
+        bytes: &[u8],
+    ) -> Result<Self, String> {
+        let (mut rest, mut levels) = (bytes, Vec::new());
+        if width > 0 && height > 0 {
+            for level in 0..=width.max(height).ilog2() {
+                let size = encoding.level_bytes((width >> level).max(1), (height >> level).max(1));
+                let Some((this, after)) = rest.split_at_checked(size) else {
+                    break;
+                };
+                levels.push(this.to_vec());
+                rest = after;
+            }
+        }
+        if levels.is_empty() || !rest.is_empty() {
+            return Err(format!(
+                "{} bytes are not the levels of a {width}×{height} {} map",
+                bytes.len(),
+                encoding.name()
+            ));
+        }
+        Ok(Self {
+            width,
+            height,
+            encoding,
+            levels,
+        })
+    }
+
+    pub(crate) fn texture(self, srgb: bool, sampler: Sampler) -> TextureData {
+        TextureData {
+            width: self.width,
+            height: self.height,
+            format: self.encoding.format(srgb),
+            levels: self.levels,
+            sampler,
+        }
+    }
+}
+
+/// A KTX2 (Basis Universal) file with its own mip chain, transcoded to `encoding`: the slow part
+/// of [`decode`], and all a worker needs to run. PNGs are not taken: their mips depend on the
+/// colour space.
+pub fn transcode(bytes: &[u8], encoding: Encoding) -> Result<Decoded, String> {
+    let t =
+        basisu::Transcoder::new(bytes).map_err(|e| format!("not a Basis Universal KTX2: {e:?}"))?;
+    let (width, height) = t.base_dimensions();
+    let levels = (0..t.level_count())
+        .map(|l| {
+            t.transcode(l, encoding.target(), basisu::DecodeFlags::NONE)
+                .map_err(|e| format!("level {l} does not transcode: {e:?}"))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Decoded {
+        width,
+        height,
+        encoding,
+        levels,
+    })
+}
+
 /// A kit texture: a KTX2 (Basis Universal) file with its own mip chain transcoded to
 /// `encoding`, or a PNG (RGBA8, mipmapped by [`box_mips`]). `srgb` for colour (base colour,
 /// emissive), not for data (normal, metallic-roughness, occlusion, masks), as glTF prescribes.
@@ -74,22 +177,7 @@ pub fn decode(
     encoding: Encoding,
 ) -> Result<TextureData, String> {
     if is_ktx2(bytes) {
-        let t = basisu::Transcoder::new(bytes)
-            .map_err(|e| format!("not a Basis Universal KTX2: {e:?}"))?;
-        let (width, height) = t.base_dimensions();
-        let levels = (0..t.level_count())
-            .map(|l| {
-                t.transcode(l, encoding.target(), basisu::DecodeFlags::NONE)
-                    .map_err(|e| format!("level {l} does not transcode: {e:?}"))
-            })
-            .collect::<Result<_, _>>()?;
-        return Ok(TextureData {
-            width,
-            height,
-            format: encoding.format(srgb),
-            levels,
-            sampler,
-        });
+        return Ok(transcode(bytes, encoding)?.texture(srgb, sampler));
     }
     let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
         .map_err(|e| format!("neither KTX2 nor PNG: {e}"))?
@@ -190,6 +278,32 @@ mod tests {
             }
         }
         assert!(decode(&bytes[..16], false, Sampler::default(), Encoding::Bc7).is_err());
+    }
+
+    #[test]
+    fn transcoded_maps_cross_as_one_buffer() {
+        let bytes = include_bytes!("../tests/fixtures/white.ktx2");
+        for encoding in Encoding::ALL {
+            let map = transcode(bytes, encoding).unwrap();
+            let sent = map.to_bytes();
+            let back = Decoded::from_bytes(map.width(), map.height(), encoding, &sent);
+            assert_eq!(back.as_ref(), Ok(&map));
+            assert!(Decoded::from_bytes(2, 2, encoding, &sent[1..]).is_err());
+            assert!(Decoded::from_bytes(2, 2, encoding, &[&sent[..], &[0; 16]].concat()).is_err());
+        }
+        // Not square, not a multiple of the block, and without its last mips.
+        let sizes = |encoding, bytes: usize| {
+            Decoded::from_bytes(10, 3, encoding, &vec![0; bytes])
+                .map(|d| d.levels.iter().map(Vec::len).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            sizes(Encoding::Bc7, 48 + 32 + 16 + 16).unwrap(),
+            [48, 32, 16, 16]
+        );
+        assert_eq!(sizes(Encoding::Rgba8, 120 + 20).unwrap(), [120, 20]);
+        assert!(sizes(Encoding::Rgba8, 0).is_err());
+        assert!(Decoded::from_bytes(0, 4, Encoding::Rgba8, &[]).is_err());
+        assert!(transcode(b"\x89PNG", Encoding::Rgba8).is_err());
     }
 
     /// Colour mips hold the mean light of the texels they cover; alpha and data their mean

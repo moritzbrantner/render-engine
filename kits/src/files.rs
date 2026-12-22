@@ -1,4 +1,7 @@
-use crate::Error;
+use crate::{
+    Error,
+    texture::{Decoded, Encoding},
+};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
@@ -15,6 +18,16 @@ use std::{
 /// [`Kit::files_of`]: crate::Kit::files_of
 pub trait Files {
     fn read(&self, path: &str) -> Result<Cow<'_, [u8]>, Error>;
+
+    /// The KTX2 map `path` already transcoded to `encoding`, for a page that ran
+    /// [`texture::transcode`](crate::texture::transcode) in a worker: the
+    /// [`Loader`](crate::Loader) then does no Basis work for it and does not read its file.
+    /// `None` (the default) has the loader read and decode it. A `Files` that wraps another
+    /// passes this on too.
+    fn decoded(&self, path: &str, encoding: Encoding) -> Option<Decoded> {
+        let _ = (path, encoding);
+        None
+    }
 }
 
 /// A kit's directory on disk, as asset-tooling's release tar unpacks.
@@ -62,6 +75,20 @@ impl<F: Fn(&str) -> Option<Vec<u8>>> Files for FromFn<F> {
 impl<T: Files + ?Sized> Files for &T {
     fn read(&self, path: &str) -> Result<Cow<'_, [u8]>, Error> {
         (**self).read(path)
+    }
+
+    fn decoded(&self, path: &str, encoding: Encoding) -> Option<Decoded> {
+        (**self).decoded(path, encoding)
+    }
+}
+
+impl<T: Files + ?Sized> Files for Box<T> {
+    fn read(&self, path: &str) -> Result<Cow<'_, [u8]>, Error> {
+        (**self).read(path)
+    }
+
+    fn decoded(&self, path: &str, encoding: Encoding) -> Option<Decoded> {
+        (**self).decoded(path, encoding)
     }
 }
 
