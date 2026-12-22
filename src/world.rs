@@ -150,7 +150,7 @@ pub fn fade_keeps(fade: f32, noise: f32) -> bool {
 ///
 /// An instance with anything but the default is culled on the CPU under
 /// [`Culling::GpuIndirect`](crate::renderer::Culling::GpuIndirect), and one with a proxy is
-/// culled on its own, not by grid cell.
+/// culled by grid cell like any other when it is retained.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShadowCasting {
     /// Whether it casts into any shadow view: sun cascades, spot maps and point-light faces.
