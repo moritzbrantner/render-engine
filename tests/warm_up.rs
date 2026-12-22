@@ -129,7 +129,7 @@ fn pipelines_compile_on_first_use_and_warm_up_ahead() {
     // `Warmup::of` reads the world: a water material adds the water variants.
     assert_eq!(
         Warmup::of(&world),
-        Warmup::default(),
+        Warmup::default().material(&StandardMaterial::default()),
         "an opaque, rigid world needs only the base variants"
     );
     world.add_water_material(&WaterMaterial::default());
