@@ -1600,7 +1600,8 @@ fn write_shadow_views(
     }
 }
 
-/// Uploads one instance per overlay rectangle and groups adjacent ones sharing an image.
+/// Update the changed span of HUD instances. Image bindings are separate from
+/// the vertex bytes, so rebuild the runs even when every instance is unchanged.
 fn prepare_overlay(
     viewport: &mut Viewport,
     device: &wgpu::Device,
@@ -1613,10 +1614,11 @@ fn prepare_overlay(
         [ndc.x, -ndc.y]
     };
     let data = &mut viewport.overlay_data;
-    data.clear();
+    let mut first = quads.len();
+    let mut end = 0;
     viewport.overlay_batches.clear();
-    for q in quads {
-        let start = data.len() as u32;
+    for (index, q) in quads.iter().enumerate() {
+        let start = index as u32;
         let texture = q.image.map(|image| image.texture);
         match viewport.overlay_batches.last_mut() {
             Some(batch) if batch.texture == texture => batch.instances.end += 1,
@@ -1631,22 +1633,38 @@ fn prepare_overlay(
         let (uv_min, uv_max) = q
             .image
             .map_or((Vec2::ZERO, Vec2::ZERO), |i| (i.uv_min, i.uv_max));
-        data.push(OverlayInstance {
+        let instance = OverlayInstance {
             clip: [min[0], min[1], max[0], max[1]],
             color: q.color.to_array(),
             shape: [half.x, half.y, radius],
             uv: [uv_min.x, uv_min.y, uv_max.x, uv_max.y],
-        });
+        };
+        if let Some(previous) = data.get_mut(index) {
+            if bytemuck::bytes_of(previous) == bytemuck::bytes_of(&instance) {
+                continue;
+            }
+            *previous = instance;
+        } else {
+            data.push(instance);
+        }
+        first = first.min(index);
+        end = index + 1;
     }
-    if !data.is_empty() {
-        write_growable(
-            &mut viewport.overlay_buffer,
-            &mut viewport.work,
-            device,
-            queue,
-            bytemuck::cast_slice(data),
-        );
+
+    if end == 0 {
+        return;
     }
+    let stride = size_of::<OverlayInstance>();
+    let buffer = &mut viewport.overlay_buffer;
+    if buffer.reserve(device, (quads.len() * stride) as u64) {
+        // A new buffer has no unchanged prefix.
+        viewport.work.allocations += 1;
+        first = 0;
+        end = quads.len();
+    }
+    let bytes = bytemuck::cast_slice(&data[first..end]);
+    queue.write_buffer(&buffer.buffer, (first * stride) as u64, bytes);
+    viewport.work.upload_bytes += bytes.len() as u64;
 }
 
 /// Writes a per-frame buffer, counting the bytes and a replacement. Returns whether the buffer

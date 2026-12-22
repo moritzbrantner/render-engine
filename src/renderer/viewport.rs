@@ -173,7 +173,8 @@ pub struct Viewport {
     pub(super) overlay_buffer: Growable,
     /// The overlay's draws, one per run of quads with the same image.
     pub(super) overlay_batches: Vec<OverlayBatch>,
-    /// Scratch for the overlay's instances, kept between frames with its allocation.
+    /// Instances resident in the overlay buffer. Shorter lists leave the unused
+    /// suffix intact on both sides. Only the current batches select what is drawn.
     pub(super) overlay_data: Vec<OverlayInstance>,
     /// What the last `prepare` did (see [`PrepareWork`]).
     pub(super) work: PrepareWork,
