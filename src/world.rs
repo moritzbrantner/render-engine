@@ -202,7 +202,7 @@ impl ShadowCasting {
         }
     }
 
-    /// Whether it is culled on its own (a proxy changes the mesh it draws with).
+    /// Whether it casts with another mesh than it draws with into any view.
     pub(crate) fn has_proxy(&self) -> bool {
         self.proxies.iter().any(Option::is_some)
     }

@@ -9,7 +9,7 @@ use super::{
     lights::LocalLights,
     pipelines::{MaterialVariant, face_variant},
     projection::{look_at, looking_to, perspective_infinite_reverse},
-    retained::RetainedInstances,
+    retained::{NO_PROXIES, Proxies, RetainedDraw, RetainedInstances},
     stagger::FrameCascade,
     textures::UploadedEnvironment,
     viewport::{
@@ -911,9 +911,9 @@ pub(super) struct Grouped {
     /// Per pipeline, material and mesh, in draw order: `instances` is its range of `rows`,
     /// the instances it culls one by one (listed, blended, skinned or large ones).
     groups: Vec<Draw>,
-    /// Per retained draw (`RetainedInstances::draws`): its group, whose instances in grid
-    /// cells are culled by cell.
-    draw_groups: Vec<u32>,
+    /// Per retained draw (`RetainedInstances::draws`), whose instances are culled by grid cell:
+    /// its group in each view.
+    draw_groups: Vec<ViewGroups>,
     /// The rows of the instances culled one by one, group after group.
     rows: Vec<u32>,
     /// The listed instances' boxes, by their index in the frame's list (the retained ones are
@@ -921,7 +921,7 @@ pub(super) struct Grouped {
     listed_obbs: Vec<Obb>,
     /// How the listed instances cast shadows, by their index in the frame's list.
     listed_shadows: Vec<ShadowCasting>,
-    /// The instances with a shadow proxy, in no group's `instances`.
+    /// The instances in no grid cell with a shadow proxy, in no group's `instances`.
     proxied: Vec<Proxied>,
     /// The first listed instance's row: rows below it are retained slots.
     first_listed: u32,
@@ -937,7 +937,8 @@ pub(super) struct Grouped {
 impl Grouped {
     pub(super) fn memory(&self) -> u64 {
         (self.groups.capacity() * size_of::<Draw>()
-            + (self.draw_groups.capacity() + self.rows.capacity()) * size_of::<u32>()
+            + self.draw_groups.capacity() * size_of::<ViewGroups>()
+            + self.rows.capacity() * size_of::<u32>()
             + self.listed_obbs.capacity() * size_of::<Obb>()
             + self.listed_shadows.capacity() * size_of::<ShadowCasting>()
             + self.proxied.capacity() * size_of::<Proxied>()
@@ -1110,10 +1111,10 @@ fn write_instances(
     groups.clear();
     let draw_groups = &mut grouped.draw_groups;
     draw_groups.clear();
-    draw_groups.resize(retained.draws.len(), 0);
+    draw_groups.resize(retained.draws.len(), ViewGroups::default());
     let rows = &mut grouped.rows;
     rows.clear();
-    // Instances with a shadow proxy, culled on their own: (own group, row, own key).
+    // Instances in no cell with a shadow proxy, culled on their own: (own group, row, own key).
     let mut proxied_keys: Vec<(u32, u32, DrawKey)> = Vec::new();
     // Instances of cluster meshes drawn at a cut.
     let mut virtual_keys: Vec<DrawKey> = Vec::new();
@@ -1152,8 +1153,11 @@ fn write_instances(
         };
         if draw_first {
             let (id, draw) = draws.next().expect("peeked");
-            new_group(groups, &draw.key, rows.len() as u32);
-            draw_groups[id as usize] = groups.len() as u32 - 1;
+            // Draws that differ in their proxies alone are one group on the camera.
+            if !groups.last().is_some_and(|g| g.draws(&draw.key)) {
+                new_group(groups, &draw.key, rows.len() as u32);
+            }
+            draw_groups[id as usize] = ViewGroups::one(groups.len() as u32 - 1);
             continue;
         }
         let key = keys[k];
@@ -1169,7 +1173,7 @@ fn write_instances(
         }
         let at = rows.len() as u32;
         match groups.last_mut() {
-            Some(g) if g.phase == key.phase && (g.face, g.material, g.mesh) == key.group() => {}
+            Some(g) if g.draws(&key) => {}
             _ => new_group(groups, &key, at),
         }
         if shadow_of(retained, key.index).has_proxy() {
@@ -1302,24 +1306,16 @@ fn write_instances(
     // the shadow views when no instance draws that way.
     let proxied = &mut grouped.proxied;
     proxied.clear();
-    if !proxied_keys.is_empty() {
+    let casts_apart = |(_, d): &(usize, &RetainedDraw)| d.count > 0 && d.proxies != NO_PROXIES;
+    if !proxied_keys.is_empty() || retained.draws.iter().enumerate().any(|d| casts_apart(&d)) {
         let mut by_draw: HashMap<(Phase, usize, MaterialId, MeshId), u32> = groups
             .iter()
             .enumerate()
             .map(|(g, d)| ((d.phase, d.face, d.material, d.mesh), g as u32))
             .collect();
-        // The keys come sorted by group, and a group's instances mostly name the same proxies: a
-        // forest looks its groups up once per kind of tree, not per tree.
-        let mut last = None;
-        for &(own, row, key) in &proxied_keys {
-            let shadow = shadow_of(retained, row);
-            if let Some((group, proxies, targets)) = last
-                && (group, proxies) == (own, shadow.proxies)
-            {
-                proxied.push(Proxied { own, row, targets });
-                continue;
-            }
-            let targets = shadow.proxies.map(|proxy| {
+        let mut view_groups = |own: u32, key: &DrawKey, proxies: Proxies| ViewGroups {
+            own,
+            cascades: proxies.map(|proxy| {
                 let Some(mesh) = proxy else { return own };
                 assert_eq!(
                     world.mesh(mesh).skinned,
@@ -1349,9 +1345,21 @@ fn write_instances(
                         });
                         groups.len() as u32 - 1
                     })
-            });
-            last = Some((own, shadow.proxies, targets));
-            proxied.push(Proxied { own, row, targets });
+            }),
+        };
+        for (id, draw) in retained.draws.iter().enumerate().filter(casts_apart) {
+            draw_groups[id] = view_groups(draw_groups[id].own, &draw.key, draw.proxies);
+        }
+        // The keys come sorted by group, and a group's instances mostly name the same proxies.
+        let mut last: Option<(Proxies, ViewGroups)> = None;
+        for &(own, row, key) in &proxied_keys {
+            let proxies = shadow_of(retained, row).proxies;
+            let groups = match last {
+                Some((before, groups)) if (before, groups.own) == (proxies, own) => groups,
+                _ => view_groups(own, &key, proxies),
+            };
+            last = Some((proxies, groups));
+            proxied.push(Proxied { row, groups });
         }
     }
     // Each group's GPU rows count its instances in cells and culled one by one; the instance
@@ -1365,7 +1373,7 @@ fn write_instances(
         let members: Vec<Member> = retained.grid.all_members().copied().collect();
         for member in members {
             let row = gpu_row(
-                draw_groups[member.draw as usize],
+                draw_groups[member.draw as usize].own,
                 retained.shadows[member.slot as usize],
             );
             if let Some(row) = row {
@@ -1378,7 +1386,7 @@ fn write_instances(
                 .iter()
                 .map(move |&index| (g as u32, index))
         });
-        let proxies = proxied.iter().map(|p| (p.own, p.row));
+        let proxies = proxied.iter().map(|p| (p.groups.own, p.row));
         for (group, index) in loose.chain(proxies).collect::<Vec<_>>() {
             let row = gpu_row(group, shadow_of(retained, index));
             if let Some(row) = row {
@@ -1496,14 +1504,38 @@ struct VirtualInstance {
     positions: HashMap<u32, u32>,
 }
 
-/// An instance with a shadow proxy (`ShadowCasting::proxies`), culled on its own.
+/// An instance in no grid cell with a shadow proxy (`ShadowCasting::proxies`).
 #[derive(Clone, Copy, Debug)]
 struct Proxied {
-    /// Its group in the camera's view.
-    own: u32,
     row: u32,
-    /// Its group in each sun cascade (spot and point views take the first).
-    targets: [u32; MAX_CASCADES],
+    groups: ViewGroups,
+}
+
+/// The group an instance or a retained draw draws in, view by view: with a shadow proxy, the
+/// proxy's in the views it stands in for.
+#[derive(Clone, Copy, Debug, Default)]
+struct ViewGroups {
+    /// The camera's.
+    own: u32,
+    /// Each sun cascade's; spot and point views take the first.
+    cascades: [u32; MAX_CASCADES],
+}
+
+impl ViewGroups {
+    fn one(group: u32) -> Self {
+        Self {
+            own: group,
+            cascades: [group; MAX_CASCADES],
+        }
+    }
+
+    fn of(&self, view: ViewKind) -> u32 {
+        match view {
+            ViewKind::Camera => self.own,
+            ViewKind::Cascade(cascade) => self.cascades[cascade as usize],
+            ViewKind::Local => self.cascades[0],
+        }
+    }
 }
 
 /// The order of groups: by phase, then (except blended ones, ordered by depth) by face
@@ -2049,8 +2081,9 @@ impl Culler<'_> {
             let whole =
                 checks.casting.is_none() && checks.frustum.is_none() && checks.sphere.is_none();
             for member in retained.grid.members(c) {
-                let group = grouped.draw_groups[member.draw as usize];
-                if grouped.groups[group as usize].gpu.is_some()
+                let of = &grouped.draw_groups[member.draw as usize];
+                let group = of.of(kind);
+                if grouped.groups[of.own as usize].gpu.is_some()
                     && retained.shadows[member.slot as usize] == ShadowCasting::ALL
                 {
                     continue;
@@ -2062,7 +2095,7 @@ impl Culler<'_> {
                 }
             }
         }
-        // The instances with a shadow proxy, into the group of the mesh they cast with here.
+        // The instances in no cell with a shadow proxy.
         let checks = Checks {
             casting: Some(kind),
             frustum: Some(frustum),
@@ -2070,13 +2103,8 @@ impl Culler<'_> {
             min_radius,
         };
         for p in &grouped.proxied {
-            let group = match kind {
-                ViewKind::Camera => p.own,
-                ViewKind::Cascade(cascade) => p.targets[cascade as usize],
-                ViewKind::Local => p.targets[0],
-            };
             if self.passes(p.row, checks) {
-                self.scratch.kept.push((group, p.row));
+                self.scratch.kept.push((p.groups.of(kind), p.row));
             }
         }
 

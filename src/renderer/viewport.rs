@@ -633,6 +633,13 @@ pub(super) struct Draw {
     pub(super) cut: Option<CutDraw>,
 }
 
+impl Draw {
+    /// Whether it is the group `key` draws in.
+    pub(super) fn draws(&self, key: &DrawKey) -> bool {
+        self.phase == key.phase && (self.face, self.material, self.mesh) == key.group()
+    }
+}
+
 /// The draws of a GPU-selected cut ([`CutSelection::Gpu`]): on a group, `args` is its batch;
 /// on a culled draw, its first indirect draw, with `count` its count's slot and `max` the most
 /// it can have.
