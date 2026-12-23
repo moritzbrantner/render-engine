@@ -1287,11 +1287,11 @@ impl Renderer {
     /// Compiles the grass's placement if it is not yet (`Warmup::grass`; its blade draws compile
     /// with the main pass's variants, `Renderer::grass_draws`, #371), and the scatter's
     /// placement (#368; its draws are its materials' lit pipelines); how many it compiled.
-    pub(super) fn warm_up_grass(&self) -> usize {
+    pub(super) fn warm_up_grass(&self, scatter: bool) -> usize {
         let p = self.grass_pipelines();
         let fresh = p.compute.get().is_none();
         p.compute(self);
-        let scattered = self.warm_up_scatter();
+        let scattered = scatter && self.warm_up_scatter();
         3 * usize::from(fresh) + 2 * usize::from(scattered)
     }
 

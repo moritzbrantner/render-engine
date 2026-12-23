@@ -246,6 +246,16 @@ pub(crate) struct SimPipelines {
     /// it, which a read-write binding would conflict with).
     update_write_layout: wgpu::BindGroupLayout,
     update_read_layout: wgpu::BindGroupLayout,
+    device: wgpu::Device,
+    /// The renderer's pipeline cache (#391).
+    cache: Option<wgpu::PipelineCache>,
+    /// Compiled for the first emitter, or by a warm-up that names particles: a game without
+    /// particles compiles none.
+    passes: std::sync::Arc<std::sync::OnceLock<SimPasses>>,
+}
+
+/// The simulation's three passes.
+struct SimPasses {
     init: wgpu::ComputePipeline,
     prepare: wgpu::ComputePipeline,
     update: wgpu::ComputePipeline,
@@ -253,7 +263,6 @@ pub(crate) struct SimPipelines {
 
 impl SimPipelines {
     pub fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/particle_sim.wgsl"));
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -283,6 +292,29 @@ impl SimPipelines {
             })
         };
         let (update_write_layout, update_read_layout) = (update_layout(false), update_layout(true));
+        Self {
+            layout,
+            update_write_layout,
+            update_read_layout,
+            device: device.clone(),
+            cache: cache.cloned(),
+            passes: Default::default(),
+        }
+    }
+
+    /// Compiles the passes unless they are.
+    pub(crate) fn warm_up(&self) {
+        self.passes();
+    }
+
+    fn passes(&self) -> &SimPasses {
+        self.passes.get_or_init(|| self.compile())
+    }
+
+    fn compile(&self) -> SimPasses {
+        let device = &self.device;
+        let cache = self.cache.as_ref();
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/particle_sim.wgsl"));
         let pipeline = |entry: &str, groups: &[Option<&wgpu::BindGroupLayout>]| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(entry),
@@ -298,13 +330,11 @@ impl SimPipelines {
                 cache,
             })
         };
-        Self {
-            init: pipeline("init", &[Some(&layout)]),
-            prepare: pipeline("prepare", &[Some(&layout), Some(&update_write_layout)]),
-            update: pipeline("update", &[Some(&layout), None, Some(&update_read_layout)]),
-            layout,
-            update_write_layout,
-            update_read_layout,
+        let layout = Some(&self.layout);
+        SimPasses {
+            init: pipeline("init", &[layout]),
+            prepare: pipeline("prepare", &[layout, Some(&self.update_write_layout)]),
+            update: pipeline("update", &[layout, None, Some(&self.update_read_layout)]),
         }
     }
 }
@@ -562,6 +592,8 @@ impl ParticlePool {
 
     /// Takes the lowest available contiguous range, including the space after live emitters.
     fn allocate(&mut self, len: u32) -> u32 {
+        // For the emitter's first step, not its first burst mid-play.
+        self.pipelines.warm_up();
         let start = self
             .free_slots
             .take_counted(len, &mut self.allocation_probes)
@@ -793,17 +825,18 @@ impl ParticlePool {
                 }),
         });
         if !steps.is_empty() {
+            let passes = self.pipelines.passes();
             pass.set_bind_group(0, &b.groups[self.current], &[]);
             if total_spawn > 0 {
-                pass.set_pipeline(&self.pipelines.init);
+                pass.set_pipeline(&passes.init);
                 pass.dispatch_workgroups(total_spawn.div_ceil(64), 1, 1);
             }
-            pass.set_pipeline(&self.pipelines.prepare);
+            pass.set_pipeline(&passes.prepare);
             pass.set_bind_group(1, &b.update_groups[0], &[]);
             pass.dispatch_workgroups(1, 1, 1);
             pass.set_bind_group(1, None, &[]);
             pass.set_bind_group(2, &b.update_groups[1], &[]);
-            pass.set_pipeline(&self.pipelines.update);
+            pass.set_pipeline(&passes.update);
             pass.dispatch_workgroups_indirect(&b.update, 0);
             self.current = 1 - self.current;
         }

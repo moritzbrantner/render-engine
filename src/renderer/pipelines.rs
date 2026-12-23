@@ -420,8 +420,9 @@ pub(super) struct MainSet {
 }
 
 impl MainPipelines {
-    /// `default_shader` is the module of [`MainTargets::DEFAULT`]'s set, [`lit_source`] of `lit`,
-    /// whose set is created now.
+    /// `default_shader`, where another family has it already, is the module of
+    /// [`MainTargets::DEFAULT`]'s set, [`lit_source`] of `lit`: that set is created now, the
+    /// others (and it, without one) on first use.
     pub(super) fn new(
         device: &wgpu::Device,
         cache: Option<&wgpu::PipelineCache>,
@@ -429,7 +430,7 @@ impl MainPipelines {
         label: &'static str,
         lit_layout: wgpu::PipelineLayout,
         water_layouts: [wgpu::PipelineLayout; 2],
-        default_shader: &wgpu::ShaderModule,
+        default_shader: Option<&wgpu::ShaderModule>,
     ) -> Self {
         let pipelines = Self {
             lit,
@@ -439,9 +440,11 @@ impl MainPipelines {
             water_layouts,
             sets: Default::default(),
         };
-        pipelines.sets.get(MainTargets::DEFAULT, || {
-            pipelines.new_set(device, default_shader, MainTargets::DEFAULT)
-        });
+        if let Some(shader) = default_shader {
+            pipelines.sets.get(MainTargets::DEFAULT, || {
+                pipelines.new_set(device, shader, MainTargets::DEFAULT)
+            });
+        }
         pipelines
     }
 
@@ -1096,7 +1099,7 @@ impl Renderer {
             "lit",
             lit_pipeline_layout,
             water_pipeline_layouts,
-            &shader,
+            Some(&shader),
         );
 
         let tonemap_shader =

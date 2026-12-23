@@ -63,9 +63,11 @@ pub struct Warmup {
     /// prepass are `masked`'s.
     pub alpha_to_coverage: bool,
     /// Procedural grass (`World::add_grass_tile`, #298): its placement and its near and far
-    /// blade draws, and the scatter's placement (#368; its plants draw with their materials'
-    /// variants, `masked`).
+    /// blade draws.
     pub grass: bool,
+    /// Small meshes scattered through the grass (`World::set_grass_scatter`, #368): their
+    /// placement. Its plants draw with their materials' variants, `masked`.
+    pub grass_scatter: bool,
     /// Materials with a pixel depth offset (`StandardMaterial::parallax_depth_offset` with a
     /// depth map, #382): their opaque, masked and alpha-to-coverage draws (as `masked` and
     /// `alpha_to_coverage` say) in the main pass, the SSAO prepass and the water reflections.
@@ -128,6 +130,7 @@ impl Warmup {
         wind: true,
         alpha_to_coverage: true,
         grass: true,
+        grass_scatter: true,
         depth_offset: true,
         named: NamedMaterials::NONE,
     };
@@ -149,6 +152,7 @@ impl Warmup {
             mirrored,
             masked: fading,
             grass: !world.grass().is_empty(),
+            grass_scatter: !world.grass().scatter.is_empty(),
             ..Self::default()
         };
         for (_, emitter) in world.emitter_ids() {
@@ -999,9 +1003,17 @@ impl Renderer {
     /// compiles nothing a viewport under temporal anti-aliasing draws with.
     pub fn warm_up(&self, viewport: &Viewport, warmup: &Warmup) -> usize {
         let asynchronous = self.async_pipelines();
-        let variants = self.warm_up_variants(viewport, warmup);
         let samples = viewport.targets.samples;
         let mut compiled = 0;
+        if asynchronous {
+            // What the named materials draw with goes to the background before anything else is
+            // created: a browser's GPU process takes each module and synchronous pipeline below
+            // in turn, seconds of them on a first visit, and the background compiles after them.
+            compiled += (self.likely_draws(viewport, warmup).into_iter())
+                .filter(|(set, i)| set.warm(*i, true))
+                .count();
+        }
+        let variants = self.warm_up_variants(viewport, warmup);
         if asynchronous {
             compiled += variants
                 .iter()
@@ -1054,12 +1066,20 @@ impl Renderer {
             self.mist_grid_pipeline();
             compiled += 1;
         }
-        if warmup.grass {
-            compiled += self.warm_up_grass();
+        if warmup.sky {
+            if self.sky.get().is_none() {
+                compiled += SKY_PIPELINES;
+            }
+            self.sky().render(samples);
+            if warmup.water && viewport.reflections.is_some() {
+                self.sky().reflection_haze();
+            }
         }
-        if warmup.sky && self.sky.get().is_none() {
-            self.sky();
-            compiled += SKY_PIPELINES;
+        if warmup.grass || warmup.grass_scatter {
+            compiled += self.warm_up_grass(warmup.grass_scatter);
+        }
+        if warmup.particles != ParticleWarmup::default() {
+            self.sim.warm_up();
         }
         if !asynchronous {
             // Waits for the workers (or compiles here what none has started yet).
@@ -1069,6 +1089,40 @@ impl Renderer {
             self.particles.warm_up(samples, warmup.particles, false);
         }
         compiled
+    }
+
+    /// The pipelines `warmup`'s named materials draw with in the main pass, the shadow maps and
+    /// the prepass: the first of [`Renderer::warm_up_variants`].
+    fn likely_draws<'r>(
+        &'r self,
+        viewport: &'r Viewport,
+        warmup: &Warmup,
+    ) -> Vec<(&'r LazyPipelines, usize)> {
+        let prepass = viewport
+            .ssao
+            .as_ref()
+            .is_some_and(|s| !s.reads_main_depth());
+        (warmup
+            .pipelines_of(warmup.likely_variants(), prepass, false)
+            .into_iter())
+        .map(|variant| self.draw_family(viewport, variant))
+        .collect()
+    }
+
+    /// The family `pass` of a draw into `viewport` compiles in, created on first use, with the
+    /// variant's index.
+    fn draw_family<'r>(
+        &'r self,
+        viewport: &'r Viewport,
+        (pass, index): (DrawPass, usize),
+    ) -> (&'r LazyPipelines, usize) {
+        let set = match pass {
+            DrawPass::Main => &self.main_set(viewport).lit,
+            DrawPass::Shadow => &self.shadow_pipelines,
+            DrawPass::Prepass => &self.ssao_pipelines().prepass(self).draws,
+            DrawPass::Reflection => &self.reflection_pipelines().lit,
+        };
+        (set, index)
     }
 
     /// The main-pass, water, shadow, prepass, reflection and tone-mapping variants `warmup`
@@ -1081,22 +1135,14 @@ impl Renderer {
         viewport: &'r Viewport,
         warmup: &Warmup,
     ) -> Vec<(&'r LazyPipelines, usize)> {
-        let mut variants = Vec::new();
+        let mut variants = self.likely_draws(viewport, warmup);
         let set = self.main_set(viewport);
         let prepass = viewport
             .ssao
             .as_ref()
             .is_some_and(|s| !s.reads_main_depth());
         let reflections = warmup.water && viewport.reflections.is_some();
-        let family = |(pass, index): (DrawPass, usize)| {
-            let set = match pass {
-                DrawPass::Main => &set.lit,
-                DrawPass::Shadow => &self.shadow_pipelines,
-                DrawPass::Prepass => &self.ssao_pipelines().prepass(self).draws,
-                DrawPass::Reflection => &self.reflection_pipelines().lit,
-            };
-            (set, index)
-        };
+        let family = |variant| self.draw_family(viewport, variant);
         let tonemap = |scaled| {
             let index = tonemap_index(viewport.tonemapping, scaled);
             (&self.tonemap_pipelines, index)
@@ -1111,12 +1157,6 @@ impl Renderer {
                 .flat_map(|draws| (0..2).map(move |i| (draws, i)))
         };
         let likely = warmup.likely_variants();
-        variants.extend(
-            (warmup
-                .pipelines_of(likely.clone(), prepass, false)
-                .into_iter())
-            .map(family),
-        );
         variants.push(tonemap(false));
         // Temporal anti-aliasing's resolve, and its sharpening where the viewport sharpens
         // (#356, #371).
