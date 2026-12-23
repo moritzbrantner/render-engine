@@ -17,10 +17,9 @@
 use super::{
     DEPTH_FORMAT, HDR_FORMAT, Renderer,
     gpu::FrameUniform,
-    pipelines::{lit_pipelines, lit_source},
+    pipelines::{LitPipelines, lit_pipelines, lit_source},
     retained::RetainedInstances,
     viewport::Draw,
-    warm_up::LazyPipelines,
     water_occlusion::Occlusion,
 };
 use crate::{
@@ -37,7 +36,7 @@ pub const MAX_PLANES: u32 = 4;
 /// The lit pipelines of the mirrored views: `lit.wgsl` with its clip hook, single-sampled, the
 /// reference light loop (their views have no clusters of their own).
 pub(super) struct ReflectionPipelines {
-    pub(super) lit: LazyPipelines,
+    pub(super) lit: LitPipelines,
 }
 
 impl ReflectionPipelines {

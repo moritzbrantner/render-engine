@@ -362,6 +362,20 @@ export interface Translucency {
   forwardScatterExponent: number;
 }
 
+/**
+ * render-engine's `DepthBias` (#598): the depth moves by `constant` × the depth buffer's smallest
+ * step plus `slopeScale` × the triangle's steepest change of depth per pixel, positive nearer to
+ * the camera (three's `polygonOffset` with its signs turned). A step is relative in the engine's
+ * float depth; in this port's 24-bit depth it is about distance² / (near × 2²⁴).
+ */
+export interface DepthBias {
+  constant: number;
+  slopeScale: number;
+}
+
+/** For a surface lying on the one it is drawn over: roads, tracks, puddles, leaf drifts (render-engine `DepthBias::DECAL`). */
+export const DECAL_DEPTH_BIAS: Readonly<DepthBias> = Object.freeze({ constant: 32, slopeScale: 1 });
+
 export interface LitMaterialParameters {
   /** Linear RGB (glTF `baseColorFactor`). */
   baseColor?: Readonly<Vec3>;
@@ -435,6 +449,12 @@ export interface LitMaterialParameters {
    * Bevy's 0.05; 1 casts none). The main pass blends whatever the alpha.
    */
   blendShadowAlphaCutoff?: number;
+  /**
+   * Draws the surface over others it lies on without z-fighting (render-engine `depth_bias`,
+   * #598): `DECAL_DEPTH_BIAS` for a decal coplanar with the ground. Shadows and the order blended
+   * draws are sorted in stay the mesh's. None by default.
+   */
+  depthBias?: DepthBias | null;
   /** Draws back faces too, with the normal flipped (glTF `doubleSided`). */
   doubleSided?: boolean;
   /**
@@ -1517,6 +1537,7 @@ export class LitMaterial extends ShaderMaterial {
     alphaMode = 'opaque',
     alphaCutoff = 0.5,
     blendShadowAlphaCutoff = 0.05,
+    depthBias = null,
     doubleSided = false,
     backFaceNormals = 'flip',
     unlit = false,
@@ -1547,6 +1568,8 @@ export class LitMaterial extends ShaderMaterial {
     if (!ALPHA_MODES.includes(alphaMode)) throw new Error(`unknown alphaMode ${alphaMode}`);
     if (!BACK_FACE_NORMALS.includes(backFaceNormals)) throw new Error(`unknown backFaceNormals ${backFaceNormals}`);
     if (!NORMAL_MAP_SPACES.includes(normalMapSpace)) throw new Error(`unknown normalMapSpace ${normalMapSpace}`);
+    const { constant, slopeScale } = depthBias ?? { constant: 0, slopeScale: 0 };
+    if (!Number.isInteger(constant) || !Number.isFinite(slopeScale)) throw new Error(`depthBias needs an integer constant and a finite slopeScale, not ${constant} and ${slopeScale}`);
     const channels: Record<LitTextureName, UvChannel> = {
       baseColorTexture: baseColorChannel,
       emissiveTexture: emissiveChannel,
@@ -1724,6 +1747,10 @@ export class LitMaterial extends ShaderMaterial {
       // for both faces (Bevy's Transparent3d).
       transparent: alphaMode === 'blend',
       depthWrite: alphaMode !== 'blend',
+      // three's offset is positive away from the camera; it turns it itself for a reversed buffer.
+      polygonOffset: constant !== 0 || slopeScale !== 0,
+      polygonOffsetFactor: -slopeScale,
+      polygonOffsetUnits: -constant,
       // Alpha-to-coverage (#276): the multisampled main pass covers by the sharpened alpha.
       alphaToCoverage: alphaMode === 'alphaToCoverage',
       forceSinglePass: true,

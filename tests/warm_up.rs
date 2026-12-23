@@ -190,7 +190,7 @@ fn declared_materials_compile_before_their_first_draw() {
             masked: true,
             double_sided: true,
             blended: true,
-            named: warmup.named,
+            named: warmup.named.clone(),
             ..Warmup::default()
         },
         "surface features add no variant; alpha modes and faces do"
@@ -549,7 +549,7 @@ fn warm_up_of_the_world_covers_its_draws() {
             particles: ParticleWarmup::default().with(&emitter()),
             wind: true,
             alpha_to_coverage: true,
-            named: of.named,
+            named: of.named.clone(),
             ..Warmup::default()
         }
     );

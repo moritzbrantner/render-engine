@@ -97,6 +97,11 @@ pub(crate) fn lit(m: &StandardMaterial, ids: &dyn Fn(TextureId) -> u32) -> J {
             _ => 0.5,
         },
         "blendShadowAlphaCutoff" => m.blend_shadow_alpha_cutoff,
+        "depthBias" => obj! {
+            // Exact up to 2^24 steps.
+            "constant" => m.depth_bias.constant as f32,
+            "slopeScale" => m.depth_bias.slope_scale,
+        },
         "doubleSided" => m.double_sided,
         "backFaceNormals" => match m.back_face_normals {
             BackFaceNormals::Flip => "flip",

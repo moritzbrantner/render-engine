@@ -12,8 +12,9 @@
 use super::{
     HDR_FORMAT, MainTargets, ParticleWarmup, Renderer, Viewport,
     pipelines::{
-        DEPTH_PHASES, DrawVariant, FACE_VARIANTS, LIT_LEN, LitKind, MaterialVariant, face_variant,
-        lit_pipeline_parts, lit_with_everything, lit_without_its_feature, tonemap_index,
+        BiasKey, DEPTH_PHASES, DrawVariant, FACE_VARIANTS, LIT_LEN, LitKind, MaterialVariant,
+        face_variant, lit_pipeline_parts, lit_with_everything, lit_without_its_feature,
+        tonemap_index,
     },
     viewport::Phase,
 };
@@ -25,7 +26,7 @@ use std::sync::{Arc, OnceLock};
 /// The pipeline variants [`Renderer::warm_up`] compiles before their first draw. Rigid,
 /// single-sided, opaque draws, the sun's shadows and the viewport's tone mapping are always
 /// included; each flag adds the variants of one kind of draw, crossed with the others.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Warmup {
     /// Skinned meshes (`MeshData::joints`).
     pub skinned: bool,
@@ -74,47 +75,33 @@ pub struct Warmup {
     pub depth_offset: bool,
     /// The materials [`Warmup::material`] and [`Warmup::of`] were given. Their own draws compile
     /// first, with only the features they use; the variants the flags cross into besides compile
-    /// with every feature, so they draw whatever material turns up.
+    /// with every feature, so they draw whatever material turns up. Only these name depth biases
+    /// (`StandardMaterial::depth_bias`, #598): a biased material nobody named compiles on its
+    /// first draw.
     pub named: NamedMaterials,
 }
 
-/// Which kinds of material a [`Warmup`] was given one of ([`Warmup::named`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NamedMaterials([u64; LitKind::ALL.len()]);
-
-/// The phases a material's own draws can have.
-const MATERIAL_PHASES: [Phase; 3] = [Phase::Opaque, Phase::Mask, Phase::Blend];
+/// Which kinds of material a [`Warmup`] was given one of ([`Warmup::named`]): each once, in the
+/// same order whatever order they were given in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NamedMaterials(Vec<MaterialVariant>);
 
 impl NamedMaterials {
     /// None.
-    pub const NONE: Self = Self([0; LitKind::ALL.len()]);
+    pub const NONE: Self = Self(Vec::new());
 
     fn insert(&mut self, m: MaterialVariant) {
-        let phase = MATERIAL_PHASES.iter().position(|p| *p == m.phase);
-        let flags = [m.coverage, m.depth_offset, m.wind, m.double_sided];
-        let flags = (flags.iter().rev()).fold(0, |bits, &flag| bits << 1 | usize::from(flag));
-        self.0[m.kind as usize] |=
-            1 << (flags * MATERIAL_PHASES.len() + phase.expect("a material's phase"));
+        let key = |m: &MaterialVariant| {
+            let flags = [m.double_sided, m.wind, m.depth_offset, m.coverage];
+            (m.kind as usize, flags, m.phase, m.bias)
+        };
+        if let Err(at) = self.0.binary_search_by_key(&key(&m), key) {
+            self.0.insert(at, m);
+        }
     }
 
-    fn iter(self) -> impl Iterator<Item = MaterialVariant> {
-        let shapes = MATERIAL_PHASES.len() << 4;
-        let named = LitKind::ALL.into_iter().flat_map(move |kind| {
-            (0..shapes)
-                .filter(move |k| self.0[kind as usize] >> k & 1 != 0)
-                .map(move |k| (kind, k))
-        });
-        named.map(|(kind, k)| {
-            let flag = |bit: usize| (k / MATERIAL_PHASES.len()) >> bit & 1 != 0;
-            MaterialVariant {
-                phase: MATERIAL_PHASES[k % MATERIAL_PHASES.len()],
-                coverage: flag(0),
-                depth_offset: flag(1),
-                wind: flag(2),
-                double_sided: flag(3),
-                kind,
-            }
-        })
+    fn iter(&self) -> impl Iterator<Item = MaterialVariant> {
+        self.0.iter().copied()
     }
 }
 
@@ -166,13 +153,13 @@ impl Warmup {
             warmup.particles = warmup.particles.with(&emitter.desc);
         }
         for gpu in world.materials() {
-            // A water material's wind moves nothing (its shadows are the water's).
-            let (wind, named) = (warmup.wind, warmup.named);
-            warmup = warmup.material(&gpu.material);
+            // A water material draws, and casts, with the water's own pipelines.
             if gpu.water {
                 warmup.water = true;
-                warmup.wind = wind;
-                warmup.named = named;
+                warmup.blended = true;
+                warmup.double_sided |= gpu.material.double_sided;
+            } else {
+                warmup = warmup.material(&gpu.material);
             }
         }
         warmup
@@ -260,6 +247,7 @@ impl Warmup {
                     wind,
                     double_sided: false,
                     kind: LitKind::Everything,
+                    bias: BiasKey::NONE,
                 };
                 list.push(opaque);
                 let mask = MaterialVariant {
@@ -295,7 +283,17 @@ impl Warmup {
     /// about half the time: they stand in for whatever material turns up while its own compile
     /// ([`Lazy::ready`]).
     pub(super) fn draw_variants(&self, asynchronous: bool) -> Vec<DrawVariant> {
-        let materials = self.material_variants();
+        let mut materials = self.material_variants();
+        // Only a named material has a depth bias (#598), whose own draws are the likely ones: what
+        // is left is an opaque one's fading instances.
+        if self.masked {
+            let biased = |m: &MaterialVariant| m.phase == Phase::Opaque && m.bias != BiasKey::NONE;
+            materials.extend(self.named.iter().filter(biased).map(|m| MaterialVariant {
+                phase: Phase::Mask,
+                kind: LitKind::Everything,
+                ..m
+            }));
+        }
         let mut list = self.likely_variants();
         let everything = |v: DrawVariant| DrawVariant {
             kind: LitKind::Everything,
@@ -309,6 +307,7 @@ impl Warmup {
                 && self.named.iter().any(|m| {
                     m.phase == Phase::Opaque
                         && m.depth_offset == v.depth_offset
+                        && m.bias == v.bias
                         && m.double_sided == (v.face & 2 != 0)
                 })
         };
@@ -320,6 +319,9 @@ impl Warmup {
         for vertex in self.kinds() {
             for face in self.faces() {
                 for &m in &materials {
+                    if m.bias != BiasKey::NONE && m.double_sided != (face & 2 != 0) {
+                        continue;
+                    }
                     let mut v = DrawVariant::new(vertex, face, m.phase, m);
                     if !seen.insert(v) {
                         continue;
@@ -380,7 +382,7 @@ impl Warmup {
         (variants.chunk_by(same_mesh))
             .flat_map(|variants| {
                 let mut list = self.pipelines_of(variants.to_vec(), prepass, false);
-                list.sort_by_key(|(pass, _)| *pass != DrawPass::Main);
+                list.sort_by_key(|(pass, _)| !matches!(pass, DrawPass::Main(_)));
                 list
             })
             .collect()
@@ -407,7 +409,7 @@ impl Warmup {
     ) -> Vec<(DrawPass, usize)> {
         let mut list = Vec::new();
         for v in variants {
-            list.extend(v.main().map(|i| (DrawPass::Main, i)));
+            list.extend(v.main().map(|i| (DrawPass::Main(v.bias), i)));
             for local in [false, self.local_shadows] {
                 list.push((DrawPass::Shadow, v.shadow(local)));
             }
@@ -416,7 +418,7 @@ impl Warmup {
                     list.push((DrawPass::Prepass, v.prepass()));
                 }
                 if reflections {
-                    list.push((DrawPass::Reflection, v.reflected()));
+                    list.push((DrawPass::Reflection(v.bias), v.reflected()));
                 }
             }
         }
@@ -424,15 +426,16 @@ impl Warmup {
     }
 }
 
-/// The passes that draw the scene's meshes, each with its own family of draw pipelines.
+/// The passes that draw the scene's meshes, each with its own family of draw pipelines, the lit
+/// ones with one per depth bias (#598).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum DrawPass {
-    Main,
+    Main(BiasKey),
     Shadow,
     /// The ambient occlusion's depth and normal prepass (#232).
     Prepass,
     /// The water reflections' mirrored views (#228).
-    Reflection,
+    Reflection(BiasKey),
 }
 
 /// What a [`LazyPipelines`] family compiles, and over which layouts.
@@ -440,11 +443,12 @@ pub(super) enum Family {
     /// The main pass's draws, indexed by [`lit_pipeline_index`], with `samples` per pixel (the
     /// main pass's, `Viewport::set_msaa`; 1 for the water reflections, #228). With `motion`
     /// (temporal anti-aliasing, #356) the opaque part's draws also write their motion vector
-    /// into a second target.
+    /// into a second target. `bias` moves the depth they test and write (#598).
     Lit {
         layout: wgpu::PipelineLayout,
         samples: u32,
         motion: bool,
+        bias: BiasKey,
     },
     /// The water part's draws, indexed by face variant, with `samples` per pixel.
     Water {
@@ -832,6 +836,27 @@ impl LazyPipelines {
             family,
         })
     }
+
+    /// This lit family with depth `bias` instead of its own (#598), nothing compiled yet.
+    pub(super) fn with_depth_bias(&self, bias: BiasKey) -> Self {
+        let v = &self.variants;
+        let Family::Lit {
+            layout,
+            samples,
+            motion,
+            ..
+        } = &v.family
+        else {
+            unreachable!("only the lit families are biased");
+        };
+        let family = Family::Lit {
+            layout: layout.clone(),
+            samples: *samples,
+            motion: *motion,
+            bias,
+        };
+        Self::new(&v.device, v.cache.as_ref(), &v.shader, family)
+    }
 }
 
 impl Variants for FamilyPipelines {
@@ -870,6 +895,7 @@ impl Variants for FamilyPipelines {
                 layout,
                 samples,
                 motion,
+                bias,
             } => {
                 let (kind, vertex, face, slot) = lit_pipeline_parts(index);
                 // Alpha-to-coverage (#276) needs samples to cover; single-sampled passes cut out
@@ -908,14 +934,15 @@ impl Variants for FamilyPipelines {
                     },
                     primitive: primitive(face),
                     // Blended fragments test depth but do not write it (Bevy); masked ones
-                    // shaded over their depth prepass are where the depth kept is their own.
+                    // shaded over their depth prepass are where the depth kept is their own (the
+                    // same bias moves both).
                     depth_stencil: Some(if over_prepass {
                         wgpu::DepthStencilState {
                             depth_compare: Some(wgpu::CompareFunction::Equal),
-                            ..depth(false)
+                            ..bias.depth(false)
                         }
                     } else {
-                        depth(!blend)
+                        bias.depth(!blend)
                     }),
                     multisample: wgpu::MultisampleState {
                         count: *samples,
@@ -1246,10 +1273,10 @@ impl Renderer {
         (pass, index): (DrawPass, usize),
     ) -> (&'r LazyPipelines, usize) {
         let set = match pass {
-            DrawPass::Main => &self.main_set(viewport).lit,
+            DrawPass::Main(bias) => self.main_set(viewport).lit.family(bias),
             DrawPass::Shadow => &self.shadow_pipelines,
             DrawPass::Prepass => &self.ssao_pipelines().prepass(self).draws,
-            DrawPass::Reflection => &self.reflection_pipelines().lit,
+            DrawPass::Reflection(bias) => self.reflection_pipelines().lit.family(bias),
         };
         (set, index)
     }
@@ -1389,11 +1416,12 @@ impl Renderer {
         let clustered = self.clustered_pipelines.get().map(|c| &*c.main);
         for main in std::iter::once(&self.main).chain(clustered) {
             for set in main.sets() {
-                sets.extend([&set.lit, &set.water]);
+                sets.extend(set.lit.families());
+                sets.push(&set.water);
             }
         }
         if let Some(r) = self.reflection_pipelines.get() {
-            sets.push(&r.lit);
+            sets.extend(r.lit.families());
         }
         if let Some(s) = self.ssao_pipelines.get().and_then(|p| p.prepass.get()) {
             sets.push(&s.draws);
