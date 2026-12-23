@@ -1,0 +1,17 @@
+{
+ "schemaVersion": 1,
+ "profile": "gltf-resources-v1",
+ "assets": [
+  {
+   "key": "fixture.kit.figure",
+   "variant": "default",
+   "path": "scenes/fixture.kit.figure/default.gltf",
+   "attachments": [],
+   "resources": [
+    {
+     "path": "resources/figure.bin"
+    }
+   ]
+  }
+ ]
+}

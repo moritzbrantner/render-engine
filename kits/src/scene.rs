@@ -18,9 +18,14 @@
 //! - tangents from `TANGENT` where the file has them, else MikkTSpace for a tangent-space normal
 //!   map (a mesh MikkTSpace rejects draws without its normal map).
 //!
-//! Skins and morph targets are not read; points and lines are skipped.
+//! Skins are read (#667), each as a [`Skeleton`]: a primitive with `JOINTS_0` and `WEIGHTS_0`
+//! ([`MeshData::joints`]) on a node with a skin keeps its vertices as the file has them, for its
+//! joints to place; its node's own transform does not count (glTF's rule). A second set of
+//! influences (`JOINTS_1`) is refused.
+//!
+//! Morph targets are not read; points and lines are skipped.
 
-use crate::{Error, Files, files::resolve};
+use crate::{Error, Files, Skeleton, files::resolve, skeleton};
 use render_engine::{
     glam::{Mat3, Mat4, Vec2, Vec3, Vec4},
     impostor::{ImpostorLayout, OctahedralImpostor},
@@ -35,19 +40,35 @@ use std::borrow::Cow;
 #[derive(Clone, Debug, Default)]
 pub struct Scene {
     pub parts: Vec<Part>,
+    /// The skins its parts are posed with ([`Part::skin`]), each once.
+    pub skins: Vec<Skeleton>,
 }
 
 impl Scene {
-    /// The box round every part's positions, `None` without any.
+    /// The box round every part's positions, a skinned one's at rest; `None` without any.
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        let mut points = self.parts.iter().flat_map(|p| &p.mesh.positions).peekable();
+        let parts = self.parts.iter();
+        let mut points = parts.flat_map(|p| self.positions(p)).peekable();
         points.peek()?;
         Some(points.fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| {
             #[cfg(test)]
             crate::load::assembly_tests::BOUNDS_POSITIONS
                 .set(crate::load::assembly_tests::BOUNDS_POSITIONS.get() + 1);
-            (lo.min(*p), hi.max(*p))
+            (lo.min(p), hi.max(p))
         }))
+    }
+
+    /// A part's positions in the scene's frame, a skinned one's at rest.
+    pub(crate) fn positions<'a>(&self, part: &'a Part) -> impl Iterator<Item = Vec3> + use<'a> {
+        let mesh = &part.mesh;
+        let palette = part.skin.map(|skin| self.skins[skin].rest_palette());
+        mesh.positions.iter().enumerate().map(move |(i, &p)| {
+            let Some(palette) = &palette else { return p };
+            let influences = mesh.joints[i].into_iter().zip(mesh.weights[i].to_array());
+            influences
+                .map(|(joint, weight)| palette[usize::from(joint)].transform_point3(p) * weight)
+                .sum()
+        })
     }
 
     /// Triangles over every part.
@@ -66,6 +87,8 @@ impl Scene {
 pub struct Part {
     pub mesh: MeshData,
     pub material: KitMaterial,
+    /// The skin a skinned mesh's [`MeshData::joints`] index: one of [`Scene::skins`].
+    pub skin: Option<usize>,
 }
 
 /// A primitive's glTF material: the [`StandardMaterial`] its factors, alpha, sides, normal map
@@ -142,20 +165,39 @@ pub fn read(files: &(impl Files + ?Sized), path: &str) -> Result<Scene, Error> {
     // order is kept).
     let mut stack: Vec<(gltf::Node, Mat4)> = scene.nodes().map(|n| (n, Mat4::IDENTITY)).collect();
     let mut parts = Vec::new();
+    // The skins its meshes name, by the file's index.
+    let mut skins: Vec<(usize, Skeleton)> = Vec::new();
     while let Some((node, parent)) = stack.pop() {
         let local = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
         stack.extend(node.children().map(|c| (c, local)));
         let Some(mesh) = node.mesh() else { continue };
+        let skin = match node.skin() {
+            None => None,
+            Some(skin) => {
+                let file_index = skin.index();
+                let index = match skins.iter().position(|(i, _)| *i == file_index) {
+                    Some(index) => index,
+                    None => {
+                        let skeleton = skeleton::read(&skin, &gltf, &buffers)
+                            .map_err(|e| fail(format!("skin {file_index}: {e}")))?;
+                        skins.push((file_index, skeleton));
+                        skins.len() - 1
+                    }
+                };
+                Some((index, skins[index].1.joints().len()))
+            }
+        };
         for primitive in mesh.primitives() {
             if primitive.mode() != gltf::mesh::Mode::Triangles {
                 continue;
             }
-            if let Some(part) = read_primitive(&json, path, &buffers, &primitive, local)? {
+            if let Some(part) = read_primitive(&json, path, &buffers, &primitive, local, skin)? {
                 parts.push(part);
             }
         }
     }
-    Ok(Scene { parts })
+    let skins = skins.into_iter().map(|(_, skeleton)| skeleton).collect();
+    Ok(Scene { parts, skins })
 }
 
 /// Every material of the glTF at kit-relative `path`, in its order, without reading its
@@ -181,16 +223,26 @@ pub fn read_materials(
         .collect()
 }
 
+/// `placed` is its node's transform in the scene, `skin` the node's skin (one of [`Scene::skins`])
+/// and how many joints that has.
 fn read_primitive(
     json: &Json,
     path: &str,
     buffers: &[Cow<'_, [u8]>],
     primitive: &gltf::Primitive,
-    local: Mat4,
+    placed: Mat4,
+    skin: Option<(usize, usize)>,
 ) -> Result<Option<Part>, Error> {
     let reader = primitive.reader(|b| buffers.get(b.index()).map(AsRef::as_ref));
     let Some(positions) = reader.read_positions() else {
         return Ok(None);
+    };
+    // A primitive without joints is placed by its node, whatever skin the node names.
+    let skin = skin.filter(|_| primitive.get(&gltf::Semantic::Joints(0)).is_some());
+    let local = if skin.is_some() {
+        Mat4::IDENTITY
+    } else {
+        placed
     };
     let mut mesh = MeshData {
         positions: positions
@@ -226,6 +278,9 @@ fn read_primitive(
             })
             .collect();
     }
+    if let Some((_, joints)) = skin {
+        read_influences(&mut mesh, primitive, buffers, joints).map_err(|e| Error::new(path, e))?;
+    }
     if let Some(wind) = primitive.get(&gltf::Semantic::Extras("WIND".into())) {
         mesh.wind = read_unorm4("_WIND", wind, buffers).map_err(|e| Error::new(path, e))?;
     }
@@ -243,11 +298,12 @@ fn read_primitive(
     );
     let mut material = read_material(json, path, primitive.material().index())?;
     // An octahedral impostor (asset-tooling#1060): its card instead of the fallback quads.
-    if let Some(impostor) = impostor(&material.extras["octahedralImpostor"], local) {
+    if let Some(impostor) = impostor(&material.extras["octahedralImpostor"], placed) {
         material.material.impostor = Some(impostor);
         return Ok(Some(Part {
             mesh: impostor.card(),
             material,
+            skin: None,
         }));
     }
     if material.normal_map_texture.is_some()
@@ -259,7 +315,44 @@ fn read_primitive(
         mesh.tangents.clear();
         material.normal_map_texture = None;
     }
-    Ok(Some(Part { mesh, material }))
+    Ok(Some(Part {
+        mesh,
+        material,
+        skin: skin.map(|(index, _)| index),
+    }))
+}
+
+/// `JOINTS_0` and `WEIGHTS_0` of a mesh skinned to `joints` joints.
+fn read_influences(
+    mesh: &mut MeshData,
+    primitive: &gltf::Primitive,
+    buffers: &[Cow<'_, [u8]>],
+    joints: usize,
+) -> Result<(), String> {
+    if primitive.get(&gltf::Semantic::Joints(1)).is_some() {
+        return Err("JOINTS_1: only four influences a vertex are read".into());
+    }
+    let reader = primitive.reader(|b| buffers.get(b.index()).map(AsRef::as_ref));
+    let vertices = mesh.positions.len();
+    if let Some(read) = reader.read_joints(0) {
+        mesh.joints = read.into_u16().collect();
+    }
+    if let Some(read) = reader.read_weights(0) {
+        mesh.weights = read.into_f32().map(Vec4::from).collect();
+    }
+    if mesh.joints.len() != vertices || mesh.weights.len() != vertices {
+        return Err(format!(
+            "{} JOINTS_0 and {} WEIGHTS_0 for {vertices} vertices",
+            mesh.joints.len(),
+            mesh.weights.len()
+        ));
+    }
+    match mesh.joints.iter().flatten().max() {
+        Some(&j) if usize::from(j) >= joints => {
+            Err(format!("JOINTS_0 names joint {j} of a skin of {joints}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// An `octahedral-impostor-v1` layout (a material's `extras.octahedralImpostor`, a descriptor

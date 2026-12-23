@@ -67,6 +67,70 @@ fn a_kit_loads_into_a_mirrored_world() {
     assert!(world.mirror_batches() > 0);
 }
 
+/// A rigged figure (#667) crosses with its joints, weights and palettes, and a pose of it is its
+/// palette alone.
+#[test]
+fn a_skinned_figure_loads_into_a_mirrored_world() {
+    let kit = Kit::open(Dir(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/skinned-kit"
+    )
+    .into()))
+    .expect("the skinned fixture kit");
+    let mut world = World::mirrored();
+    let model = Loader::default()
+        .model(&mut world, &kit, "fixture.kit.figure", "default")
+        .unwrap();
+    let own = model.add_skins(&mut world);
+    for instance in model
+        .instances(Mat4::IDENTITY)
+        .chain(model.skinned_instances(Mat4::IDENTITY, &own))
+    {
+        world.add_instance(instance);
+    }
+    // The commands, and each palette they carry.
+    let take = |world: &mut World| {
+        let changes = world.mirror_changes(&[]);
+        let commands: Vec<Value> = serde_json::from_str(&changes.commands).unwrap();
+        let data = changes.data.contiguous();
+        let palettes: Vec<Vec<f32>> = commands
+            .iter()
+            .filter(|c| c["op"] == "skin")
+            .map(|c| {
+                let [offset, count]: [usize; 2] =
+                    serde_json::from_value(c["joints"].clone()).unwrap();
+                let (floats, _) = data[offset..offset + count * 4].as_chunks::<4>();
+                floats.iter().map(|b| f32::from_le_bytes(*b)).collect()
+            })
+            .collect();
+        (commands, palettes)
+    };
+    let floats = |p: &[Mat4]| p.iter().flat_map(Mat4::to_cols_array).collect::<Vec<f32>>();
+    let (commands, palettes) = take(&mut world);
+    let skeleton = &model.skins[0].skeleton;
+    let rest = floats(&skeleton.rest_palette());
+    assert_eq!(palettes, [rest.clone(), rest]);
+    let skinned: Vec<_> = commands
+        .iter()
+        .filter(|c| c["op"] == "mesh" && !c["joints"].is_null() && !c["weights"].is_null())
+        .collect();
+    let batches: Vec<_> = commands
+        .iter()
+        .filter(|c| c["op"] == "batch" && c["skinned"] == true)
+        .collect();
+    assert_eq!((skinned.len(), batches.len()), (1, 1));
+    assert_eq!(batches[0]["mesh"], skinned[0]["id"]);
+
+    let mut pose = skeleton.rest_pose();
+    pose[skeleton.joint("hips").unwrap()].translation.y += 100.0;
+    let palette = skeleton.palette(&pose);
+    world.set_skin(own[0], &palette);
+    let (commands, palettes) = take(&mut world);
+    let ops: Vec<_> = commands.iter().map(|c| c["op"].as_str().unwrap()).collect();
+    assert_eq!(ops, ["skin", "count"]);
+    assert_eq!(palettes, [floats(&palette)]);
+}
+
 /// The fixture kits with every map a KTX2 file, or that map already transcoded.
 struct Maps {
     kit: Dir,

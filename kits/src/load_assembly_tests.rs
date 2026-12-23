@@ -28,6 +28,7 @@ fn model_assembly_work_follows_parts_and_placements() {
     for parts in [1, 8, 32] {
         let scene = Scene {
             parts: vec![template.clone(); parts],
+            skins: Vec::new(),
         };
         BOUNDS_POSITIONS.set(0);
         let model = loader.add_scene(&mut world, &kit, &scene).unwrap();

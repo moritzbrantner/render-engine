@@ -17,6 +17,7 @@
 //!   texture's `texCoord`, `extras.normalMapSpace: "object"`, `KHR_texture_basisu`,
 //!   `KHR_materials_emissive_strength`, `KHR_materials_unlit`, tangents from the file or
 //!   MikkTSpace.
+//! - [`skeleton`]: a glTF skin's joints as plain data, and the palette of a pose of them (#667).
 //! - [`texture`]: KTX2 transcoded to RGBA8 or BC7 with its own mips, PNG box-filtered into a mip
 //!   chain.
 //! - [`lod`]: the LOD chain (`lodChain`, else `lods`) with its tiers, switch distances, maximum
@@ -45,10 +46,12 @@ mod load;
 pub mod lod;
 pub mod presets;
 pub mod scene;
+pub mod skeleton;
 pub mod surface;
 pub mod texture;
 
 pub use error::Error;
 pub use files::{Dir, Files, FromFn};
 pub use kit::{Crown, Kit, Piece};
-pub use load::{Loader, LodModel, Model, ModelPart};
+pub use load::{Loader, LodModel, Model, ModelPart, ModelSkin};
+pub use skeleton::{Joint, Skeleton, Transform};
