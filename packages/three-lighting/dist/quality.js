@@ -3,8 +3,15 @@
 // particles, resolved against what the WebGL 2 context supports. The same three profiles, with the
 // same values, drive render-engine's wgpu renderer (`render_engine::quality`); both are checked
 // against `quality-profiles.json`. `high` is the default and changes nothing. Game LOD, vegetation
-// density, which effects are cosmetic and other content policy stay the game's. Imports nothing,
-// like `backend.js`, so a page can pick a profile before it loads a renderer.
+// density, which effects are cosmetic and other content policy stay the game's. Imports only
+// `backend.js`, which imports nothing, so a page can pick a profile before it loads a renderer.
+import { ambientOcclusionSupport, bloomSupport, underwaterSupport, waterReflectionSupport } from './backend.js';
+/**
+ * Features a page turns on itself, which no profile sets and WebGL 2, the reduced browser tier
+ * (docs/webgl2-fallback.md), does not draw (render-engine `OptionalFeature`), in the order
+ * `resolveQuality` lists the missing ones.
+ */
+export const OPTIONAL_FEATURES = Object.freeze(['bloom', 'ambientOcclusion', 'waterReflections', 'underwater', 'renderScale', 'overlay']);
 /** Per profile: the shadow options and budgets it sets (`quality-profiles.json`). */
 export const QUALITY_PROFILES = Object.freeze({
     low: Object.freeze({
@@ -83,6 +90,12 @@ export function webgl2Capabilities(gl) {
         maxAnisotropy: maxAnisotropy(gl),
         // The port draws no light shafts (render-engine#279): the height fog's glow stays analytic.
         lightShafts: false,
+        bloom: bloomSupport('webgl2').supported,
+        ambientOcclusion: ambientOcclusionSupport('webgl2').supported,
+        waterReflections: waterReflectionSupport('webgl2').supported,
+        underwater: underwaterSupport('webgl2').supported,
+        renderScale: false,
+        overlay: false,
     };
 }
 /** The context's `EXT_texture_filter_anisotropic` limit, within 1 to 16 (1 without it). */
@@ -99,8 +112,8 @@ function maxAnisotropy(gl) {
  * degradation is `{ kind: 'shadowMapSize', map: 'directional' | 'point', asked, got }`,
  * `{ kind: 'shadowedLights', light: 'point' | 'spot', asked, got }`, `{ kind: 'perFragmentLights' }`,
  * `{ kind: 'msaa', asked, got }`, `{ kind: 'noSky' }`, `{ kind: 'noLightShafts' }` (WebGL 2 draws no
- * light shafts) or `{ kind: 'anisotropy', asked, got }`. A
- * budget of `null` (no limit) meets the device's limit when applied, without a degradation.
+ * light shafts), `{ kind: 'anisotropy', asked, got }` or `{ kind: 'unsupported', feature }` (one of
+ * `OPTIONAL_FEATURES` the device does not draw, whether or not the page turns it on). A budget of `null` (no limit) meets the device's limit when applied, without a degradation.
  */
 export function resolveQuality(profile, capabilities) {
     const asked = QUALITY_PROFILES[profile];
@@ -142,6 +155,10 @@ export function resolveQuality(profile, capabilities) {
     if (settings.textureAnisotropy > capabilities.maxAnisotropy) {
         degradations.push({ kind: 'anisotropy', asked: settings.textureAnisotropy, got: capabilities.maxAnisotropy });
         settings.textureAnisotropy = capabilities.maxAnisotropy;
+    }
+    for (const feature of OPTIONAL_FEATURES) {
+        if (!capabilities[feature])
+            degradations.push({ kind: 'unsupported', feature });
     }
     return { profile, settings, degradations, capabilities: { ...capabilities } };
 }

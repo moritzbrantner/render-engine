@@ -52,7 +52,27 @@ export interface Capabilities {
     maxAnisotropy: number;
     /** Light shafts (render-engine#279): false on WebGL 2. */
     lightShafts: boolean;
+    /** HDR bloom (render-engine#233): false on WebGL 2 (`bloomSupport`). */
+    bloom: boolean;
+    /** Screen-space ambient occlusion (render-engine#232): false on WebGL 2 (`ambientOcclusionSupport`). */
+    ambientOcclusion: boolean;
+    /** Local reflections on water (render-engine#228): false on WebGL 2 (`waterReflectionSupport`). */
+    waterReflections: boolean;
+    /** The view from inside a water volume (render-engine#230): false on WebGL 2 (`underwaterSupport`). */
+    underwater: boolean;
+    /** Dynamic render resolution (render-engine#203): false on WebGL 2. */
+    renderScale: boolean;
+    /** The HUD overlay (render-engine#101): false on WebGL 2, where a page draws its HUD in CSS. */
+    overlay: boolean;
 }
+/**
+ * Features a page turns on itself, which no profile sets and WebGL 2, the reduced browser tier
+ * (docs/webgl2-fallback.md), does not draw (render-engine `OptionalFeature`), in the order
+ * `resolveQuality` lists the missing ones.
+ */
+export declare const OPTIONAL_FEATURES: readonly ["bloom", "ambientOcclusion", "waterReflections", "underwater", "renderScale", "overlay"];
+/** One of `OPTIONAL_FEATURES`. */
+export type OptionalFeature = (typeof OPTIONAL_FEATURES)[number];
 /** What had to give when a profile was resolved against a device. */
 export type Degradation = {
     kind: 'shadowMapSize';
@@ -78,6 +98,9 @@ export type Degradation = {
     kind: 'anisotropy';
     asked: number;
     got: number;
+} | {
+    kind: 'unsupported';
+    feature: OptionalFeature;
 };
 /** A profile resolved against a device (`resolveQuality`). */
 export interface ResolvedQuality {
@@ -125,8 +148,8 @@ export declare function webgl2Capabilities(gl: WebGL2RenderingContext): Capabili
  * degradation is `{ kind: 'shadowMapSize', map: 'directional' | 'point', asked, got }`,
  * `{ kind: 'shadowedLights', light: 'point' | 'spot', asked, got }`, `{ kind: 'perFragmentLights' }`,
  * `{ kind: 'msaa', asked, got }`, `{ kind: 'noSky' }`, `{ kind: 'noLightShafts' }` (WebGL 2 draws no
- * light shafts) or `{ kind: 'anisotropy', asked, got }`. A
- * budget of `null` (no limit) meets the device's limit when applied, without a degradation.
+ * light shafts), `{ kind: 'anisotropy', asked, got }` or `{ kind: 'unsupported', feature }` (one of
+ * `OPTIONAL_FEATURES` the device does not draw, whether or not the page turns it on). A budget of `null` (no limit) meets the device's limit when applied, without a degradation.
  */
 export declare function resolveQuality(profile: QualityProfile, capabilities: Capabilities): ResolvedQuality;
 /**
