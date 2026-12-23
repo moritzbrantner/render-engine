@@ -46,6 +46,7 @@ import {
   Matrix4,
   Mesh,
   ShaderMaterial,
+  Sphere,
   Vector3,
   Vector4,
   WebGLCoordinateSystem,
@@ -103,7 +104,7 @@ import {
 import type { PlacedPlants, PlantDraw, ScatterParams, ScatterSpeciesParams } from './scatter-place.js';
 import { litLighting, litMaterialUniforms, litPrelude, NO_LOCAL_LIGHTS } from './shaders.js';
 import { windGustShader } from './wind.js';
-import { GrassTrample, MAX_TRAMPLE_RECOVERY, noTrampleMap, TRAMPLE_AGE_STEP, trampleContacts, trampleWindow } from './grass-trample.js';
+import { GrassTrample, MAX_TRAMPLE_RECOVERY, noTrampleMap, TRAMPLE_AGE_STEP, trampleContacts, TrampleStamp, trampleWindow } from './grass-trample.js';
 import type { GrassInteractor } from './grass-trample.js';
 
 export {
@@ -118,7 +119,7 @@ export {
 export type { GrassBlade, GrassSpeciesParams, GrassTile, GrassViewParams } from './grass-place.js';
 export { MAX_SCATTER_LEVELS, MAX_SCATTER_PARTS, MAX_SCATTER_SPECIES, placeScatter, SCATTER_CHANNELS, ScatterSpecies } from './scatter-place.js';
 export type { ScatterLevelLike, ScatterPlant, ScatterSpeciesParams } from './scatter-place.js';
-export { GrassTrample, MAX_GRASS_INTERACTORS, TRAMPLE_AGE_STEP, TRAMPLE_REST_AGE, TRAMPLE_REST_CRUSH, trampleContacts, trampleWindow } from './grass-trample.js';
+export { GrassTrample, MAX_GRASS_INTERACTORS, TRAMPLE_AGE_STEP, TRAMPLE_REST_AGE, TRAMPLE_REST_CRUSH, trampleContacts, TrampleStamp, trampleWindow } from './grass-trample.js';
 export type { GrassInteractor, TrampleWindow } from './grass-trample.js';
 
 /** What a `GrassField.update` did. */
@@ -782,6 +783,19 @@ const NEAR_INDICES = (NEAR_VERTICES - 2) * 3;
 const FAR_INDICES = (FAR_VERTICES - 2) * 3;
 const BLADE_POSITIONS = new Float32Array(Array.from({ length: NEAR_VERTICES }, (_, i) => [i, 0, 0]).flat());
 
+// A page's geometry with one blade of zeros, for `GrassField.warmUps`: compiled with, never uploaded.
+const WARM_BLADE = (() => {
+  const g = new InstancedBufferGeometry();
+  g.setIndex(new BufferAttribute(BLADE_INDICES, 1));
+  g.setAttribute('position', new BufferAttribute(BLADE_POSITIONS, 3));
+  g.setAttribute('grassRoot', new InstancedBufferAttribute(new Float32Array(4), 4));
+  g.setAttribute('grassData', new InstancedBufferAttribute(new Uint32Array(4), 4));
+  g.setAttribute('grassWind', new InstancedBufferAttribute(new Uint32Array(1), 1));
+  g.instanceCount = 1;
+  g.boundingSphere = new Sphere(new Vector3(), 1);
+  return g;
+})();
+
 // `trampled`: the trample variant (#590, GRASS_TRAMPLE), drawn while the field reads a trample map.
 function grassMaterial(segments: number, uniforms: { [uniform: string]: IUniform }, trampled = false): ShaderMaterial {
   const m: GrassMaterial = new ShaderMaterial({
@@ -1042,9 +1056,11 @@ export class GrassField extends Group {
   // whether the context renders to half floats (checked with the first map).
   #interactors: GrassInteractor[] = [];
   #trample: GrassTrample | null = null;
+  #stamp = new TrampleStamp();
   #tallest = 0;
   #recovery = TRAMPLE_AGE_STEP;
   #trampleSupported: boolean | null = null;
+  #trampleWarned = false;
   #ground = new Float64Array(8);
   #rawSpecies: GrassSpeciesParams[];
   #tiles: Map<number, { t: ResolvedTile; squares: Square[]; plants: PlantSquare[] }>;
@@ -1526,13 +1542,13 @@ export class GrassField extends Group {
     const contacts = this.#interactors.length > 0 ? trampleContacts(this.#interactors, (x, z) => this.#groundAt(x, z), eye, w, this.#tallest) : [];
     if (this.#trample && (this.#trample.texels !== texels || this.#trample.extent !== extent)) off();
     if (!this.#trample && contacts.length === 0) return off();
-    if (this.#trampleSupported === null) {
-      this.#trampleSupported = renderer.extensions.has('EXT_color_buffer_float');
-      if (!this.#trampleSupported) console.warn('GrassField: grass does not react to interactors without EXT_color_buffer_float (half-float render targets)');
+    if (!this.#tramples(renderer)) {
+      if (!this.#trampleWarned) console.warn('GrassField: grass does not react to interactors without EXT_color_buffer_float (half-float render targets)');
+      this.#trampleWarned = true;
+      return off();
     }
-    if (!this.#trampleSupported) return off();
     if (!this.#trample) {
-      this.#trample = new GrassTrample(texels, extent);
+      this.#trample = new GrassTrample(texels, extent, this.#stamp);
       this.#useTrample();
     }
     const t = this.#trample;
@@ -1541,6 +1557,34 @@ export class GrassField extends Group {
     this.uniforms.grassTrampleMap.value = t.texture;
     window.set(w.originX * w.texel, w.originZ * w.texel, w.texel * w.texels, 1);
     return true;
+  }
+
+  /** Whether `renderer`'s context renders the half-float trample maps. */
+  #tramples(renderer: WebGLRenderer): boolean {
+    return (this.#trampleSupported ??= renderer.extensions.has('EXT_color_buffer_float'));
+  }
+
+  /**
+   * What the field draws with, to compile ahead of its first blade and of its first contact
+   * (#595): a mesh per blade program, as its pages draw them but holding no blade (compile them,
+   * never draw them), those without a trample map (near, far) and those with one, and the stamp
+   * that writes it. The last two are empty where the context has no half-float targets.
+   */
+  warmUps(renderer: WebGLRenderer): { plain: Mesh[]; trampled: Mesh[]; stamp: TrampleStamp | null } {
+    const meshes = (materials: ShaderMaterial[]) =>
+      materials.map((material) => {
+        const mesh = new Mesh(WARM_BLADE, material);
+        mesh.frustumCulled = false;
+        mesh.matrixAutoUpdate = false;
+        mesh.userData.notShadowCaster = true;
+        return mesh;
+      });
+    const tramples = this.#tramples(renderer);
+    return {
+      plain: meshes([this.nearMaterial, this.farMaterial]),
+      trampled: tramples ? meshes([this.nearTrampleMaterial, this.farTrampleMaterial]) : [],
+      stamp: tramples ? this.#stamp : null,
+    };
   }
 
   /** The material near or far blades draw with: the trample variant while a map is read (#590). */
@@ -2256,6 +2300,7 @@ export class GrassField extends Group {
     this.#plantGroup.clear();
     this.#trample?.dispose();
     this.#trample = null;
+    this.#stamp.dispose();
     this.nearMaterial.dispose();
     this.farMaterial.dispose();
     this.nearTrampleMaterial.dispose();

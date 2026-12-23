@@ -1796,9 +1796,14 @@ batches arrive in stalls (worldgen: 6.0 s for about 55 programs). Given the rend
   for its edits to go up; `mirror.compiled()` resolves when the programs compiling now have
   linked; `prepare` returns what it did (`MirrorPrepareWork`: batches shown, programs started,
   bytes uploaded, pending).
+- **Grass.** The field shows once its blades' programs have linked (#595); its squares fill in
+  meanwhile. The programs it draws with while something moves through it, and the trample map's
+  stamp, link ahead too, in `prepare` or with `warm`, and are kept while no trail is fresh: a
+  player's first step into the grass compiled three programs before, and each step after a trail
+  had faded one. A page with a `GrassField` of its own compiles what `GrassField.warmUps` returns.
 - **Not held.** Some edits to shown batches still draw from the next frame: a mesh set again,
-  `positionsNormals`, `writeTexture`, a changed texture anisotropy. The grass field's programs and
-  its scatter's programs and instances compile and upload on the frame that first draws them. The shadow views'
+  `positionsNormals`, `writeTexture`, a changed texture anisotropy. The grass field's scatter
+  compiles its programs and uploads its instances on the frame that first draws them. The shadow views'
   stand-ins upload their visible instances' matrices in the view that draws them (`Lighting`'s
   `ShadowCulling`). The `Lighting`'s own passes (sky, tone mapping, shadow targets) compile in the
   first `prepare` that holds a batch and link in the first render. Without `renderer` nothing is
