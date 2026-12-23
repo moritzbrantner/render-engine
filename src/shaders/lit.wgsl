@@ -1077,20 +1077,14 @@ fn spot_direction(light: Light) -> vec3<f32> {
     return spot_dir;
 }
 
-// Bevy `spot_light`: Filament's smooth cone falloff on the point light.
-fn spot_falloff(light: Light, P: vec3<f32>) -> f32 {
-    let light_to_frag = light.position_radius.xyz - P;
+// Bevy `spot_light`: the point light times Filament's smooth cone falloff.
+fn spot_light(light: Light, s: Surface) -> vec3<f32> {
+    let point = point_light(light, s);
+    let light_to_frag = light.position_radius.xyz - s.P;
     let cd = dot(-spot_direction(light), normalize(light_to_frag));
     let attenuation = saturate(cd * light.light_custom_data.z + light.light_custom_data.w);
-    return attenuation * attenuation;
+    return point * (attenuation * attenuation);
 }
-
-// The direct light, and the light a translucent material's diffuse transmission lobe receives
-// (#274; zero unless `transmission.enabled`).
-
-// Adds a point or `spot` light with its shadow to both lobes. Both kinds and both lobes take one
-// call of each term, so drivers compile the light and each shadow filter once per pipeline
-// (`renderer/lit_size.rs`).
 
 fn sample_cube_hardware(light_local: vec3<f32>, depth: f32, cube: u32) -> f32 {
     return textureSampleCompareLevel(point_shadow_maps, shadow_sampler, light_local, cube, depth);
@@ -1137,16 +1131,6 @@ fn search_cube_blockers(light_local: vec3<f32>, depth: f32, scale: f32, distance
     }
     return sum.x / sum.y;
 }
-
-// Bevy `spot_light`: the point light times Filament's smooth cone falloff.
-fn spot_light(light: Light, s: Surface) -> vec3<f32> {
-    let point = point_light(light, s);
-    let light_to_frag = light.position_radius.xyz - s.P;
-    let cd = dot(-spot_direction(light), normalize(light_to_frag));
-    let attenuation = saturate(cd * light.light_custom_data.z + light.light_custom_data.w);
-    return point * (attenuation * attenuation);
-}
-
 
 // Bevy `fetch_point_shadow`.
 fn fetch_point_shadow(light: Light, P: vec3<f32>, N: vec3<f32>, frag_coord_xy: vec2<f32>) -> f32 {
