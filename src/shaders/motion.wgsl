@@ -160,11 +160,11 @@ fn lit_motion_depth_offset_fs(in: VertexOut, @builtin(front_facing) is_front: bo
 @fragment
 fn lit_masked_depth_offset_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> MotionDepthOffsetOut {
     let p = parallax_march(in);
-    return MotionDepthOffsetOut(lit_masked_shaded(p.surface, is_front), shifted_motion(in, p.shift), offset_depth(in, p.shift));
+    return MotionDepthOffsetOut(shade_cut_out(masked_cut_out(p.surface), is_front), shifted_motion(in, p.shift), offset_depth(in, p.shift));
 }
 
 @fragment
 fn lit_coverage_depth_offset_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> MotionDepthOffsetOut {
     let p = parallax_march(in);
-    return MotionDepthOffsetOut(lit_coverage_shaded(p.surface, is_front), shifted_motion(in, p.shift), offset_depth(in, p.shift));
+    return MotionDepthOffsetOut(shade_cut_out(coverage_cut_out(p.surface), is_front), shifted_motion(in, p.shift), offset_depth(in, p.shift));
 }

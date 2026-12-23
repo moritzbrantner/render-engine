@@ -790,7 +790,11 @@ impl Variants for FamilyPipelines {
                     fragment: Some(wgpu::FragmentState {
                         module: shader,
                         entry_point: Some(fragment),
-                        compilation_options: Default::default(),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            // Only blended draws carry the light water scatters in before them.
+                            constants: if blend { &[("LIT_BLENDED", 1.0)] } else { &[] },
+                            ..Default::default()
+                        },
                         targets: &lit_targets(blend, prepass, *motion),
                     }),
                     multiview_mask: None,

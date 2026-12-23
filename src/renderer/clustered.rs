@@ -670,7 +670,7 @@ fn cone_hits_aabb(
 /// lookup also counts the shaded fragments and the lights they loop over (a read-write storage
 /// buffer; with `early_depth` (`SHADER_EARLY_DEPTH_TEST`) `lit_fs` forces its early depth test
 /// so opaque overdraw is the reference's).
-fn clustered_shader(diagnostic: bool, early_depth: bool) -> String {
+pub(super) fn clustered_shader(diagnostic: bool, early_depth: bool) -> String {
     let source = include_str!("../shaders/lit.wgsl");
     let begin = source
         .find("// local-light-loop-begin")

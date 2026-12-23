@@ -388,6 +388,10 @@ struct SkinnedVertexIn {
     @location(9) surface_mask_1: vec4<f32>,
 }
 
+// Whether the pipeline draws blended materials (a pipeline constant, `warm_up::Family::Lit`):
+// the light scattered in by the water in front of them (#230) is compiled into no other.
+override LIT_BLENDED: bool = false;
+
 // Whether the mesh has a second surface mask stream (#549; a pipeline constant per vertex kind,
 // `warm_up::lit_vertex_options`).
 override SURFACE_MASK_1: bool = false;
@@ -1247,6 +1251,13 @@ struct EnvironmentLight {
     specular: vec3<f32>,
 }
 
+// The view environment map's irradiance on a surface facing `N`.
+fn environment_irradiance(N: vec3<f32>) -> vec3<f32> {
+    // Cube maps are left-handed, so z is negated.
+    return textureSampleLevel(diffuse_environment_map, environment_map_sampler,
+        vec3(N.xy, -N.z), 0.0).rgb * frame.environment.x;
+}
+
 // Bevy `environment_map_light` for a view environment map (no light probes, no rotation).
 fn environment_map_light(
     N: vec3<f32>,
@@ -1262,11 +1273,7 @@ fn environment_map_light(
     let intensity = frame.environment.x;
     let R = reflect(-V, N);
     let radiance_level = perceptual_roughness * frame.environment.y;
-    // Cube maps are left-handed, so z is negated.
-    var irradiance_dir = N;
-    irradiance_dir.z = -irradiance_dir.z;
-    let irradiance = textureSampleLevel(
-        diffuse_environment_map, environment_map_sampler, irradiance_dir, 0.0).rgb * intensity;
+    let irradiance = environment_irradiance(N);
     var radiance_dir = radiance_sample_direction(N, R, roughness);
     radiance_dir.z = -radiance_dir.z;
     let radiance = textureSampleLevel(
@@ -1394,12 +1401,22 @@ fn ssao_multibounce(visibility: f32, base_color: vec3<f32>) -> vec3<f32> {
 }
 
 fn sample_material(in: VertexOut) -> MaterialSample {
+    var m: MaterialSample;
     if ((material.flags & MATERIAL_SAMPLING) != 0u) {
-        return sample_material_sampled(in);
-    }
-    if ((material.flags & MATERIAL_LAYERED) != 0u) {
+        m = sample_material_sampled(in);
+    } else if ((material.flags & MATERIAL_LAYERED) != 0u) {
         return sample_material_layered(in);
+    } else {
+        m = sample_material_plain(in);
     }
+    // One site for both, so drivers compile the wear once (`renderer/lit_size.rs`).
+    if ((material.flags & MATERIAL_WEAR) != 0u) {
+        apply_wear(&m, in);
+    }
+    return m;
+}
+
+fn sample_material_plain(in: VertexOut) -> MaterialSample {
     var m: MaterialSample;
     // Bevy: vertex colour, times the material colour, times the texture, each texture at its UV
     // set (#337).
@@ -1430,9 +1447,6 @@ fn sample_material(in: VertexOut) -> MaterialSample {
     if ((material.flags & MATERIAL_NORMAL_MAP) != 0u) {
         let uv = uv_of(MATERIAL_NORMAL_MAP, in.uv, in.uv1);
         m.Nt = textureSample(normal_map_texture, normal_map_sampler, uv).rgb * 2.0 - 1.0;
-    }
-    if ((material.flags & MATERIAL_WEAR) != 0u) {
-        apply_wear(&m, in);
     }
     m.translucency = material.translucency;
     return m;
@@ -1846,9 +1860,6 @@ fn sample_material_sampled(in: VertexOut) -> MaterialSample {
     }
     m.Nt = maps.Nt;
     m.Nw = maps.Nw;
-    if ((material.flags & MATERIAL_WEAR) != 0u) {
-        apply_wear(&m, in);
-    }
     m.translucency = material.translucency;
     return m;
 }
@@ -3149,15 +3160,26 @@ fn impostor_keeps(alpha: f32, position: vec2<f32>) -> bool {
 
 // The fragment the blended frames make, at the surface point they found: its world position and
 // normal (`VertexOut`), and the material sample `shade` lights.
-struct ImpostorFragment {
+// A cut-out draw's fragment that is kept, before its light: every masked entry point shades it
+// through `shade_cut_out`, one site for impostors and cards, so drivers compile the lighting once
+// per pipeline (`renderer/lit_size.rs`).
+struct CutOut {
     in: VertexOut,
     m: MaterialSample,
 }
 
-fn impostor_fragment(vertex: VertexOut, s: ImpostorSample) -> ImpostorFragment {
+fn shade_cut_out(c: CutOut, is_front: bool) -> vec4<f32> {
+    let in = c.in;
+    var m = c.m;
+    screen_space_occlusion(&m, in);
+    // water-reflection-clip (`renderer/reflection.rs` discards what is under a reflection's plane)
+    return shade(in, is_front, m);
+}
+
+fn impostor_fragment(vertex: VertexOut, s: ImpostorSample) -> CutOut {
     let a = max(s.color.a, 1e-6);
     let model = instances[vertex.instance].world_from_local;
-    var out: ImpostorFragment;
+    var out: CutOut;
     out.in = vertex;
     out.in.world = (model * vec4(s.point / a, 1.0)).xyz;
     var m: MaterialSample;
@@ -3185,8 +3207,8 @@ fn impostor_fragment(vertex: VertexOut, s: ImpostorSample) -> ImpostorFragment {
 }
 
 // An impostor in the main pass: cut out at the material's cutoff (`coverage` false) or by its
-// alpha-to-coverage, then shaded at its surface point.
-fn impostor_shade(vertex: VertexOut, coverage: bool) -> vec4<f32> {
+// alpha-to-coverage, to be shaded at its surface point.
+fn impostor_cut_out(vertex: VertexOut, coverage: bool) -> CutOut {
     let s = impostor_sample(vertex.instance, vertex.tangent.xyz, vec4(frame.eye.xyz, 1.0), true);
     var f = impostor_fragment(vertex, s);
     if (coverage) {
@@ -3213,9 +3235,7 @@ fn impostor_shade(vertex: VertexOut, coverage: bool) -> vec4<f32> {
         let at = in.world + L * (max(-behind, 0.0) + 0.02 * sphere.w);
         m.sun_shadow = vec2(sun_shadow(at, in.normal), 1.0);
     }
-    screen_space_occlusion(&m, in);
-    // water-reflection-clip (`renderer/reflection.rs` discards what is under a reflection's plane)
-    return shade(in, true, m);
+    return CutOut(in, m);
 }
 
 // Opaque and blended materials.
@@ -3251,19 +3271,23 @@ fn lit_shaded(in: VertexOut, is_front: bool) -> vec4<f32> {
 // the sharpened alpha, as Bevy's.
 @fragment
 fn lit_coverage_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
-        return impostor_shade(vertex, true);
+    let impostor = (material.flags & MATERIAL_IMPOSTOR) != 0u;
+    var kept: CutOut;
+    if (impostor) {
+        kept = impostor_cut_out(vertex, true);
+    } else {
+        kept = coverage_cut_out(parallaxed(vertex));
     }
-    return lit_coverage_shaded(parallaxed(vertex), is_front);
+    return shade_cut_out(kept, impostor || is_front);
 }
 
 @fragment
 fn lit_coverage_depth_offset_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> DepthOffsetOut {
     let p = parallax_march(vertex);
-    return DepthOffsetOut(lit_coverage_shaded(p.surface, is_front), offset_depth(vertex, p.shift));
+    return DepthOffsetOut(shade_cut_out(coverage_cut_out(p.surface), is_front), offset_depth(vertex, p.shift));
 }
 
-fn lit_coverage_shaded(in: VertexOut, is_front: bool) -> vec4<f32> {
+fn coverage_cut_out(in: VertexOut) -> CutOut {
     let fade = card_fade(in.world);
     var m = sample_material(in);
     m.base_color.a = coverage_alpha(m.base_color.a, fade);
@@ -3271,9 +3295,7 @@ fn lit_coverage_shaded(in: VertexOut, is_front: bool) -> vec4<f32> {
     if (m.base_color.a <= 0.0 || faded_out(in.instance, in.clip.xy)) {
         discard;
     }
-    screen_space_occlusion(&m, in);
-    // water-reflection-clip (`renderer/reflection.rs` discards what is under a reflection's plane)
-    return shade(in, is_front, m);
+    return CutOut(in, m);
 }
 
 // The alpha that sets an alpha-to-coverage fragment's coverage: sharpened around the cutoff by
@@ -3308,10 +3330,14 @@ fn prepass_alpha_cutoff() -> f32 {
 // Alpha-masked materials (Bevy `alpha_discard`).
 @fragment
 fn lit_masked_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
-        return impostor_shade(vertex, false);
+    let impostor = (material.flags & MATERIAL_IMPOSTOR) != 0u;
+    var kept: CutOut;
+    if (impostor) {
+        kept = impostor_cut_out(vertex, false);
+    } else {
+        kept = masked_cut_out(parallaxed(vertex));
     }
-    return lit_masked_shaded(parallaxed(vertex), is_front);
+    return shade_cut_out(kept, impostor || is_front);
 }
 
 // With a pixel depth offset (#382): cut out and shaded at once, writing their depth, in the
@@ -3320,10 +3346,10 @@ fn lit_masked_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @l
 @fragment
 fn lit_masked_depth_offset_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> DepthOffsetOut {
     let p = parallax_march(vertex);
-    return DepthOffsetOut(lit_masked_shaded(p.surface, is_front), offset_depth(vertex, p.shift));
+    return DepthOffsetOut(shade_cut_out(masked_cut_out(p.surface), is_front), offset_depth(vertex, p.shift));
 }
 
-fn lit_masked_shaded(in: VertexOut, is_front: bool) -> vec4<f32> {
+fn masked_cut_out(in: VertexOut) -> CutOut {
     let fade = card_fade(in.world);
     var m = sample_material(in);
     // An edge-on card erodes (#299).
@@ -3331,9 +3357,7 @@ fn lit_masked_shaded(in: VertexOut, is_front: bool) -> vec4<f32> {
         discard;
     }
     m.base_color.a = 1.0;
-    screen_space_occlusion(&m, in);
-    // water-reflection-clip (`renderer/reflection.rs` discards what is under a reflection's plane)
-    return shade(in, is_front, m);
+    return CutOut(in, m);
 }
 
 // ---------------------------------------------------------------- masked depth prepass (#327)
@@ -3631,11 +3655,15 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
         let emissive = m.emissive * m.base_color.a * mix(1.0, frame.flags.x, material.emissive.a);
         color = vec4(lit_radiance(in, world_normal, N, shaded) + emissive, m.base_color.a);
     }
+    // One fog for both ways through the air, so drivers compile it once (`renderer/lit_size.rs`).
+    var fog_distance = length(in.world - frame.eye.xyz);
     if (frame.water_min.w > 0.5) {
-        return water_volume_shade(in, color);
+        let seen = water_volume_shade(in, color);
+        color = seen.color;
+        fog_distance = max(fog_distance - seen.water_distance, 0.0);
     }
     if (fog_on()) {
-        return vec4(apply_fog(color.rgb, in.world), color.a);
+        return vec4(apply_fog_over(color.rgb, in.world, fog_distance), color.a);
     }
     return color;
 }
@@ -3647,30 +3675,32 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
 // surface (the underwater part did the same to the opaque scene behind it); opaque ones seen
 // from inside the water are left to the underwater part. Fog covers only the ray's way through
 // air, so nothing is fogged twice.
-fn water_volume_shade(in: VertexOut, color_in: vec4<f32>) -> vec4<f32> {
-    var color = color_in;
+fn water_volume_shade(in: VertexOut, color_in: vec4<f32>) -> WaterVolumeShade {
+    var out = WaterVolumeShade(color_in, 0.0);
     let origin = water_view_origin(in.world);
     let sight = water_sight(
         origin, in.world, frame.water_min.xyz, frame.water_max.xyz, frame.water_absorption.xyz);
-    var fog_distance = length(in.world - frame.eye.xyz);
-    if ((material.flags & MATERIAL_ALPHA_BLEND) != 0u) {
+    if (LIT_BLENDED && (material.flags & MATERIAL_ALPHA_BLEND) != 0u) {
         if (sight.length > 0.0) {
             let at = water_scatter_point(origin, in.world, sight);
-            color = vec4(
-                color.rgb * sight.transmittance
+            out.color = vec4(
+                color_in.rgb * sight.transmittance
                     + water_inscattering(at) * (1.0 - sight.transmittance),
-                color.a,
+                color_in.a,
             );
         }
-        color.a *= sight.crossing;
-        fog_distance -= sight.length;
+        out.color.a *= sight.crossing;
+        out.water_distance = sight.length;
     } else if (water_box_contains(origin, frame.water_min.xyz, frame.water_max.xyz)) {
-        fog_distance -= sight.length;
+        out.water_distance = sight.length;
     }
-    if (fog_on()) {
-        return vec4(apply_fog_over(color.rgb, in.world, max(fog_distance, 0.0)), color.a);
-    }
-    return color;
+    return out;
+}
+
+struct WaterVolumeShade {
+    color: vec4<f32>,
+    // The view ray's way through water (m), which the fog leaves out.
+    water_distance: f32,
 }
 
 // Where the view ray towards `world` starts (`water_ray_origin`).
@@ -3851,6 +3881,8 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
     }
     // local-light-loop-end
     // Directional lights in Bevy's order: unshadowed first, then by spawn order (sun, moon).
+    // Both lights and both lobes take one call of each term, so drivers compile the light and the
+    // cascades' filter once per pipeline (`renderer/lit_size.rs`).
     let has_moon = frame.moon_direction_to_light.w > 0.5;
     let moon_first = frame.atmosphere.w > 0.5;
     if (has_moon && moon_first) {
@@ -3938,12 +3970,14 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
                 * frame.ambient_color.rgb;
         }
         if (frame.environment.z > 0.5) {
-            let env = environment_map_light(-N, V, perceptual_roughness, roughness, vec3(1.0),
-                0.0, vec3(1.0), vec3(0.0), vec2(0.1));
+            // `environment_map_light`'s diffuse term for F0 1 and `F_ab` 0.1, without its
+            // specular lookup.
+            let back = compute_multiscatter(vec3(1.0), vec2(0.1), 1.0 - (0.1 + 0.1), 1.0);
+            let env_diffuse = back.FmsEms * environment_irradiance(-N);
             if (volume) {
-                transmitted += env.diffuse * transmission.surface.diffuse_color * interior;
+                transmitted += env_diffuse * transmission.surface.diffuse_color * interior;
             } else {
-                transmitted += env.diffuse * transmission.surface.diffuse_color;
+                transmitted += env_diffuse * transmission.surface.diffuse_color;
             }
         }
     }
@@ -4425,15 +4459,20 @@ fn apply_height_fog(
         } else if (near > 0.0) {
             marched = exp(-(height_layer_depth_from_eye(dir, near) + mist_grid_depth(tile, near)));
         }
-    } else if (near > 0.0) {
-        let near_depth = height_fog_depth_along(eye, dir, near);
-        depth = near_depth;
-        if (reach > near) {
-            depth += height_fog_depth_along(eye + dir * near, dir, reach - near);
-        }
-        marched = exp(-near_depth);
     } else {
-        depth = height_fog_depth_along(eye, dir, reach);
+        // The marched stretch first, then the rest, or the whole ray at once: one site, so
+        // drivers compile the mist volumes once.
+        depth = 0.0;
+        var begin = 0.0;
+        var end = select(reach, near, near > 0.0);
+        for (var i = 0u; i < 2u && begin < end; i++) {
+            depth += height_fog_depth_along(eye + dir * begin, dir, end - begin);
+            if (i == 0u && near > 0.0) {
+                marched = exp(-depth);
+            }
+            begin = end;
+            end = reach;
+        }
     }
     let transmittance = exp(-depth);
     var color = input * transmittance + frame.height_fog_color.rgb * (1.0 - transmittance);

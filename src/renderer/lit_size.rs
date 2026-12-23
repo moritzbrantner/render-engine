@@ -4,7 +4,7 @@
 //! times. Hex tiling per layer (#550) called the layer read, and with it the hex read's copies,
 //! from eight sites, and NVIDIA compiled each lit pipeline 40–50 % longer, whether or not a
 //! material used it. These tests count what the stages inline, as the driver would, and keep the
-//! layered blend's share of it small.
+//! layered blend's share of it small, and the lighting at one copy.
 
 use super::pipelines::lit_source;
 use naga::{Block, Function, Handle, Module, Statement};
@@ -107,9 +107,10 @@ fn layered_blend_reads_layers_from_one_site() {
 }
 
 /// The layered blend, hex tiling included, stays a small part of what each main-pass lit stage
-/// inlines: before #563 it was a third of `lit_fs` (11 056 of 32 177 expressions), now an eighth
-/// (2 987 of 24 108). The SSAO prepass's stage (#232) shades no light, so the blend is most of
-/// what it does; it is printed, not bounded.
+/// inlines: before #563 it was a third of `lit_fs` (11 056 of 32 177 expressions), after it an
+/// eighth, and a seventh since the lighting around it is compiled once (2 987 of 20 375). The
+/// SSAO prepass's stage (#232) shades no light, so the blend is most of what it does; it is
+/// printed, not bounded.
 #[test]
 fn layered_blend_is_a_small_part_of_each_lit_stage() {
     let module = lit_module();
@@ -132,5 +133,62 @@ fn layered_blend_is_a_small_part_of_each_lit_stage() {
             !bounded || share < 0.2,
             "{entry}: the layered blend is {share:.2} of what it inlines ({layered} of {total})"
         );
+    }
+}
+
+/// How often each function is inlined into `entry`: once per path of calls that reaches it.
+fn copies(module: &Module, entry: &str) -> HashMap<String, usize> {
+    fn walk(module: &Module, function: &Function, out: &mut HashMap<String, usize>) {
+        let mut sites = Vec::new();
+        calls(&function.body, &mut sites);
+        for site in sites {
+            let callee = &module.functions[site];
+            *out.entry(callee.name.clone().unwrap_or_default())
+                .or_default() += 1;
+            walk(module, callee, out);
+        }
+    }
+    let entry = module
+        .entry_points
+        .iter()
+        .find(|e| e.name == entry)
+        .unwrap_or_else(|| panic!("no entry point `{entry}`"));
+    let mut out = HashMap::new();
+    walk(module, &entry.function, &mut out);
+    out
+}
+
+/// A lit stage compiles the whole lighting, its fog, wear and impostors once. Masked stages held
+/// the lighting twice (impostors and cards) and every stage the fog twice (with and without a
+/// water volume), and NVIDIA took 5.1 s for a masked one instead of 2.2 s
+/// (`docs/consumer-integration.md`, "What a lit pipeline costs to compile"). The lights inside it
+/// keep a site per lobe on purpose: looped, they compile faster and draw 13 to 37 % slower.
+#[test]
+fn each_lit_stage_compiles_its_lighting_once() {
+    let clustered = super::clustered::clustered_shader(false, false);
+    for (path, lit) in [
+        ("per fragment", include_str!("../shaders/lit.wgsl")),
+        ("clustered", clustered.as_str()),
+    ] {
+        let source = super::taa::motion_source(&lit_source(lit));
+        let module = naga::front::wgsl::parse_str(&source).expect("the motion module parses");
+        for entry in ["lit_motion_fs", "lit_masked_fs", "lit_coverage_fs"] {
+            let copies = copies(&module, entry);
+            for (name, most) in [
+                ("shade", 1),
+                ("lit_radiance", 1),
+                ("water_volume_shade", 1),
+                ("apply_fog_over", 1),
+                ("height_fog_depth_along", 1),
+                ("apply_wear", 1),
+            ] {
+                let n = copies.get(name).copied().unwrap_or(0);
+                assert!(n > 0, "{path} {entry}: no `{name}`; rename it here too");
+                assert!(
+                    n <= most,
+                    "{path} {entry}: {n} copies of `{name}`, at most {most}"
+                );
+            }
+        }
     }
 }
