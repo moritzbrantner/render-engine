@@ -996,7 +996,8 @@ impl Renderer {
     /// background instead (natively on the workers, in the browser with
     /// `createRenderPipelineAsync`) and count as compiled here; [`Renderer::pipelines_compiling`]
     /// says how many are not ready yet (#322). The sky, the grass's placement, the underwater
-    /// part, light shafts and mist grid compile now as before.
+    /// part, light shafts and mist grid compile now as before, after the named materials'
+    /// variants are on their way.
     ///
     /// The variants are the viewport's: its multisampling and temporal anti-aliasing (#356) pick
     /// the main pass's targets, so set those before the warm-up (#371). A warm-up for 4× MSAA
