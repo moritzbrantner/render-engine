@@ -206,6 +206,46 @@ pipelines), but drew 13–37 % slower: the driver no longer folds each light's c
 `renderer::lit_size` counts the copies in each stage and fails when one of the shared ones comes
 back.
 
+**A material compiles only the optional features it uses.** A driver compiles every branch it is
+given, taken or not. So each lit pipeline is one of five kinds (`pipelines::LitKind`), switched by
+constants in `lit.wgsl`; compiled one at a time as above (medians of three, on a busier machine):
+
+| Kind | Materials | Opaque | Masked |
+| --- | --- | ---: | ---: |
+| Everything | wear, parallax, impostors, and mixtures of the kinds below | 4.0 s | 4.8 s |
+| Layered | `layered` | 2.3 s | 2.6 s |
+| Foliage | `translucency`, `foliage_volume`, `card_fade` | 2.1 s | 2.3 s |
+| Sampled | `sampling` | not timed | not timed |
+| Plain | none of these (detail normals, moss, wetness and the maps are in every kind) | 1.8 s | 1.9 s |
+
+- `Warmup::material` declares a material's kind with it. For a ground whose layer textures are
+  still loading use `Warmup::layered`.
+- A pipeline with every feature draws the same image, so it serves any material whose own is not
+  compiled. That is what a warm-up of flags alone compiles.
+- With background compiles, a surface whose own pipeline is not ready is drawn without its optional
+  feature by one that is, rather than left out: a ground shows its plain colours until its layers'
+  pipeline is ready. Impostors, wear and parallax have no such stand-in.
+- Read a feature through its function in `lit.wgsl` (`has_layers()`, not the flag);
+  `renderer::lit_size` fails otherwise.
+
+Frames are byte-identical and draw faster, since a fragment no longer runs past the branches it
+does not take: `translucency --time` (high) 0.74 → 0.69 ms with foliage and 0.68 → 0.60 ms
+without, `budget_frame` 0.92 → 0.83 ms, `shooter_frame --time` 0.241 → 0.208 and 0.314 → 0.270 ms
+(two alternated rounds each, within 0.01 ms). worldgen's first visit in Chromium, which also
+declares its ground with `Warmup::layered` (as under
+[What is created at startup](#what-is-created-at-startup), medians of nine alternated rounds):
+
+| | Before | A pipeline per kind |
+| --- | ---: | ---: |
+| Terrain first drawn | 9.8 s | 5.9 s |
+| Ground with its textures | 9.8 s | 6.9 s |
+| Grass first drawn | 11.4 s | 8.6 s |
+| Trees first drawn | 11.1 s | 8.9 s |
+| Longest frame | 2.7 s | 2.8 s |
+
+With warm shader caches (medians of fifteen) the terrain drew after 2.2 and 2.3 s and trees after
+3.9 and 4.3 s, within the runs' spread: more pipelines are read from the cache.
+
 #### What is created at startup
 
 A browser's GPU process takes modules (about 0.1 s for each copy of the lit shader) and synchronous
@@ -231,9 +271,10 @@ alternated rounds at a machine load of 30–50, so everything is slower than on 
 
 ### Materials declared ahead and background compiles (#322, #335)
 
-A material's surface features (detail normals, moss, wetness, wear, non-repetitive sampling,
-specular anti-aliasing, card fade) are branches of the lit shader on its uniforms, not pipeline
-variants; its alpha mode, double-sidedness and wind are. A game that adds materials later (a kit
+A material's alpha mode, double-sidedness, wind and [kind](#what-a-lit-pipeline-costs-to-compile)
+(layered, foliage, sampled without repetition, none or several of these) pick its pipelines. Its
+other surface features (detail normals, moss, wetness, specular anti-aliasing, baked occlusion) are
+branches of the lit shader on its uniforms. A game that adds materials later (a kit
 still loading, detail maps arriving mid-flight) declares them so the warm-up compiles their
 variants before they first draw:
 
@@ -248,7 +289,7 @@ cache, and in the browser the whole page, since wgpu creates pipelines with WebG
 anything queued after it). `Renderer::set_async_pipelines(true)` compiles the main-pass, water,
 shadow, prepass, reflection, tone-mapping, particle and grass-blade variants and temporal
 anti-aliasing's resolve (#371) in the background instead: a draw whose pipeline is not ready is
-left out until it is (a frame whose resolve is not ready is the main pass's, unresolved) (`EncodeWork::compiling` counts those
+left out, or drawn without its optional feature, until it is (a frame whose resolve is not ready is the main pass's, unresolved) (`EncodeWork::compiling` counts those
 draws), and `warm_up` starts its variants compiling and returns. `Renderer::pipelines_compiling()`
 counts those not ready, so a loading screen can wait for 0 (in the browser, yielding to it
 between checks). Once ready, the pipeline is the same one, and so are the frames.
@@ -265,7 +306,8 @@ between checks). Once ready, the pipeline is the same one, and so are the frames
 
 **The order they compile in** matters, since the flags of a `Warmup` are crossed: worldgen's name
 48 background variants, and its first five seconds draw with 10. `warm_up` therefore starts with
-what the declared materials themselves draw with (`Warmup::named`), then tone mapping, temporal
+what the declared materials themselves draw with (`Warmup::named`: one opaque and one cut-out
+surface first, then the others, their shadows last), then tone mapping, temporal
 anti-aliasing and the grass, the water and its reflections, and last the rest of the cross
 product. In the browser a variant that a frame leaves a draw out for goes before all of them.
 So declare materials rather than set `masked` or `double_sided` by hand where you can. worldgen

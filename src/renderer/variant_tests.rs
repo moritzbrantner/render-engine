@@ -3,7 +3,10 @@
 //! pipelines the draws use. CPU only: indices, no pipelines compiled.
 
 use super::{
-    pipelines::{DrawVariant, LIT_SLOTS, MaterialVariant, face_variant, shadow_pipeline_index},
+    pipelines::{
+        DrawVariant, LIT_LEN, LIT_SLOTS, LitKind, MaterialVariant, face_variant,
+        lit_pipeline_parts, lit_with_everything, lit_without_its_feature, shadow_pipeline_index,
+    },
     ssao::prepass_index,
     viewport::Phase,
     warm_up::{DrawPass, Warmup},
@@ -238,6 +241,7 @@ fn draw_variant_picks_each_pass_pipeline() {
             depth_offset,
             wind,
             double_sided: false,
+            kind: LitKind::Everything,
         };
         DrawVariant::new(VertexKind::Plain, 0, phase, material)
     };
@@ -301,14 +305,20 @@ fn warm_up_of_a_material_covers_its_draws() {
                 ..Warmup::default()
             }
             .material_variant(variant);
-            let named: HashSet<_> = warmup.draw_pipelines(true, true).into_iter().collect();
+            let named: HashSet<_> = warmup
+                .draw_pipelines(true, true, false)
+                .into_iter()
+                .collect();
             for vertex in [VertexKind::Plain, VertexKind::Skinned] {
                 let warmup = Warmup {
                     skinned: vertex.skinned(),
                     ..warmup
                 };
                 let named: HashSet<_> = if vertex.skinned() {
-                    warmup.draw_pipelines(true, true).into_iter().collect()
+                    warmup
+                        .draw_pipelines(true, true, false)
+                        .into_iter()
+                        .collect()
                 } else {
                     named.clone()
                 };
@@ -316,7 +326,16 @@ fn warm_up_of_a_material_covers_its_draws() {
                 let face = face_variant(mirrored, material.double_sided);
                 let draw = DrawVariant::new(vertex, face, phase, variant);
                 let row = format!("{name}: mirrored {mirrored}, fades {fades}, {vertex:?}");
-                assert!(warmup.draw_variants().contains(&draw), "{row}");
+                // A fading opaque instance draws with the masked variant of every feature.
+                let everything = DrawVariant {
+                    kind: LitKind::Everything,
+                    ..draw
+                };
+                let variants = warmup.draw_variants(false);
+                assert!(
+                    variants.contains(&draw) || variants.contains(&everything),
+                    "{row}"
+                );
                 let mut used: Vec<_> = draw.main().map(|i| (DrawPass::Main, i)).collect();
                 for local in [false, true] {
                     used.push((DrawPass::Shadow, draw.shadow(local)));
@@ -325,8 +344,14 @@ fn warm_up_of_a_material_covers_its_draws() {
                     used.push((DrawPass::Prepass, draw.prepass()));
                     used.push((DrawPass::Reflection, draw.reflected()));
                 }
-                for pipeline in used {
-                    assert!(named.contains(&pipeline), "{row}: {pipeline:?}");
+                for (pass, index) in used {
+                    let lit = matches!(pass, DrawPass::Main | DrawPass::Reflection);
+                    let same = lit.then(|| lit_with_everything(index)).flatten();
+                    assert!(
+                        named.contains(&(pass, index))
+                            || same.is_some_and(|i| named.contains(&(pass, i))),
+                        "{row}: {pass:?} {index}"
+                    );
                 }
             }
         }
@@ -340,7 +365,7 @@ fn warm_up_of_a_material_covers_its_draws() {
 fn warm_up_of_everything_keeps_its_pipeline_count() {
     let count = |prepass, reflections| {
         Warmup::ALL
-            .draw_pipelines(prepass, reflections)
+            .draw_pipelines(prepass, reflections, false)
             .into_iter()
             .collect::<HashSet<_>>()
             .len()
@@ -375,7 +400,7 @@ fn a_warm_up_knows_its_materials_own_draws() {
         own.insert(draw);
         let likely: HashSet<_> = warmup.likely_variants().into_iter().collect();
         assert_eq!(likely, own, "{name}");
-        let all: HashSet<_> = warmup.draw_variants().into_iter().collect();
+        let all: HashSet<_> = warmup.draw_variants(false).into_iter().collect();
         assert!(likely.is_subset(&all), "{name}");
     }
 }
@@ -418,9 +443,123 @@ fn a_warm_up_compiles_the_declared_materials_first() {
         .collect();
     let last = own.iter().map(|&(p, i)| place(p, i).expect("warmed up"));
     assert_eq!(last.max(), Some(own.len() - 1), "nothing goes between them");
-    let all: HashSet<_> = warmup.draw_pipelines(false, false).into_iter().collect();
+    let all: HashSet<_> = warmup
+        .draw_pipelines(false, false, false)
+        .into_iter()
+        .collect();
     assert!(all.len() >= 2 * own.len(), "{} of {}", own.len(), all.len());
     for (pass, index) in all {
         assert!(place(pass, index).is_some(), "every variant still compiles");
     }
+}
+
+/// A material is drawn with the pipelines of the optional features it uses, and with every
+/// feature when it mixes them or uses a rarer one.
+#[test]
+fn a_material_is_drawn_with_the_features_it_uses() {
+    use crate::material::{CardFade, Moss, Translucency, Wetness};
+    let plain = StandardMaterial {
+        moss: Some(Moss::FOREST),
+        wetness: Some(Wetness::SOAKED),
+        wind: Some(FoliageWind::tree(4.0)),
+        ..Default::default()
+    };
+    let leaves = StandardMaterial {
+        translucency: Some(Translucency::FOLIAGE),
+        ..plain
+    };
+    let fading = StandardMaterial {
+        card_fade: Some(CardFade::FOLIAGE),
+        ..plain
+    };
+    let with = |feature| FeatureSet::EMPTY.with(feature, true);
+    let kinds = [
+        (&plain, FeatureSet::EMPTY, LitKind::Plain),
+        (&leaves, FeatureSet::EMPTY, LitKind::Foliage),
+        (&fading, FeatureSet::EMPTY, LitKind::Foliage),
+        (&plain, with(Feature::FoliageVolume), LitKind::Foliage),
+        (&plain, with(Feature::Layered), LitKind::Layered),
+        (&plain, with(Feature::Sampling), LitKind::Sampled),
+        (&leaves, with(Feature::Layered), LitKind::Everything),
+        (&leaves, with(Feature::Sampling), LitKind::Everything),
+        (&plain, with(Feature::Wear), LitKind::Everything),
+        (&plain, with(Feature::Parallax), LitKind::Everything),
+        (&plain, with(Feature::Impostor), LitKind::Everything),
+    ];
+    for (material, active, kind) in kinds {
+        let variant = MaterialVariant::of(material, active);
+        assert_eq!(variant.kind, kind, "{active:?}");
+    }
+}
+
+/// The index of a lit pipeline round-trips, and its stand-ins differ from it in their features
+/// alone.
+#[test]
+fn a_lit_pipelines_stand_ins_differ_in_their_features_alone() {
+    for index in 0..LIT_LEN {
+        let (kind, vertex, face, slot) = lit_pipeline_parts(index);
+        let same = lit_with_everything(index);
+        let plainer: Vec<_> = lit_without_its_feature(index).collect();
+        if kind == LitKind::Everything {
+            // An impostor's card is no surface without its feature.
+            assert!(same.is_none() && plainer.is_empty());
+            continue;
+        }
+        assert_eq!(plainer.len(), LitKind::ALL.len() - 2);
+        assert!(!plainer.contains(&index));
+        for other in same.into_iter().chain(plainer) {
+            let (other_kind, v, f, s) = lit_pipeline_parts(other);
+            assert_ne!(other_kind, kind);
+            assert_eq!((v, f, s), (vertex, face, slot));
+        }
+    }
+}
+
+/// worldgen's warm-up: textured ground, plain far ground and trunks, leaves. What it draws first
+/// compiles without the features it does not use; only fading instances and what no material was
+/// named for take every feature.
+#[test]
+fn a_warm_up_compiles_every_feature_only_where_no_material_was_named() {
+    let of = |phase, double_sided, kind| MaterialVariant {
+        phase,
+        coverage: false,
+        depth_offset: false,
+        wind: false,
+        double_sided,
+        kind,
+    };
+    let warmup = [
+        of(Phase::Opaque, false, LitKind::Layered),
+        of(Phase::Opaque, false, LitKind::Plain),
+        of(Phase::Mask, true, LitKind::Foliage),
+    ]
+    .into_iter()
+    .fold(Warmup::default(), Warmup::material_variant);
+    let likely = warmup.likely_variants();
+    assert_eq!(likely.iter().collect::<HashSet<_>>().len(), 3);
+    assert!(likely.iter().all(|v| v.kind != LitKind::Everything));
+    // Something of each shape first, then the ground's own.
+    let order: Vec<_> = likely[..3].iter().map(|v| v.kind).collect();
+    assert_eq!(
+        order,
+        [LitKind::Plain, LitKind::Foliage, LitKind::Layered],
+        "the plain ground and the leaves show before the ground's texture"
+    );
+    // The ground can be declared before its layers have loaded.
+    let ground = Warmup::default().layered().likely_variants();
+    assert!(ground.iter().all(|v| *v == likely[2]));
+
+    let every_feature = |asynchronous| -> HashSet<_> {
+        (warmup.draw_variants(asynchronous).into_iter())
+            .filter(|v| v.kind == LitKind::Everything)
+            .map(|v| (v.phase as u32, v.face))
+            .collect()
+    };
+    // The ground fading, and an opaque double-sided material nobody named.
+    let (fading, unnamed) = ((Phase::Mask as u32, 0), (Phase::Opaque as u32, 2));
+    assert_eq!(every_feature(false), HashSet::from([fading, unnamed]));
+    // In the background what nobody named compiles plain, and stands in for what turns up.
+    assert_eq!(every_feature(true), HashSet::from([fading]));
+    let plain = |v: &DrawVariant| v.kind == LitKind::Plain && (v.phase as u32, v.face) == unnamed;
+    assert!(warmup.draw_variants(true).iter().any(plain));
 }

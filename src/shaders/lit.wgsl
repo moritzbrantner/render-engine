@@ -392,6 +392,43 @@ struct SkinnedVertexIn {
 // the light scattered in by the water in front of them (#230) is compiled into no other.
 override LIT_BLENDED: bool = false;
 
+// Which optional material features the pipeline's fragment stage is compiled with
+// (`pipelines::LitKind`): all of them unless the pipeline says otherwise. A driver compiles every
+// branch of the ones it has, taken or not, so a material is drawn with only those it asks for
+// (`docs/consumer-integration.md`, "What a lit pipeline costs to compile").
+// Layered surfaces (#393).
+override LIT_LAYERED: bool = true;
+// Foliage: translucency (#274), the crown's volume (#342) and the edge-on card fade (#299).
+override LIT_FOLIAGE: bool = true;
+// Non-repetitive sampling (#263).
+override LIT_SAMPLING: bool = true;
+// Wear (#215), parallax mapping (#362) and impostors (#388).
+override LIT_UNCOMMON: bool = true;
+
+// Whether the material has each of them. Read these, not the flags: a branch on the flag alone is
+// compiled into every pipeline.
+fn has_layers() -> bool {
+    return LIT_LAYERED && (material.flags & MATERIAL_LAYERED) != 0u;
+}
+fn has_foliage_volume() -> bool {
+    return LIT_FOLIAGE && (material.flags & MATERIAL_FOLIAGE_VOLUME) != 0u;
+}
+fn has_card_fade() -> bool {
+    return LIT_FOLIAGE && (material.flags & MATERIAL_CARD_FADE) != 0u;
+}
+fn has_sampling() -> bool {
+    return LIT_SAMPLING && (material.flags & MATERIAL_SAMPLING) != 0u;
+}
+fn has_wear() -> bool {
+    return LIT_UNCOMMON && (material.flags & MATERIAL_WEAR) != 0u;
+}
+fn has_depth_map() -> bool {
+    return LIT_UNCOMMON && (material.flags & MATERIAL_DEPTH_MAP) != 0u;
+}
+fn is_impostor() -> bool {
+    return LIT_UNCOMMON && (material.flags & MATERIAL_IMPOSTOR) != 0u;
+}
+
 // Whether the mesh has a second surface mask stream (#549; a pipeline constant per vertex kind,
 // `warm_up::lit_vertex_options`).
 override SURFACE_MASK_1: bool = false;
@@ -441,7 +478,7 @@ fn textured_base_color(uv: vec2<f32>) -> vec4<f32> {
 // UV (`uv_of`): as `textured_base_color`, or through the material's sampling (#263), the same taps
 // as the main pass. A base colour on TEXCOORD_1 (#337) is read as it is, outside the sampling.
 fn coverage_base_color(uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
-    if ((material.flags & MATERIAL_SAMPLING) != 0u
+    if (has_sampling()
         && (material.uv_channels & MATERIAL_BASE_COLOR_TEXTURE) == 0u) {
         return material.base_color * sampling_maps(world, normal, uv, true).base;
     }
@@ -581,7 +618,7 @@ fn shadow_vertex(
 
 fn shadow_unskinned(in: VertexIn) -> ShadowOut {
     let index = visible[in.instance];
-    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+    if (is_impostor()) {
         // The card faces the light (#388), bent by the wind as the lit pass bends it.
         let corner = impostor_corner(index, in.uv, projection_viewer(cascade_clip_from_world));
         let origin = instances[index].world_from_local[3].xyz;
@@ -684,7 +721,7 @@ fn shadow_opaque_emulated_skinned_vs(in: SkinnedShadowVertexIn) -> ShadowOut {
 }
 
 fn shadow_alpha_discard(in: ShadowOut) {
-    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+    if (is_impostor()) {
         let a = impostor_shadow_coverage(in.instance, in.normal, projection_viewer(cascade_clip_from_world));
         if (a < prepass_alpha_cutoff() || faded_out(in.instance, in.clip.xy)) {
             discard;
@@ -764,7 +801,7 @@ fn lit_vertex(
     out.uv = in.uv;
     out.uv1 = in.uv1;
     out.surface_mask = in.wind;
-    if ((material.flags & MATERIAL_LAYERED) != 0u) {
+    if (has_layers()) {
         // A layered surface reads no tangents (#393): its second mask (#549) takes their
         // interpolant, zero on a mesh without one.
         out.tangent = select(vec4(0.0), in.surface_mask_1, SURFACE_MASK_1);
@@ -781,7 +818,7 @@ fn lit_vertex(
 @vertex
 fn lit_vs(in: VertexIn) -> VertexOut {
     let index = visible[in.instance];
-    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+    if (is_impostor()) {
         return impostor_vertex(in, index);
     }
     let inst = instances[index];
@@ -1402,15 +1439,15 @@ fn ssao_multibounce(visibility: f32, base_color: vec3<f32>) -> vec3<f32> {
 
 fn sample_material(in: VertexOut) -> MaterialSample {
     var m: MaterialSample;
-    if ((material.flags & MATERIAL_SAMPLING) != 0u) {
+    if (has_sampling()) {
         m = sample_material_sampled(in);
-    } else if ((material.flags & MATERIAL_LAYERED) != 0u) {
+    } else if (has_layers()) {
         return sample_material_layered(in);
     } else {
         m = sample_material_plain(in);
     }
     // One site for both, so drivers compile the wear once (`renderer/lit_size.rs`).
-    if ((material.flags & MATERIAL_WEAR) != 0u) {
+    if (has_wear()) {
         apply_wear(&m, in);
     }
     return m;
@@ -1827,7 +1864,7 @@ fn sampling_uv1_maps(maps: ptr<function, SampledMaps>, uv1: vec2<f32>) {
 // under it is its base (#609, `layered_object_base`), not its normal.
 fn world_mapped_normal(m: MaterialSample) -> bool {
     return m.world_mapped
-        && ((material.uv_channels & MATERIAL_NORMAL_MAP) == 0u || (material.flags & MATERIAL_LAYERED) != 0u);
+        && ((material.uv_channels & MATERIAL_NORMAL_MAP) == 0u || has_layers());
 }
 
 // `sample_material` through the material's sampling.
@@ -2308,8 +2345,7 @@ fn layered_normal(in: VertexOut, is_front: bool) -> vec3<f32> {
 // through it (`parallax_march`). Called in uniform control flow.
 fn layered_object_base(in: VertexOut) -> VertexOut {
     var out = in;
-    let both = MATERIAL_LAYERED | MATERIAL_OBJECT_NORMAL_MAP;
-    if ((material.flags & both) == both) {
+    if (has_layers() && (material.flags & MATERIAL_OBJECT_NORMAL_MAP) != 0u) {
         let uv = uv_of(MATERIAL_NORMAL_MAP, in.uv, in.uv1);
         let Nt = textureSample(normal_map_texture, normal_map_sampler, uv).rgb * 2.0 - 1.0;
         out.normal = normalize(instance_normal_matrix(in.instance) * Nt);
@@ -2545,7 +2581,7 @@ struct Parallaxed {
 fn parallax_march(vertex: VertexOut) -> Parallaxed {
     let in = layered_object_base(vertex);
     var out = Parallaxed(in, vec3(0.0));
-    if ((material.flags & MATERIAL_DEPTH_MAP) == 0u) {
+    if (!has_depth_map()) {
         return out;
     }
     let duv0 = mat2x2(dpdx(in.uv), dpdy(in.uv));
@@ -3271,7 +3307,7 @@ fn lit_shaded(in: VertexOut, is_front: bool) -> vec4<f32> {
 // the sharpened alpha, as Bevy's.
 @fragment
 fn lit_coverage_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    let impostor = (material.flags & MATERIAL_IMPOSTOR) != 0u;
+    let impostor = is_impostor();
     var kept: CutOut;
     if (impostor) {
         kept = impostor_cut_out(vertex, true);
@@ -3303,7 +3339,7 @@ fn coverage_cut_out(in: VertexOut) -> CutOut {
 // control flow.
 fn coverage_alpha(alpha: f32, fade: f32) -> f32 {
     var a = (alpha - material.alpha_cutoff) / max(fwidth(alpha), 0.0001) + 0.5;
-    if ((material.flags & MATERIAL_CARD_FADE) != 0u) {
+    if (has_card_fade()) {
         a = min(a, 1.0) * fade;
     }
     return a;
@@ -3314,7 +3350,7 @@ fn coverage_alpha(alpha: f32, fade: f32) -> f32 {
 // camera by more than `card_fade.x`, 0 below `card_fade.y`. Called in uniform control flow.
 fn card_fade(world: vec3<f32>) -> f32 {
     let face = cross(dpdx(world), dpdy(world));
-    if ((material.flags & MATERIAL_CARD_FADE) == 0u) {
+    if (!has_card_fade()) {
         return 1.0;
     }
     let facing = abs(dot(normalize(face), normalize(frame.eye.xyz - world)));
@@ -3330,7 +3366,7 @@ fn prepass_alpha_cutoff() -> f32 {
 // Alpha-masked materials (Bevy `alpha_discard`).
 @fragment
 fn lit_masked_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    let impostor = (material.flags & MATERIAL_IMPOSTOR) != 0u;
+    let impostor = is_impostor();
     var kept: CutOut;
     if (impostor) {
         kept = impostor_cut_out(vertex, false);
@@ -3370,7 +3406,7 @@ fn masked_cut_out(in: VertexOut) -> CutOut {
 // (complementary fades, #277) each keeps its own samples.
 @fragment
 fn masked_depth_fs(vertex: VertexOut) -> @location(0) vec4<f32> {
-    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+    if (is_impostor()) {
         let s = impostor_sample(vertex.instance, vertex.tangent.xyz, vec4(frame.eye.xyz, 1.0), false);
         if (!impostor_keeps(s.color.a, vertex.clip.xy) || faded_out(vertex.instance, vertex.clip.xy)) {
             discard;
@@ -3389,7 +3425,7 @@ fn masked_depth_fs(vertex: VertexOut) -> @location(0) vec4<f32> {
 // is not written.
 @fragment
 fn coverage_depth_fs(vertex: VertexOut) -> @location(0) vec4<f32> {
-    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+    if (is_impostor()) {
         let s = impostor_sample(vertex.instance, vertex.tangent.xyz, vec4(frame.eye.xyz, 1.0), false);
         let alpha = coverage_alpha(s.color.a, 1.0);
         if (alpha <= 0.0 || faded_out(vertex.instance, vertex.clip.xy)) {
@@ -3410,7 +3446,7 @@ fn coverage_depth_fs(vertex: VertexOut) -> @location(0) vec4<f32> {
 // the prepass and the shading over it cut out the same samples.
 fn cutout_alpha(in: VertexOut) -> f32 {
     // A base colour on TEXCOORD_1 (#337) is read as it is, outside the sampling.
-    if ((material.flags & MATERIAL_SAMPLING) != 0u
+    if (has_sampling()
         && (material.uv_channels & MATERIAL_BASE_COLOR_TEXTURE) == 0u) {
         return (in.color * material.base_color * sampling_maps(in.world, in.normal, in.uv, true).base).a;
     }
@@ -3429,10 +3465,10 @@ fn cutout_alpha(in: VertexOut) -> f32 {
 // materials flip it on back faces and apply their normal map like `shade`, but do not
 // renormalise an unmapped one; unlit ones write the vertex normal.
 fn prepass_normal(in: VertexOut, is_front: bool) -> vec4<f32> {
-    if ((material.flags & (MATERIAL_LAYERED | MATERIAL_UNLIT)) == MATERIAL_LAYERED) {
+    if (has_layers() && (material.flags & MATERIAL_UNLIT) == 0u) {
         return vec4(layered_normal(in, is_front) * 0.5 + vec3(0.5), 1.0);
     }
-    if ((material.flags & (MATERIAL_SAMPLING | MATERIAL_UNLIT)) == MATERIAL_SAMPLING) {
+    if (has_sampling() && (material.flags & MATERIAL_UNLIT) == 0u) {
         return vec4(sampled_normal(in, is_front) * 0.5 + vec3(0.5), 1.0);
     }
     var Nt = vec3(0.0);
@@ -3457,7 +3493,7 @@ fn prepass_normal(in: VertexOut, is_front: bool) -> vec4<f32> {
         }
         normal = normalize(Nt.x * T + Nt.y * B + Nt.z * world_normal);
     }
-    if ((material.flags & MATERIAL_FOLIAGE_VOLUME) != 0u) {
+    if (has_foliage_volume()) {
         // As `shade` leans it under a crown's volume (#342).
         normal = foliage_volume_normal(in, crown_point(in, normalize(world_normal)), normalize(normal), world_normal);
     }
@@ -3486,7 +3522,7 @@ fn sampled_normal(in: VertexOut, is_front: bool) -> vec3<f32> {
         }
         N = normalize(Nt.x * T + Nt.y * B + Nt.z * world_normal);
     }
-    if ((material.flags & MATERIAL_FOLIAGE_VOLUME) != 0u) {
+    if (has_foliage_volume()) {
         // As `shade` leans it under a crown's volume (#342).
         N = foliage_volume_normal(in, crown_point(in, normalize(world_normal)), normalize(N), world_normal);
     }
@@ -3502,13 +3538,13 @@ fn prepass_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @loca
 // Alpha-masked materials cut out like the main pass (vertex colour × material × texture).
 @fragment
 fn prepass_masked_fs(vertex: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+    if (is_impostor()) {
         let f = impostor_fragment(vertex, impostor_sample(vertex.instance, vertex.tangent.xyz, vec4(frame.eye.xyz, 1.0), true));
         if (f.m.base_color.a < prepass_alpha_cutoff() || faded_out(vertex.instance, vertex.clip.xy)) {
             discard;
         }
         var N = normalize(f.in.normal);
-        if ((material.flags & MATERIAL_FOLIAGE_VOLUME) != 0u) {
+        if (has_foliage_volume()) {
             // As `shade` leans it under a crown's volume (#342).
             N = foliage_volume_normal(f.in, crown_point(f.in, N), N, N);
         }
@@ -3620,7 +3656,7 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
         color = m.base_color;
     } else {
         var N = normalize(world_normal);
-        if (world_mapped_normal(m) && (material.flags & (MATERIAL_NORMAL_MAP | MATERIAL_LAYERED)) != 0u) {
+        if (world_mapped_normal(m) && ((material.flags & MATERIAL_NORMAL_MAP) != 0u || has_layers())) {
             // A world-mapped normal map (#263) or a layered surface's layers (#393).
             N = normalize(m.Nw + m.Nt.z * world_normal);
         } else if (object_mapped) {
@@ -3638,7 +3674,7 @@ fn shade(in: VertexOut, is_front: bool, m: MaterialSample) -> vec4<f32> {
         }
         var shaded = m;
         // The crown's volume (#342): its normal under the map's detail, and its light.
-        if ((material.flags & MATERIAL_FOLIAGE_VOLUME) != 0u) {
+        if (has_foliage_volume()) {
             N = foliage_volume(in, &shaded, N, world_normal);
         }
         // Detail normals, moss and wetness (#314).
@@ -3810,7 +3846,7 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
     let volume = m.volume.w > 0.5;
 
     // Bevy `calculate_diffuse_color`: diffuse transmission (#274) takes its share of the diffuse.
-    let diffuse_transmission = m.translucency.x;
+    let diffuse_transmission = select(0.0, m.translucency.x, LIT_FOLIAGE);
     let diffuse_color = base * (1.0 - metallic) * (1.0 - diffuse_transmission);
     let f0_dielectric = vec3(0.16 * reflectance * reflectance);
     let F0 = mix(f0_dielectric, base, metallic);

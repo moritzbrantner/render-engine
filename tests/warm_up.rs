@@ -653,6 +653,166 @@ fn background_compilation_leaves_out_draws_until_their_variants_are_ready() {
     );
 }
 
+/// Materials with every optional feature whose pipelines compile without the others: plain,
+/// layered, foliage (opaque and cut out), sampled without repetition, and two of them at once.
+fn materials_of_every_kind(world: &mut World) -> Vec<StandardMaterial> {
+    use render_engine::layered::{LayerLibrary, LayeredSurface, SurfaceLayer};
+    let checker = |a: [u8; 4], b: [u8; 4]| TextureData {
+        width: 2,
+        height: 2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        levels: vec![[a, b, b, a].concat()],
+        sampler: Sampler::default(),
+    };
+    let tiles = checker([200, 90, 40, 255], [60, 140, 220, 255]);
+    let colors = world.add_texture_array(std::slice::from_ref(&tiles));
+    let texture = world.add_texture(&tiles);
+    let library = LayerLibrary {
+        colors,
+        normals: None,
+    };
+    let base = StandardMaterial {
+        base_color: Vec4::new(0.7, 0.8, 0.6, 1.0),
+        ..StandardMaterial::default()
+    };
+    let foliage = StandardMaterial {
+        translucency: Some(Translucency::FOLIAGE),
+        foliage_volume: Some(FoliageVolume {
+            centre: Vec3::ZERO,
+            radii: Vec3::splat(0.8),
+            near_share: 0.5,
+            far_share: 1.0,
+            far: 20.0,
+            interior_shade: 0.6,
+            density: 1.0,
+            self_shadow: 0.4,
+            sheen: Vec3::splat(0.04),
+            sheen_roughness: 0.5,
+        }),
+        card_fade: Some(CardFade::FOLIAGE),
+        ..base
+    };
+    let sampled = StandardMaterial {
+        base_color_texture: Some(texture),
+        sampling: Some(Sampling {
+            mapping: Mapping::Triplanar {
+                metres_per_tile: 0.5,
+                sharpness: 4.0,
+                skip_below: 0.05,
+            },
+            ..Sampling::default()
+        }),
+        ..base
+    };
+    vec![
+        StandardMaterial {
+            moss: Some(Moss::FOREST),
+            ..base
+        },
+        StandardMaterial {
+            layered: Some(LayeredSurface::new(library, SurfaceLayer::new(0, 0.5))),
+            ..base
+        },
+        foliage,
+        StandardMaterial {
+            alpha_mode: AlphaMode::Mask(0.5),
+            ..foliage
+        },
+        sampled,
+        StandardMaterial {
+            translucency: Some(Translucency::FOLIAGE),
+            ..sampled
+        },
+    ]
+}
+
+/// A row of cubes, one per material.
+fn row_of(world: &mut World, materials: &[StandardMaterial]) -> Vec<Instance> {
+    let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::splat(0.6))));
+    (materials.iter().enumerate())
+        .map(|(i, m)| Instance {
+            mesh: cube,
+            material: world.add_material(m),
+            world_from_local: Mat4::from_translation(Vec3::new(i as f32 * 0.8 - 2.0, 0.4, 0.0)),
+            skin: None,
+            shadow: ShadowCasting::ALL,
+            appearance: Appearance::default(),
+            previous_world_from_local: None,
+        })
+        .collect()
+}
+
+/// A material drawn with the pipelines that compile only its own features looks as it does with
+/// every feature compiled in: what a warm-up of flags alone, naming no material, compiles, and
+/// the frame then draws with, compiling nothing.
+#[test]
+fn a_material_looks_the_same_with_only_its_own_features_compiled() {
+    let frame = |every_feature: bool| {
+        let gpu = Headless::new().ok()?;
+        let renderer = gpu.renderer();
+        let mut viewport = Viewport::new(renderer, SIZE.0, SIZE.1);
+        let mut world = World::new(renderer);
+        let materials = materials_of_every_kind(&mut world);
+        let instances = row_of(&mut world, &materials);
+        let warmup = if every_feature {
+            Warmup {
+                masked: true,
+                ..Warmup::default()
+            }
+        } else {
+            Warmup::of(&world)
+        };
+        renderer.warm_up(&viewport, &warmup);
+        let warmed = renderer.compiled_pipelines();
+        let frame = gpu
+            .render(&mut viewport, &world, &scene(), &instances)
+            .expect("frame");
+        assert_eq!(renderer.compiled_pipelines(), warmed, "{every_feature}");
+        Some((frame.rgba, warmed))
+    };
+    let (Some((own, own_count)), Some((every, every_count))) = (frame(false), frame(true)) else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    assert!(own_count > every_count, "{own_count} {every_count}");
+    let worst = own.iter().zip(&every).map(|(a, b)| a.abs_diff(*b)).max();
+    // A driver may round a folded constant differently.
+    assert!(worst <= Some(1), "{worst:?}");
+}
+
+/// A shown surface whose material takes on a feature (a ground's layers arriving) stays drawn
+/// while the feature's pipelines compile in the background, plainer until they are ready.
+#[test]
+fn a_surface_stays_drawn_while_its_new_features_compile() {
+    let Ok(gpu) = Headless::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let renderer = gpu.renderer();
+    let mut viewport = Viewport::new(renderer, SIZE.0, SIZE.1);
+    let mut world = World::new(renderer);
+    let materials = materials_of_every_kind(&mut world);
+    let instances = row_of(&mut world, &materials[..1]);
+    renderer.warm_up(&viewport, &Warmup::of(&world));
+    renderer.set_async_pipelines(true);
+    let plain = encode(&gpu, &mut viewport, &mut world, &scene(), &instances);
+    assert_eq!((plain.compiling, renderer.pipelines_compiling()), (0, 0));
+
+    let warmed = renderer.compiled_pipelines();
+    world.set_material(instances[0].material, &materials[1]);
+    let start = std::time::Instant::now();
+    loop {
+        let work = encode(&gpu, &mut viewport, &mut world, &scene(), &instances);
+        assert_eq!((work.compiling, work.draws), (0, plain.draws));
+        if renderer.compiled_pipelines() > warmed {
+            break;
+        }
+        assert_eq!(renderer.pipelines_compiling(), 1, "the layered variant");
+        assert!(start.elapsed().as_secs() < 300, "still compiling");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// A patch of meadow under the mixed world (#298): its blades draw with the grass's own
 /// pipelines, into the main pass's targets.
 fn add_grass(world: &mut World) {

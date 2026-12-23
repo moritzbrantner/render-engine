@@ -8,7 +8,7 @@ use super::{
     warm_up::{Family, LazyPipelines},
 };
 use crate::{
-    features::FeatureSet,
+    features::{Feature, FeatureSet},
     material::{AlphaMode, StandardMaterial},
     mesh_pool::VertexKind,
     particle_pass::ParticlePipelines,
@@ -68,10 +68,116 @@ pub(super) enum Masked {
     Shade,
 }
 
+/// Which optional material features a main-pass pipeline's fragment stage is compiled with
+/// (`lit.wgsl`'s `LIT_*` constants). A driver compiles every branch it is given, so a pipeline
+/// with all of them takes about twice as long to compile as one with what a material asks for
+/// (`docs/consumer-integration.md`, "What a lit pipeline costs to compile"). Few kinds, so
+/// that materials share pipelines. The vertex stages and the shadow, prepass and masked depth
+/// pipelines have one variant for all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum LitKind {
+    /// Every feature: a material with wear, parallax or an impostor, or with features of more
+    /// than one kind below. It draws any material as the material's own kind does.
+    #[default]
+    Everything,
+    /// The material's maps and terms every pipeline has (detail normals, moss, wetness, baked
+    /// occlusion, …) and nothing optional.
+    Plain,
+    /// A layered surface (#393).
+    Layered,
+    /// Translucency (#274), a crown's volume (#342) or a card fade (#299).
+    Foliage,
+    /// Non-repetitive sampling (#263).
+    Sampled,
+}
+
+impl LitKind {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Everything,
+        Self::Plain,
+        Self::Layered,
+        Self::Foliage,
+        Self::Sampled,
+    ];
+
+    /// The kind `material` is drawn with, `active` being its resolved features (#399).
+    fn of(material: &StandardMaterial, active: FeatureSet) -> Self {
+        let has = |features: &[Feature]| features.iter().any(|f| active.contains(*f));
+        if has(&[Feature::Wear, Feature::Parallax, Feature::Impostor])
+            || material.impostor.is_some()
+        {
+            return Self::Everything;
+        }
+        let layered = has(&[Feature::Layered]);
+        let foliage = has(&[Feature::FoliageVolume, Feature::CardFade])
+            || material.translucency.is_some()
+            || material.card_fade.is_some();
+        let sampled = has(&[Feature::Sampling]);
+        match (layered, foliage, sampled) {
+            (false, false, false) => Self::Plain,
+            (true, false, false) => Self::Layered,
+            (false, true, false) => Self::Foliage,
+            (false, false, true) => Self::Sampled,
+            _ => Self::Everything,
+        }
+    }
+
+    /// The fragment stage's constants for it, `blend` those of blended draws.
+    pub(super) fn constants(self, blend: bool) -> Vec<(&'static str, f64)> {
+        let on = |kind| f64::from(u8::from(self == Self::Everything || self == kind));
+        let mut constants = vec![
+            ("LIT_LAYERED", on(Self::Layered)),
+            ("LIT_FOLIAGE", on(Self::Foliage)),
+            ("LIT_SAMPLING", on(Self::Sampled)),
+            ("LIT_UNCOMMON", on(Self::Everything)),
+        ];
+        // Only blended draws carry the light water scatters in before them.
+        if blend {
+            constants.push(("LIT_BLENDED", 1.0));
+        }
+        constants
+    }
+}
+
+/// The main-pass pipelines of one [`LitKind`].
+const LIT_KIND_LEN: usize = VertexKind::COUNT * FACE_VARIANTS * LIT_SLOTS;
+/// All of them.
+pub(super) const LIT_LEN: usize = LitKind::ALL.len() * LIT_KIND_LEN;
+
+/// The kind, vertex kind, face variant and slot of a [`lit_pipeline_index`].
+pub(super) fn lit_pipeline_parts(index: usize) -> (LitKind, VertexKind, usize, usize) {
+    let rest = index % LIT_KIND_LEN;
+    (
+        LitKind::ALL[index / LIT_KIND_LEN],
+        VertexKind::from_index(rest / (LIT_SLOTS * FACE_VARIANTS)),
+        rest / LIT_SLOTS % FACE_VARIANTS,
+        rest % LIT_SLOTS,
+    )
+}
+
+/// The slots of the masked and alpha-to-coverage depth parts (#327).
+const DEPTH_PART_SLOTS: [usize; 2] = [4, 6];
+
+/// The pipeline that draws what `index`'s does with every feature compiled in: the same image.
+pub(super) fn lit_with_everything(index: usize) -> Option<usize> {
+    (index >= LIT_KIND_LEN).then_some(index % LIT_KIND_LEN)
+}
+
+/// Pipelines that draw what `index`'s does without its optional feature: the surface is there,
+/// plainer than it will be. None for [`LitKind::Everything`], whose impostors are no surface
+/// without theirs.
+pub(super) fn lit_without_its_feature(index: usize) -> impl Iterator<Item = usize> {
+    (1..LitKind::ALL.len())
+        .filter(move |_| index >= LIT_KIND_LEN)
+        .map(move |kind| kind * LIT_KIND_LEN + index % LIT_KIND_LEN)
+        .filter(move |other| *other != index)
+}
+
 /// Index into `Renderer::lit_pipelines`, in the order `Renderer::new` creates them; `coverage`
 /// picks the alpha-to-coverage pipeline for a masked draw whose material asks for it, `masked`
 /// its part (other phases ignore both), `depth_offset` the pixel depth offset's (#382,
-/// `StandardMaterial::writes_depth_offset`; blended draws ignore it, masked ones their part).
+/// `StandardMaterial::writes_depth_offset`; blended draws ignore it, masked ones their part),
+/// `kind` the optional features compiled in.
 pub(super) fn lit_pipeline_index(
     vertex: VertexKind,
     face: usize,
@@ -79,6 +185,7 @@ pub(super) fn lit_pipeline_index(
     coverage: bool,
     masked: Masked,
     depth_offset: bool,
+    kind: LitKind,
 ) -> usize {
     let slot = match phase {
         Phase::Opaque if depth_offset => 8,
@@ -94,7 +201,14 @@ pub(super) fn lit_pipeline_index(
         }
         _ => 2,
     };
-    (vertex as usize * FACE_VARIANTS + face) * LIT_SLOTS + slot
+    // The depth part shades nothing: one pipeline for every kind, whose cut-out the shading
+    // parts repeat.
+    let kind = if DEPTH_PART_SLOTS.contains(&slot) {
+        LitKind::Everything
+    } else {
+        kind
+    };
+    kind as usize * LIT_KIND_LEN + (vertex as usize * FACE_VARIANTS + face) * LIT_SLOTS + slot
 }
 
 /// What a material decides of its draws' pipeline variants (#400): one reading of its alpha
@@ -112,6 +226,8 @@ pub(super) struct MaterialVariant {
     /// Moves in the wind (#273): its opaque shadow casters read the material.
     pub(super) wind: bool,
     pub(super) double_sided: bool,
+    /// The optional features its main-pass pipelines are compiled with.
+    pub(super) kind: LitKind,
 }
 
 impl MaterialVariant {
@@ -128,6 +244,7 @@ impl MaterialVariant {
             depth_offset: material.writes_depth_offset(active),
             wind: material.wind.is_some(),
             double_sided: material.double_sided,
+            kind: LitKind::of(material, active),
         }
     }
 
@@ -168,6 +285,8 @@ pub(super) struct DrawVariant {
     /// Its shadow caster reads the material and surface streams: masked and blended cut-outs,
     /// and casters in the wind (#273). Others take the opaque path (#174).
     pub(super) shadow_reads_material: bool,
+    /// The optional features its main-pass and reflection pipelines are compiled with.
+    pub(super) kind: LitKind,
 }
 
 impl DrawVariant {
@@ -189,6 +308,7 @@ impl DrawVariant {
             coverage: phase == Phase::Mask && material.coverage,
             depth_offset: material.depth_offset,
             shadow_reads_material: phase != Phase::Opaque || material.wind,
+            kind: material.kind,
         }
     }
 
@@ -207,6 +327,7 @@ impl DrawVariant {
             self.coverage,
             masked,
             self.depth_offset,
+            self.kind,
         )
     }
 
@@ -231,6 +352,7 @@ impl DrawVariant {
             false,
             Masked::Whole,
             self.depth_offset,
+            self.kind,
         )
     }
 
