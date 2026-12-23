@@ -1,4 +1,4 @@
-import { BufferGeometry, Group, InstancedMesh, SkinnedMesh } from 'three';
+import { BufferGeometry, Group, InstancedMesh } from 'three';
 import type { Camera, CubeTexture, Material, PerspectiveCamera, Texture, WebGLRenderer } from 'three';
 import { GrassField, type GrassInteractor, type GrassSpeciesParams, type GrassViewParams, type Lighting, type Sampler, type TextureData, type ScatterSpeciesParams, type WaterParameters } from './index.js';
 /** `[offset, count]` into the changes' data, in elements of the attribute's type. */
@@ -59,17 +59,20 @@ export type MirrorCommand = {
     baseColor: [number, number, number];
     alpha: number;
     emissive: [number, number, number];
-} | {
+}
+/** A palette, from joint `at` of them all. */
+ | {
     op: 'skin';
-    id: number;
+    at: number;
     joints: Span;
 } | {
     op: 'batch';
     id: number;
-    kind: 'instanced' | 'single' | 'skinned';
+    kind: 'instanced' | 'single';
     mesh: number;
     material: number;
-    skin: number | null;
+    /** Its rows name their palettes' first joints. */
+    skinned?: boolean;
     /** Its instances mirror: the object mirrors in x and the rows are in its frame. */
     mirrored?: boolean;
     fade: boolean;
@@ -81,11 +84,14 @@ export type MirrorCommand = {
 } | {
     op: 'rows';
     rows: Span;
-} | {
+}
+/** `posed`: around a skinned batch's mesh in all its poses, in the mesh's space. */
+ | {
     op: 'count';
     id: number;
     count: number;
     sphere: Sphere4;
+    posed?: Sphere4;
 } | {
     op: 'grassSpecies';
     species: GrassSpeciesParams[];
@@ -118,7 +124,7 @@ export type MirrorCommand = {
     scene: MirrorScene;
     view: MirrorView | null;
 } | {
-    op: 'dropBatch' | 'dropMesh' | 'dropTexture' | 'dropMaterial' | 'dropSkin' | 'dropGrassTile';
+    op: 'dropBatch' | 'dropMesh' | 'dropTexture' | 'dropMaterial' | 'dropGrassTile';
     id: number;
 };
 /** A scatter species as it crosses: each level's parts as `[mesh, material]` ids. */
@@ -266,7 +272,7 @@ export declare class WorldMirror {
     texture(id: number): Texture | undefined;
     material(id: number): Material | undefined;
     /** Batch `id`'s object. */
-    batch(id: number): InstancedMesh | SkinnedMesh | undefined;
+    batch(id: number): InstancedMesh | undefined;
     /** Every texture still alive, for `applyTextureQuality`. */
     textures(): Texture[];
     /**

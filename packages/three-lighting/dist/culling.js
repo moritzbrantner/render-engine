@@ -25,7 +25,8 @@
 // view, only the instances inside through a stand-in: the mesh itself with a draw list and
 // indirect texture of that view's (three's private `_multiDraw*` and `_indirectTexture`), built
 // and uploaded only when the instances in the view change. The mesh's own list is not touched.
-import { DataTexture, DynamicDrawUsage, Frustum, Group, InstancedMesh, Matrix4, RedIntegerFormat, Sphere, UnsignedIntType } from 'three';
+import { DataTexture, DynamicDrawUsage, Frustum, Group, Matrix4, RedIntegerFormat, Sphere, UnsignedIntType } from 'three';
+import { instancesLike } from './skinning.js';
 const RANGE = {};
 const NOTHING = () => { };
 /** Below this many instances a straddling InstancedMesh draws whole, not instance by instance. */
@@ -151,7 +152,8 @@ export class ShadowCulling {
         const geometry = mesh.geometry;
         if (geometry.boundingSphere === null)
             geometry.computeBoundingSphere();
-        const localSphere = geometry.boundingSphere;
+        // Skinned instances leave their bind pose's sphere: `posedSphere` is around all their poses.
+        const localSphere = mesh.userData.posedSphere ?? geometry.boundingSphere;
         if (s.attribute === instances &&
             s.version === instances.version &&
             s.count === mesh.count &&
@@ -252,7 +254,7 @@ export class ShadowCulling {
         if (!v.standIn || v.capacity < visible) {
             const capacity = Math.min(mesh.instanceMatrix.count, Math.max(visible, 2 * v.capacity));
             v.standIn?.dispose();
-            const standIn = new InstancedMesh(mesh.geometry, mesh.material, capacity);
+            const standIn = instancesLike(mesh, capacity);
             standIn.name = `${mesh.name} (shadow view ${index})`;
             standIn.instanceMatrix.setUsage(DynamicDrawUsage);
             standIn.instanceMatrix.onUpload(() => standIn.instanceMatrix.clearUpdateRanges());
@@ -640,7 +642,7 @@ export class ShadowCulling {
                 continue;
             let standIn = this.#variants.get(mesh);
             if (!standIn) {
-                standIn = new InstancedMesh(mesh.geometry, mesh.material, 1);
+                standIn = instancesLike(mesh, 1);
                 standIn.frustumCulled = false;
                 standIn.matrixAutoUpdate = false;
                 standIn.matrixWorldAutoUpdate = false;
