@@ -4,7 +4,7 @@
 //! times. Hex tiling per layer (#550) called the layer read, and with it the hex read's copies,
 //! from eight sites, and NVIDIA compiled each lit pipeline 40–50 % longer, whether or not a
 //! material used it. These tests count what the stages inline, as the driver would, and keep the
-//! layered blend's share of it small.
+//! layered blend's share of it small, and the lighting at one copy.
 
 use super::pipelines::lit_source;
 use naga::{Block, Function, Handle, Module, Statement};
@@ -132,5 +132,71 @@ fn layered_blend_is_a_small_part_of_each_lit_stage() {
             !bounded || share < 0.2,
             "{entry}: the layered blend is {share:.2} of what it inlines ({layered} of {total})"
         );
+    }
+}
+
+/// How often each function is inlined into `entry`: once per path of calls that reaches it.
+fn copies(module: &Module, entry: &str) -> HashMap<String, usize> {
+    fn walk(module: &Module, function: &Function, out: &mut HashMap<String, usize>) {
+        let mut sites = Vec::new();
+        calls(&function.body, &mut sites);
+        for site in sites {
+            let callee = &module.functions[site];
+            *out.entry(callee.name.clone().unwrap_or_default())
+                .or_default() += 1;
+            walk(module, callee, out);
+        }
+    }
+    let entry = module
+        .entry_points
+        .iter()
+        .find(|e| e.name == entry)
+        .unwrap_or_else(|| panic!("no entry point `{entry}`"));
+    let mut out = HashMap::new();
+    walk(module, &entry.function, &mut out);
+    out
+}
+
+/// A lit stage compiles its lighting once: every light, lobe, shadow filter and fog comes from
+/// one site, a loop where there are several. Before, a terrain pipeline held 9 copies of the
+/// directional light and 10 of the shadow filter, and a masked one the whole lighting twice
+/// (impostors and cards), which NVIDIA took 4.4 s and 9.7 s to compile instead of 2.9 s and
+/// 3.1 s (`docs/consumer-integration.md`, "What a lit pipeline costs to compile").
+#[test]
+fn each_lit_stage_compiles_its_lighting_once() {
+    let clustered = super::clustered::clustered_shader(false, false);
+    for (path, lit) in [
+        ("per fragment", include_str!("../shaders/lit.wgsl")),
+        ("clustered", clustered.as_str()),
+    ] {
+        let source = super::taa::motion_source(&lit_source(lit));
+        let module = naga::front::wgsl::parse_str(&source).expect("the motion module parses");
+        for entry in ["lit_motion_fs", "lit_masked_fs", "lit_coverage_fs"] {
+            let copies = copies(&module, entry);
+            let masked = usize::from(entry != "lit_motion_fs");
+            for (name, most) in [
+                ("shade", 1),
+                ("lit_radiance", 1),
+                ("point_light", 1),
+                ("fetch_point_shadow", 1),
+                ("fetch_spot_shadow", 1),
+                // The light loop's, and the sun and moon scattered in by water (blended pipelines alone).
+                ("directional_light", 3),
+                // The light loop's and the fog's glow; impostors look theirs up before.
+                ("sun_shadow", 2 + masked),
+                ("sample_cascade", 2 + masked),
+                ("environment_map_light", 1),
+                ("apply_fog_over", 1),
+                ("height_fog_depth_along", 1),
+                ("apply_wear", 1),
+            ] {
+                let n = copies.get(name).copied().unwrap_or(0);
+                assert!(n > 0, "{path} {entry}: no `{name}`; rename it here too");
+                assert!(
+                    n <= most,
+                    "{path} {entry}: {n} copies of `{name}`, at most {most}"
+                );
+            }
+        }
     }
 }
