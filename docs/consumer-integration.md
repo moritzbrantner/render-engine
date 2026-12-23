@@ -1832,7 +1832,9 @@ instance's place takes the last row) and its bounding sphere is computed there. 
 batch is an `InstancedMesh` with `instanceColor` (the tint), culled whole by three.js against
 that sphere and per instance in each shadow view by `Lighting`'s `ShadowCulling`. Blended
 instances are batches of one placed by their object's matrix, so three.js sorts them back to
-front by origin as the engine does; skinned ones are a `SkinnedMesh` each; mirrored ones (a negative
+front by origin as the engine does; skinned ones batch like the rest in a `SkinnedInstances`, an
+`InstancedMesh` whose rows each name their palette's first joint in one texture of them all, so a
+crowd of one mesh and material is one draw however each figure stands; mirrored ones (a negative
 determinant) batch apart under an object that mirrors in x, so three.js turns their winding as the
 engine does. `World::set_mirror_cell` sets the cell (`f32::INFINITY`: no cells). An unchanged frame
 sends `[]`; a moved instance its row and its batch's count and sphere; a deformed mesh its vertices and
@@ -1859,7 +1861,7 @@ uses it beside the world (an emitter's, until emitters are mirrored).
 | `add_material`, `set_material`, `remove_material` | `LitMaterial` with every `StandardMaterial` field (textures and UV channels, normal map space, baked occlusion, parallax and its depth offset, alpha modes and `blend_shadow_alpha_cutoff`, double-sided back faces, unlit, wear, sampling, specular AA, wind, translucency, card fade, detail normal, moss, wetness, foliage volume, impostor, layered surface with its library arrays, second mask and hex-tiled layers) |
 | `set_material_colors` | For hit flashes or a team changing colour, send just the standard material's linear RGBA and emissive RGB. The base and fading variants update in place. Use `set_material` for changes to textures or alpha mode |
 | `add_water_material`, `set_water_material` | `WaterMaterial`; casts no shadow |
-| `add_skin`, `set_skin`, `remove_skin` | A `Skeleton` per skin whose palette is the engine's |
+| `add_skin`, `set_skin`, `remove_skin` | A range of the one joint texture (`JointPalette`); a pose uploads its own joints and moves its batch's sphere |
 | `add_instance`, `set_instance`, `remove_instance`, listed instances | Batches as above: transform, tint, fade, shadow casting and proxies |
 | `set_grass_species`, `add_grass_tile`, `remove_grass_tile` (#551, slice 2) | One `GrassField` under `WorldMirror.root` (`mirror.grass`), made with the first grass command (`new WorldMirror({ grass: { workers, budgetMs } })` sets its options); the species as `GrassSpeciesParams`, each tile's heights and coverage crossing once. Tiles are checked as on a device; their handles stay in Rust. The field places its blades on the CPU, in workers (#304, #333), as three-lighting's own field does |
 | `set_grass_scatter` | `GrassField.setScatter` with each part's mirrored geometry and its material's `instanceFade` variant (every placement dithers, as the engine draws them through its masked pipelines); set again when one of its meshes or materials is replaced. Checked as on a device (full, unskinned meshes; neither blended nor water materials) |
@@ -1874,8 +1876,6 @@ Where WebGPU does what WebGL 2 cannot, three-lighting keeps its fallback ([WebGL
 fallback](webgl2-fallback.md)): lights per fragment, no water reflections, underwater view, bloom
 or SSAO, CPU culling. Also:
 
-- Tint and fade do not apply to skinned instances (a `SkinnedMesh` has no instance attributes),
-  and a skinned instance is never culled (its pose may leave its bind pose's sphere).
 - The HUD overlay is not drawn on WebGL 2 (D8).
 - Instances are culled by their cell's sphere on the camera; the engine culls each instance.
   At worldgen's scale (below) 684 batches of 64 m cells cost 0.1 ms to keep and three.js's

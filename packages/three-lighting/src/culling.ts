@@ -27,6 +27,7 @@
 // and uploaded only when the instances in the view change. The mesh's own list is not touched.
 
 import { DataTexture, DynamicDrawUsage, Frustum, Group, InstancedMesh, Matrix4, RedIntegerFormat, Sphere, UnsignedIntType } from 'three';
+import { instancesLike } from './skinning.js';
 import type { BatchedMesh, BufferAttribute, BufferGeometry, Camera, Material, Object3D, Scene, WebGLRenderer } from 'three';
 
 // three's private BatchedMesh state this module reads and, on stand-ins, replaces.
@@ -257,7 +258,8 @@ export class ShadowCulling {
     const instances = mesh.instanceMatrix;
     const geometry = mesh.geometry;
     if (geometry.boundingSphere === null) geometry.computeBoundingSphere();
-    const localSphere = geometry.boundingSphere!;
+    // Skinned instances leave their bind pose's sphere: `posedSphere` is around all their poses.
+    const localSphere = (mesh.userData.posedSphere as Sphere | undefined) ?? geometry.boundingSphere!;
     if (
       s.attribute === instances &&
       s.version === instances.version &&
@@ -358,7 +360,7 @@ export class ShadowCulling {
     if (!v.standIn || v.capacity < visible) {
       const capacity = Math.min(mesh.instanceMatrix.count, Math.max(visible, 2 * v.capacity));
       v.standIn?.dispose();
-      const standIn = new InstancedMesh(mesh.geometry, mesh.material, capacity);
+      const standIn = instancesLike(mesh, capacity);
       standIn.name = `${mesh.name} (shadow view ${index})`;
       standIn.instanceMatrix.setUsage(DynamicDrawUsage);
       standIn.instanceMatrix.onUpload(() => standIn.instanceMatrix.clearUpdateRanges());
@@ -724,7 +726,7 @@ export class ShadowCulling {
       if (mesh.instanceColor === null && mesh.morphTexture === null) continue;
       let standIn = this.#variants.get(mesh);
       if (!standIn) {
-        standIn = new InstancedMesh(mesh.geometry, mesh.material, 1);
+        standIn = instancesLike(mesh, 1);
         standIn.frustumCulled = false;
         standIn.matrixAutoUpdate = false;
         standIn.matrixWorldAutoUpdate = false;

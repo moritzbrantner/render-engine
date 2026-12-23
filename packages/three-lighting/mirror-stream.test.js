@@ -7,12 +7,12 @@ const sphere = [0, 0, 0, 2];
 const positions = [4, 3];
 const normals = [40, 3];
 const edit = { op: 'positionsNormals', id: 1, positions, normals, sphere };
-const skin = { op: 'skin', id: 1, joints: [88, 16] };
+const skin = { op: 'skin', at: 0, joints: [88, 16] };
 const initial = [
   { op: 'mesh', id: 1, positions, normals, indices: [76, 3], wind: [152, 3], sphere },
   { op: 'material', id: 1, lit: {} },
   skin,
-  { op: 'batch', id: 1, kind: 'skinned', mesh: 1, material: 1, skin: 1, fade: false,
+  { op: 'batch', id: 1, kind: 'instanced', mesh: 1, material: 1, skinned: true, fade: false,
     shadow: { casts: true, cascades: 4, proxies: [] } },
 ];
 
@@ -39,7 +39,7 @@ test('retained geometry and posed matrices survive reuse of an offset input', ()
       expect(mesh.geometry.getAttribute('normal').getY(0)).toBe(x);
       expect(mesh.geometry.index.getX(2)).toBe(2);
       expect(mesh.geometry.getAttribute('_wind').array[0]).toBe(192);
-      expect(mesh.skeleton.bones[0].matrixWorld.elements[12]).toBe(x);
+      expect(mesh.skeleton.boneMatrices[12]).toBe(x);
     }
     mirror.dispose();
   }

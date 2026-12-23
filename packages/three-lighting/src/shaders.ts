@@ -30,25 +30,40 @@ export const NO_LOCAL_LIGHTS = Object.freeze({ LIT_POINT_LIGHTS: 0, LIT_SPOT_LIG
 // identity for a skin detached at the mesh's own space, as render-engine's palettes are).
 // An InstancedMesh (USE_INSTANCING) places each instance by its instanceMatrix after the
 // object's model matrix, like render-engine's per-instance world_from_local; a BatchedMesh
-// (USE_BATCHING) places each of its draws by that draw's instance matrix.
+// (USE_BATCHING) places each of its draws by that draw's instance matrix. A SkinnedInstances
+// (both) keeps the row's first joint in its matrix's bottom row (skinning.ts).
 const skinnedModel = /* glsl */ `
 #include <skinning_pars_vertex>
 #include <batching_pars_vertex>
+float litFirstJoint() {
+#if defined(USE_SKINNING) && defined(USE_INSTANCING)
+    return instanceMatrix[0].w;
+#else
+    return 0.0;
+#endif
+}
+mat4 litInstance(mat4 m) {
+#ifdef USE_SKINNING
+    m[0].w = 0.0;
+#endif
+    return m;
+}
 mat4 litObjectMatrix() {
 #if defined(USE_BATCHING)
     return modelMatrix * getBatchingMatrix(getIndirectIndex(gl_DrawID));
 #elif defined(USE_INSTANCING)
-    return modelMatrix * instanceMatrix;
+    return modelMatrix * litInstance(instanceMatrix);
 #else
     return modelMatrix;
 #endif
 }
 mat4 litModelMatrix() {
 #ifdef USE_SKINNING
-    mat4 skin = skinWeight.x * getBoneMatrix(skinIndex.x)
-        + skinWeight.y * getBoneMatrix(skinIndex.y)
-        + skinWeight.z * getBoneMatrix(skinIndex.z)
-        + skinWeight.w * getBoneMatrix(skinIndex.w);
+    vec4 joint = skinIndex + litFirstJoint();
+    mat4 skin = skinWeight.x * getBoneMatrix(joint.x)
+        + skinWeight.y * getBoneMatrix(joint.y)
+        + skinWeight.z * getBoneMatrix(joint.z)
+        + skinWeight.w * getBoneMatrix(joint.w);
     return litObjectMatrix() * bindMatrixInverse * skin * bindMatrix;
 #else
     return litObjectMatrix();
@@ -123,17 +138,18 @@ mat4 litPreviousObjectMatrix() {
     float i = getIndirectIndex(gl_DrawID);
     return taaPreviousModel * (taaPreviousFlags.x > 0.5 ? taaMatrixAt(taaPreviousInstances, int(i)) : getBatchingMatrix(i));
 #elif defined(USE_INSTANCING)
-    return taaPreviousModel * (taaPreviousFlags.x > 0.5 ? taaMatrixAt(taaPreviousInstances, gl_InstanceID) : instanceMatrix);
+    return taaPreviousModel * litInstance(taaPreviousFlags.x > 0.5 ? taaMatrixAt(taaPreviousInstances, gl_InstanceID) : instanceMatrix);
 #else
     return taaPreviousModel;
 #endif
 }
 mat4 litPreviousModelMatrix() {
 #ifdef USE_SKINNING
-    mat4 skin = skinWeight.x * taaMatrixAt(taaPreviousBones, int(skinIndex.x))
-        + skinWeight.y * taaMatrixAt(taaPreviousBones, int(skinIndex.y))
-        + skinWeight.z * taaMatrixAt(taaPreviousBones, int(skinIndex.z))
-        + skinWeight.w * taaMatrixAt(taaPreviousBones, int(skinIndex.w));
+    vec4 joint = skinIndex + litFirstJoint();
+    mat4 skin = skinWeight.x * taaMatrixAt(taaPreviousBones, int(joint.x))
+        + skinWeight.y * taaMatrixAt(taaPreviousBones, int(joint.y))
+        + skinWeight.z * taaMatrixAt(taaPreviousBones, int(joint.z))
+        + skinWeight.w * taaMatrixAt(taaPreviousBones, int(joint.w));
     return litPreviousObjectMatrix() * bindMatrixInverse * skin * bindMatrix;
 #else
     return litPreviousObjectMatrix();

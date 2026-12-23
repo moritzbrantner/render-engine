@@ -145,6 +145,7 @@ export {
 export { NO_SKY_REUSE } from './sky.js';
 export * from './backend.js';
 export * from './particles.js';
+export { JointPalette, SkinnedInstances } from './skinning.js';
 export * from './wear.js';
 export * from './surface-detail.js';
 export * from './features.js';
