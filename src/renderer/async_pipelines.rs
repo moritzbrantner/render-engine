@@ -9,12 +9,16 @@
 //!
 //! So the engine calls wgpu as before and swaps the device's synchronous method ([`Kind`]) for the
 //! length of that one call, through the `GPUDevice` wgpu exposes ([`wgpu::Device::as_webgpu`]):
-//! [`start`] queues wgpu's own descriptor (its shader module, layout and states, converted exactly
-//! as for a synchronous pipeline) for the asynchronous one, a few compiling at once
-//! (`CONCURRENCY`, #335), and discards what wgpu returns; once the promise settles, [`finish`]
-//! runs the same wgpu call again and answers it with the compiled pipeline. The
-//! pipeline a pass binds is that one, so frames are unchanged once it is ready. Nothing stays
-//! patched between calls.
+//! [`start`] queues the call, and when its turn comes, a few compiling at once (`CONCURRENCY`,
+//! #335), [`describe`] runs it for wgpu's own descriptor (its shader module, layout and states,
+//! converted exactly as for a synchronous pipeline), hands that to the asynchronous method and
+//! discards what wgpu returns; once the promise settles, [`finish`] runs the same wgpu call again
+//! and answers it with the compiled pipeline. The pipeline a pass binds is that one, so frames
+//! are unchanged once it is ready. Nothing stays patched between calls.
+//!
+//! The call waits rather than its descriptor because it creates the pipeline's shader module
+//! ([`LazyModule`](super::LazyModule)), which the GPU process parses on the thread the page's
+//! frames wait for: all at once at startup they held the page up for over a second.
 //!
 //! The promises' outcomes are JavaScript values, which are neither `Send` nor `Sync`; they wait in
 //! this thread's registry under a [`Ticket`], so the renderer stays `Sync` as natively.
@@ -64,12 +68,13 @@ pub(super) fn settled(ticket: Ticket) -> bool {
     PENDING.with_borrow(|(_, pending)| pending.get(&ticket.0).is_some_and(|o| o.borrow().is_some()))
 }
 
-/// Releases a superseded compile's queued descriptor and its registry entry.
+/// Releases a superseded compile's queued call and its registry entry.
 pub(super) fn forget(ticket: Ticket) {
-    QUEUES.with_borrow_mut(|queues| {
-        for queue in queues {
-            queue.waiting.remove(&ticket.0);
-        }
+    // Dropped after the borrow: the call may hold the last of its family.
+    let _calls = QUEUES.with_borrow_mut(|queues| {
+        queues
+            .each_mut()
+            .map(|queue| queue.waiting.remove(&ticket.0))
     });
     PENDING.with_borrow_mut(|(_, pending)| pending.remove(&ticket.0));
 }
@@ -100,16 +105,8 @@ fn hooked<P: Kind>(gpu: &JsValue, replacement: &JsValue, create: impl FnOnce() -
     created
 }
 
-/// Queues the pipeline `create` describes for a background compile, or returns `None`
-/// where the device has no such path (wgpu's WebGL 2 backend, a browser without the method), in
-/// which case nothing was created.
-pub(super) fn start<P: Kind>(device: &wgpu::Device, create: impl FnOnce() -> P) -> Option<Ticket> {
-    let gpu: JsValue = device.as_webgpu()?.clone().into();
-    let create_async: js_sys::Function =
-        js_sys::Reflect::get(&gpu, &JsValue::from_str(P::CREATE_ASYNC))
-            .ok()?
-            .dyn_into()
-            .ok()?;
+/// wgpu's descriptor of the pipeline `create` creates; the browser is asked for none.
+fn describe<P: Kind>(gpu: &JsValue, create: impl FnOnce() -> P) -> Option<JsValue> {
     let descriptor = Rc::new(RefCell::new(None::<JsValue>));
     let slot = descriptor.clone();
     let replacement = Closure::<dyn FnMut(JsValue) -> JsValue>::new(move |descriptor| {
@@ -117,8 +114,23 @@ pub(super) fn start<P: Kind>(device: &wgpu::Device, create: impl FnOnce() -> P) 
         // wgpu wraps this and the caller drops it unused.
         js_sys::Object::new().into()
     });
-    drop(hooked(&gpu, replacement.as_ref(), create));
-    let descriptor = descriptor.borrow_mut().take()?;
+    drop(hooked(gpu, replacement.as_ref(), create));
+    descriptor.borrow_mut().take()
+}
+
+/// Queues the pipeline `create` creates for a background compile, or returns `None`
+/// where the device has no such path (wgpu's WebGL 2 backend, a browser without the method).
+/// `create` runs, and creates its shader module, when its turn comes.
+pub(super) fn start<P: Kind + 'static>(
+    device: &wgpu::Device,
+    create: impl FnOnce() -> P + 'static,
+) -> Option<Ticket> {
+    let gpu: JsValue = device.as_webgpu()?.clone().into();
+    let create_async: js_sys::Function =
+        js_sys::Reflect::get(&gpu, &JsValue::from_str(P::CREATE_ASYNC))
+            .ok()?
+            .dyn_into()
+            .ok()?;
     let outcome = Outcome::default();
     let ticket = PENDING.with_borrow_mut(|(next, pending)| {
         *next += 1;
@@ -129,9 +141,12 @@ pub(super) fn start<P: Kind>(device: &wgpu::Device, create: impl FnOnce() -> P) 
         queues[P::QUEUE].waiting.insert(
             ticket,
             Waiting {
+                describe: Box::new({
+                    let gpu = gpu.clone();
+                    move || describe(&gpu, create)
+                }),
                 gpu,
                 create_async,
-                descriptor,
                 outcome,
                 wanted: false,
             },
@@ -141,11 +156,11 @@ pub(super) fn start<P: Kind>(device: &wgpu::Device, create: impl FnOnce() -> P) 
     Some(Ticket(ticket))
 }
 
-/// A compile waiting for its turn: the device, its asynchronous method and wgpu's descriptor.
+/// A compile waiting for its turn: the device, its asynchronous method and [`describe`]'s call.
 struct Waiting {
     gpu: JsValue,
     create_async: js_sys::Function,
-    descriptor: JsValue,
+    describe: Box<dyn FnOnce() -> Option<JsValue>>,
     outcome: Outcome,
     /// A frame asked for it ([`hurry`]).
     wanted: bool,
@@ -154,7 +169,7 @@ struct Waiting {
 /// The compiles of one [`Kind`] waiting for their turn.
 #[derive(Default)]
 struct Queue {
-    /// By ticket: they increase in submission order, so the oldest live descriptor issues first.
+    /// By ticket: they increase in submission order, so the oldest live call issues first.
     waiting: BTreeMap<u64, Waiting>,
     /// The tickets frames asked for ([`hurry`]), oldest first; some may be forgotten since.
     wanted: VecDeque<u64>,
@@ -199,7 +214,11 @@ fn issue(queue: usize) {
         let queue = &mut queues[queue];
         (queue.in_flight < limit).then(|| queue.next()).flatten()
     }) {
-        let promise = match job.create_async.call1(&job.gpu, &job.descriptor) {
+        // No borrow is held here: describing it calls wgpu.
+        let promise = (job.describe)()
+            .ok_or(JsValue::UNDEFINED)
+            .and_then(|descriptor| job.create_async.call1(&job.gpu, &descriptor));
+        let promise = match promise {
             Ok(promise) => promise.unchecked_into::<js_sys::Promise>(),
             Err(error) => {
                 *job.outcome.borrow_mut() = Some(Err(error));

@@ -26,6 +26,7 @@ mod gpu_culling;
 mod gpu_cut;
 mod grass;
 mod grid;
+mod lazy_module;
 mod lights;
 #[cfg(test)]
 mod lit_size;
@@ -67,6 +68,7 @@ pub use encode::FrameTimestamps;
 pub(crate) use encode::Stamps;
 pub use gpu_cut::{GpuCutUnsupported, GpuCutView};
 pub use grass::{GrassCounts, GrassWork};
+pub(crate) use lazy_module::LazyModule;
 pub use msaa::Msaa;
 pub(crate) use msaa::{MainTargets, source_for};
 pub use pipeline_cache::create_pipeline_cache;

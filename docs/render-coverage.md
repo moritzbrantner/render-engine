@@ -781,7 +781,8 @@ fixture lacks, and `creations_before_first_compile` the sky's, grass's, reflecti
 that come before the material's first background compile. Both are 0; before, a renderer made 7
 unused ones. `blocking_startup_compiles` counts the pipelines it compiles synchronously, on the
 browser's GPU process: 0; before, a renderer compiled its sky and its
-grass placement so, 15.
+grass placement so, 15. `modules_before_their_pipeline` counts the shader modules created before a
+pipeline that uses them, which that process then parses in a row: 0.
 
 | Four renderers, 28 variants in Chromium | Before | After |
 | --- | ---: | ---: |
