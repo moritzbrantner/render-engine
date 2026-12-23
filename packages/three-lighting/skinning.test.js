@@ -237,6 +237,23 @@ const page = String.raw`<!doctype html>
     return { changed, worst, covered, draws, batches, error: renderer.getContext().getError() };
   };
 
+  // Programs a crowd still links in its first frame, once prepared a step at a time.
+  window.prepared = () => {
+    const { root, mirror } = mirrored(crowd(20), column(0.35, 0.3), column(0.5, 0.3));
+    const l = new Lighting(luts, { shadowMapSize: 256 });
+    l.sun = { direction: [0.4, -1, 0.3], color: [1, 1, 1], illuminance: RAW_SUNLIGHT, shadows: DEFAULT_SUN_SHADOWS };
+    const scene = stage(root);
+    const job = l.prepareSteps(renderer, scene, camera, target);
+    let steps = 0;
+    while (!job.step(5) && steps < 10_000) steps++;
+    const before = new Set(renderer.info.programs);
+    l.render(renderer, scene, camera, target);
+    const linked = renderer.info.programs.filter((p) => !before.has(p)).length;
+    l.dispose();
+    mirror.dispose();
+    return { linked, prepared: before.size, done: steps < 10_000 };
+  };
+
   // How far the middle of a figure moved on screen when only its pose did.
   window.motion = () => {
     const figures = crowd(2).map((f) => ({ ...f, at: new THREE.Matrix4().makeTranslation(0, 0, 0), angle: 0, blend: false, proxied: false }));
@@ -328,6 +345,15 @@ test('a pose alone moves its own figure’s motion vectors, for one frame', asyn
   expect(Math.abs(r.before)).toBeLessThan(1e-3);
   expect(Math.abs(r.moved)).toBeGreaterThan(0.01);
   expect(Math.abs(r.still)).toBeLessThan(1e-3);
+}, 120_000);
+
+test('a prepared crowd links nothing in its first frame', async () => {
+  const { p, errors } = await lane();
+  const r = await p.evaluate(() => window.prepared());
+  expect(errors).toEqual([]);
+  expect(r.done).toBe(true);
+  expect(r.prepared).toBeGreaterThan(0);
+  expect(r.linked).toBe(0);
 }, 120_000);
 
 test('SkinnedInstances is both kinds of mesh to three.js', () => {
