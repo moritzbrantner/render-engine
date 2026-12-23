@@ -296,7 +296,21 @@ GPU, so again slower than an idle machine; `scripts/time-tree/first-visit.mjs`):
 | Trees first drawn | 12.2 s | 10.0 s |
 | Grass first drawn | 15.0 s | 10.1 s |
 
-The modules are what is left, each about 0.1 s, with the ambient occlusion's three pipelines.
+The modules were left, 0.1 to 0.25 s each and seven in a row. A module is created now when the first
+pipeline that needs it gets its turn to compile (`renderer/lazy_module.rs`; the contract's
+`modules_before_their_pipeline`, 0), so they are parsed one at a time over the first 8 s, and one
+nothing draws with never is. Medians of five alternated rounds, main menu open, machine load 40–67:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Longest frame | 1.3 s | 0.6 s |
+| Frames over 0.1 s, in all | 3.6 s | 3.5 s |
+| Sky | 2.4 s | 1.9 s |
+| Terrain first drawn | 4.9 s | 5.0 s |
+| Grass first drawn | 10.4 s | 9.2 s |
+
+In what is left the ambient occlusion's three pipelines, the main pass's module and tone mapping's
+pipeline follow one another.
 
 ### Materials declared ahead and background compiles (#322, #335)
 

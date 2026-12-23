@@ -9,7 +9,8 @@
 //! an indirect dispatch that is empty otherwise.
 
 use super::{
-    DEPTH_FORMAT, Growable, HDR_FORMAT, MainTargets, Renderer, Stamps, TrackedPass, Viewport,
+    DEPTH_FORMAT, Growable, HDR_FORMAT, LazyModule, MainTargets, Renderer, Stamps, TrackedPass,
+    Viewport,
     compute_passes::{ComputePass, LazyCompute},
     msaa::PerTargets,
     pipelines::main_source,
@@ -363,14 +364,8 @@ impl GrassPipelines {
     fn compute(&self, renderer: &Renderer) -> &LazyCompute {
         self.compute.get_or_init(|| {
             let device = &renderer.device;
-            let module = |label, source: String| {
-                device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some(label),
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
-                })
-            };
-            let place = module("grass place", place_source());
-            let order = module("grass order", order_source());
+            let place = LazyModule::new("grass place", place_source);
+            let order = LazyModule::new("grass order", order_source);
             let pass = |label, module, entry, groups: &[Option<&wgpu::BindGroupLayout>]| {
                 ComputePass::new(device, label, module, entry, groups)
             };
@@ -404,8 +399,8 @@ impl GrassPipelines {
     }
 
     /// The near and far draws into the main pass's `targets` (#356), `trampled` their trample
-    /// variant (#590): their module is created now if this is the first use of `targets`, and
-    /// each pipeline compiles on its own first use (#371).
+    /// variant (#590): each pipeline compiles on its own first use (#371), their module with the
+    /// first.
     fn draws(&self, renderer: &Renderer, targets: MainTargets, trampled: bool) -> &LazyPipelines {
         let set = if trampled {
             &self.trample_draws
@@ -413,17 +408,17 @@ impl GrassPipelines {
             &self.draws
         };
         set.get(targets, || {
-            let device = &renderer.device;
-            let mut source = main_source(include_str!("../shaders/lit.wgsl"), targets);
-            if trampled {
-                source = trample_source(&source);
-            }
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(if trampled { "grass trample" } else { "grass" }),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
+            let label = if trampled { "grass trampled" } else { "grass" };
+            let module = LazyModule::new(label, move || {
+                let source = main_source(include_str!("../shaders/lit.wgsl"), targets);
+                if trampled {
+                    trample_source(&source)
+                } else {
+                    source
+                }
             });
             LazyPipelines::new(
-                device,
+                &renderer.device,
                 renderer.pipeline_cache(),
                 &module,
                 Family::Grass {

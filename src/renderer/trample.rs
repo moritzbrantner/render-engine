@@ -11,7 +11,7 @@
 //! prepared but never encoded leaves the maps as they were and carries its advance to the next.
 
 use super::{
-    Renderer,
+    LazyModule, Renderer,
     compute_passes::{ComputePass, LazyCompute},
 };
 use crate::grass::{
@@ -132,9 +132,8 @@ impl TramplePipelines {
             },
         );
         let off = draw_group(device, &draw_layout, &off_view, &none, &sampler);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("grass trample"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/grass_trample.wgsl").into()),
+        let module = LazyModule::new("grass trample", || {
+            include_str!("../shaders/grass_trample.wgsl")
         });
         let stamp = LazyCompute::new(
             device,
