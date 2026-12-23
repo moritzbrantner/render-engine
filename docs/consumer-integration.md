@@ -180,6 +180,28 @@ Before, `Renderer::new` and `Viewport::new` compiled all 111 of these pipelines.
 frame needs 5, plus 1 for the water; `--warm-up` compiles 7 (`Warmup::of` plus `water`) before the first frame. The
 frames are byte-identical either way (`shooter_frame`'s PNGs before and after).
 
+#### What a lit pipeline costs to compile
+
+On a first visit the browser compiles every shader from nothing, and terrain or trees cannot be
+drawn before theirs is ready. Drivers inline every call, so a function called from nine places is
+compiled nine times. The lit stages now call each light, lobe (surface, transmitted, leaf sheen),
+shadow filter and fog from one site, a loop where there are several, and impostors share the
+lighting with other cut-outs. The water's in-scattered light is compiled only into blended
+pipelines (`LIT_BLENDED`), which alone show it.
+
+Compiled one at a time in Chromium (worldgen's pipelines with temporal anti-aliasing, no driver
+cache, RTX 3060 Ti; medians of three alternated rounds on a heavily loaded machine, so compare the
+columns rather than the seconds):
+
+| Pipeline | Before | After |
+| --- | ---: | ---: |
+| Opaque (`lit_motion_fs`): terrain, rocks, trunks | 4.4 s | 2.9 s |
+| Masked (`lit_masked_fs`): leaves | 9.7 s | 3.1 s |
+| Water (`water_fs`) | 2.4 s | 1.7 s |
+
+`renderer::lit_size` counts the copies in each stage and fails when one of them comes back. When
+you add a light, a lobe or a fog to `lit.wgsl`, extend the loop instead of adding a call.
+
 ### Materials declared ahead and background compiles (#322, #335)
 
 A material's surface features (detail normals, moss, wetness, wear, non-repetitive sampling,

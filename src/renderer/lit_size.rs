@@ -107,8 +107,8 @@ fn layered_blend_reads_layers_from_one_site() {
 }
 
 /// The layered blend, hex tiling included, stays a small part of what each main-pass lit stage
-/// inlines: before #563 it was a third of `lit_fs` (11 056 of 32 177 expressions), now an eighth
-/// (2 987 of 24 108). The SSAO prepass's stage (#232) shades no light, so the blend is most of
+/// inlines: before #563 it was a third of `lit_fs` (11 056 of 32 177 expressions), after it an
+/// eighth, and a fifth since the lighting around it is compiled once (2 987 of 16 029). The SSAO prepass's stage (#232) shades no light, so the blend is most of
 /// what it does; it is printed, not bounded.
 #[test]
 fn layered_blend_is_a_small_part_of_each_lit_stage() {
