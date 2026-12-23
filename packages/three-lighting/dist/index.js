@@ -209,7 +209,8 @@ function programKey(o) {
         o.isInstancedMesh ? 1 : 0,
         o.instanceColor ? 1 : 0,
         o.morphTexture ? 1 : 0,
-        kind.skeleton ? kind.skeleton.bones.length : '',
+        // A `JointPalette` has no bones of its own: its rows bring any number.
+        kind.skeleton ? (kind.skeleton.bones?.length ?? 'palette') : '',
         o.customDepthMaterial ? `${o.customDepthMaterial.uuid}.${o.customDepthMaterial.version}` : '',
         o.customDistanceMaterial ? `${o.customDistanceMaterial.uuid}.${o.customDistanceMaterial.version}` : '',
         o.castShadow ? 1 : 0,
