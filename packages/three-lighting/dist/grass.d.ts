@@ -1,14 +1,14 @@
 import type { BufferGeometry, Camera, Material, Texture, WebGLRenderer } from 'three';
-import { Group, InstancedBufferGeometry, ShaderMaterial, Vector4 } from 'three';
+import { Group, InstancedBufferGeometry, Mesh, ShaderMaterial, Vector4 } from 'three';
 import type { GrassSpeciesParams, GrassTile, GrassViewParams } from './grass-place.js';
 import type { ScatterSpeciesParams } from './scatter-place.js';
-import { GrassTrample } from './grass-trample.js';
+import { GrassTrample, TrampleStamp } from './grass-trample.js';
 import type { GrassInteractor } from './grass-trample.js';
 export { GRASS_LEVELS, GrassSpecies, GrassView, grassDistanceDensity, grassGroundColor, MAX_GRASS_SPECIES, placeGrass, } from './grass-place.js';
 export type { GrassBlade, GrassSpeciesParams, GrassTile, GrassViewParams } from './grass-place.js';
 export { MAX_SCATTER_LEVELS, MAX_SCATTER_PARTS, MAX_SCATTER_SPECIES, placeScatter, SCATTER_CHANNELS, ScatterSpecies } from './scatter-place.js';
 export type { ScatterLevelLike, ScatterPlant, ScatterSpeciesParams } from './scatter-place.js';
-export { GrassTrample, MAX_GRASS_INTERACTORS, TRAMPLE_AGE_STEP, TRAMPLE_REST_AGE, TRAMPLE_REST_CRUSH, trampleContacts, trampleWindow } from './grass-trample.js';
+export { GrassTrample, MAX_GRASS_INTERACTORS, TRAMPLE_AGE_STEP, TRAMPLE_REST_AGE, TRAMPLE_REST_CRUSH, trampleContacts, TrampleStamp, trampleWindow } from './grass-trample.js';
 export type { GrassInteractor, TrampleWindow } from './grass-trample.js';
 /** What a `GrassField.update` did. */
 export interface GrassWork {
@@ -225,6 +225,17 @@ export declare class GrassField extends Group {
      * does not react (a warning, once). Returns whether a map is read this frame.
      */
     stamp(renderer: WebGLRenderer, time: number): boolean;
+    /**
+     * What the field draws with, to compile ahead of its first blade and of its first contact
+     * (#595): a mesh per blade program, as its pages draw them but holding no blade (compile them,
+     * never draw them), those without a trample map (near, far) and those with one, and the stamp
+     * that writes it. The last two are empty where the context has no half-float targets.
+     */
+    warmUps(renderer: WebGLRenderer): {
+        plain: Mesh[];
+        trampled: Mesh[];
+        stamp: TrampleStamp | null;
+    };
     /** The trample map while one is read (#590; for tests and tools). */
     get trample(): GrassTrample | null;
     /**

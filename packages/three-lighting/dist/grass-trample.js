@@ -190,6 +190,59 @@ function mapTarget(texels) {
  * the window, the next stamped from the last each `step`. A `GrassField` makes one with the first
  * interactor over its grass and drops it once every trail has recovered.
  */
+/**
+ * The stamp's program and the triangle it draws: a field keeps one for its life, so a trail that
+ * fades and a later contact compile nothing (#595).
+ */
+export class TrampleStamp {
+    material = new RawShaderMaterial({
+        glslVersion: GLSL3,
+        vertexShader: stampVertex,
+        fragmentShader: stampFragment,
+        uniforms: {
+            previousMap: { value: null },
+            window: { value: new Vector4() },
+            counts: { value: new Vector4() },
+            stepInfo: { value: new Vector4() },
+            interactors: { value: Array.from({ length: 3 * MAX_GRASS_INTERACTORS }, () => new Vector4()) },
+        },
+        depthTest: false,
+        depthWrite: false,
+    });
+    #scene = new Scene();
+    #camera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    #mesh;
+    constructor() {
+        const geometry = new BufferGeometry();
+        geometry.setAttribute('position', new BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
+        this.#mesh = new Mesh(geometry, this.material);
+        this.#mesh.frustumCulled = false;
+        this.#scene.add(this.#mesh);
+    }
+    /** Draws the stamp into `target`. */
+    render(renderer, target) {
+        this.#into(renderer, target, () => renderer.render(this.#scene, this.#camera));
+    }
+    /** Starts compiling its program as `render` draws it (a program depends on its target's kind). */
+    compile(renderer) {
+        const target = mapTarget(1);
+        this.#into(renderer, target, () => renderer.compile(this.#scene, this.#camera));
+        target.dispose();
+    }
+    #into(renderer, target, draw) {
+        const before = renderer.getRenderTarget();
+        const autoClear = renderer.autoClear;
+        renderer.autoClear = false;
+        renderer.setRenderTarget(target);
+        draw();
+        renderer.setRenderTarget(before);
+        renderer.autoClear = autoClear;
+    }
+    dispose() {
+        this.material.dispose();
+        this.#mesh.geometry.dispose();
+    }
+}
 export class GrassTrample {
     texels;
     extent;
@@ -201,28 +254,14 @@ export class GrassTrample {
     window = null;
     /** Seconds since anything touched the grass. */
     sinceContact = 0;
-    #material;
-    #scene = new Scene();
-    #camera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    #mesh;
+    /** Its owner's (a `GrassField`'s), which disposes it. */
+    #stamp;
     #rows = new Float32Array(12 * MAX_GRASS_INTERACTORS);
-    constructor(texels, extent) {
+    constructor(texels, extent, stamp) {
         this.texels = texels;
         this.extent = extent;
         this.targets = [mapTarget(texels), mapTarget(texels)];
-        const uniforms = {
-            previousMap: { value: this.targets[0].texture },
-            window: { value: new Vector4() },
-            counts: { value: new Vector4() },
-            stepInfo: { value: new Vector4() },
-            interactors: { value: Array.from({ length: 3 * MAX_GRASS_INTERACTORS }, () => new Vector4()) },
-        };
-        this.#material = new RawShaderMaterial({ glslVersion: GLSL3, vertexShader: stampVertex, fragmentShader: stampFragment, uniforms, depthTest: false, depthWrite: false });
-        const geometry = new BufferGeometry();
-        geometry.setAttribute('position', new BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
-        this.#mesh = new Mesh(geometry, this.#material);
-        this.#mesh.frustumCulled = false;
-        this.#scene.add(this.#mesh);
+        this.#stamp = stamp;
     }
     /** The map the blades read. */
     get texture() {
@@ -237,7 +276,7 @@ export class GrassTrample {
         this.sinceContact = contacts.length > 0 ? 0 : this.sinceContact + advance;
         const read = this.current;
         const write = 1 - read;
-        const u = this.#material.uniforms;
+        const u = this.#stamp.material.uniforms;
         const before = this.window;
         u.previousMap.value = this.targets[read].texture;
         u.window.value.set(window.originX, window.originZ, before?.originX ?? 0, before?.originZ ?? 0);
@@ -246,13 +285,7 @@ export class GrassTrample {
         this.#rows.fill(0);
         contacts.forEach((rows, k) => this.#rows.set(rows, 12 * k));
         u.interactors.value.forEach((v, k) => v.fromArray(this.#rows, 4 * k));
-        const target = renderer.getRenderTarget();
-        const autoClear = renderer.autoClear;
-        renderer.autoClear = false;
-        renderer.setRenderTarget(this.targets[write]);
-        renderer.render(this.#scene, this.#camera);
-        renderer.setRenderTarget(target);
-        renderer.autoClear = autoClear;
+        this.#stamp.render(renderer, this.targets[write]);
         this.current = write;
         this.window = window;
         return advance;
@@ -260,8 +293,7 @@ export class GrassTrample {
     dispose() {
         for (const t of this.targets)
             t.dispose();
-        this.#material.dispose();
-        this.#mesh.geometry.dispose();
+        this.#stamp.material.uniforms.previousMap.value = null;
     }
 }
 /** A map that is never read: what the blades bind while no trample map is. */

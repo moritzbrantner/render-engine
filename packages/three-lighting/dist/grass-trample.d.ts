@@ -1,4 +1,4 @@
-import { Texture, WebGLRenderTarget } from 'three';
+import { RawShaderMaterial, Texture, WebGLRenderTarget } from 'three';
 import type { WebGLRenderer } from 'three';
 /** The most interactors a frame stamps (render-engine `MAX_GRASS_INTERACTORS`). */
 export declare const MAX_GRASS_INTERACTORS = 16;
@@ -54,6 +54,20 @@ export declare class TrampleClock {
  * the window, the next stamped from the last each `step`. A `GrassField` makes one with the first
  * interactor over its grass and drops it once every trail has recovered.
  */
+/**
+ * The stamp's program and the triangle it draws: a field keeps one for its life, so a trail that
+ * fades and a later contact compile nothing (#595).
+ */
+export declare class TrampleStamp {
+    #private;
+    readonly material: RawShaderMaterial;
+    constructor();
+    /** Draws the stamp into `target`. */
+    render(renderer: WebGLRenderer, target: WebGLRenderTarget): void;
+    /** Starts compiling its program as `render` draws it (a program depends on its target's kind). */
+    compile(renderer: WebGLRenderer): void;
+    dispose(): void;
+}
 export declare class GrassTrample {
     #private;
     readonly texels: number;
@@ -66,7 +80,7 @@ export declare class GrassTrample {
     window: TrampleWindow | null;
     /** Seconds since anything touched the grass. */
     sinceContact: number;
-    constructor(texels: number, extent: number);
+    constructor(texels: number, extent: number, stamp: TrampleStamp);
     /** The map the blades read. */
     get texture(): Texture;
     /**

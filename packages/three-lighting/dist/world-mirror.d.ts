@@ -227,8 +227,8 @@ export declare class WorldMirror {
      */
     get pending(): number;
     /**
-     * Compiles now the programs of every material no batch draws yet, which `prepare` would start a
-     * few a frame (#575): a still's or a loading screen's warm-up, so that they link while nothing
+     * Compiles now the programs of every material no batch draws yet, and the grass field's (#595),
+     * which `prepare` would start a few a frame (#575): a still's or a loading screen's warm-up, so that they link while nothing
      * moves. As `prepare`, it first sets `lighting` to the last frame, whose lights, sky and fog the
      * programs depend on. Resolves once they and every compile in flight have linked, to how many
      * programs it created. Without `renderer`, nothing.
