@@ -826,7 +826,7 @@ function geometryKey(geometry: BufferGeometry | null | undefined): string {
  */
 function programKey(o: AnyObject): string {
   const materials = (Array.isArray(o.material) ? o.material : [o.material]).map((m) => (m ? `${m.uuid}.${m.version}` : '')).join('|');
-  const kind = o as AnyObject & { isPoints?: boolean; isLine?: boolean; isSprite?: boolean; skeleton?: { bones: unknown[] } };
+  const kind = o as AnyObject & { isPoints?: boolean; isLine?: boolean; isSprite?: boolean; skeleton?: { bones?: unknown[] } };
   const shadows = o.userData.shadowGeometry as BufferGeometry | (BufferGeometry | null)[] | undefined;
   const proxies = Array.isArray(shadows) ? shadows.map(geometryKey).join('+') : geometryKey(shadows);
   return [
@@ -837,7 +837,8 @@ function programKey(o: AnyObject): string {
     o.isInstancedMesh ? 1 : 0,
     o.instanceColor ? 1 : 0,
     o.morphTexture ? 1 : 0,
-    kind.skeleton ? kind.skeleton.bones.length : '',
+    // A `JointPalette` has no bones of its own: its rows bring any number.
+    kind.skeleton ? (kind.skeleton.bones?.length ?? 'palette') : '',
     o.customDepthMaterial ? `${o.customDepthMaterial.uuid}.${o.customDepthMaterial.version}` : '',
     o.customDistanceMaterial ? `${o.customDistanceMaterial.uuid}.${o.customDistanceMaterial.version}` : '',
     o.castShadow ? 1 : 0,
