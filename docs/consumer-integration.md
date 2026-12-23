@@ -1324,6 +1324,9 @@ MSAA, and so should a game: it shimmers least and costs about what 4× MSAA did.
 - **Settling.** At rest a frame converges over about a second (Bevy's blend falls to 1.5 %); in
   motion it blends 10 % of each frame. Blended draws, water and particles write no motion vectors:
   the reactive mask (`TemporalAntiAliasing::reactive`) keeps them from smearing.
+- **Upscaling.** With a render scale below 1, `TemporalAntiAliasing::UPSCALE` puts the output's detail
+  back together over the frames instead of stretching the smaller frame
+  ([Upscaling](temporal-anti-aliasing.md#upscaling)).
 - **Options.** `TemporalAntiAliasing::BEVY` is Bevy's resolve alone (the oracle's configuration);
   `DEFAULT` adds the disocclusion test and the reactive mask; `sharpening` (0–1) runs RCAS after
   the resolve; `mip_bias` (−1) sharpens material textures, as Bevy's `MipBias`.

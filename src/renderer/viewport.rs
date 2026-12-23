@@ -395,7 +395,8 @@ pub(super) struct Targets {
     pub(super) hdr_texture: wgpu::Texture,
     /// The tone-mapped frame (Rgba16Float, like Bevy's main texture), read by the blit pass.
     pub(super) post_view: wgpu::TextureView,
-    /// The scene's targets are smaller than the output (`Viewport::set_render_scale`).
+    /// The HDR frame is smaller than the output (`Viewport::set_render_scale`): tone mapping
+    /// samples it up.
     pub(super) scaled: bool,
     pub(super) blit_group: wgpu::BindGroup,
     /// Temporal anti-aliasing's (#356): the main pass then resolves into its scene texture,
@@ -926,8 +927,10 @@ impl Viewport {
         if before == taa {
             return;
         }
-        let sharpened = |t: Option<super::TemporalAntiAliasing>| t.map(|t| t.sharpening > 0.0);
-        let retarget = sharpened(before) != sharpened(taa);
+        // What its targets depend on.
+        let targets =
+            |t: Option<super::TemporalAntiAliasing>| t.map(|t| (t.sharpening > 0.0, t.upscale));
+        let retarget = targets(before) != targets(taa);
         match (taa, &mut self.taa) {
             (None, _) => self.taa = None,
             (Some(settings), Some(t)) => t.settings = settings,
@@ -961,6 +964,8 @@ impl Viewport {
     /// Renders the scene at `scale` of the output size per axis (#203). Its passes draw into
     /// targets of [`Viewport::render_size`], and tone mapping samples that frame up to the
     /// output size, where the overlay is drawn, so the HUD keeps the output's resolution.
+    /// Temporal anti-aliasing can put the output's detail back together instead
+    /// ([`TemporalAntiAliasing::upscale`](super::TemporalAntiAliasing::upscale)).
     /// `scale` is clamped to [`MIN_RENDER_SCALE`]..=1; at 1 (the default) every target is the
     /// output's size and the frame is unchanged. Changing the render size reallocates the scene's
     /// targets, like a resize: let a
@@ -1486,7 +1491,13 @@ impl Targets {
         if taa.is_some() {
             hdr_usage |= wgpu::TextureUsages::COPY_DST;
         }
-        let hdr_texture = texture_of("hdr colour", render, HDR_FORMAT, 1, hdr_usage);
+        // Temporal anti-aliasing that upscales resolves into the output's size.
+        let resolved = if taa.is_some_and(|t| t.upscale) {
+            output
+        } else {
+            render
+        };
+        let hdr_texture = texture_of("hdr colour", resolved, HDR_FORMAT, 1, hdr_usage);
         Self {
             samples,
             msaa_view: (samples > 1)
@@ -1495,11 +1506,17 @@ impl Targets {
             depth_view: texture("depth", render, DEPTH_FORMAT, samples, sampled),
             hdr_view: hdr_texture.create_view(&Default::default()),
             hdr_texture,
-            scaled: render != output,
+            scaled: resolved != output,
             post_view,
             blit_group,
             taa: taa.map(|t| {
-                super::taa::TemporalTargets::new(device, render, samples, t.sharpening > 0.0)
+                super::taa::TemporalTargets::new(
+                    device,
+                    render,
+                    resolved,
+                    samples,
+                    t.sharpening > 0.0,
+                )
             }),
         }
     }
