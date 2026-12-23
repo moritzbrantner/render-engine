@@ -78,6 +78,32 @@ plate_primitive = {"attributes": {
     "POSITION": accessor(floats(plate_pos), 5126, 4, "VEC3", **bounds(plate_pos)),
     "NORMAL": accessor(floats([(0, 1, 0)] * 4), 5126, 4, "VEC3")},
     "indices": accessor(struct.pack('<6H', *plate_idx), 5123, 6, "SCALAR"), "material": 1}
+
+# Two clips (#668), between them every channel and interpolation. `wave` raises the left arm and
+# lowers it again; `bow` bends at the spine to the figure's right, a quarter turn at 0.5 s, while
+# the spine sinks 10 cm at that key and the trunk stretches.
+def times(*keys): return accessor(floats([(k,) for k in keys]), 5126, len(keys), "SCALAR", min=[keys[0]], max=[keys[-1]])
+def shorts(rows): return b''.join(struct.pack('<4h', *(round(c * 32767) for c in r)) for r in rows)
+arm_down, upright, quarter = (0, 0, -QUARTER, QUARTER), (0, 0, 0, 1), (0, 0, QUARTER, QUARTER)
+still, rate = (0, 0, 0, 0), (0, 0, 1.5, 0)
+TARGETS = {"arm.left": 4, "spine": 2, "plate": 7}
+def animation(name, *channels):
+    samplers = [{"input": i, "output": o, "interpolation": mode} for _, _, i, o, mode in channels]
+    targets = [{"sampler": s, "target": {"node": TARGETS[n], "path": p}} for s, (n, p, *_) in enumerate(channels)]
+    return {"name": name, "samplers": samplers, "channels": targets}
+three = times(0, 0.5, 1)
+animations = [
+    animation("wave",
+        # Normalized shorts, as compressed kits have them.
+        ("arm.left", "rotation", three, accessor(shorts([arm_down, upright, arm_down]), 5122, 3, "VEC4", normalized=True), "LINEAR"),
+        # The plate is no joint: no skin's clip has this channel.
+        ("plate", "translation", three, accessor(floats([(0, -0.05, 0), (0, 5, 0), (0, -0.05, 0)]), 5126, 3, "VEC3"), "LINEAR")),
+    animation("bow",
+        # Per key the tangent in, the rotation, the tangent out.
+        ("spine", "rotation", three, accessor(floats([still, upright, rate, still, quarter, still, still, upright, still]), 5126, 9, "VEC4"), "CUBICSPLINE"),
+        ("spine", "translation", three, accessor(floats([(0, 40, 0), (0, 30, 0), (0, 40, 0)]), 5126, 3, "VEC3"), "STEP"),
+        ("spine", "scale", times(0, 1), accessor(floats([(1, 1, 1), (1, 1.2, 1)]), 5126, 2, "VEC3"), "LINEAR")),
+]
 write('resources/figure.bin', blob)
 
 nodes = [
@@ -98,6 +124,7 @@ write('scenes/fixture.kit.figure/default.gltf', dump({
     "scene": 0, "scenes": [{"nodes": [0, 6, 7]}], "nodes": nodes,
     "meshes": [{"primitives": [figure_primitive]}, {"primitives": [plate_primitive]}],
     "skins": [{"joints": [by_name[j] for j in JOINTS], "inverseBindMatrices": inverse_binds, "skeleton": 1}],
+    "animations": animations,
     "materials": [matte("fixture-figure", [0.8, 0.3, 0.2, 1]), matte("fixture-plate", [0.1, 0.1, 0.12, 1])],
     "buffers": [{"uri": "../../resources/figure.bin", "byteLength": len(blob)}],
     "bufferViews": views, "accessors": accessors}))

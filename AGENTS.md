@@ -46,6 +46,7 @@ WebGPU is the primary browser lane and WebGL 2 (three-lighting) an explicitly re
 | `src/shaders/` | WGSL shaders |
 | `oracle/` | Bevy oracle (own manifest and lockfile): each scenario on Bevy and render-engine, with FLIP and GPU-time gates |
 | `kits/` | `render-engine-kits`, the shared reader for asset-tooling's kits. It depends on the engine, never the other way round (D7) |
+| `animation/` | `render-engine-animation`: clips sampled, blended and cross-faded into joint palettes, on `glam` alone |
 | `packages/three-lighting/` | The WebGL 2 lighting on three.js, the reduced browser tier ([Browser lanes](#browser-lanes)) |
 | `oracle/three/` | The oracle's three.js side, in headless Chromium |
 | `oracle/webgpu-smoke/` | The crate compiled to wasm32 in Chromium and Firefox WebGPU (own manifest and lockfile) |

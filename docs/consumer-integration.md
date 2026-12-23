@@ -3637,6 +3637,11 @@ What it reads, so a consumer no longer does:
       world.set_skin(*id, &skin.skeleton.palette(&pose));
   }
   ```
+- **Animations** (#668). The glTF's animations into `ModelSkin::clips` (`Skin::clips` of a
+  `Scene`), bound to that skin's skeleton: translation, rotation and scale channels, step, linear
+  and cubic spline. [Playing them](#playing-a-figures-clips-668) is `render-engine-animation`'s.
+  Channels of nodes that carry no joint are left out; an animated node between or above the
+  joints is an error, since a `Joint::base` is fixed.
 - **Textures** (`texture::decode`): KTX2 (Basis Universal, ETC1S or UASTC) with the kit's own mip
   chain, transcoded to RGBA8 or BC7; PNG box-filtered into a mip chain (`texture::box_mips`:
   colour averaged as light, data and alpha as values).
@@ -3700,6 +3705,63 @@ one.
   sign (fixed in #355: `generate_tangents` now gives glTF's sign, as Bevy's), so those normal
   maps' relief turns the right way up. With tangents regenerated as before, the migrated
   examples' stills are identical but for single pixels one level apart.
+
+### Playing a figure's clips (#668)
+
+`render-engine-animation` (`animation/`) samples, blends and cross-fades clips into the joint
+palette `World::set_skin` takes. It depends on `glam` alone, neither on the engine nor the kit
+reader, so a server or a tool can pose figures with it. Add it beside the kit reader:
+
+```toml
+render-engine-animation = { git = "https://github.com/moritzbrantner/render-engine", branch = "main" }
+```
+
+Load, play, blend, `set_skin`:
+
+```rust
+let guard = loader.model(&mut world, &kit, "figures.guard", "default")?;
+let ids = guard.add_skins(&mut world);                      // this figure's own
+let skin = &guard.skins[0];
+let (idle, walk) = (skin.clip("Idle").unwrap(), skin.clip("Walk").unwrap());
+let rest = skin.skeleton.rest_pose();                       // joints no clip moves
+let (mut pose, mut palette) = (rest.clone(), Vec::new());
+let mut workspace = BlendWorkspace::default();              // one for all figures
+
+// Playing one clip, every frame:
+let mut clock = PlaybackClock::new(idle.duration(), PlaybackMode::Loop)?;
+clock.advance(frame_seconds)?;
+pose.copy_from_slice(&rest);
+clock.sample(idle, &mut pose)?;
+skin.skeleton.palette_into(&pose, &mut palette);
+world.set_skin(ids[0], &palette);
+
+// It sets off: the walk takes over within a quarter of a second, both playing on.
+let mut fade = CrossFade::new(
+    clock,
+    PlaybackClock::new(walk.duration(), PlaybackMode::Loop)?,
+    TransitionClock::new(0.25, TransitionCurve::SmoothStep)?,
+);
+// Every frame until `fade.transition().is_complete()`; then `fade.into_target()` plays alone:
+fade.advance(frame_seconds)?;
+fade.sample(idle, walk, &mut workspace, &rest, &mut pose)?;
+skin.skeleton.palette_into(&pose, &mut palette);
+world.set_skin(ids[0], &palette);
+```
+
+- **Clocks** add up seconds, so a figure's pose does not depend on the frame rate. They loop or
+  clamp, run forward or in reverse, at a speed that may change (a walk's to the ground speed).
+- **More than two clips** at once: `BlendWorkspace::sample` with a `ClipSample` (clip, time,
+  weight) each. Weights count relative to their sum. A joint one of the clips leaves alone counts
+  there as at rest.
+- **Many figures:** `Clip::sample_with_cursor` with a `SampleCursor` per figure finds the next keys
+  without a search. Nothing allocates per frame once the buffers have grown to the skeleton.
+- Which clip plays when (state machines, layers, root motion) is the game's (D7).
+
+`cargo run --release --example figure_animation [-- <kit directory> <key> [<clip> <clip>]]` draws
+the loop as a strip of frames, of the reader's fixture or of any kit's figure. On this machine
+(2026-12-23, release, other jobs running) 64 joints with two channels each took 6.7 µs to sample,
+3.7 µs with a cursor, 16 µs in a cross-fade and 1.6 µs into a palette
+(`cargo bench -p render-engine-animation`).
 
 ## Octahedral impostors (#388)
 

@@ -23,9 +23,13 @@
 //! joints to place; its node's own transform does not count (glTF's rule). A second set of
 //! influences (`JOINTS_1`) is refused.
 //!
+//! Animations are read (#668) into each skin's [`Skin::clips`]: the channels that move its
+//! joints. Channels of nodes that carry no joint, and of morph targets, are left out. One of a
+//! node between or above the joints is refused: a [`Joint::base`](crate::Joint::base) is fixed.
+//!
 //! Morph targets are not read; points and lines are skipped.
 
-use crate::{Error, Files, Skeleton, files::resolve, skeleton};
+use crate::{Clip, Error, Files, Skeleton, files::resolve, skin};
 use render_engine::{
     glam::{Mat3, Mat4, Vec2, Vec3, Vec4},
     impostor::{ImpostorLayout, OctahedralImpostor},
@@ -41,7 +45,15 @@ use std::borrow::Cow;
 pub struct Scene {
     pub parts: Vec<Part>,
     /// The skins its parts are posed with ([`Part::skin`]), each once.
-    pub skins: Vec<Skeleton>,
+    pub skins: Vec<Skin>,
+}
+
+/// A glTF skin: its joints and what they can play.
+#[derive(Clone, Debug)]
+pub struct Skin {
+    pub skeleton: Skeleton,
+    /// The animations that move its joints, in the file's order.
+    pub clips: Vec<Clip>,
 }
 
 impl Scene {
@@ -61,7 +73,9 @@ impl Scene {
     /// A part's positions in the scene's frame, a skinned one's at rest.
     pub(crate) fn positions<'a>(&self, part: &'a Part) -> impl Iterator<Item = Vec3> + use<'a> {
         let mesh = &part.mesh;
-        let palette = part.skin.map(|skin| self.skins[skin].rest_palette());
+        let palette = part
+            .skin
+            .map(|skin| self.skins[skin].skeleton.rest_palette());
         mesh.positions.iter().enumerate().map(move |(i, &p)| {
             let Some(palette) = &palette else { return p };
             let influences = mesh.joints[i].into_iter().zip(mesh.weights[i].to_array());
@@ -166,7 +180,7 @@ pub fn read(files: &(impl Files + ?Sized), path: &str) -> Result<Scene, Error> {
     let mut stack: Vec<(gltf::Node, Mat4)> = scene.nodes().map(|n| (n, Mat4::IDENTITY)).collect();
     let mut parts = Vec::new();
     // The skins its meshes name, by the file's index.
-    let mut skins: Vec<(usize, Skeleton)> = Vec::new();
+    let mut skins: Vec<(usize, Skin)> = Vec::new();
     while let Some((node, parent)) = stack.pop() {
         let local = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
         stack.extend(node.children().map(|c| (c, local)));
@@ -178,13 +192,13 @@ pub fn read(files: &(impl Files + ?Sized), path: &str) -> Result<Scene, Error> {
                 let index = match skins.iter().position(|(i, _)| *i == file_index) {
                     Some(index) => index,
                     None => {
-                        let skeleton = skeleton::read(&skin, &gltf, &buffers)
+                        let skin = skin::read(&skin, &gltf, &buffers)
                             .map_err(|e| fail(format!("skin {file_index}: {e}")))?;
-                        skins.push((file_index, skeleton));
+                        skins.push((file_index, skin));
                         skins.len() - 1
                     }
                 };
-                Some((index, skins[index].1.joints().len()))
+                Some((index, skins[index].1.skeleton.joints().len()))
             }
         };
         for primitive in mesh.primitives() {
@@ -196,7 +210,7 @@ pub fn read(files: &(impl Files + ?Sized), path: &str) -> Result<Scene, Error> {
             }
         }
     }
-    let skins = skins.into_iter().map(|(_, skeleton)| skeleton).collect();
+    let skins = skins.into_iter().map(|(_, skin)| skin).collect();
     Ok(Scene { parts, skins })
 }
 

@@ -914,6 +914,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "render-engine-animation"
+version = "0.1.0"
+dependencies = [
+ "glam",
+]
+
+[[package]]
 name = "render-engine-kits"
 version = "0.1.0"
 dependencies = [
@@ -921,6 +928,7 @@ dependencies = [
  "gltf",
  "image",
  "render-engine",
+ "render-engine-animation",
  "serde_json",
 ]
 

@@ -147,6 +147,82 @@
    "skeleton": 1
   }
  ],
+ "animations": [
+  {
+   "name": "wave",
+   "samplers": [
+    {
+     "input": 9,
+     "output": 10,
+     "interpolation": "LINEAR"
+    },
+    {
+     "input": 9,
+     "output": 11,
+     "interpolation": "LINEAR"
+    }
+   ],
+   "channels": [
+    {
+     "sampler": 0,
+     "target": {
+      "node": 4,
+      "path": "rotation"
+     }
+    },
+    {
+     "sampler": 1,
+     "target": {
+      "node": 7,
+      "path": "translation"
+     }
+    }
+   ]
+  },
+  {
+   "name": "bow",
+   "samplers": [
+    {
+     "input": 9,
+     "output": 12,
+     "interpolation": "CUBICSPLINE"
+    },
+    {
+     "input": 9,
+     "output": 13,
+     "interpolation": "STEP"
+    },
+    {
+     "input": 14,
+     "output": 15,
+     "interpolation": "LINEAR"
+    }
+   ],
+   "channels": [
+    {
+     "sampler": 0,
+     "target": {
+      "node": 2,
+      "path": "rotation"
+     }
+    },
+    {
+     "sampler": 1,
+     "target": {
+      "node": 2,
+      "path": "translation"
+     }
+    },
+    {
+     "sampler": 2,
+     "target": {
+      "node": 2,
+      "path": "scale"
+     }
+    }
+   ]
+  }
+ ],
  "materials": [
   {
    "name": "fixture-figure",
@@ -178,7 +254,7 @@
  "buffers": [
   {
    "uri": "../../resources/figure.bin",
-   "byteLength": 4564
+   "byteLength": 4848
   }
  ],
  "bufferViews": [
@@ -226,6 +302,41 @@
    "buffer": 0,
    "byteOffset": 4552,
    "byteLength": 12
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 4564,
+   "byteLength": 12
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 4576,
+   "byteLength": 24
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 4600,
+   "byteLength": 36
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 4636,
+   "byteLength": 144
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 4780,
+   "byteLength": 36
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 4816,
+   "byteLength": 8
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 4824,
+   "byteLength": 24
   }
  ],
  "accessors": [
@@ -303,6 +414,61 @@
    "componentType": 5123,
    "count": 6,
    "type": "SCALAR"
+  },
+  {
+   "bufferView": 9,
+   "componentType": 5126,
+   "count": 3,
+   "type": "SCALAR",
+   "min": [
+    0
+   ],
+   "max": [
+    1
+   ]
+  },
+  {
+   "bufferView": 10,
+   "componentType": 5122,
+   "count": 3,
+   "type": "VEC4",
+   "normalized": true
+  },
+  {
+   "bufferView": 11,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 12,
+   "componentType": 5126,
+   "count": 9,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 13,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 14,
+   "componentType": 5126,
+   "count": 2,
+   "type": "SCALAR",
+   "min": [
+    0
+   ],
+   "max": [
+    1
+   ]
+  },
+  {
+   "bufferView": 15,
+   "componentType": 5126,
+   "count": 2,
+   "type": "VEC3"
   }
  ]
 }

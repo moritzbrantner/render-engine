@@ -1,5 +1,5 @@
 use crate::{
-    Error, Files, Kit, Skeleton,
+    Clip, Error, Files, Kit, Skeleton,
     lod::LodChain,
     scene::{KitMaterial, Scene, TextureRef},
     texture::Encoding,
@@ -40,8 +40,18 @@ pub struct Model {
 #[derive(Clone, Debug)]
 pub struct ModelSkin {
     pub skeleton: Skeleton,
+    /// The animations that move it, in the file's order: `render-engine-animation` plays them
+    /// (#668).
+    pub clips: Vec<Clip>,
     /// The skeleton at rest, in the world: what [`Model::instances`] draws with.
     pub rest: SkinId,
+}
+
+impl ModelSkin {
+    /// The clip named `name`.
+    pub fn clip(&self, name: &str) -> Option<&Clip> {
+        self.clips.iter().find(|c| c.name() == name)
+    }
 }
 
 /// One primitive of a [`Model`].
@@ -317,9 +327,10 @@ impl Loader {
         } else {
             (Vec3::ZERO, Vec3::ZERO)
         };
-        let skins = scene.skins.iter().map(|skeleton| ModelSkin {
-            skeleton: skeleton.clone(),
-            rest: world.add_skin(&skeleton.rest_palette()),
+        let skins = scene.skins.iter().map(|skin| ModelSkin {
+            skeleton: skin.skeleton.clone(),
+            clips: skin.clips.clone(),
+            rest: world.add_skin(&skin.skeleton.rest_palette()),
         });
         Ok(Model {
             parts,

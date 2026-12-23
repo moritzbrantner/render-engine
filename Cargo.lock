@@ -1017,6 +1017,7 @@ dependencies = [
  "nv-flip",
  "pollster",
  "rand",
+ "render-engine-animation",
  "render-engine-kits",
  "ron",
  "ruzstd",
@@ -1029,6 +1030,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "render-engine-animation"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "glam",
+]
+
+[[package]]
 name = "render-engine-kits"
 version = "0.1.0"
 dependencies = [
@@ -1037,6 +1046,7 @@ dependencies = [
  "gltf",
  "image",
  "render-engine",
+ "render-engine-animation",
  "serde_json",
 ]
 

@@ -8,7 +8,11 @@ use render_engine::{
     scene::{Ambient, Camera, Scene as Lights, ShadowFilter, ShadowMapSizes, Sun, Tonemapping},
     world::{Instance, World},
 };
-use render_engine_kits::{Dir, Error, Files, Joint, Kit, Loader, Skeleton, Transform};
+use render_engine_animation::{
+    BlendWorkspace, Channel, CrossFade, PlaybackClock, PlaybackMode, TransitionClock,
+    TransitionCurve,
+};
+use render_engine_kits::{Dir, Error, Files, Joint, Kit, Loader, Skeleton, Transform, scene::Skin};
 use serde_json::{Value as Json, json};
 use std::collections::HashMap;
 
@@ -49,7 +53,7 @@ fn edited(edit: impl FnOnce(&mut Json)) -> Kit<HashMap<String, Vec<u8>>> {
 #[test]
 fn the_skeleton_is_the_files() {
     let scene = kit().scene(FIGURE, "default").unwrap();
-    let [skeleton] = &scene.skins[..] else {
+    let [Skin { skeleton, .. }] = &scene.skins[..] else {
         panic!("{} skins", scene.skins.len())
     };
     let joints = skeleton.joints();
@@ -223,6 +227,162 @@ fn a_figure_draws_at_rest_and_posed() {
     for (x, y) in [raised, right, head] {
         assert!(!figure(&bent, x, y), "bent, yet at {x} {y}");
     }
+}
+
+#[test]
+fn the_clips_are_the_files() {
+    let scene = kit().scene(FIGURE, "default").unwrap();
+    let Skin { skeleton, clips } = &scene.skins[0];
+    let read: Vec<_> = clips.iter().map(|c| (c.name(), c.duration())).collect();
+    assert_eq!(read, [("wave", 1.), ("bow", 1.)]);
+    // `wave` also moves the plate, which is no joint.
+    let (arm, spine) = (0, 2);
+    let moved =
+        |clip: usize| -> Vec<_> { clips[clip].channels().iter().map(Channel::joint).collect() };
+    assert_eq!((moved(0), moved(1)), (vec![arm], vec![spine; 3]));
+
+    let rest = skeleton.rest_pose();
+    let pose = |clip: usize, time: f32| {
+        let mut pose = rest.clone();
+        clips[clip].sample(time, &mut pose).unwrap();
+        pose
+    };
+    let turned = |q: Quat, degrees: f32| {
+        let expected = Quat::from_rotation_z(degrees.to_radians());
+        assert!(
+            q.angle_between(expected) < 1e-3,
+            "{q}, not {degrees} degrees"
+        );
+    };
+    // Linear, from normalized shorts.
+    for (time, degrees) in [
+        (0., -90.),
+        (0.25, -45.),
+        (0.5, 0.),
+        (0.75, -45.),
+        (1., -90.),
+    ] {
+        let pose = pose(0, time);
+        turned(pose[arm].rotation, degrees);
+        assert_eq!(pose[1..], rest[1..]);
+    }
+    // A spline through its keys; the spine sinks in a step at the second one, and stretches.
+    for (time, degrees) in [(0., 0.), (0.5, 90.), (1., 0.)] {
+        turned(pose(1, time)[spine].rotation, degrees);
+    }
+    // Before the middle, the tangent out of the first key has it ahead of the half way.
+    let quarter = pose(1, 0.25)[spine]
+        .rotation
+        .to_scaled_axis()
+        .z
+        .to_degrees();
+    assert!((55. ..65.).contains(&quarter), "{quarter} degrees");
+    let height = |time| pose(1, time)[spine].translation.y;
+    assert_eq!(
+        [0., 0.49, 0.5, 0.99, 1.].map(height),
+        [40., 40., 30., 30., 40.]
+    );
+    assert!((pose(1, 0.5)[spine].scale.y - 1.1).abs() < 1e-6);
+}
+
+#[test]
+fn a_figure_draws_as_its_clips_move_it() {
+    let gpu = Headless::new().expect("a wgpu adapter");
+    let mut world = World::new(gpu.renderer());
+    let model = Loader::default()
+        .model(&mut world, &kit(), FIGURE, "default")
+        .unwrap();
+    let mut viewport = Viewport::new(gpu.renderer(), SIZE, SIZE);
+    let own = model.add_skins(&mut world);
+    let moving: Vec<_> = model.skinned_instances(Mat4::IDENTITY, &own).collect();
+    let skin = &model.skins[0];
+    let (wave, bow) = (skin.clip("wave").unwrap(), skin.clip("bow").unwrap());
+    let rest = skin.skeleton.rest_pose();
+    let mut palette = Vec::new();
+    let mut frame = |pose: &[Transform]| {
+        skin.skeleton.palette_into(pose, &mut palette);
+        world.set_skin(own[0], &palette);
+        draw(&gpu, &mut viewport, &world, &moving)
+    };
+    let figure = |frame: &Frame, x: f32, y: f32| {
+        let [r, _, b, _] = pixel(frame, x, y);
+        r > b
+    };
+    let (left, raised) = ((0.8, 1.2), (0.3, 1.7));
+
+    let mut pose = rest.clone();
+    wave.sample(0., &mut pose).unwrap();
+    let down = frame(&pose);
+    wave.sample(0.5, &mut pose).unwrap();
+    let up = frame(&pose);
+    assert!(figure(&down, left.0, left.1) && !figure(&down, raised.0, raised.1));
+    assert!(figure(&up, raised.0, raised.1) && !figure(&up, left.0, left.1));
+    // The two frames differ where the left arm is in either, and nowhere else.
+    let [before, after] = [&down, &up].map(|frame| frame.rgba.as_chunks::<4>().0);
+    let differ = before.iter().zip(after);
+    let differ: Vec<_> = differ
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, _)| (i as u32 % SIZE, i as u32 / SIZE))
+        .collect();
+    assert!(differ.len() > 200, "{} pixels", differ.len());
+    for (column, row) in differ {
+        // Right of the trunk, above its middle.
+        assert!(column > SIZE / 2 + 5 && row < SIZE / 2, "at {column} {row}");
+    }
+
+    // The arm up fades into the bow, both held at 0.5 s: at the end bent, on the way between.
+    let held = |duration| {
+        let mut clock = PlaybackClock::new(duration, PlaybackMode::Clamp).unwrap();
+        clock.advance(0.5).unwrap();
+        clock.with_speed(0.).unwrap()
+    };
+    let transition = TransitionClock::new(0.2, TransitionCurve::SmoothStep).unwrap();
+    let mut fade = CrossFade::new(held(wave.duration()), held(bow.duration()), transition);
+    let mut workspace = BlendWorkspace::default();
+    let mut shown = |fade: &CrossFade| {
+        fade.sample(wave, bow, &mut workspace, &rest, &mut pose)
+            .unwrap();
+        frame(&pose)
+    };
+    assert!(shown(&fade).rgba == up.rgba);
+    fade.advance(0.1).unwrap();
+    let between = shown(&fade);
+    fade.advance(0.1).unwrap();
+    assert!(fade.transition().is_complete());
+    let bent = shown(&fade);
+    // The right hand after an eighth of a turn about the spine, the head after a quarter.
+    let (hand, head) = ((-0.8, 0.51), (-0.77, 0.7));
+    assert!(figure(&between, hand.0, hand.1) && !figure(&between, 0., 1.6));
+    assert!(figure(&bent, head.0, head.1) && !figure(&bent, 0., 1.6));
+    assert!(!figure(&up, hand.0, hand.1) && !figure(&bent, hand.0, hand.1));
+    assert!(!figure(&up, head.0, head.1));
+}
+
+#[test]
+fn a_clip_the_skeleton_cannot_play_is_refused() {
+    let read = |edit: fn(&mut Json)| edited(edit).scene(FIGURE, "lod1");
+    let refused = |edit: fn(&mut Json), message: &str| {
+        let error = read(edit).expect_err(message);
+        assert!(error.message.contains(message), "{error}");
+    };
+    // `shoulder` is between two joints, `armature` above them all.
+    refused(
+        |d| d["animations"][1]["channels"][0]["target"]["node"] = json!(3),
+        r#"animation 1 "bow": it moves node 3 "shoulder""#,
+    );
+    refused(
+        |d| d["animations"][0]["channels"][0]["target"]["node"] = json!(0),
+        r#"it moves node 0 "armature""#,
+    );
+    refused(
+        |d| d["animations"][1]["samplers"][0]["interpolation"] = json!("LINEAR"),
+        "joint 2: 9 values where the keys need 3",
+    );
+    // An animation of other nodes alone is no clip.
+    let scene = read(|d| d["animations"][0]["channels"][0]["target"]["node"] = json!(6)).unwrap();
+    let names: Vec<_> = scene.skins[0].clips.iter().map(|c| c.name()).collect();
+    assert_eq!(names, ["bow"]);
 }
 
 /// A level is drawn with the instance's skin, so only one on the same skeleton stands in.
