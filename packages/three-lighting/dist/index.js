@@ -55,6 +55,8 @@ export * from './height-fog.js';
 export * from './cloud-shadows.js';
 export * from './grass.js';
 export { jitterProjection, resolveTemporalAntiAliasing, TAA_BEVY, TAA_DEFAULT, TAA_JITTER, taaDitherOffset, taaJitter } from './taa.js';
+/** For a surface lying on the one it is drawn over: roads, tracks, puddles, leaf drifts (render-engine `DepthBias::DECAL`). */
+export const DECAL_DEPTH_BIAS = Object.freeze({ constant: 32, slopeScale: 1 });
 function shadowExtensions(renderer) {
     const ext = (name) => (renderer.extensions.has(name) ? renderer.extensions.get(name) : null);
     const clipControl = ext('EXT_clip_control');
@@ -723,7 +725,7 @@ const TEXTURE_DEFINES = {
  * The parameters are fixed at construction.
  */
 export class LitMaterial extends ShaderMaterial {
-    constructor({ baseColor = [1, 1, 1], alpha = 1, metallic = 0, perceptualRoughness = 0.5, reflectance = 0.5, emissive = [0, 0, 0], baseColorTexture = null, baseColorChannel = 'uv0', emissiveTexture = null, emissiveChannel = 'uv0', metallicRoughnessTexture = null, metallicRoughnessChannel = 'uv0', normalMapTexture = null, normalMapSpace = 'tangent', normalMapChannel = 'uv0', occlusionTexture = null, occlusionChannel = 'uv0', depthMap = null, depthMapChannel = 'uv0', parallaxDepthScale = 0.1, parallaxMappingMethod = 'occlusion', maxReliefMappingSearchSteps = 5, maxParallaxLayerCount = 16, parallaxFade = null, parallaxDepthOffset = false, alphaMode = 'opaque', alphaCutoff = 0.5, blendShadowAlphaCutoff = 0.05, doubleSided = false, backFaceNormals = 'flip', unlit = false, wear = null, sampling = null, specularAntiAliasing = null, bakedOcclusion = null, instanceFade = false, wind = null, translucency = null, cardFade = null, detailNormal = null, moss = null, wetness = null, surfaceMaskTexture = null, surfaceMaskChannel = 'uv0', foliageVolume = null, impostor = null, layered = null, } = {}) {
+    constructor({ baseColor = [1, 1, 1], alpha = 1, metallic = 0, perceptualRoughness = 0.5, reflectance = 0.5, emissive = [0, 0, 0], baseColorTexture = null, baseColorChannel = 'uv0', emissiveTexture = null, emissiveChannel = 'uv0', metallicRoughnessTexture = null, metallicRoughnessChannel = 'uv0', normalMapTexture = null, normalMapSpace = 'tangent', normalMapChannel = 'uv0', occlusionTexture = null, occlusionChannel = 'uv0', depthMap = null, depthMapChannel = 'uv0', parallaxDepthScale = 0.1, parallaxMappingMethod = 'occlusion', maxReliefMappingSearchSteps = 5, maxParallaxLayerCount = 16, parallaxFade = null, parallaxDepthOffset = false, alphaMode = 'opaque', alphaCutoff = 0.5, blendShadowAlphaCutoff = 0.05, depthBias = null, doubleSided = false, backFaceNormals = 'flip', unlit = false, wear = null, sampling = null, specularAntiAliasing = null, bakedOcclusion = null, instanceFade = false, wind = null, translucency = null, cardFade = null, detailNormal = null, moss = null, wetness = null, surfaceMaskTexture = null, surfaceMaskChannel = 'uv0', foliageVolume = null, impostor = null, layered = null, } = {}) {
         // An impostor always cuts out (#388).
         if (impostor && (alphaMode === 'opaque' || alphaMode === 'blend')) {
             alphaMode = 'mask';
@@ -738,6 +740,9 @@ export class LitMaterial extends ShaderMaterial {
             throw new Error(`unknown backFaceNormals ${backFaceNormals}`);
         if (!NORMAL_MAP_SPACES.includes(normalMapSpace))
             throw new Error(`unknown normalMapSpace ${normalMapSpace}`);
+        const { constant, slopeScale } = depthBias ?? { constant: 0, slopeScale: 0 };
+        if (!Number.isInteger(constant) || !Number.isFinite(slopeScale))
+            throw new Error(`depthBias needs an integer constant and a finite slopeScale, not ${constant} and ${slopeScale}`);
         const channels = {
             baseColorTexture: baseColorChannel,
             emissiveTexture: emissiveChannel,
@@ -948,6 +953,10 @@ export class LitMaterial extends ShaderMaterial {
             // for both faces (Bevy's Transparent3d).
             transparent: alphaMode === 'blend',
             depthWrite: alphaMode !== 'blend',
+            // three's offset is positive away from the camera; it turns it itself for a reversed buffer.
+            polygonOffset: constant !== 0 || slopeScale !== 0,
+            polygonOffsetFactor: -slopeScale,
+            polygonOffsetUnits: -constant,
             // Alpha-to-coverage (#276): the multisampled main pass covers by the sharpened alpha.
             alphaToCoverage: alphaMode === 'alphaToCoverage',
             forceSinglePass: true,

@@ -217,6 +217,18 @@ export interface Translucency {
     /** Its tightness (1 or more). */
     forwardScatterExponent: number;
 }
+/**
+ * render-engine's `DepthBias` (#598): the depth moves by `constant` × the depth buffer's smallest
+ * step plus `slopeScale` × the triangle's steepest change of depth per pixel, positive nearer to
+ * the camera (three's `polygonOffset` with its signs turned). A step is relative in the engine's
+ * float depth; in this port's 24-bit depth it is about distance² / (near × 2²⁴).
+ */
+export interface DepthBias {
+    constant: number;
+    slopeScale: number;
+}
+/** For a surface lying on the one it is drawn over: roads, tracks, puddles, leaf drifts (render-engine `DepthBias::DECAL`). */
+export declare const DECAL_DEPTH_BIAS: Readonly<DepthBias>;
 export interface LitMaterialParameters {
     /** Linear RGB (glTF `baseColorFactor`). */
     baseColor?: Readonly<Vec3>;
@@ -290,6 +302,12 @@ export interface LitMaterialParameters {
      * Bevy's 0.05; 1 casts none). The main pass blends whatever the alpha.
      */
     blendShadowAlphaCutoff?: number;
+    /**
+     * Draws the surface over others it lies on without z-fighting (render-engine `depth_bias`,
+     * #598): `DECAL_DEPTH_BIAS` for a decal coplanar with the ground. Shadows and the order blended
+     * draws are sorted in stay the mesh's. None by default.
+     */
+    depthBias?: DepthBias | null;
     /** Draws back faces too, with the normal flipped (glTF `doubleSided`). */
     doubleSided?: boolean;
     /**
@@ -690,7 +708,7 @@ export declare class LitMaterial extends ShaderMaterial {
     readonly layered: Readonly<LayeredSurface> | null;
     /** The features it is drawn with and why the others asked for fall back (#399, `resolveFeatures`). */
     readonly features: ResolvedFeatures;
-    constructor({ baseColor, alpha, metallic, perceptualRoughness, reflectance, emissive, baseColorTexture, baseColorChannel, emissiveTexture, emissiveChannel, metallicRoughnessTexture, metallicRoughnessChannel, normalMapTexture, normalMapSpace, normalMapChannel, occlusionTexture, occlusionChannel, depthMap, depthMapChannel, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset, alphaMode, alphaCutoff, blendShadowAlphaCutoff, doubleSided, backFaceNormals, unlit, wear, sampling, specularAntiAliasing, bakedOcclusion, instanceFade, wind, translucency, cardFade, detailNormal, moss, wetness, surfaceMaskTexture, surfaceMaskChannel, foliageVolume, impostor, layered, }?: LitMaterialParameters);
+    constructor({ baseColor, alpha, metallic, perceptualRoughness, reflectance, emissive, baseColorTexture, baseColorChannel, emissiveTexture, emissiveChannel, metallicRoughnessTexture, metallicRoughnessChannel, normalMapTexture, normalMapSpace, normalMapChannel, occlusionTexture, occlusionChannel, depthMap, depthMapChannel, parallaxDepthScale, parallaxMappingMethod, maxReliefMappingSearchSteps, maxParallaxLayerCount, parallaxFade, parallaxDepthOffset, alphaMode, alphaCutoff, blendShadowAlphaCutoff, depthBias, doubleSided, backFaceNormals, unlit, wear, sampling, specularAntiAliasing, bakedOcclusion, instanceFade, wind, translucency, cardFade, detailNormal, moss, wetness, surfaceMaskTexture, surfaceMaskChannel, foliageVolume, impostor, layered, }?: LitMaterialParameters);
     /**
      * The LitMaterial for a material three's GLTFLoader made: `MeshStandardMaterial` (or
      * `MeshPhysicalMaterial`, whose extensions are dropped) or, for `KHR_materials_unlit`,
