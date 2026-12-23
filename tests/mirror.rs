@@ -372,7 +372,7 @@ fn fades_shadows_blends_and_skins_sort_apart() {
     let dropped = commands.iter().filter(|c| c["op"] == "dropBatch").count();
     assert_eq!((created, dropped), (3, 3));
 
-    // A skinned instance is a batch of its own, with its palette.
+    // A blended skinned instance is a batch of its own too; its row names its palette.
     let mut skinned = cube();
     skinned.joints = vec![[0, 0, 0, 0]; skinned.positions.len()];
     skinned.weights = vec![Vec4::X; skinned.positions.len()];
@@ -384,7 +384,12 @@ fn fades_shadows_blends_and_skins_sort_apart() {
     });
     let (commands, data) = take(&mut world, &[]);
     assert_eq!(ops(&commands), ["mesh", "skin", "batch", "rows", "count"]);
-    assert_eq!(commands[2]["kind"], "skinned");
+    assert_eq!(commands[2]["kind"], "single");
+    assert_eq!(commands[2]["skinned"], true);
+    assert_eq!(
+        commands[4]["posed"], commands[4]["sphere"],
+        "a batch of one is in its mesh's space"
+    );
     let joints = &commands[1]["joints"];
     let at = joints[0].as_u64().unwrap() as usize;
     let palette: Vec<f32> = data[at..at + 64]
@@ -399,7 +404,85 @@ fn fades_shadows_blends_and_skins_sort_apart() {
     );
     world.set_skin(skin, &[Mat4::IDENTITY]);
     let (commands, _) = take(&mut world, &[]);
-    assert_eq!(ops(&commands), ["skin"]);
+    assert_eq!(ops(&commands), ["skin", "count"]);
+}
+
+/// A crowd of one mesh and material is one draw, whatever each figure's pose: every row names
+/// the first of its own joints, and the batch's bounds are around the poses it holds.
+#[test]
+fn skinned_instances_batch_and_their_rows_name_their_palettes() {
+    let mut world = World::mirrored();
+    let mut figure = cube();
+    let count = figure.positions.len();
+    figure.joints = (0..count)
+        .map(|i| [u16::from(i % 2 == 0), 0, 0, 0])
+        .collect();
+    figure.weights = vec![Vec4::X; count];
+    let mesh = world.add_mesh(&figure);
+    let material = world.add_material(&StandardMaterial::default());
+    let raised = |y: f32| [Mat4::IDENTITY, Mat4::from_translation(Vec3::Y * y)];
+    let skins: Vec<_> = (0..3).map(|i| world.add_skin(&raised(i as f32))).collect();
+    let ids: Vec<_> = skins
+        .iter()
+        .enumerate()
+        .map(|(i, &skin)| {
+            world.add_instance(Instance {
+                skin: Some(skin),
+                ..instance(mesh, material, Vec3::X * 10.0 * i as f32)
+            })
+        })
+        .collect();
+    let first_joints = |commands: &[serde_json::Value], data: &[u8]| -> Vec<f32> {
+        rows(commands, data)
+            .iter()
+            .map(|row| row.2.x_axis.w)
+            .collect()
+    };
+    let (commands, data) = take(&mut world, &[]);
+    let batches: Vec<_> = commands.iter().filter(|c| c["op"] == "batch").collect();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0]["kind"], "instanced");
+    assert_eq!(first_joints(&commands, &data), [0.0, 2.0, 4.0]);
+    let sphere = |commands: &[serde_json::Value], field: &str| -> [f32; 4] {
+        let count = commands.iter().find(|c| c["op"] == "count").unwrap();
+        serde_json::from_value(count[field].clone()).unwrap()
+    };
+    let posed = sphere(&commands, "posed");
+    assert!(
+        posed[1] + posed[3] > 2.4,
+        "around the highest pose: {posed:?}"
+    );
+    assert!(posed[0].abs() < 1e-6, "in the mesh's space: {posed:?}");
+
+    // A pose alone writes no row; the bounds follow it.
+    world.set_skin(skins[1], &raised(30.0));
+    let (commands, _) = take(&mut world, &[]);
+    assert_eq!(ops(&commands), ["skin", "count"]);
+    for field in ["sphere", "posed"] {
+        let [_, y, _, r] = sphere(&commands, field);
+        assert!(y + r > 30.0, "{field} follows the pose");
+    }
+
+    // A palette of another length moves, and only its own rows with it.
+    world.set_skin(skins[0], &[Mat4::IDENTITY; 3]);
+    let (commands, data) = take(&mut world, &[]);
+    assert_eq!(first_joints(&commands, &data), [6.0]);
+
+    // A row that moves into a vacated place takes its joints along.
+    world.remove_instance(ids[0]);
+    world.remove_skin(skins[0]);
+    let (commands, data) = take(&mut world, &[]);
+    assert_eq!(first_joints(&commands, &data), [4.0]);
+
+    // A removed skin's joints are used again.
+    let skin = world.add_skin(&raised(1.0));
+    world.add_instance(Instance {
+        skin: Some(skin),
+        ..instance(mesh, material, Vec3::Z)
+    });
+    let (commands, data) = take(&mut world, &[]);
+    assert_eq!(first_joints(&commands, &data), [0.0]);
+    assert_eq!(world.mirror_batches(), 1);
 }
 
 #[test]

@@ -5,8 +5,8 @@
 //
 // The world's bookkeeping stays in Rust (`src/mirror.rs`): handles and their lifetimes, which
 // batch each instance draws in (per mesh, material, fade, shadow casting and 256 m cell), dense
-// rows and bounding spheres. Here a batch is an InstancedMesh (a blended or skinned instance a
-// Mesh of its own), its rows are written where they are sent, and three.js culls it by the sphere
+// rows and bounding spheres. Here a batch is an InstancedMesh (a blended instance one of its own,
+// skinned ones a SkinnedInstances), its rows are written where they are sent, and three.js culls it by the sphere
 // it is sent; `Lighting`'s `ShadowCulling` culls its instances per shadow view.
 //
 // Commands (`src/mirror.rs` documents each): mesh, setMesh, positionsNormals, texture,
@@ -32,12 +32,10 @@
 // links during the startup, not when its batches first come into view.
 
 import {
-  Bone,
   BufferAttribute,
   BufferGeometry,
   CompressedTexture,
   DataArrayTexture,
-  DetachedBindMode,
   Group,
   InstancedBufferAttribute,
   InstancedMesh,
@@ -46,8 +44,6 @@ import {
   RGBAFormat,
   Scene,
   ShaderMaterial,
-  Skeleton,
-  SkinnedMesh,
   Sphere,
   UnsignedByteType,
   Vector3,
@@ -72,6 +68,7 @@ import {
   type ScatterSpeciesParams,
   type WaterParameters,
 } from './index.js';
+import { JointPalette, SkinnedInstances } from './skinning.js';
 import { BufferUploads, UPLOAD_EMPTY, UPLOAD_HIDDEN, UPLOAD_SPHERE, type UploadEntry } from './upload.js';
 
 /** `[offset, count]` into the changes' data, in elements of the attribute's type. */
@@ -115,21 +112,24 @@ export type MirrorCommand =
   | { op: 'anisotropy'; level: number }
   | { op: 'material'; id: number; lit?: Record<string, unknown>; water?: WaterParameters }
   | { op: 'materialColors'; id: number; baseColor: [number, number, number]; alpha: number; emissive: [number, number, number] }
-  | { op: 'skin'; id: number; joints: Span }
+  /** A palette, from joint `at` of them all. */
+  | { op: 'skin'; at: number; joints: Span }
   | {
       op: 'batch';
       id: number;
-      kind: 'instanced' | 'single' | 'skinned';
+      kind: 'instanced' | 'single';
       mesh: number;
       material: number;
-      skin: number | null;
+      /** Its rows name their palettes' first joints. */
+      skinned?: boolean;
       /** Its instances mirror: the object mirrors in x and the rows are in its frame. */
       mirrored?: boolean;
       fade: boolean;
       shadow: { casts: boolean; cascades: number; proxies: (number | null)[] };
     }
   | { op: 'rows'; rows: Span }
-  | { op: 'count'; id: number; count: number; sphere: Sphere4 }
+  /** `posed`: around a skinned batch's mesh in all its poses, in the mesh's space. */
+  | { op: 'count'; id: number; count: number; sphere: Sphere4; posed?: Sphere4 }
   | { op: 'grassSpecies'; species: GrassSpeciesParams[] }
   | { op: 'grassScatter'; species: MirrorScatterSpecies[] }
   | {
@@ -150,7 +150,7 @@ export type MirrorCommand =
   | { op: 'grassInteractors'; interactors: GrassInteractor[] }
   | { op: 'environment'; diffuse: MirrorCubemap | null; specular: MirrorCubemap | null }
   | { op: 'frame'; scene: MirrorScene; view: MirrorView | null }
-  | { op: 'dropBatch' | 'dropMesh' | 'dropTexture' | 'dropMaterial' | 'dropSkin' | 'dropGrassTile'; id: number };
+  | { op: 'dropBatch' | 'dropMesh' | 'dropTexture' | 'dropMaterial' | 'dropGrassTile'; id: number };
 
 /** A scatter species as it crosses: each level's parts as `[mesh, material]` ids. */
 export type MirrorScatterSpecies = ScatterSpeciesParams<{ distance: number; parts: [number, number][] }>;
@@ -267,20 +267,15 @@ interface MaterialEntry {
   drawers: number;
 }
 
-interface SkinEntry {
-  skeleton: Skeleton;
-  batches: Set<BatchEntry>;
-}
-
 interface BatchEntry {
   id: number;
-  kind: 'instanced' | 'single' | 'skinned';
+  kind: 'instanced' | 'single';
   mesh: number;
   material: number;
-  skin: number | null;
+  skinned: boolean;
   fade: boolean;
   shadow: { casts: boolean; cascades: number; proxies: (number | null)[] };
-  object: InstancedMesh | SkinnedMesh;
+  object: InstancedMesh;
   /** A fading batch's own geometry: the mesh's attributes plus its `instanceFade`. */
   wrapper: BufferGeometry | null;
   /** The meshes it draws or casts with. */
@@ -473,10 +468,10 @@ function same(a: readonly [Material, BufferGeometry] | null, b: readonly [Materi
 
 /**
  * What the programs a batch draws with depend on: its material (and its defines' version), the
- * kind of object (instanced with a tint, single, skinned), its geometry's attributes, and its
+ * kind of object (instanced, with a tint, skinned), its geometry's attributes, and its
  * shadow casting, cascades and proxies' attributes. Batches of one kind share their programs.
  */
-function drawKind(object: InstancedMesh | SkinnedMesh, material: Material): string {
+function drawKind(object: InstancedMesh, material: Material): string {
   const attributes = (g: BufferGeometry | null) =>
     g
       ? Object.entries(g.attributes)
@@ -486,15 +481,15 @@ function drawKind(object: InstancedMesh | SkinnedMesh, material: Material): stri
       : '-';
   const u = object.userData;
   const proxies = ((u.shadowGeometry as (BufferGeometry | null)[] | undefined) ?? []).map(attributes).join('|');
-  const kind = object instanceof InstancedMesh ? `instanced${object.instanceColor ? '+tint' : ''}` : object instanceof SkinnedMesh ? 'skinned' : 'single';
+  const kind = `instanced${object.instanceColor ? '+tint' : ''}${object instanceof SkinnedInstances ? '+skin' : ''}`;
   return [material.uuid, material.version, kind, attributes(object.geometry), u.notShadowCaster ? 0 : 1, u.shadowCascades ?? MAX_CASCADES, proxies].join('/');
 }
 
 /** The buffers a draw of `geometry` uploads: its attributes and index, and `object`'s instance buffers. */
-function buffersOf(geometry: BufferGeometry, object: InstancedMesh | SkinnedMesh | null): BufferAttribute[] {
+function buffersOf(geometry: BufferGeometry, object: InstancedMesh | null): BufferAttribute[] {
   const list = Object.values(geometry.attributes) as BufferAttribute[];
   if (geometry.index) list.push(geometry.index);
-  if (object instanceof InstancedMesh) {
+  if (object) {
     list.push(object.instanceMatrix);
     if (object.instanceColor) list.push(object.instanceColor);
   }
@@ -511,7 +506,8 @@ export class WorldMirror {
   readonly #meshes = new Map<number, MeshEntry>();
   readonly #textures = new Map<number, TextureEntry>();
   readonly #materials = new Map<number, MaterialEntry>();
-  readonly #skins = new Map<number, SkinEntry>();
+  /** Every skin's palette. */
+  readonly #palette = new JointPalette();
   readonly #batches = new Map<number, BatchEntry>();
   #anisotropy = 1;
   #data: Uint8Array = new Uint8Array(0);
@@ -555,8 +551,7 @@ export class WorldMirror {
   // One hidden geometry for all edited arrays. It never owns the attributes it lends to three.
   readonly #editGeometry = new BufferGeometry();
   // Dropped batches' objects kept for later batches (#571), by kind, with the mesh each drew last.
-  readonly #spareInstanced: { object: InstancedMesh; mesh: number }[] = [];
-  readonly #spareSingles: { object: InstancedMesh; mesh: number }[] = [];
+  readonly #spares = new Map<string, { object: InstancedMesh; mesh: number }[]>();
 
   constructor({ grass = {}, renderer, uploadBudget = MIRROR_UPLOAD_BUDGET }: WorldMirrorOptions = {}) {
     this.root.name = 'WorldMirror';
@@ -758,7 +753,7 @@ export class WorldMirror {
     }
 
     // Uploads, in the order the batches arrived, within the budget; then what is ready shows.
-    const buffers: { geometry: BufferGeometry; object: InstancedMesh | SkinnedMesh }[] = [];
+    const buffers: { geometry: BufferGeometry; object: InstancedMesh }[] = [];
     let spent = work.uploadBytes;
     uploading: for (const b of this.#waiting) {
       for (const u of this.#uploads(b)) {
@@ -816,7 +811,7 @@ export class WorldMirror {
     };
     for (const [{ b, key }] of kinds) {
       const m = this.#materials.get(b.material)!;
-      if (m.water || b.kind === 'skinned') continue;
+      if (m.water || b.skinned) continue;
       // One twin for kinds alike but for their material's textures and values.
       const twinKey = `${programSignature(m.base, !b.fade)}#${drawShape(drawKind(b.object, key[0]))}`;
       if (this.#twinned.has(twinKey)) continue;
@@ -1029,7 +1024,7 @@ export class WorldMirror {
     return this.#materials.get(id)?.base;
   }
   /** Batch `id`'s object. */
-  batch(id: number): InstancedMesh | SkinnedMesh | undefined {
+  batch(id: number): InstancedMesh | undefined {
     return this.#batches.get(id)?.object;
   }
   /** Every texture still alive, for `applyTextureQuality`. */
@@ -1092,7 +1087,7 @@ export class WorldMirror {
           this.#materialColors(c);
           break;
         case 'skin':
-          this.#skin(c);
+          this.#palette.write(c.at, this.#floatView(c.joints, 1));
           break;
         case 'batch':
           this.#batch(c);
@@ -1116,9 +1111,6 @@ export class WorldMirror {
           break;
         case 'dropMaterial':
           this.#dropMaterial(c.id);
-          break;
-        case 'dropSkin':
-          this.#skins.delete(c.id);
           break;
         case 'grassSpecies':
           this.#field().setSpecies(c.species);
@@ -1162,10 +1154,8 @@ export class WorldMirror {
   dispose(): void {
     // Dropping the batches frees the materials set again that only they still drew.
     for (const id of [...this.#batches.keys()]) this.#dropBatch(id);
-    for (const spares of [this.#spareInstanced, this.#spareSingles]) {
-      for (const { object } of spares) object.dispose();
-      spares.length = 0;
-    }
+    for (const { object } of [...this.#spares.values()].flat()) object.dispose();
+    this.#spares.clear();
     for (const m of this.#materials.values()) {
       m.base.dispose();
       m.fading?.dispose();
@@ -1179,7 +1169,7 @@ export class WorldMirror {
     this.#materials.clear();
     this.#meshes.clear();
     this.#textures.clear();
-    this.#skins.clear();
+    this.#palette.dispose();
     this.#grass?.removeFromParent();
     this.#grass?.dispose();
     this.#grass = null;
@@ -1522,30 +1512,6 @@ export class WorldMirror {
     this.#releaseMaterial(m);
   }
 
-  // Skins: a three Skeleton whose bones' world matrices are the palette (kept outside the scene
-  // graph, so nothing recomputes them) and inverses identity, so it skins with the palette.
-
-  #skin(c: Extract<MirrorCommand, { op: 'skin' }>): void {
-    const palette = this.#floatView(c.joints, 1);
-    const joints = palette.length / 16;
-    const old = this.#skins.get(c.id);
-    if (old && old.skeleton.bones.length === joints) {
-      old.skeleton.bones.forEach((b, i) => b.matrixWorld.fromArray(palette, i * 16));
-      return;
-    }
-    const bones = Array.from({ length: joints }, (_, i) => {
-      const bone = new Bone();
-      bone.matrixAutoUpdate = false;
-      bone.matrixWorldAutoUpdate = false;
-      bone.matrixWorld.fromArray(palette, i * 16);
-      return bone;
-    });
-    const skeleton = new Skeleton(bones, bones.map(() => new Matrix4()));
-    const batches = old?.batches ?? new Set<BatchEntry>();
-    this.#skins.set(c.id, { skeleton, batches });
-    for (const b of batches) (b.object as SkinnedMesh).bind(skeleton, new Matrix4());
-  }
-
   // Batches.
 
   #batch(c: Extract<MirrorCommand, { op: 'batch' }>): void {
@@ -1556,7 +1522,7 @@ export class WorldMirror {
       kind: c.kind,
       mesh: c.mesh,
       material: c.material,
-      skin: c.skin,
+      skinned: c.skinned ?? false,
       fade: c.fade,
       shadow: c.shadow,
       object: null as unknown as InstancedMesh,
@@ -1573,35 +1539,24 @@ export class WorldMirror {
     material.batches.add(b);
     // Its batch compiles it now, with a twin of the other fade (#575).
     this.#warming.delete(material);
-    if (c.kind === 'skinned') {
-      const skin = this.#skins.get(c.skin!)!;
-      const object = new SkinnedMesh(mesh.geometry, this.#batchMaterial(b));
-      object.bindMode = DetachedBindMode;
-      object.bind(skin.skeleton, new Matrix4());
-      // A posed skin may leave its bind pose's sphere.
-      object.frustumCulled = false;
-      skin.batches.add(b);
-      b.object = object;
-      b.capacity = 1;
+    // A dropped batch's object of this kind, with its instance buffers (#571), or a new one.
+    let object = this.#spareObject(b);
+    if (object) {
+      object.material = this.#batchMaterial(b);
+      object.matrix.identity();
     } else {
-      // A dropped batch's object of this kind, with its instance buffers (#571), or a new one.
-      let object = this.#spareObject(c.kind, c.mesh);
-      if (object) {
-        object.material = this.#batchMaterial(b);
-        object.matrix.identity();
-      } else {
-        object = new InstancedMesh(mesh.geometry, this.#batchMaterial(b), 1);
-        // A batch of one draws its instance at the identity (its matrix is the object's).
-        object.instanceMatrix = instanceAttribute(new Float32Array(new Matrix4().elements), 16);
-        object.instanceColor = instanceAttribute(new Float32Array(3).fill(1), 3);
-      }
-      object.count = 0;
-      // Mirrored instances (a negative determinant): three.js turns the winding by the object's
-      // matrix, so the object mirrors and the rows are sent in its frame.
-      if (c.mirrored) object.matrix.makeScale(-1, 1, 1);
-      b.object = object;
-      b.capacity = object.instanceMatrix.count;
+      const drawn = this.#batchMaterial(b);
+      object = b.skinned ? new SkinnedInstances(mesh.geometry, drawn, 1, this.#palette) : new InstancedMesh(mesh.geometry, drawn, 1);
+      // A batch of one draws its instance at the identity (its matrix is the object's).
+      object.instanceMatrix = instanceAttribute(new Float32Array(IDENTITY), 16);
+      object.instanceColor = instanceAttribute(new Float32Array(3).fill(1), 3);
     }
+    object.count = 0;
+    // Mirrored instances (a negative determinant): three.js turns the winding by the object's
+    // matrix, so the object mirrors and the rows are sent in its frame.
+    if (c.mirrored) object.matrix.makeScale(-1, 1, 1);
+    b.object = object;
+    b.capacity = object.instanceMatrix.count;
     b.object.matrixAutoUpdate = false;
     b.object.matrixWorldAutoUpdate = true;
     this.#batches.set(c.id, b);
@@ -1638,7 +1593,7 @@ export class WorldMirror {
     const mesh = this.#meshes.get(b.mesh)!;
     mesh.batches.add(b);
     b.uses.add(b.mesh);
-    if (b.fade && b.kind !== 'skinned') {
+    if (b.fade) {
       const fade =
         (b.wrapper?.getAttribute('instanceFade') as InstancedBufferAttribute | undefined) ??
         instanceAttribute(new Float32Array(b.capacity).fill(1), 1);
@@ -1676,7 +1631,7 @@ export class WorldMirror {
    * whose buffers are up keeps drawing them; it writes the grown ones, which replace them once up.
    */
   #reserve(b: BatchEntry, rows: number): void {
-    if (rows <= b.capacity || b.kind === 'skinned') return;
+    if (rows <= b.capacity) return;
     const capacity = Math.max(rows + (rows >> 2), b.capacity * 2);
     const now = this.#arrays(b);
     const matrices = new Float32Array(capacity * 16);
@@ -1764,9 +1719,14 @@ export class WorldMirror {
       const row = words[at + 1];
       if (b.kind !== 'instanced') {
         // One instance: its matrix is the object's, so three.js sorts and culls it there; the
-        // instance stays at the identity.
-        b.object.matrix.fromArray(floats, at + 2);
-        if (b.kind === 'single') this.#write(b, 0, floats, at, false);
+        // instance stays at the identity, with its first joint.
+        const { elements } = b.object.matrix.fromArray(floats, at + 2);
+        if (b.skinned) {
+          ONE_POSED[3] = elements[3];
+          elements[3] = 0;
+          this.#writeAttribute(b, b.object.instanceMatrix, 0, ONE_POSED, 0);
+        }
+        this.#write(b, 0, floats, at, false);
         continue;
       }
       this.#write(b, row, floats, at, true);
@@ -1809,8 +1769,8 @@ export class WorldMirror {
 
   #count(c: Extract<MirrorCommand, { op: 'count' }>): void {
     const b = this.#batches.get(c.id)!;
-    if (!(b.object instanceof InstancedMesh)) return;
     this.#reserve(b, c.count);
+    if (c.posed) b.object.userData.posedSphere = new Sphere(new Vector3(c.posed[0], c.posed[1], c.posed[2]), c.posed[3]);
     const sphere = new Sphere(new Vector3(c.sphere[0], c.sphere[1], c.sphere[2]), c.sphere[3]);
     if (this.#renderer) {
       // With the rows it counts.
@@ -1830,8 +1790,8 @@ export class WorldMirror {
    * `SPARE_OBJECTS` of a kind it is disposed.
    */
   #spare(b: BatchEntry): void {
-    const object = b.object as InstancedMesh;
-    const spares = b.kind === 'single' ? this.#spareSingles : this.#spareInstanced;
+    const { object } = b;
+    const spares = this.#sparesOf(b);
     // An unpublished edit can leave CPU data ahead of the GPU. Reusing that buffer
     // would make an identical first row look clean.
     if (b.edit?.rows.size || spares.length >= SPARE_OBJECTS) {
@@ -1848,16 +1808,23 @@ export class WorldMirror {
   }
 
   /**
-   * A spare object for a new batch of `kind` drawing mesh `mesh`: the last one that drew it (its
+   * A spare object for new batch `b`: the last one of its kind that drew its mesh (its
    * vertex arrays fit), else the last kept. A single's instance stays at the identity (its rows
    * write only the tint and fade); an instanced one's rows write all its instances.
    */
-  #spareObject(kind: BatchEntry['kind'], mesh: number): InstancedMesh | null {
-    const spares = kind === 'single' ? this.#spareSingles : this.#spareInstanced;
+  #spareObject(b: BatchEntry): InstancedMesh | null {
+    const spares = this.#sparesOf(b);
     if (spares.length === 0) return null;
-    let i = spares.findLastIndex((s) => s.mesh === mesh);
+    let i = spares.findLastIndex((s) => s.mesh === b.mesh);
     if (i < 0) i = spares.length - 1;
     return spares.splice(i, 1)[0].object;
+  }
+
+  #sparesOf(b: BatchEntry): { object: InstancedMesh; mesh: number }[] {
+    const kind = b.skinned ? `skinned ${b.kind}` : b.kind;
+    let spares = this.#spares.get(kind);
+    if (!spares) this.#spares.set(kind, (spares = []));
+    return spares;
   }
 
   #dropBatch(id: number): void {
@@ -1871,15 +1838,16 @@ export class WorldMirror {
       b.drawing.drawers--;
       this.#releaseMaterial(b.drawing);
     }
-    if (b.object instanceof InstancedMesh) this.#spare(b);
+    this.#spare(b);
     if (b.wrapper) disposeWrapper(b.wrapper, ['instanceFade']);
     for (const m of b.uses) this.#meshes.get(m)?.batches.delete(b);
     this.#materials.get(b.material)?.batches.delete(b);
-    if (b.skin !== null) this.#skins.get(b.skin)?.batches.delete(b);
   }
 }
 
 const IDENTITY = new Matrix4().elements;
+/** A skinned batch of one's row: the identity with its first joint. */
+const ONE_POSED = new Float32Array(IDENTITY);
 
 /** `scene_json`'s output: render-engine's `Scene` as `Lighting`'s fields. */
 export interface MirrorScene {

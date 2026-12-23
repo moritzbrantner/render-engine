@@ -1721,7 +1721,7 @@ impl World {
         if self.mirror.is_some() {
             let id = SkinId(self.skins.insert(joints.to_vec()));
             if let Some(m) = self.mirror.as_deref_mut() {
-                m.skin_added(id.0.index);
+                m.skin_added(id.0.index, joints.len());
             }
             return id;
         }
@@ -1741,7 +1741,7 @@ impl World {
             if bytemuck::cast_slice::<_, u8>(palette) == bytemuck::cast_slice::<_, u8>(joints) {
                 return;
             }
-            m.skin_set(id.0.index);
+            m.skin_set(id.0.index, joints.len());
         }
         palette.clear();
         palette.extend_from_slice(joints);
@@ -3174,7 +3174,7 @@ impl Streams {
 
 /// Bevy `SkinnedMeshBounds::from_mesh`: per joint, the box around the bind-pose positions it
 /// has a non-zero weight on.
-fn joint_bounds(mesh: &MeshData) -> Vec<(u16, Aabb)> {
+pub(crate) fn joint_bounds(mesh: &MeshData) -> Vec<(u16, Aabb)> {
     let mut extrema = std::collections::BTreeMap::new();
     for ((p, j), w) in mesh.positions.iter().zip(&mesh.joints).zip(&mesh.weights) {
         for k in 0..4 {

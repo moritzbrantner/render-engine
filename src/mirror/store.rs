@@ -5,9 +5,10 @@
 //! Retained and listed instances are sorted here, on the CPU, into batches: one per mesh,
 //! material, fade, shadow casting and [`MIRROR_CELL`] cell of the instance's box centre (an
 //! `InstancedMesh` on the page, culled whole by three.js against its sphere, which this module
-//! keeps); blended and skinned instances one each (blended ones are sorted back to front by
-//! origin, as three.js sorts objects; skinned ones are a `SkinnedMesh`); mirrored instances (a
-//! negative determinant) apart, under an object that mirrors in x. Each batch keeps its rows
+//! keeps); blended instances one each (sorted back to front by origin, as three.js sorts
+//! objects); mirrored instances (a negative determinant) apart, under an object that mirrors in x.
+//! A skinned instance batches like any other: every palette is a range of one list of joints, and
+//! its row says where its own starts. Each batch keeps its rows
 //! dense: an instance that leaves one moves the last row into its place. The page only writes the
 //! rows and counts it is sent.
 
@@ -17,6 +18,7 @@ use super::{
 };
 use crate::{
     cull::Aabb,
+    free_ranges::FreeRanges,
     grass::{
         GrassInteractor, GrassSpecies, GrassTile, MAX_GRASS_SPECIES, ScatterSpecies, TileSplit,
     },
@@ -24,11 +26,12 @@ use crate::{
     mesh::MeshData,
     renderer::ViewSettings,
     scene::{Cubemap, MAX_CASCADES, Scene},
-    world::{Instance, Key, MaterialId, MeshId, Slots, TextureId},
+    world::{Instance, Key, MaterialId, MeshId, Slots, TextureId, joint_bounds},
 };
 use glam::{IVec3, Mat4, Vec3, Vec4};
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     sync::Arc,
 };
 
@@ -37,9 +40,22 @@ pub(crate) struct MeshEntry {
     pub aabb: Aabb,
     pub vertex_count: u32,
     pub skinned: bool,
+    /// Per joint, the box around the bind-pose positions it moves.
+    joint_bounds: Vec<(u16, Aabb)>,
     /// Added as a compact or cluster mesh (drawn here at full precision); grass scatter takes
     /// full meshes only, as on a device.
     pub compact: bool,
+}
+
+impl MeshEntry {
+    /// The box around the mesh posed by `palette`, in its own space.
+    fn posed(&self, palette: &[Mat4]) -> Aabb {
+        self.joint_bounds
+            .iter()
+            .filter_map(|(joint, aabb)| Some(aabb.transformed(*palette.get(usize::from(*joint))?)))
+            .reduce(|a, b| a.union(&b))
+            .unwrap_or(self.aabb)
+    }
 }
 
 pub(crate) struct MaterialEntry {
@@ -67,7 +83,8 @@ enum Place {
 struct BatchKey {
     mesh: u32,
     material: u32,
-    skin: Option<u32>,
+    /// Its rows name their palettes.
+    skinned: bool,
     fade: bool,
     /// Its instances mirror (a negative determinant): the batch's object mirrors in x, so three.js
     /// turns the winding as the engine does, and its rows are in that object's frame.
@@ -95,15 +112,21 @@ struct Placed {
 /// Words per row write: batch, row, the matrix, the tint and the fade.
 pub(crate) const ROW_WORDS: usize = 22;
 
+/// Joints on the page at once: a row names its first one in an f32, exact up to here.
+const MAX_JOINTS: u32 = 1 << 24;
+
 #[derive(Default)]
 pub(crate) struct Store {
     serials: u32,
     pub meshes: Slots<MeshEntry>,
     pub textures: Slots<u32>,
     pub materials: Slots<MaterialEntry>,
-    /// Skin serials by skin slot, and the slots whose palettes changed.
-    skins: Vec<Option<u32>>,
+    /// By skin slot, its palette's joints in the page's list; what of the list is free; the slots
+    /// whose palettes changed, and those whose palettes moved in the list.
+    skins: Vec<Option<Range<u32>>>,
+    joints: FreeRanges,
     skins_dirty: Vec<u32>,
+    skins_moved: HashSet<u32>,
     /// Resource commands in order, then removals, which go after the batch updates.
     commands: Vec<J>,
     removals: Vec<J>,
@@ -140,6 +163,11 @@ pub(crate) struct Store {
 impl Default for Slots<MeshEntry> {
     fn default() -> Self {
         Self::new()
+    }
+}
+impl Default for FreeRanges {
+    fn default() -> Self {
+        Self::new(MAX_JOINTS)
     }
 }
 impl Default for Slots<u32> {
@@ -218,6 +246,7 @@ impl Store {
             aabb: Aabb::from_points(&mesh.positions),
             vertex_count: mesh.positions.len() as u32,
             skinned: !mesh.joints.is_empty(),
+            joint_bounds: joint_bounds(mesh),
             compact: false,
         }))
     }
@@ -230,6 +259,7 @@ impl Store {
         entry.aabb = Aabb::from_points(&mesh.positions);
         entry.vertex_count = mesh.positions.len() as u32;
         entry.skinned = !mesh.joints.is_empty();
+        entry.joint_bounds = joint_bounds(mesh);
         entry.compact = false;
         self.resort.insert(serial);
     }
@@ -585,24 +615,55 @@ impl Store {
 
     // Skins: their palettes cross with the next changes.
 
-    pub fn skin_added(&mut self, slot: u32) {
-        let serial = self.serial();
+    pub fn skin_added(&mut self, slot: u32, joints: usize) {
         let i = slot as usize;
         if self.skins.len() <= i {
             self.skins.resize(i + 1, None);
         }
-        self.skins[i] = Some(serial);
+        let len = u32::try_from(joints).expect("a palette's joints");
+        let at = self
+            .joints
+            .take(len)
+            .expect("a mirrored world's palettes hold up to 2^24 joints");
+        self.skins[i] = Some(at..at + len);
         self.skins_dirty.push(slot);
     }
 
-    pub fn skin_set(&mut self, slot: u32) {
-        self.skins_dirty.push(slot);
+    pub fn skin_set(&mut self, slot: u32, joints: usize) {
+        let held = self.skins[slot as usize]
+            .as_ref()
+            .map(ExactSizeIterator::len);
+        if held == Some(joints) {
+            self.skins_dirty.push(slot);
+        } else {
+            self.skin_removed(slot);
+            self.skin_added(slot, joints);
+            self.skins_moved.insert(slot);
+        }
     }
 
     pub fn skin_removed(&mut self, slot: u32) {
-        if let Some(serial) = self.skins.get_mut(slot as usize).and_then(Option::take) {
-            self.removals
-                .push(obj! { "op" => "dropSkin", "id" => serial });
+        if let Some(joints) = self.skins.get_mut(slot as usize).and_then(Option::take) {
+            self.joints.give(joints);
+        }
+    }
+
+    /// The first joint of `instance`'s palette in the page's list, on a skinned mesh.
+    fn first_joint(&self, instance: &Instance) -> Option<u32> {
+        let skin = instance.skin?;
+        let joints = self.skins.get(skin.0.index as usize);
+        let joints = joints
+            .and_then(Option::as_ref)
+            .expect("instance of a removed skin");
+        self.mesh(instance.mesh).skinned.then_some(joints.start)
+    }
+
+    /// The box around `mesh` as `instance` poses it, in its own space.
+    fn local_box(&self, mesh: MeshId, instance: &Instance, skins: &Slots<Vec<Mat4>>) -> Aabb {
+        let mesh = self.mesh(mesh);
+        match instance.skin.and_then(|skin| skins.get(skin.0)) {
+            Some(palette) => mesh.posed(palette),
+            None => mesh.aabb,
         }
     }
 
@@ -626,15 +687,8 @@ impl Store {
             .materials
             .get(instance.material.0)
             .expect("instance uses a removed material");
-        let skin = instance.skin.map(|s| {
-            self.skins
-                .get(s.0.index as usize)
-                .copied()
-                .flatten()
-                .expect("instance of a removed skin")
-        });
         let shadow = instance.shadow;
-        let own = material.blend || mesh.skinned;
+        let own = material.blend;
         let place = if own {
             Place::Own(owner)
         } else {
@@ -653,7 +707,7 @@ impl Store {
         BatchKey {
             mesh: mesh.serial,
             material: material.serial,
-            skin,
+            skinned: self.first_joint(instance).is_some(),
             fade: instance.appearance.fades(),
             mirrored: !own && glam::Mat3::from_mat4(instance.world_from_local).determinant() < 0.0,
             casts: shadow.casts && !material.water,
@@ -678,7 +732,6 @@ impl Store {
         }
         let serial = self.serial();
         let kind = match key.place {
-            Place::Own(_) if key.skin.is_some() => "skinned",
             Place::Own(_) => "single",
             Place::Cell(_) => "instanced",
         };
@@ -688,7 +741,7 @@ impl Store {
             "kind" => kind,
             "mesh" => key.mesh,
             "material" => key.material,
-            "skin" => key.skin,
+            "skinned" => key.skinned,
             "fade" => key.fade,
             "mirrored" => key.mirrored,
             "shadow" => obj! {
@@ -742,15 +795,15 @@ impl Store {
     }
 
     /// Writes one row.
-    fn write_row(rows: &mut Vec<u32>, batch: &Batch, row: u32, instance: &Instance) {
+    fn write_row(&self, rows: &mut Vec<u32>, batch: &Batch, row: u32, instance: &Instance) {
         rows.push(batch.serial);
         rows.push(row);
-        rows.extend(
-            row_matrix(&batch.key, instance)
-                .to_cols_array()
-                .iter()
-                .map(|v| v.to_bits()),
-        );
+        let mut matrix = row_matrix(&batch.key, instance).to_cols_array();
+        if let Some(first) = self.first_joint(instance) {
+            // An affine matrix's bottom row says nothing.
+            matrix[3] = first as f32;
+        }
+        rows.extend(matrix.iter().map(|v| v.to_bits()));
         rows.extend(
             instance
                 .appearance
@@ -777,19 +830,22 @@ impl Store {
         let mut dirty_skins = std::mem::take(&mut self.skins_dirty);
         dirty_skins.sort_unstable();
         dirty_skins.dedup();
+        let mut posed = HashSet::new();
         for slot in dirty_skins {
-            let (Some(Some(serial)), Some(palette)) =
+            let (Some(Some(range)), Some(palette)) =
                 (self.skins.get(slot as usize), skins.at(slot))
             else {
                 continue;
             };
-            let serial = *serial;
+            let at = range.start;
             let joints: &[f32] = bytemuck::cast_slice(palette);
             commands.push(
-                obj! { "op" => "skin", "id" => serial, "joints" => push(&mut self.data, joints) },
+                obj! { "op" => "skin", "at" => at, "joints" => push(&mut self.data, joints) },
             );
             self.work.skin_bytes += (joints.len() * 4) as u64;
+            posed.insert(slot);
         }
+        let moved_skins = std::mem::take(&mut self.skins_moved);
 
         // Which owners to sort again: those edited, then those whose instance is as it was but
         // whose batch may not be.
@@ -800,6 +856,31 @@ impl Store {
         for i in 0..self.listed.len().max(listed.len()) {
             if self.listed.get(i) != listed.get(i) {
                 owners.push(Owner::Listed(i as u32));
+            }
+        }
+        // A new pose moves its batch's sphere; a palette that moved in the page's list is in its
+        // instances' rows.
+        if !posed.is_empty() {
+            for batch in self.batches.iter_mut().flatten() {
+                if !batch.key.skinned {
+                    continue;
+                }
+                for &owner in &batch.rows {
+                    let (instance, edited) = match owner {
+                        Owner::Retained(s) => (retained.at(s), self.dirty_flags[s as usize]),
+                        Owner::Listed(i) => {
+                            let i = i as usize;
+                            (listed.get(i), self.listed.get(i) != listed.get(i))
+                        }
+                    };
+                    let Some(skin) = instance.and_then(|i| i.skin).map(|s| s.0.index) else {
+                        continue;
+                    };
+                    batch.touched |= posed.contains(&skin);
+                    if moved_skins.contains(&skin) && !edited {
+                        owners.push(owner);
+                    }
+                }
             }
         }
         let edited = owners.len();
@@ -865,10 +946,8 @@ impl Store {
                             at
                         }
                     };
-                    let batch = self.batch_mut(row.batch);
-                    batch.touched = true;
-                    let batch = self.batch(row.batch);
-                    Self::write_row(&mut rows, batch, row.row, instance);
+                    self.batch_mut(row.batch).touched = true;
+                    self.write_row(&mut rows, self.batch(row.batch), row.row, instance);
                 }
             }
         }
@@ -881,7 +960,7 @@ impl Store {
                 continue;
             }
             let instance = instance_of(owner).expect("a placed instance exists");
-            Self::write_row(&mut rows, batch, row, instance);
+            self.write_row(&mut rows, batch, row, instance);
         }
         self.listed.clear();
         self.listed.extend_from_slice(listed);
@@ -913,13 +992,19 @@ impl Store {
             let batch = self.batches[b].as_ref().expect("checked above");
             let own = matches!(batch.key.place, Place::Own(_));
             let mut bounds: Option<Aabb> = None;
+            // Around every pose of its meshes, in their own space.
+            let mut poses: Option<Aabb> = None;
             for &owner in &batch.rows {
                 let instance = instance_of(owner).expect("a placed instance exists");
-                let aabb = self
-                    .meshes
-                    .get(instance.mesh.0)
-                    .expect("instance uses a removed mesh")
-                    .aabb;
+                let aabb = self.local_box(instance.mesh, instance, skins);
+                if batch.key.skinned {
+                    let proxies = instance.shadow.proxies.iter().flatten();
+                    poses = proxies
+                        .map(|&proxy| self.local_box(proxy, instance, skins))
+                        .chain([aabb])
+                        .chain(poses)
+                        .reduce(|a, b| a.union(&b));
+                }
                 // A batch of one is placed by its object's matrix: its sphere is the mesh's.
                 let aabb = if own {
                     aabb
@@ -929,12 +1014,16 @@ impl Store {
                 bounds = Some(bounds.map_or(aabb, |b| b.union(&aabb)));
             }
             let bounds = bounds.expect("a batch with rows");
-            commands.push(obj! {
+            let mut count = obj! {
                 "op" => "count",
                 "id" => batch.serial,
                 "count" => batch.rows.len(),
                 "sphere" => sphere(&bounds),
-            });
+            };
+            if let (J::Obj(fields), Some(poses)) = (&mut count, poses) {
+                fields.push(("posed", sphere(&poses)));
+            }
+            commands.push(count);
         }
         commands.append(&mut self.removals);
         if let Some((scene, view)) = frame {
