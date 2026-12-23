@@ -912,25 +912,14 @@ fn sun_shadow(world: vec3<f32>, normal: vec3<f32>) -> f32 {
     if (cascade >= count) {
         return 1.0;
     }
-    var last = cascade;
-    var blend = 0.0;
+    var shadow = sample_cascade(cascade, world, normal);
     let next = cascade + 1u;
     if (next < count) {
         let this_far = frame.cascade_params[cascade].x;
         let next_near = (1.0 - frame.shadow.z) * this_far;
         if (depth >= next_near) {
-            last = next;
-            blend = (depth - next_near) / (this_far - next_near);
-        }
-    }
-    // The cascade and the next one from one site, so drivers compile the filter once.
-    var shadow = 1.0;
-    for (var i = cascade; i <= last; i++) {
-        let sampled = sample_cascade(i, world, normal);
-        if (i == cascade) {
-            shadow = sampled;
-        } else {
-            shadow = mix(shadow, sampled, blend);
+            let next_shadow = sample_cascade(next, world, normal);
+            shadow = mix(shadow, next_shadow, (depth - next_near) / (this_far - next_near));
         }
     }
     return shadow;
@@ -1098,50 +1087,10 @@ fn spot_falloff(light: Light, P: vec3<f32>) -> f32 {
 
 // The direct light, and the light a translucent material's diffuse transmission lobe receives
 // (#274; zero unless `transmission.enabled`).
-struct LocalLight {
-    direct: vec3<f32>,
-    transmitted: vec3<f32>,
-}
 
 // Adds a point or `spot` light with its shadow to both lobes. Both kinds and both lobes take one
 // call of each term, so drivers compile the light and each shadow filter once per pipeline
 // (`renderer/lit_size.rs`).
-fn add_local_light(
-    sum: ptr<function, LocalLight>,
-    light: Light,
-    spot: bool,
-    frag_coord_xy: vec2<f32>,
-    world_normal: vec3<f32>,
-    surface: Surface,
-    transmission: Transmission,
-) {
-    let lobes = 1u + u32(transmission.enabled);
-    for (var lobe = 0u; lobe < lobes; lobe++) {
-        var s = surface;
-        var normal = world_normal;
-        if (lobe == 1u) {
-            s = transmission.surface;
-            normal = -world_normal;
-        }
-        var shadow = 1.0;
-        if ((light.flags & LIGHT_SHADOWS) != 0u) {
-            if (spot) {
-                shadow = fetch_spot_shadow(light, s.P, normal, frag_coord_xy);
-            } else {
-                shadow = fetch_point_shadow(light, s.P, normal, frag_coord_xy);
-            }
-        }
-        var radiance = point_light(light, s);
-        if (spot) {
-            radiance *= spot_falloff(light, s.P);
-        }
-        if (lobe == 0u) {
-            (*sum).direct += radiance * (shadow * local_micro_shadowing(light, s));
-        } else {
-            (*sum).transmitted += radiance * shadow;
-        }
-    }
-}
 
 fn sample_cube_hardware(light_local: vec3<f32>, depth: f32, cube: u32) -> f32 {
     return textureSampleCompareLevel(point_shadow_maps, shadow_sampler, light_local, cube, depth);
@@ -1188,6 +1137,16 @@ fn search_cube_blockers(light_local: vec3<f32>, depth: f32, scale: f32, distance
     }
     return sum.x / sum.y;
 }
+
+// Bevy `spot_light`: the point light times Filament's smooth cone falloff.
+fn spot_light(light: Light, s: Surface) -> vec3<f32> {
+    let point = point_light(light, s);
+    let light_to_frag = light.position_radius.xyz - s.P;
+    let cd = dot(-spot_direction(light), normalize(light_to_frag));
+    let attenuation = saturate(cd * light.light_custom_data.z + light.light_custom_data.w);
+    return point * (attenuation * attenuation);
+}
+
 
 // Bevy `fetch_point_shadow`.
 fn fetch_point_shadow(light: Light, P: vec3<f32>, N: vec3<f32>, frag_coord_xy: vec2<f32>) -> f32 {
@@ -2926,7 +2885,7 @@ fn foliage_volume(
 
 // The leaf sheen (#342): a GGX lobe of the light on the crown's normal, without Fresnel (a
 // reflectance of 1 times the sheen's colour) or multiscatter.
-fn leaf_sheen(m: MaterialSample, P: vec3<f32>, V: vec3<f32>) -> Surface {
+fn leaf_sheen(L: vec3<f32>, light_color: vec3<f32>, disk_size: f32, m: MaterialSample, P: vec3<f32>, V: vec3<f32>) -> vec3<f32> {
     var s: Surface;
     s.P = P;
     s.N = m.volume_normal;
@@ -2937,15 +2896,11 @@ fn leaf_sheen(m: MaterialSample, P: vec3<f32>, V: vec3<f32>) -> Surface {
     s.diffuse_color = vec3(0.0);
     s.F0 = vec3(1.0);
     s.f_ab = vec2(1.0, 0.0);
-    return s;
-}
-
-// Tinted by the leaf's hue (its base colour over its largest channel): light scattered just
-// under the waxy surface, not a white glint.
-fn leaf_sheen_tint(m: MaterialSample) -> vec3<f32> {
+    // Tinted by the leaf's hue (its base colour over its largest channel): light scattered just
+    // under the waxy surface, not a white glint.
     let b = m.base_color.rgb;
     let hue = b / max(max(b.r, b.g), max(b.b, 1e-4));
-    return m.volume_sheen.rgb * hue;
+    return directional_light(L, light_color, disk_size, s) * (m.volume_sheen.rgb * hue);
 }
 
 // ---------------------------------------------------------------- octahedral impostors (#388)
@@ -3909,96 +3864,114 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
         transmission.surface.f_ab = vec2(0.1);
     }
     // local-light-loop-begin (`LightAssignment::Clustered` swaps this block, `renderer/clustered.rs`)
-    var local = LocalLight(vec3(0.0), vec3(0.0));
     let point_count = frame.light_counts.x;
-    for (var i = 0u; i < point_count + frame.light_counts.y; i++) {
-        add_local_light(
-            &local, lights[i], i >= point_count, in.clip.xy, world_normal, surface, transmission);
+    for (var i = 0u; i < point_count; i++) {
+        let light = lights[i];
+        var shadow = 1.0;
+        if ((light.flags & LIGHT_SHADOWS) != 0u) {
+            shadow = fetch_point_shadow(light, in.world, world_normal, in.clip.xy);
+        }
+        direct += point_light(light, surface) * (shadow * local_micro_shadowing(light, surface));
+        if (transmission.enabled) {
+            var transmitted_shadow = 1.0;
+            if ((light.flags & LIGHT_SHADOWS) != 0u) {
+                transmitted_shadow = fetch_point_shadow(light, transmission.P, -world_normal, in.clip.xy);
+            }
+            transmitted += point_light(light, transmission.surface) * transmitted_shadow;
+        }
     }
-    direct += local.direct;
-    transmitted += local.transmitted;
+    for (var i = point_count; i < point_count + frame.light_counts.y; i++) {
+        let light = lights[i];
+        var shadow = 1.0;
+        if ((light.flags & LIGHT_SHADOWS) != 0u) {
+            shadow = fetch_spot_shadow(light, in.world, world_normal, in.clip.xy);
+        }
+        direct += spot_light(light, surface) * (shadow * local_micro_shadowing(light, surface));
+        if (transmission.enabled) {
+            var transmitted_shadow = 1.0;
+            if ((light.flags & LIGHT_SHADOWS) != 0u) {
+                transmitted_shadow = fetch_spot_shadow(light, transmission.P, -world_normal, in.clip.xy);
+            }
+            transmitted += spot_light(light, transmission.surface) * transmitted_shadow;
+        }
+    }
     // local-light-loop-end
     // Directional lights in Bevy's order: unshadowed first, then by spawn order (sun, moon).
     // Both lights and both lobes take one call of each term, so drivers compile the light and the
     // cascades' filter once per pipeline (`renderer/lit_size.rs`).
     let has_moon = frame.moon_direction_to_light.w > 0.5;
     let moon_first = frame.atmosphere.w > 0.5;
-    for (var i = 0u; i < 1u + u32(has_moon); i++) {
-        let moon = has_moon && (i == 0u) == moon_first;
-        if (!moon && frame.flags.z <= 0.5) {
-            continue;
+    if (has_moon && moon_first) {
+        direct += directional_light(
+            frame.moon_direction_to_light.xyz, frame.moon_color.rgb, frame.disks.y, surface);
+        if (transmission.enabled) {
+            transmitted += directional_light(frame.moon_direction_to_light.xyz,
+                frame.moon_color.rgb, frame.disks.y, transmission.surface);
         }
-        var L = frame.direction_to_light.xyz;
-        var light_color = frame.sun_color.rgb;
-        var disk = frame.disks.x;
+    }
+    if (frame.flags.z > 0.5) {
+        let given = m.sun_shadow.y > 0.5;
+        var shadow = 1.0;
+        if (frame.flags.y > 0.5) {
+            if (given) {
+                shadow = m.sun_shadow.x;
+            } else {
+                shadow = sun_shadow(in.world, world_normal);
+            }
+        }
         // Cloud shadows (#374): once, on the direct sun and its transmitted lobe alike.
         var clouds = 1.0;
-        if (moon) {
-            L = frame.moon_direction_to_light.xyz;
-            light_color = frame.moon_color.rgb;
-            disk = frame.disks.y;
-        } else if (cloud_shadows_on()) {
+        if (cloud_shadows_on()) {
             if (m.clouds.y > 0.5) {
                 clouds = m.clouds.x;
             } else {
                 clouds = cloud_shadow(in.world);
             }
+            shadow *= clouds;
         }
-        // The surface's lobe, the transmitted one, and the sheen of a crown's leaves on the crown's
-        // normal (#342), in the sun alone.
-        let crown = volume && !moon;
-        let lobes = select(1u + u32(transmission.enabled), 3u, crown);
-        var front = vec3(0.0);
-        var front_shadow = 1.0;
-        for (var lobe = 0u; lobe < lobes; lobe++) {
-            if (lobe == 1u && !transmission.enabled) {
-                continue;
-            }
-            var s = surface;
-            var normal = world_normal;
-            if (lobe == 1u) {
-                s = transmission.surface;
-                normal = -world_normal;
-            } else if (lobe == 2u) {
-                s = leaf_sheen(m, in.world, V);
-            }
-            let light = directional_light(L, light_color, disk, s);
-            if (lobe == 2u) {
-                front += light * leaf_sheen_tint(m);
-                continue;
-            }
-            var shadow = 1.0;
-            if (!moon && frame.flags.y > 0.5) {
-                if (m.sun_shadow.y > 0.5) {
-                    shadow = m.sun_shadow.x;
+        var sun = directional_light(
+            frame.direction_to_light.xyz, frame.sun_color.rgb, frame.disks.x, surface);
+        if (volume) {
+            // In a crown (#342): the sun softened by its way through the crown, and the leaves'
+            // sheen on the crown's normal.
+            sun = (sun + leaf_sheen(frame.direction_to_light.xyz, frame.sun_color.rgb,
+                frame.disks.x, m, in.world, V)) * exp(-m.volume.y);
+        }
+        direct += sun * shadow;
+        if (transmission.enabled) {
+            var transmitted_shadow = 1.0;
+            if (frame.flags.y > 0.5) {
+                if (given) {
+                    transmitted_shadow = m.sun_shadow.x;
                 } else {
-                    shadow = sun_shadow(s.P, normal);
+                    transmitted_shadow = sun_shadow(transmission.P, -world_normal);
                 }
             }
-            shadow *= clouds;
-            if (lobe == 0u) {
-                front = light;
-                front_shadow = shadow;
-                continue;
+            if (cloud_shadows_on()) {
+                transmitted_shadow *= clouds;
             }
             // The forward scatter (not Bevy's; 0 keeps its lobe): leaves glow towards a sun
             // behind them, `1 + scatter · max(−V·L, 0)^exponent` on the transmitted light.
+            let L = frame.direction_to_light.xyz;
             var scatter = 1.0;
-            if (!moon && m.translucency.z > 0.0) {
-                scatter +=
-                    m.translucency.z * pow(saturate(dot(-V, L)), max(m.translucency.w, 1.0));
+            if (m.translucency.z > 0.0) {
+                scatter += m.translucency.z * pow(saturate(dot(-V, L)), max(m.translucency.w, 1.0));
             }
-            if (crown) {
+            if (volume) {
                 // Through the crown (#342): the rim seen against the sun glows, the core does not.
                 scatter *= exp(-m.volume.z);
             }
-            transmitted += light * (shadow * scatter);
+            transmitted += directional_light(L, frame.sun_color.rgb, frame.disks.x,
+                transmission.surface) * (transmitted_shadow * scatter);
         }
-        if (crown) {
-            // The sun softened by its way through the crown (#342).
-            front *= exp(-m.volume.y);
+    }
+    if (has_moon && !moon_first) {
+        direct += directional_light(
+            frame.moon_direction_to_light.xyz, frame.moon_color.rgb, frame.disks.y, surface);
+        if (transmission.enabled) {
+            transmitted += directional_light(frame.moon_direction_to_light.xyz,
+                frame.moon_color.rgb, frame.disks.y, transmission.surface);
         }
-        direct += front * front_shadow;
     }
     // A crown's interior (#342) takes a share of the indirect light, through the leaves too.
     let interior = 1.0 - m.volume.x;

@@ -183,24 +183,28 @@ frames are byte-identical either way (`shooter_frame`'s PNGs before and after).
 #### What a lit pipeline costs to compile
 
 On a first visit the browser compiles every shader from nothing, and terrain or trees cannot be
-drawn before theirs is ready. Drivers inline every call, so a function called from nine places is
-compiled nine times. The lit stages now call each light, lobe (surface, transmitted, leaf sheen),
-shadow filter and fog from one site, a loop where there are several, and impostors share the
-lighting with other cut-outs. The water's in-scattered light is compiled only into blended
-pipelines (`LIT_BLENDED`), which alone show it.
+drawn before theirs is ready. Drivers inline every call, so a function called from two places is
+compiled twice. The lit stages therefore run the lighting, the fog and the wear from one site
+each: impostors and cards decide what they keep and then share `shade_cut_out`, and the fog
+follows the water volume instead of sitting in both branches. The light water scatters in before a
+fragment is compiled only into blended pipelines (`LIT_BLENDED`), which alone show it.
 
 Compiled one at a time in Chromium (worldgen's pipelines with temporal anti-aliasing, no driver
-cache, RTX 3060 Ti; medians of three alternated rounds on a heavily loaded machine, so compare the
-columns rather than the seconds):
+cache, RTX 3060 Ti, medians of three alternated rounds on a shared machine):
 
 | Pipeline | Before | After |
 | --- | ---: | ---: |
-| Opaque (`lit_motion_fs`): terrain, rocks, trunks | 4.4 s | 2.9 s |
-| Masked (`lit_masked_fs`): leaves | 9.7 s | 3.1 s |
-| Water (`water_fs`) | 2.4 s | 1.7 s |
+| Opaque (`lit_motion_fs`): terrain, rocks, trunks | 2.7 s | 2.2 s |
+| Masked (`lit_masked_fs`): leaves | 5.1 s | 2.2 s |
 
-`renderer::lit_size` counts the copies in each stage and fails when one of them comes back. When
-you add a light, a lobe or a fog to `lit.wgsl`, extend the loop instead of adding a call.
+Frames cost the same (`translucency --time`, high: 0.75 ms before, 0.73–0.74 ms after;
+`shooter_frame --time`: 0.235 and 0.312 ms before, 0.243 and 0.314 ms after).
+
+**Do not loop the lights.** One loop over the sun, the moon and the transmitted lobe, one over the
+two cascades and one over point and spot lights cut the compile further (1.7 s for both
+pipelines), but drew 13–37 % slower: the driver no longer folds each light's constants.
+`renderer::lit_size` counts the copies in each stage and fails when one of the shared ones comes
+back.
 
 ### Materials declared ahead and background compiles (#322, #335)
 

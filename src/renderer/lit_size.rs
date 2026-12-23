@@ -108,8 +108,9 @@ fn layered_blend_reads_layers_from_one_site() {
 
 /// The layered blend, hex tiling included, stays a small part of what each main-pass lit stage
 /// inlines: before #563 it was a third of `lit_fs` (11 056 of 32 177 expressions), after it an
-/// eighth, and a fifth since the lighting around it is compiled once (2 987 of 16 029). The SSAO prepass's stage (#232) shades no light, so the blend is most of
-/// what it does; it is printed, not bounded.
+/// eighth, and a seventh since the lighting around it is compiled once (2 987 of 20 375). The
+/// SSAO prepass's stage (#232) shades no light, so the blend is most of what it does; it is
+/// printed, not bounded.
 #[test]
 fn layered_blend_is_a_small_part_of_each_lit_stage() {
     let module = lit_module();
@@ -157,11 +158,11 @@ fn copies(module: &Module, entry: &str) -> HashMap<String, usize> {
     out
 }
 
-/// A lit stage compiles its lighting once: every light, lobe, shadow filter and fog comes from
-/// one site, a loop where there are several. Before, a terrain pipeline held 9 copies of the
-/// directional light and 10 of the shadow filter, and a masked one the whole lighting twice
-/// (impostors and cards), which NVIDIA took 4.4 s and 9.7 s to compile instead of 2.9 s and
-/// 3.1 s (`docs/consumer-integration.md`, "What a lit pipeline costs to compile").
+/// A lit stage compiles the whole lighting, its fog, wear and impostors once. Masked stages held
+/// the lighting twice (impostors and cards) and every stage the fog twice (with and without a
+/// water volume), and NVIDIA took 5.1 s for a masked one instead of 2.2 s
+/// (`docs/consumer-integration.md`, "What a lit pipeline costs to compile"). The lights inside it
+/// keep a site per lobe on purpose: looped, they compile faster and draw 13 to 37 % slower.
 #[test]
 fn each_lit_stage_compiles_its_lighting_once() {
     let clustered = super::clustered::clustered_shader(false, false);
@@ -173,19 +174,10 @@ fn each_lit_stage_compiles_its_lighting_once() {
         let module = naga::front::wgsl::parse_str(&source).expect("the motion module parses");
         for entry in ["lit_motion_fs", "lit_masked_fs", "lit_coverage_fs"] {
             let copies = copies(&module, entry);
-            let masked = usize::from(entry != "lit_motion_fs");
             for (name, most) in [
                 ("shade", 1),
                 ("lit_radiance", 1),
-                ("point_light", 1),
-                ("fetch_point_shadow", 1),
-                ("fetch_spot_shadow", 1),
-                // The light loop's, and the sun and moon scattered in by water (blended pipelines alone).
-                ("directional_light", 3),
-                // The light loop's and the fog's glow; impostors look theirs up before.
-                ("sun_shadow", 2 + masked),
-                ("sample_cascade", 2 + masked),
-                ("environment_map_light", 1),
+                ("water_volume_shade", 1),
                 ("apply_fog_over", 1),
                 ("height_fog_depth_along", 1),
                 ("apply_wear", 1),

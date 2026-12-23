@@ -733,8 +733,7 @@ mod tests {
     #[test]
     fn the_loop_markers_are_replaced() {
         assert!(
-            !clustered_shader(false, true)
-                .contains("for (var i = 0u; i < point_count + frame.light_counts.y; i++)"),
+            !clustered_shader(false, true).contains("for (var i = 0u; i < point_count; i++)"),
             "the per-fragment loop is gone"
         );
         assert!(clustered_shader(false, true).contains("clustered_local_lights(in"));
