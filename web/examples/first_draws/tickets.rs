@@ -88,6 +88,26 @@ impl PipelineTickets {
         })
     }
 
+    /// A game's warm-up at startup under temporal anti-aliasing: a named material, the sky,
+    /// water and grass, no particles and no scatter.
+    pub fn warm_startup(&mut self) {
+        for (renderer, viewport) in &mut self.renderers {
+            renderer.set_async_pipelines(true);
+            viewport.set_msaa(renderer, render_engine::renderer::Msaa::Off);
+            viewport.set_temporal_anti_aliasing(
+                renderer,
+                Some(render_engine::renderer::TemporalAntiAliasing::DEFAULT),
+            );
+            let warmup = Warmup {
+                sky: true,
+                water: true,
+                grass: true,
+                ..Warmup::default()
+            };
+            renderer.warm_up(viewport, &warmup.materials(&[StandardMaterial::default()]));
+        }
+    }
+
     /// Queues a warm-up that crosses into variants no draw below uses.
     pub fn warm_crossed(&self) {
         for (renderer, viewport) in &self.renderers {

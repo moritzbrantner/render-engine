@@ -774,6 +774,11 @@ The `webgpu-pipeline-tickets` contract counts browser calls and outstanding tick
 The number of initially submitted compiles stays bounded by the device concurrency limit.
 `requests_before_waiting_draws` counts the warm-up's spare compiles that go before one a frame
 left a draw out for: 0.
+A startup warm-up (sky, water, grass, temporal anti-aliasing, one material) is recorded too:
+`unused_startup_creations` counts modules and pipelines for particles, scatter and 4× MSAA the
+fixture lacks, and `creations_before_first_compile` the sky's, grass's, reflections' and resolve's
+that come before the material's first background compile. Both are 0; before, a renderer made 7
+unused ones.
 
 | Four renderers, 28 variants in Chromium | Before | After |
 | --- | ---: | ---: |

@@ -74,6 +74,8 @@
         {"name": "stale_tickets", "unit": "tickets", "signal": "operation-count", "budget": {"max": 0}},
         {"name": "sync_compiles", "unit": "requests", "signal": "operation-count", "growth": [{"dimension": "renderers", "bound": "linear"}]},
         {"name": "requests_before_waiting_draws", "unit": "requests", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "unused_startup_creations", "unit": "creations", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "creations_before_first_compile", "unit": "creations", "signal": "operation-count", "budget": {"max": 0}},
         {"name": "settled_sync_compiles", "unit": "requests", "signal": "operation-count", "budget": {"max": 0}},
         {"name": "rejected_sync_compiles", "unit": "requests", "signal": "operation-count", "budget": {"max": 1}}
       ]

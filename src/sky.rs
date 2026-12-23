@@ -473,11 +473,12 @@ pub(crate) struct SkyPipelines {
     downsample: wgpu::ComputePipeline,
     radiance: wgpu::ComputePipeline,
     irradiance: wgpu::ComputePipeline,
-    render: wgpu::RenderPipeline,
-    /// The same over a single-sampled main pass (#356), built by the first that draws a sky.
-    render_single: std::sync::OnceLock<wgpu::RenderPipeline>,
-    /// The aerial perspective over a water reflection's layer (#272).
-    reflection_haze: wgpu::RenderPipeline,
+    /// Over a multisampled main pass and over a single-sampled one (#356), each built by the
+    /// first viewport or warm-up that needs it ([`SkyPipelines::render`]).
+    renders: [std::sync::OnceLock<wgpu::RenderPipeline>; 2],
+    /// The aerial perspective over a water reflection's layer (#272), built by the first
+    /// ([`SkyPipelines::reflection_haze`]).
+    reflection_haze: std::sync::OnceLock<wgpu::RenderPipeline>,
     /// Bevy `AtmosphereSampler`: bilinear, nearest mip, clamped. The main pass samples the
     /// transmittance LUT with it too.
     pub lut_sampler: wgpu::Sampler,
@@ -487,7 +488,8 @@ pub(crate) struct SkyPipelines {
     filter_sampler: wgpu::Sampler,
     /// `Rgba32Float` density and scattering LUTs; `None` without `FLOAT32_FILTERABLE`.
     medium: Option<(wgpu::TextureView, wgpu::TextureView)>,
-    /// The renderer's pipeline cache (#391), for `render_single`.
+    device: wgpu::Device,
+    /// The renderer's pipeline cache (#391), for the pipelines built later.
     cache: Option<wgpu::PipelineCache>,
 }
 
@@ -703,16 +705,6 @@ impl SkyPipelines {
             "generate_irradiance_map",
         );
 
-        let render = render_pipeline(device, cache, "render sky", &render_layout, true, true);
-        let reflection_haze = render_pipeline(
-            device,
-            cache,
-            "water reflection haze",
-            &reflection_layout,
-            false,
-            false,
-        );
-
         let lut_sampler = Self::lut_sampler(device);
         let medium_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("scattering medium"),
@@ -780,15 +772,54 @@ impl SkyPipelines {
             downsample,
             radiance,
             irradiance,
-            render,
-            render_single: Default::default(),
-            reflection_haze,
+            renders: Default::default(),
+            reflection_haze: Default::default(),
             lut_sampler,
             medium_sampler,
             filter_sampler,
             medium,
+            device: device.clone(),
             cache: cache.cloned(),
         }
+    }
+
+    /// The sky's blend into a main pass of `samples` per pixel, compiled on first use.
+    pub(crate) fn render(&self, samples: u32) -> &wgpu::RenderPipeline {
+        let multisampled = samples > 1;
+        self.renders[usize::from(!multisampled)].get_or_init(|| {
+            render_pipeline(
+                &self.device,
+                self.cache.as_ref(),
+                "render sky",
+                self.depth_layout(samples),
+                multisampled,
+                true,
+            )
+        })
+    }
+
+    /// The layout [`Self::render`] reads the main pass's depth with: over a single-sampled one,
+    /// the reflections'.
+    fn depth_layout(&self, samples: u32) -> &wgpu::BindGroupLayout {
+        if samples > 1 {
+            &self.render_layout
+        } else {
+            &self.reflection_layout
+        }
+    }
+
+    /// The aerial perspective's blend into a water reflection's layer, compiled on first use.
+    pub(crate) fn reflection_haze(&self) -> &wgpu::RenderPipeline {
+        self.reflection_haze.get_or_init(|| {
+            render_pipeline(
+                &self.device,
+                self.cache.as_ref(),
+                "water reflection haze",
+                &self.reflection_layout,
+                false,
+                false,
+            )
+        })
     }
 }
 
@@ -1303,23 +1334,8 @@ impl SkyTargets {
         queue.write_buffer(&self.uniforms, 0, &bytes);
 
         if self.render_group.is_none() {
-            // Over a single-sampled main pass (#356), the reflections' layout: a
-            // single-sampled depth.
-            let layout = if samples > 1 {
-                &p.render_layout
-            } else {
-                p.render_single.get_or_init(|| {
-                    render_pipeline(
-                        device,
-                        p.cache.as_ref(),
-                        "render sky",
-                        &p.reflection_layout,
-                        false,
-                        true,
-                    )
-                });
-                &p.reflection_layout
-            };
+            p.render(samples);
+            let layout = p.depth_layout(samples);
             self.render_group = Some(self.sky_group(device, p, "render sky", layout, depth_view));
         }
     }
@@ -1462,7 +1478,7 @@ impl SkyTargets {
         p: &'r SkyPipelines,
         group: &'r wgpu::BindGroup,
     ) {
-        pass.pipeline(&p.reflection_haze);
+        pass.pipeline(p.reflection_haze());
         pass.bind_group(0, Some(group), &[]);
         pass.draw(0..3, 0..1);
     }
@@ -1475,11 +1491,7 @@ impl SkyTargets {
         p: &'r SkyPipelines,
         samples: u32,
     ) {
-        pass.pipeline(if samples > 1 {
-            &p.render
-        } else {
-            p.render_single.get().expect("prepared single-sampled")
-        });
+        pass.pipeline(p.render(samples));
         pass.bind_group(0, self.render_group.as_ref(), &[]);
         pass.draw(0..3, 0..1);
     }

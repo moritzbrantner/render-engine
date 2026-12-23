@@ -28,7 +28,7 @@ use super::{
     Growable, Renderer,
     gpu::GpuLight,
     lights::LocalLights,
-    pipelines::{self, MainPipelines},
+    pipelines::MainPipelines,
     viewport::{PrepareWork, Viewport},
 };
 use bytemuck::{Pod, Zeroable};
@@ -271,10 +271,6 @@ impl ClusteredPipelines {
                 .features()
                 .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST),
         );
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("lit clustered"),
-            source: wgpu::ShaderSource::Wgsl(pipelines::lit_source(&lit).into()),
-        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("lit clustered"),
             bind_group_layouts: &[
@@ -308,7 +304,9 @@ impl ClusteredPipelines {
             "lit clustered",
             pipeline_layout,
             water_layouts,
-            &shader,
+            // Each viewport's own set, on first use: under temporal anti-aliasing the 4× MSAA
+            // module would be parsed for nothing.
+            None,
         ));
         Self { layout, main }
     }

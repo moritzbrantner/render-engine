@@ -206,6 +206,29 @@ pipelines), but drew 13–37 % slower: the driver no longer folds each light's c
 `renderer::lit_size` counts the copies in each stage and fails when one of the shared ones comes
 back.
 
+#### What is created at startup
+
+A browser's GPU process takes modules (about 0.1 s for each copy of the lit shader) and synchronous
+pipelines one after another, and a background compile issued after them waits for them. So:
+
+- With `set_async_pipelines(true)`, `warm_up` first starts what the named materials draw with, then
+  creates the sky, the grass's placement and the other families. Name the materials
+  (`Warmup::materials`) and set the anti-aliasing before it.
+- Nothing is created for what a game does not use: the particle simulation compiles for the first
+  emitter (or a `Warmup::particles` that names one), the 4× MSAA module and sky pass only for a
+  viewport with MSAA, and the scatter's placement only with `Warmup::grass_scatter`
+  (`Warmup::of` sets it for a world with `set_grass_scatter`). Set these flags ahead for content
+  that arrives later, or its first frame compiles them.
+
+worldgen's first visit in Chromium (fresh profile, no driver cache, RTX 3060 Ti, medians of seven
+alternated rounds at a machine load of 30–50, so everything is slower than on an idle machine):
+
+| | Before | [Lighting compiled once](#what-a-lit-pipeline-costs-to-compile) | And this order |
+| --- | ---: | ---: | ---: |
+| Terrain first drawn | 11.3 s | 8.9 s | 8.2 s |
+| Trees first drawn | over 15 s | 11.0 s | 10.0 s |
+| Longest frame | 3.9 s | 3.8 s | 2.9 s |
+
 ### Materials declared ahead and background compiles (#322, #335)
 
 A material's surface features (detail normals, moss, wetness, wear, non-repetitive sampling,

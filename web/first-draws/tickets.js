@@ -46,6 +46,27 @@ function checkUpload(label, upload) {
   }
 }
 
+// What a startup warm-up creates on the browser's GPU process, in order: every module and every
+// pipeline made synchronously holds up what comes after it.
+function creations(run) {
+  const proto = GPUDevice.prototype;
+  const names = ['createShaderModule', 'createRenderPipeline', 'createComputePipeline', 'createRenderPipelineAsync'];
+  const originals = names.map(name => proto[name]);
+  const made = [];
+  names.forEach((name, i) => {
+    proto[name] = function (descriptor) {
+      made.push({ name, label: descriptor.label });
+      return originals[i].call(this, descriptor);
+    };
+  });
+  try {
+    run();
+  } finally {
+    names.forEach((name, i) => { proto[name] = originals[i]; });
+  }
+  return made;
+}
+
 export async function pipelineWork() {
   const fixture = await PipelineTickets.create();
   const proto = GPUDevice.prototype;
@@ -160,6 +181,27 @@ export async function pipelineWork() {
         require(metrics.requests_before_waiting_draws === 0, metrics.requests_before_waiting_draws + ' spare compiles went before a waiting draw');
         require(fixture.draw_double_sided() === 0, 'the settled frame omitted a draw');
         timings.push({ renderers, action: 'waiting', elapsedMs: performance.now() - start });
+      }
+      {
+        // The first background compile waits for the main pass's own module and nothing else, and
+        // nothing is created for the particles, the scatter and the 4× MSAA the game lacks.
+        fixture.reset(0);
+        promises = [];
+        const made = creations(() => {
+          fixture.reset(renderers);
+          fixture.warm_startup();
+        });
+        await drain();
+        const spare = made.filter(({ label }) => ['init', 'prepare', 'update', 'scatter', 'grass scatter', 'shaders/particle_sim.wgsl'].includes(label));
+        const skies = made.filter(({ name, label }) => name === 'createRenderPipeline' && label === 'render sky');
+        const modules = made.filter(({ name, label }) => name === 'createShaderModule' && label === 'lit clustered');
+        metrics.unused_startup_creations = spare.length + skies.length - renderers + modules.length - renderers;
+        require(skies.length >= renderers && modules.length >= renderers, 'the fixture must warm a sky and a main pass');
+        require(metrics.unused_startup_creations === 0, metrics.unused_startup_creations + ' unused modules and pipelines at startup');
+        const first = made.findIndex(({ name }) => name === 'createRenderPipelineAsync');
+        const before = made.slice(0, first).filter(({ label }) => /sky|lut|environment|grass|reflection|taa/.test(label));
+        metrics.creations_before_first_compile = before.length;
+        require(first > 0 && before.length === 0, before.map(({ label }) => label).join() + ' came before the first background compile');
       }
       if (renderers > 1) {
         // Only the first renderer has work in flight. Its removal must leave every other
