@@ -1,0 +1,28 @@
+# render-engine-animation (#668): clips sampled, blended and cross-faded into the joint palettes
+# `World::set_skin` takes. Started as a port of 3d-lab's `three-d-animation` (clip sampling) and
+# `three-d-playback` (clocks, cross-fades). No GPU code and no dependency on `render-engine`:
+# `glam`'s types are what it shares with it.
+[package]
+name = "render-engine-animation"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.98"
+publish = false
+description = "Samples, blends and cross-fades animation clips into joint palettes"
+
+[dependencies]
+glam = "0.34.1"
+
+[dev-dependencies]
+allocation-counter = "=0.8.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[[bench]]
+name = "clip_sampling"
+harness = false

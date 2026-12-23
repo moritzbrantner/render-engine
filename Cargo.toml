@@ -1,9 +1,10 @@
 [workspace]
 # The Bevy oracle has its own manifest and lockfile (like physics-engine's Rapier oracle) so the
 # engine's own fmt/clippy/test loop never compiles Bevy. The kit reader (#347) is a member: its
-# tests run with the engine's, and the examples that draw kits read them through it.
-members = ["kits"]
-default-members = [".", "kits"]
+# tests run with the engine's, and the examples that draw kits read them through it. The
+# animation crate (#668), which the reader puts skins and clips in, is one too.
+members = ["animation", "kits"]
+default-members = [".", "animation", "kits"]
 exclude = ["oracle"]
 
 [package]
@@ -64,6 +65,8 @@ hash-kernels = { git = "https://github.com/moritzbrantner/rust-kernels", branch 
 # The examples that draw asset-tooling's kits read them through the kit reader (#347), a crate of
 # this workspace that depends on the engine, never the other way round (D7).
 render-engine-kits = { path = "kits" }
+# `examples/figure_animation.rs` plays a kit's clips (#668).
+render-engine-animation = { path = "animation" }
 # `examples/sampling.rs` transcodes its kit maps itself; the examples write PNGs and JSON reports.
 basisu = "=0.1.1"
 # `examples/kit_review.rs` only (#348): the oracle's FLIP of each level against full detail.
