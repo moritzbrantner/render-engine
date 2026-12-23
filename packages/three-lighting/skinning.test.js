@@ -294,7 +294,7 @@ let browser;
 let open;
 const lane = () =>
   (open ??= (async () => {
-    browser = await chromium.launch({ channel: 'chromium', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-gl=angle'] });
+    browser = await chromium.launch({ headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-gl=angle'] });
     const p = await browser.newPage();
     const errors = [];
     p.on('pageerror', (e) => errors.push(e.message));
