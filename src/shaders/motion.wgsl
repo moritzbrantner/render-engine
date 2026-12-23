@@ -79,7 +79,7 @@ fn previous_world(in: VertexIn, index: u32, model: mat4x4<f32>, normal: vec3<f32
 fn lit_vs(in: VertexIn) -> VertexOut {
     var out = lit_vs_current(in);
     let index = visible[in.instance];
-    if ((material.flags & MATERIAL_IMPOSTOR) != 0u) {
+    if (is_impostor()) {
         // An impostor's card (#388): its corner in the mesh's frame, through the frame before's
         // model.
         let local = transpose(instance_normal_matrix(index)) * (out.world - instances[index].world_from_local[3].xyz);

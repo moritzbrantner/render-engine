@@ -192,3 +192,40 @@ fn each_lit_stage_compiles_its_lighting_once() {
         }
     }
 }
+
+/// The optional features are read through the functions that a pipeline's constants switch off
+/// (`has_layers` and its siblings in `lit.wgsl`, `pipelines::LitKind`). A branch on the
+/// material's flag alone compiles the feature into every pipeline: terrain took 4.0 s in Chromium
+/// with all of them and 2.3 s with its own.
+#[test]
+fn optional_features_are_read_through_their_switches() {
+    let gated = [
+        ("MATERIAL_LAYERED", "LIT_LAYERED"),
+        ("MATERIAL_FOLIAGE_VOLUME", "LIT_FOLIAGE"),
+        ("MATERIAL_CARD_FADE", "LIT_FOLIAGE"),
+        ("0.0, m.translucency.x", "LIT_FOLIAGE"),
+        ("MATERIAL_SAMPLING", "LIT_SAMPLING"),
+        ("MATERIAL_WEAR", "LIT_UNCOMMON"),
+        ("MATERIAL_DEPTH_MAP", "LIT_UNCOMMON"),
+        ("MATERIAL_IMPOSTOR", "LIT_UNCOMMON"),
+    ];
+    let lit = include_str!("../shaders/lit.wgsl").lines();
+    let lines = lit.chain(include_str!("../shaders/motion.wgsl").lines());
+    let code: Vec<&str> = lines
+        .map(|line| line.split("//").next().unwrap_or_default())
+        .filter(|line| !line.starts_with("const "))
+        .collect();
+    for (flag, switch) in gated {
+        let named = |line: &str| {
+            line.match_indices(flag).any(|(at, _)| {
+                let next = line[at + flag.len()..].chars().next();
+                !next.is_some_and(|c| c.is_alphanumeric() || c == '_')
+            })
+        };
+        let reads: Vec<_> = code.iter().filter(|line| named(line)).collect();
+        assert!(!reads.is_empty(), "no `{flag}`; rename it here too");
+        for line in reads {
+            assert!(line.contains(switch), "without `{switch}`: {line}");
+        }
+    }
+}

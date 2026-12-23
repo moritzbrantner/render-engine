@@ -12,8 +12,8 @@
 use super::{
     HDR_FORMAT, MainTargets, ParticleWarmup, Renderer, Viewport,
     pipelines::{
-        DEPTH_PHASES, DrawVariant, FACE_VARIANTS, LIT_SLOTS, MaterialVariant, face_variant,
-        tonemap_index,
+        DEPTH_PHASES, DrawVariant, FACE_VARIANTS, LIT_LEN, LitKind, MaterialVariant, face_variant,
+        lit_pipeline_parts, lit_with_everything, lit_without_its_feature, tonemap_index,
     },
     viewport::Phase,
 };
@@ -72,33 +72,39 @@ pub struct Warmup {
     /// depth map, #382): their opaque, masked and alpha-to-coverage draws (as `masked` and
     /// `alpha_to_coverage` say) in the main pass, the SSAO prepass and the water reflections.
     pub depth_offset: bool,
-    /// The materials [`Warmup::material`] and [`Warmup::of`] were given. They add no variant:
-    /// the flags cross into many that no material draws with, and `warm_up` compiles these
-    /// materials' own first.
+    /// The materials [`Warmup::material`] and [`Warmup::of`] were given. Their own draws compile
+    /// first, with only the features they use; the variants the flags cross into besides compile
+    /// with every feature, so they draw whatever material turns up.
     pub named: NamedMaterials,
 }
 
 /// Which kinds of material a [`Warmup`] was given one of ([`Warmup::named`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NamedMaterials(u64);
+pub struct NamedMaterials([u64; LitKind::ALL.len()]);
 
 /// The phases a material's own draws can have.
 const MATERIAL_PHASES: [Phase; 3] = [Phase::Opaque, Phase::Mask, Phase::Blend];
 
 impl NamedMaterials {
     /// None.
-    pub const NONE: Self = Self(0);
+    pub const NONE: Self = Self([0; LitKind::ALL.len()]);
 
     fn insert(&mut self, m: MaterialVariant) {
         let phase = MATERIAL_PHASES.iter().position(|p| *p == m.phase);
         let flags = [m.coverage, m.depth_offset, m.wind, m.double_sided];
         let flags = (flags.iter().rev()).fold(0, |bits, &flag| bits << 1 | usize::from(flag));
-        self.0 |= 1 << (flags * MATERIAL_PHASES.len() + phase.expect("a material's phase"));
+        self.0[m.kind as usize] |=
+            1 << (flags * MATERIAL_PHASES.len() + phase.expect("a material's phase"));
     }
 
     fn iter(self) -> impl Iterator<Item = MaterialVariant> {
-        let kinds = MATERIAL_PHASES.len() << 4;
-        (0..kinds).filter(move |k| self.0 >> k & 1 != 0).map(|k| {
+        let shapes = MATERIAL_PHASES.len() << 4;
+        let named = LitKind::ALL.into_iter().flat_map(move |kind| {
+            (0..shapes)
+                .filter(move |k| self.0[kind as usize] >> k & 1 != 0)
+                .map(move |k| (kind, k))
+        });
+        named.map(|(kind, k)| {
             let flag = |bit: usize| (k / MATERIAL_PHASES.len()) >> bit & 1 != 0;
             MaterialVariant {
                 phase: MATERIAL_PHASES[k % MATERIAL_PHASES.len()],
@@ -106,6 +112,7 @@ impl NamedMaterials {
                 depth_offset: flag(1),
                 wind: flag(2),
                 double_sided: flag(3),
+                kind,
             }
         })
     }
@@ -173,10 +180,11 @@ impl Warmup {
 
     /// Adds the variants `material` draws with, for a material the game will add or switch to
     /// later (a kit still loading, detail maps arriving mid-flight, #322): its alpha mode,
-    /// double-sidedness, wind and pixel depth offset (#382). Its surface features (detail normal,
-    /// moss, wetness, wear, non-repetitive sampling, specular anti-aliasing, card fade, parallax
-    /// mapping, …) are branches of the same lit shader on its uniforms, not variants of their
-    /// own, so the variants this adds cover every combination of them. Water materials are
+    /// double-sidedness, wind and pixel depth offset (#382), and whether it is layered, foliage
+    /// (translucency, crown volume, card fade), sampled without repetition, none of these or
+    /// something else (wear, parallax, impostors, mixtures): each is drawn with pipelines that
+    /// compile only its own features. Its other features (detail normal, moss, wetness, baked
+    /// occlusion, …) are branches of every lit shader on its uniforms. Water materials are
     /// [`Warmup::water`].
     #[must_use]
     pub fn material(self, material: &StandardMaterial) -> Self {
@@ -186,6 +194,18 @@ impl Warmup {
                 .features()
                 .map_or_else(|_| Default::default(), |r| r.active),
         ))
+    }
+
+    /// Adds the variants of an opaque material with a layered surface (#393), for one whose layer
+    /// library is still loading: a [`LayeredSurface`](crate::layered::LayeredSurface) names its
+    /// textures, so the material itself cannot be declared before them.
+    #[must_use]
+    pub fn layered(self) -> Self {
+        let opaque = MaterialVariant::of(&StandardMaterial::default(), Default::default());
+        self.material_variant(MaterialVariant {
+            kind: LitKind::Layered,
+            ..opaque
+        })
     }
 
     /// Adds the variants a material of `variant` draws with.
@@ -239,6 +259,7 @@ impl Warmup {
                     depth_offset,
                     wind,
                     double_sided: false,
+                    kind: LitKind::Everything,
                 };
                 list.push(opaque);
                 let mask = MaterialVariant {
@@ -265,20 +286,51 @@ impl Warmup {
         list
     }
 
-    /// The draw variants it names (#400): its vertex kinds, faces and material variants
-    /// crossed, each once. `Renderer::warm_up` compiles each one's pipelines in every pass that
-    /// draws it, through the [`DrawVariant`] methods `encode` picks them with.
-    pub(super) fn draw_variants(&self) -> Vec<DrawVariant> {
+    /// The draw variants it names (#400), each once: the named materials' own, then its vertex
+    /// kinds, faces and material variants crossed, with every feature compiled in, but for those
+    /// a named material's own stand for. `Renderer::warm_up` compiles each one's pipelines in
+    /// every pass that draws it, through the [`DrawVariant`] methods `encode` picks them with.
+    ///
+    /// With `asynchronous` compiles and materials named, the crossed ones are plain instead, in
+    /// about half the time: they stand in for whatever material turns up while its own compile
+    /// ([`Lazy::ready`]).
+    pub(super) fn draw_variants(&self, asynchronous: bool) -> Vec<DrawVariant> {
         let materials = self.material_variants();
-        let mut seen = std::collections::HashSet::new();
-        let mut list = Vec::new();
+        let mut list = self.likely_variants();
+        let everything = |v: DrawVariant| DrawVariant {
+            kind: LitKind::Everything,
+            ..v
+        };
+        let mut seen: std::collections::HashSet<_> = list.iter().copied().collect();
+        // A fading instance (#277) draws an opaque material masked, with every feature.
+        let fades = |v: &DrawVariant| {
+            v.phase == Phase::Mask
+                && !v.coverage
+                && self.named.iter().any(|m| {
+                    m.phase == Phase::Opaque
+                        && m.depth_offset == v.depth_offset
+                        && m.double_sided == (v.face & 2 != 0)
+                })
+        };
+        for v in list.clone() {
+            if !fades(&v) {
+                seen.insert(everything(v));
+            }
+        }
         for vertex in self.kinds() {
             for face in self.faces() {
                 for &m in &materials {
-                    let v = DrawVariant::new(vertex, face, m.phase, m);
-                    if seen.insert(v) {
-                        list.push(v);
+                    let mut v = DrawVariant::new(vertex, face, m.phase, m);
+                    if !seen.insert(v) {
+                        continue;
                     }
+                    if asynchronous && self.named != NamedMaterials::NONE {
+                        v.kind = LitKind::Plain;
+                        if !seen.insert(v) {
+                            continue;
+                        }
+                    }
+                    list.push(v);
                 }
             }
         }
@@ -287,20 +339,51 @@ impl Warmup {
 
     /// The draw variants of the materials it was given ([`Warmup::named`]) on each vertex kind,
     /// compact meshes last (they carry no maps, so few materials are theirs): some of
-    /// [`Warmup::draw_variants`], the likeliest to be drawn.
+    /// [`Warmup::draw_variants`], the likeliest to be drawn. One of each phase comes first,
+    /// plain surfaces and leaves before others: once it is compiled it stands in for the rest
+    /// ([`Lazy::ready`]), and drivers compile its other faces from it in a tenth of the time.
     pub(super) fn likely_variants(&self) -> Vec<DrawVariant> {
         let mut kinds: Vec<_> = self.kinds().collect();
         kinds.sort_by_key(|k| *k == VertexKind::Compact);
+        let mut named: Vec<_> = self.named.iter().collect();
+        named.sort_by_key(|m| {
+            let usual = match m.phase {
+                Phase::Mask => LitKind::Foliage,
+                _ => LitKind::Plain,
+            };
+            (m.phase, m.kind != usual)
+        });
+        let mut phases = std::collections::HashSet::new();
+        let (first, rest): (Vec<_>, Vec<_>) =
+            (named.into_iter()).partition(|m| phases.insert(m.phase));
+        let named = [first, rest].concat();
         let mut list = Vec::new();
         for vertex in kinds {
             for mirrored in [false, self.mirrored] {
-                list.extend(self.named.iter().map(|m| {
+                list.extend(named.iter().map(|&m| {
                     let face = face_variant(mirrored, m.double_sided);
                     DrawVariant::new(vertex, face, m.phase, m)
                 }));
             }
         }
         list
+    }
+
+    /// The pipelines of [`Warmup::likely_variants`] without reflections, in the order to compile
+    /// them: for each vertex kind the main pass's, without which nothing shows, before the
+    /// shadows. A browser compiles a few at a time and hands none over while its GPU process is
+    /// busy starting up, so a shadow among the first holds a place that a surface needs.
+    pub(super) fn likely_pipelines(&self, prepass: bool) -> Vec<(DrawPass, usize)> {
+        let variants = self.likely_variants();
+        let same_mesh =
+            |a: &DrawVariant, b: &DrawVariant| (a.vertex, a.face & 1) == (b.vertex, b.face & 1);
+        (variants.chunk_by(same_mesh))
+            .flat_map(|variants| {
+                let mut list = self.pipelines_of(variants.to_vec(), prepass, false);
+                list.sort_by_key(|(pass, _)| *pass != DrawPass::Main);
+                list
+            })
+            .collect()
     }
 
     /// The scene draws' pipelines it names, by pass, with the ambient occlusion `prepass` and
@@ -310,8 +393,9 @@ impl Warmup {
         &self,
         prepass: bool,
         reflections: bool,
+        asynchronous: bool,
     ) -> Vec<(DrawPass, usize)> {
-        self.pipelines_of(self.draw_variants(), prepass, reflections)
+        self.pipelines_of(self.draw_variants(asynchronous), prepass, reflections)
     }
 
     /// [`Warmup::draw_pipelines`] of `variants`.
@@ -395,7 +479,7 @@ pub(super) enum Family {
 impl Family {
     fn len(&self) -> usize {
         match self {
-            Family::Lit { .. } => VertexKind::COUNT * FACE_VARIANTS * LIT_SLOTS,
+            Family::Lit { .. } => LIT_LEN,
             Family::Water { .. } => FACE_VARIANTS,
             Family::Shadow { .. } => VertexKind::COUNT * 2 * FACE_VARIANTS * 2,
             Family::Prepass { .. } => VertexKind::COUNT * FACE_VARIANTS * 4,
@@ -438,6 +522,16 @@ pub(crate) trait Variants: wgpu::WasmNotSendSync + 'static {
     fn len(&self) -> usize;
     /// Compiles variant `index` now.
     fn create(&self, index: usize) -> wgpu::RenderPipeline;
+    /// A variant that draws the same image as `index`'s: used where it is compiled and `index`'s
+    /// is not.
+    fn same_image(&self, _index: usize) -> Option<usize> {
+        None
+    }
+    /// Variants that draw what `index`'s does more plainly: used while it compiles in the
+    /// background, rather than leave the draw out.
+    fn plainer(&self, _index: usize) -> impl Iterator<Item = usize> {
+        std::iter::empty()
+    }
 }
 
 /// A variant's native background compile ([`Lazy::jobs`]): none.
@@ -513,18 +607,33 @@ impl<V: Variants> Lazy<V> {
     /// Variant `index` for a draw. With `asynchronous`, a variant not compiled yet starts
     /// compiling in the background and this returns `None` until it is ready: the caller leaves
     /// the draw out that frame rather than wait (#322). Otherwise (or on a device without
-    /// `createRenderPipelineAsync`) it is [`Lazy::get`].
+    /// `createRenderPipelineAsync`) it is [`Lazy::get`]. A compiled variant that draws the same
+    /// ([`Variants::same_image`]) serves instead of compiling this one, and while this one
+    /// compiles in the background a [`Variants::plainer`] one does.
     pub(crate) fn ready(&self, index: usize, asynchronous: bool) -> Option<&wgpu::RenderPipeline> {
         if let Some(pipeline) = self.slots[index].get() {
             return Some(pipeline);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let compiled = |i: usize| self.slots[i].get();
+        #[cfg(target_arch = "wasm32")]
+        let compiled = |i: usize| self.slots[i].get().or_else(|| self.finish(i));
+        if let Some(same) = self.variants.same_image(index).and_then(compiled) {
+            return Some(same);
+        }
+        let plainer = || self.variants.plainer(index).find_map(compiled);
         if asynchronous {
+            // One a warm-up already queued is waited for rather than compiling both.
+            let same = self.variants.same_image(index);
+            let index = same
+                .filter(|&same| self.queued(same) && !self.queued(index))
+                .unwrap_or(index);
             #[cfg(not(target_arch = "wasm32"))]
             match self.jobs[index].load(Ordering::Acquire) {
                 FAILED => {}
                 _ => {
                     self.start(index);
-                    return self.slots[index].get();
+                    return self.slots[index].get().or_else(plainer);
                 }
             }
             #[cfg(target_arch = "wasm32")]
@@ -534,16 +643,25 @@ impl<V: Variants> Lazy<V> {
                 }
                 let waiting = self.tickets().contains_key(&index);
                 if waiting || self.start(index) {
-                    // The draw is left out until then: before a warm-up's other variants.
+                    // The draw is left out or plainer until then: before a warm-up's other
+                    // variants.
                     let ticket = self.tickets().get(&index).copied();
                     if let Some(ticket) = ticket {
                         super::async_pipelines::hurry(ticket);
                     }
-                    return None;
+                    return plainer();
                 }
             }
         }
         Some(self.get(index))
+    }
+
+    /// Whether variant `index` is queued or compiling in the background.
+    fn queued(&self, index: usize) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.jobs[index].load(Ordering::Acquire) == STARTED;
+        #[cfg(target_arch = "wasm32")]
+        self.tickets().contains_key(&index)
     }
 
     /// Compiles variant `index` unless it is (with `asynchronous`, starts compiling it in the
@@ -726,6 +844,20 @@ impl Variants for FamilyPipelines {
         self.family.len()
     }
 
+    fn same_image(&self, index: usize) -> Option<usize> {
+        match self.family {
+            Family::Lit { .. } => lit_with_everything(index),
+            _ => None,
+        }
+    }
+
+    fn plainer(&self, index: usize) -> impl Iterator<Item = usize> {
+        matches!(self.family, Family::Lit { .. })
+            .then(|| lit_without_its_feature(index))
+            .into_iter()
+            .flatten()
+    }
+
     fn create(&self, index: usize) -> wgpu::RenderPipeline {
         use super::pipelines::{
             depth, opaque_shadow_streams, primitive, streams_of, unskinned_streams,
@@ -739,8 +871,7 @@ impl Variants for FamilyPipelines {
                 samples,
                 motion,
             } => {
-                let vertex = VertexKind::from_index(index / (LIT_SLOTS * FACE_VARIANTS));
-                let (face, slot) = (index / LIT_SLOTS % FACE_VARIANTS, index % LIT_SLOTS);
+                let (kind, vertex, face, slot) = lit_pipeline_parts(index);
                 // Alpha-to-coverage (#276) needs samples to cover; single-sampled passes cut out
                 // at the cutoff instead, as Bevy does without MSAA.
                 let coverage = matches!(slot, 3 | 6 | 7 | 10) && *samples > 1;
@@ -795,8 +926,7 @@ impl Variants for FamilyPipelines {
                         module: shader,
                         entry_point: Some(fragment),
                         compilation_options: wgpu::PipelineCompilationOptions {
-                            // Only blended draws carry the light water scatters in before them.
-                            constants: if blend { &[("LIT_BLENDED", 1.0)] } else { &[] },
+                            constants: &kind.constants(blend),
                             ..Default::default()
                         },
                         targets: &lit_targets(blend, prepass, *motion),
@@ -1103,11 +1233,9 @@ impl Renderer {
             .ssao
             .as_ref()
             .is_some_and(|s| !s.reads_main_depth());
-        (warmup
-            .pipelines_of(warmup.likely_variants(), prepass, false)
-            .into_iter())
-        .map(|variant| self.draw_family(viewport, variant))
-        .collect()
+        (warmup.likely_pipelines(prepass).into_iter())
+            .map(|variant| self.draw_family(viewport, variant))
+            .collect()
     }
 
     /// The family `pass` of a draw into `viewport` compiles in, created on first use, with the
@@ -1180,7 +1308,8 @@ impl Renderer {
         );
         variants.extend(grass(true));
         variants.push(tonemap(true));
-        variants.extend((warmup.draw_pipelines(prepass, reflections).into_iter()).map(family));
+        let crossed = warmup.draw_pipelines(prepass, reflections, self.async_pipelines());
+        variants.extend(crossed.into_iter().map(family));
         // A family's variant once, though the lists above name many twice.
         let mut seen = std::collections::HashSet::new();
         variants.retain(|(set, i)| seen.insert((std::ptr::from_ref(*set), *i)));
@@ -1215,7 +1344,8 @@ impl Renderer {
 
     /// Compile pipeline variants in the background (#322, #335): with this on, a draw whose
     /// main-pass, water, shadow, prepass, reflection, particle or grass-blade variant is not
-    /// compiled yet starts compiling it and is left out until it is ready
+    /// compiled yet starts compiling it and is left out until it is ready, or drawn without its
+    /// optional feature (its layers, foliage lighting or sampling) where such a pipeline is
     /// ([`EncodeWork::compiling`](super::EncodeWork::compiling) counts those draws), instead of
     /// the frame waiting for the compile (seconds on a cold shader cache). Under temporal
     /// anti-aliasing the resolve's pipelines compile so too (#371): until they are ready the frame
