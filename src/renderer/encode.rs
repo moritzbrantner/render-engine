@@ -55,6 +55,25 @@ impl<'a> Stamps<'a> {
     }
 }
 
+/// A draw's pipeline: a variant of a family (the lit ones have a family per depth bias, #598).
+#[derive(Clone, Copy)]
+struct Pipeline<'a> {
+    family: &'a LazyPipelines,
+    index: usize,
+}
+
+impl PartialEq for Pipeline<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.family, other.family) && self.index == other.index
+    }
+}
+
+impl<'a> Pipeline<'a> {
+    fn ready(self, asynchronous: bool) -> Option<&'a wgpu::RenderPipeline> {
+        self.family.ready(self.index, asynchronous)
+    }
+}
+
 /// What the scene's draws read, borrowed for the frame.
 struct SceneDraws<'a> {
     viewport: &'a Viewport,
@@ -75,7 +94,7 @@ impl<'a> SceneDraws<'a> {
         )
     }
 
-    /// Records `draws` of `phases` with `pipelines[index(d)]`. Each draw sets what its pipeline
+    /// Records `draws` of `phases` with `pipeline(d)`. Each draw sets what its pipeline
     /// reads (#174): an opaque caster's shadow pipeline (`shadow`) takes neither the material
     /// nor the normal and surface streams. A draw of the same material and mesh slab as the
     /// draw before it binds nothing (#197); otherwise the pass leaves out what it has bound
@@ -84,19 +103,17 @@ impl<'a> SceneDraws<'a> {
     fn draw(
         &self,
         pass: &mut TrackedPass<'_, 'a, '_>,
-        pipelines: &'a LazyPipelines,
         draws: Range<usize>,
         phases: Range<Phase>,
         shadow: bool,
-        index: impl Fn(&Draw) -> usize,
+        pipeline: impl Fn(&Draw) -> Pipeline<'a>,
     ) {
         self.draw_kept(
             pass,
-            pipelines,
             draws,
             |_, d| phases.contains(&d.phase),
             shadow,
-            index,
+            pipeline,
             |_| None,
         );
     }
@@ -104,15 +121,13 @@ impl<'a> SceneDraws<'a> {
     /// [`Self::draw`] of the draws `keep(i, d)` keeps, `i` being the draw's place in the
     /// viewport's draws; one with a `query(i)` counts its samples in that occlusion query
     /// (#357), an empty one while its pipeline is still compiling.
-    #[allow(clippy::too_many_arguments)]
     fn draw_kept(
         &self,
         pass: &mut TrackedPass<'_, 'a, '_>,
-        pipelines: &'a LazyPipelines,
         draws: Range<usize>,
         keep: impl Fn(usize, &Draw) -> bool,
         shadow: bool,
-        index: impl Fn(&Draw) -> usize,
+        pipeline: impl Fn(&Draw) -> Pipeline<'a>,
         query: impl Fn(usize) -> Option<u32>,
     ) {
         let world = self.world;
@@ -131,13 +146,13 @@ impl<'a> SceneDraws<'a> {
             if let Some(q) = query {
                 pass.raw().begin_occlusion_query(q);
             }
-            let pipeline = index(d);
+            let pipeline = pipeline(d);
             if pipeline_bound != Some(pipeline) {
                 // Still compiling in the background (#322): drawn from the frame it is ready.
                 let ready = if compiling == Some(pipeline) {
                     None
                 } else {
-                    pipelines.ready(pipeline, self.asynchronous)
+                    pipeline.ready(self.asynchronous)
                 };
                 let Some(ready) = ready else {
                     compiling = Some(pipeline);
@@ -183,7 +198,7 @@ impl<'a> SceneDraws<'a> {
         }
     }
 
-    /// Records the main pass's opaque and alpha-masked draws with `pipelines[index(d, part)]`
+    /// Records the main pass's opaque and alpha-masked draws with `pipeline(d, part)`
     /// (#327): the masked ones cut out into the depth alone, then the opaque ones as they are,
     /// then the masked ones cut out again and shaded where the depth kept is theirs. Each sample
     /// of a cut-out is shaded once whichever cards were drawn first, and opaque fragments behind
@@ -192,8 +207,7 @@ impl<'a> SceneDraws<'a> {
     fn draw_opaque(
         &self,
         pass: &mut TrackedPass<'_, 'a, '_>,
-        pipelines: &'a LazyPipelines,
-        index: impl Fn(&Draw, Masked) -> usize,
+        pipeline: impl Fn(&Draw, Masked) -> Pipeline<'a>,
         statistics: Option<&wgpu::QuerySet>,
     ) {
         // A masked draw records both parts or, while either pipeline is still compiling in the
@@ -207,7 +221,7 @@ impl<'a> SceneDraws<'a> {
                     d.phase == Phase::Mask
                         && ![Masked::Depth, Masked::Shade]
                             .into_iter()
-                            .all(|part| pipelines.ready(index(d, part), true).is_some())
+                            .all(|part| pipeline(d, part).ready(true).is_some())
                 })
                 .collect()
         } else {
@@ -230,7 +244,7 @@ impl<'a> SceneDraws<'a> {
                 .map(|d| {
                     [Masked::Depth, Masked::Shade]
                         .into_iter()
-                        .all(|part| pipelines.ready(index(d, part), self.asynchronous).is_some())
+                        .all(|part| pipeline(d, part).ready(self.asynchronous).is_some())
                 })
                 .collect()
         });
@@ -242,11 +256,10 @@ impl<'a> SceneDraws<'a> {
         }
         self.draw_kept(
             pass,
-            pipelines,
             draws.clone(),
             |i, d| d.phase == Phase::Mask && both_ready(i) && self.variant(d).depth_part(),
             false,
-            |d| index(d, Masked::Depth),
+            |d| pipeline(d, Masked::Depth),
             |_| None,
         );
         if let Some(s) = scatter {
@@ -255,8 +268,8 @@ impl<'a> SceneDraws<'a> {
                 .zip(&s.draws)
                 .map(|(ready, d)| *ready && self.variant(d).depth_part())
                 .collect();
-            draw_scatter(pass, self.world, s, pipelines, &depth_part, |d| {
-                index(d, Masked::Depth)
+            draw_scatter(pass, self.world, s, &depth_part, |d| {
+                pipeline(d, Masked::Depth)
             });
         }
         if let Some(q) = statistics {
@@ -265,16 +278,15 @@ impl<'a> SceneDraws<'a> {
         }
         self.draw_kept(
             pass,
-            pipelines,
             draws.clone(),
             |i, d| d.phase < Phase::Water && both_ready(i),
             false,
-            |d| index(d, Masked::Shade),
+            |d| pipeline(d, Masked::Shade),
             |_| None,
         );
         if let Some(s) = scatter {
-            draw_scatter(pass, self.world, s, pipelines, &scatter_ready, |d| {
-                index(d, Masked::Shade)
+            draw_scatter(pass, self.world, s, &scatter_ready, |d| {
+                pipeline(d, Masked::Shade)
             });
         }
     }
@@ -314,19 +326,18 @@ fn bind_slab<'a>(
     *bound = Some((slab, surface));
 }
 
-/// The grass scatter's lists (#368) whose pipelines are `ready`, each with `pipelines[index(d)]`
+/// The grass scatter's lists (#368) whose pipelines are `ready`, each with `pipeline(d)`
 /// and the frame group of its own (the scatter's rows, the list's indices), drawn indirectly.
 fn draw_scatter<'a>(
     pass: &mut TrackedPass<'_, 'a, '_>,
     world: &'a World,
     scatter: &'a super::scatter::ScatterFrame,
-    pipelines: &'a LazyPipelines,
     ready: &[bool],
-    index: impl Fn(&Draw) -> usize,
+    pipeline: impl Fn(&Draw) -> Pipeline<'a>,
 ) {
     let (mut material_bound, mut slab_bound) = (None, None);
     for (k, d) in scatter.draws.iter().enumerate() {
-        let Some(pipeline) = ready[k].then(|| pipelines.ready(index(d), true)).flatten() else {
+        let Some(pipeline) = ready[k].then(|| pipeline(d).ready(true)).flatten() else {
             continue;
         };
         pass.pipeline(pipeline);
@@ -423,14 +434,12 @@ impl Renderer {
                 viewport.shadow_view_group.as_ref(),
                 &[shadow.view * SHADOW_VIEW_STRIDE as u32],
             );
-            scene.draw(
-                &mut pass,
-                &self.shadow_pipelines,
-                shadow.draws.clone(),
-                SHADOW_PHASES,
-                true,
-                |d: &Draw| scene.variant(d).shadow(shadow.local),
-            );
+            scene.draw(&mut pass, shadow.draws.clone(), SHADOW_PHASES, true, |d| {
+                Pipeline {
+                    family: &self.shadow_pipelines,
+                    index: scene.variant(d).shadow(shadow.local),
+                }
+            });
         }
         viewport
             .frame_encoded
@@ -447,11 +456,13 @@ impl Renderer {
                 pass.bind_group(1, Some(&p.empty_group), &[]);
                 scene.draw(
                     &mut pass,
-                    &p.draws,
                     viewport.main_draws.clone(),
                     DEPTH_PHASES,
                     false,
-                    |d: &Draw| scene.variant(d).prepass(),
+                    |d| Pipeline {
+                        family: &p.draws,
+                        index: scene.variant(d).prepass(),
+                    },
                 );
             }
             ssao.encode_compute(encoder, self, &stamps);
@@ -477,14 +488,13 @@ impl Renderer {
                     ..scene
                 };
                 bind_lighting(&mut pass, viewport.lighting_group.as_ref(), None);
-                mirrored.draw(
-                    &mut pass,
-                    &p.lit,
-                    plane.draws.clone(),
-                    DEPTH_PHASES,
-                    false,
-                    |d: &Draw| scene.variant(d).reflected(),
-                );
+                mirrored.draw(&mut pass, plane.draws.clone(), DEPTH_PHASES, false, |d| {
+                    let v = scene.variant(d);
+                    Pipeline {
+                        family: p.lit.family(v.bias),
+                        index: v.reflected(),
+                    }
+                });
                 drop(pass);
                 // With a sky, its aerial perspective over the mirrored scene (#272), as the sky
                 // pass puts it over the opaque scene the camera sees.
@@ -529,11 +539,16 @@ impl Renderer {
         let soft = viewport.particles.soft();
         let last = if soft { Resolve::Keep } else { Resolve::Hdr };
         let clear_color = viewport.clear_color;
-        let lit_index = |d: &Draw, masked: Masked| scene.variant(d).lit(masked);
-        // Blended draws are never masked.
-        let blended_index = |d: &Draw| lit_index(d, Masked::Whole);
         let set = self.main_set(viewport);
-        let (lit_pipelines, water_pipelines) = (&set.lit, &set.water);
+        let lit = |d: &Draw, masked: Masked| {
+            let v = scene.variant(d);
+            Pipeline {
+                family: set.lit.family(v.bias),
+                index: v.lit(masked),
+            }
+        };
+        // Blended draws are never masked.
+        let blended = |d: &Draw| lit(d, Masked::Whole);
         let cluster_group = viewport
             .clustered
             .as_ref()
@@ -552,7 +567,7 @@ impl Renderer {
             );
             let mut pass = TrackedPass::new(pass, &mut work);
             bind_lighting(&mut pass, lighting_group, cluster_group);
-            scene.draw_opaque(&mut pass, lit_pipelines, lit_index, stats);
+            scene.draw_opaque(&mut pass, lit, stats);
             // The grass blades (#298) between the opaque and masked draws and the blended.
             if let Some(g) = grass {
                 draw_grass(
@@ -570,11 +585,10 @@ impl Renderer {
             }
             scene.draw(
                 &mut pass,
-                lit_pipelines,
                 viewport.main_draws.clone(),
                 Phase::Water..Phase::End,
                 false,
-                blended_index,
+                blended,
             );
             if !soft {
                 viewport.particles.draw(
@@ -627,7 +641,7 @@ impl Renderer {
             );
             let mut pass = TrackedPass::new(pass, &mut work);
             bind_lighting(&mut pass, lighting_group, cluster_group);
-            scene.draw_opaque(&mut pass, lit_pipelines, lit_index, stats);
+            scene.draw_opaque(&mut pass, lit, stats);
             if let Some(g) = grass {
                 draw_grass(
                     &mut pass,
@@ -717,11 +731,13 @@ impl Renderer {
                 bind_lighting(&mut pass, w.lighting_group.as_ref(), cluster_group);
                 scene.draw_kept(
                     &mut pass,
-                    water_pipelines,
                     viewport.main_draws.clone(),
                     |_, d| d.phase == Phase::Water,
                     false,
-                    |d: &Draw| d.face,
+                    |d| Pipeline {
+                        family: &set.water,
+                        index: d.face,
+                    },
                     |i| counts.and_then(|o| o.query(i)),
                 );
             }
@@ -742,11 +758,10 @@ impl Renderer {
             }
             scene.draw(
                 &mut pass,
-                lit_pipelines,
                 viewport.main_draws.clone(),
                 Phase::Blend..Phase::End,
                 false,
-                blended_index,
+                blended,
             );
             if !soft {
                 viewport.particles.draw(

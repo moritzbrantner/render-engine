@@ -5,8 +5,8 @@
 use render_engine::{
     glam::{Mat4, Quat, Vec2, Vec3, Vec4},
     material::{
-        AlphaMode, BackFaceNormals, ParallaxMappingMethod, Sampler, StandardMaterial, TextureData,
-        Translucency, UvChannel,
+        AlphaMode, BackFaceNormals, DepthBias, ParallaxMappingMethod, Sampler, StandardMaterial,
+        TextureData, Translucency, UvChannel,
     },
     mesh::{MeshData, Shape},
     renderer::Renderer,
@@ -51,6 +51,8 @@ pub struct Material {
     pub parallax_mapping_method: ParallaxMappingMethod,
     pub max_parallax_layer_count: f32,
     pub alpha_mode: AlphaMode,
+    /// Bevy's `depth_bias` is the constant alone.
+    pub depth_bias: DepthBias,
     pub double_sided: bool,
     /// Bevy draws `Keep` as `double_sided: false` with `cull_mode: None`; it has no `Mirror`.
     pub back_face_normals: BackFaceNormals,
@@ -85,6 +87,7 @@ impl Default for Material {
             parallax_mapping_method: m.parallax_mapping_method,
             max_parallax_layer_count: m.max_parallax_layer_count,
             alpha_mode: m.alpha_mode,
+            depth_bias: m.depth_bias,
             double_sided: m.double_sided,
             back_face_normals: m.back_face_normals,
             unlit: m.unlit,
@@ -118,6 +121,7 @@ impl Material {
             parallax_mapping_method: self.parallax_mapping_method,
             max_parallax_layer_count: self.max_parallax_layer_count,
             alpha_mode: self.alpha_mode,
+            depth_bias: self.depth_bias,
             double_sided: self.double_sided,
             back_face_normals: self.back_face_normals,
             unlit: self.unlit,

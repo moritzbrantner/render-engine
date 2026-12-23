@@ -140,6 +140,7 @@ pub fn all() -> Vec<Scenario> {
     all.push(alpha_to_coverage_grass());
     all.push(foliage_translucency());
     all.push(taa_tufts());
+    all.push(decal_road());
     all
 }
 
@@ -1764,6 +1765,164 @@ pub fn foliage_translucency() -> Scenario {
                 radius: 0.0,
                 shadows: None,
             }],
+            spot_lights: Vec::new(),
+            shadow_maps: ShadowMapSizes::default(),
+            environment: None,
+            fog: None,
+            overlay: Vec::new(),
+            time: 0.0,
+            moon: None,
+            sky: None,
+        },
+        objects,
+        assets,
+    }
+}
+
+/// `decal_road` (#598): a blended road, a puddle on it and an opaque track lying exactly on the
+/// ground, whose metre-wide triangles they share no edge with, drawn over it by a depth bias, with
+/// a crate standing on the road. Bevy's `depth_bias` is the constant alone, which takes a larger
+/// one than `DepthBias::DECAL`'s to hold on a GPU without the slope term.
+pub fn decal_road() -> Scenario {
+    use render_engine::material::DepthBias;
+    let bias = DepthBias {
+        constant: 512,
+        slope_scale: 0.0,
+    };
+    let mut assets = Assets::default();
+    let mut ground = render_engine::mesh::MeshData::default();
+    for (i, k) in (0..=24u32).flat_map(|k| (0..=24).map(move |i| (i, k))) {
+        ground
+            .positions
+            .push(Vec3::new(i as f32 - 12.0, 0.0, k as f32 - 12.0));
+        ground.normals.push(Vec3::Y);
+        ground.uvs.push(Vec2::new(i as f32, k as f32));
+        if i < 24 && k < 24 {
+            let at = k * 25 + i;
+            ground
+                .indices
+                .extend([0, 25, 26, 0, 26, 1].map(|corner| at + corner));
+        }
+    }
+    assets.meshes.push(ground);
+    // Strips across x at y = 0, bending in z, in slices as a road's ribbon is cut.
+    let mut strip = |half_width: f32, bend: f32, from: f32, to: f32| {
+        let mut m = render_engine::mesh::MeshData::default();
+        for i in 0..=24u32 {
+            let x = from + (to - from) * i as f32 / 24.0;
+            let z = bend * (x * 0.31).sin();
+            for side in [-1.0, 1.0] {
+                m.positions.push(Vec3::new(x, 0.0, z - side * half_width));
+                m.normals.push(Vec3::Y);
+                m.uvs.push(Vec2::new(x, side));
+            }
+            if i < 24 {
+                m.indices.extend([0, 2, 3, 0, 3, 1].map(|k| 2 * i + k));
+            }
+        }
+        assets.meshes.push(m);
+        Geometry::Mesh(assets.meshes.len() - 1)
+    };
+    let road = strip(1.3, 1.1, -11.5, 11.5);
+    let puddle = strip(0.35, 0.4, -1.1, 0.9);
+    let track = strip(0.4, -0.6, -11.5, 11.5);
+    let decal = |geometry, translation, yaw: f32, material| MeshInstance {
+        geometry,
+        translation,
+        rotation: Quat::from_rotation_y(yaw.to_radians()),
+        scale: Vec3::ONE,
+        material: Material {
+            depth_bias: bias,
+            ..material
+        },
+        skin: None,
+    };
+    let objects = vec![
+        MeshInstance {
+            geometry: Geometry::Mesh(0),
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+            material: Material {
+                base_color: rgb(0.16, 0.26, 0.09),
+                perceptual_roughness: 0.95,
+                ..Material::default()
+            },
+            skin: None,
+        },
+        decal(
+            track,
+            Vec3::new(-2.5, 0.0, -1.0),
+            68.0,
+            Material {
+                base_color: rgb(0.30, 0.22, 0.13),
+                perceptual_roughness: 0.9,
+                ..Material::default()
+            },
+        ),
+        decal(
+            road,
+            Vec3::ZERO,
+            12.0,
+            Material {
+                base_color: rgb(0.42, 0.37, 0.30),
+                alpha: 0.9,
+                perceptual_roughness: 0.85,
+                alpha_mode: AlphaMode::Blend,
+                ..Material::default()
+            },
+        ),
+        // Nearer to the camera than the road's origin, so drawn after it.
+        decal(
+            puddle,
+            Vec3::new(1.4, 0.0, 0.9),
+            20.0,
+            Material {
+                base_color: rgb(0.05, 0.05, 0.05),
+                alpha: 0.6,
+                perceptual_roughness: 0.15,
+                alpha_mode: AlphaMode::Blend,
+                ..Material::default()
+            },
+        ),
+        MeshInstance::new(
+            Shape::Cuboid(Vec3::splat(0.9)),
+            Vec3::new(-1.6, 0.45, 0.3),
+            Material {
+                base_color: rgb(0.50, 0.33, 0.17),
+                perceptual_roughness: 0.8,
+                ..Material::default()
+            },
+        ),
+    ];
+    Scenario {
+        name: "decal_road",
+        capability: "depth bias of decals lying on the ground (#598)",
+        feature: Feature::TexturedProps,
+        width: 1280,
+        height: 720,
+        scene: Scene {
+            camera: Camera {
+                eye: Vec3::new(1.5, 1.7, 7.5),
+                target: Vec3::new(-0.3, 0.2, 0.0),
+                fov_y: 50f32.to_radians(),
+                near: 0.1,
+                ev100: 13.0,
+                shadow_filter: ShadowFilter::Gaussian,
+                tonemapping: Tonemapping::TonyMcMapface,
+            },
+            clear_color: rgb(0.45, 0.55, 0.70),
+            sun: Some(Sun {
+                direction: Vec3::new(-0.5, -1.0, -0.35).normalize(),
+                color: rgb(1.0, 0.95, 0.85),
+                illuminance: 60_000.0,
+                shadows: Some(SunShadows::single_cascade(20.0)),
+            }),
+            ambient: Ambient {
+                color: rgb(0.7, 0.8, 1.0),
+                brightness: 2_000.0,
+            },
+            point_lights: Vec::new(),
             spot_lights: Vec::new(),
             shadow_maps: ShadowMapSizes::default(),
             environment: None,

@@ -251,6 +251,9 @@ upgrade that changes a default shows up as a deliberate scenario change:
   `diffuse_transmission` and `thickness` and its entities a `TransmittedShadowReceiver`, as
   render-engine always shadows the transmitted light. render-engine's forward scatter is off
   there (Bevy has none);
+- decals (#598): `decal_road` gives Bevy the material's `DepthBias::constant` as `depth_bias`,
+  without a slope term, which Bevy has none of. Bevy also adds the bias to the distance it sorts
+  blended draws by, render-engine does not; the scenario's have the same one;
 - HUD overlay (#101): `hud_overlay` draws `sun_shadows` with `Scene::overlay` as Bevy UI
   `Node`s (`PositionType::Absolute`, `Val::Px` position and size, a linear `BackgroundColor`,
   `UiTargetCamera` on the scenario's camera, `GlobalZIndex` in list order) with

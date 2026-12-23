@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     features::{Feature, FeatureSet},
-    material::{AlphaMode, StandardMaterial},
+    material::{AlphaMode, DepthBias, StandardMaterial},
     mesh_pool::VertexKind,
     particle_pass::ParticlePipelines,
     particle_sim::SimPipelines,
@@ -17,7 +17,7 @@ use crate::{
     sky::SkyPipelines,
     world::streams,
 };
-use std::ops::Range;
+use std::{ops::Range, sync::OnceLock};
 use wgpu::util::DeviceExt;
 
 const TONY_MC_MAPFACE_LUT: &[u8] = include_bytes!("../luts/tony_mc_mapface.ktx2");
@@ -211,8 +211,49 @@ pub(super) fn lit_pipeline_index(
     kind as usize * LIT_KIND_LEN + (vertex as usize * FACE_VARIANTS + face) * LIT_SLOTS + slot
 }
 
+/// A [`DepthBias`] (#598) as a key of pipelines: equal where the pipelines would be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct BiasKey {
+    constant: i32,
+    slope_scale_bits: u32,
+}
+
+impl BiasKey {
+    pub(super) const NONE: Self = Self {
+        constant: 0,
+        slope_scale_bits: 0,
+    };
+
+    /// `write`'s [`depth`] state, biased. Depth is reverse Z, so positive is nearer as it is.
+    pub(super) fn depth(self, write: bool) -> wgpu::DepthStencilState {
+        wgpu::DepthStencilState {
+            bias: wgpu::DepthBiasState {
+                constant: self.constant,
+                slope_scale: f32::from_bits(self.slope_scale_bits),
+                clamp: 0.0,
+            },
+            ..depth(write)
+        }
+    }
+}
+
+impl From<DepthBias> for BiasKey {
+    fn from(bias: DepthBias) -> Self {
+        assert!(
+            bias.slope_scale.is_finite(),
+            "a depth bias needs a finite slope_scale, not {}",
+            bias.slope_scale
+        );
+        Self {
+            constant: bias.constant,
+            // -0 + 0 is 0.
+            slope_scale_bits: (bias.slope_scale + 0.0).to_bits(),
+        }
+    }
+}
+
 /// What a material decides of its draws' pipeline variants (#400): one reading of its alpha
-/// mode, impostor, wind and pixel depth offset, for `prepare` (a draw's phase), `encode` (a
+/// mode, impostor, wind, pixel depth offset and depth bias, for `prepare` (a draw's phase), `encode` (a
 /// draw's [`DrawVariant`]) and `Warmup::material` (the variants to compile ahead).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct MaterialVariant {
@@ -228,6 +269,8 @@ pub(super) struct MaterialVariant {
     pub(super) double_sided: bool,
     /// The optional features its main-pass pipelines are compiled with.
     pub(super) kind: LitKind,
+    /// Its main-pass and reflection pipelines' depth bias (#598).
+    pub(super) bias: BiasKey,
 }
 
 impl MaterialVariant {
@@ -245,6 +288,7 @@ impl MaterialVariant {
             wind: material.wind.is_some(),
             double_sided: material.double_sided,
             kind: LitKind::of(material, active),
+            bias: material.depth_bias.into(),
         }
     }
 
@@ -287,6 +331,9 @@ pub(super) struct DrawVariant {
     pub(super) shadow_reads_material: bool,
     /// The optional features its main-pass and reflection pipelines are compiled with.
     pub(super) kind: LitKind,
+    /// Which of the main pass's and the reflections' families it draws with
+    /// ([`LitPipelines::family`]).
+    pub(super) bias: BiasKey,
 }
 
 impl DrawVariant {
@@ -309,6 +356,7 @@ impl DrawVariant {
             depth_offset: material.depth_offset,
             shadow_reads_material: phase != Phase::Opaque || material.wind,
             kind: material.kind,
+            bias: material.bias,
         }
     }
 
@@ -506,17 +554,56 @@ pub(super) fn lit_pipelines(
     shader: &wgpu::ShaderModule,
     samples: u32,
     motion: bool,
-) -> LazyPipelines {
-    LazyPipelines::new(
-        device,
-        cache,
-        shader,
-        Family::Lit {
-            layout: layout.clone(),
-            samples,
-            motion,
-        },
+) -> LitPipelines {
+    LitPipelines::new(
+        BiasKey::NONE,
+        LazyPipelines::new(
+            device,
+            cache,
+            shader,
+            Family::Lit {
+                layout: layout.clone(),
+                samples,
+                motion,
+                bias: BiasKey::NONE,
+            },
+        ),
     )
+}
+
+/// The lit pipelines without a depth bias and, created on first use, those with each one drawn
+/// with (#598): the same family over the same module per bias, in a list that only grows, so a
+/// frame borrows from it while another thread's warm-up adds to it.
+pub(super) struct LitPipelines {
+    bias: BiasKey,
+    family: LazyPipelines,
+    next: OnceLock<Box<LitPipelines>>,
+}
+
+impl LitPipelines {
+    fn new(bias: BiasKey, family: LazyPipelines) -> Self {
+        Self {
+            bias,
+            family,
+            next: OnceLock::new(),
+        }
+    }
+
+    /// The pipelines with `bias`, indexed by [`lit_pipeline_index`].
+    pub(super) fn family(&self, bias: BiasKey) -> &LazyPipelines {
+        let mut at = self;
+        while at.bias != bias {
+            at = at
+                .next
+                .get_or_init(|| Box::new(Self::new(bias, self.family.with_depth_bias(bias))));
+        }
+        &at.family
+    }
+
+    /// The families created so far.
+    pub(super) fn families(&self) -> impl Iterator<Item = &LazyPipelines> {
+        std::iter::successors(Some(self), |p| p.next.get().map(|n| &**n)).map(|p| &p.family)
+    }
 }
 
 /// The main pass's lit and water pipelines over one light assignment's module (the reference
@@ -537,7 +624,7 @@ pub(super) struct MainPipelines {
 
 /// One [`MainTargets`]' lit and water pipelines.
 pub(super) struct MainSet {
-    pub(super) lit: LazyPipelines,
+    pub(super) lit: LitPipelines,
     pub(super) water: LazyPipelines,
 }
 

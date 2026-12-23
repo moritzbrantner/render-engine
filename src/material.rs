@@ -115,6 +115,35 @@ pub enum AlphaMode {
     AlphaToCoverage,
 }
 
+/// Moves the depth a material's fragments are tested (and written) with, without moving the
+/// surface (#598): WebGPU's `DepthBiasState`, three's `polygonOffset`. Positive values are
+/// nearer to the camera, as Bevy's `depth_bias`, whichever way the depth buffer runs.
+///
+/// The depth moves by `constant` × the depth format's smallest step plus `slope_scale` × the
+/// triangle's steepest change of depth per pixel. The step of the engine's reverse-Z float depth
+/// is relative, about a ten-millionth of the view distance; the slope term is about `slope_scale`
+/// pixels on screen at every distance, so a decal never shows through what stands on it by more.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DepthBias {
+    pub constant: i32,
+    /// Finite.
+    pub slope_scale: f32,
+}
+
+impl DepthBias {
+    /// The surface's own depth.
+    pub const NONE: Self = Self {
+        constant: 0,
+        slope_scale: 0.0,
+    };
+
+    /// A surface lying on the one it is drawn over: roads, tracks, puddles, leaf drifts.
+    pub const DECAL: Self = Self {
+        constant: 32,
+        slope_scale: 1.0,
+    };
+}
+
 /// A metallic-roughness PBR material (Bevy `StandardMaterial`, the subset glTF core uses). Every
 /// texture factor multiplies its texture; textures sample `TEXCOORD_0` unless their [`UvChannel`]
 /// says `TEXCOORD_1` (#337). The defaults are Bevy's.
@@ -192,6 +221,12 @@ pub struct StandardMaterial {
     /// Set to 1.0 for translucent water that receives light/shadows without casting an
     /// opaque silhouette. Does not change main-pass blending or opaque/masked shadows.
     pub blend_shadow_alpha_cutoff: f32,
+    /// Draws the surface over others it lies on without z-fighting (#598, Bevy `depth_bias`;
+    /// [`DepthBias::NONE`] by default): [`DepthBias::DECAL`] for a decal coplanar with the ground.
+    /// In the main pass and the water reflections, with every [`AlphaMode`]; shadows, the SSAO
+    /// prepass and the order blended draws are sorted in stay the mesh's. Each distinct bias
+    /// compiles pipelines of its own, so give materials a few shared values.
+    pub depth_bias: DepthBias,
     /// Draws back faces too, with the normal flipped (glTF `doubleSided`; Bevy `double_sided`
     /// with `cull_mode: None`). [`Self::back_face_normals`] says how a back face's normal
     /// differs from its front's.
@@ -1410,6 +1445,7 @@ impl Default for StandardMaterial {
             parallax_depth_offset: false,
             alpha_mode: AlphaMode::Opaque,
             blend_shadow_alpha_cutoff: 0.05,
+            depth_bias: DepthBias::NONE,
             double_sided: false,
             back_face_normals: BackFaceNormals::Flip,
             unlit: false,

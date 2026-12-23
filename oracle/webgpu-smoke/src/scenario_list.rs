@@ -27,6 +27,7 @@ pub fn find(name: &str) -> Option<Scenario> {
         "hud_overlay" => return Some(scenarios::hud_overlay()),
         "hud_overlay_shapes" => return Some(scenarios::hud_overlay_shapes()),
         "alpha_to_coverage_grass" => return Some(scenarios::alpha_to_coverage_grass()),
+        "decal_road" => return Some(scenarios::decal_road()),
         "taa_tufts" => return Some(scenarios::taa_tufts()),
         _ => {}
     }

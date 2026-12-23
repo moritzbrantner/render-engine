@@ -4,7 +4,7 @@
 
 use super::{
     pipelines::{
-        DrawVariant, LIT_LEN, LIT_SLOTS, LitKind, MaterialVariant, face_variant,
+        BiasKey, DrawVariant, LIT_LEN, LIT_SLOTS, LitKind, MaterialVariant, face_variant,
         lit_pipeline_parts, lit_with_everything, lit_without_its_feature, shadow_pipeline_index,
     },
     ssao::prepass_index,
@@ -14,14 +14,14 @@ use super::{
 use crate::{
     features::{Feature, FeatureSet},
     impostor::{ImpostorLayout, OctahedralImpostor},
-    material::{AlphaMode, StandardMaterial},
+    material::{AlphaMode, DepthBias, StandardMaterial},
     mesh_pool::VertexKind,
     wind::FoliageWind,
 };
 use glam::Vec3;
 use std::collections::HashSet;
 
-/// A material's alpha mode, impostor, wind, pixel depth offset and faces.
+/// A material's alpha mode, impostor, wind, pixel depth offset, faces and depth bias.
 #[derive(Clone, Copy, Default)]
 struct Spec {
     alpha: Option<AlphaMode>,
@@ -31,6 +31,7 @@ struct Spec {
     /// Parallax among its resolved features (a depth map to march).
     parallax: bool,
     double_sided: bool,
+    bias: DepthBias,
 }
 
 impl Spec {
@@ -43,6 +44,7 @@ impl Spec {
             wind: self.wind.then(|| FoliageWind::tree(4.0)),
             parallax_depth_offset: self.depth_offset,
             double_sided: self.double_sided,
+            depth_bias: self.bias,
             ..Default::default()
         }
     }
@@ -165,6 +167,30 @@ fn specs() -> Vec<(&'static str, Spec)> {
                 ..s
             },
         ),
+        (
+            "blend decal",
+            Spec {
+                alpha: BLEND,
+                bias: DepthBias::DECAL,
+                ..s
+            },
+        ),
+        (
+            "mask decal",
+            Spec {
+                alpha: MASK,
+                bias: DepthBias::DECAL,
+                ..s
+            },
+        ),
+        (
+            "opaque double-sided decal",
+            Spec {
+                double_sided: true,
+                bias: DepthBias::DECAL,
+                ..s
+            },
+        ),
     ]
 }
 
@@ -197,6 +223,15 @@ fn material_variant_reads_alpha_mode_impostor_wind_and_depth_offset() {
         ),
         ("double-sided", Phase::Opaque, false, false, false),
         ("double-sided coverage wind", Phase::Mask, true, false, true),
+        ("blend decal", Phase::Blend, false, false, false),
+        ("mask decal", Phase::Mask, false, false, false),
+        (
+            "opaque double-sided decal",
+            Phase::Opaque,
+            false,
+            false,
+            false,
+        ),
     ];
     let specs = specs();
     assert_eq!(specs.len(), expected.len());
@@ -210,7 +245,26 @@ fn material_variant_reads_alpha_mode_impostor_wind_and_depth_offset() {
             (phase, coverage, depth_offset, wind, spec.double_sided),
             "{name}"
         );
+        assert_eq!(v.bias, spec.bias.into(), "{name}");
     }
+}
+
+/// Biases that move the depth alike share pipelines (#598), and none is the unbiased family.
+#[test]
+fn depth_biases_are_keys_of_pipelines() {
+    let key = |constant, slope_scale| {
+        BiasKey::from(DepthBias {
+            constant,
+            slope_scale,
+        })
+    };
+    assert_eq!(key(0, 0.0), BiasKey::NONE);
+    assert_eq!(key(0, -0.0), BiasKey::NONE);
+    assert_ne!(key(1, 0.0), BiasKey::NONE);
+    assert_ne!(key(1, 0.5), key(1, 1.0));
+    let state = BiasKey::from(DepthBias::DECAL).depth(false).bias;
+    // Reverse Z: nearer is larger.
+    assert!(state.constant > 0 && state.slope_scale > 0.0);
 }
 
 #[test]
@@ -242,6 +296,7 @@ fn draw_variant_picks_each_pass_pipeline() {
             wind,
             double_sided: false,
             kind: LitKind::Everything,
+            bias: BiasKey::NONE,
         };
         DrawVariant::new(VertexKind::Plain, 0, phase, material)
     };
@@ -312,7 +367,7 @@ fn warm_up_of_a_material_covers_its_draws() {
             for vertex in [VertexKind::Plain, VertexKind::Skinned] {
                 let warmup = Warmup {
                     skinned: vertex.skinned(),
-                    ..warmup
+                    ..warmup.clone()
                 };
                 let named: HashSet<_> = if vertex.skinned() {
                     warmup
@@ -336,16 +391,19 @@ fn warm_up_of_a_material_covers_its_draws() {
                     variants.contains(&draw) || variants.contains(&everything),
                     "{row}"
                 );
-                let mut used: Vec<_> = draw.main().map(|i| (DrawPass::Main, i)).collect();
+                let mut used: Vec<_> = draw
+                    .main()
+                    .map(|i| (DrawPass::Main(draw.bias), i))
+                    .collect();
                 for local in [false, true] {
                     used.push((DrawPass::Shadow, draw.shadow(local)));
                 }
                 if phase != Phase::Blend {
                     used.push((DrawPass::Prepass, draw.prepass()));
-                    used.push((DrawPass::Reflection, draw.reflected()));
+                    used.push((DrawPass::Reflection(draw.bias), draw.reflected()));
                 }
                 for (pass, index) in used {
-                    let lit = matches!(pass, DrawPass::Main | DrawPass::Reflection);
+                    let lit = matches!(pass, DrawPass::Main(_) | DrawPass::Reflection(_));
                     let same = lit.then(|| lit_with_everything(index)).flatten();
                     assert!(
                         named.contains(&(pass, index))
@@ -432,7 +490,7 @@ fn a_warm_up_compiles_the_declared_materials_first() {
     let order = renderer.warm_up_variants(&viewport, &warmup);
     let place = |pass: DrawPass, index: usize| {
         let set = match pass {
-            DrawPass::Main => &renderer.main_set(&viewport).lit,
+            DrawPass::Main(bias) => renderer.main_set(&viewport).lit.family(bias),
             DrawPass::Shadow => &renderer.shadow_pipelines,
             _ => unreachable!("neither occlusion nor reflections"),
         };
@@ -527,6 +585,7 @@ fn a_warm_up_compiles_every_feature_only_where_no_material_was_named() {
         wind: false,
         double_sided,
         kind,
+        bias: BiasKey::NONE,
     };
     let warmup = [
         of(Phase::Opaque, false, LitKind::Layered),

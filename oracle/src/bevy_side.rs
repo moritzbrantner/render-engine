@@ -934,6 +934,12 @@ impl SceneSet<'_, '_> {
                             EngineAlphaMode::Blend => AlphaMode::Blend,
                             EngineAlphaMode::AlphaToCoverage => AlphaMode::AlphaToCoverage,
                         },
+                        // Decals (#598).
+                        depth_bias: {
+                            let slope = mat.depth_bias.slope_scale;
+                            assert_eq!(slope, 0.0, "Bevy has no slope-scaled depth bias");
+                            mat.depth_bias.constant as f32
+                        },
                         // Kept back faces (#278): both faces drawn, the normal not flipped.
                         double_sided: mat.double_sided
                             && match mat.back_face_normals {

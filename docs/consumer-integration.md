@@ -1858,7 +1858,7 @@ uses it beside the world (an emitter's, until emitters are mirrored).
 | `set_coarser_level` | Kept; the water reflections that follow it are WebGPU only (below) |
 | `add_texture`, `remove_texture`, `write_texture`, `set_texture_anisotropy` | `textureFromData` (RGBA8, sRGB or linear) or a BC7 `CompressedTexture` (`EXT_texture_compression_bptc`); anything else is refused |
 | `add_texture_array` (a layered surface's `LayerLibrary`, #549) | A `DataArrayTexture` of its layers (RGBA8), crossing at level 0: WebGL 2 builds its mips, as `layerArray` does, so they are box-filtered rather than the consumer's |
-| `add_material`, `set_material`, `remove_material` | `LitMaterial` with every `StandardMaterial` field (textures and UV channels, normal map space, baked occlusion, parallax and its depth offset, alpha modes and `blend_shadow_alpha_cutoff`, double-sided back faces, unlit, wear, sampling, specular AA, wind, translucency, card fade, detail normal, moss, wetness, foliage volume, impostor, layered surface with its library arrays, second mask and hex-tiled layers) |
+| `add_material`, `set_material`, `remove_material` | `LitMaterial` with every `StandardMaterial` field (textures and UV channels, normal map space, baked occlusion, parallax and its depth offset, alpha modes and `blend_shadow_alpha_cutoff`, depth bias, double-sided back faces, unlit, wear, sampling, specular AA, wind, translucency, card fade, detail normal, moss, wetness, foliage volume, impostor, layered surface with its library arrays, second mask and hex-tiled layers) |
 | `set_material_colors` | For hit flashes or a team changing colour, send just the standard material's linear RGBA and emissive RGB. The base and fading variants update in place. Use `set_material` for changes to textures or alpha mode |
 | `add_water_material`, `set_water_material` | `WaterMaterial`; casts no shadow |
 | `add_skin`, `set_skin`, `remove_skin` | A range of the one joint texture (`JointPalette`); a pose uploads its own joints and moves its batch's sphere |
@@ -3314,6 +3314,43 @@ with the geometry's `uv1` attribute.
 Parity: the oracle's `baked_maps_uv1` (masonry blocks with a tiling rock colour and roughness on
 `TEXCOORD_0` and a tangent-space normal map and occlusion baked onto a 3 × 2 atlas on
 `TEXCOORD_1`, Bevy's `UvChannel::Uv1`) passes against Bevy and on the three.js side.
+
+## Decals lying on the ground (#598)
+
+A road, a track, a puddle or a leaf drift lies on the ground it is drawn over: coplanar, it would
+z-fight with it. `StandardMaterial::depth_bias` moves the depth it is tested and written with,
+not the surface, so nothing has to be lifted:
+
+```rust
+let road = world.add_material(&StandardMaterial {
+    alpha_mode: AlphaMode::Blend,
+    depth_bias: DepthBias::DECAL, // { constant: 32, slope_scale: 1.0 }; default NONE
+    ..road
+});
+```
+
+- **Sign.** Positive is nearer to the camera, as Bevy's `depth_bias` (which is the constant
+  alone); reverse Z needs no turning. On three.js, `new LitMaterial({ depthBias: DECAL_DEPTH_BIAS })`
+  takes the same numbers and turns them into three's `polygonOffset`.
+- **How far.** `slope_scale` × the depth's change per pixel is about that many pixels on screen, at
+  every distance: what stands on a `DECAL` loses about a pixel row at its foot. It does most of the
+  work; without it large ground triangles take a constant in the thousands. `constant` counts
+  the depth buffer's steps, for surfaces seen face on: the engine's float depth makes `DECAL`'s 32
+  at most 4 mm at a kilometre; WebGL 2's 24-bit depth about distance² / (near × 2²⁴) a step, 2 cm at
+  30 m and 20 cm at 100 m with `near` 0.1.
+- **What it covers.** Surfaces cut along the triangles they lie on, as worldgen's ribbons are. One
+  that spans several of its ground's triangles is not coplanar with them, and where it dips well
+  under one, no bias this small shows it.
+- **Where.** The main pass and the water reflections, in every alpha mode. Shadows, the SSAO
+  prepass and the order blended draws are sorted in stay the mesh's; decals over each other draw
+  in that order.
+- **Pipelines.** A bias is pipeline state, so each distinct one compiles the variants its materials
+  draw with once more: share a few values. `Warmup::of` and `Warmup::material` name them.
+
+`tests/depth_bias.rs` and `packages/three-lighting/depth-bias.test.js` draw a 200 m road cut along
+its ground's triangles, a kilometre from the origin, along it, from above and from 160 m: whole
+with `DECAL`, a fifth to two thirds missing without. The oracle's `decal_road` checks a road, a
+puddle and a track against Bevy and on the three.js side, and in the browsers' WebGPU.
 
 ## Parallax mapping (#362)
 
