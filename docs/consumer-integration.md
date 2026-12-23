@@ -3543,8 +3543,25 @@ What it reads, so a consumer no longer does:
   `KHR_materials_emissive_strength`, `KHR_materials_unlit`, each texture's `texCoord` (#337), its
   glTF sampler, and `extras.normalMapSpace: "object"` (#329). The file's tangents are used where
   it has them (the kit's normal maps were baked against them). A tangent-space normal map without
-  tangents gets MikkTSpace ones, with glTF's bitangent sign as Bevy's (#355). Skins and morph
+  tangents gets MikkTSpace ones, with glTF's bitangent sign as Bevy's (#355). Morph
   targets are not read.
+- **Skins** (#667). A figure's `JOINTS_0` and `WEIGHTS_0` go into `MeshData::joints` and
+  `weights`, each skin into a `Skeleton`: joint names, parents, rest transforms and inverse bind
+  matrices, in the file's order. `Model::instances` draws a figure at rest. One that moves has
+  skins of its own, posed by its joints' transforms:
+
+  ```rust
+  let guard = loader.model(&mut world, &kit, "figures.guard", "default")?;
+  let skins = guard.add_skins(&mut world);                    // at rest; remove_skin when it goes
+  instances.extend(guard.skinned_instances(world_from_guard, &skins));
+  for (skin, id) in guard.skins.iter().zip(&skins) {
+      let mut pose = skin.skeleton.rest_pose();               // a Transform per joint
+      if let Some(head) = skin.skeleton.joint("head") {
+          pose[head].rotation *= turn;
+      }
+      world.set_skin(*id, &skin.skeleton.palette(&pose));
+  }
+  ```
 - **Textures** (`texture::decode`): KTX2 (Basis Universal, ETC1S or UASTC) with the kit's own mip
   chain, transcoded to RGBA8 or BC7; PNG box-filtered into a mip chain (`texture::box_mips`:
   colour averaged as light, data and alpha as values).

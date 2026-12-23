@@ -35,8 +35,10 @@ fn scene(parts: usize, vertices: usize) -> Scene {
                     name: p.to_string(),
                     ..Default::default()
                 },
+                skin: None,
             })
             .collect(),
+        skins: Vec::new(),
     }
 }
 
@@ -93,6 +95,7 @@ fn loaded_parts_keep_bounds_and_emit_ordered_instances() {
         Scene::default(),
         Scene {
             parts: vec![scene.parts[1].clone()],
+            skins: Vec::new(),
         },
     ] {
         let model = loader.add_scene(&mut world, &kit, &empty).unwrap();

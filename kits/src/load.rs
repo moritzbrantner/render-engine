@@ -1,5 +1,5 @@
 use crate::{
-    Error, Files, Kit,
+    Error, Files, Kit, Skeleton,
     lod::LodChain,
     scene::{KitMaterial, Scene, TextureRef},
     texture::Encoding,
@@ -8,7 +8,7 @@ use render_engine::{
     glam::{Mat4, Vec3},
     material::StandardMaterial,
     scene::MAX_CASCADES,
-    world::{CoarserLevel, Instance, MaterialId, MeshId, ShadowCasting, TextureId, World},
+    world::{CoarserLevel, Instance, MaterialId, MeshId, ShadowCasting, SkinId, TextureId, World},
 };
 use std::{borrow::Cow, collections::HashMap};
 
@@ -28,10 +28,20 @@ pub struct Loader {
 #[derive(Clone, Debug)]
 pub struct Model {
     pub parts: Vec<ModelPart>,
+    /// The skins of its skinned parts.
+    pub skins: Vec<ModelSkin>,
     /// Its box in its own frame (zero for an empty scene).
     pub min: Vec3,
     pub max: Vec3,
     pub triangles: usize,
+}
+
+/// A skin of a [`Model`].
+#[derive(Clone, Debug)]
+pub struct ModelSkin {
+    pub skeleton: Skeleton,
+    /// The skeleton at rest, in the world: what [`Model::instances`] draws with.
+    pub rest: SkinId,
 }
 
 /// One primitive of a [`Model`].
@@ -47,17 +57,19 @@ pub struct ModelPart {
     pub name: String,
     /// Whether its mesh carries `_WIND` (render-engine `WindWeights::Attribute`).
     pub wind_weights: bool,
-    /// Its box in the piece's frame.
+    /// The skin a skinned part is posed with: one of [`Model::skins`].
+    pub skin: Option<usize>,
+    /// Its box in the piece's frame, a skinned part's at rest.
     pub min: Vec3,
     pub max: Vec3,
 }
 
 impl Model {
-    fn named_meshes(&self) -> impl Iterator<Item = (&str, MeshId)> {
+    fn named_parts(&self) -> impl Iterator<Item = (&str, &ModelPart)> {
         let parts = self.parts.iter();
         #[cfg(test)]
         let parts = parts.inspect(|_| link_tests::NAME_READS.set(link_tests::NAME_READS.get() + 1));
-        parts.map(|part| (part.name.as_str(), part.mesh))
+        parts.map(|part| (part.name.as_str(), part))
     }
 
     /// Whether any part carries the foliage wind's `_WIND` weights.
@@ -71,8 +83,40 @@ impl Model {
         !self.parts.is_empty() && self.parts.iter().all(|p| p.standard.impostor.is_some())
     }
 
-    /// An instance of each part at `world_from_local`, with its kit material.
+    fn skeleton(&self, part: &ModelPart) -> Option<&Skeleton> {
+        part.skin.map(|skin| &self.skins[skin].skeleton)
+    }
+
+    /// An instance of each part at `world_from_local`, with its kit material. A figure stands at
+    /// rest, on the skins every one drawn so shares ([`ModelSkin::rest`]); one that moves has its
+    /// own ([`Model::add_skins`]).
     pub fn instances(&self, world_from_local: Mat4) -> impl Iterator<Item = Instance> + '_ {
+        self.posed(world_from_local, |skin| self.skins[skin].rest)
+    }
+
+    /// A figure's own skins in the world, at rest: one per [`Model::skins`]. The caller poses them
+    /// ([`Skeleton::palette`] into [`World::set_skin`]) and removes them.
+    pub fn add_skins(&self, world: &mut World) -> Vec<SkinId> {
+        self.skins
+            .iter()
+            .map(|s| world.add_skin(&s.skeleton.rest_palette()))
+            .collect()
+    }
+
+    /// [`Model::instances`] of a figure with its own `skins` ([`Model::add_skins`]).
+    pub fn skinned_instances<'a>(
+        &'a self,
+        world_from_local: Mat4,
+        skins: &'a [SkinId],
+    ) -> impl Iterator<Item = Instance> + 'a {
+        self.posed(world_from_local, |skin| skins[skin])
+    }
+
+    fn posed(
+        &self,
+        world_from_local: Mat4,
+        skin: impl Fn(usize) -> SkinId,
+    ) -> impl Iterator<Item = Instance> {
         self.parts.iter().map(move |p| {
             #[cfg(test)]
             assembly_tests::INSTANCES.set(assembly_tests::INSTANCES.get() + 1);
@@ -80,7 +124,7 @@ impl Model {
                 mesh: p.mesh,
                 material: p.material,
                 world_from_local,
-                skin: None,
+                skin: p.skin.map(&skin),
                 shadow: ShadowCasting::ALL,
                 appearance: Default::default(),
                 previous_world_from_local: None,
@@ -112,7 +156,8 @@ impl LodModel {
 
     /// Links each part to the part of the next mesh level with the same material name
     /// ([`World::set_coarser_level`], #294: water reflections draw a level coarser); a part the
-    /// next level lacks is dropped there. The last mesh level keeps itself (not the impostor).
+    /// next level lacks is dropped there. The last mesh level keeps itself (not the impostor), and
+    /// so does a part whose next level has another skeleton: it is drawn with the instance's skin.
     pub fn link_levels(&self, world: &mut World) {
         self.for_each_link(|mesh, target| world.set_coarser_level(mesh, Some(target)));
     }
@@ -125,22 +170,25 @@ impl LodModel {
             // smaller side also keeps a many-part level linked to a simple hull linear.
             let indexed = (fine.parts.len().min(coarse.parts.len()) > 16).then(|| {
                 let mut names = HashMap::with_capacity(coarse.parts.len());
-                for (name, mesh) in coarse.named_meshes() {
-                    names.entry(name).or_insert(mesh);
+                for (name, part) in coarse.named_parts() {
+                    names.entry(name).or_insert(part);
                 }
                 names
             });
-            for (name, mesh) in fine.named_meshes() {
+            for (name, part) in fine.named_parts() {
                 let target = match &indexed {
                     Some(names) => names.get(name).copied(),
                     None => coarse
-                        .named_meshes()
-                        .find_map(|(key, id)| (key == name).then_some(id)),
+                        .named_parts()
+                        .find_map(|(key, target)| (key == name).then_some(target)),
                 };
-                link(
-                    mesh,
-                    target.map_or(CoarserLevel::Dropped, CoarserLevel::Mesh),
-                );
+                match target {
+                    None => link(part.mesh, CoarserLevel::Dropped),
+                    Some(target) if fine.skeleton(part) == coarse.skeleton(target) => {
+                        link(part.mesh, CoarserLevel::Mesh(target.mesh));
+                    }
+                    Some(_) => {}
+                }
             }
         }
     }
@@ -148,16 +196,19 @@ impl LodModel {
     /// How part `part` of `level` casts: into the sun cascades before `far_cascade` itself,
     /// into the rest through the part of the last mesh level with its material name, the
     /// piece's hull (`ShadowCasting::proxies`), or not at all where the hull has no such part
-    /// (the leaf cards a crown shell replaces). The last mesh level and an impostor (#388) cast
-    /// themselves everywhere. Fewer, smoother far shadows, and cheaper.
+    /// (the leaf cards a crown shell replaces). The last mesh level, an impostor (#388) and a part
+    /// whose hull has another skeleton cast themselves everywhere. Fewer, smoother far shadows, and
+    /// cheaper.
     pub fn shadow(&self, level: usize, part: usize, far_cascade: usize) -> ShadowCasting {
         let mut shadow = ShadowCasting::ALL;
         let last = self.mesh_levels() - 1;
         if level >= last || far_cascade >= MAX_CASCADES {
             return shadow;
         }
-        let name = &self.levels[level].parts[part].name;
-        match self.levels[last].parts.iter().find(|p| &p.name == name) {
+        let (fine, coarse) = (&self.levels[level], &self.levels[last]);
+        let part = &fine.parts[part];
+        match coarse.parts.iter().find(|p| p.name == part.name) {
+            Some(hull) if fine.skeleton(part) != coarse.skeleton(hull) => {}
             Some(hull) => {
                 for proxy in &mut shadow.proxies[far_cascade..] {
                     *proxy = Some(hull.mesh);
@@ -225,7 +276,8 @@ impl Loader {
         })
     }
 
-    /// A read scene of `kit` in the world: its meshes, its materials and their textures.
+    /// A read scene of `kit` in the world: its meshes, its materials and their textures, and its
+    /// skins at rest.
     pub fn add_scene<F: Files>(
         &mut self,
         world: &mut World,
@@ -239,7 +291,7 @@ impl Loader {
         for p in &scene.parts {
             let standard = self.material(world, kit, &p.material)?;
             let (mut part_min, mut part_max) = (Vec3::MAX, Vec3::MIN);
-            for &position in &p.mesh.positions {
+            for position in scene.positions(p) {
                 #[cfg(test)]
                 assembly_tests::BOUNDS_POSITIONS.set(assembly_tests::BOUNDS_POSITIONS.get() + 1);
                 part_min = part_min.min(position);
@@ -255,6 +307,7 @@ impl Loader {
                 standard,
                 name: p.material.name.clone(),
                 wind_weights: !p.mesh.wind.is_empty(),
+                skin: p.skin,
                 min: part_min,
                 max: part_max,
             });
@@ -264,8 +317,13 @@ impl Loader {
         } else {
             (Vec3::ZERO, Vec3::ZERO)
         };
+        let skins = scene.skins.iter().map(|skeleton| ModelSkin {
+            skeleton: skeleton.clone(),
+            rest: world.add_skin(&skeleton.rest_palette()),
+        });
         Ok(Model {
             parts,
+            skins: skins.collect(),
             min,
             max,
             triangles,
