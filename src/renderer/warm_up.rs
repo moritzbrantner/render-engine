@@ -324,7 +324,7 @@ impl Warmup {
                     if !seen.insert(v) {
                         continue;
                     }
-                    if asynchronous && self.named != NamedMaterials::NONE && !fades(&v) {
+                    if asynchronous && self.named != NamedMaterials::NONE {
                         v.kind = LitKind::Plain;
                         if !seen.insert(v) {
                             continue;

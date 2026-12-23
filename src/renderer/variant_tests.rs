@@ -559,7 +559,8 @@ fn a_warm_up_compiles_every_feature_only_where_no_material_was_named() {
     let (fading, unnamed) = ((Phase::Mask as u32, 0), (Phase::Opaque as u32, 2));
     assert_eq!(every_feature(false), HashSet::from([fading, unnamed]));
     // In the background what nobody named compiles plain, and stands in for what turns up.
-    assert_eq!(every_feature(true), HashSet::from([fading]));
+    // Fading instances too: their own kind compiles from its other faces in no time.
+    assert_eq!(every_feature(true), HashSet::new());
     let plain = |v: &DrawVariant| v.kind == LitKind::Plain && (v.phase as u32, v.face) == unnamed;
     assert!(warmup.draw_variants(true).iter().any(plain));
 }
