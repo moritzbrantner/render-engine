@@ -480,6 +480,50 @@ const page = String.raw`<!doctype html>
       error: c.renderer.getContext().getError(),
     };
   };
+  // The grass field's programs (#595): warmed up with the materials, then the grass comes into view,
+  // something moves through it, its trail fades and it is touched again.
+  window.grassWarm = async (explicit) => {
+    const c = context();
+    const mirror = new WorldMirror({ renderer: c.renderer, grass: { workers: 0 } });
+    c.view.add(mirror.root);
+    const links = () => c.counter.links;
+    const programs = () => c.renderer.info.programs.length;
+    mirror.apply(fixtures.grass);
+    const pendingAfterApply = mirror.pending;
+    if (explicit) await mirror.warm(c.lighting, c.camera);
+    // While its programs link the field is held; then it shows, linking and compiling nothing.
+    const shows = [];
+    for (let i = 0; i < 400; i++) {
+      mirror.prepare(c.lighting, c.camera, H);
+      const before = [links(), programs(), c.counter.firstUses];
+      c.lighting.render(c.renderer, c.view, c.camera, c.target);
+      shows.push({ visible: mirror.grass.visible, render: [links() - before[0], programs() - before[1], c.counter.firstUses - before[2]] });
+      await mirror.compiled();
+      await new Promise((r) => setTimeout(r, 0));
+      if (i > 2 && mirror.pending === 0 && mirror.grass.work.pending === 0) break;
+    }
+    const pages = () => mirror.grass.children.filter((m) => m.isMesh && m.visible);
+    const drawnPages = pages().length;
+    const contacts = [];
+    const step = async (interactors, seconds) => {
+      const before = [links(), programs(), c.counter.firstUses];
+      if (interactors) mirror.apply({ commands: JSON.stringify([{ op: 'grassInteractors', interactors }]), data: new Uint8Array(0) });
+      mirror.scene.time += seconds;
+      mirror.prepare(c.lighting, c.camera, H);
+      c.lighting.render(c.renderer, c.view, c.camera, c.target);
+      await new Promise((r) => setTimeout(r, 0));
+      const { nearTrampleMaterial, farTrampleMaterial } = mirror.grass;
+      const bent = pages().filter((m) => m.material === nearTrampleMaterial || m.material === farTrampleMaterial).length;
+      contacts.push({ trample: mirror.grass.trample !== null, bent, links: links() - before[0], programs: programs() - before[1], firstUses: c.counter.firstUses - before[2] });
+    };
+    const ball = [{ start: [2, 0.2, 6], radius: 1.5 }];
+    await step(ball, 0.1);
+    await step([], 0.1);
+    await step(null, 60);
+    await step(null, 60);
+    await step(ball, 0.1);
+    return { pendingAfterApply, shows, drawnPages, contacts, error: c.renderer.getContext().getError() };
+  };
   // Batches of kinds that drew with the other fade (#575): their programs linked with the kinds.
   window.twins = async () => {
     const [, reference] = atOnce(['changes', 'flipped']);
@@ -683,6 +727,34 @@ for (const explicit of [false, true]) {
     // They show at once (their uploads permitting) and draw what the world drawn at once draws.
     expect(r.shown).toBe(13);
     expect(r.vsAtOnce).toBe(0);
+  }, 180_000);
+}
+
+for (const explicit of [true, false]) {
+  test.skipIf(!browser)(`the grass field warms up ${explicit ? 'with warm()' : 'in prepare'}: its first blade and its contacts link nothing`, async () => {
+    const tab = await browser.newPage();
+    const errors = [];
+    tab.on('pageerror', (e) => errors.push(e.message));
+    tab.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+    await tab.goto(`http://127.0.0.1:${server.port}/`);
+    await tab.waitForFunction(() => window.ready || null, null, { timeout: 60_000 });
+    const r = await tab.evaluate((e) => window.grassWarm(e), explicit);
+    console.log(JSON.stringify({ ...r, shows: r.shows.map((f) => [f.visible, ...f.render]) }));
+    expect(errors).toEqual([]);
+    expect(r.error).toBe(0);
+    // A still waits for the grass too.
+    expect(r.pendingAfterApply).toBeGreaterThan(0);
+    expect(r.drawnPages).toBeGreaterThan(0);
+    expect(r.shows.at(-1).visible).toBe(true);
+    // No render compiles, links or first uses a grass program, the frame it shows included.
+    const drawn = r.shows.slice(r.shows.findIndex((f) => f.visible));
+    expect(drawn.map((f) => f.render)).toEqual(drawn.map(() => [0, 0, 0]));
+    // Touched, faded, touched again (#590): drawn through the trample variant, nothing compiled.
+    const [touch, , , faded, again] = r.contacts;
+    expect([touch.trample, faded.trample, again.trample]).toEqual([true, false, true]);
+    expect(touch.bent).toBeGreaterThan(0);
+    expect(faded.bent).toBe(0);
+    expect(r.contacts.map((f) => [f.links, f.programs, f.firstUses])).toEqual(r.contacts.map(() => [0, 0, 0]));
   }, 180_000);
 }
 

@@ -29,7 +29,9 @@
 // the precaching of Unreal's PSO precaching and Unity's `ShaderVariantCollection.WarmUp`): a
 // material no batch draws yet warms up in `prepare` (or at once with `warm`), faded and not, and a
 // kind of batch compiles with a twin of the other fade. A material registered at startup then
-// links during the startup, not when its batches first come into view.
+// links during the startup, not when its batches first come into view. So does the grass field
+// (#595): the field shows once its blades' programs have linked, and the ones it draws with
+// while something moves through it link before the first contact.
 
 import {
   BufferAttribute,
@@ -48,7 +50,7 @@ import {
   UnsignedByteType,
   Vector3,
 } from 'three';
-import type { Camera, CubeTexture, Material, Object3D, PerspectiveCamera, Texture, WebGLProgram, WebGLRenderer } from 'three';
+import type { Camera, CubeTexture, Material, Mesh, Object3D, PerspectiveCamera, Texture, WebGLRenderer } from 'three';
 import {
   GrassField,
   LitMaterial,
@@ -68,6 +70,7 @@ import {
   type ScatterSpeciesParams,
   type WaterParameters,
 } from './index.js';
+import type { TrampleStamp } from './grass-trample.js';
 import { JointPalette, SkinnedInstances } from './skinning.js';
 import { BufferUploads, UPLOAD_EMPTY, UPLOAD_HIDDEN, UPLOAD_SPHERE, type UploadEntry } from './upload.js';
 
@@ -445,6 +448,13 @@ function fadingGeometry(mesh: BufferGeometry): BufferGeometry {
  * kit's programs start over several frames instead of stalling one.
  */
 const COMPILE_KINDS = 4;
+
+/** Programs of the grass field compiled in one call (#595), and whether the field shows once they link. */
+interface GrassWarm {
+  meshes: Mesh[];
+  stamp: TrampleStamp | null;
+  shows: boolean;
+}
 const COMPILE_SLICE_MS = 8;
 
 /** Dropped batches' objects kept for reuse, of each kind (#571). */
@@ -541,6 +551,12 @@ export class WorldMirror {
    */
   readonly #warming = new Set<MaterialEntry>();
   #warmsLinking = 0;
+  /**
+   * The grass field's programs still to start compiling, a call's worth each (#595): the plain
+   * blades' first, whose link the field waits for before it shows (`#grassReady`).
+   */
+  readonly #grassWarming: GrassWarm[] = [];
+  #grassReady = true;
   /** The objects compiles stage fading twins and warm-ups on (#575), kept from compile to compile. */
   readonly #twins: InstancedMesh[] = [];
   /** The twins and warm-ups compiled (#575), by program signature (and the twin's object shape). */
@@ -568,12 +584,12 @@ export class WorldMirror {
    * `Renderer::pipelines_compiling` on WebGPU.
    */
   get pending(): number {
-    return this.#waiting.size + this.#edited.size + this.#warming.size + this.#warmsLinking;
+    return this.#waiting.size + this.#edited.size + this.#warming.size + this.#grassWarming.length + this.#warmsLinking;
   }
 
   /**
-   * Compiles now the programs of every material no batch draws yet, which `prepare` would start a
-   * few a frame (#575): a still's or a loading screen's warm-up, so that they link while nothing
+   * Compiles now the programs of every material no batch draws yet, and the grass field's (#595),
+   * which `prepare` would start a few a frame (#575): a still's or a loading screen's warm-up, so that they link while nothing
    * moves. As `prepare`, it first sets `lighting` to the last frame, whose lights, sky and fog the
    * programs depend on. Resolves once they and every compile in flight have linked, to how many
    * programs it created. Without `renderer`, nothing.
@@ -587,6 +603,7 @@ export class WorldMirror {
     const perCall = renderer.extensions.has('KHR_parallel_shader_compile') ? COMPILE_KINDS : 1;
     let created = 0;
     for (let i = 0; i < materials.length; i += perCall) created += this.#compile(renderer, lighting, camera, [], materials.slice(i, i + perCall));
+    for (const grass of this.#grassWarming.splice(0)) created += this.#compile(renderer, lighting, camera, [], [], grass);
     await this.compiled();
     return created;
   }
@@ -638,10 +655,11 @@ export class WorldMirror {
     const work: MirrorPrepareWork = { shown: 0, programs: 0, uploadBytes: 0, uploads: 0, pending: 0, ms: 0 };
     const renderer = this.#renderer;
     this.#applyFrame(lighting, renderer, work);
-    if (renderer && (this.#waiting.size > 0 || this.#edited.size > 0 || this.#warming.size > 0)) this.#settle(renderer, lighting, camera as PerspectiveCamera, work);
+    if (renderer && (this.#waiting.size > 0 || this.#edited.size > 0 || this.#warming.size > 0 || this.#grassWarming.length > 0)) this.#settle(renderer, lighting, camera as PerspectiveCamera, work);
     const field = this.#grass;
     if (field) {
-      if (this.#view) {
+      if (!this.#view) field.visible = true;
+      else {
         field.visible = this.#view.grass !== null;
         if (this.#view.grass) field.view = this.#view.grass;
       }
@@ -655,6 +673,8 @@ export class WorldMirror {
         if (renderer) this.#uploadGrass(renderer, field, camera as PerspectiveCamera, work);
         // Grass that reacts to the world's interactors (#590): the trample map, at the scene's time.
         if (renderer) field.stamp(renderer, lighting.time);
+        // Held until its programs have linked (#595): its squares fill in meanwhile.
+        field.visible = this.#grassReady;
       }
     }
     work.pending = this.pending;
@@ -724,6 +744,10 @@ export class WorldMirror {
       work.programs += this.#compile(renderer, lighting, camera, [], materials);
       compiles++;
     }
+    while (this.#grassWarming.length > 0 && (compiles === 0 || performance.now() - begun < COMPILE_SLICE_MS)) {
+      work.programs += this.#compile(renderer, lighting, camera, [], [], this.#grassWarming.shift());
+      compiles++;
+    }
   }
 
   /** `#settle` for the waiting batches: compiles, uploads and shows them. The compile calls it made. */
@@ -788,10 +812,12 @@ export class WorldMirror {
    * `Lighting.prepare`; every batch of the kinds counts as compiled once they link. Beside each, a
    * twin of it with the other fade (#575): a lit, unskinned batch's material faded or not, on its
    * mesh with or without the instance fade, shadows cast alike; its kind counts as compiled too.
-   * And `warm`'s materials (#575), each faded and not, on `WARM_GEOMETRY`. The programs it created.
+   * And `warm`'s materials (#575), each faded and not, on `WARM_GEOMETRY`, and the grass field's
+   * programs `grass` names (#595). The programs it created.
    */
-  #compile(renderer: WebGLRenderer, lighting: Lighting, camera: PerspectiveCamera, kinds: Compiling[][], warm: MaterialEntry[] = []): number {
+  #compile(renderer: WebGLRenderer, lighting: Lighting, camera: PerspectiveCamera, kinds: Compiling[][], warm: MaterialEntry[] = [], grass: GrassWarm | null = null): number {
     const stage = new Scene();
+    if (grass) stage.add(...grass.meshes);
     const staged = kinds.map(([{ b, key }]) => {
       const s = { b, drawn: b.object.material, parent: b.object.parent! };
       b.object.material = key[0];
@@ -838,14 +864,14 @@ export class WorldMirror {
       for (const material of m.water ? [m.base] : [m.base, this.#fading(m)]) stageTwin(material, WARM_GEOMETRY, { notShadowCaster: false, shadowGeometry: WARM_PROXIES });
     }
     // Warm-ups of materials whose like already warmed up: nothing to compile.
-    if (kinds.length === 0 && used === 0) return 0;
+    if (kinds.length === 0 && used === 0 && !grass) return 0;
     const before = new Set(renderer.info.programs);
     // The first compile compiles the carriers' program too (#575), into the upload target, as
-    // `#uploadBuffers` draws it: the first upload of an index links nothing.
-    let upload: WebGLProgram | null = null;
-    if (this.#bufferUploads.compileCarrier(renderer, camera)) {
-      upload = renderer.info.programs!.find((p) => !before.has(p)) ?? null;
-    }
+    // `#uploadBuffers` draws it: the first upload of an index links nothing. And the grass's
+    // stamp, into a map of its own (#595).
+    this.#bufferUploads.compileCarrier(renderer, camera);
+    grass?.stamp?.compile(renderer);
+    const own = renderer.info.programs!.filter((p) => !before.has(p));
     // At the size the frame renders at, so the lighting keeps its targets.
     const [width, height] = lighting.size;
     let done: Promise<unknown>;
@@ -871,14 +897,17 @@ export class WorldMirror {
       object.userData = {};
     }
     const members = kinds.flat();
-    const warming = warm.length > 0;
+    const warming = warm.length > 0 || grass !== null;
     const compiled = () => {
-      // The carriers' program's first use (its link's log, uniforms and attributes), as the
-      // lighting's linking gives its own (a task between frames), not in the first upload.
-      if (upload && renderer.info.programs!.includes(upload)) {
-        upload.getUniforms();
-        upload.getAttributes();
+      // The carriers' and the stamp's programs' first use (their link's log, uniforms and
+      // attributes), as the lighting's linking gives its own (a task between frames), not in the
+      // first upload or contact.
+      for (const program of own) {
+        if (!renderer.info.programs!.includes(program)) continue;
+        program.getUniforms();
+        program.getAttributes();
       }
+      if (grass?.shows) this.#grassReady = true;
       for (const kind of compiledKinds) this.#compiledKinds.add(kind);
       for (const { b, key } of members) {
         if (b.compiling !== null && !same(b.compiling, key)) continue;
@@ -900,8 +929,8 @@ export class WorldMirror {
     } else {
       for (const { b, key } of members) b.compiling = key;
       // A failed compile shows the batches anyway: the frame compiles them, as without holding.
-      const own = done.catch((error: unknown) => console.warn(`WorldMirror: programs not prepared (${String(error)})`));
-      const settled = Promise.all([own, ...earlier]).then(compiled);
+      const prepared = done.catch((error: unknown) => console.warn(`WorldMirror: programs not prepared (${String(error)})`));
+      const settled = Promise.all([prepared, ...earlier]).then(compiled);
       this.#compiles.add(settled);
       void settled.finally(() => this.#compiles.delete(settled));
     }
@@ -1173,6 +1202,7 @@ export class WorldMirror {
     this.#grass?.removeFromParent();
     this.#grass?.dispose();
     this.#grass = null;
+    this.#grassWarming.length = 0;
     this.#tiles.clear();
     this.#scatter = null;
     this.#environment?.diffuse.dispose();
@@ -1188,6 +1218,13 @@ export class WorldMirror {
       this.#grass = new GrassField(this.#grassOptions);
       this.#grass.name = 'grass';
       this.root.add(this.#grass);
+      const renderer = this.#renderer;
+      if (renderer) {
+        const { plain, trampled, stamp } = this.#grass.warmUps(renderer);
+        this.#grassWarming.push({ meshes: plain, stamp: null, shows: true });
+        if (trampled.length > 0) this.#grassWarming.push({ meshes: trampled, stamp, shows: false });
+        this.#grassReady = false;
+      }
     }
     return this.#grass;
   }
