@@ -99,6 +99,15 @@ pub const SAMPLE_COUNT: u32 = 4;
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// The memory hints to ask for a device with: small blocks. wgpu's default reserves upload memory in
+/// blocks of 64 MiB, then 128. On a discrete card without resizable BAR they lie in the 256 MiB
+/// through which every program and the desktop map its memory, so one program's second block left
+/// them a quarter of it; on NVIDIA the desktop and then the driver failed once it was full. Blocks
+/// here start at 4 MiB and end at 32.
+pub fn memory_hints() -> wgpu::MemoryHints {
+    wgpu::MemoryHints::MemoryUsage
+}
+
 /// The device limits to ask an adapter with `adapter` limits for: WebGPU's defaults, plus the
 /// storage textures per shader stage that screen-space ambient occlusion needs (#232) where the
 /// adapter has them (`Limits::default` allows 4, the depth chain writes 5).

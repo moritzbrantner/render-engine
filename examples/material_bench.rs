@@ -107,6 +107,7 @@ fn gpu() -> Gpu {
         trace: render_engine::headless::shader_trace(),
         label: Some("material bench"),
         required_features: adapter.features() & wanted,
+        memory_hints: render_engine::renderer::memory_hints(),
         ..Default::default()
     }))
     .expect("a device");

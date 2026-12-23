@@ -82,6 +82,7 @@ let features = adapter.features()
         | wgpu::Features::PIPELINE_CACHE);
 let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
     required_features: features,
+    memory_hints: renderer::memory_hints(),
     ..Default::default()
 }).await?;
 let format = /* the sRGB surface format, as today */;
@@ -92,6 +93,14 @@ let mut viewport = Viewport::new(&renderer, config.width, config.height);
 ```
 
 `Renderer` and `World` keep clones of the device and queue, so later calls do not take them.
+
+`memory_hints` keeps a native game a good neighbour. wgpu's default reserves upload memory in blocks
+of 64 MiB, then 128. On a discrete card without resizable BAR (an RTX 3060 Ti on this board) they lie
+in the 256 MiB window through which every program and the desktop map its memory, and a desktop that
+finds it full can take the driver down. The hints ask for blocks of 4 to 32 MiB. `World` also submits
+the textures it is given every 32 MiB, natively, so kits loaded before the first frame do not all wait
+there. `examples/vegetation` left 30 MiB of the window free before and 134 after, with the same frame
+time.
 
 ### Pipeline compilation and warm-up (#245)
 
