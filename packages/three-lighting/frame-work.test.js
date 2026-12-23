@@ -186,6 +186,69 @@ try {
   console.warn(`frame-work.test.js skipped: no Playwright Chromium (${error.message.split('\n')[0]})`);
 }
 
+// three.js looks a material's program up again (and builds its parameters and cache key) when the
+// material is marked dirty or the next object it draws is of another kind. In a steady frame
+// neither happens, whole meshes and per-view stand-ins with instance colours included.
+test.skipIf(!browser)('a steady shadowed frame looks no program up again', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  const result = await tab.evaluate(async () => {
+    const THREE = await import('three');
+    const { DEFAULT_SUN_SHADOWS, Lighting, LitMaterial, loadToneMappingLuts, POINT_LIGHT_SHADOWS, RAW_SUNLIGHT } =
+      await import('/packages/three-lighting/dist/index.js');
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 64;
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
+    camera.position.set(0, 3, 8);
+    camera.lookAt(0, 1, 0);
+    const box = new THREE.BoxGeometry(0.2, 1, 0.2);
+    // Rows long enough to straddle the shadow views, beside short ones that draw whole.
+    for (const [z, count, coloured, options] of [
+      [-3, 128, true, {}], [-2, 128, false, {}], [-1, 4, true, {}], [0, 4, false, {}],
+      [1, 128, true, { doubleSided: true }], [2, 4, true, { doubleSided: true }],
+    ]) {
+      const row = new THREE.InstancedMesh(box, new LitMaterial(options), count);
+      for (let i = 0; i < count; i++) {
+        row.setMatrixAt(i, new THREE.Matrix4().makeTranslation((i - count / 2) * 3, 0.5, z));
+        if (coloured) row.setColorAt(i, new THREE.Color(1, 0.5, 0.25));
+      }
+      scene.add(row);
+    }
+    scene.add(new THREE.Mesh(box, new LitMaterial()));
+    const lighting = new Lighting(await loadToneMappingLuts(), { shadowMapSize: 256, pointShadowMapSize: 64 });
+    lighting.sun = { direction: [0.4, -1, 0.3], color: [1, 1, 1], illuminance: RAW_SUNLIGHT, shadows: DEFAULT_SUN_SHADOWS };
+    lighting.pointLights = [{ position: [1, 2, 1], color: [1, 0.8, 0.6], intensity: 2000, range: 15, radius: 0.1, shadows: POINT_LIGHT_SHADOWS }];
+    let lookups = 0;
+    const key = THREE.Material.prototype.customProgramCacheKey;
+    THREE.Material.prototype.customProgramCacheKey = function () {
+      lookups++;
+      return key.call(this);
+    };
+    const standIns = new Set();
+    const direct = renderer.renderBufferDirect;
+    renderer.renderBufferDirect = (...args) => {
+      if (/shadow view/.test(args[4].name)) standIns.add(args[4]);
+      return direct(...args);
+    };
+    const frames = [];
+    for (let i = 0; i < 4; i++) {
+      lookups = 0;
+      lighting.render(renderer, scene, camera);
+      frames.push(lookups);
+    }
+    THREE.Material.prototype.customProgramCacheKey = key;
+    return { frames, standIns: standIns.size, native: 'NATIVE_DEPTH' in lighting.shadowMaterial.defines, error: renderer.getContext().getError() };
+  });
+  await tab.close();
+  expect(result.error).toBe(0);
+  expect(result.standIns).toBeGreaterThan(0);
+  expect(result.native).toBe(true);
+  expect(result.frames[0]).toBeGreaterThan(0);
+  expect(result.frames.slice(1)).toEqual([0, 0, 0]);
+}, 60_000);
+
 test.skipIf(!browser)('instanced shadow matrices follow visible rows across edits', async () => {
   const tab = await browser.newPage();
   await tab.goto(`http://127.0.0.1:${server.port}/`);

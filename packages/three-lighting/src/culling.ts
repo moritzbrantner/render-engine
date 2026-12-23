@@ -148,9 +148,16 @@ export class ShadowCulling {
   /** The material a culled mesh with children takes. */
   declare hidden: Material;
 
-  /** @param hidden the material a culled mesh with children takes */
-  constructor(hidden: Material) {
+  /** The material a stand-in draws with, for one its mesh has. */
+  declare standInMaterial: (material: Material, standIn: InstancedMesh) => Material;
+
+  /**
+   * @param hidden the material a culled mesh with children takes
+   * @param standInMaterial the material a stand-in draws with, for one its mesh has (default: the same)
+   */
+  constructor(hidden: Material, standInMaterial: (material: Material, standIn: InstancedMesh) => Material = (m) => m) {
     this.hidden = hidden;
+    this.standInMaterial = standInMaterial;
     this.#instanced = [];
     this.#states = [];
     this.#state = new WeakMap();
@@ -472,7 +479,7 @@ export class ShadowCulling {
           result.rendererEpoch = this.#rendererEpoch;
         }
         standIn.geometry = mesh.geometry;
-        standIn.material = mesh.material;
+        this.#dress(standIn, mesh);
         standIn.matrixWorld.copy(mesh.matrixWorld);
         standIn.layers.mask = mesh.layers.mask;
         standIn.renderOrder = mesh.renderOrder;
@@ -724,9 +731,14 @@ export class ShadowCulling {
         this.#variants.set(mesh, standIn);
       }
       standIn.geometry = mesh.geometry;
-      standIn.material = mesh.material;
+      this.#dress(standIn, mesh);
       standIns.push(standIn);
     }
+  }
+
+  #dress(standIn: InstancedMesh, mesh: InstancedMesh): void {
+    const m = mesh.material;
+    standIn.material = Array.isArray(m) ? m.map((x) => this.standInMaterial(x, standIn)) : this.standInMaterial(m, standIn);
   }
 
   // Per mesh, the stand-in standInVariants compiles.

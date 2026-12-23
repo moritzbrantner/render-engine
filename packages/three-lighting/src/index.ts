@@ -2318,7 +2318,11 @@ export class Lighting {
     // Objects without a LitMaterial skip the shadow passes.
     this.noShadow = new ShaderMaterial({ visible: false });
     // Per shadow view, an InstancedMesh draws only its instances inside (culling.js).
-    this.shadowCulling = new ShadowCulling(this.noShadow);
+    this.shadowCulling = new ShadowCulling(this.noShadow, (m, standIn) => {
+      // A stand-in has no instance colours: the mesh's copy would switch programs between them.
+      const base = this.#kindBases.get(m);
+      return base ? this.#kindMaterial(base, standIn) : m;
+    });
     this.shadowTargets = Array.from({ length: MAX_CASCADES }, () => shadowTarget(shadowMapSize));
     // Three r186 leaves the fallback for a null shadow sampler uninitialized.
     // Share one comparison texture across all inactive cascades on both versions.
@@ -2568,18 +2572,10 @@ export class Lighting {
     // depth clamped by the rasterizer (EXT_clip_control + EXT_depth_clamp).
     const { clipControl, depthClamp } = shadowExtensions(renderer);
     const native = Boolean(clipControl && depthClamp);
-    if (native !== Boolean(this.shadowMaterial.defines.NATIVE_DEPTH)) {
-      if (native) this.shadowMaterial.defines.NATIVE_DEPTH = '';
-      else delete this.shadowMaterial.defines.NATIVE_DEPTH;
-      this.shadowMaterial.needsUpdate = true;
-    }
+    setDefine(this.shadowMaterial, 'NATIVE_DEPTH', native);
     // Spot and point views clip depth like Bevy's, so they need only the zero-to-one clip space.
     const localNative = Boolean(clipControl);
-    if (localNative !== Boolean(this.localShadowMaterial.defines.NATIVE_DEPTH)) {
-      if (localNative) this.localShadowMaterial.defines.NATIVE_DEPTH = '';
-      else delete this.localShadowMaterial.defines.NATIVE_DEPTH;
-      this.localShadowMaterial.needsUpdate = true;
-    }
+    setDefine(this.localShadowMaterial, 'NATIVE_DEPTH', localNative);
     const gl = renderer.getContext();
     if (clipControl) clipControl.clipControlEXT(clipControl.LOWER_LEFT_EXT, clipControl.ZERO_TO_ONE_EXT);
     if (native) gl.enable(depthClamp!.DEPTH_CLAMP_EXT);
@@ -2793,6 +2789,7 @@ export class Lighting {
       m.uniforms = material.uniforms;
       m.userData = { of: -1 };
       kinds[kind] = m;
+      this.#kindBases.set(m, material);
     }
     if (m.userData.of !== material.version) {
       m.defines = { ...material.defines };
@@ -2806,6 +2803,8 @@ export class Lighting {
   // Per shadow material, its copies by object kind (#kindMaterial). Weak: a material dropped
   // without `dispose()` takes its copies (and the textures their uniforms share) with it.
   #kinds = new WeakMap<Material, (ShaderMaterial | undefined)[]>();
+  // The material each copy was made from.
+  #kindBases = new WeakMap<Material, ShaderMaterial>();
 
   /**
    * Spot maps, then point-light cube faces (render-engine's pass order). `assign` gives the
