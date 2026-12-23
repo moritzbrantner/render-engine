@@ -1199,7 +1199,7 @@ about how close a frame is to its budget.
   controller on the timer, `?scale=0.5` holds a scale, and `task=time … scale=s` times a scale.
 
 **Not here:**
-- The three.js port (WebGL 2) has no render scale yet.
+- The three.js port (WebGL 2) has no render scale ([tier list](webgl2-fallback.md#not-drawn)).
 - Timing is evidence, never a correctness gate.
 
 ## Colour grading and debanding (#275)
@@ -1436,7 +1436,10 @@ renderer depend on:
 - clustered lights, GPU culling and the sky;
 - unclipped shadow depth and timestamps;
 - how many point and spot lights can cast shadows: from the texture array layers natively and on
-  WebGPU, 4 of each on WebGL 2.
+  WebGPU, 4 of each on WebGL 2;
+- light shafts and the features a consumer turns on itself (`OptionalFeature`): bloom, ambient
+  occlusion, local water reflections, the underwater view, the render scale and the HUD overlay.
+  WebGL 2, the reduced browser tier, draws none of them ([tier list](webgl2-fallback.md#the-webgl-2-tier)).
 
 Resolving names every way the device makes a profile give, in the same order on both sides:
 
@@ -1447,6 +1450,9 @@ Resolving names every way the device makes a profile give, in the same order on 
 | Per-fragment lights | Clustered assignment is unsupported | Always the case on WebGL 2. |
 | MSAA | The device offers fewer than 4 samples for half-float targets | WebGL 2 only; three.js clamps the samples. |
 | No sky | No filterable 32-bit float textures | The scene must leave `sky` out. |
+| No light shafts | The profile asks for them on WebGL 2 | The height fog's sun glow stays analytic. |
+| Anisotropy | The profile asks for more than the device filters | The level is that limit. |
+| Unsupported feature | The device does not draw one of the features above: all of them on WebGL 2, ambient occlusion on some WebGPU and native devices | The frame renders without it, whether or not the consumer turns it on. |
 
 Applying only limits the options above, and a scene already cheaper on one keeps its own value.
 That means maps no larger, no more cascades, cascades redrawn no more often, casters dropped from
@@ -1905,9 +1911,8 @@ uses it beside the world (an emitter's, until emitters are mirrored).
 
 **Not yet, and the gaps.** Particle emitters (`add_emitter`) still panic on a mirrored world until
 their slice (#551, part 3; three-lighting's `ParticleEmitter` already draws them on WebGL 2).
-Where WebGPU does what WebGL 2 cannot, three-lighting keeps its fallback ([WebGL 2
-fallback](webgl2-fallback.md)): lights per fragment, no water reflections, underwater view, bloom
-or SSAO, CPU culling. Also:
+WebGL 2 is the reduced browser tier; what it does not draw, or draws by another path, is in the
+[tier list](webgl2-fallback.md#the-webgl-2-tier). For a mirrored world also:
 
 - The HUD overlay is not drawn on WebGL 2 (D8).
 - Instances are culled by their cell's sphere on the camera; the engine culls each instance.

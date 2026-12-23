@@ -177,6 +177,12 @@ impl QualityProfile {
             });
             settings.texture_anisotropy = capabilities.max_anisotropy;
         }
+        degradations.extend(
+            OptionalFeature::ALL
+                .into_iter()
+                .filter(|&f| !capabilities.supports(f))
+                .map(Degradation::Unsupported),
+        );
         ResolvedQuality {
             profile: self,
             settings,
@@ -448,6 +454,69 @@ pub struct Capabilities {
     pub max_anisotropy: u16,
     /// [`LightShafts`] (#279): the renderer draws them; three-lighting's WebGL 2 port does not.
     pub light_shafts: bool,
+    /// [`OptionalFeature::Bloom`]: not on WebGL 2.
+    pub bloom: bool,
+    /// [`OptionalFeature::AmbientOcclusion`]: not on WebGL 2, nor where
+    /// [`Renderer::supports_ambient_occlusion`](crate::renderer::Renderer::supports_ambient_occlusion)
+    /// says no.
+    pub ambient_occlusion: bool,
+    /// [`OptionalFeature::WaterReflections`]: not on WebGL 2.
+    pub water_reflections: bool,
+    /// [`OptionalFeature::Underwater`]: not on WebGL 2.
+    pub underwater: bool,
+    /// [`OptionalFeature::RenderScale`]: not on WebGL 2.
+    pub render_scale: bool,
+    /// [`OptionalFeature::Overlay`]: not on WebGL 2.
+    pub overlay: bool,
+}
+
+impl Capabilities {
+    /// Whether the device draws `feature`.
+    pub fn supports(&self, feature: OptionalFeature) -> bool {
+        match feature {
+            OptionalFeature::Bloom => self.bloom,
+            OptionalFeature::AmbientOcclusion => self.ambient_occlusion,
+            OptionalFeature::WaterReflections => self.water_reflections,
+            OptionalFeature::Underwater => self.underwater,
+            OptionalFeature::RenderScale => self.render_scale,
+            OptionalFeature::Overlay => self.overlay,
+        }
+    }
+}
+
+/// A feature the consumer turns on itself, which no profile sets and WebGL 2, the reduced browser
+/// tier (`docs/webgl2-fallback.md`), does not draw. Resolving a profile lists the ones the device
+/// lacks as [`Degradation::Unsupported`], so they are not silently off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OptionalFeature {
+    /// HDR bloom (#233, [`Viewport::set_bloom`](crate::renderer::Viewport::set_bloom)).
+    Bloom,
+    /// Screen-space ambient occlusion (#232,
+    /// [`Viewport::set_ambient_occlusion`](crate::renderer::Viewport::set_ambient_occlusion)).
+    AmbientOcclusion,
+    /// Local reflections on water (#228,
+    /// [`Viewport::set_water_reflections`](crate::renderer::Viewport::set_water_reflections)).
+    WaterReflections,
+    /// The view from inside a water volume (#230,
+    /// [`Viewport::set_water_volume`](crate::renderer::Viewport::set_water_volume)).
+    Underwater,
+    /// Dynamic render resolution (#203,
+    /// [`Viewport::set_render_scale`](crate::renderer::Viewport::set_render_scale)).
+    RenderScale,
+    /// The HUD overlay ([`Scene::overlay`], #101): a page draws its HUD in CSS.
+    Overlay,
+}
+
+impl OptionalFeature {
+    /// Every one, in the order [`QualityProfile::resolve`] lists them.
+    pub const ALL: [Self; 6] = [
+        Self::Bloom,
+        Self::AmbientOcclusion,
+        Self::WaterReflections,
+        Self::Underwater,
+        Self::RenderScale,
+        Self::Overlay,
+    ];
 }
 
 /// A profile within the device's limits.
@@ -500,6 +569,8 @@ pub enum Degradation {
     NoLightShafts,
     /// Less texture anisotropy than the profile's.
     Anisotropy { asked: u16, got: u16 },
+    /// A feature the device does not draw, whether or not the consumer turns it on.
+    Unsupported(OptionalFeature),
 }
 
 impl std::fmt::Display for Degradation {
@@ -529,6 +600,18 @@ impl std::fmt::Display for Degradation {
             Self::Anisotropy { asked, got } => {
                 write!(f, "texture anisotropy {got}× instead of {asked}×")
             }
+            Self::Unsupported(feature) => f.write_str(match feature {
+                OptionalFeature::Bloom => "no HDR bloom",
+                OptionalFeature::AmbientOcclusion => "no screen-space ambient occlusion",
+                OptionalFeature::WaterReflections => {
+                    "no local water reflections (water reflects the environment only)"
+                }
+                OptionalFeature::Underwater => {
+                    "no underwater view (water is drawn from above only)"
+                }
+                OptionalFeature::RenderScale => "no render scale (always the output resolution)",
+                OptionalFeature::Overlay => "no HUD overlay (the page draws its HUD)",
+            }),
         }
     }
 }
@@ -555,6 +638,12 @@ impl crate::renderer::Renderer {
                 .saturating_sub(MAX_CASCADES as u32),
             max_anisotropy: 16,
             light_shafts: true,
+            bloom: true,
+            ambient_occlusion: self.supports_ambient_occlusion().is_ok(),
+            water_reflections: true,
+            underwater: true,
+            render_scale: true,
+            overlay: true,
         }
     }
 }
@@ -578,6 +667,12 @@ mod tests {
             max_shadowed_spot_lights: 252,
             max_anisotropy: 16,
             light_shafts: true,
+            bloom: true,
+            ambient_occlusion: true,
+            water_reflections: true,
+            underwater: true,
+            render_scale: true,
+            overlay: true,
         }
     }
 
@@ -793,6 +888,27 @@ mod tests {
         let low = QualityProfile::Low.resolve(&caps);
         assert_eq!(low.settings, QualityProfile::Low.settings());
         assert_eq!(low.degradations.len(), 3);
+    }
+
+    #[test]
+    fn missing_optional_features_are_reported_on_every_profile() {
+        let caps = Capabilities {
+            bloom: false,
+            ambient_occlusion: false,
+            water_reflections: false,
+            underwater: false,
+            render_scale: false,
+            overlay: false,
+            ..full()
+        };
+        for p in QualityProfile::ALL {
+            let r = p.resolve(&caps);
+            assert_eq!(r.settings, p.settings());
+            assert_eq!(
+                r.degradations,
+                OptionalFeature::ALL.map(Degradation::Unsupported)
+            );
+        }
     }
 
     fn test_scene() -> Scene {

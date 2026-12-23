@@ -329,7 +329,24 @@ passes D10's adoption gate for that game, and it stays the WebGL 2 fallback of a
 WebGPU ([WebGL 2 fallback](webgl2-fallback.md)).
 Scope of the first step: #11.
 
-As built (#11):
+### Browser lanes: WebGPU primary, WebGL 2 a reduced tier (#670)
+
+Decided 2026-12-23 on the recommendation of the owner-approved plan
+([asset-tooling#1290](https://github.com/moritzbrantner/asset-tooling/issues/1290), L3.4); the owner
+may override it. **WebGPU is the primary browser lane; WebGL 2 (three-lighting) is an explicitly
+reduced tier.**
+
+- A new rendering feature lands natively and on WebGPU. It is ported to three-lighting only when a
+  consumer asks for it on WebGL 2; otherwise it is a tier gap: an entry in `three_side::GAPS` and a
+  line in the [tier list](webgl2-fallback.md#the-webgl-2-tier).
+- Shading that three-lighting already draws stays in step: a change to it in the engine makes the
+  same change there, so WebGL 2 frames do not go wrong. No existing feature is removed.
+- A quality profile resolved on WebGL 2 reports what the tier lacks (`Degradation::Unsupported`).
+
+This settles where features are built, not which renderer a game ships: the mmorpg web client stays
+on three.js until a WebGPU build passes D10's adoption gate for it.
+
+### As built (#11)
 
 - **Package.** `packages/three-lighting`, published from the repository root as
   `@moritzbrantner/three-lighting` (consumers pin `github:moritzbrantner/render-engine#<commit>`,
@@ -425,8 +442,8 @@ As built (#11):
   reconstructs the distance with three's projection (three's main camera keeps standard depth,
   so "nothing drawn" is depth 1 where Bevy's reverse Z has 0). The main pass is split like
   Bevy's: opaque and masked materials, the sky, then blended (`transparent`) materials, with
-  the others' `visible` cleared for each half. With the sky, the three.js side renders every
-  lighting scenario; none is reported as not ported.
+  the others' `visible` cleared for each half. With the sky, the three.js side rendered every
+  lighting scenario of the time; what came later is in the [tier list](webgl2-fallback.md#the-webgl-2-tier).
 - **Oracle side.** `oracle --no-three` skips it; otherwise the oracle exports every lighting
   scenario the port covers (`oracle/src/three_side.rs`: scene in Bevy units plus vertex data) and
   renders them in one headless Chromium run (`oracle/three/render.mjs`, Playwright) through
@@ -434,8 +451,8 @@ As built (#11):
   lavapipe's ICD, the device Bevy runs on: lavapipe and SwiftShader round sRGB stores
   differently (one 8-bit step on about a sixth of the pixels, FLIP mean 0.023 on
   `sun_shadows`), so only the same device compares the shading. Each scenario reports
-  `three.status`: passed, failed (fails the run), a known gap (`three_side::GAPS`, with its
-  issue) or not ported (with the issue of the missing capability). GPU time is advisory
+  `three.status`: passed, failed (fails the run) or a tier gap (`three_side::GAPS`: not rendered,
+  with the missing feature and its issue). GPU time is advisory
   (`EXT_disjoint_timer_query_webgl2` over the whole `Lighting.render`, where the browser has it).
 - **Browser gate for the WebGPU build (#129): yes, on CI, in Firefox on lavapipe.** The
   crate compiled to wasm32 (the WebGPU smoke, `oracle/webgpu-smoke/`) renders every oracle
@@ -719,7 +736,7 @@ stays rendering-only (D7), and D1–D9 stand as updated here: Bevy remains the o
 | Two-phase Hi-Z occlusion culling | **Not adopted**: a negative result ([#59](https://github.com/moritzbrantner/render-engine/issues/59), [experiment](occlusion-experiment.md)) |
 | Forward+ clustered lighting | **Implemented, the default** (stage 4; owner decision 2026-11-11, [#94](https://github.com/moritzbrantner/render-engine/issues/94)): `LightAssignment::Clustered` is byte-identical to the per-fragment reference on every tested scene ([experiment](forward-plus-experiment.md), [#72](https://github.com/moritzbrantner/render-engine/issues/72)), and on the mmorpg's Greyhaven frames (13 point lights, [baseline](greyhaven-baseline.md)) it cut 2.7–6.4 ms of GPU time per frame on an RTX 3060 Ti with no measurable `prepare` change. Every oracle lighting scenario now gates the clustered path, `many_lights` with 64 local lights; `LightAssignment::PerFragment` stays the reference and the fallback where a device lacks the fourth bind group or storage buffers. |
 | GPU-driven visibility and indirect draws for meshes | **Not adopted as default** ([experiment](gpu-driven-experiment.md), [#71](https://github.com/moritzbrantner/render-engine/issues/71)): an opt-in, experimental `Culling::GpuIndirect` path reproduces the reference path's images on the tested scenes (byte-identical) and saves `prepare` CPU (0.44–0.64 ms at 22.4k instances) but makes draw-bound scenes slower. Stage 1 result; needs consumer evidence to go further. |
-| render-engine in the browser (WASM/WebGPU) | **Browser build implemented, adopted by no game** ([#128](https://github.com/moritzbrantner/render-engine/issues/128), owner decision 2026-11-20, after the [assessment](webgpu-browser-assessment.md) of [#75](https://github.com/moritzbrantner/render-engine/issues/75)): `render-engine-web` (`web/`) gives a page the canvas surface, the device, a frame loop and device-loss recovery around the unchanged `Renderer`; its showcase renders the shooter's frames live. On the RTX 3060 Ti in Playwright's Chromium 159 and Firefox 159, 8 showcase views per browser are byte-identical to native render-engine (FLIP 0), GPU time is within 13 % of native, `prepare` 1.3–1.5× native in Chromium and 3–4× in Firefox (wasm32, no SIMD or threads), the first frame is drawn 0.41–0.44 s (Chromium) and 0.57–0.58 s (Firefox) after navigation, and the page loads 0.67 MB gzip (the #75 smoke: 2.34 MB). Device loss recovers in both; Firefox then stops serving the page animation frames (unexplained). Numbers in the [consumer guide](consumer-integration.md#browser-webgpu). Since [#129](https://github.com/moritzbrantner/render-engine/issues/129) every oracle scenario runs in the browser against Bevy with D3's gates (glTF and skinned content fetched by the page, `many_lights` on the clustered path, `Culling::GpuIndirect`, every D9 particle scenario, soft particles), the diagnostic readbacks are async, and CI gates it in Firefox on lavapipe (D8). A real consumer's frame is not covered in the browser; adoption by a game is its own D10 step. At the scale of one ([#172](https://github.com/moritzbrantner/render-engine/issues/172): a synthetic scene of mmorpg's Greyhaven counts, 22 000 instances in 5 views, 2 900 draws) the main thread spends 2.1–2.3 ms a frame in Chromium and 2.6 ms in Firefox on `prepare`, `encode` and `submit` (native 2.4 ms; 11 500 calls since [#174](https://github.com/moritzbrantner/render-engine/issues/174)), and frames submitted back to back take 2.5–2.8 and 3.3 ms each (native 2.5 ms), where mmorpg's three.js frame spends 8–15 ms of the main thread in its `render` phase ([assessment](webgpu-browser-assessment.md#at-the-scale-of-a-game-frame-172)). Without WebGPU a page falls back to the three.js port on WebGL 2 (`selectBackend`, [WebGL 2 fallback](webgl2-fallback.md)): wgpu's WebGL 2 backend cannot run the renderer (storage buffers, compute, cube-array and multisampled depth textures), and porting it there would be a second renderer. The scene is still composed once: a wasm consumer builds its `World` on a device or mirrored (`World::mirrored`), which three-lighting draws on WebGL 2 ([#551](https://github.com/moritzbrantner/render-engine/issues/551), [one World on WebGL 2](consumer-integration.md#one-world-on-webgl-2-551)). |
+| render-engine in the browser (WASM/WebGPU) | **The primary browser lane; browser build implemented, adopted by no game.** New rendering features land natively and here; WebGL 2 is an explicitly reduced tier that gets them when a consumer asks ([D8](#browser-lanes-webgpu-primary-webgl-2-a-reduced-tier-670), [#670](https://github.com/moritzbrantner/render-engine/issues/670), [tier list](webgl2-fallback.md#the-webgl-2-tier)). The build ([#128](https://github.com/moritzbrantner/render-engine/issues/128), owner decision 2026-11-20, after the [assessment](webgpu-browser-assessment.md) of [#75](https://github.com/moritzbrantner/render-engine/issues/75)): `render-engine-web` (`web/`) gives a page the canvas surface, the device, a frame loop and device-loss recovery around the unchanged `Renderer`; its showcase renders the shooter's frames live. On the RTX 3060 Ti in Playwright's Chromium 159 and Firefox 159, 8 showcase views per browser are byte-identical to native render-engine (FLIP 0), GPU time is within 13 % of native, `prepare` 1.3–1.5× native in Chromium and 3–4× in Firefox (wasm32, no SIMD or threads), the first frame is drawn 0.41–0.44 s (Chromium) and 0.57–0.58 s (Firefox) after navigation, and the page loads 0.67 MB gzip (the #75 smoke: 2.34 MB). Device loss recovers in both; Firefox then stops serving the page animation frames (unexplained). Numbers in the [consumer guide](consumer-integration.md#browser-webgpu). Since [#129](https://github.com/moritzbrantner/render-engine/issues/129) every oracle scenario runs in the browser against Bevy with D3's gates (glTF and skinned content fetched by the page, `many_lights` on the clustered path, `Culling::GpuIndirect`, every D9 particle scenario, soft particles), the diagnostic readbacks are async, and CI gates it in Firefox on lavapipe (D8). A real consumer's frame is not covered in the browser; adoption by a game is its own D10 step. At the scale of one ([#172](https://github.com/moritzbrantner/render-engine/issues/172): a synthetic scene of mmorpg's Greyhaven counts, 22 000 instances in 5 views, 2 900 draws) the main thread spends 2.1–2.3 ms a frame in Chromium and 2.6 ms in Firefox on `prepare`, `encode` and `submit` (native 2.4 ms; 11 500 calls since [#174](https://github.com/moritzbrantner/render-engine/issues/174)), and frames submitted back to back take 2.5–2.8 and 3.3 ms each (native 2.5 ms), where mmorpg's three.js frame spends 8–15 ms of the main thread in its `render` phase ([assessment](webgpu-browser-assessment.md#at-the-scale-of-a-game-frame-172)). Without WebGPU a page falls back to the three.js port on WebGL 2 (`selectBackend`, [WebGL 2 fallback](webgl2-fallback.md)): wgpu's WebGL 2 backend cannot run the renderer (storage buffers, compute, cube-array and multisampled depth textures), and porting it there would be a second renderer. The scene is still composed once: a wasm consumer builds its `World` on a device or mirrored (`World::mirrored`), which three-lighting draws on WebGL 2 ([#551](https://github.com/moritzbrantner/render-engine/issues/551), [one World on WebGL 2](consumer-integration.md#one-world-on-webgl-2-551)). |
 | Deferred or hybrid rendering | **Not planned**; kept possible, needs its own evidence and issue |
 | Independent backend for several games | **Long-term possibility**, decided at stage 4 below |
 

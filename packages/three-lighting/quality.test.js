@@ -4,6 +4,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
   MSAA_SAMPLES,
+  OPTIONAL_FEATURES,
   PROFILES,
   QUALITY_PROFILES,
   WEBGL2_SHADOWED_LIGHTS,
@@ -33,6 +34,12 @@ const full = {
   maxShadowedSpotLights: 252,
   maxAnisotropy: 16,
   lightShafts: true,
+  bloom: true,
+  ambientOcclusion: true,
+  waterReflections: true,
+  underwater: true,
+  renderScale: true,
+  overlay: true,
 };
 
 function gl({
@@ -94,6 +101,12 @@ describe('WebGL 2', () => {
       maxShadowedSpotLights: 4,
       maxAnisotropy: 16,
       lightShafts: false,
+      bloom: false,
+      ambientOcclusion: false,
+      waterReflections: false,
+      underwater: false,
+      renderScale: false,
+      overlay: false,
     });
     expect([MAX_POINT_SHADOWS, MAX_SPOT_SHADOWS]).toEqual([WEBGL2_SHADOWED_LIGHTS, WEBGL2_SHADOWED_LIGHTS]);
     expect(webgl2Capabilities(gl({ samples: [2], extensions: [] }))).toMatchObject({ msaaSamples: 2, sky: false, maxAnisotropy: 1 });
@@ -112,9 +125,17 @@ describe('WebGL 2', () => {
       { kind: 'noSky' },
       { kind: 'noLightShafts' },
       { kind: 'anisotropy', asked: 16, got: 1 },
+      ...OPTIONAL_FEATURES.map((feature) => ({ kind: 'unsupported', feature })),
     ]);
     // Resolving copies: the profile table stays as it was.
     expect(QUALITY_PROFILES.high.shadowMapSize).toBe(2048);
+  });
+
+  test('every profile reports the features the tier does not draw', () => {
+    for (const p of PROFILES) {
+      const { degradations } = resolveQuality(p, webgl2Capabilities(gl()));
+      expect(degradations.filter((d) => d.kind === 'unsupported').map((d) => d.feature)).toEqual([...OPTIONAL_FEATURES]);
+    }
   });
 });
 

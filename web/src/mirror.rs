@@ -101,5 +101,11 @@ pub fn capabilities(js: &JsValue) -> Capabilities {
         max_shadowed_spot_lights: number("maxShadowedSpotLights", 0.0) as u32,
         max_anisotropy: number("maxAnisotropy", 1.0) as u16,
         light_shafts: flag("lightShafts"),
+        bloom: flag("bloom"),
+        ambient_occlusion: flag("ambientOcclusion"),
+        water_reflections: flag("waterReflections"),
+        underwater: flag("underwater"),
+        render_scale: flag("renderScale"),
+        overlay: flag("overlay"),
     }
 }

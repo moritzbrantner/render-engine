@@ -66,14 +66,14 @@ function ratioBar(e, b, margin) {
 
 const status = s => `<span class="status ${s.passed ? 'pass' : 'fail'}">${s.passed ? 'Pass' : 'Fail'}</span>`;
 
-// The three.js side (D8): passed, failed, a known gap or not ported yet (with its issue).
-const THREE_LABEL = { passed: 'Pass', failed: 'Fail', gap: 'Known gap', unported: 'Not ported' };
+// The three.js side (D8): passed, failed or a gap of the WebGL 2 tier (with its issue).
+const THREE_LABEL = { passed: 'Pass', failed: 'Fail', gap: 'Tier gap' };
 const issueLink = n => (n ? ` <a href="${REPO}/issues/${n}">#${n}</a>` : '');
 const threeStatus = t => (t
   ? `<span class="status ${t.status === 'passed' ? 'pass' : t.status === 'failed' ? 'fail' : 'gap'}">${THREE_LABEL[t.status] ?? esc(t.status)}</span>`
   : '<span class="status gap">Not run</span>');
 const hasThreeImage = t => t && (t.status === 'passed' || t.flip_mean != null);
-const threeNote = t => (t.status === 'unported' ? t.reason : t.status === 'passed' ? '' : t.flip_mean != null ? 'image differs' : t.result ?? '');
+const threeNote = t => (t.status === 'gap' ? t.reason : t.status === 'passed' ? '' : t.flip_mean != null ? 'image differs' : t.result ?? '');
 
 function threeTable(ci) {
   const rows = ci.scenarios.filter(s => s.three);
@@ -164,7 +164,6 @@ export function renderIndex({ ci, gpu, build }) {
   const web = ci.scenarios.filter(s => s.three);
   const webPassed = web.filter(s => s.three.status === 'passed').length;
   const webGaps = web.filter(s => s.three.status === 'gap').length;
-  const webUnported = web.filter(s => s.three.status === 'unported').length;
 
   main.innerHTML = `
   <section class="hero"><div class="wrap">
@@ -173,7 +172,7 @@ export function renderIndex({ ci, gpu, build }) {
     <div class="gates">
       <div class="gate"><h2>Image gate, CI on lavapipe</h2><p>Mean FLIP ≤ ${g(ci.flip_mean_max)}, 99th percentile ≤ ${g(ci.flip_p99_max)}</p><p>Worst: <span class="num">${fmt(worstMean)}</span> mean, <span class="num">${fmt(worstP99)}</span> p99</p></div>
       <div class="gate"><h2>GPU-time gate, local RTX 3060 Ti</h2><p>render-engine ≤ ${(gpu?.gpu_margin ?? ci.gpu_margin).toFixed(2)}× Bevy's median frame time</p>${gpu ? `<p>Slowest: <span class="num">${worstRatio.toFixed(2)}×</span>, ${gpuPassed} of ${gpu.scenarios.length} pass</p>` : '<p>No local run committed.</p>'}</div>
-      <div class="gate"><h2>Web gate, three.js on CI</h2><p>The same FLIP gate against Bevy, rendered in headless Chromium on the same software Vulkan (lavapipe)</p>${web.length ? `<p><span class="num">${webPassed}</span> of ${web.length} lighting scenarios pass${webGaps || webUnported ? `, ${webGaps} known gaps, ${webUnported} not ported` : ', every one ported'}. <a href="#web">Table</a></p>` : '<p>Not run.</p>'}</div>
+      <div class="gate"><h2>Web gate, three.js on CI</h2><p>The same FLIP gate against Bevy, rendered in headless Chromium on the same software Vulkan (lavapipe)</p>${web.length ? `<p><span class="num">${webPassed}</span> of ${web.length} lighting scenarios pass${webGaps ? `, ${webGaps} are gaps of the reduced WebGL 2 tier` : ', every one ported'}. <a href="#web">Table</a></p>` : '<p>Not run.</p>'}</div>
     </div>
   </div></section>
   <div class="wrap">
@@ -197,7 +196,7 @@ export function renderIndex({ ci, gpu, build }) {
     </section>`).join('')}
     <section class="section" id="web">
       <h2>Web: three.js</h2>
-      <p>Each lighting scenario rendered in headless Chromium (WebGL 2 through ANGLE on Vulkan; on CI the same lavapipe device as Bevy) through <code>packages/three-lighting</code>, the three.js port the mmorpg web client uses, and compared with Bevy under the same FLIP gate as render-engine. A scenario counts as done on the web only when this side passes. Known gaps and unported capabilities link their follow-up issues. <a href="${REPO}/blob/main/docs/technical-decisions.md#d8--web-path-a-threejs-port-gated-by-the-same-oracle">Decision record</a>.</p>
+      <p>Each lighting scenario rendered in headless Chromium (WebGL 2 through ANGLE on Vulkan; on CI the same lavapipe device as Bevy) through <code>packages/three-lighting</code>, the three.js port the mmorpg web client uses, and compared with Bevy under the same FLIP gate as render-engine. A scenario counts as done on the web only when this side passes. WebGL 2 is the reduced browser tier: a scenario it does not draw is a tier gap, linked to its feature's issue (<a href="${REPO}/blob/main/docs/webgl2-fallback.md#the-webgl-2-tier">tier list</a>). <a href="${REPO}/blob/main/docs/technical-decisions.md#d8--web-path-a-threejs-port-gated-by-the-same-oracle">Decision record</a>.</p>
       ${threeTable(ci)}
     </section>
     ${particleSection(ci)}

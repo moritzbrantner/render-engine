@@ -136,9 +136,10 @@ The mmorpg web client (three.js 0.186) gets the same lighting from
 [`packages/three-lighting`](packages/three-lighting) (`@moritzbrantner/three-lighting`, pinned as
 `github:moritzbrantner/render-engine#<commit>`; see [consumer integration](docs/consumer-integration.md#web-client-threejs)
 and [D8](docs/technical-decisions.md#d8--web-path-a-threejs-port-gated-by-the-same-oracle)). The
-oracle renders every lighting scenario in headless Chromium and holds it to the same FLIP gate
-against Bevy; the port covers all of them, including Bevy's atmosphere, the moon and the ambient
-light the sky generates every frame. CI run on lavapipe (ANGLE on Vulkan), FLIP mean / p99
+oracle renders the lighting scenarios in headless Chromium and holds them to the same FLIP gate
+against Bevy, including Bevy's atmosphere, the moon and the ambient light the sky generates every
+frame. WebGPU is the primary browser lane and this one an explicitly reduced tier: what it does not
+draw is in the [tier list](docs/webgl2-fallback.md#the-webgl-2-tier). CI run on lavapipe (ANGLE on Vulkan), FLIP mean / p99
 against Bevy:
 
 | Scenario | three.js vs Bevy | Result |

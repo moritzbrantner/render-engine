@@ -1,7 +1,7 @@
 # WebGL 2 fallback in the browser
 
 What a page does when browser WebGPU is unavailable: it falls back to the three.js port on
-WebGL 2 (`packages/three-lighting`, D8), and shows an error naming both reasons when neither
+WebGL 2 (`packages/three-lighting`, D8), an explicitly [reduced tier](#the-webgl-2-tier), and shows an error naming both reasons when neither
 starts. render-engine's own wgpu renderer is **not** run on wgpu's WebGL 2 backend; the probe
 below shows why. Native rendering is unchanged, and no engine code changed for this.
 
@@ -12,8 +12,8 @@ below shows why. Native rendering is unchanged, and no engine code changed for t
   indirect buffers and a sampled multisampled depth texture, the last of which aborts the wasm
   module. Working around them is a renderer rewrite, so it was not attempted.
 - **The fallback is `three-lighting`**, which already is the WebGL 2 port of `lit.wgsl`,
-  `tonemap.wgsl` and the sky passes, gated against the same Bevy scenarios on CI (D8,
-  `three_side::GAPS` is empty). No second renderer was written.
+  `tonemap.wgsl` and the sky passes, gated against the same Bevy scenarios on CI (D8)
+  except those of its [tier gaps](#not-drawn) (`three_side::GAPS`). No second renderer was written.
 - **Backend selection** is `selectBackend` in `packages/three-lighting/src/backend.ts`
   (`@moritzbrantner/three-lighting/backend`): WebGPU first, then WebGL 2, then
   `NoGraphicsBackendError`. A backend whose initialiser throws falls through to the next one.
@@ -87,31 +87,81 @@ try {
 the wasm build, WebGL 2 with the oracle's own three.js scene module (`oracle/three/scene.js`, from
 the scenario's export), and with neither the page shows the error.
 
-## What the fallback supports
+## The WebGL 2 tier
 
-Everything the three.js port supports ([consumer guide](consumer-integration.md#web-client-threejs)):
-every lighting scenario of the oracle passes against Bevy, including textured and skinned glTF,
-sun cascades, point and spot shadows with PCSS, IBL, fog, the sky and day cycle, and tone mapping.
-On WebGL 2 it uses the paths that exist without compute or storage buffers:
+**WebGPU is the primary browser lane and WebGL 2 an explicitly reduced tier** (decision
+[D8](technical-decisions.md#browser-lanes-webgpu-primary-webgl-2-a-reduced-tier-670), #670). A new
+rendering feature lands natively and on WebGPU. It is ported to three-lighting only when a consumer
+asks for it on WebGL 2; otherwise it is a tier gap: an entry in `three_side::GAPS`
+(`oracle/src/three_side.rs`) and a line under [Not drawn](#not-drawn). Shading the tier already
+draws stays in step with the engine's.
 
-| Engine path | On the fallback |
+The lists below follow the rows of the [engine map](engine-map.md).
+
+### Drawn
+
+Every oracle scenario that belongs to no gap passes against Bevy on this side
+([consumer guide](consumer-integration.md#web-client-threejs)).
+
+- **Lights and shadows:** sun cascades, the moon, point and spot lights with PCSS, image-based and
+  ambient light, the sky and day cycle, cloud shadows.
+- **Air and output:** distance fog, height fog with mist, tone mapping, colour grading and
+  debanding, 4× MSAA or temporal anti-aliasing.
+- **Materials:** every `StandardMaterial` field, among them textures on two UV sets, object-space
+  normal maps, parallax mapping and its depth offset, depth bias, alpha-to-coverage, translucency,
+  back-face normals, card fade, crown volume, impostors, layered surfaces, non-repetitive
+  sampling, detail normals, moss, wetness, wear, baked occlusion, specular anti-aliasing and wind.
+- **Water:** the surface from above with waves, foam, caustics and currents, reflecting the
+  environment.
+- **Content:** skinned meshes, instances with tint and dither fade, procedural grass with its
+  scatter and trampling, particles (lit, fogged and soft ones too), asset-tooling's kits.
+- **Mirrored `World`** (#551, [below](#one-world-for-both-lanes-551)): all of the above except
+  particle emitters, which panic there until their slice lands; a page draws them with
+  `ParticleEmitter`.
+
+### Not drawn
+
+Each row is an entry in `three_side::GAPS`. A quality profile resolved against
+`webgl2Capabilities` reports all but the last as degradations, in Rust and in JavaScript:
+`noLightShafts` where the profile asks for shafts, `unsupported` with the feature's name for the
+others.
+
+| Feature | Effect on the WebGL 2 frame | Reported by |
+| --- | --- | --- |
+| HDR bloom (#233, [bloom](bloom.md)) | Bright emissive surfaces have no glow around them. | `bloomSupport`, `Capabilities.bloom` |
+| Screen-space ambient occlusion (#232, [ambient occlusion](ssao.md)) | Creases and contacts are not darkened; baked occlusion maps still apply. WebGL 2 has no compute or storage textures. | `ambientOcclusionSupport`, `Capabilities.ambientOcclusion` |
+| Local water reflections (#228, [water](water.md#local-reflections-228)), with their hidden-plane skipping (#301) and coarser levels (#294) | Water reflects the environment only, as on render-engine's low tier: no banks, trees or buildings in it. | `waterReflectionSupport`, `Capabilities.waterReflections` |
+| Underwater view (#230, [water](water.md#underwater-230)) | Water is drawn from above only: no surface from below, no murk around a submerged camera, and blended draws and particles over it are unattenuated. | `underwaterSupport`, `Capabilities.underwater` |
+| Light shafts (#279, [fog](fog.md)) | The height fog's sun glow stays analytic: trees and walls cut no shafts into it. | `Capabilities.lightShafts` |
+| Dynamic render resolution (#203, [consumer guide](consumer-integration.md#dynamic-render-resolution-203)) | The scene is always drawn at the output's resolution; a page that needs it cheaper lowers its renderer's pixel ratio. | `Capabilities.renderScale` |
+| HUD overlay (#101, `Scene::overlay`) | No overlay quads: a page draws its HUD in CSS over the canvas. | `Capabilities.overlay` |
+| Dithered shadows of fading instances (#277) | An instance in a dither fade casts its whole shadow until it is gone. | This list |
+
+### Drawn by another path
+
+WebGL 2 has no compute, storage buffers or indirect draws, so these take a path of their own. They
+change what a frame costs, and its image only where the row says so.
+
+| Engine path | On WebGL 2 |
 | --- | --- |
 | Light assignment | Every point and spot light for every fragment, the engine's reference path (`LightAssignment::PerFragment`). No clustering. |
+| Shadowed local lights | At most four point and four spot lights cast shadows, the nearest to the camera first; the others light the scene without them. |
+| Mist grid (#301) | Every fragment integrates the mist volumes, the engine's reference path. |
+| Masked depth prepass (#327) | None: hidden cut-out fragments may be shaded. |
+| Layered surfaces' texture arrays | WebGL 2 builds a mirrored world's mips by box filtering, not from the consumer's own levels. |
+| Virtual geometry and compact vertices (#165) | Cluster meshes draw at their source clusters, compact meshes at full precision. |
+| Persistent pipeline cache (#391), hardware calibration (#211) | None: the browser caches programs, and there is no GPU path to choose. `Lighting.prepare` compiles ahead. |
 | Culling | CPU: three.js frustum culling, plus `culling.js` per shadow view for instanced meshes. No `Culling::GpuIndirect`. |
 | Particles | CPU-simulated: `ParticleEmitter` replays the engine's emitters on the CPU and draws instanced quads (#126); every bevy_hanabi scenario passes against Bevy, and so do lit, fogged and soft particles (#130). |
-| HUD overlay | Not drawn: the web client draws its HUD in CSS (D8). |
-| HDR bloom | Not ported (#233, [bloom](bloom.md)): `bloomSupport('webgl2')` reports it unsupported and the frame renders without the glow. |
-| Screen-space ambient occlusion | Not ported (#232, [ambient occlusion](ssao.md)): WebGL 2 has no compute or storage textures; `ambientOcclusionSupport('webgl2')` reports it unsupported and the frame renders without it. |
-| Underwater view (water volumes) | Not ported (#230, [water](water.md#underwater-230)): `underwaterSupport('webgl2')` reports it unsupported; the water is drawn from above only and blended draws and particles over it unattenuated, as before #230. |
-| Local water reflections | Not ported (#228, [water](water.md#local-reflections-228)): `waterReflectionSupport('webgl2')` reports it unsupported; the water reflects the environment only, as render-engine's low tier does. |
-| Temporal anti-aliasing | Ported (#360, [temporal anti-aliasing](temporal-anti-aliasing.md#webgl-2-three-lighting-360)): `Lighting.temporalAntiAliasing`, the engine's jitter, motion vectors through a second render target and resolve; it replaces the main pass's 4× MSAA. `temporalAntiAliasingSupport('webgl2', gl)` reports it unsupported without `EXT_color_buffer_float`. |
+| Temporal anti-aliasing | Ported (#360, [temporal anti-aliasing](temporal-anti-aliasing.md#webgl-2-three-lighting-360)): `Lighting.temporalAntiAliasing`, the engine's jitter, motion vectors through a second render target and resolve; it replaces the main pass's 4× MSAA. `temporalAntiAliasingSupport('webgl2', gl)` reports it unsupported without `EXT_color_buffer_float`. Without it the main pass always has 4× MSAA (no `Msaa::Off` on its own). |
 | Procedural grass | CPU-placed (#304, [vegetation](vegetation.md#webgl-2-three-lighting-304)): `GrassField` places the blades per 8 m square in module workers (#333; on the main thread where there are none), kept until the camera needs more, and shapes, bends and lights them per vertex like the engine; `grassSupport('webgl2')` reports `placement: 'cpu'`. Its scatter of kit meshes (#368) is placed beside the blades the same way and drawn as an `InstancedMesh` per species, level and part through the kit's `LitMaterial`s with their dither fades (#369, [vegetation](vegetation.md#scatter-on-webgl-2-369)); `grassScatterSupport('webgl2')` reports `placement: 'cpu'`. |
 
-Limitations: it is a second implementation of the shading, so a shading change in the engine is
-ported by hand (the D8 rule), and its CPU cost is three.js's.
+Limitations: it is a second implementation of the shading, so a change to shading it draws is
+ported by hand (the tier rule above), and its CPU cost is three.js's.
 
-**One World for both lanes (#551).** The scene need not be composed twice: a wasm consumer builds
-its `World` once, on a device for WebGPU or `World::mirrored()` for this fallback, whose changes,
+### One World for both lanes (#551)
+
+The scene need not be composed twice: a wasm consumer builds its `World` once, on a device for WebGPU or `World::mirrored()` for this fallback, whose changes,
 grass and per-frame settings (`World::mirror_frame`: the scene, its environment maps and the
 `ViewSettings` with wind, water effects, height fog, cloud shadows and grading)
 three-lighting's `WorldMirror` draws ([consumer guide](consumer-integration.md#one-world-on-webgl-2-551):

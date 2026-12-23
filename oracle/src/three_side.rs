@@ -7,8 +7,8 @@
 //! point into, little endian). `render` runs `oracle/three/render.mjs` once for all exported
 //! scenarios, which writes `<name>.three.png` next to them.
 //!
-//! Scenarios that use something the port does not cover yet are not exported; the reason is
-//! reported as a known gap with its follow-up issue (`GAPS`).
+//! Scenarios that need a feature the WebGL 2 tier does not draw are not exported; they are
+//! reported as tier gaps with the feature and its issue (`GAPS`).
 
 use crate::content::{Assets, MeshInstance};
 use crate::particles::{Driver, ParticleScenario, Spawn};
@@ -21,49 +21,78 @@ use render_engine::world::{TextureId, World};
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// Scenarios whose three.js side does not pass yet, with the issue that tracks each. A listed
-/// scenario's failure does not fail the run; every other exported scenario must pass the gate.
-pub const GAPS: &[(&str, u32)] = &[];
-
-/// Follow-up issue per capability the port does not cover yet.
-const UNPORTED_ISSUE: &[(&str, u32)] = &[];
-
-pub fn gap_issue(name: &str) -> Option<u32> {
-    GAPS.iter().find(|(n, _)| *n == name).map(|(_, i)| *i)
+/// A feature the WebGL 2 tier does not draw.
+pub struct Gap {
+    pub feature: &'static str,
+    /// The issue that added the feature natively and on WebGPU.
+    pub issue: u32,
+    /// The oracle scenarios that need it, not rendered on the three.js side; none for a feature
+    /// without a Bevy counterpart.
+    pub scenarios: &'static [&'static str],
 }
 
-/// Why `s` cannot be exported yet, if anything is missing on the three.js side. The port covers
-/// every lighting capability today; a scenario with one it does not cover returns its reason
-/// here, with the follow-up issue in `UNPORTED_ISSUE`.
-///
-/// The screen-space overlay (`Scene::overlay`) is not lighting and stays unported for good: the
-/// web client draws its HUD in CSS over the canvas, so it has no follow-up issue.
-///
-/// HDR bloom (`Viewport::set_bloom`, #233) is not ported either: it is an optional effect,
-/// adopted by a game only on evidence, and on WebGL 2 three-lighting reports it unsupported
-/// (`bloomSupport`), so a page there renders without it. Porting it waits for a game that wants
-/// it on WebGL 2.
-///
-/// Screen-space ambient occlusion (`Viewport::set_ambient_occlusion`, #232) likewise: optional,
-/// and three-lighting reports it unsupported on WebGL 2 (`ambientOcclusionSupport`: no compute
-/// or storage textures there).
-pub fn unsupported(s: &Scenario) -> Option<&'static str> {
-    if crate::scenarios::bloom_settings(s.name).is_some() {
-        return Some("HDR bloom: unsupported on WebGL 2 (three-lighting `bloomSupport`)");
-    }
-    if crate::scenarios::ssao_settings(s.name).is_some() {
-        return Some(
-            "ambient occlusion: unsupported on WebGL 2 (three-lighting `ambientOcclusionSupport`)",
-        );
-    }
-    (!s.scene.overlay.is_empty()).then_some("HUD overlay: the web client draws it in CSS")
+/// The WebGL 2 tier's gaps (D8: WebGPU is the primary browser lane, WebGL 2 a reduced tier). A
+/// new rendering feature is either ported to three-lighting or listed here, with its line in the
+/// tier list (`docs/webgl2-fallback.md`), and ported once a consumer asks for it on WebGL 2.
+/// Every scenario not listed must pass the gate on the three.js side.
+pub const GAPS: &[Gap] = &[
+    Gap {
+        feature: "HDR bloom",
+        issue: 233,
+        scenarios: &["bloom_natural", "bloom_emissive"],
+    },
+    Gap {
+        feature: "Screen-space ambient occlusion",
+        issue: 232,
+        scenarios: &["ssao_courtyard", "ssao_courtyard_low"],
+    },
+    Gap {
+        feature: "Local water reflections",
+        issue: 228,
+        scenarios: &[],
+    },
+    Gap {
+        feature: "Underwater view",
+        issue: 230,
+        scenarios: &[],
+    },
+    Gap {
+        feature: "Light shafts",
+        issue: 279,
+        scenarios: &[],
+    },
+    Gap {
+        feature: "Dynamic render resolution",
+        issue: 203,
+        scenarios: &[],
+    },
+    Gap {
+        feature: "HUD overlay",
+        issue: 101,
+        scenarios: &["hud_overlay", "hud_overlay_shapes"],
+    },
+    Gap {
+        feature: "Dithered shadows of fading instances",
+        issue: 277,
+        scenarios: &[],
+    },
+];
+
+/// The gap that keeps the three.js side from rendering `scenario`, if any.
+pub fn gap(scenario: &str) -> Option<&'static Gap> {
+    GAPS.iter().find(|g| g.scenarios.contains(&scenario))
 }
 
-pub fn unported_issue(reason: &str) -> Option<u32> {
-    UNPORTED_ISSUE
-        .iter()
-        .find(|(r, _)| *r == reason)
-        .map(|(_, i)| *i)
+/// A gap's entry in the report: not rendered, and never failing the run.
+pub fn gap_report(gap: &Gap) -> Value {
+    json!({
+        "status": "gap",
+        "reason": gap.feature,
+        "issue": gap.issue,
+        "result": format!("WebGL 2 tier gap: {} (#{})", gap.feature, gap.issue),
+        "passed": false,
+        "blocking": false,
+    })
 }
 
 fn v3(v: render_engine::glam::Vec3) -> Value {

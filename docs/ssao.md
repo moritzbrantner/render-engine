@@ -115,7 +115,7 @@ as the prepass does (within 0.5 levels on average) and that a sidestep keeps it.
 | --- | --- |
 | Native (wgpu: Vulkan, Metal, DX12) | Yes, R16Float |
 | Browser WebGPU (the same crate on wasm32) | Yes where the adapter allows 5 storage textures per stage, R32Float (`float32-filterable`): measured in Chromium on NVIDIA and in Firefox on lavapipe (below) |
-| Browser WebGL 2 (three-lighting) | **Unsupported**: no compute or storage textures. `ambientOcclusionSupport('webgl2')` returns `{ supported: false, reason }` and the frame renders without it; the oracle reports both scenarios as not ported on the three.js side |
+| Browser WebGL 2 (three-lighting) | **Unsupported**: no compute or storage textures. `ambientOcclusionSupport('webgl2')` returns `{ supported: false, reason }` and the frame renders without it; the oracle reports both scenarios as [tier gaps](webgl2-fallback.md#not-drawn) on the three.js side |
 
 ## Tests
 
