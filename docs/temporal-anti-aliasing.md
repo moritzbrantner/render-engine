@@ -410,7 +410,5 @@ under it.
 - **Upscaling** (TAAU): the resolve runs at the render size.
 - **Ambient occlusion's noise** rotated per frame, which TAA would average.
 - **Motion vectors of blended draws, water and particles**: the reactive mask stands in for them.
-- **Startup, MSAA or TAA (#371):** the grass's placement and the sky are compute pipelines and
-  still compile on the calling thread in `warm_up` (about 1 s beside the busy workers natively);
-  and the workers start a family's variants that share a shader (the water's four faces) at once,
+- **Startup, MSAA or TAA (#371):** the workers start a family's variants that share a shader (the water's four faces) at once,
   each compiling it in full, where one after the other would take the driver's cache.

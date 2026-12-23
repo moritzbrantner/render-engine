@@ -249,10 +249,13 @@ With warm shader caches (medians of fifteen) the terrain drew after 2.2 and 2.3 
 #### What is created at startup
 
 A browser's GPU process takes modules (about 0.1 s for each copy of the lit shader) and synchronous
-pipelines one after another, and a background compile issued after them waits for them. So:
+pipelines one after another. Until it is done the page freezes, a background compile issued after
+them waits, and one that finished meanwhile is not handed over. So:
 
-- With `set_async_pipelines(true)`, `warm_up` first starts what the named materials draw with, then
-  creates the sky, the grass's placement and the other families. Name the materials
+- With `set_async_pipelines(true)`, `warm_up` compiles no pipeline on that thread for a scene of
+  surfaces, sky, water, grass, scatter and bloom, compute passes included (the contract's
+  `blocking_startup_compiles`, 0). It first starts two of the surfaces the named materials draw
+  with, then the sky, the other surfaces, the grass's placement and the rest. Name the materials
   (`Warmup::materials`) and set the anti-aliasing before it.
 - Nothing is created for what a game does not use: the particle simulation compiles for the first
   emitter (or a `Warmup::particles` that names one), the 4× MSAA module and sky pass only for a
@@ -268,6 +271,23 @@ alternated rounds at a machine load of 30–50, so everything is slower than on 
 | Terrain first drawn | 11.3 s | 8.9 s | 8.2 s |
 | Trees first drawn | over 15 s | 11.0 s | 10.0 s |
 | Longest frame | 3.9 s | 3.8 s | 2.9 s |
+
+What was left of the freeze, 3.3 s of the GPU process's own thread in a trace, was compute pipelines
+(1.7 s, the grass's placement 0.6 of it and the sky's eight 0.8), the sky's, haze's, bloom's and
+tone mapping's render pipelines (0.7 s) and shader modules (0.9 s). With the first two compiled in
+the background (medians of five alternated rounds, 2026-12-23, machine load 52–71 and Blender on the
+GPU, so again slower than an idle machine; `scripts/time-tree/first-visit.mjs`):
+
+| | Before | After |
+| --- | ---: | ---: |
+| Longest frame | 3.6 s | 1.6 s |
+| Frames over 0.1 s, in all | 8.1 s | 4.9 s |
+| Sky | 5.2 s (when the freeze ends) | 3.5 s |
+| Terrain first drawn | 6.7 s | 5.4 s |
+| Trees first drawn | 12.2 s | 10.0 s |
+| Grass first drawn | 15.0 s | 10.1 s |
+
+The modules are what is left, each about 0.1 s, with the ambient occlusion's three pipelines.
 
 ### Materials declared ahead and background compiles (#322, #335)
 
@@ -301,7 +321,9 @@ between checks). Once ready, the pipeline is the same one, and so are the frames
   `GPUDevice` wgpu exposes: the engine swaps its `createRenderPipeline` for the length of its own
   wgpu call (`renderer/async_pipelines.rs`), queues wgpu's descriptor and later answers the same
   call with the compiled pipeline. A quarter of `navigator.hardwareConcurrency` (1 to 4) compile at
-  once (#335): handed every variant at once, Chromium's GPU process held frames up (below). On
+  once (#335): handed every variant at once, Chromium's GPU process held frames up (below).
+  Compute passes compile alike (`createComputePipelineAsync`), up to 8 at once in a queue of
+  their own: what they feed waits for them, and behind the draws' variants that took seconds. On
   wgpu's WebGL 2 backend the switch changes nothing.
 
 **The order they compile in** matters, since the flags of a `Warmup` are crossed: worldgen's name
@@ -324,7 +346,13 @@ fresh profile with NVIDIA's disk cache off):
 
 On the native pipeline workers the same warm-up order holds, but a frame's draw does not overtake.
 
-The sky, the grass's placement, the underwater part, light shafts, mist grid and the first
+**The sky, bloom and the grass** compile in the background too. Without its placement the grass
+has no blades to draw, and without its pipelines bloom adds no glow. The sky lights everything, so
+while the passes a warm-up started for it compile, nothing it lights is drawn (it would be black);
+the overlay is. A sky no warm-up named compiles on its first frame instead, so turning one on in
+play never blanks the scene: name it (`Warmup::sky`) ahead to avoid that stall.
+
+The ambient occlusion, underwater part, light shafts, mist grid, particle simulation and the first
 frame's fixed passes (the pipelines `Renderer::new`, `Viewport::new`, `World::new` and the viewport's setters create) still
 compile on the frame that first needs them, or in `warm_up`. The default, off, keeps every frame
 whole, as the oracle, the browser gate and screenshots need.

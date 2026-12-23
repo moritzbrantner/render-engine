@@ -2,8 +2,9 @@
 //! their background compiles (#322, #335).
 //!
 //! Each family of main-pass, water, shadow, prepass, tone-mapping, grass-blade and temporal
-//! anti-aliasing pipelines is a [`LazyPipelines`], and the particle pass's a [`Lazy`] of its own (the sky and the underwater
-//! part compile alike, whole): creating it compiles nothing, and a variant compiles when a frame
+//! anti-aliasing pipelines is a [`LazyPipelines`]; the particle pass's, the sky's, bloom's and the
+//! compute passes' (`compute_passes`) are a [`Lazy`] of their own (the underwater part compiles
+//! whole): creating it compiles nothing, and a variant compiles when a frame
 //! first draws with it or when the consumer names it in a [`Warmup`]. A game that never draws a
 //! skinned, double-sided or water variant never compiles one, and a cold driver shader cache
 //! costs only what the scene uses. With [`Renderer::set_async_pipelines`] a frame does not wait
@@ -517,15 +518,25 @@ fn lit_targets(blend: bool, prepass: bool, motion: bool) -> Vec<Option<wgpu::Col
     targets
 }
 
-/// What a [`Lazy`] family compiles: one render pipeline per index.
+/// A pipeline a [`Lazy`] family compiles: a render or a compute one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) trait Pipeline: Send + Sync + 'static {}
+#[cfg(target_arch = "wasm32")]
+pub(crate) trait Pipeline: super::async_pipelines::Kind + 'static {}
+impl Pipeline for wgpu::RenderPipeline {}
+impl Pipeline for wgpu::ComputePipeline {}
+
+/// What a [`Lazy`] family compiles: one pipeline per index.
 pub(crate) trait Variants: wgpu::WasmNotSendSync + 'static {
-    /// The device the family compiles on, for `createRenderPipelineAsync`.
+    /// Render or compute.
+    type Pipeline: Pipeline;
+    /// The device the family compiles on, for its background compiles in the browser.
     #[cfg(target_arch = "wasm32")]
     fn device(&self) -> &wgpu::Device;
     /// How many variants the family has.
     fn len(&self) -> usize;
     /// Compiles variant `index` now.
-    fn create(&self, index: usize) -> wgpu::RenderPipeline;
+    fn create(&self, index: usize) -> Self::Pipeline;
     /// A variant that draws the same image as `index`'s: used where it is compiled and `index`'s
     /// is not.
     fn same_image(&self, _index: usize) -> Option<usize> {
@@ -535,6 +546,40 @@ pub(crate) trait Variants: wgpu::WasmNotSendSync + 'static {
     /// background, rather than leave the draw out.
     fn plainer(&self, _index: usize) -> impl Iterator<Item = usize> {
         std::iter::empty()
+    }
+}
+
+/// A [`Lazy`] family whatever it compiles, as the warm-up and the counters see it.
+pub(crate) trait Compiles {
+    /// [`Lazy::warm`].
+    fn warm(&self, index: usize, asynchronous: bool) -> bool;
+    /// [`Lazy::start`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start(&self, index: usize) -> bool;
+    /// [`Lazy::is_compiled`].
+    fn is_compiled(&self, index: usize) -> bool;
+    /// [`Lazy::compiled`].
+    fn compiled(&self) -> usize;
+    /// [`Lazy::compiling`].
+    fn compiling(&self) -> usize;
+}
+
+impl<V: Variants> Compiles for Lazy<V> {
+    fn warm(&self, index: usize, asynchronous: bool) -> bool {
+        self.warm(index, asynchronous)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start(&self, index: usize) -> bool {
+        self.start(index)
+    }
+    fn is_compiled(&self, index: usize) -> bool {
+        self.is_compiled(index)
+    }
+    fn compiled(&self) -> usize {
+        self.compiled()
+    }
+    fn compiling(&self) -> usize {
+        self.compiling()
     }
 }
 
@@ -549,14 +594,14 @@ const STARTED: u8 = 1;
 #[cfg(not(target_arch = "wasm32"))]
 const FAILED: u8 = 2;
 
-/// A family of render pipelines, each compiled on its first [`Lazy::get`] (a draw) or
+/// A family of pipelines, each compiled on its first [`Lazy::get`] (a draw) or
 /// [`Lazy::warm`] (a warm-up), never before. With [`Renderer::set_async_pipelines`] (#322),
 /// [`Lazy::ready`] and `warm` compile a variant in the background instead: natively on the
-/// pipeline workers (`pipeline_workers`, #335), in the browser with `createRenderPipelineAsync`
-/// (`async_pipelines`).
+/// pipeline workers (`pipeline_workers`, #335), in the browser with WebGPU's asynchronous
+/// creation (`async_pipelines`).
 pub(crate) struct Lazy<V: Variants> {
     variants: Arc<V>,
-    slots: Arc<[OnceLock<wgpu::RenderPipeline>]>,
+    slots: Arc<[OnceLock<V::Pipeline>]>,
     /// Per variant, its compile on the pipeline workers: [`IDLE`], [`STARTED`] or [`FAILED`].
     #[cfg(not(target_arch = "wasm32"))]
     jobs: Arc<[AtomicU8]>,
@@ -597,7 +642,7 @@ impl<V: Variants> Lazy<V> {
 
     /// Variant `index`, compiled now if this is its first use: natively it waits for a worker
     /// compiling it, in the browser it takes a finished background compile.
-    pub(crate) fn get(&self, index: usize) -> &wgpu::RenderPipeline {
+    pub(crate) fn get(&self, index: usize) -> &V::Pipeline {
         #[cfg(target_arch = "wasm32")]
         if let Some(pipeline) = self.slots[index]
             .get()
@@ -611,10 +656,10 @@ impl<V: Variants> Lazy<V> {
     /// Variant `index` for a draw. With `asynchronous`, a variant not compiled yet starts
     /// compiling in the background and this returns `None` until it is ready: the caller leaves
     /// the draw out that frame rather than wait (#322). Otherwise (or on a device without
-    /// `createRenderPipelineAsync`) it is [`Lazy::get`]. A compiled variant that draws the same
+    /// asynchronous creation) it is [`Lazy::get`]. A compiled variant that draws the same
     /// ([`Variants::same_image`]) serves instead of compiling this one, and while this one
     /// compiles in the background a [`Variants::plainer`] one does.
-    pub(crate) fn ready(&self, index: usize, asynchronous: bool) -> Option<&wgpu::RenderPipeline> {
+    pub(crate) fn ready(&self, index: usize, asynchronous: bool) -> Option<&V::Pipeline> {
         if let Some(pipeline) = self.slots[index].get() {
             return Some(pipeline);
         }
@@ -661,7 +706,7 @@ impl<V: Variants> Lazy<V> {
     }
 
     /// Whether variant `index` is queued or compiling in the background.
-    fn queued(&self, index: usize) -> bool {
+    pub(crate) fn queued(&self, index: usize) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         return self.jobs[index].load(Ordering::Acquire) == STARTED;
         #[cfg(target_arch = "wasm32")]
@@ -697,6 +742,11 @@ impl<V: Variants> Lazy<V> {
             self.variants.create(index)
         });
         compiled
+    }
+
+    /// How many variants the family has.
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len()
     }
 
     /// Whether variant `index` is compiled.
@@ -773,7 +823,7 @@ impl<V: Variants> Lazy<V> {
 
     /// Before filling a slot synchronously, adopt its finished compile or retire its
     /// outstanding ticket and release its queued descriptor.
-    fn finish_or_forget(&self, index: usize) -> Option<&wgpu::RenderPipeline> {
+    fn finish_or_forget(&self, index: usize) -> Option<&V::Pipeline> {
         if let Some(pipeline) = self.finish(index) {
             return Some(pipeline);
         }
@@ -794,7 +844,7 @@ impl<V: Variants> Lazy<V> {
     }
 
     /// Variant `index` once its background compile has finished, taken into its slot.
-    fn finish(&self, index: usize) -> Option<&wgpu::RenderPipeline> {
+    fn finish(&self, index: usize) -> Option<&V::Pipeline> {
         let ticket = {
             let mut tickets = self.tickets();
             if !super::async_pipelines::settled(*tickets.get(&index)?) {
@@ -860,6 +910,8 @@ impl LazyPipelines {
 }
 
 impl Variants for FamilyPipelines {
+    type Pipeline = wgpu::RenderPipeline;
+
     #[cfg(target_arch = "wasm32")]
     fn device(&self) -> &wgpu::Device {
         &self.device
@@ -1134,8 +1186,8 @@ impl Variants for FamilyPipelines {
     }
 }
 
-/// The sky's pipelines: eight compute passes and the fullscreen draw, compiled together.
-const SKY_PIPELINES: usize = 9;
+/// The surfaces a background warm-up starts before the sky: one opaque and one cut out.
+const FIRST_SURFACES: usize = 2;
 
 impl Renderer {
     /// Compiles now the pipelines `warmup` names for draws into `viewport`, under its light
@@ -1151,10 +1203,10 @@ impl Renderer {
     ///
     /// With [`Renderer::set_async_pipelines`] on, those variants start compiling in the
     /// background instead (natively on the workers, in the browser with
-    /// `createRenderPipelineAsync`) and count as compiled here; [`Renderer::pipelines_compiling`]
-    /// says how many are not ready yet (#322). The sky, the grass's placement, the underwater
-    /// part, light shafts and mist grid compile now as before, after the named materials'
-    /// variants are on their way.
+    /// WebGPU's asynchronous pipeline creation) and count as compiled here; [`Renderer::pipelines_compiling`]
+    /// says how many are not ready yet (#322). So do the sky, bloom and the grass's placement and
+    /// scatter; the underwater part, light shafts, mist grid and particle simulation compile now
+    /// as before, after the others are on their way.
     ///
     /// The variants are the viewport's: its multisampling and temporal anti-aliasing (#356) pick
     /// the main pass's targets, so set those before the warm-up (#371). A warm-up for 4× MSAA
@@ -1165,11 +1217,17 @@ impl Renderer {
         let mut compiled = 0;
         if asynchronous {
             // What the named materials draw with goes to the background before anything else is
-            // created: a browser's GPU process takes each module and synchronous pipeline below
-            // in turn, seconds of them on a first visit, and the background compiles after them.
-            compiled += (self.likely_draws(viewport, warmup).into_iter())
-                .filter(|(set, i)| set.warm(*i, true))
-                .count();
+            // created: a browser's GPU process takes each module below in turn, and the
+            // background compiles after them. The sky follows the first surfaces: they are lit by
+            // it, and it is what a frame shows before them.
+            let likely = self.likely_draws(viewport, warmup);
+            let (first, rest) = likely.split_at(likely.len().min(FIRST_SURFACES));
+            let warm = |(set, i): &(&dyn Compiles, usize)| set.warm(*i, true);
+            compiled += first.iter().filter(|v| warm(v)).count();
+            if warmup.sky {
+                compiled += (self.sky().variants(samples, false).filter(|v| warm(v))).count();
+            }
+            compiled += rest.iter().filter(|v| warm(v)).count();
         }
         let variants = self.warm_up_variants(viewport, warmup);
         if asynchronous {
@@ -1224,18 +1282,6 @@ impl Renderer {
             self.mist_grid_pipeline();
             compiled += 1;
         }
-        if warmup.sky {
-            if self.sky.get().is_none() {
-                compiled += SKY_PIPELINES;
-            }
-            self.sky().render(samples);
-            if warmup.water && viewport.reflections.is_some() {
-                self.sky().reflection_haze();
-            }
-        }
-        if warmup.grass || warmup.grass_scatter {
-            compiled += self.warm_up_grass(warmup.grass_scatter);
-        }
         if warmup.particles != ParticleWarmup::default() {
             self.sim.warm_up();
         }
@@ -1255,7 +1301,7 @@ impl Renderer {
         &'r self,
         viewport: &'r Viewport,
         warmup: &Warmup,
-    ) -> Vec<(&'r LazyPipelines, usize)> {
+    ) -> Vec<(&'r dyn Compiles, usize)> {
         let prepass = viewport
             .ssao
             .as_ref()
@@ -1271,7 +1317,7 @@ impl Renderer {
         &'r self,
         viewport: &'r Viewport,
         (pass, index): (DrawPass, usize),
-    ) -> (&'r LazyPipelines, usize) {
+    ) -> (&'r dyn Compiles, usize) {
         let set = match pass {
             DrawPass::Main(bias) => self.main_set(viewport).lit.family(bias),
             DrawPass::Shadow => &self.shadow_pipelines,
@@ -1290,9 +1336,10 @@ impl Renderer {
         &'r self,
         viewport: &'r Viewport,
         warmup: &Warmup,
-    ) -> Vec<(&'r LazyPipelines, usize)> {
+    ) -> Vec<(&'r dyn Compiles, usize)> {
         let mut variants = self.likely_draws(viewport, warmup);
         let set = self.main_set(viewport);
+        let samples = viewport.targets.samples;
         let prepass = viewport
             .ssao
             .as_ref()
@@ -1301,7 +1348,7 @@ impl Renderer {
         let family = |variant| self.draw_family(viewport, variant);
         let tonemap = |scaled| {
             let index = tonemap_index(viewport.tonemapping, scaled);
-            (&self.tonemap_pipelines, index)
+            (&self.tonemap_pipelines as &dyn Compiles, index)
         };
         // The grass blades' draws into the viewport's targets, motion vectors under temporal
         // anti-aliasing (#298, #356): with the rest, on the workers or in the background (#371);
@@ -1310,10 +1357,16 @@ impl Renderer {
             (warmup.grass)
                 .then(|| self.grass_draws(viewport.main_targets(), trampled))
                 .into_iter()
-                .flat_map(|draws| (0..2).map(move |i| (draws, i)))
+                .flat_map(|draws| (0..2).map(move |i| (draws as &dyn Compiles, i)))
         };
         let likely = warmup.likely_variants();
         variants.push(tonemap(false));
+        if warmup.sky {
+            variants.extend(self.sky().variants(samples, false));
+        }
+        if let (Some(bloom), Some(draws)) = (&viewport.bloom, self.bloom_draws()) {
+            variants.extend(bloom.variants().map(|i| (draws, i)));
+        }
         // Temporal anti-aliasing's resolve, and its sharpening where the viewport sharpens
         // (#356, #371).
         if let Some(t) = &viewport.taa {
@@ -1323,9 +1376,18 @@ impl Renderer {
                 variants.push((taa, super::taa::SHARPEN));
             }
         }
+        // The grass's placement and its scatter's, without which no blade is drawn.
+        if warmup.grass || warmup.grass_scatter {
+            for passes in self.grass_passes(warmup.grass_scatter) {
+                variants.extend((0..passes.len()).map(|i| (passes as &dyn Compiles, i)));
+            }
+        }
         variants.extend(grass(false));
         if warmup.water {
-            variants.extend(warmup.faces().map(|face| (&set.water, face)));
+            variants.extend((warmup.faces()).map(|face| (&set.water as &dyn Compiles, face)));
+        }
+        if warmup.sky && reflections {
+            variants.extend(self.sky().variants(samples, true));
         }
         variants.extend(
             (warmup
@@ -1339,7 +1401,7 @@ impl Renderer {
         variants.extend(crossed.into_iter().map(family));
         // A family's variant once, though the lists above name many twice.
         let mut seen = std::collections::HashSet::new();
-        variants.retain(|(set, i)| seen.insert((std::ptr::from_ref(*set), *i)));
+        variants.retain(|(set, i)| seen.insert((std::ptr::from_ref(*set).cast::<()>(), *i)));
         variants
     }
 
@@ -1350,7 +1412,7 @@ impl Renderer {
     pub fn compiled_pipelines(&self) -> usize {
         self.lazy_sets()
             .into_iter()
-            .map(LazyPipelines::compiled)
+            .map(Compiles::compiled)
             .sum::<usize>()
             + self
                 .underwater_pipelines
@@ -1365,8 +1427,6 @@ impl Renderer {
                 .count()
             + self.mist_grid_pipeline.get().map_or(0, |_| 1)
             + self.particles.compiled()
-            + self.sky.get().map_or(0, |_| SKY_PIPELINES)
-            + self.grass_compiled()
     }
 
     /// Compile pipeline variants in the background (#322, #335): with this on, a draw whose
@@ -1377,12 +1437,16 @@ impl Renderer {
     /// the frame waiting for the compile (seconds on a cold shader cache). Under temporal
     /// anti-aliasing the resolve's pipelines compile so too (#371): until they are ready the frame
     /// is the main pass's, unresolved (counted as one draw left out), and the history starts at
-    /// the first frame that resolves. Natively the variants
+    /// the first frame that resolves. The grass, its scatter and trample map wait alike for their
+    /// compute passes, the sky's draw and bloom for theirs, each counted as one. What the sky
+    /// lights would be black without its light: while the passes a [`Renderer::warm_up`] started
+    /// for it compile, none of it is drawn; a sky no warm-up named compiles on its first frame, so
+    /// turning one on in play never blanks the scene. Natively the variants
     /// compile on the pipeline workers (half the machine's threads, at most four); dropping the
     /// renderer cancels the queued ones and waits for those running. In the browser they compile
-    /// with WebGPU's `createRenderPipelineAsync`, a quarter of `navigator.hardwareConcurrency` (1
-    /// to 4) at a time; on wgpu's WebGL 2 backend this changes nothing. [`Renderer::warm_up`]
-    /// then starts its variants compiling and [`Renderer::pipelines_compiling`] counts those not
+    /// with WebGPU's asynchronous creation, a quarter of `navigator.hardwareConcurrency` (1 to 4)
+    /// at a time, and compute passes in a queue of their own, up to 8; on wgpu's
+    /// WebGL 2 backend this changes nothing. [`Renderer::warm_up`] then starts its variants compiling and [`Renderer::pipelines_compiling`] counts those not
     /// ready, so a loading screen can wait for them. Off by default, so a frame draws everything
     /// it is given. Once a variant is ready its frames are the same as with this off.
     pub fn set_async_pipelines(&self, on: bool) {
@@ -1405,23 +1469,23 @@ impl Renderer {
     pub fn pipelines_compiling(&self) -> usize {
         self.lazy_sets()
             .into_iter()
-            .map(LazyPipelines::compiling)
+            .map(Compiles::compiling)
             .sum::<usize>()
             + self.particles.compiling()
     }
 
     /// Every family of lazily compiled pipelines created so far.
-    fn lazy_sets(&self) -> Vec<&LazyPipelines> {
-        let mut sets = vec![&self.shadow_pipelines, &self.tonemap_pipelines];
+    fn lazy_sets(&self) -> Vec<&dyn Compiles> {
+        let mut sets: Vec<&dyn Compiles> = vec![&self.shadow_pipelines, &self.tonemap_pipelines];
         let clustered = self.clustered_pipelines.get().map(|c| &*c.main);
         for main in std::iter::once(&self.main).chain(clustered) {
             for set in main.sets() {
-                sets.extend(set.lit.families());
+                sets.extend(set.lit.families().map(|f| f as &dyn Compiles));
                 sets.push(&set.water);
             }
         }
         if let Some(r) = self.reflection_pipelines.get() {
-            sets.extend(r.lit.families());
+            sets.extend(r.lit.families().map(|f| f as &dyn Compiles));
         }
         if let Some(s) = self.ssao_pipelines.get().and_then(|p| p.prepass.get()) {
             sets.push(&s.draws);
@@ -1430,9 +1494,14 @@ impl Renderer {
             self.taa_pipelines
                 .iter()
                 .filter_map(OnceLock::get)
-                .map(|t| &t.pipelines),
+                .map(|t| &t.pipelines as &dyn Compiles),
         );
-        sets.extend(self.grass_draw_sets());
+        sets.extend((self.grass_draw_sets().into_iter()).map(|set| set as &dyn Compiles));
+        sets.extend(self.grass_passes_built().map(|set| set as &dyn Compiles));
+        sets.extend(self.bloom_draws());
+        if let Some(sky) = self.sky.get() {
+            sets.extend(sky.families());
+        }
         sets
     }
 }

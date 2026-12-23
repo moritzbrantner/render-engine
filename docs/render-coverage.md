@@ -778,7 +778,9 @@ A startup warm-up (sky, water, grass, temporal anti-aliasing, one material) is r
 `unused_startup_creations` counts modules and pipelines for particles, scatter and 4× MSAA the
 fixture lacks, and `creations_before_first_compile` the sky's, grass's, reflections' and resolve's
 that come before the material's first background compile. Both are 0; before, a renderer made 7
-unused ones.
+unused ones. `blocking_startup_compiles` counts the pipelines it compiles synchronously, on the
+browser's GPU process: 0; before, a renderer compiled its sky and its
+grass placement so, 15.
 
 | Four renderers, 28 variants in Chromium | Before | After |
 | --- | ---: | ---: |

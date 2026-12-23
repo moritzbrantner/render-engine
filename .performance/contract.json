@@ -76,6 +76,7 @@
         {"name": "requests_before_waiting_draws", "unit": "requests", "signal": "operation-count", "budget": {"max": 0}},
         {"name": "unused_startup_creations", "unit": "creations", "signal": "operation-count", "budget": {"max": 0}},
         {"name": "creations_before_first_compile", "unit": "creations", "signal": "operation-count", "budget": {"max": 0}},
+        {"name": "blocking_startup_compiles", "unit": "compiles", "signal": "operation-count", "budget": {"max": 0}},
         {"name": "settled_sync_compiles", "unit": "requests", "signal": "operation-count", "budget": {"max": 0}},
         {"name": "rejected_sync_compiles", "unit": "requests", "signal": "operation-count", "budget": {"max": 1}}
       ]

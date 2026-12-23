@@ -7,17 +7,20 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, mpsc};
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// Runs `job` on one of the pipeline workers: half the machine's threads, at most four, started
-/// by the first job and kept for the process.
+/// How many pipeline workers there are: half the machine's threads, at most four.
+pub(super) fn count() -> usize {
+    std::thread::available_parallelism()
+        .map_or(2, |n| n.get().div_ceil(2))
+        .min(4)
+}
+
+/// Runs `job` on one of the pipeline workers, started by the first job and kept for the process.
 fn run(job: Job) {
     static QUEUE: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
     let queue = QUEUE.get_or_init(|| {
         let (sender, receiver) = mpsc::channel::<Job>();
         let receiver = Arc::new(Mutex::new(receiver));
-        let workers = std::thread::available_parallelism()
-            .map_or(2, |n| n.get().div_ceil(2))
-            .min(4);
-        for k in 0..workers {
+        for k in 0..count() {
             let receiver = receiver.clone();
             std::thread::Builder::new()
                 .name(format!("render-engine pipelines {k}"))
