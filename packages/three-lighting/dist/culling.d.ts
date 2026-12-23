@@ -6,8 +6,13 @@ export declare class ShadowCulling {
     #private;
     /** The material a culled mesh with children takes. */
     hidden: Material;
-    /** @param hidden the material a culled mesh with children takes */
-    constructor(hidden: Material);
+    /** The material a stand-in draws with, for one its mesh has. */
+    standInMaterial: (material: Material, standIn: InstancedMesh) => Material;
+    /**
+     * @param hidden the material a culled mesh with children takes
+     * @param standInMaterial the material a stand-in draws with, for one its mesh has (default: the same)
+     */
+    constructor(hidden: Material, standInMaterial?: (material: Material, standIn: InstancedMesh) => Material);
     /**
      * How many instance bounding spheres the last `view` tested against its frustum: none where a
      * mesh's sphere around all its instances settled it, or its last result for that view holds.
