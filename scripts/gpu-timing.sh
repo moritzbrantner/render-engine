@@ -15,14 +15,89 @@
 # the desktop's (`$GPU_TIMING_IGNORE`, a regular expression), and reports the run CONTAMINATED on
 # stderr when there were any: renders and browsers that take no lease still share the GPU, so say
 # so beside the numbers rather than quoting them as clean.
+#
+# It also keeps a timing from taking the desktop down. On 2026-12-23 the driver hung until a reboot
+# during a benchmark, with Blender and a browser on the GPU too: its first error was that the BAR1
+# window was full (256 MiB on a card without resizable BAR), through which every program and the
+# desktop map graphics memory. So on NVIDIA a command starts once $GPU_TIMING_BAR1_START MiB (128) of
+# it are free, and is stopped, with everything it started, when fewer than $GPU_TIMING_BAR1_STOP MiB
+# (48) are, when the kernel logs a driver fault, or when the driver does not answer within 5 s. The
+# script then exits with 75. `ab` rests $GPU_TIMING_REST s (2) between its commands.
 set -euo pipefail
+
+bar1_start="${GPU_TIMING_BAR1_START:-128}"
+bar1_stop="${GPU_TIMING_BAR1_STOP:-48}"
+rest="${GPU_TIMING_REST:-2}"
+# The exit status of a command stopped or not started for the GPU's sake.
+unsafe_status=75
 
 lock="${GPU_TIMING_LOCK:-$HOME/.cache/gpu-timing.lock}"
 ignore="${GPU_TIMING_IGNORE:-ptyxis|brave|chrome --type=gpu-process.*--enable-crash-reporter|resources|loupe|Xwayland|gnome-shell|firefox-bin}"
 
 usage() {
-  sed -n '2,20p' "$0" >&2
+  sed -n '2,25p' "$0" >&2
   exit 2
+}
+
+# Free MiB of the BAR1 window; nothing where the card reports none. Fails when the driver hangs.
+bar1_free() {
+  local report
+  report="$(timeout 5 nvidia-smi -q -d MEMORY 2>/dev/null)" || return 1
+  awk '/BAR1 Memory Usage/ { in_bar1 = 1 } in_bar1 && /Free/ { print $3 + 0; exit }' <<<"$report"
+}
+
+# Why it is not safe to time with less than $1 MiB of the window free, by the kernel's log since $2
+# (seconds since the epoch); nothing when it is.
+unsafe() {
+  local free
+  if ! free="$(bar1_free)"; then
+    echo "the driver does not answer"
+  elif [[ -n "$free" ]] && ((free < $1)); then
+    echo "only $free MiB of the BAR1 window are free"
+  elif journalctl -k --since "@$2" --no-pager 2>/dev/null |
+    grep -E 'NVRM: (Xid|.*GPU is probably locked)' >/dev/null; then
+    echo "the driver logged a fault"
+  fi
+}
+
+# Runs a command in a session of its own, and stops the session when the GPU is no longer safe: not
+# its process group, which `timeout` and job control leave.
+guarded() {
+  if ! command -v nvidia-smi >/dev/null; then
+    "$@"
+    return
+  fi
+  local since why pid status=0 waited=0
+  since="$(date +%s)"
+  while why="$(unsafe "$bar1_start" "$since")" && [[ -n "$why" ]]; do
+    if [[ "$why" != only* ]] || ((waited >= ${GPU_TIMING_WAIT:-600})); then
+      echo "gpu-timing: not started, $why" >&2
+      return "$unsafe_status"
+    fi
+    ((waited > 0)) || echo "gpu-timing: waiting for $bar1_start MiB, $why" >&2
+    sleep 5
+    waited=$((waited + 5))
+  done
+  setsid "$@" &
+  pid=$!
+  # Stopped itself, this leaves nothing running on the GPU.
+  trap 'pkill -TERM -s "$pid"; exit 143' INT TERM
+  while kill -0 "$pid" 2>/dev/null; do
+    why="$(unsafe "$bar1_stop" "$since")"
+    if [[ -n "$why" ]]; then
+      echo "gpu-timing: STOPPED, $why" >&2
+      pkill -TERM -s "$pid" || true
+      sleep 2
+      pkill -KILL -s "$pid" || true
+      # A process inside a hung driver cannot be waited for.
+      trap - INT TERM
+      return "$unsafe_status"
+    fi
+    sleep 1
+  done
+  wait "$pid" || status=$?
+  trap - INT TERM
+  return "$status"
 }
 
 # The other compute apps on the GPU, one `pid name` a line (none without nvidia-smi).
@@ -62,7 +137,7 @@ run)
   [[ $# -ge 1 ]] || usage
   lease
   status=0
-  "$@" || status=$?
+  guarded "$@" || status=$?
   release
   exit "$status"
   ;;
@@ -83,7 +158,9 @@ ab)
     if ((round % 2)); then order="a b"; else order="b a"; fi
     for side in $order; do
       if [[ "$side" == a ]]; then command="$a"; else command="$b"; fi
-      bash -c "$command" | sed -u "s/^/$side$round /" || status=$?
+      guarded bash -c "$command" | sed -u "s/^/$side$round /" || status=$?
+      ((status != unsafe_status)) || break 2
+      sleep "$rest"
     done
   done
   release
