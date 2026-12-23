@@ -703,7 +703,7 @@ fn particle_scenarios(
 /// The three.js side of a particle scenario (`packages/three-lighting/src/particles.ts`, #126): the
 /// emitters render-engine ran, simulated and drawn on WebGL 2, judged against Bevy like
 /// render-engine (each capture by its tier, every frame by the spawn and alive counts). Prints a
-/// line per capture; `blocking` when it fails and is not a known gap (`three_side::GAPS`).
+/// line per capture; `blocking` when it fails. A tier gap (`three_side::GAPS`) is not rendered.
 fn three_particles(
     s: &particles::ParticleScenario,
     ours: &EngineParticles,
@@ -722,15 +722,18 @@ fn three_particles(
             f(flip.map(|f| f.1))
         );
     };
-    let gap = three_side::gap_issue(s.name);
+    if let Some(gap) = three_side::gap(s.name) {
+        let report = three_side::gap_report(gap);
+        print("", None, report["result"].as_str().unwrap_or_default());
+        return report;
+    }
     let fail = |result: String| {
         print("", None, &result);
         json!({
-            "status": if gap.is_some() { "gap" } else { "failed" },
-            "issue": gap,
+            "status": "failed",
             "result": result,
             "passed": false,
-            "blocking": gap.is_none(),
+            "blocking": true,
         })
     };
     if let Err(e) = three_side::export_particles(
@@ -840,14 +843,13 @@ fn three_particles(
     }
     let ok = images_ok && population_ok;
     json!({
-        "status": if ok { "passed" } else if gap.is_some() { "gap" } else { "failed" },
+        "status": if ok { "passed" } else { "failed" },
         "captures": captures,
         "population_passed": population_ok,
         "renderer": meta["renderer"],
-        "issue": gap,
         "result": if ok { "ok".to_string() } else if !images_ok { "image or statistics gate failed".to_string() } else { "spawn or alive counts differ from Bevy".to_string() },
         "passed": ok,
-        "blocking": !ok && gap.is_none(),
+        "blocking": !ok,
     })
 }
 
@@ -945,32 +947,23 @@ fn calibrate(o: &Options) -> ExitCode {
 }
 
 /// The three.js side of a lighting scenario against Bevy (D8): the same FLIP gate as
-/// render-engine. `blocking` is set when it fails and is not a known gap
-/// (`three_side::GAPS`); unported scenarios are reported with their follow-up issue.
+/// render-engine. `blocking` is set when it fails; a scenario of a tier gap (`three_side::GAPS`)
+/// is not rendered and is reported with the feature and its issue.
 fn three_result(
     s: &scenarios::Scenario,
     out: &std::path::Path,
     bevy: &image::RgbaImage,
 ) -> serde_json::Value {
     use serde_json::json;
-    if let Some(reason) = three_side::unsupported(s) {
-        return json!({
-            "status": "unported",
-            "reason": reason,
-            "issue": three_side::unported_issue(reason),
-            "result": format!("not ported ({reason})"),
-            "passed": false,
-            "blocking": false,
-        });
+    if let Some(gap) = three_side::gap(s.name) {
+        return three_side::gap_report(gap);
     }
-    let gap = three_side::gap_issue(s.name);
     let fail = |result: String| {
         json!({
-            "status": if gap.is_some() { "gap" } else { "failed" },
-            "issue": gap,
+            "status": "failed",
             "result": result,
             "passed": false,
-            "blocking": gap.is_none(),
+            "blocking": true,
         })
     };
     let three = match image::open(out.join(format!("{}.three.png", s.name))) {
@@ -1004,23 +997,18 @@ fn three_result(
             .unwrap_or_default();
     let ok = f.mean <= FLIP_MEAN_MAX && f.p99 <= FLIP_P99_MAX;
     json!({
-        "status": if ok { "passed" } else if gap.is_some() { "gap" } else { "failed" },
+        "status": if ok { "passed" } else { "failed" },
         "flip_mean": f.mean,
         "flip_p99": f.p99,
         "gpu_ms": meta["gpuMs"],
         "renderer": meta["renderer"],
-        "issue": gap,
         "result": if ok {
             "ok".to_string()
         } else {
-            let differs = format!("IMAGE DIFFERS (FLIP mean > {FLIP_MEAN_MAX} or p99 > {FLIP_P99_MAX})");
-            match gap {
-                Some(n) => format!("known gap #{n}: {differs}"),
-                None => differs,
-            }
+            format!("IMAGE DIFFERS (FLIP mean > {FLIP_MEAN_MAX} or p99 > {FLIP_P99_MAX})")
         },
         "passed": ok,
-        "blocking": !ok && gap.is_none(),
+        "blocking": !ok,
     })
 }
 
@@ -1198,7 +1186,7 @@ fn main() -> ExitCode {
     let mut failed = false;
     if o.three {
         let exported: Vec<&str> = selected()
-            .filter(|s| three_side::unsupported(s).is_none())
+            .filter(|s| three_side::gap(s.name).is_none())
             .filter(|s| match three_side::export(s, &o.out) {
                 Ok(()) => true,
                 Err(e) => {

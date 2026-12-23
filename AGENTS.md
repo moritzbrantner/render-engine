@@ -26,6 +26,18 @@ processing in asset-tooling. The engine never depends on Bevy outside `oracle/`.
 - Do not tune a scenario until the FLIP numbers pass; fix the renderer. Thresholds may only be
   loosened in the PR that adds the scenario, with measured numbers and the reason.
 
+## Browser lanes
+
+WebGPU is the primary browser lane and WebGL 2 (three-lighting) an explicitly reduced tier (D8).
+
+- A new rendering feature lands natively and on WebGPU. It is ported to three-lighting only when a
+  consumer asks for it on WebGL 2; otherwise its PR lists it as a tier gap in `three_side::GAPS`
+  (`oracle/src/three_side.rs`) with a line in the
+  [tier list](docs/webgl2-fallback.md#the-webgl-2-tier).
+- Shading that three-lighting already draws stays in step: a change to it in `lit.wgsl`,
+  `tonemap.wgsl` or `src/shaders/sky/` makes the same change there, so WebGL 2 frames do not go
+  wrong.
+
 ## Layout and commands
 
 | Path | Role |
@@ -34,7 +46,7 @@ processing in asset-tooling. The engine never depends on Bevy outside `oracle/`.
 | `src/shaders/` | WGSL shaders |
 | `oracle/` | Bevy oracle (own manifest and lockfile): each scenario on Bevy and render-engine, with FLIP and GPU-time gates |
 | `kits/` | `render-engine-kits`, the shared reader for asset-tooling's kits. It depends on the engine, never the other way round (D7) |
-| `packages/three-lighting/` | The WebGL 2 lighting on three.js. A shading change in `lit.wgsl`, `tonemap.wgsl` or `src/shaders/sky/` makes the same change here |
+| `packages/three-lighting/` | The WebGL 2 lighting on three.js, the reduced browser tier ([Browser lanes](#browser-lanes)) |
 | `oracle/three/` | The oracle's three.js side, in headless Chromium |
 | `oracle/webgpu-smoke/` | The crate compiled to wasm32 in Chromium and Firefox WebGPU (own manifest and lockfile) |
 | `web/` | `render-engine-web`, the browser adapter and its showcase and benchmark pages (own manifest and lockfile) |
@@ -64,9 +76,8 @@ bash scripts/build-pages.sh
 
 The oracle writes `target/oracle/<scenario>.{bevy,engine,flip}.png`, the three.js side's
 `<scenario>.three.png` and `<scenario>.three.flip.png`, and `report.json`. Look at the FLIP heat
-map before changing shading code. A lighting scenario counts as done on the web only when its
-three.js side passes; one that does not yet is a known gap (`three_side::GAPS`) or not ported,
-each with a follow-up issue.
+map before changing shading code. The three.js side renders and gates every scenario except those
+of a tier gap (`three_side::GAPS`).
 
 CI (`.github/workflows/validate.yml`) runs all of this on plain Ubuntu with lavapipe
 (`WGPU_FORCE_FALLBACK_ADAPTER=1`) in parallel jobs: `tests` (engine fmt/clippy/test, never

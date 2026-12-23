@@ -89,7 +89,7 @@ These captures exercise a game scene. The native MMORPG executable was not timed
 | --- | --- |
 | Native (wgpu: Vulkan, Metal, DX12) | Yes |
 | Browser WebGPU (the same crate on wasm32) | Yes (measured in Chromium); `Rg11b10Ufloat` where the browser offers `rg11b10ufloat-renderable`, else `Rgba16Float`. Firefox runs it in CI's browser gate on lavapipe; not run on hardware here |
-| Browser WebGL 2 (three-lighting) | **Unsupported**: `bloomSupport('webgl2')` returns `{ supported: false, reason }` and the frame renders without the glow. The oracle reports both scenarios as not ported on the three.js side. Porting waits for a game that wants it there |
+| Browser WebGL 2 (three-lighting) | **Unsupported**: `bloomSupport('webgl2')` returns `{ supported: false, reason }` and the frame renders without the glow. The oracle reports both scenarios as [tier gaps](webgl2-fallback.md#not-drawn) on the three.js side. Porting waits for a game that wants it there |
 
 ## Tests
 
