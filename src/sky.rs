@@ -10,7 +10,7 @@
 //! sun and moon light.
 
 use crate::{
-    renderer::{Stamps, TrackedPass},
+    renderer::{Compiles, ComputePass, Lazy, LazyCompute, Stamps, TrackedPass, Variants},
     scene::{Camera, Scene, Sky},
 };
 use bytemuck::{Pod, Zeroable};
@@ -339,41 +339,63 @@ fn module(device: &wgpu::Device, label: &str, source: String) -> wgpu::ShaderMod
     })
 }
 
-fn compute(
-    device: &wgpu::Device,
-    cache: Option<&wgpu::PipelineCache>,
-    label: &str,
-    layout: &wgpu::BindGroupLayout,
-    module: &wgpu::ShaderModule,
-    entry_point: &str,
-) -> wgpu::ComputePipeline {
-    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some(label),
-        layout: Some(
-            &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &[Some(layout)],
-                immediate_size: 0,
-            }),
-        ),
-        module,
-        entry_point: Some(entry_point),
-        compilation_options: Default::default(),
-        cache,
-    })
+/// The sky's draws: fullscreen passes that blend the sky and its aerial perspective into a colour
+/// target whose depth they read, each compiled on its first draw, in a warm-up or in the
+/// background ([`Lazy`]).
+struct SkyDraws {
+    device: wgpu::Device,
+    cache: Option<wgpu::PipelineCache>,
+    /// Over a multisampled depth, and over a single-sampled one.
+    layouts: [wgpu::PipelineLayout; 2],
+    modules: [std::sync::OnceLock<wgpu::ShaderModule>; 3],
 }
 
-/// The fullscreen pass that blends the sky (with `draw_sky`) and its aerial perspective into a
-/// colour target whose depth it reads: the main view's, `multisampled` like its main pass (#356),
-/// or a water reflection layer's (single-sampled, the aerial perspective alone; #272).
-fn render_pipeline(
+/// The sky over a multisampled main pass, and over a single-sampled one (#356).
+const SKY_MULTISAMPLED: usize = 0;
+const SKY_SINGLE: usize = 1;
+/// The aerial perspective alone, over a water reflection's layer (single-sampled; #272).
+const REFLECTION_HAZE: usize = 2;
+
+impl Variants for SkyDraws {
+    type Pipeline = wgpu::RenderPipeline;
+
+    #[cfg(target_arch = "wasm32")]
+    fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    fn len(&self) -> usize {
+        self.modules.len()
+    }
+
+    fn create(&self, index: usize) -> wgpu::RenderPipeline {
+        let multisampled = index == SKY_MULTISAMPLED;
+        let draw_sky = index != REFLECTION_HAZE;
+        let label = if draw_sky {
+            "render sky"
+        } else {
+            "water reflection haze"
+        };
+        let device = &self.device;
+        let module =
+            self.modules[index].get_or_init(|| draw_module(device, label, multisampled, draw_sky));
+        draw_pipeline(
+            device,
+            self.cache.as_ref(),
+            label,
+            &self.layouts[usize::from(!multisampled)],
+            module,
+            multisampled,
+        )
+    }
+}
+
+fn draw_module(
     device: &wgpu::Device,
-    cache: Option<&wgpu::PipelineCache>,
     label: &str,
-    layout: &wgpu::BindGroupLayout,
     multisampled: bool,
     draw_sky: bool,
-) -> wgpu::RenderPipeline {
+) -> wgpu::ShaderModule {
     // Bevy blends with the second source (per-channel transmittance) where the device has
     // dual-source blending, else with the mean transmittance in alpha.
     let dual = device
@@ -399,18 +421,25 @@ fn render_pipeline(
             include_str!("shaders/sky/render_sky_alpha.wgsl")
         },
     );
-    let module = module(device, label, source);
+    module(device, label, source)
+}
+
+fn draw_pipeline(
+    device: &wgpu::Device,
+    cache: Option<&wgpu::PipelineCache>,
+    label: &str,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    multisampled: bool,
+) -> wgpu::RenderPipeline {
+    let dual = device
+        .features()
+        .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
-        layout: Some(
-            &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &[Some(layout)],
-                immediate_size: 0,
-            }),
-        ),
+        layout: Some(layout),
         vertex: wgpu::VertexState {
-            module: &module,
+            module,
             entry_point: Some("fullscreen_vertex_shader"),
             compilation_options: Default::default(),
             buffers: &[],
@@ -426,7 +455,7 @@ fn render_pipeline(
             ..Default::default()
         },
         fragment: Some(wgpu::FragmentState {
-            module: &module,
+            module,
             entry_point: Some("main"),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
@@ -465,20 +494,9 @@ pub(crate) struct SkyPipelines {
     render_layout: wgpu::BindGroupLayout,
     reflection_layout: wgpu::BindGroupLayout,
     filter_layout: wgpu::BindGroupLayout,
-    transmittance: wgpu::ComputePipeline,
-    multiscattering: wgpu::ComputePipeline,
-    sky_view: wgpu::ComputePipeline,
-    aerial_view: wgpu::ComputePipeline,
-    environment: wgpu::ComputePipeline,
-    downsample: wgpu::ComputePipeline,
-    radiance: wgpu::ComputePipeline,
-    irradiance: wgpu::ComputePipeline,
-    /// Over a multisampled main pass and over a single-sampled one (#356), each built by the
-    /// first viewport or warm-up that needs it ([`SkyPipelines::render`]).
-    renders: [std::sync::OnceLock<wgpu::RenderPipeline>; 2],
-    /// The aerial perspective over a water reflection's layer (#272), built by the first
-    /// ([`SkyPipelines::reflection_haze`]).
-    reflection_haze: std::sync::OnceLock<wgpu::RenderPipeline>,
+    /// The LUTs' and the environment light's passes, by [`TRANSMITTANCE`] to [`IRRADIANCE`].
+    passes: LazyCompute,
+    draws: Lazy<SkyDraws>,
     /// Bevy `AtmosphereSampler`: bilinear, nearest mip, clamped. The main pass samples the
     /// transmittance LUT with it too.
     pub lut_sampler: wgpu::Sampler,
@@ -488,10 +506,17 @@ pub(crate) struct SkyPipelines {
     filter_sampler: wgpu::Sampler,
     /// `Rgba32Float` density and scattering LUTs; `None` without `FLOAT32_FILTERABLE`.
     medium: Option<(wgpu::TextureView, wgpu::TextureView)>,
-    device: wgpu::Device,
-    /// The renderer's pipeline cache (#391), for the pipelines built later.
-    cache: Option<wgpu::PipelineCache>,
 }
+
+/// The passes in [`SkyPipelines::passes`].
+const TRANSMITTANCE: usize = 0;
+const MULTISCATTERING: usize = 1;
+const SKY_VIEW: usize = 2;
+const AERIAL_VIEW: usize = 3;
+const ENVIRONMENT: usize = 4;
+const DOWNSAMPLE: usize = 5;
+const RADIANCE: usize = 6;
+const IRRADIANCE: usize = 7;
 
 impl SkyPipelines {
     /// The atmosphere LUTs' sampler: linear, clamped, nearest between mips.
@@ -622,88 +647,64 @@ impl SkyPipelines {
             ],
         );
 
-        let pass = |name: &str, source: &str| module(device, name, format!("{COMMON}\n{source}"));
-        let transmittance = compute(
-            device,
-            cache,
-            "transmittance lut",
-            &transmittance_layout,
-            &pass(
-                "transmittance lut",
-                include_str!("shaders/sky/transmittance.wgsl"),
-            ),
-            "main",
-        );
-        let multiscattering = compute(
-            device,
-            cache,
-            "multiscattering lut",
-            &multiscattering_layout,
-            &pass(
-                "multiscattering lut",
-                include_str!("shaders/sky/multiscattering.wgsl"),
-            ),
-            "main",
-        );
-        let sky_view = compute(
-            device,
-            cache,
-            "sky view lut",
-            &sky_view_layout,
-            &pass("sky view lut", include_str!("shaders/sky/sky_view.wgsl")),
-            "main",
-        );
-        let aerial_view = compute(
-            device,
-            cache,
-            "aerial view lut",
-            &aerial_view_layout,
-            &pass(
-                "aerial view lut",
-                include_str!("shaders/sky/aerial_view.wgsl"),
-            ),
-            "main",
-        );
-        let environment = compute(
-            device,
-            cache,
-            "sky environment",
-            &environment_layout,
-            &pass(
-                "sky environment",
-                include_str!("shaders/sky/environment.wgsl"),
-            ),
-            "main",
-        );
+        let pass = |label, layout, source: &str| {
+            let module = module(device, label, format!("{COMMON}\n{source}"));
+            ComputePass::new(device, label, &module, "main", &[Some(layout)])
+        };
         let filter = module(
             device,
             "environment filter",
             include_str!("shaders/sky/environment_filter.wgsl").into(),
         );
-        let downsample = compute(
+        let filter =
+            |label, entry| ComputePass::new(device, label, &filter, entry, &[Some(&filter_layout)]);
+        // In the order of their indices.
+        let passes = LazyCompute::new(
             device,
             cache,
-            "environment downsample",
-            &filter_layout,
-            &filter,
-            "downsample",
+            vec![
+                pass(
+                    "transmittance lut",
+                    &transmittance_layout,
+                    include_str!("shaders/sky/transmittance.wgsl"),
+                ),
+                pass(
+                    "multiscattering lut",
+                    &multiscattering_layout,
+                    include_str!("shaders/sky/multiscattering.wgsl"),
+                ),
+                pass(
+                    "sky view lut",
+                    &sky_view_layout,
+                    include_str!("shaders/sky/sky_view.wgsl"),
+                ),
+                pass(
+                    "aerial view lut",
+                    &aerial_view_layout,
+                    include_str!("shaders/sky/aerial_view.wgsl"),
+                ),
+                pass(
+                    "sky environment",
+                    &environment_layout,
+                    include_str!("shaders/sky/environment.wgsl"),
+                ),
+                filter("environment downsample", "downsample"),
+                filter("environment radiance", "generate_radiance_map"),
+                filter("environment irradiance", "generate_irradiance_map"),
+            ],
         );
-        let radiance = compute(
-            device,
-            cache,
-            "environment radiance",
-            &filter_layout,
-            &filter,
-            "generate_radiance_map",
-        );
-        let irradiance = compute(
-            device,
-            cache,
-            "environment irradiance",
-            &filter_layout,
-            &filter,
-            "generate_irradiance_map",
-        );
+        let draws = Lazy::of(SkyDraws {
+            device: device.clone(),
+            cache: cache.cloned(),
+            layouts: [&render_layout, &reflection_layout].map(|layout| {
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("render sky"),
+                    bind_group_layouts: &[Some(layout)],
+                    immediate_size: 0,
+                })
+            }),
+            modules: Default::default(),
+        });
 
         let lut_sampler = Self::lut_sampler(device);
         let medium_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -764,41 +765,52 @@ impl SkyPipelines {
             render_layout,
             reflection_layout,
             filter_layout,
-            transmittance,
-            multiscattering,
-            sky_view,
-            aerial_view,
-            environment,
-            downsample,
-            radiance,
-            irradiance,
-            renders: Default::default(),
-            reflection_haze: Default::default(),
+            passes,
+            draws,
             lut_sampler,
             medium_sampler,
             filter_sampler,
             medium,
-            device: device.clone(),
-            cache: cache.cloned(),
         }
     }
 
-    /// The sky's blend into a main pass of `samples` per pixel, compiled on first use.
-    pub(crate) fn render(&self, samples: u32) -> &wgpu::RenderPipeline {
-        let multisampled = samples > 1;
-        self.renders[usize::from(!multisampled)].get_or_init(|| {
-            render_pipeline(
-                &self.device,
-                self.cache.as_ref(),
-                "render sky",
-                self.depth_layout(samples),
-                multisampled,
-                true,
-            )
-        })
+    /// Whether the passes the scene's light comes from are compiled: the LUTs' and the environment
+    /// light's. While the ones a warm-up started in the background are not, nothing the sky lights
+    /// is drawn, for it would be black; those none started compile now, so a sky turned on in
+    /// play never blanks the scene.
+    pub(crate) fn lights(&self, asynchronous: bool) -> bool {
+        self.passes.all_ready_or_compiled(asynchronous)
     }
 
-    /// The layout [`Self::render`] reads the main pass's depth with: over a single-sampled one,
+    /// Its families of pipelines, for a warm-up and its counters.
+    pub(crate) fn families(&self) -> [&dyn Compiles; 2] {
+        [&self.passes, &self.draws]
+    }
+
+    /// What a warm-up compiles for a main pass of `samples` per pixel, with the `haze` over water
+    /// reflections: the light's passes before the draws.
+    pub(crate) fn variants(
+        &self,
+        samples: u32,
+        haze: bool,
+    ) -> impl Iterator<Item = (&dyn Compiles, usize)> {
+        let passes = (0..self.passes.len()).map(|i| (&self.passes as &dyn Compiles, i));
+        let draws = [
+            Some(Self::draw_index(samples)),
+            haze.then_some(REFLECTION_HAZE),
+        ];
+        passes.chain((draws.into_iter().flatten()).map(|i| (&self.draws as &dyn Compiles, i)))
+    }
+
+    fn draw_index(samples: u32) -> usize {
+        if samples > 1 {
+            SKY_MULTISAMPLED
+        } else {
+            SKY_SINGLE
+        }
+    }
+
+    /// The layout the sky's draw reads the main pass's depth with: over a single-sampled one,
     /// the reflections'.
     fn depth_layout(&self, samples: u32) -> &wgpu::BindGroupLayout {
         if samples > 1 {
@@ -806,20 +818,6 @@ impl SkyPipelines {
         } else {
             &self.reflection_layout
         }
-    }
-
-    /// The aerial perspective's blend into a water reflection's layer, compiled on first use.
-    pub(crate) fn reflection_haze(&self) -> &wgpu::RenderPipeline {
-        self.reflection_haze.get_or_init(|| {
-            render_pipeline(
-                &self.device,
-                self.cache.as_ref(),
-                "water reflection haze",
-                &self.reflection_layout,
-                false,
-                false,
-            )
-        })
     }
 }
 
@@ -1334,7 +1332,6 @@ impl SkyTargets {
         queue.write_buffer(&self.uniforms, 0, &bytes);
 
         if self.render_group.is_none() {
-            p.render(samples);
             let layout = p.depth_layout(samples);
             self.render_group = Some(self.sky_group(device, p, "render sky", layout, depth_view));
         }
@@ -1425,19 +1422,19 @@ impl SkyTargets {
         let serial = self.albedo_serial;
         let standing = self.static_luts.load(std::sync::atomic::Ordering::Acquire) == serial;
         if !standing {
-            pass.set_pipeline(&p.transmittance);
+            pass.set_pipeline(p.passes.get(TRANSMITTANCE));
             pass.set_bind_group(0, &self.transmittance_group, &[]);
             let (x, y) = groups_2d(TRANSMITTANCE_SIZE);
             pass.dispatch_workgroups(x, y, 1);
-            pass.set_pipeline(&p.multiscattering);
+            pass.set_pipeline(p.passes.get(MULTISCATTERING));
             pass.set_bind_group(0, &self.multiscattering_group, &[]);
             pass.dispatch_workgroups(MULTISCATTERING_SIZE.x, MULTISCATTERING_SIZE.y, 1);
         }
-        pass.set_pipeline(&p.sky_view);
+        pass.set_pipeline(p.passes.get(SKY_VIEW));
         pass.set_bind_group(0, &self.sky_view_group, &[]);
         let (x, y) = groups_2d(SKY_VIEW_SIZE);
         pass.dispatch_workgroups(x, y, 1);
-        pass.set_pipeline(&p.aerial_view);
+        pass.set_pipeline(p.passes.get(AERIAL_VIEW));
         pass.set_bind_group(0, &self.aerial_view_group, &[]);
         let (x, y) = groups_2d(UVec2::new(AERIAL_VIEW_SIZE[0], AERIAL_VIEW_SIZE[1]));
         pass.dispatch_workgroups(x, y, 1);
@@ -1457,15 +1454,15 @@ impl SkyTargets {
             label: Some("sky environment"),
             timestamp_writes: stamps.compute(),
         });
-        pass.set_pipeline(&p.environment);
+        pass.set_pipeline(p.passes.get(ENVIRONMENT));
         pass.set_bind_group(0, &self.environment_group, &[]);
         pass.dispatch_workgroups(ENVIRONMENT_SIZE / 8, ENVIRONMENT_SIZE / 8, 6);
         for d in &self.filter {
-            pass.set_pipeline(match d.kind {
-                Filter::Downsample => &p.downsample,
-                Filter::Radiance => &p.radiance,
-                Filter::Irradiance => &p.irradiance,
-            });
+            pass.set_pipeline(p.passes.get(match d.kind {
+                Filter::Downsample => DOWNSAMPLE,
+                Filter::Radiance => RADIANCE,
+                Filter::Irradiance => IRRADIANCE,
+            }));
             pass.set_bind_group(0, &d.group, &[]);
             pass.dispatch_workgroups(d.workgroups, d.workgroups, 6);
         }
@@ -1477,21 +1474,33 @@ impl SkyTargets {
         pass: &mut TrackedPass<'_, 'r, '_>,
         p: &'r SkyPipelines,
         group: &'r wgpu::BindGroup,
+        asynchronous: bool,
     ) {
-        pass.pipeline(p.reflection_haze());
+        let Some(pipeline) = p.draws.ready(REFLECTION_HAZE, asynchronous) else {
+            return pass.left_out();
+        };
+        pass.pipeline(pipeline);
         pass.bind_group(0, Some(group), &[]);
         pass.draw(0..3, 0..1);
     }
 
-    /// Blends the sky and aerial perspective into the HDR frame; `pass` targets the main pass's
+    /// Blends the sky and aerial perspective into the HDR frame, left out while its pipeline
+    /// compiles in the background; `pass` targets the main pass's
     /// colour, of `samples` per pixel, with the depth written by the opaque draws.
     pub(crate) fn draw<'r>(
         &'r self,
         pass: &mut TrackedPass<'_, 'r, '_>,
         p: &'r SkyPipelines,
         samples: u32,
+        asynchronous: bool,
     ) {
-        pass.pipeline(p.render(samples));
+        let Some(pipeline) = p
+            .draws
+            .ready(SkyPipelines::draw_index(samples), asynchronous)
+        else {
+            return pass.left_out();
+        };
+        pass.pipeline(pipeline);
         pass.bind_group(0, self.render_group.as_ref(), &[]);
         pass.draw(0..3, 0..1);
     }

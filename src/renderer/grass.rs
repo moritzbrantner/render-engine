@@ -10,6 +10,7 @@
 
 use super::{
     DEPTH_FORMAT, Growable, HDR_FORMAT, MainTargets, Renderer, Stamps, TrackedPass, Viewport,
+    compute_passes::{ComputePass, LazyCompute},
     msaa::PerTargets,
     pipelines::main_source,
     trample::{TrampleFrame, TramplePipelines, trample_source},
@@ -170,8 +171,9 @@ pub(super) struct GrassPipelines {
     /// The blades' order (#413, `grass_order.wgsl`): the lists as placed, their runs, and the
     /// lists drawn.
     order_layout: wgpu::BindGroupLayout,
-    /// The placement, its resolve and the blades' order.
-    compute: OnceLock<GrassCompute>,
+    /// The placement, its resolve and the blades' order, by [`PLACE`] to [`ORDER`]: compiled in
+    /// the background too, the blades left out until all are ready.
+    compute: OnceLock<LazyCompute>,
     draw_layout: wgpu::BindGroupLayout,
     /// The draws' groups: the frame, the lighting and `draw_layout`.
     draw_pipeline_layout: wgpu::PipelineLayout,
@@ -190,17 +192,15 @@ pub(super) struct GrassPipelines {
     trample: TramplePipelines,
 }
 
-/// The placement's compute pipelines, and the trample map's stamp (#590).
-struct GrassCompute {
-    place: wgpu::ComputePipeline,
-    resolve: wgpu::ComputePipeline,
-    /// The blades' order (#413): the runs' offsets per block of workgroups, the blocks', and the
-    /// runs copied into the drawn lists.
-    order_blocks: wgpu::ComputePipeline,
-    order_top: wgpu::ComputePipeline,
-    order: wgpu::ComputePipeline,
-    stamp: wgpu::ComputePipeline,
-}
+/// The placement in [`GrassPipelines::compute`].
+const PLACE: usize = 0;
+/// The thinning's share and the re-place's arguments (#365).
+const RESOLVE: usize = 1;
+/// The blades' order (#413): the runs' offsets per block of workgroups, the blocks' offsets, and
+/// the runs copied into the drawn lists.
+const ORDER_BLOCKS: usize = 2;
+const ORDER_TOP: usize = 3;
+const ORDER: usize = 4;
 
 /// The near blades' draw in a [`Family::Grass`].
 const NEAR: usize = 0;
@@ -332,7 +332,7 @@ impl GrassPipelines {
                 entry(4, read, wgpu::ShaderStages::VERTEX),
             ],
         });
-        let trample = TramplePipelines::new(device);
+        let trample = TramplePipelines::new(device, renderer.pipeline_cache());
         let draw_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("grass"),
             bind_group_layouts: &[
@@ -359,72 +359,47 @@ impl GrassPipelines {
         }
     }
 
-    /// The placement, its resolve and the blades' order, compiled now if this is their first use.
-    fn compute(&self, renderer: &Renderer) -> &GrassCompute {
+    /// The placement, its resolve and the blades' order, by [`PLACE`] to [`ORDER`].
+    fn compute(&self, renderer: &Renderer) -> &LazyCompute {
         self.compute.get_or_init(|| {
-            let (device, cache) = (&renderer.device, renderer.pipeline_cache());
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("grass place"),
-                source: wgpu::ShaderSource::Wgsl(place_source().into()),
-            });
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("grass place"),
-                bind_group_layouts: &[Some(&self.place_layout)],
-                immediate_size: 0,
-            });
-            let place = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("grass place"),
-                layout: Some(&layout),
-                module: &module,
-                entry_point: Some("place"),
-                compilation_options: Default::default(),
-                cache,
-            });
-            let resolve = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("grass resolve"),
-                layout: Some(
-                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("grass resolve"),
-                        bind_group_layouts: &[
-                            Some(&self.resolve_frame_layout),
-                            Some(&self.resolve_layout),
-                        ],
-                        immediate_size: 0,
-                    }),
-                ),
-                module: &module,
-                entry_point: Some("resolve"),
-                compilation_options: Default::default(),
-                cache,
-            });
-            let order_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("grass order"),
-                source: wgpu::ShaderSource::Wgsl(order_source().into()),
-            });
-            let order_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("grass order"),
-                bind_group_layouts: &[Some(&self.order_layout)],
-                immediate_size: 0,
-            });
-            let order = |entry_point| {
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(entry_point),
-                    layout: Some(&order_layout),
-                    module: &order_module,
-                    entry_point: Some(entry_point),
-                    compilation_options: Default::default(),
-                    cache,
+            let device = &renderer.device;
+            let module = |label, source: String| {
+                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
                 })
             };
-            let stamp = self.trample.stamp(device, cache);
-            GrassCompute {
-                place,
-                resolve,
-                order_blocks: order("order_blocks"),
-                order_top: order("order_top"),
-                order: order("order"),
-                stamp,
-            }
+            let place = module("grass place", place_source());
+            let order = module("grass order", order_source());
+            let pass = |label, module, entry, groups: &[Option<&wgpu::BindGroupLayout>]| {
+                ComputePass::new(device, label, module, entry, groups)
+            };
+            LazyCompute::new(
+                device,
+                renderer.pipeline_cache(),
+                vec![
+                    pass("grass place", &place, "place", &[Some(&self.place_layout)]),
+                    pass(
+                        "grass resolve",
+                        &place,
+                        "resolve",
+                        &[Some(&self.resolve_frame_layout), Some(&self.resolve_layout)],
+                    ),
+                    pass(
+                        "order_blocks",
+                        &order,
+                        "order_blocks",
+                        &[Some(&self.order_layout)],
+                    ),
+                    pass(
+                        "order_top",
+                        &order,
+                        "order_top",
+                        &[Some(&self.order_layout)],
+                    ),
+                    pass("order", &order, "order", &[Some(&self.order_layout)]),
+                ],
+            )
         })
     }
 
@@ -721,7 +696,9 @@ impl GrassFrame {
         encoder: &mut wgpu::CommandEncoder,
         renderer: &Renderer,
         stamps: &Stamps,
+        work: &mut super::EncodeWork,
     ) {
+        let asynchronous = renderer.async_pipelines();
         let scatter = self.scatter.as_ref().filter(|s| s.active());
         if self.active() {
             // Reset here, not in `prepare`: a prepared frame may be encoded more than once.
@@ -744,37 +721,48 @@ impl GrassFrame {
             timestamp_writes: stamps.compute(),
         });
         if self.active() {
-            let p = renderer.grass_pipelines().compute(renderer);
+            let pipelines = renderer.grass_pipelines();
             // The trample map (#590), before the blades that read it are drawn.
             if let Some(t) = &self.trample {
-                t.encode(&mut pass, &p.stamp);
+                work.compiling += u32::from(!t.encode(&mut pass, &pipelines.trample, asynchronous));
             }
-            pass.set_pipeline(&p.place);
-            pass.set_bind_group(0, self.place_group.as_ref(), &[]);
-            pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
-            // Over the capacity (#365): the cut that fits, and the lists that ran out of room
-            // placed again at it (no workgroups otherwise).
-            pass.set_pipeline(&p.resolve);
-            pass.set_bind_group(0, self.resolve_frame_group.as_ref(), &[]);
-            pass.set_bind_group(1, self.resolve_group.as_ref(), &[]);
-            pass.dispatch_workgroups(1, 1, 1);
-            pass.set_pipeline(&p.place);
-            pass.set_bind_group(0, self.place_group.as_ref(), &[]);
-            pass.dispatch_workgroups_indirect(&self.replace_groups, 0);
-            // The blades' order (#413): the workgroups' runs laid out in their order.
-            pass.set_pipeline(&p.order_blocks);
-            pass.set_bind_group(0, self.order_group.as_ref(), &[]);
-            pass.dispatch_workgroups(self.group_count.div_ceil(ORDER_BLOCK), 1, 1);
-            pass.set_pipeline(&p.order_top);
-            pass.dispatch_workgroups(1, 1, 1);
-            pass.set_pipeline(&p.order);
-            let slots = (self.near_capacity + self.far_capacity).div_ceil(ORDER_BLOCK);
-            pass.dispatch_workgroups(slots.min(65_535), slots.div_ceil(65_535), 1);
+            let p = pipelines.compute(renderer);
+            // Left out while they compile in the background: the draws were reset to no blades.
+            if p.all_ready(asynchronous) {
+                self.encode_blades(&mut pass, p);
+            } else {
+                work.compiling += 1;
+            }
         }
         // The scatter (#368): its plants into their lists, thinned over its capacity.
         if let Some(s) = scatter {
-            s.encode_place(&mut pass, renderer);
+            work.compiling += u32::from(!s.encode_place(&mut pass, renderer));
         }
+    }
+
+    /// The placement's dispatches and the blades' order.
+    fn encode_blades(&self, pass: &mut wgpu::ComputePass<'_>, p: &LazyCompute) {
+        pass.set_pipeline(p.get(PLACE));
+        pass.set_bind_group(0, self.place_group.as_ref(), &[]);
+        pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
+        // Over the capacity (#365): the cut that fits, and the lists that ran out of room
+        // placed again at it (no workgroups otherwise).
+        pass.set_pipeline(p.get(RESOLVE));
+        pass.set_bind_group(0, self.resolve_frame_group.as_ref(), &[]);
+        pass.set_bind_group(1, self.resolve_group.as_ref(), &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(p.get(PLACE));
+        pass.set_bind_group(0, self.place_group.as_ref(), &[]);
+        pass.dispatch_workgroups_indirect(&self.replace_groups, 0);
+        // The blades' order (#413): the workgroups' runs laid out in their order.
+        pass.set_pipeline(p.get(ORDER_BLOCKS));
+        pass.set_bind_group(0, self.order_group.as_ref(), &[]);
+        pass.dispatch_workgroups(self.group_count.div_ceil(ORDER_BLOCK), 1, 1);
+        pass.set_pipeline(p.get(ORDER_TOP));
+        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(p.get(ORDER));
+        let slots = (self.near_capacity + self.far_capacity).div_ceil(ORDER_BLOCK);
+        pass.dispatch_workgroups(slots.min(65_535), slots.div_ceil(65_535), 1);
     }
 
     /// Whether the grass's compute pass runs: blades or scattered plants to place.
@@ -1284,26 +1272,22 @@ impl Renderer {
 }
 
 impl Renderer {
-    /// Compiles the grass's placement if it is not yet (`Warmup::grass`; its blade draws compile
-    /// with the main pass's variants, `Renderer::grass_draws`, #371), and the scatter's
-    /// placement (#368; its draws are its materials' lit pipelines); how many it compiled.
-    pub(super) fn warm_up_grass(&self, scatter: bool) -> usize {
+    /// The grass's compute passes `Warmup::grass` names: the placement, its order and the trample
+    /// map's stamp (its blade draws compile with the main pass's variants,
+    /// `Renderer::grass_draws`, #371), and with `scatter` the scatter's placement (#368; its draws
+    /// are its materials' lit pipelines).
+    pub(super) fn grass_passes(&self, scatter: bool) -> Vec<&LazyCompute> {
         let p = self.grass_pipelines();
-        let fresh = p.compute.get().is_none();
-        p.compute(self);
-        let scattered = scatter && self.warm_up_scatter();
-        3 * usize::from(fresh) + 2 * usize::from(scattered)
+        let mut passes = vec![p.compute(self), p.trample.stamp()];
+        passes.extend(scatter.then(|| self.scatter_passes()));
+        passes
     }
 
-    /// How many grass compute pipelines are compiled: the placement and its resolve (#365), the
-    /// trample map's stamp (#590), and the scatter's (#368). The draws count with the lazily
-    /// compiled families.
-    pub(super) fn grass_compiled(&self) -> usize {
-        3 * usize::from(
-            self.grass_pipelines
-                .get()
-                .is_some_and(|p| p.compute.get().is_some()),
-        ) + self.scatter_compiled()
+    /// Those created so far.
+    pub(super) fn grass_passes_built(&self) -> impl Iterator<Item = &LazyCompute> {
+        (self.grass_pipelines.get().into_iter())
+            .flat_map(|p| p.compute.get().into_iter().chain([p.trample.stamp()]))
+            .chain(self.scatter_passes_built())
     }
 }
 

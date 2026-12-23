@@ -494,7 +494,7 @@ fn a_warm_up_compiles_the_declared_materials_first() {
             DrawPass::Shadow => &renderer.shadow_pipelines,
             _ => unreachable!("neither occlusion nor reflections"),
         };
-        (order.iter()).position(|(s, i)| std::ptr::eq(*s, set) && *i == index)
+        (order.iter()).position(|(s, i)| std::ptr::addr_eq(*s, set) && *i == index)
     };
     let own: HashSet<_> = (warmup.pipelines_of(warmup.likely_variants(), false, false))
         .into_iter()

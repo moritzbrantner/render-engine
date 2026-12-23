@@ -10,6 +10,7 @@
 
 use super::{
     Renderer, Viewport,
+    compute_passes::{ComputePass, LazyCompute},
     pipelines::face_variant,
     viewport::{Draw, Phase},
 };
@@ -52,7 +53,8 @@ pub struct ScatterRow {
     pub fade_bits: u16,
 }
 
-/// The scatter's compute pipelines, compiled by the first frame that scatters.
+/// The scatter's layouts and compute passes, created by the first frame that scatters or a
+/// warm-up.
 pub(super) struct ScatterPipelines {
     /// The grass's frame, species, tiles and jobs.
     frame_layout: wgpu::BindGroupLayout,
@@ -60,9 +62,13 @@ pub(super) struct ScatterPipelines {
     layout: wgpu::BindGroupLayout,
     /// The re-place's indirect dispatch, written by `scatter_resolve` alone.
     replace_layout: wgpu::BindGroupLayout,
-    place: wgpu::ComputePipeline,
-    resolve: wgpu::ComputePipeline,
+    /// The placement ([`PLACE`]) and its resolve ([`RESOLVE`]): compiled in the background too,
+    /// the plants left out until both are ready.
+    passes: LazyCompute,
 }
+
+const PLACE: usize = 0;
+const RESOLVE: usize = 1;
 
 fn scatter_source() -> String {
     [
@@ -118,33 +124,26 @@ impl ScatterPipelines {
             label: Some("grass scatter"),
             source: wgpu::ShaderSource::Wgsl(scatter_source().into()),
         });
-        let pipeline = |entry: &str, groups: &[Option<&wgpu::BindGroupLayout>]| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(
-                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some(entry),
-                        bind_group_layouts: groups,
-                        immediate_size: 0,
-                    }),
+        let (frame, lists, replace) = (Some(&frame_layout), Some(&layout), Some(&replace_layout));
+        let passes = LazyCompute::new(
+            device,
+            cache,
+            vec![
+                ComputePass::new(device, "scatter", &module, "scatter", &[frame, lists]),
+                ComputePass::new(
+                    device,
+                    "scatter_resolve",
+                    &module,
+                    "scatter_resolve",
+                    &[frame, lists, replace],
                 ),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache,
-            })
-        };
-        let place = pipeline("scatter", &[Some(&frame_layout), Some(&layout)]);
-        let resolve = pipeline(
-            "scatter_resolve",
-            &[Some(&frame_layout), Some(&layout), Some(&replace_layout)],
+            ],
         );
         Self {
             frame_layout,
             layout,
             replace_layout,
-            place,
-            resolve,
+            passes,
         }
     }
 }
@@ -155,16 +154,14 @@ impl Renderer {
             .get_or_init(|| ScatterPipelines::new(&self.device, self.pipeline_cache()))
     }
 
-    /// Compiles the scatter's placement and resolve if they are not yet; whether it did.
-    pub(super) fn warm_up_scatter(&self) -> bool {
-        let fresh = self.scatter_pipelines.get().is_none();
-        self.scatter_pipelines();
-        fresh
+    /// The scatter's placement and resolve, for a warm-up.
+    pub(super) fn scatter_passes(&self) -> &LazyCompute {
+        &self.scatter_pipelines().passes
     }
 
-    /// How many of the scatter's compute pipelines are compiled.
-    pub(super) fn scatter_compiled(&self) -> usize {
-        2 * usize::from(self.scatter_pipelines.get().is_some())
+    /// Them, if they were created.
+    pub(super) fn scatter_passes_built(&self) -> Option<&LazyCompute> {
+        self.scatter_pipelines.get().map(|p| &p.passes)
     }
 }
 
@@ -338,19 +335,29 @@ impl ScatterFrame {
         encoder.clear_buffer(&self.state, 32, Some(768 * 4));
     }
 
-    /// The placement, its resolve and the re-place, in the grass's compute pass.
-    pub(super) fn encode_place(&self, pass: &mut wgpu::ComputePass<'_>, renderer: &Renderer) {
-        let p = renderer.scatter_pipelines();
+    /// The placement, its resolve and the re-place, in the grass's compute pass; whether they
+    /// were ready. Left out while they compile in the background: the lists were reset to no
+    /// plants.
+    pub(super) fn encode_place(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        renderer: &Renderer,
+    ) -> bool {
+        let p = renderer.scatter_passes();
+        if !p.all_ready(renderer.async_pipelines()) {
+            return false;
+        }
         let groups = self.place_groups.as_ref().expect("prepared");
-        pass.set_pipeline(&p.place);
+        pass.set_pipeline(p.get(PLACE));
         pass.set_bind_group(0, &groups[0], &[]);
         pass.set_bind_group(1, &groups[1], &[]);
         pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
-        pass.set_pipeline(&p.resolve);
+        pass.set_pipeline(p.get(RESOLVE));
         pass.set_bind_group(2, &groups[2], &[]);
         pass.dispatch_workgroups(1, 1, 1);
-        pass.set_pipeline(&p.place);
+        pass.set_pipeline(p.get(PLACE));
         pass.dispatch_workgroups_indirect(&self.replace, 0);
+        true
     }
 }
 

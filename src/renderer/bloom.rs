@@ -12,7 +12,9 @@
 //! Rg11b10Ufloat like Bevy's where the device has `RG11B10UFLOAT_RENDERABLE` (4 bytes a pixel),
 //! else Rgba16Float (8 bytes): [`bloom_format`].
 
-use super::{HDR_FORMAT, Renderer, Viewport, bindings::TrackedPass, encode::Stamps};
+use super::{
+    Compiles, HDR_FORMAT, Lazy, Renderer, Variants, Viewport, bindings::TrackedPass, encode::Stamps,
+};
 
 /// How the upsampled glow is combined with the level above it and finally with the frame
 /// (Bevy's `BloomCompositeMode`).
@@ -156,17 +158,117 @@ pub fn bloom_format(features: wgpu::Features) -> wgpu::TextureFormat {
     }
 }
 
-/// The bloom pipelines, compiled by the first viewport that turns bloom on.
+/// The bloom's layouts, created by the first viewport that turns bloom on, and its pipelines, each
+/// compiled on its first draw, in a warm-up or in the background.
 pub(super) struct BloomPipelines {
     /// The chain's format on this device ([`bloom_format`]).
     format: wgpu::TextureFormat,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    /// The first downsample without and with the threshold.
-    downsample_first: [wgpu::RenderPipeline; 2],
-    downsample: wgpu::RenderPipeline,
-    /// The upsample per [`BloomComposite`], into a level and then into the HDR frame.
-    upsample: [[wgpu::RenderPipeline; 2]; 2],
+    draws: Lazy<BloomDraws>,
+}
+
+/// The bloom's draws: the first downsample ([`DOWNSAMPLE_FIRST`], and the next with the
+/// threshold), the others ([`DOWNSAMPLE`]), and the upsamples ([`upsample_index`]).
+struct BloomDraws {
+    device: wgpu::Device,
+    cache: Option<wgpu::PipelineCache>,
+    shader: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    /// The chain's.
+    format: wgpu::TextureFormat,
+}
+
+const DOWNSAMPLE_FIRST: usize = 0;
+const DOWNSAMPLE: usize = 2;
+const UPSAMPLE: usize = 3;
+
+/// The upsample under `composite`, into a level or `into_frame`.
+fn upsample_index(composite: BloomComposite, into_frame: bool) -> usize {
+    let composite = match composite {
+        BloomComposite::EnergyConserving => 0,
+        BloomComposite::Additive => 1,
+    };
+    UPSAMPLE + 2 * usize::from(into_frame) + composite
+}
+
+impl Variants for BloomDraws {
+    type Pipeline = wgpu::RenderPipeline;
+
+    #[cfg(target_arch = "wasm32")]
+    fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    fn len(&self) -> usize {
+        UPSAMPLE + 4
+    }
+
+    fn create(&self, index: usize) -> wgpu::RenderPipeline {
+        // Bevy's upsampling blend: the constant weighs the glow; alpha keeps the target's.
+        let upsample_blend = |dst_factor| wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Constant,
+                dst_factor,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let (label, entry, blend, format) = match index {
+            0 | 1 => (
+                "bloom downsample first",
+                "downsample_first",
+                None,
+                self.format,
+            ),
+            DOWNSAMPLE => ("bloom downsample", "downsample", None, self.format),
+            _ => {
+                let index = index - UPSAMPLE;
+                let factors = [wgpu::BlendFactor::OneMinusConstant, wgpu::BlendFactor::One];
+                (
+                    "bloom upsample",
+                    "upsample",
+                    Some(upsample_blend(factors[index % 2])),
+                    [self.format, HDR_FORMAT][index / 2],
+                )
+            }
+        };
+        let threshold = index == DOWNSAMPLE_FIRST + 1;
+        let constants = [("USE_THRESHOLD", f64::from(u8::from(threshold)))];
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&self.layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shader,
+                    entry_point: Some("fullscreen_vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &constants,
+                        ..Default::default()
+                    },
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: self.cache.as_ref(),
+            })
+    }
 }
 
 impl BloomPipelines {
@@ -235,52 +337,6 @@ impl BloomPipelines {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |label, entry, threshold: bool, blend, target| {
-            let constants = [("USE_THRESHOLD", f64::from(u8::from(threshold)))];
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("fullscreen_vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &constants,
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache,
-            })
-        };
-        // Bevy's upsampling blend: the constant weighs the glow; alpha keeps the target's.
-        let upsample_blend = |dst_factor| -> Option<wgpu::BlendState> {
-            Some(wgpu::BlendState {
-                color: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::Constant,
-                    dst_factor,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                alpha: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::Zero,
-                    dst_factor: wgpu::BlendFactor::One,
-                    operation: wgpu::BlendOperation::Add,
-                },
-            })
-        };
         Self {
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("bloom"),
@@ -290,26 +346,12 @@ impl BloomPipelines {
                 address_mode_v: wgpu::AddressMode::ClampToEdge,
                 ..Default::default()
             }),
-            downsample_first: [false, true].map(|threshold| {
-                pipeline(
-                    "bloom downsample first",
-                    "downsample_first",
-                    threshold,
-                    None,
-                    format,
-                )
-            }),
-            downsample: pipeline("bloom downsample", "downsample", false, None, format),
-            upsample: [format, HDR_FORMAT].map(|target| {
-                [wgpu::BlendFactor::OneMinusConstant, wgpu::BlendFactor::One].map(|dst| {
-                    pipeline(
-                        "bloom upsample",
-                        "upsample",
-                        false,
-                        upsample_blend(dst),
-                        target,
-                    )
-                })
+            draws: Lazy::of(BloomDraws {
+                device: device.clone(),
+                cache: cache.cloned(),
+                shader,
+                layout: pipeline_layout,
+                format,
             }),
             format,
             layout,
@@ -321,6 +363,11 @@ impl Renderer {
     fn bloom_pipelines(&self) -> &BloomPipelines {
         self.bloom_pipelines
             .get_or_init(|| BloomPipelines::new(&self.device, self.pipeline_cache()))
+    }
+
+    /// The bloom's family of pipelines, if a viewport has turned bloom on.
+    pub(super) fn bloom_draws(&self) -> Option<&dyn Compiles> {
+        self.bloom_pipelines.get().map(|p| &p.draws as _)
     }
 }
 
@@ -433,8 +480,21 @@ impl BloomChain {
             .sum()
     }
 
+    /// The pipelines its passes draw with, by their index in [`Renderer::bloom_draws`]: the first
+    /// downsample, the others, the upsamples into a level and into the frame.
+    pub(super) fn variants(&self) -> [usize; 4] {
+        let composite = self.settings.composite;
+        [
+            DOWNSAMPLE_FIRST + usize::from(self.settings.threshold > 0.0),
+            DOWNSAMPLE,
+            upsample_index(composite, false),
+            upsample_index(composite, true),
+        ]
+    }
+
     /// Records the downsamples and upsamples, ending in `hdr_view`: two timed spans,
-    /// `bloom downsample` and `bloom upsample`, each over its passes.
+    /// `bloom downsample` and `bloom upsample`, each over its passes. While a pipeline compiles in
+    /// the background the frame goes without its glow.
     pub(super) fn encode<'a>(
         &'a self,
         encoder: &mut wgpu::CommandEncoder,
@@ -443,12 +503,18 @@ impl BloomChain {
         stamps: &Stamps<'a>,
         work: &mut super::EncodeWork,
     ) {
-        let pipelines = renderer.bloom_pipelines();
-        let n = self.mips.len();
-        let composite = match self.settings.composite {
-            BloomComposite::EnergyConserving => 0,
-            BloomComposite::Additive => 1,
+        let draws = &renderer.bloom_pipelines().draws;
+        let asynchronous = renderer.async_pipelines();
+        // Each one asked for, so that all start.
+        let [first, downsample, upsample, composite] =
+            self.variants().map(|i| draws.ready(i, asynchronous));
+        let (Some(first), Some(downsample), Some(upsample), Some(composite)) =
+            (first, downsample, upsample, composite)
+        else {
+            work.compiling += 1;
+            return;
         };
+        let n = self.mips.len();
 
         // Downsamples: the frame into level 0, then level i − 1 into level i.
         let span = stamps.pair();
@@ -462,11 +528,10 @@ impl BloomChain {
             );
             let mut pass = TrackedPass::new(pass, work);
             if mip == 0 {
-                let threshold = self.settings.threshold > 0.0;
-                pass.pipeline(&pipelines.downsample_first[usize::from(threshold)]);
+                pass.pipeline(first);
                 pass.bind_group(0, Some(&self.first_group), &[]);
             } else {
-                pass.pipeline(&pipelines.downsample);
+                pass.pipeline(downsample);
                 pass.bind_group(0, Some(&self.mip_groups[mip - 1]), &[]);
             }
             pass.draw(0..3, 0..1);
@@ -488,7 +553,7 @@ impl BloomChain {
                 span_writes(span, mip + 1 == n, mip == 0),
             );
             let mut pass = TrackedPass::new(pass, work);
-            pass.pipeline(&pipelines.upsample[usize::from(mip == 0)][composite]);
+            pass.pipeline(if mip == 0 { composite } else { upsample });
             pass.bind_group(0, Some(&self.mip_groups[mip]), &[]);
             let c = f64::from(self.blend[mip]);
             pass.raw().set_blend_constant(wgpu::Color {

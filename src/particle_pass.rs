@@ -348,6 +348,8 @@ impl ParticlePipelines {
 }
 
 impl Variants for ParticleVariants {
+    type Pipeline = wgpu::RenderPipeline;
+
     #[cfg(target_arch = "wasm32")]
     fn device(&self) -> &wgpu::Device {
         &self.device

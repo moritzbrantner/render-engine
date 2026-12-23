@@ -47,10 +47,10 @@ function checkUpload(label, upload) {
 }
 
 // What a startup warm-up creates on the browser's GPU process, in order: every module and every
-// pipeline made synchronously holds up what comes after it.
-function creations(run) {
+// pipeline made synchronously holds up what comes after it. `run` may go on in the background.
+async function creations(run) {
   const proto = GPUDevice.prototype;
-  const names = ['createShaderModule', 'createRenderPipeline', 'createComputePipeline', 'createRenderPipelineAsync'];
+  const names = ['createShaderModule', 'createRenderPipeline', 'createComputePipeline', 'createRenderPipelineAsync', 'createComputePipelineAsync'];
   const originals = names.map(name => proto[name]);
   const made = [];
   names.forEach((name, i) => {
@@ -60,7 +60,7 @@ function creations(run) {
     };
   });
   try {
-    run();
+    await run();
   } finally {
     names.forEach((name, i) => { proto[name] = originals[i]; });
   }
@@ -79,6 +79,14 @@ export async function pipelineWork() {
     syncCalls++;
     return sync.apply(this, args);
   };
+  const asyncCompute = proto.createComputePipelineAsync;
+  // Not counted with the draws' compiles, only waited for.
+  let computes = [];
+  proto.createComputePipelineAsync = function (...args) {
+    const promise = asyncCompute.apply(this, args);
+    computes.push(promise);
+    return promise;
+  };
   let descriptors = [];
   proto.createRenderPipelineAsync = function (...args) {
     descriptors.push(args[0]);
@@ -92,10 +100,10 @@ export async function pipelineWork() {
   const drain = async () => {
     let count;
     do {
-      count = promises.length;
-      await Promise.allSettled(promises);
+      count = promises.length + computes.length;
+      await Promise.allSettled([...promises, ...computes]);
       await new Promise(resolve => setTimeout(resolve, 0));
-    } while (promises.length !== count);
+    } while (promises.length + computes.length !== count);
   };
   const require = (condition, message) => { if (!condition) throw Error(message); };
   const samples = [];
@@ -187,13 +195,20 @@ export async function pipelineWork() {
         // nothing is created for the particles, the scatter and the 4× MSAA the game lacks.
         fixture.reset(0);
         promises = [];
-        const made = creations(() => {
+        const made = await creations(async () => {
           fixture.reset(renderers);
           fixture.warm_startup();
+          await drain();
         });
-        await drain();
+        // Each pipeline compiled on the GPU process's own thread holds a first visit's page up by
+        // the whole compile, and what compiles in the background with it: 1.7 s of compute and
+        // 0.7 s of render pipelines before they went there too. The renderer's own are the two
+        // every frame ends with.
+        const blocking = made.filter(({ name, label }) => /^create(Render|Compute)Pipeline$/.test(name) && !['blit', 'overlay'].includes(label));
+        metrics.blocking_startup_compiles = blocking.length;
+        require(blocking.length === 0, blocking.map(({ label }) => label).join() + ' compiled on the browser\'s GPU process at startup');
         const spare = made.filter(({ label }) => ['init', 'prepare', 'update', 'scatter', 'grass scatter', 'shaders/particle_sim.wgsl'].includes(label));
-        const skies = made.filter(({ name, label }) => name === 'createRenderPipeline' && label === 'render sky');
+        const skies = made.filter(({ name, label }) => name === 'createRenderPipelineAsync' && label === 'render sky');
         const modules = made.filter(({ name, label }) => name === 'createShaderModule' && label === 'lit clustered');
         metrics.unused_startup_creations = spare.length + skies.length - renderers + modules.length - renderers;
         require(skies.length >= renderers && modules.length >= renderers, 'the fixture must warm a sky and a main pass');
@@ -226,6 +241,7 @@ export async function pipelineWork() {
   } finally {
     proto.createRenderPipeline = sync;
     proto.createRenderPipelineAsync = asyncCreate;
+    proto.createComputePipelineAsync = asyncCompute;
     fixture.free();
   }
 }

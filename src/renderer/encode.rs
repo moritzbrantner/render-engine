@@ -207,13 +207,13 @@ impl<'a> SceneDraws<'a> {
     fn draw_opaque(
         &self,
         pass: &mut TrackedPass<'_, 'a, '_>,
+        draws: Range<usize>,
         pipeline: impl Fn(&Draw, Masked) -> Pipeline<'a>,
         statistics: Option<&wgpu::QuerySet>,
     ) {
         // A masked draw records both parts or, while either pipeline is still compiling in the
         // background (#322), neither: its depth alone would hide what is behind it. Decided once
         // for both parts, since natively a pipeline worker can finish one in between (#335).
-        let draws = self.viewport.main_draws.clone();
         let compiling: Vec<bool> = if self.asynchronous {
             self.viewport.draws[draws.clone()]
                 .iter()
@@ -391,7 +391,12 @@ impl Renderer {
             query_set: timestamps.as_ref().map(|t| t.query_set),
             next: timestamps.as_ref().map_or(0, |t| t.first).into(),
         };
-        if let Some(sky) = &viewport.sky {
+        // While the passes the sky's light comes from compile in the background, what it lights is
+        // left out: drawn, it would be black.
+        let sky_lit = viewport.sky.is_none() || self.sky().lights(scene.asynchronous);
+        work.compiling += u32::from(!sky_lit);
+        let sky = viewport.sky.as_ref().filter(|_| sky_lit);
+        if let Some(sky) = sky {
             sky.encode_luts(encoder, self.sky(), &stamps);
         }
         if let Some(gpu) = &viewport.gpu_culling {
@@ -403,7 +408,7 @@ impl Renderer {
         // The grass placement (#298): this frame's blades into the near and far lists.
         // And the scatter's plants (#368).
         if let Some(g) = viewport.grass.as_ref().filter(|g| g.places()) {
-            g.encode_place(encoder, self, &stamps);
+            g.encode_place(encoder, self, &stamps, &mut work);
         }
         let grass = viewport.grass.as_ref().filter(|g| g.active());
 
@@ -498,13 +503,14 @@ impl Renderer {
                 drop(pass);
                 // With a sky, its aerial perspective over the mirrored scene (#272), as the sky
                 // pass puts it over the opaque scene the camera sees.
-                if viewport.sky.is_some() {
+                if sky.is_some() {
                     let pass = r.begin_haze_pass(encoder, k, stamps.render());
                     let group = r.haze_group.as_ref().expect("prepared with the sky");
                     crate::sky::SkyTargets::draw_reflection_haze(
                         &mut TrackedPass::new(pass, &mut work),
                         self.sky(),
                         group,
+                        scene.asynchronous,
                     );
                 }
             }
@@ -555,8 +561,14 @@ impl Renderer {
             .map(|c| c.group.as_ref().expect("prepared"));
         let lighting_group = viewport.lighting_group.as_ref();
         let stats = viewport.fragment_statistics.as_ref();
-        let water = viewport.water.as_ref();
-        let underwater = viewport.underwater.as_ref();
+        let water = viewport.water.as_ref().filter(|_| sky_lit);
+        let underwater = viewport.underwater.as_ref().filter(|_| sky_lit);
+        let grass = grass.filter(|_| sky_lit);
+        let main_draws = if sky_lit {
+            viewport.main_draws.clone()
+        } else {
+            0..0
+        };
         if !viewport.split_main_pass() {
             let pass = begin_main_pass(
                 encoder,
@@ -567,7 +579,7 @@ impl Renderer {
             );
             let mut pass = TrackedPass::new(pass, &mut work);
             bind_lighting(&mut pass, lighting_group, cluster_group);
-            scene.draw_opaque(&mut pass, lit, stats);
+            scene.draw_opaque(&mut pass, main_draws.clone(), lit, stats);
             // The grass blades (#298) between the opaque and masked draws and the blended.
             if let Some(g) = grass {
                 draw_grass(
@@ -585,12 +597,12 @@ impl Renderer {
             }
             scene.draw(
                 &mut pass,
-                viewport.main_draws.clone(),
+                main_draws,
                 Phase::Water..Phase::End,
                 false,
                 blended,
             );
-            if !soft {
+            if sky_lit && !soft {
                 viewport.particles.draw(
                     &mut pass,
                     &self.particles,
@@ -623,7 +635,7 @@ impl Renderer {
                 .reflections
                 .as_ref()
                 .and_then(|r| r.occlusion.as_ref());
-            let opaque_resolve = if viewport.sky.is_some() || underwater.is_some() {
+            let opaque_resolve = if sky.is_some() || underwater.is_some() {
                 Resolve::Keep
             } else {
                 snapshot
@@ -641,7 +653,7 @@ impl Renderer {
             );
             let mut pass = TrackedPass::new(pass, &mut work);
             bind_lighting(&mut pass, lighting_group, cluster_group);
-            scene.draw_opaque(&mut pass, lit, stats);
+            scene.draw_opaque(&mut pass, main_draws.clone(), lit, stats);
             if let Some(g) = grass {
                 draw_grass(
                     &mut pass,
@@ -657,7 +669,7 @@ impl Renderer {
             }
             drop(pass);
             copy_snapshot(encoder, targets, opaque_resolve);
-            if let Some(sky) = &viewport.sky {
+            if let Some(sky) = sky {
                 let sky_resolve = if underwater.is_some() {
                     Resolve::Keep
                 } else {
@@ -674,6 +686,7 @@ impl Renderer {
                     &mut TrackedPass::new(pass, &mut work),
                     self.sky(),
                     targets.samples,
+                    scene.asynchronous,
                 );
                 copy_snapshot(encoder, targets, sky_resolve);
             }
@@ -731,7 +744,7 @@ impl Renderer {
                 bind_lighting(&mut pass, w.lighting_group.as_ref(), cluster_group);
                 scene.draw_kept(
                     &mut pass,
-                    viewport.main_draws.clone(),
+                    main_draws.clone(),
                     |_, d| d.phase == Phase::Water,
                     false,
                     |d| Pipeline {
@@ -758,12 +771,12 @@ impl Renderer {
             }
             scene.draw(
                 &mut pass,
-                viewport.main_draws.clone(),
+                main_draws,
                 Phase::Blend..Phase::End,
                 false,
                 blended,
             );
-            if !soft {
+            if sky_lit && !soft {
                 viewport.particles.draw(
                     &mut pass,
                     &self.particles,
@@ -795,17 +808,21 @@ impl Renderer {
                 },
                 stamps.render(),
             );
-            viewport.particles.draw(
-                &mut TrackedPass::new(pass, &mut work),
-                &self.particles,
-                world,
-                scene.frame_group,
-                lighting_group,
-                scene.asynchronous,
-            );
+            // The pass also resolves the frame, whatever it draws.
+            let mut pass = TrackedPass::new(pass, &mut work);
+            if sky_lit {
+                viewport.particles.draw(
+                    &mut pass,
+                    &self.particles,
+                    world,
+                    scene.frame_group,
+                    lighting_group,
+                    scene.asynchronous,
+                );
+            }
         }
         // Light shafts (#279) into the resolved frame, before temporal anti-aliasing and bloom.
-        if let Some(s) = &viewport.shafts {
+        if let Some(s) = viewport.shafts.as_ref().filter(|_| sky_lit) {
             s.encode(
                 encoder,
                 self,

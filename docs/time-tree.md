@@ -57,6 +57,22 @@ differences as none, or time them with a benchmark.
 It does not see the GPU's time (`--time` of the examples, the oracle) or native builds (`perf` with
 the same rules in mind). Tracing slows a page a little: compare trees with trees.
 
+## A first visit
+
+`run.mjs` warms the browser's caches before it records. A player's first visit has none, and there the
+pipelines' compiles decide what shows when. `first-visit.mjs` opens a build in a fresh profile without
+the driver's shader cache, prints the longest freeze and when named pipelines are first drawn with,
+and with `--trace` keeps what the browser's GPU process did (`--json`):
+
+```sh
+heavy --gpu bash scripts/gpu-timing.sh run -- node scripts/time-tree/first-visit.mjs \
+  --dist before=/tmp/before --dist after=/tmp/after --query 'renderer=webgpu&menu=off' \
+  --first 'terrain=Render: lit' --first 'grass=Render: .*grass'
+```
+
+A pipeline "first drawn with" during a freeze reaches the screen when the freeze ends. `--init
+<label>=<script>` runs a script in one build's page first, to try a change on the real page.
+
 ## What the first ones found
 
 Recorded on 2026-12-22, partly on a busy machine, so as shares:

@@ -19,6 +19,7 @@ mod async_pipelines;
 mod bindings;
 mod bloom;
 mod clustered;
+mod compute_passes;
 mod encode;
 mod gpu;
 mod gpu_culling;
@@ -61,6 +62,7 @@ pub(crate) use bindings::TrackedPass;
 pub use bindings::{EncodeWork, StateCalls};
 pub use bloom::{Bloom, BloomComposite, bloom_format};
 pub use clustered::{ClusterConfig, ClusteredLightingUnsupported, LightAssignment};
+pub(crate) use compute_passes::{ComputePass, LazyCompute};
 pub use encode::FrameTimestamps;
 pub(crate) use encode::Stamps;
 pub use gpu_cut::{GpuCutUnsupported, GpuCutView};
@@ -85,7 +87,7 @@ pub(crate) use viewport::Growable;
 pub use viewport::{
     Culling, GpuCullingUnsupported, MIN_RENDER_SCALE, PrepareWork, Viewport, ViewportMemory,
 };
-pub(crate) use warm_up::{Lazy, Variants};
+pub(crate) use warm_up::{Compiles, Lazy, Variants};
 pub use warm_up::{NamedMaterials, Warmup};
 
 use crate::{particle_pass::ParticlePipelines, particle_sim::SimPipelines, sky::SkyPipelines};

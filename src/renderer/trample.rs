@@ -10,7 +10,10 @@
 //! stamps the same map from the same one (as `Headless::gpu_frame_times` encodes it); a frame
 //! prepared but never encoded leaves the maps as they were and carries its advance to the next.
 
-use super::Renderer;
+use super::{
+    Renderer,
+    compute_passes::{ComputePass, LazyCompute},
+};
 use crate::grass::{
     GrassSpecies, MAX_GRASS_SPECIES, MAX_TRAMPLE_RECOVERY, TRAMPLE_AGE_STEP, TrampleClock,
     TrampleContact, TrampleWindow, f16_to_f32, trample_contacts,
@@ -45,6 +48,8 @@ struct ViewUniform {
 /// The trample's layouts, its stamp and the group blades bind while no map is.
 pub(super) struct TramplePipelines {
     stamp_layout: wgpu::BindGroupLayout,
+    /// The stamp's pass, compiled in the background too.
+    stamp: LazyCompute,
     /// The blades' group 3: the view, the map and its sampler.
     pub(super) draw_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -53,7 +58,7 @@ pub(super) struct TramplePipelines {
 }
 
 impl TramplePipelines {
-    pub(super) fn new(device: &wgpu::Device) -> Self {
+    pub(super) fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let compute = wgpu::ShaderStages::COMPUTE;
         let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
             binding,
@@ -127,37 +132,33 @@ impl TramplePipelines {
             },
         );
         let off = draw_group(device, &draw_layout, &off_view, &none, &sampler);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("grass trample"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/grass_trample.wgsl").into()),
+        });
+        let stamp = LazyCompute::new(
+            device,
+            cache,
+            vec![ComputePass::new(
+                device,
+                "grass trample",
+                &module,
+                "stamp",
+                &[Some(&stamp_layout)],
+            )],
+        );
         Self {
             stamp_layout,
+            stamp,
             draw_layout,
             sampler,
             off,
         }
     }
 
-    /// The stamp's pipeline.
-    pub(super) fn stamp(
-        &self,
-        device: &wgpu::Device,
-        cache: Option<&wgpu::PipelineCache>,
-    ) -> wgpu::ComputePipeline {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("grass trample"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/grass_trample.wgsl").into()),
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("grass trample"),
-            bind_group_layouts: &[Some(&self.stamp_layout)],
-            immediate_size: 0,
-        });
-        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("grass trample"),
-            layout: Some(&layout),
-            module: &module,
-            entry_point: Some("stamp"),
-            compilation_options: Default::default(),
-            cache,
-        })
+    /// The stamp's pass, for a warm-up.
+    pub(super) fn stamp(&self) -> &LazyCompute {
+        &self.stamp
     }
 }
 
@@ -317,13 +318,24 @@ impl TrampleFrame {
         &self.draw_groups[self.current]
     }
 
-    /// The stamp, in the grass's compute pass.
-    pub(super) fn encode(&self, pass: &mut wgpu::ComputePass<'_>, stamp: &wgpu::ComputePipeline) {
+    /// The stamp, in the grass's compute pass; whether it was ready. Left out while it compiles in
+    /// the background: the next frame stamps what this one would have, as after a frame that was
+    /// prepared and not encoded.
+    pub(super) fn encode(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        pipelines: &TramplePipelines,
+        asynchronous: bool,
+    ) -> bool {
+        let Some(stamp) = pipelines.stamp.ready(0, asynchronous) else {
+            return false;
+        };
         pass.set_pipeline(stamp);
         pass.set_bind_group(0, &self.stamp_groups[self.current], &[]);
         let groups = self.texels.div_ceil(8);
         pass.dispatch_workgroups(groups, groups, 1);
         self.encoded.store(true, Ordering::Relaxed);
+        true
     }
 }
 
