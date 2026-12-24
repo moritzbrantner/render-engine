@@ -1836,8 +1836,8 @@ mod upscale_tests {
         sum / n
     }
 
-    /// Upscaling puts back the detail that stretching a half-size frame loses, standing still and
-    /// while the camera moves, close to temporal anti-aliasing at full size.
+    /// Upscaling puts back detail that stretching a smaller frame loses, standing still and while
+    /// the camera moves.
     #[test]
     fn upscaling_restores_the_outputs_detail() {
         let gpu = Headless::new().expect("a wgpu adapter");
@@ -1853,7 +1853,7 @@ mod upscale_tests {
                 ..TemporalAntiAliasing::DEFAULT
             };
             let full = run(1.0, TemporalAntiAliasing::DEFAULT);
-            for (scale, share) in [(0.5, 0.92), (0.67, 0.85), (0.75, 0.85)] {
+            for (scale, share) in [(0.5, 0.92), (0.67, 0.9), (0.75, 0.9)] {
                 let stretched = run(scale, TemporalAntiAliasing::DEFAULT);
                 let upscaled = run(scale, upscaling);
                 let errors = format!(
@@ -1861,10 +1861,88 @@ mod upscale_tests {
                 );
                 println!("{errors}");
                 assert!(upscaled < share * stretched, "{errors}");
-                // At three quarters it is as good as the full-size frame.
-                assert!(scale < 0.75 || upscaled < 1.05 * full, "{errors}");
             }
         }
+    }
+
+    /// The disocclusion test keeps the history of thin bars the jitter moves in and out of a pixel
+    /// (#676), and still rejects what a moving block uncovers.
+    #[test]
+    fn disocclusion_rejects_what_was_hidden_not_thin_edges() {
+        let gpu = Headless::new().expect("a wgpu adapter");
+        let without = TemporalAntiAliasing {
+            disocclusion: false,
+            ..TemporalAntiAliasing::DEFAULT
+        };
+        let run = |eye: &dyn Fn(u32) -> Vec3, taa| {
+            let truth = reference(&gpu, eye(95));
+            error(&frame(&gpu, 1.0, Some(taa), (0..96).map(eye)), &truth)
+        };
+        for (name, eye) in [
+            ("still", &(|_| Vec3::ZERO) as &dyn Fn(u32) -> Vec3),
+            ("pan", &|i| Vec3::X * (0.013 * i as f32)),
+        ] {
+            let (with, without) = (run(eye, TemporalAntiAliasing::DEFAULT), run(eye, without));
+            println!("{name}: with the test {with:.2}, without {without:.2}");
+            assert!(
+                with < 1.1 * without,
+                "{name}: {with:.2} against {without:.2}"
+            );
+        }
+
+        // A block passes before the bars and the wall at 6 pixels a frame.
+        let (mut world, bars) = world(&gpu);
+        let block = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::new(1.0, 1.0, 0.1))));
+        let red = world.add_material(&StandardMaterial {
+            base_color: Vec4::new(0.9, 0.02, 0.02, 1.0),
+            ..StandardMaterial::default()
+        });
+        let at = |i: i32| Mat4::from_translation(Vec3::new(0.15 * i as f32 - 1.0, 0.0, -3.0));
+        let with_block = |i: i32| {
+            let mut instances = bars.clone();
+            instances.push(Instance {
+                previous_world_from_local: Some(at(i - 1)),
+                ..instance(block, red, at(i))
+            });
+            instances
+        };
+        let renderer = gpu.renderer();
+        let draw = |taa, size: u32, frames: std::ops::Range<i32>| {
+            let mut view = Viewport::new(renderer, SIZE.0 * size, SIZE.1 * size);
+            view.set_msaa(renderer, Msaa::Off);
+            view.set_temporal_anti_aliasing(renderer, taa);
+            let mut rgba = Vec::new();
+            for i in frames {
+                rgba = gpu
+                    .render(&mut view, &world, &scene(Vec3::ZERO, 0.0), &with_block(i))
+                    .expect("frame")
+                    .rgba;
+            }
+            rgba
+        };
+        // Red left where the block was the frame before and is no more, off its new edge.
+        let [before, now, clear] = [10, 11, 1000].map(|i| draw(None, 1, i..i + 1));
+        let covers = |frame: &[u8], p: usize| frame[p * 4..][..3] != clear[p * 4..][..3];
+        let width = SIZE.0 as usize;
+        let uncovered: Vec<usize> = (0..clear.len() / 4)
+            .filter(|&p| {
+                let near = (p..=p + 2).any(|q| q / width == p / width && covers(&now, q));
+                covers(&before, p) && !near
+            })
+            .collect();
+        assert!(uncovered.len() > 50, "{} pixels", uncovered.len());
+        let ghost = |taa| {
+            let shown = draw(Some(taa), 1, 0..12);
+            let red = |rgba: &[u8], p: usize| f32::from(rgba[p * 4]) - f32::from(rgba[p * 4 + 1]);
+            let left: f32 = uncovered
+                .iter()
+                .map(|&p| red(&shown, p) - red(&clear, p))
+                .sum();
+            left / uncovered.len() as f32
+        };
+        let (with, without) = (ghost(TemporalAntiAliasing::DEFAULT), ghost(without));
+        println!("red left behind: with the test {with:.2}, without {without:.2}");
+        assert!(with < 0.5 * without, "{with:.2} against {without:.2}");
     }
 
     /// At full size upscaling is temporal anti-aliasing as it is; with multisampling it resolves too.

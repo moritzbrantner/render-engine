@@ -259,6 +259,19 @@ fn taa_fs(@location(0) uv: vec2<f32>) -> Output {
         // Disocclusion (#356): the history pixel held something clearly nearer than this
         // pixel's surface, moved by the camera alone, would have been.
         if taa.flags.y > 0.5 && taa.flags.w > 0.5 && closest_depth > 0.0 {
+            // Or than the nearest surface beside it (#676): the jitter puts an edge or something
+            // thin into this pixel one frame and next to it the other, where the taps above, two
+            // pixels out, miss it. It was not hidden then.
+            for (var y = -1; y <= 1; y++) {
+                for (var x = -1; x <= 1; x++) {
+                    let beside_uv = uv + vec2(f32(x), f32(y)) * texel_size;
+                    let beside = sample_depth(beside_uv, texture_size);
+                    if beside > closest_depth {
+                        closest_uv = beside_uv;
+                        closest_depth = beside;
+                    }
+                }
+            }
             let expected = previous_clip(closest_uv, closest_depth);
             let expected_depth = expected.z / expected.w;
             let held = textureLoad(previous_depth, texel(history_uv, texture_size), 0).r;
