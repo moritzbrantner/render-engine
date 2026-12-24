@@ -67,7 +67,9 @@ bash scripts/webgpu-smoke.sh sun_shadows
 
 The smoke is not built by `cargo build` at the repository root: `oracle/webgpu-smoke/` has its
 own manifest and lockfile (the root workspace excludes `oracle/`). Since #129 CI's `browser` job
-runs it on every oracle scenario (`scripts/browser-gate.sh`, Firefox on lavapipe). It
+runs it on every oracle scenario (`scripts/browser-gate.sh`, Firefox on lavapipe), and grass,
+water and first draws in Chromium on its software adapter too: its validation rejects what Firefox
+and native wgpu let through, such as one buffer bound twice for writing. It
 compiles the oracle's `content.rs`, `scenarios.rs`, `forward_plus_scenes.rs` and `particles.rs` by path, so the scene is the
 oracle's, and it calls the same `Renderer::new`, `prepare` and `encode` a native consumer calls.
 Run measured 2026-11-09 on the owner's desktop (Linux 7.0.0-42, RTX 3060 Ti, driver 595.99.02,

@@ -1,11 +1,11 @@
 // Runs one oracle scenario on the engine compiled to wasm32 in the browser's WebGPU and leaves
 // the result in `window.smokeResult` for run.mjs. Query: scene=<name>, mode=render|time|present|
-// particles|meshes|water|probe|select, frames=n, count=1 (GPU API calls and bytes per frame),
+// particles|meshes|water|grass|probe|select, frames=n, count=1 (GPU API calls and bytes per frame),
 // culling=cpu|gpu and lights=clustered|per-fragment|diagnostic (render), soft=<metres>
 // (particles: every emitter soft), meshes=n (meshes: n small meshes added after `frames` rendered
 // frames, #116), backend=webgpu|webgl2 (select: force one), quality=low|medium|high (select:
 // render at that profile, resolved on the backend's device, #202), skip=0 (water: `skip_hidden` off,
-// #317; scene=lake).
+// #317; scene=lake), taa=1 (grass: temporal anti-aliasing instead of multisampling; scene=meadow).
 //
 // The engine reads no files: the page fetches the glTF and texture files a scenario needs
 // (`asset_files`) and hands their bytes to the wasm (`provide_asset`, #129). A particle scenario
@@ -124,6 +124,13 @@ async function main() {
   } else if (mode === 'water') {
     // Water reflections with skip_hidden (#317): scene=lake, skip=0 turns it off.
     const f = await smoke.water(q.get('skip') !== '0', Number(q.get('frames') ?? 8));
+    result.width = f.width;
+    result.height = f.height;
+    result.diagnostics = JSON.parse(f.diagnostics);
+    result.rgba = base64(f.rgba);
+  } else if (mode === 'grass') {
+    // Grass, its scatter and its trample map: scene=meadow, taa=1 under temporal anti-aliasing.
+    const f = await smoke.grass(q.get('taa') === '1', Number(q.get('frames') ?? 4));
     result.width = f.width;
     result.height = f.height;
     result.diagnostics = JSON.parse(f.diagnostics);
