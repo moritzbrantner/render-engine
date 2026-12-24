@@ -140,6 +140,10 @@ impl Renderer {
         frame.clouds = clouds.params;
         frame.cloud_cover = clouds.cover;
         frame.cloud_drift = clouds.drift;
+        // Irradiance volumes (#669).
+        let (volumes, count) = world.irradiance().nearest(cam.eye);
+        frame.irradiance_volumes = volumes;
+        frame.environment.w = count as f32;
         // The mist grid (#301): the volumes once per tile, for every fogged fragment.
         if let Some(grid) = self.prepare_mist_grid(viewport, cam.eye) {
             frame.mist_count.y = 1;
@@ -258,6 +262,11 @@ impl Renderer {
         );
 
         let mut lighting_dirty = viewport.lighting_group.is_none();
+        let irradiance = world.irradiance().buffer().unwrap_or(&self.no_irradiance);
+        if viewport.irradiance_buffer != *irradiance {
+            viewport.irradiance_buffer = irradiance.clone();
+            lighting_dirty = true;
+        }
         lighting_dirty |= write_growable(
             &mut viewport.light_buffer,
             &mut viewport.work,
@@ -752,6 +761,10 @@ impl Renderer {
                         .map_or(&self.no_ambient_occlusion, |s| &s.ao_view),
                 ),
             },
+            wgpu::BindGroupEntry {
+                binding: 16,
+                resource: viewport.irradiance_buffer.as_entire_binding(),
+            },
         ];
         let mut entries = entries.to_vec();
         entries.extend_from_slice(extra);
@@ -908,6 +921,7 @@ fn frame_uniform(
         clouds: Vec4::ZERO,
         cloud_cover: Vec4::ZERO,
         cloud_drift: [Vec4::ZERO; 2],
+        irradiance_volumes: Zeroable::zeroed(),
     }
 }
 

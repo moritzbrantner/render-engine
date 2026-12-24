@@ -2,7 +2,8 @@
 //! translates both field by field (see `bevy_side.rs`).
 
 use crate::content::{Assets, Geometry, Material, MeshInstance, OverlayImageRef};
-use render_engine::glam::{Quat, Vec2, Vec3, Vec4};
+use render_engine::glam::{Mat4, Quat, Vec2, Vec3, Vec4};
+use render_engine::irradiance_volume::{IrradianceVolume, IrradianceVoxels};
 use render_engine::material::{AlphaMode, ParallaxMappingMethod, Sampler, TextureData, UvChannel};
 use render_engine::mesh::Shape;
 use render_engine::renderer::{AmbientOcclusion, AmbientOcclusionQuality, Bloom};
@@ -141,7 +142,105 @@ pub fn all() -> Vec<Scenario> {
     all.push(foliage_translucency());
     all.push(taa_tufts());
     all.push(decal_road());
+    all.push(irradiance_room());
     all
+}
+
+/// The rooms, shared with the bake (`bin/bake_irradiance.rs`).
+#[path = "irradiance_room.rs"]
+mod irradiance_room_layout;
+
+/// `irradiance_room` (#669): a stone hall lit by the sun through one window, and a chamber behind
+/// an archway that only light bounced off the hall's walls reaches, their indirect light in two
+/// volumes baked by `bin/bake_irradiance.rs` (`assets/irradiance/`). The environment map would light
+/// every wall like the outdoors; the volumes take its place, and only its specular reflection is
+/// left. Everything in view has a full weight of volumes: where there is less, Bevy still leaves
+/// the environment out and render-engine blends it in (`tests/irradiance_volume.rs`).
+pub fn irradiance_room() -> Scenario {
+    use irradiance_room_layout as room;
+    let matt = |base_color| Material {
+        base_color,
+        perceptual_roughness: 0.9,
+        ..Material::default()
+    };
+    let mut objects: Vec<_> = room::blocks()
+        .into_iter()
+        .map(|b| {
+            let shape = Shape::Cuboid(b.max - b.min);
+            MeshInstance::new(shape, (b.min + b.max) * 0.5, matt(b.albedo))
+        })
+        .collect();
+    let (centre, radius, albedo) = room::BALL;
+    let ball = Shape::Sphere {
+        radius,
+        sectors: 48,
+        stacks: 24,
+    };
+    objects.push(MeshInstance::new(ball, centre, matt(albedo)));
+    let baked: [&[u8]; 2] = [
+        include_bytes!("../../assets/irradiance/room_hall.ktx2"),
+        include_bytes!("../../assets/irradiance/room_chamber.ktx2"),
+    ];
+    let irradiance_volumes = room::volumes()
+        .into_iter()
+        .zip(baked)
+        .map(|(v, bytes)| {
+            let voxels = IrradianceVoxels::from_ktx2(bytes).expect("committed volume");
+            assert_eq!(voxels.resolution(), v.voxels, "{}: bake it again", v.name);
+            IrradianceVolume {
+                world_from_volume: Mat4::from_scale_rotation_translation(
+                    v.max - v.min,
+                    Quat::IDENTITY,
+                    (v.min + v.max) * 0.5,
+                ),
+                voxels: Arc::new(voxels),
+                intensity: 1.0,
+                falloff: v.falloff,
+            }
+        })
+        .collect();
+    let mut assets = Assets::default();
+    assets.irradiance_volumes = irradiance_volumes;
+    Scenario {
+        name: "irradiance_room",
+        capability: "irradiance volumes",
+        feature: Feature::Ibl,
+        width: 1280,
+        height: 720,
+        objects,
+        assets,
+        scene: Scene {
+            camera: Camera {
+                eye: Vec3::new(1.7, 1.8, 4.6),
+                target: Vec3::new(-0.6, 1.45, -3.0),
+                fov_y: 60f32.to_radians(),
+                near: 0.1,
+                ev100: 11.0,
+                shadow_filter: ShadowFilter::Gaussian,
+                tonemapping: Tonemapping::TonyMcMapface,
+            },
+            clear_color: rgb(0.55, 0.70, 0.90),
+            sun: Some(Sun {
+                direction: room::SUN_DIRECTION.normalize(),
+                color: room::SUN_COLOR,
+                illuminance: room::SUN_ILLUMINANCE,
+                shadows: Some(SunShadows::single_cascade(20.0)),
+            }),
+            moon: None,
+            sky: None,
+            ambient: Ambient {
+                color: Vec3::ONE,
+                brightness: 0.0,
+            },
+            point_lights: Vec::new(),
+            spot_lights: Vec::new(),
+            shadow_maps: ShadowMapSizes::default(),
+            environment: Some(tiergarten(IBL_INTENSITY)),
+            fog: None,
+            overlay: Vec::new(),
+            time: 0.0,
+        },
+    }
 }
 
 /// `many_lights` (#94): the Forward+ bench's underground hall (`dungeon_64_shadowed`) under the

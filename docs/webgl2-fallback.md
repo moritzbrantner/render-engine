@@ -122,7 +122,7 @@ Every oracle scenario that belongs to no gap passes against Bevy on this side
 ### Not drawn
 
 Each row is an entry in `three_side::GAPS`. A quality profile resolved against
-`webgl2Capabilities` reports all but the last as degradations, in Rust and in JavaScript:
+`webgl2Capabilities` reports all but the last two as degradations, in Rust and in JavaScript:
 `noLightShafts` where the profile asks for shafts, `unsupported` with the feature's name for the
 others.
 
@@ -136,6 +136,7 @@ others.
 | Dynamic render resolution (#203, [consumer guide](consumer-integration.md#dynamic-render-resolution-203)) | The scene is always drawn at the output's resolution; a page that needs it cheaper lowers its renderer's pixel ratio. | `Capabilities.renderScale` |
 | HUD overlay (#101, `Scene::overlay`) | No overlay quads: a page draws its HUD in CSS over the canvas. | `Capabilities.overlay` |
 | Dithered shadows of fading instances (#277) | An instance in a dither fade casts its whole shadow until it is gone. | This list |
+| Irradiance volumes (#669, [consumer guide](consumer-integration.md#irradiance-volumes-669)) | Interiors and caves keep the environment's diffuse light, as outdoors. The voxels are a storage buffer, which WebGL 2 has not. | This list |
 
 ### Drawn by another path
 

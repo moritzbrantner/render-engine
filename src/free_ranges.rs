@@ -1,4 +1,4 @@
-//! First-fit allocation in shared mesh and particle buffers.
+//! First-fit allocation in shared mesh, particle and irradiance volume buffers.
 
 use std::{collections::VecDeque, ops::Range};
 
@@ -7,7 +7,8 @@ pub(crate) struct FreeRanges(VecDeque<Range<u32>>);
 
 impl FreeRanges {
     pub(crate) fn new(capacity: u32) -> Self {
-        Self(std::iter::once(0..capacity).collect())
+        let all = Some(0..capacity).filter(|r| !r.is_empty());
+        Self(all.into_iter().collect())
     }
 
     /// The first free range that fits `len`, taken from its start.

@@ -1164,6 +1164,19 @@ impl Renderer {
                 },
                 count: None,
             },
+            // The irradiance volumes' voxels (#669). A storage buffer, not Bevy's 3D texture: the
+            // lit fragment stage's 16 sampled textures are in use. Not in the vertex stage: the
+            // grass's 8 storage buffers are too.
+            wgpu::BindGroupLayoutEntry {
+                binding: 16,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
         ];
         let lighting_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("lighting"),
@@ -1556,6 +1569,12 @@ impl Renderer {
             no_previous: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("no previous frame"),
                 size: 64,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
+            no_irradiance: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("no irradiance volumes"),
+                size: 4,
                 usage: wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             }),

@@ -4,6 +4,7 @@
 
 use render_engine::{
     glam::{Mat4, Quat, Vec2, Vec3, Vec4},
+    irradiance_volume::IrradianceVolume,
     material::{
         AlphaMode, BackFaceNormals, DepthBias, ParallaxMappingMethod, Sampler, StandardMaterial,
         TextureData, Translucency, UvChannel,
@@ -193,6 +194,8 @@ pub struct Assets {
     pub skins: Vec<Skin>,
     /// Images on the scene's overlay quads, by quad and texture index ([`engine_scene`]).
     pub overlay_images: Vec<OverlayImageRef>,
+    /// The world's irradiance volumes (#669).
+    pub irradiance_volumes: Vec<IrradianceVolume>,
     /// Texture index per (image file, sRGB), so props sharing a texture share the upload.
     loaded: HashMap<(String, bool), usize>,
 }
@@ -621,6 +624,9 @@ pub fn fill(
         .iter()
         .map(|s| world.add_skin(&s.palette()))
         .collect();
+    for volume in &assets.irradiance_volumes {
+        world.add_irradiance_volume(volume);
+    }
     let mut shapes = HashMap::new();
     let mut materials = HashMap::new();
     let instances = objects

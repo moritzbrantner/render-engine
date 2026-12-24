@@ -76,6 +76,11 @@ pub const GAPS: &[Gap] = &[
         issue: 277,
         scenarios: &[],
     },
+    Gap {
+        feature: "Irradiance volumes",
+        issue: 669,
+        scenarios: &["irradiance_room"],
+    },
 ];
 
 /// The gap that keeps the three.js side from rendering `scenario`, if any.

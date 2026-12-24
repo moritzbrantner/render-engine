@@ -787,7 +787,7 @@ frame.present();
 - **Clustered lighting (the default, #94).** `Viewport::new` assigns lights with
   `LightAssignment::Clustered(ClusterConfig::default())`: each fragment loops over its view-space
   cluster's lights instead of every point and spot light, with the same image. The lists are
-  built on the CPU in `prepare`, with no extra pass. It needs four bind groups and four storage
+  built on the CPU in `prepare`, with no extra pass. It needs four bind groups and five storage
   buffers per fragment stage; on a device without them `Viewport::new` falls back to
   `LightAssignment::PerFragment` (`viewport.light_assignment()` says which path is active, and
   `set_light_assignment` with `Clustered` returns `ClusteredLightingUnsupported`). A cluster over
@@ -1388,7 +1388,7 @@ same GPU). "Ran in Chromium" below means those, on that adapter.
 | 5 storage textures per shader stage, R16Float storage or filterable R32Float | The opt-in screen-space ambient occlusion (#232, [ambient occlusion](ssao.md)); `set_ambient_occlusion` reports it unsupported without them | `renderer_limits`; R16Float storage with `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` | the limit where the adapter has it, R32Float with `float32-filterable`; ran in Chromium on NVIDIA and in Firefox on lavapipe | none in WebGL 2 |
 | A read-only depth attachment also bound as a multisampled depth texture | Soft particles (`Emitter::depth_fade`), opt-in | available | core; ran in Chromium and Firefox (#129), on NVIDIA and in Firefox on lavapipe | the opaque depth resolved into a texture after the opaque draws (#130) |
 | Indirect draws with a non-zero `first_instance` | Required by the opt-in `Culling::GpuIndirect`; it stays on the CPU path without it. Measured on the RTX 3060 Ti ([experiment](gpu-driven-experiment.md)) | `INDIRECT_FIRST_INSTANCE` | optional `indirect-first-instance`, present in Chromium on both adapters and in Firefox; the path ran in Chromium and Firefox (#129) with the same images and per-view counts as native | none in WebGL 2 |
-| A fourth bind group and 4 fragment-stage storage buffers | Required by the default `LightAssignment::Clustered`; the viewport falls back to per-fragment without them. Measured on the RTX 3060 Ti ([experiment](forward-plus-experiment.md)) | adapter/limits-dependent | within the WebGPU defaults, 16 on NVIDIA and 10 on SwiftShader in Chromium; the showcase (#128) runs it in Chromium and Firefox on NVIDIA, byte-identical to native; the oracle's `many_lights` (64 lights) passes against Bevy in both (#129), and the async diagnostic readback runs (its counts differ from native, which has `SHADER_EARLY_DEPTH_TEST`) | none in WebGL 2 (no fragment storage buffers) |
+| A fourth bind group and 5 fragment-stage storage buffers | Required by the default `LightAssignment::Clustered`; the viewport falls back to per-fragment without them. Measured on the RTX 3060 Ti ([experiment](forward-plus-experiment.md)) | adapter/limits-dependent | within the WebGPU defaults, 16 on NVIDIA and 10 on SwiftShader in Chromium; the showcase (#128) runs it in Chromium and Firefox on NVIDIA, byte-identical to native; the oracle's `many_lights` (64 lights) passes against Bevy in both (#129), and the async diagnostic readback runs (its counts differ from native, which has `SHADER_EARLY_DEPTH_TEST`) | none in WebGL 2 (no fragment storage buffers) |
 | `multi_draw_indexed_indirect_count` | Required by the opt-in `CutSelection::Gpu` ([virtual geometry mode](virtual-geometry-mode.md), #195): each view draws the clusters its compute pass counted. Without it the cut is selected on the CPU. Not used by `Culling::GpuIndirect`: with one mesh per run it could only remove empty draws | `MULTI_DRAW_INDIRECT_COUNT`, Vulkan 1.2+ and DX12; on the RTX 3060 Ti and lavapipe | none: native-only in wgpu, so a browser selects the cut on the CPU | none in WebGL 2 |
 
 Without `MULTI_DRAW_INDIRECT_COUNT`, wgpu may emulate multi-draw as a series of `draw_indirect`
@@ -3944,6 +3944,46 @@ its weather changes (`None` draws exactly as without). About 150 ALU per shaded 
 pass, draw or texture. three-lighting: `lighting.cloudShadows = { coverage, velocity }` (the
 other fields default as natively) and `applyCloudShadowQuality(lighting, resolved, clouds)`.
 Shadow-only: the sky stays clear.
+
+## Irradiance volumes (#669)
+
+Indoors, `Scene::environment` (or the sky's own environment light) lights every wall as if it stood
+in the open. A baked irradiance volume takes the place of that diffuse light inside a box:
+
+```rust
+let voxels = Arc::new(IrradianceVoxels::from_ktx2(&bytes)?); // or IrradianceVoxels::from_fn
+let cave = world.add_irradiance_volume(&IrradianceVolume {
+    // The unit cube (±0.5) onto the cave: its size, and where its centre lies.
+    world_from_volume: Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, centre),
+    voxels,
+    intensity: 1.0,                          // scales the voxels to cd/m²
+    falloff: Vec3::new(0.0, 0.0, 0.1),       // the last tenth of its length fades to the sky
+});
+```
+
+- **What it holds.** Bevy's `IrradianceVolume` texture: per voxel the irradiance / π arriving from
+  six directions (an ambient cube), (x, 2 y, 3 z) texels. `from_ktx2` reads it as `Rgb9e5` or half
+  floats; `from_fn` packs what your own bake computes. Bake *indirect* light only: the sun and the
+  lamps still light surfaces directly. The oracle's `bake_irradiance` is a small example; baking a
+  consumer's world is not provided yet.
+- **What it replaces.** The environment's diffuse light on lit surfaces, leaves' backs, the light
+  scattered in water and lit particles. Occlusion maps and SSAO darken it. **`Scene::ambient` is
+  still added inside**, as in Bevy: a game that fills its outdoors with `Ambient` should use the
+  environment's light instead where it wants dark caves. Specular reflections still come from the
+  environment (no reflection probes yet): rough materials keep the leak small.
+- **Edges.** `falloff` is, per axis, the share of the box over which the weight rises from 0 at
+  each face to 1. Below 1 the environment fills in the rest, so a cave mouth fades from sky to
+  baked light. Overlapping volumes average by weight; give two rooms the same ramp over their
+  doorway. (Bevy leaves the environment out of a view with any volume, even beside the box.)
+- **Placing it.** Let the box reach past the walls: a surface on its very face has no weight. Fill
+  voxels that lie in rock from their neighbours, or walls darken towards them.
+- **Cost.** A frame reads the 8 volumes nearest the camera; each costs a fragment a box test, and
+  the ones that hold it 24 buffer reads. Voxels take 24 bytes each and are uploaded once;
+  `set_irradiance_volume` with the same `Arc` moves or dims a volume without uploading them.
+  Without volumes the frame is unchanged.
+- **Not lit by them:** grass blades, which are lit per vertex and keep the environment's light.
+  WebGL 2 draws without volumes ([tier list](webgl2-fallback.md#not-drawn)); a mirrored world takes
+  the same calls.
 
 ## Not covered yet
 
