@@ -16,8 +16,9 @@ use bevy::{
     diagnostic::DiagnosticsStore,
     light::{
         Atmosphere, AtmosphereEnvironmentMapLight, CascadeShadowConfigBuilder,
-        DirectionalLightShadowMap, EnvironmentMapLight, GlobalAmbientLight, PointLightShadowMap,
-        ShadowFilteringMethod, SunDisk, atmosphere::ScatteringMedium,
+        DirectionalLightShadowMap, EnvironmentMapLight, GlobalAmbientLight, IrradianceVolume,
+        LightProbe, PointLightShadowMap, ShadowFilteringMethod, SunDisk,
+        atmosphere::ScatteringMedium,
     },
     pbr::{AtmosphereSettings, ExtendedMaterial, MaterialExtension},
     prelude::*,
@@ -27,8 +28,8 @@ use bevy::{
         diagnostic::RenderDiagnosticsPlugin,
         occlusion_culling::OcclusionCulling,
         render_resource::{
-            AsBindGroup, Extent3d, TextureDataOrder, TextureFormat, TextureViewDescriptor,
-            TextureViewDimension,
+            AsBindGroup, Extent3d, TextureDataOrder, TextureDimension, TextureFormat,
+            TextureViewDescriptor, TextureViewDimension,
         },
         renderer::{RenderContext, RenderGraph, RenderGraphSystems, RenderQueue},
         settings::{RenderCreation, WgpuFeatures, WgpuSettings},
@@ -240,6 +241,26 @@ fn cube_image(cube: &Cubemap) -> Image {
     desc.mip_level_count = cube.levels.len() as u32;
     desc.format = cube.format;
     image
+}
+
+/// An irradiance volume's voxels as Bevy's 3D texture, (x, 2 y, 3 z) texels.
+fn voxel_image(voxels: &render_engine::irradiance_volume::IrradianceVoxels) -> Image {
+    let n = voxels.resolution();
+    Image::new(
+        Extent3d {
+            width: n.x,
+            height: 2 * n.y,
+            depth_or_array_layers: 3 * n.z,
+        },
+        TextureDimension::D3,
+        voxels
+            .texels()
+            .iter()
+            .flat_map(|t| t.to_le_bytes())
+            .collect(),
+        TextureFormat::Rgb9e5Ufloat,
+        RenderAssetUsages::RENDER_WORLD,
+    )
 }
 
 /// The same vertex attributes and indices render-engine uploads, as a Bevy `Mesh`.
@@ -860,6 +881,19 @@ impl SceneSet<'_, '_> {
                     Vec3::NEG_Z,
                     v3(l.direction).normalize(),
                 )),
+            ));
+        }
+        for v in &assets.irradiance_volumes {
+            commands.spawn((
+                LightProbe {
+                    falloff: v3(v.falloff),
+                },
+                IrradianceVolume {
+                    voxels: images.add(voxel_image(&v.voxels)),
+                    intensity: v.intensity,
+                    ..default()
+                },
+                Transform::from_matrix(Mat4::from_cols_array(&v.world_from_volume.to_cols_array())),
             ));
         }
         let mesh_handles: Vec<Handle<Mesh>> = assets

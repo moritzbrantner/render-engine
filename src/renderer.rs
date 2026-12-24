@@ -192,6 +192,8 @@ pub struct Renderer {
     mist_grid_sampler: wgpu::Sampler,
     /// A 1² texture bound in the lighting group while a viewport has no ambient occlusion.
     no_ambient_occlusion: wgpu::TextureView,
+    /// Bound in the lighting group while the world has no irradiance volumes (#669).
+    no_irradiance: wgpu::Buffer,
     /// The temporal anti-aliasing resolve over a multisampled and a single-sampled main pass,
     /// compiled by the first viewport that turns it on (#356).
     taa_pipelines: [std::sync::OnceLock<taa::TaaPipelines>; 2],

@@ -1,6 +1,9 @@
 //! The uniform and storage layouts the shaders read (`shaders/lit.wgsl`).
 
-use crate::scene::MAX_CASCADES;
+use crate::{
+    irradiance_volume::{GpuIrradianceVolume, MAX_VIEW_IRRADIANCE_VOLUMES},
+    scene::MAX_CASCADES,
+};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, UVec4, Vec4};
 
@@ -22,7 +25,7 @@ pub(super) struct FrameUniform {
     /// filtering.
     pub(super) flags: Vec4,
     /// x environment-map intensity (cd/m²), y smallest specular mip level, z 1 when there is an
-    /// environment map.
+    /// environment map, w the irradiance volumes in `irradiance_volumes`.
     pub(super) environment: Vec4,
     /// Distance fog (Bevy `GpuFog`): linear RGBA colour.
     pub(super) fog_color: Vec4,
@@ -98,6 +101,8 @@ pub(super) struct FrameUniform {
     pub(super) clouds: Vec4,
     pub(super) cloud_cover: Vec4,
     pub(super) cloud_drift: [Vec4; 2],
+    /// The irradiance volumes nearest the camera (#669, `IrradianceStore::nearest`).
+    pub(super) irradiance_volumes: [GpuIrradianceVolume; MAX_VIEW_IRRADIANCE_VOLUMES],
 }
 
 /// One point or spot light, laid out like Bevy's `GpuClusteredLight`.

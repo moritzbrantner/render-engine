@@ -30,7 +30,7 @@ struct Frame {
     // Gaussian shadow filter (else hardware 2×2).
     flags: vec4<f32>,
     // x: environment-map intensity (cd/m²), y: smallest specular mip level, z: 1 when there is an
-    // environment map.
+    // environment map, w: the frame's irradiance volumes (#669).
     environment: vec4<f32>,
     // Distance fog, laid out like Bevy's `Fog`: colour, sun inscattering colour (a = strength),
     // be.xyz + directional-light exponent, bi.xyz + mode (0 off, 1 linear, 2 exponential,
@@ -106,6 +106,22 @@ struct Frame {
     clouds: vec4<f32>,
     cloud_cover: vec4<f32>,
     cloud_drift: array<vec4<f32>, 2>,
+    // Irradiance volumes (#669): the first `environment.w`.
+    irradiance_volumes: array<IrradianceVolume, MAX_IRRADIANCE_VOLUMES>,
+}
+
+// `irradiance_volume::MAX_VIEW_IRRADIANCE_VOLUMES`.
+const MAX_IRRADIANCE_VOLUMES: u32 = 8u;
+
+// `irradiance_volume::GpuIrradianceVolume`.
+struct IrradianceVolume {
+    // The rows of the world's transform into the volume's unit cube (±0.5).
+    volume_from_world: array<vec4<f32>, 3>,
+    // xyz: per axis, the share of the cube over which its weight rises from 0 at a face to 1;
+    // w: intensity.
+    falloff: vec4<f32>,
+    // xyz: voxels per axis, w: the first of its texels in `irradiance_texels`.
+    voxels: vec4<u32>,
 }
 
 // A point or spot light, laid out like Bevy's `ClusteredLight`.
@@ -330,6 +346,9 @@ const MATERIAL_BAKED_SPECULAR_OCCLUSION: u32 = 536870912u;
 // Screen-space ambient occlusion (#232): the visibility per pixel of the scene's targets, read
 // only while `frame.light_counts.z` is 1.
 @group(1) @binding(13) var ambient_occlusion_texture: texture_2d<f32>;
+// The irradiance volumes' voxels (#669), `Rgb9e5Ufloat` in the layout of Bevy's 3D texture; read
+// only while `frame.environment.w` is above 0. Fragment stage only.
+@group(1) @binding(16) var<storage, read> irradiance_texels: array<u32>;
 // Shadow pass only: the cascade being rendered (dynamic offset).
 @group(1) @binding(2) var<uniform> cascade_clip_from_world: mat4x4<f32>;
 // Both passes: the draw's material. Empty texture slots hold a white texel and are not sampled.
@@ -1293,6 +1312,68 @@ fn environment_irradiance(N: vec3<f32>) -> vec3<f32> {
     // Cube maps are left-handed, so z is negated.
     return textureSampleLevel(diffuse_environment_map, environment_map_sampler,
         vec3(N.xy, -N.z), 0.0).rgb * frame.environment.x;
+}
+
+// Whether the frame has irradiance volumes (#669). The grass module, lit in the vertex stage, has
+// no binding for them and replaces both functions (`grass.rs` `without_irradiance_volumes`).
+fn irradiance_volumes_on() -> bool {
+    return frame.environment.w > 0.5;
+}
+
+fn irradiance_texel(index: u32) -> u32 {
+    return irradiance_texels[index];
+}
+
+// An `Rgb9e5Ufloat` texel; its scale's exponent is built in place.
+fn unpack_rgb9e5(v: u32) -> vec3<f32> {
+    let scale = bitcast<f32>(((v >> 27u) + 103u) << 23u);
+    return vec3<f32>(vec3(v, v >> 9u, v >> 18u) & vec3(511u)) * scale;
+}
+
+// The irradiance volumes' light on a surface at `P` facing `N` (rgb, weighted; cd/m²) and their
+// weight (a, at most 1), which the environment map's light takes the rest of. Bevy
+// `irradiance_volume_light`: every volume holding `P`, weighted by its falloff, the ambient cube
+// weighted by the normal's squares (Mitchell 2006, slide 28). Bevy divides by the weight however
+// small, and lights what no volume holds with nothing.
+fn irradiance_volume_light(P: vec3<f32>, N: vec3<f32>) -> vec4<f32> {
+    var sum = vec4(0.0);
+    let count = u32(frame.environment.w);
+    for (var i = 0u; i < count; i++) {
+        let rows = frame.irradiance_volumes[i].volume_from_world;
+        let falloff = frame.irradiance_volumes[i].falloff;
+        let voxels = frame.irradiance_volumes[i].voxels;
+        let world = vec4(P, 1.0);
+        let p = vec3(dot(rows[0], world), dot(rows[1], world), dot(rows[2], world));
+        let ramp = saturate((0.5 - abs(p)) / falloff.xyz);
+        let weight = min(min(ramp.x, ramp.y), ramp.z);
+        if (weight <= 0.0) {
+            continue;
+        }
+        // Trilinear between voxel centres, clamped at the outermost, as Bevy's sampler filters.
+        let size = vec3<f32>(voxels.xyz);
+        let at = clamp((p + 0.5) * size, vec3(0.5), size - 0.5) - 0.5;
+        let low = vec3<u32>(at);
+        let high = min(low + 1u, voxels.xyz - 1u);
+        let t = at - vec3<f32>(low);
+        // Per axis, the first texel of the side the normal faces.
+        let slice = voxels.x * voxels.y;
+        let axis = 2u * slice * voxels.z;
+        let side = voxels.w + vec3(0u, axis, 2u * axis) + select(vec3(0u), vec3(slice), N < vec3(0.0));
+        let facing = N * N;
+        var light = vec3(0.0);
+        for (var corner = 0u; corner < 8u; corner++) {
+            let up = vec3((corner & 1u) != 0u, (corner & 2u) != 0u, (corner & 4u) != 0u);
+            let cell = select(low, high, up);
+            let share = select(1.0 - t, t, up);
+            let texel = side + cell.x + voxels.x * cell.y + 2u * slice * cell.z;
+            light += share.x * share.y * share.z
+                * (unpack_rgb9e5(irradiance_texel(texel.x)) * facing.x
+                    + unpack_rgb9e5(irradiance_texel(texel.y)) * facing.y
+                    + unpack_rgb9e5(irradiance_texel(texel.z)) * facing.z);
+        }
+        sum += vec4(light * falloff.w, 1.0) * weight;
+    }
+    return sum / max(sum.w, 1.0);
 }
 
 // Bevy `environment_map_light` for a view environment map (no light probes, no rotation).
@@ -3792,10 +3873,16 @@ fn water_inscattering(at: vec3<f32>) -> vec3<f32> {
             * water_light_down(frame.moon_direction_to_light.xyz, a, depth);
     }
     var irradiance = frame.ambient_color.rgb;
+    var placed = vec4(0.0);
+    if (irradiance_volumes_on()) {
+        placed = irradiance_volume_light(at, up);
+        irradiance += placed.rgb;
+    }
     if (frame.environment.z > 0.5) {
         // Cube maps are left-handed (`environment_map_light`); straight up is unchanged.
         irradiance += textureSampleLevel(
-            diffuse_environment_map, environment_map_sampler, up, 0.0).rgb * frame.environment.x;
+            diffuse_environment_map, environment_map_sampler, up, 0.0).rgb
+            * (frame.environment.x * (1.0 - placed.a));
     }
     let indirect = s.diffuse_color * irradiance;
     return frame.flags.x * (direct + indirect * exp(-a * depth));
@@ -4005,11 +4092,19 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
             transmitted += env_brdf_approx(transmission.surface.diffuse_color, F_AB(1.0, 1.0))
                 * frame.ambient_color.rgb;
         }
-        if (frame.environment.z > 0.5) {
+        if (frame.environment.z > 0.5 || irradiance_volumes_on()) {
             // `environment_map_light`'s diffuse term for F0 1 and `F_ab` 0.1, without its
-            // specular lookup.
+            // specular lookup. An irradiance volume (#669) replaces the environment here too;
+            // Bevy lights a leaf's back with the sky even inside one.
             let back = compute_multiscatter(vec3(1.0), vec2(0.1), 1.0 - (0.1 + 0.1), 1.0);
-            let env_diffuse = back.FmsEms * environment_irradiance(-N);
+            var behind = vec4(0.0);
+            if (irradiance_volumes_on()) {
+                behind = irradiance_volume_light(in.world, -N);
+            }
+            if (frame.environment.z > 0.5) {
+                behind += vec4(environment_irradiance(-N) * (1.0 - behind.a), 0.0);
+            }
+            let env_diffuse = back.FmsEms * behind.rgb;
             if (volume) {
                 transmitted += env_diffuse * transmission.surface.diffuse_color * interior;
             } else {
@@ -4043,14 +4138,21 @@ fn lit_radiance(in: VertexOut, world_normal: vec3<f32>, N: vec3<f32>, m: Materia
         environment_specular_occlusion = saturate(
             pow(geometric_NdotV + visibility, exp2(-16.0 * roughness - 1.0)) - 1.0 + visibility);
     }
-    // Bevy's order: environment diffuse, environment specular, then the uniform ambient light.
-    // The occlusion darkens the diffuse environment light and all of the ambient light, and the
-    // screen-space one the specular environment light too.
+    // Bevy's order: irradiance volumes, environment diffuse, environment specular, then the uniform
+    // ambient light. The occlusion darkens the volumes', the diffuse environment and all of the
+    // ambient light, and the screen-space one the specular environment light too.
     var indirect = vec3(0.0);
+    // The volumes (#669) take the diffuse environment light's place, by their weight.
+    var placed = 0.0;
+    if (irradiance_volumes_on()) {
+        let volumes = irradiance_volume_light(in.world, N);
+        indirect += volumes.rgb * diffuse_color * diffuse_occlusion;
+        placed = volumes.a;
+    }
     if (frame.environment.z > 0.5) {
         let env = environment_map_light(
             N, V, perceptual_roughness, roughness, diffuse_color, metallic, f0_dielectric, base, f_ab);
-        indirect += env.diffuse * diffuse_occlusion;
+        indirect += env.diffuse * (1.0 - placed) * diffuse_occlusion;
         indirect += env.specular * environment_specular_occlusion;
     }
     indirect += (diffuse_ambient + specular_ambient * specular_occlusion) * frame.ambient_color.rgb

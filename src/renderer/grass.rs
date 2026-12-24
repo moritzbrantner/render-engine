@@ -219,6 +219,20 @@ pub(super) fn lit_block(name: &str) -> &'static str {
     &lit[begin..end]
 }
 
+/// `lit` without its irradiance volumes (#669): blades are lit in the vertex stage, whose 8 storage
+/// buffers (WebGPU's limit) are in use, so none is left for the voxels.
+fn without_irradiance_volumes(lit: &str) -> String {
+    let mut out = lit.to_owned();
+    for (read, none) in [
+        ("return frame.environment.w > 0.5;", "return false;"),
+        ("return irradiance_texels[index];", "return 0u;"),
+    ] {
+        assert_eq!(out.matches(read).count(), 1, "lit.wgsl has `{read}` once");
+        out = out.replace(read, none);
+    }
+    out
+}
+
 /// The placement's module: `lit.wgsl`'s hash and gust blocks, then `grass_place.wgsl`.
 fn place_source() -> String {
     [
@@ -414,7 +428,8 @@ impl GrassPipelines {
         };
         set.get(targets, || {
             let device = &renderer.device;
-            let mut source = main_source(include_str!("../shaders/lit.wgsl"), targets);
+            let lit = without_irradiance_volumes(include_str!("../shaders/lit.wgsl"));
+            let mut source = main_source(&lit, targets);
             if trampled {
                 source = trample_source(&source);
             }

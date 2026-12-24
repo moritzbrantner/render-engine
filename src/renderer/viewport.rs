@@ -130,6 +130,8 @@ pub struct Viewport {
     /// Every view's culled instance indices, one run per draw.
     pub(super) visible_buffer: Growable,
     pub(super) light_buffer: Growable,
+    /// The world's irradiance volume texels in `lighting_group` (#669).
+    pub(super) irradiance_buffer: wgpu::Buffer,
     pub(super) shadow_view_buffer: Growable,
     pub(super) frame_group: Option<wgpu::BindGroup>,
     /// Bumped whenever `frame_group` is built again, so groups made like it (the grass scatter's
@@ -712,6 +714,7 @@ impl Viewport {
             joint_buffer: Growable::new(device, "joints", wgpu::BufferUsages::STORAGE),
             visible_buffer: Growable::new(device, "visible instances", wgpu::BufferUsages::STORAGE),
             light_buffer: Growable::new(device, "lights", wgpu::BufferUsages::STORAGE),
+            irradiance_buffer: renderer.no_irradiance.clone(),
             shadow_view_buffer: Growable::new(device, "shadow views", wgpu::BufferUsages::UNIFORM),
             frame_group: None,
             frame_serial: 0,

@@ -10,6 +10,7 @@ use crate::{
     cull::Aabb,
     grass::{GrassSpecies, GrassTile},
     impostor::ImpostorLayout,
+    irradiance_volume::{IrradianceStore, IrradianceVolume},
     material::{
         AlphaMode, FlowSpace, ParallaxMappingMethod, Sampler, StandardMaterial, TextureData,
         UvChannel, WaterMaterial,
@@ -57,6 +58,10 @@ pub struct SkinId(pub(crate) Key);
 /// A grass tile in a [`World`] (#298); its blades grow until [`World::remove_grass_tile`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GrassTileId(pub(crate) Key);
+
+/// An irradiance volume in a [`World`] (#669); lights until [`World::remove_irradiance_volume`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IrradianceVolumeId(pub(crate) Key);
 
 /// A retained instance in a [`World`]; drawn every frame until [`World::remove_instance`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -972,6 +977,8 @@ pub struct World {
     work: WorldWork,
     /// The grass species and tiles (#298).
     grass: crate::grass::GrassStore,
+    /// The irradiance volumes (#669).
+    irradiance: IrradianceStore,
 }
 
 /// GPU work a [`World`] has done for the consumer's edits since it was created, counted where
@@ -1201,6 +1208,7 @@ impl World {
             },
             work: WorldWork::default(),
             grass: crate::grass::GrassStore::new(),
+            irradiance: IrradianceStore::new(),
         }
     }
 
@@ -2180,6 +2188,43 @@ impl World {
         {
             gpu_mut!(self).particles.free(base, e.desc.capacity);
         }
+    }
+
+    /// Places an irradiance volume (#669, [`IrradianceVolume`]): the baked indirect light of an
+    /// interior or a cave, which replaces the environment map's diffuse light inside its box. Its
+    /// voxels are uploaded here, once. Every viewport reads the
+    /// [`MAX_VIEW_IRRADIANCE_VOLUMES`](crate::irradiance_volume::MAX_VIEW_IRRADIANCE_VOLUMES)
+    /// nearest its camera from its next frame. Grass blades do not take their light. A mirrored
+    /// world keeps the volume and draws without it: a gap of the WebGL 2 tier.
+    ///
+    /// # Panics
+    ///
+    /// For a transform without a volume, a negative intensity or a falloff outside 0..=1.
+    pub fn add_irradiance_volume(&mut self, volume: &IrradianceVolume) -> IrradianceVolumeId {
+        let gpu = self.gpu.as_deref().map(|g| (&g.device, &g.queue));
+        let (key, bytes) = self.irradiance.add(gpu, volume);
+        self.work.upload_bytes += bytes;
+        IrradianceVolumeId(key)
+    }
+
+    /// Replaces an irradiance volume, for instance to dim it with the day. Its voxels are uploaded
+    /// only when they are not those it had (by `Arc`).
+    ///
+    /// # Panics
+    ///
+    /// As [`World::add_irradiance_volume`], and for a removed volume.
+    pub fn set_irradiance_volume(&mut self, id: IrradianceVolumeId, volume: &IrradianceVolume) {
+        let gpu = self.gpu.as_deref().map(|g| (&g.device, &g.queue));
+        let bytes = self.irradiance.set(gpu, id.0, volume);
+        self.work.upload_bytes += bytes.expect("irradiance volume is removed");
+    }
+
+    pub fn remove_irradiance_volume(&mut self, id: IrradianceVolumeId) {
+        self.irradiance.remove(id.0);
+    }
+
+    pub(crate) fn irradiance(&self) -> &IrradianceStore {
+        &self.irradiance
     }
 
     /// The grass species (#298, at most [`MAX_GRASS_SPECIES`](crate::grass::MAX_GRASS_SPECIES)):

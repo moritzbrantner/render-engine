@@ -60,6 +60,7 @@ pub mod grass;
 pub mod headless;
 pub mod height_fog;
 pub mod impostor;
+pub mod irradiance_volume;
 pub mod ktx;
 pub mod layered;
 pub mod material;

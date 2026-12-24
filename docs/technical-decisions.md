@@ -251,6 +251,13 @@ upgrade that changes a default shows up as a deliberate scenario change:
   `diffuse_transmission` and `thickness` and its entities a `TransmittedShadowReceiver`, as
   render-engine always shadows the transmitted light. render-engine's forward scatter is off
   there (Bevy has none);
+- irradiance volumes (#669): `irradiance_room` gives Bevy a `LightProbe` with an
+  `IrradianceVolume` per volume, the same `Rgb9e5Ufloat` texels as its 3D texture. render-engine
+  filters them in the shader from a storage buffer. Bevy divides the volumes' light by their
+  weight and drops the environment's diffuse light from every fragment of a view that has a
+  volume; render-engine fills a weight below 1 with the environment, so an edge fades into it,
+  and lights a translucent back from the volume too. Everything the scenario shows has weight 1
+  and no transmission;
 - decals (#598): `decal_road` gives Bevy the material's `DepthBias::constant` as `depth_bias`,
   without a slope term, which Bevy has none of. Bevy also adds the bias to the distance it sorts
   blended draws by, render-engine does not; the scenario's have the same one;

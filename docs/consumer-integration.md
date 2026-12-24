@@ -3919,6 +3919,46 @@ pass, draw or texture. three-lighting: `lighting.cloudShadows = { coverage, velo
 other fields default as natively) and `applyCloudShadowQuality(lighting, resolved, clouds)`.
 Shadow-only: the sky stays clear.
 
+## Irradiance volumes (#669)
+
+Indoors, `Scene::environment` (or the sky's own environment light) lights every wall as if it stood
+in the open. A baked irradiance volume takes the place of that diffuse light inside a box:
+
+```rust
+let voxels = Arc::new(IrradianceVoxels::from_ktx2(&bytes)?); // or IrradianceVoxels::from_fn
+let cave = world.add_irradiance_volume(&IrradianceVolume {
+    // The unit cube (±0.5) onto the cave: its size, and where its centre lies.
+    world_from_volume: Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, centre),
+    voxels,
+    intensity: 1.0,                          // scales the voxels to cd/m²
+    falloff: Vec3::new(0.0, 0.0, 0.1),       // the last tenth of its length fades to the sky
+});
+```
+
+- **What it holds.** Bevy's `IrradianceVolume` texture: per voxel the irradiance / π arriving from
+  six directions (an ambient cube), (x, 2 y, 3 z) texels. `from_ktx2` reads it as `Rgb9e5` or half
+  floats; `from_fn` packs what your own bake computes. Bake *indirect* light only: the sun and the
+  lamps still light surfaces directly. The oracle's `bake_irradiance` is a small example; baking a
+  consumer's world is not provided yet.
+- **What it replaces.** The environment's diffuse light on lit surfaces, leaves' backs, the light
+  scattered in water and lit particles. Occlusion maps and SSAO darken it. **`Scene::ambient` is
+  still added inside**, as in Bevy: a game that fills its outdoors with `Ambient` should use the
+  environment's light instead where it wants dark caves. Specular reflections still come from the
+  environment (no reflection probes yet): rough materials keep the leak small.
+- **Edges.** `falloff` is, per axis, the share of the box over which the weight rises from 0 at
+  each face to 1. Below 1 the environment fills in the rest, so a cave mouth fades from sky to
+  baked light. Overlapping volumes average by weight; give two rooms the same ramp over their
+  doorway. (Bevy leaves the environment out of a view with any volume, even beside the box.)
+- **Placing it.** Let the box reach past the walls: a surface on its very face has no weight. Fill
+  voxels that lie in rock from their neighbours, or walls darken towards them.
+- **Cost.** A frame reads the 8 volumes nearest the camera; each costs a fragment a box test, and
+  the ones that hold it 24 buffer reads. Voxels take 24 bytes each and are uploaded once;
+  `set_irradiance_volume` with the same `Arc` moves or dims a volume without uploading them.
+  Without volumes the frame is unchanged.
+- **Not lit by them:** grass blades, which are lit per vertex and keep the environment's light.
+  WebGL 2 draws without volumes ([tier list](webgl2-fallback.md#not-drawn)); a mirrored world takes
+  the same calls.
+
 ## Not covered yet
 
 - Stars, drawn clouds and moon phases: the sky is Bevy's clear atmosphere; the moon is a full
