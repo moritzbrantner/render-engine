@@ -7,9 +7,9 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 
 // A distribution owns its browser and server until its last recording. Close
 // the browser first so no page can keep an HTTP connection open during shutdown.
-export async function withDistribution(dir, launch, record) {
+export async function withDistribution(dir, launch, record, path = '') {
   const root = resolve(dir);
-  await readFile(join(root, 'index.html'));
+  await readFile(join(root, path, 'index.html'));
   const server = createServer(async (req, res) => {
     const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     const file = normalize(join(root, path.endsWith('/') ? `${path}index.html` : path));
