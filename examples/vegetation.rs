@@ -897,12 +897,13 @@ fn configure(viewport: &mut Viewport, mode: Mode, view: GrassView, wind: bool) {
 
 /// The anti-aliasing a run renders with (`--aa`, #356): the main pass's 4× MSAA (`msaa`, the
 /// default), temporal anti-aliasing without it (`taa`, Bevy's configuration) or over it
-/// (`taa-msaa`).
+/// (`taa-msaa`), or the first upscaling a frame rendered at `--render-scale` (`upscale`).
 #[derive(Clone, Copy, PartialEq)]
 enum Aa {
     Msaa,
     Taa,
     TaaMsaa,
+    Upscale,
 }
 
 impl Aa {
@@ -911,7 +912,8 @@ impl Aa {
             None | Some("msaa") => Aa::Msaa,
             Some("taa") => Aa::Taa,
             Some("taa-msaa") => Aa::TaaMsaa,
-            Some(other) => panic!("--aa {other}: msaa, taa or taa-msaa"),
+            Some("upscale") => Aa::Upscale,
+            Some(other) => panic!("--aa {other}: msaa, taa, taa-msaa or upscale"),
         }
     }
 
@@ -920,6 +922,7 @@ impl Aa {
             Aa::Msaa => "msaa",
             Aa::Taa => "taa",
             Aa::TaaMsaa => "taa-msaa",
+            Aa::Upscale => "upscale",
         }
     }
 
@@ -934,7 +937,7 @@ impl Aa {
     fn apply(self, viewport: &mut Viewport, renderer: &render_engine::renderer::Renderer) {
         viewport.set_msaa(
             renderer,
-            if self == Aa::Taa {
+            if matches!(self, Aa::Taa | Aa::Upscale) {
                 Msaa::Off
             } else {
                 Msaa::Sample4
@@ -942,7 +945,11 @@ impl Aa {
         );
         viewport.set_temporal_anti_aliasing(
             renderer,
-            (self != Aa::Msaa).then_some(TemporalAntiAliasing::DEFAULT),
+            match self {
+                Aa::Msaa => None,
+                Aa::Upscale => Some(TemporalAntiAliasing::UPSCALE),
+                _ => Some(TemporalAntiAliasing::DEFAULT),
+            },
         );
     }
 
@@ -1256,6 +1263,11 @@ fn main() {
     let aa = Aa::parse(value("--aa").as_deref());
     aa.apply(&mut viewport, gpu.renderer());
     let mut suffix = aa.suffix();
+    if let Some(s) = value("--render-scale") {
+        let scale = s.parse().expect("--render-scale <0.25 to 1>");
+        viewport.set_render_scale(gpu.renderer(), scale);
+        suffix += &format!(".s{s}");
+    }
     if let Some(n) = value("--max-blades") {
         suffix += &format!(".cap{n}");
     }

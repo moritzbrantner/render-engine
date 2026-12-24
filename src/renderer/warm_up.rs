@@ -489,7 +489,8 @@ impl Family {
             Family::Shadow { .. } => VertexKind::COUNT * 2 * FACE_VARIANTS * 2,
             Family::Prepass { .. } => VertexKind::COUNT * FACE_VARIANTS * 4,
             Family::Tonemap { .. } => 6,
-            Family::Taa { .. } | Family::Grass { .. } => 2,
+            Family::Taa { .. } => super::taa::PIPELINES,
+            Family::Grass { .. } => 2,
         }
     }
 }
@@ -1372,7 +1373,8 @@ impl Renderer {
         // (#356, #371).
         if let Some(t) = &viewport.taa {
             let taa = &self.taa_pipelines(viewport.targets.samples).pipelines;
-            variants.push((taa, super::taa::RESOLVE));
+            let upscales = viewport.targets.taa.as_ref().is_some_and(|t| t.upscales);
+            variants.push((taa, super::taa::resolve_index(upscales)));
             if t.settings.sharpening > 0.0 {
                 variants.push((taa, super::taa::SHARPEN));
             }
