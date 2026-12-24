@@ -53,7 +53,9 @@ unchanged.
    `TemporalAntiAliasing::DEFAULT` and off in `::BEVY`:
    - **disocclusion:** where the history pixel held something more than 10 % nearer than this
      pixel's surface would have been (the resolve keeps each frame's depth), the history is
-     rejected: no ghost in what moving foliage and objects uncover;
+     rejected: no ghost in what moving foliage and objects uncover. The nearest surface of the
+     3 × 3 pixels counts as this pixel's (#676): the jitter moves an edge or a thin blade in and
+     out of a pixel, which uncovers nothing;
    - **reactive mask:** where blended draws, water or particles changed the opaque scene (the main
      pass snapshots it before them, as the water reads it), the blend leans on the current frame
      by the change (AMD FSR 2's generated reactive mask), up to 90 %: they have no motion vectors.
@@ -434,10 +436,10 @@ mean difference in 8-bit levels from 8 × 8 samples a pixel, after 96 frames.
 
 | Render scale | Still: stretched | Still: upscaled | Panning: stretched | Panning: upscaled |
 | --- | ---: | ---: | ---: | ---: |
-| 0.75 | 3.81 | 2.01 | 3.28 | 2.60 |
-| 0.67 | 4.28 | 2.59 | 3.47 | 2.76 |
-| 0.5 | 4.84 | 3.95 | 4.21 | 3.32 |
-| 1 (no upscaling) | 2.35 | | 2.57 | |
+| 0.75 | 2.97 | 2.01 | 3.06 | 2.60 |
+| 0.67 | 3.54 | 2.59 | 3.33 | 2.76 |
+| 0.5 | 4.50 | 3.95 | 4.35 | 3.32 |
+| 1 (no upscaling) | 1.33 | | 2.11 | |
 
 Its cost on `examples/vegetation --mode after --time --aa <taa|upscale> --render-scale <s>`, GPU ms of
 the frame at 1920 × 1080 on an RTX 3060 Ti (2026-12-23, the fastest of two or three rounds, each run on
