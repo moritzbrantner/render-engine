@@ -3,7 +3,7 @@
 //! Greyhaven terrain and nature bundles and the crag kit, and measures what each scene costs.
 //!
 //! ```text
-//! bash scripts/fetch-kits.sh                                   # pinned bundles into target/kits/
+//! bash scripts/fetch-kits.sh                                   # the current bundles into target/kits/
 //! cargo run --release --example kit_showcase                   # every scene
 //! cargo run --release --example kit_showcase -- campfire_day   # one scene
 //! cargo run --release --example kit_showcase -- --scaling      # particle-count scaling

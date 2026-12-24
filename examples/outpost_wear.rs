@@ -3,7 +3,7 @@
 //! and close up; and, with `--time`, what the wear costs the main pass.
 //!
 //! ```text
-//! bash scripts/fetch-kits.sh outpost-kit                     # the pinned kit into target/kits/
+//! bash scripts/fetch-kits.sh outpost-kit                     # the current kit into target/kits/
 //! cargo run --release --example outpost_wear                 # target/outpost-wear/*.png
 //! cargo run --release --example outpost_wear -- --time       # main-pass GPU time, wear off and on
 //! ```
