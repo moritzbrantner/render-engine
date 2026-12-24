@@ -440,15 +440,18 @@ mean difference in 8-bit levels from 8 × 8 samples a pixel, after 96 frames.
 | 1 (no upscaling) | 2.35 | | 2.57 | |
 
 Its cost on `examples/vegetation --mode after --time --aa <taa|upscale> --render-scale <s>`, GPU ms of
-the frame at 1920 × 1080 on an RTX 3060 Ti. **One round on a busy machine, with asset-tooling's current
-kits instead of the pinned ones**: a first reading, to be timed again.
+the frame at 1920 × 1080 on an RTX 3060 Ti (2026-12-23, the fastest of two or three rounds, each run on
+its own through `scripts/gpu-timing.sh`; they agree within 0.06 ms; asset-tooling's current kits, not
+the pinned ones):
 
 | Render scale | Meadow: stretched | Meadow: upscaled | Woodland: stretched | Woodland: upscaled |
 | --- | ---: | ---: | ---: | ---: |
-| 1 (no upscaling) | 4.36 | | 5.26 | |
-| 0.75 | 3.65 | 3.90 | 4.40 | 4.71 |
-| 0.67 | | 3.75 | | 4.54 |
-| 0.5 | | 3.50 | | |
+| 1 (no upscaling) | 4.35 | | 5.26 | |
+| 0.75 | 3.62 | 3.89 | 4.37 | 4.69 |
+| 0.67 | | 3.75 | | 4.53 |
+| 0.5 | | 3.50 | | 4.18 |
+
+The resolve takes 0.27 ms instead of 0.12, and bloom and sharpening run at the output's size.
 
 ## Not done here
 
