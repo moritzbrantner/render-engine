@@ -6,7 +6,7 @@ Greyhaven terrain and nature bundles and the crag kit. This is evidence, not a g
 no renderer default and no oracle scenario.
 
 ```sh
-bash scripts/fetch-kits.sh                                   # pinned bundles into target/kits/
+bash scripts/fetch-kits.sh                                   # the current bundles into target/kits/
 cargo run --release --example kit_showcase                   # every scene: PNG + report.json
 cargo run --release --example kit_showcase -- --scaling      # particle and emitter counts
 cargo run --release --example kit_showcase -- --record waterfall 45   # frames for a clip
@@ -16,8 +16,9 @@ cargo run --release --example kit_showcase -- --record waterfall 45   # frames f
 client does (`gltf`, KTX2 transcoded by `basisu`, PNG atlases with box-filtered mips), builds
 emitters from render-engine's API, and turns asset-tooling's burst presets (`count`, `speed`,
 `spread`, `gravity`, `lifetime`, `endScale`, `fadeOut`, `emitDuration`) into `Emitter`s. The
-engine reads no files (D7). The bundles are asset-tooling rolling releases, so
-`fetch-kits.sh` pins each tar by SHA-256 and fails when one is replaced.
+engine reads no files (D7). The bundles are asset-tooling rolling releases: `fetch-kits.sh` takes
+the current ones, checks each tar against the SHA-256 GitHub publishes and writes that hash to
+`target/kits/<release>/.sha256`. Name it beside a measurement; numbers of two kits do not compare.
 
 ## Scenes
 
