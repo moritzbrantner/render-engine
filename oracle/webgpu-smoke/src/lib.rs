@@ -18,6 +18,7 @@ mod particles;
 mod scenarios;
 
 mod first_draw_run;
+mod grass_run;
 mod particle_run;
 mod scenario_list;
 mod water_run;
@@ -827,6 +828,61 @@ impl Smoke {
             rgba,
             width: water_run::WIDTH,
             height: water_run::HEIGHT,
+            upload_ms: 0.0,
+            prepare_ms: 0.0,
+            diagnostics,
+        })
+    }
+
+    /// Grass, stones scattered through it and a ball pressing it down (`grass_run`): `frames`
+    /// frames of the meadow, under temporal anti-aliasing with `temporal`, else multisampled, each
+    /// prepared, encoded, submitted and read back. Fails on any WebGPU validation error, or when
+    /// the last frame shows no grass against the bare ground. Returns that frame, with
+    /// `{temporal, grassPixels, errors}` as its diagnostics.
+    pub async fn grass(&self, temporal: bool, frames: u32) -> Result<Rendered, JsValue> {
+        use std::sync::{Arc, Mutex};
+        let errors = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = errors.clone();
+        self.device.on_uncaptured_error(Arc::new(move |e| {
+            sink.lock().expect("errors").push(e.to_string());
+        }));
+        let mut meadow = grass_run::meadow(&self.renderer);
+        let mut shown = Vec::new();
+        for grass in [false, true] {
+            let mut viewport = grass_run::viewport(&self.renderer, grass, temporal);
+            let mut rgba = Vec::new();
+            for frame in 0..frames.max(1) {
+                meadow.scene.time = frame as f32 / 60.0;
+                self.renderer.prepare(
+                    &mut viewport,
+                    &meadow.world,
+                    &meadow.scene,
+                    &meadow.instances,
+                );
+                rgba = self.capture_frame(&viewport, &meadow.world).await?;
+            }
+            shown.push(rgba);
+        }
+        let mut errors = std::mem::take(&mut *errors.lock().expect("errors"));
+        // The same error comes back every frame.
+        errors.dedup();
+        let grown = grass_run::changed(&shown[0], &shown[1]);
+        let diagnostics =
+            format!(r#"{{"temporal":{temporal},"grassPixels":{grown},"errors":{errors:?}}}"#);
+        let failure = if !errors.is_empty() {
+            Some("WebGPU validation errors")
+        } else if grown < (grass_run::WIDTH * grass_run::HEIGHT / 4) as usize {
+            Some("the grass does not show")
+        } else {
+            None
+        };
+        if let Some(f) = failure {
+            return Err(err(format!("grass: {f}: {diagnostics}")));
+        }
+        Ok(Rendered {
+            rgba: shown.pop().expect("two runs"),
+            width: grass_run::WIDTH,
+            height: grass_run::HEIGHT,
             upload_ms: 0.0,
             prepare_ms: 0.0,
             diagnostics,

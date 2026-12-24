@@ -279,13 +279,14 @@ jobs:
           bun-version: latest
       - name: Install npm dependencies
         run: bun install --frozen-lockfile
-      - name: Install Firefox system dependencies
+      - name: Install the browsers' system dependencies
         uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@6c721b929f829f21e0d2a4e6f0f2104a5be66a1f # main
         with:
-          playwright_browsers: firefox
+          playwright_browsers: firefox chromium
           playwright_cli: bunx --no-install playwright
-      - name: Install Firefox
-        run: bunx --no-install playwright install firefox
+      # Chromium for its WebGPU validation, on its software adapter.
+      - name: Install Firefox and Chromium
+        run: bunx --no-install playwright install firefox chromium
       # The pages load three-lighting's build (run.mjs builds it too).
       - name: Build three-lighting
         run: bun run build

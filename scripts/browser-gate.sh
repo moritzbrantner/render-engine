@@ -4,9 +4,10 @@
 # scenarios (glTF and skinned content fetched by the page included) against Bevy, three of them
 # again with `Culling::GpuIndirect` and the clustered diagnostic (whose readbacks must match native),
 # the D9 particle scenarios by their tiers and counts against Bevy, and soft particles against
-# native render-engine, and water reflections with `skip_hidden` on and off (#317). CI runs it in
-# Playwright's Firefox on lavapipe, the oracle's own adapter; scripts/browser-hardware.sh in
-# Chromium and Firefox on the GPU.
+# native render-engine, water reflections with `skip_hidden` on and off (#317), and grass. CI runs it
+# in Playwright's Firefox on lavapipe, the oracle's own adapter; scripts/browser-hardware.sh in
+# Chromium and Firefox on the GPU. The last step always runs Chromium on its software adapter, for
+# its validation: it rejects what Firefox and native wgpu let through.
 #
 #   bash scripts/browser-gate.sh [out dir]      default target/oracle
 #
@@ -102,5 +103,20 @@ for tag in async warmed; do
   cmp -s "$out/ruin.first-blocking.rgba" "$out/ruin.first-$tag.rgba" ||
     { echo "first draws: the $tag frame differs from the blocking one"; failed=1; }
 done
+
+# Grass, stones scattered through it and a ball pressing it down, with and without temporal
+# anti-aliasing. The page fails a run on a validation error or when no grass shows.
+echo "== Grass (${SMOKE_BROWSER:-chromium})"
+for taa in 0 1; do SMOKE_TAG="grass-taa$taa" run grass meadow "taa=$taa"; done
+
+# What Chromium's validation (Dawn) alone rejects, such as one buffer bound twice for writing: that
+# left every frame with grass undrawn there, in December 2026, while Firefox drew it. The pages with
+# compute passes and features of their own; no image is compared (SwiftShader rounds differently).
+echo "== Chromium's validation (software adapter)"
+chromium() { SMOKE_BROWSER=chromium SMOKE_FALLBACK=1 SMOKE_TAG="dawn-$1" run "${@:2}"; }
+chromium grass-taa0 grass meadow taa=0
+chromium grass-taa1 grass meadow taa=1
+chromium water water lake
+chromium first-draw first-draw ruin async=1
 
 exit "$failed"
