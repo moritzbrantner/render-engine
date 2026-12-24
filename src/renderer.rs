@@ -26,6 +26,7 @@ mod gpu_culling;
 mod gpu_cut;
 mod grass;
 mod grid;
+mod lazy_module;
 mod lights;
 #[cfg(test)]
 mod lit_size;
@@ -67,6 +68,7 @@ pub use encode::FrameTimestamps;
 pub(crate) use encode::Stamps;
 pub use gpu_cut::{GpuCutUnsupported, GpuCutView};
 pub use grass::{GrassCounts, GrassWork};
+pub(crate) use lazy_module::LazyModule;
 pub use msaa::Msaa;
 pub(crate) use msaa::{MainTargets, source_for};
 pub use pipeline_cache::create_pipeline_cache;
@@ -98,6 +100,15 @@ pub const SAMPLE_COUNT: u32 = 4;
 /// Format of the main pass (Bevy's `ViewTarget::TEXTURE_FORMAT_HDR`).
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// The memory hints to ask for a device with: small blocks. wgpu's default reserves upload memory in
+/// blocks of 64 MiB, then 128. On a discrete card without resizable BAR they lie in the 256 MiB
+/// through which every program and the desktop map its memory, so one program's second block left
+/// them a quarter of it; on NVIDIA the desktop and then the driver failed once it was full. Blocks
+/// here start at 4 MiB and end at 32.
+pub fn memory_hints() -> wgpu::MemoryHints {
+    wgpu::MemoryHints::MemoryUsage
+}
 
 /// The device limits to ask an adapter with `adapter` limits for: WebGPU's defaults, plus the
 /// storage textures per shader stage that screen-space ambient occlusion needs (#232) where the

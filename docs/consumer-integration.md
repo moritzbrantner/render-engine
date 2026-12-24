@@ -82,6 +82,7 @@ let features = adapter.features()
         | wgpu::Features::PIPELINE_CACHE);
 let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
     required_features: features,
+    memory_hints: renderer::memory_hints(),
     ..Default::default()
 }).await?;
 let format = /* the sRGB surface format, as today */;
@@ -92,6 +93,14 @@ let mut viewport = Viewport::new(&renderer, config.width, config.height);
 ```
 
 `Renderer` and `World` keep clones of the device and queue, so later calls do not take them.
+
+`memory_hints` keeps a native game a good neighbour. wgpu's default reserves upload memory in blocks
+of 64 MiB, then 128. On a discrete card without resizable BAR (an RTX 3060 Ti on this board) they lie
+in the 256 MiB window through which every program and the desktop map its memory, and a desktop that
+finds it full can take the driver down. The hints ask for blocks of 4 to 32 MiB. `World` also submits
+the textures it is given every 32 MiB, natively, so kits loaded before the first frame do not all wait
+there. `examples/vegetation` left 30 MiB of the window free before and 134 after, with the same frame
+time.
 
 ### Pipeline compilation and warm-up (#245)
 
@@ -287,7 +296,21 @@ GPU, so again slower than an idle machine; `scripts/time-tree/first-visit.mjs`):
 | Trees first drawn | 12.2 s | 10.0 s |
 | Grass first drawn | 15.0 s | 10.1 s |
 
-The modules are what is left, each about 0.1 s, with the ambient occlusion's three pipelines.
+The modules were left, 0.1 to 0.25 s each and seven in a row. A module is created now when the first
+pipeline that needs it gets its turn to compile (`renderer/lazy_module.rs`; the contract's
+`modules_before_their_pipeline`, 0), so they are parsed one at a time over the first 8 s, and one
+nothing draws with never is. Medians of five alternated rounds, main menu open, machine load 40–67:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Longest frame | 1.3 s | 0.6 s |
+| Frames over 0.1 s, in all | 3.6 s | 3.5 s |
+| Sky | 2.4 s | 1.9 s |
+| Terrain first drawn | 4.9 s | 5.0 s |
+| Grass first drawn | 10.4 s | 9.2 s |
+
+In what is left the ambient occlusion's three pipelines, the main pass's module and tone mapping's
+pipeline follow one another.
 
 ### Materials declared ahead and background compiles (#322, #335)
 

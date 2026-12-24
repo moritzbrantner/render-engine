@@ -11,7 +11,7 @@
 //! for a variant: it starts compiling it and leaves out the draws that need it until it is ready.
 
 use super::{
-    HDR_FORMAT, MainTargets, ParticleWarmup, Renderer, Viewport,
+    HDR_FORMAT, LazyModule, MainTargets, ParticleWarmup, Renderer, Viewport,
     pipelines::{
         BiasKey, DEPTH_PHASES, DrawVariant, FACE_VARIANTS, LIT_LEN, LitKind, MaterialVariant,
         face_variant, lit_pipeline_parts, lit_with_everything, lit_without_its_feature,
@@ -811,7 +811,8 @@ impl<V: Variants> Lazy<V> {
 impl<V: Variants> Lazy<V> {
     /// Starts compiling variant `index` in the background; false where the device cannot.
     fn start(&self, index: usize) -> bool {
-        match super::async_pipelines::start(self.variants.device(), || self.variants.create(index))
+        let variants = self.variants.clone();
+        match super::async_pipelines::start(self.variants.device(), move || variants.create(index))
         {
             Some(ticket) => {
                 self.tickets().insert(index, ticket);
@@ -865,7 +866,7 @@ pub(super) struct FamilyPipelines {
     device: wgpu::Device,
     /// The renderer's pipeline cache (#391).
     cache: Option<wgpu::PipelineCache>,
-    shader: wgpu::ShaderModule,
+    shader: LazyModule,
     family: Family,
 }
 
@@ -876,7 +877,7 @@ impl LazyPipelines {
     pub(super) fn new(
         device: &wgpu::Device,
         cache: Option<&wgpu::PipelineCache>,
-        shader: &wgpu::ShaderModule,
+        shader: &LazyModule,
         family: Family,
     ) -> Self {
         Lazy::of(FamilyPipelines {
@@ -941,7 +942,7 @@ impl Variants for FamilyPipelines {
         };
         let device = &self.device;
         let cache = self.cache.as_ref();
-        let shader = &self.shader;
+        let shader = self.shader.get(device);
         match &self.family {
             Family::Lit {
                 layout,

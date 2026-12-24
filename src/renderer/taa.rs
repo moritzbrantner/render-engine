@@ -6,7 +6,7 @@
 //! writes is what bloom and tone mapping read; the overlay is drawn after it, unjittered.
 
 use super::{
-    Growable, HDR_FORMAT, Renderer, Stamps, TrackedPass,
+    Growable, HDR_FORMAT, LazyModule, Renderer, Stamps, TrackedPass,
     warm_up::{Family, LazyPipelines},
 };
 use crate::world::SkinId;
@@ -680,11 +680,8 @@ pub(super) struct TaaPipelines {
 
 impl TaaPipelines {
     fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>, samples: u32) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("taa"),
-            source: wgpu::ShaderSource::Wgsl(
-                super::msaa::source_for(include_str!("../shaders/taa.wgsl"), samples).into(),
-            ),
+        let module = LazyModule::new("taa", move || {
+            super::msaa::source_for(include_str!("../shaders/taa.wgsl"), samples)
         });
         let fragment = wgpu::ShaderStages::FRAGMENT;
         let texture = |binding, sample_type, multisampled| wgpu::BindGroupLayoutEntry {

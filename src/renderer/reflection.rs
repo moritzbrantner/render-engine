@@ -15,7 +15,7 @@
 //! real camera's view depth; it keeps no ambient occlusion and no water volume.
 
 use super::{
-    DEPTH_FORMAT, HDR_FORMAT, Renderer,
+    DEPTH_FORMAT, HDR_FORMAT, LazyModule, Renderer,
     gpu::FrameUniform,
     pipelines::{LitPipelines, lit_pipelines, lit_source},
     retained::RetainedInstances,
@@ -42,13 +42,11 @@ pub(super) struct ReflectionPipelines {
 impl ReflectionPipelines {
     fn new(renderer: &Renderer) -> Self {
         let device = &renderer.device;
-        let source = lit_source(include_str!("../shaders/lit.wgsl")).replace(
-            "// water-reflection-clip",
-            "if (in.world.y < frame.water_reflection.y) { discard; } //",
-        );
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("water reflection"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+        let shader = LazyModule::new("water reflection", || {
+            lit_source(include_str!("../shaders/lit.wgsl")).replace(
+                "// water-reflection-clip",
+                "if (in.world.y < frame.water_reflection.y) { discard; } //",
+            )
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("water reflection"),
@@ -73,8 +71,8 @@ impl ReflectionPipelines {
 }
 
 impl Renderer {
-    /// The water reflections' module and layout, created by the first viewport that turns them
-    /// on; each pipeline compiles on first use (#245).
+    /// The water reflections' layout, created by the first viewport that turns them on; each
+    /// pipeline compiles on first use (#245), their module with the first.
     pub(super) fn reflection_pipelines(&self) -> &ReflectionPipelines {
         self.reflection_pipelines
             .get_or_init(|| ReflectionPipelines::new(self))

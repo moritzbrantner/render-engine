@@ -975,6 +975,8 @@ pub struct World {
     /// Tells worlds apart, so a viewport's retained copy follows the world it is given.
     id: u64,
     work: WorldWork,
+    /// Texture writes not submitted yet.
+    unsubmitted: crate::upload::Unsubmitted,
     /// The grass species and tiles (#298).
     grass: crate::grass::GrassStore,
     /// The irradiance volumes (#669).
@@ -1207,6 +1209,7 @@ impl World {
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             },
             work: WorldWork::default(),
+            unsubmitted: Default::default(),
             grass: crate::grass::GrassStore::new(),
             irradiance: IrradianceStore::new(),
         }
@@ -1859,6 +1862,8 @@ impl World {
         );
         self.work.texture_uploads += 1;
         self.work.upload_bytes += bytes;
+        self.unsubmitted
+            .wrote(&gpu!(self).device, &gpu!(self).queue, bytes);
         let id = TextureId(self.textures.insert(gpu));
         self.textures.get_mut(id.0).expect("just added").bound.id = Some(id);
         id

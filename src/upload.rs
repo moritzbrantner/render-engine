@@ -121,6 +121,37 @@ pub(crate) fn buffer(
     buffer
 }
 
+/// Texture bytes handed to the queue before they are submitted ([`Unsubmitted`]).
+const SUBMIT_BYTES: u64 = 32 << 20;
+
+/// Texture writes the queue holds. Natively wgpu copies each into upload memory, scarce on some cards
+/// (`renderer::memory_hints`), and keeps it until a submission after them is done: a game that loaded
+/// its kits before its first frame held all of them there at once. This submits them as they come and
+/// waits for the ones before, so two lots at most are held. A browser stages its own.
+#[derive(Default)]
+pub(crate) struct Unsubmitted {
+    bytes: u64,
+    last: Option<wgpu::SubmissionIndex>,
+}
+
+impl Unsubmitted {
+    /// `bytes` more were written to `queue`.
+    pub(crate) fn wrote(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: u64) {
+        self.bytes += bytes;
+        if cfg!(target_arch = "wasm32") || self.bytes < SUBMIT_BYTES {
+            return;
+        }
+        self.bytes = 0;
+        if let Some(before) = self.last.replace(queue.submit([])) {
+            // A lost device's error comes with the next use of it.
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: Some(before),
+                timeout: None,
+            });
+        }
+    }
+}
+
 /// Writes tightly packed block rows of one mip or subregion, including its array layers.
 pub(crate) fn write_texture_blocks(
     queue: &wgpu::Queue,
@@ -319,6 +350,50 @@ fn padded(len: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    /// Kits loaded before the first frame hold no more upload memory than two submissions' worth and
+    /// the texture that fills the next, however many there are.
+    #[test]
+    fn textures_added_before_a_frame_do_not_pile_up_in_upload_memory() {
+        use crate::material::{Sampler, TextureData};
+        const SIDE: u32 = 2048;
+        const TEXTURE: u64 = 4 * (SIDE * SIDE) as u64;
+        let gpu = crate::headless::Headless::new().expect("a wgpu adapter");
+        let mut world = crate::world::World::new(gpu.renderer());
+        let texture = TextureData {
+            width: SIDE,
+            height: SIDE,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            levels: vec![vec![127; TEXTURE as usize]],
+            sampler: Sampler::default(),
+        };
+        let held = || {
+            let report = gpu.device.generate_allocator_report()?;
+            Some(
+                report
+                    .allocations
+                    .iter()
+                    .filter(|a| a.name.contains("Staging"))
+                    .map(|a| a.size)
+                    .sum::<u64>(),
+            )
+        };
+        if held().is_none() {
+            eprintln!("skipped: the backend reports no allocations");
+            return;
+        }
+        let mut most = 0;
+        for _ in 0..12 {
+            world.add_texture(&texture);
+            most = most.max(held().expect("reported before"));
+        }
+        assert!(most > 0, "the uploads are staged");
+        assert!(
+            most <= 2 * super::SUBMIT_BYTES + TEXTURE,
+            "{} MiB held",
+            most >> 20
+        );
+    }
+
     #[test]
     fn packed_cube_mips_preserve_each_face_and_row() {
         let gpu = crate::headless::Headless::new().expect("a wgpu adapter");

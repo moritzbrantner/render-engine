@@ -4,13 +4,16 @@
 //! passes once ([`LazyCompute::new`]) and dispatches those that are ready; what reads their
 //! results must stand without them until then.
 
-use super::warm_up::{Lazy, Variants};
+use super::{
+    LazyModule,
+    warm_up::{Lazy, Variants},
+};
 
 /// One compute pipeline: `entry_point` of `module` over `layout`.
 pub(crate) struct ComputePass {
     pub label: &'static str,
     pub entry_point: &'static str,
-    pub module: wgpu::ShaderModule,
+    pub module: LazyModule,
     pub layout: wgpu::PipelineLayout,
 }
 
@@ -19,7 +22,7 @@ impl ComputePass {
     pub(crate) fn new(
         device: &wgpu::Device,
         label: &'static str,
-        module: &wgpu::ShaderModule,
+        module: &LazyModule,
         entry_point: &'static str,
         groups: &[Option<&wgpu::BindGroupLayout>],
     ) -> Self {
@@ -62,7 +65,7 @@ impl Variants for ComputePasses {
             .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(pass.label),
                 layout: Some(&pass.layout),
-                module: &pass.module,
+                module: pass.module.get(&self.device),
                 entry_point: Some(pass.entry_point),
                 compilation_options: Default::default(),
                 cache: self.cache.as_ref(),

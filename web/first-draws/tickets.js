@@ -48,15 +48,26 @@ function checkUpload(label, upload) {
 
 // What a startup warm-up creates on the browser's GPU process, in order: every module and every
 // pipeline made synchronously holds up what comes after it. `run` may go on in the background.
+// `made.early` are the labels of the modules made before the pipeline they are for: they are
+// parsed in one go with whatever else is made then, while the page waits.
 async function creations(run) {
   const proto = GPUDevice.prototype;
   const names = ['createShaderModule', 'createRenderPipeline', 'createComputePipeline', 'createRenderPipelineAsync', 'createComputePipelineAsync'];
   const originals = names.map(name => proto[name]);
   const made = [];
+  const unused = new Map();
+  const early = new Map();
   names.forEach((name, i) => {
     proto[name] = function (descriptor) {
       made.push({ name, label: descriptor.label });
-      return originals[i].call(this, descriptor);
+      const created = originals[i].call(this, descriptor);
+      if (name === 'createShaderModule') {
+        unused.set(created, descriptor.label);
+      } else {
+        for (const stage of ['vertex', 'fragment', 'compute']) unused.delete(descriptor[stage]?.module);
+        for (const [module, label] of unused) early.set(module, label);
+      }
+      return created;
     };
   });
   try {
@@ -64,6 +75,7 @@ async function creations(run) {
   } finally {
     names.forEach((name, i) => { proto[name] = originals[i]; });
   }
+  made.early = [...new Map([...early, ...unused]).values()];
   return made;
 }
 
@@ -207,6 +219,9 @@ export async function pipelineWork() {
         const blocking = made.filter(({ name, label }) => /^create(Render|Compute)Pipeline$/.test(name) && !['blit', 'overlay'].includes(label));
         metrics.blocking_startup_compiles = blocking.length;
         require(blocking.length === 0, blocking.map(({ label }) => label).join() + ' compiled on the browser\'s GPU process at startup');
+        // Nor does it parse a module, on that same thread, before the pipeline that needs it.
+        metrics.modules_before_their_pipeline = made.early.length;
+        require(made.early.length === 0, made.early.join() + ' parsed before a pipeline needed them');
         const spare = made.filter(({ label }) => ['init', 'prepare', 'update', 'scatter', 'grass scatter', 'shaders/particle_sim.wgsl'].includes(label));
         const skies = made.filter(({ name, label }) => name === 'createRenderPipelineAsync' && label === 'render sky');
         const modules = made.filter(({ name, label }) => name === 'createShaderModule' && label === 'lit clustered');

@@ -13,7 +13,8 @@
 //! else Rgba16Float (8 bytes): [`bloom_format`].
 
 use super::{
-    Compiles, HDR_FORMAT, Lazy, Renderer, Variants, Viewport, bindings::TrackedPass, encode::Stamps,
+    Compiles, HDR_FORMAT, Lazy, LazyModule, Renderer, Variants, Viewport, bindings::TrackedPass,
+    encode::Stamps,
 };
 
 /// How the upsampled glow is combined with the level above it and finally with the frame
@@ -173,7 +174,7 @@ pub(super) struct BloomPipelines {
 struct BloomDraws {
     device: wgpu::Device,
     cache: Option<wgpu::PipelineCache>,
-    shader: wgpu::ShaderModule,
+    shader: LazyModule,
     layout: wgpu::PipelineLayout,
     /// The chain's.
     format: wgpu::TextureFormat,
@@ -244,7 +245,7 @@ impl Variants for BloomDraws {
                 label: Some(label),
                 layout: Some(&self.layout),
                 vertex: wgpu::VertexState {
-                    module: &self.shader,
+                    module: self.shader.get(&self.device),
                     entry_point: Some("fullscreen_vs"),
                     compilation_options: Default::default(),
                     buffers: &[],
@@ -253,7 +254,7 @@ impl Variants for BloomDraws {
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
-                    module: &self.shader,
+                    module: self.shader.get(&self.device),
                     entry_point: Some(entry),
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &constants,
@@ -300,7 +301,7 @@ impl BloomPipelines {
 
     fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let format = bloom_format(device.features());
-        let shader = device.create_shader_module(wgpu::include_wgsl!("../shaders/bloom.wgsl"));
+        let shader = LazyModule::new("bloom", || include_str!("../shaders/bloom.wgsl"));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bloom"),
             entries: &[

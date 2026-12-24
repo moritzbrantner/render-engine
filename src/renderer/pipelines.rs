@@ -1,7 +1,7 @@
 //! Creates the renderer's fixed GPU state: bind group layouts, pipelines and samplers.
 
 use super::{
-    DEPTH_FORMAT, HDR_FORMAT, MainTargets, Renderer,
+    DEPTH_FORMAT, HDR_FORMAT, LazyModule, MainTargets, Renderer,
     msaa::PerTargets,
     textures::{load_lut, upload_cube},
     viewport::{Draw, OverlayInstance, Phase},
@@ -17,7 +17,10 @@ use crate::{
     sky::SkyPipelines,
     world::streams,
 };
-use std::{ops::Range, sync::OnceLock};
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 use wgpu::util::DeviceExt;
 
 const TONY_MC_MAPFACE_LUT: &[u8] = include_bytes!("../luts/tony_mc_mapface.ktx2");
@@ -551,7 +554,7 @@ pub(super) fn lit_pipelines(
     device: &wgpu::Device,
     cache: Option<&wgpu::PipelineCache>,
     layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
+    shader: &LazyModule,
     samples: u32,
     motion: bool,
 ) -> LitPipelines {
@@ -607,12 +610,12 @@ impl LitPipelines {
 }
 
 /// The main pass's lit and water pipelines over one light assignment's module (the reference
-/// loop's or the clustered one's), per [`MainTargets`] (#356): a set's module and pipeline
-/// families are created by the first viewport that renders into its targets, and its variants
-/// compile on first use as ever.
+/// loop's or the clustered one's), per [`MainTargets`] (#356): a set's pipeline families are
+/// created by the first viewport that renders into its targets, and its variants compile on
+/// first use as ever, its module with the first of them.
 pub(super) struct MainPipelines {
     /// The light assignment's lit source (`lit.wgsl` or its clustered variant).
-    lit: String,
+    lit: Arc<str>,
     label: &'static str,
     /// The renderer's pipeline cache (#391).
     cache: Option<wgpu::PipelineCache>,
@@ -639,10 +642,10 @@ impl MainPipelines {
         label: &'static str,
         lit_layout: wgpu::PipelineLayout,
         water_layouts: [wgpu::PipelineLayout; 2],
-        default_shader: Option<&wgpu::ShaderModule>,
+        default_shader: Option<&LazyModule>,
     ) -> Self {
         let pipelines = Self {
-            lit,
+            lit: lit.into(),
             label,
             cache: cache.cloned(),
             lit_layout,
@@ -657,12 +660,7 @@ impl MainPipelines {
         pipelines
     }
 
-    fn new_set(
-        &self,
-        device: &wgpu::Device,
-        shader: &wgpu::ShaderModule,
-        targets: MainTargets,
-    ) -> MainSet {
+    fn new_set(&self, device: &wgpu::Device, shader: &LazyModule, targets: MainTargets) -> MainSet {
         MainSet {
             lit: lit_pipelines(
                 device,
@@ -685,10 +683,8 @@ impl MainPipelines {
     /// The set for `targets`, created now if this is its first use.
     pub(super) fn set(&self, device: &wgpu::Device, targets: MainTargets) -> &MainSet {
         self.sets.get(targets, || {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(self.label),
-                source: wgpu::ShaderSource::Wgsl(main_source(&self.lit, targets).into()),
-            });
+            let lit = self.lit.clone();
+            let shader = LazyModule::new(self.label, move || main_source(&lit, targets));
             self.new_set(device, &shader, targets)
         })
     }
@@ -718,9 +714,8 @@ pub(super) fn prepass_pipelines(
     empty_layout: &wgpu::BindGroupLayout,
 ) -> LazyPipelines {
     let device = &renderer.device;
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("ssao prepass"),
-        source: wgpu::ShaderSource::Wgsl(lit_source(include_str!("../shaders/lit.wgsl")).into()),
+    let shader = LazyModule::new("ssao prepass", || {
+        lit_source(include_str!("../shaders/lit.wgsl"))
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("ssao prepass"),
@@ -770,7 +765,7 @@ pub(super) fn water_pipelines(
     device: &wgpu::Device,
     cache: Option<&wgpu::PipelineCache>,
     layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
+    shader: &LazyModule,
     samples: u32,
 ) -> LazyPipelines {
     LazyPipelines::new(
@@ -991,12 +986,8 @@ impl Renderer {
         pipeline_cache: Option<wgpu::PipelineCache>,
     ) -> Self {
         let cache = pipeline_cache.as_ref();
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("lit"),
-            source: wgpu::ShaderSource::Wgsl(
-                lit_source(include_str!("../shaders/lit.wgsl")).into(),
-            ),
-        });
+        // The shadows' and the reference light loop's.
+        let shader = LazyModule::new("lit", || lit_source(include_str!("../shaders/lit.wgsl")));
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame"),
             entries: &[
@@ -1324,8 +1315,7 @@ impl Renderer {
             Some(&shader),
         );
 
-        let tonemap_shader =
-            device.create_shader_module(wgpu::include_wgsl!("../shaders/tonemap.wgsl"));
+        let tonemap_shader = LazyModule::new("tonemap", || include_str!("../shaders/tonemap.wgsl"));
         let tonemap_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("tonemap"),
             entries: &[
@@ -1407,7 +1397,7 @@ impl Renderer {
                 }),
             ),
             vertex: wgpu::VertexState {
-                module: &tonemap_shader,
+                module: tonemap_shader.get(device),
                 entry_point: Some("tonemap_vs"),
                 compilation_options: Default::default(),
                 buffers: &[],
@@ -1416,7 +1406,7 @@ impl Renderer {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
-                module: &tonemap_shader,
+                module: tonemap_shader.get(device),
                 entry_point: Some("blit_fs"),
                 compilation_options: Default::default(),
                 targets: &[Some(color_format.into())],

@@ -10,7 +10,9 @@
 //! sun and moon light.
 
 use crate::{
-    renderer::{Compiles, ComputePass, Lazy, LazyCompute, Stamps, TrackedPass, Variants},
+    renderer::{
+        Compiles, ComputePass, Lazy, LazyCompute, LazyModule, Stamps, TrackedPass, Variants,
+    },
     scene::{Camera, Scene, Sky},
 };
 use bytemuck::{Pod, Zeroable};
@@ -332,13 +334,6 @@ fn sampler(binding: u32, sampler: &wgpu::Sampler) -> wgpu::BindGroupEntry<'_> {
 
 const COMMON: &str = include_str!("shaders/sky/common.wgsl");
 
-fn module(device: &wgpu::Device, label: &str, source: String) -> wgpu::ShaderModule {
-    device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    })
-}
-
 /// The sky's draws: fullscreen passes that blend the sky and its aerial perspective into a colour
 /// target whose depth they read, each compiled on its first draw, in a warm-up or in the
 /// background ([`Lazy`]).
@@ -421,7 +416,10 @@ fn draw_module(
             include_str!("shaders/sky/render_sky_alpha.wgsl")
         },
     );
-    module(device, label, source)
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    })
 }
 
 fn draw_pipeline(
@@ -647,15 +645,13 @@ impl SkyPipelines {
             ],
         );
 
-        let pass = |label, layout, source: &str| {
-            let module = module(device, label, format!("{COMMON}\n{source}"));
+        let pass = |label, layout, source: &'static str| {
+            let module = LazyModule::new(label, move || format!("{COMMON}\n{source}"));
             ComputePass::new(device, label, &module, "main", &[Some(layout)])
         };
-        let filter = module(
-            device,
-            "environment filter",
-            include_str!("shaders/sky/environment_filter.wgsl").into(),
-        );
+        let filter = LazyModule::new("environment filter", || {
+            include_str!("shaders/sky/environment_filter.wgsl")
+        });
         let filter =
             |label, entry| ComputePass::new(device, label, &filter, entry, &[Some(&filter_layout)]);
         // In the order of their indices.

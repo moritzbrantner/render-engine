@@ -253,6 +253,7 @@ impl Headless {
                     | wgpu::Features::TEXTURE_COMPRESSION_BC
                     | wgpu::Features::PIPELINE_CACHE),
             required_limits: crate::renderer::renderer_limits(&adapter.limits()),
+            memory_hints: crate::renderer::memory_hints(),
             ..Default::default()
         }))
         .map_err(Error::Device)?;

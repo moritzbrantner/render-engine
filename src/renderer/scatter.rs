@@ -9,7 +9,7 @@
 //! the plants thin evenly as the blades do (#365).
 
 use super::{
-    Renderer, Viewport,
+    LazyModule, Renderer, Viewport,
     compute_passes::{ComputePass, LazyCompute},
     pipelines::face_variant,
     viewport::{Draw, Phase},
@@ -120,10 +120,7 @@ impl ScatterPipelines {
             label: Some("grass scatter re-place"),
             entries: &[entry(0, write)],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("grass scatter"),
-            source: wgpu::ShaderSource::Wgsl(scatter_source().into()),
-        });
+        let module = LazyModule::new("grass scatter", scatter_source);
         let (frame, lists, replace) = (Some(&frame_layout), Some(&layout), Some(&replace_layout));
         let passes = LazyCompute::new(
             device,
