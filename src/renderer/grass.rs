@@ -319,8 +319,8 @@ impl GrassPipelines {
         });
         // The blades' order (#413): the frame, the lists as placed, their counts and previous
         // tilts, each slot's run, the runs, and the lists drawn and their previous tilts (the two
-        // tilts' bindings writable: without temporal anti-aliasing both are the same empty
-        // buffer).
+        // tilts' bindings writable: without temporal anti-aliasing both are empty
+        // buffers, one each).
         let order_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("grass order"),
             entries: &[
@@ -1030,7 +1030,7 @@ impl Renderer {
             }
             let (drawn_tilts, placed_tilts) = match &frame.previous_tilts {
                 Some([drawn, placed]) => (drawn, placed),
-                None => (&self.no_previous, &self.no_previous),
+                None => (&self.no_drawn_tilts, &self.no_previous),
             };
             frame.place_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("grass place"),
@@ -1097,6 +1097,7 @@ impl Renderer {
                         },
                     ],
                 }));
+            assert_ne!(placed_tilts, drawn_tilts, "one buffer writable twice");
             frame.order_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("grass order"),
                 layout: &p.order_layout,

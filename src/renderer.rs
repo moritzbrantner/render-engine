@@ -211,6 +211,10 @@ pub struct Renderer {
     /// A matrix of zeros bound as the frame before's instances and joints while a viewport has
     /// no temporal anti-aliasing (#356).
     no_previous: wgpu::Buffer,
+    /// Another, for the grass's order: it writes the drawn tilts beside the placed ones, and WebGPU
+    /// lets no dispatch bind one buffer writable twice (a browser drops the whole frame; native
+    /// drivers are not checked).
+    no_drawn_tilts: wgpu::Buffer,
     /// [`Renderer::set_async_pipelines`] (#322).
     async_pipelines: std::sync::atomic::AtomicBool,
     /// The consumer's pipeline cache, passed to every pipeline (#391,

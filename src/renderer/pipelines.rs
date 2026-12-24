@@ -1578,6 +1578,12 @@ impl Renderer {
                 usage: wgpu::BufferUsages::STORAGE,
                 mapped_at_creation: false,
             }),
+            no_drawn_tilts: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("no drawn tilts"),
+                size: 64,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }),
             no_ambient_occlusion: device
                 .create_texture_with_data(
                     queue,
