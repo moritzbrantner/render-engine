@@ -52,7 +52,7 @@ impl Renderer {
         let clip_from_view = match &viewport.taa {
             Some(t) => super::taa::jitter_projection(
                 unjittered_clip_from_view,
-                t.jitter(),
+                t.jitter(viewport.render_scale),
                 (viewport.render_width, viewport.render_height),
             ),
             None => unjittered_clip_from_view,
@@ -124,6 +124,7 @@ impl Renderer {
                 unjittered_clip_from_view * view_from_world,
                 cam.eye,
                 scene.time,
+                viewport.render_scale,
             );
         }
         (frame.wind, frame.wind_gust) = crate::wind::frame_fields(viewport.wind);
@@ -553,7 +554,12 @@ impl Renderer {
                 .any(|d| d.phase >= Phase::Water)
                 || viewport.particles.drawing()
                 || viewport.underwater.is_some();
-            t.prepare_resolve(self, &viewport.targets, t.settings.reactive && blends);
+            t.prepare_resolve(
+                self,
+                &viewport.targets,
+                t.settings.reactive && blends,
+                viewport.render_scale,
+            );
             t.end_frame();
         }
         let c = scene.clear_color;

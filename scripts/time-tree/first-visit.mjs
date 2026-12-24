@@ -5,6 +5,7 @@
 //
 //   heavy --gpu bash scripts/gpu-timing.sh run -- node scripts/time-tree/first-visit.mjs \
 //     --dist <label>=<dir> [--dist …] [--query 'renderer=webgpu'] [--rounds 5] [--seconds 15]
+//     [--path <base>/]    # the page's path under each <dir>, for a build made for a sub-path
 //     [--first <name>=<label regex>]… [--init <label>=<script>] [--trace] [--json <file>]
 //
 // `--first` names a pipeline by its label, for the summary's columns: when a frame first drew with it,
@@ -23,6 +24,7 @@ const { values } = parseArgs({
   options: {
     dist: { type: 'string', multiple: true },
     query: { type: 'string', default: '' },
+    path: { type: 'string', default: '' },
     rounds: { type: 'string', default: '5' },
     seconds: { type: 'string', default: '15' },
     first: { type: 'string', multiple: true, default: [] },
@@ -87,7 +89,7 @@ async function visit(origin, init) {
       cdp.on('Tracing.dataCollected', ({ value }) => events.push(...value));
       await cdp.send('Tracing.start', { traceConfig: { includedCategories: ['gpu', 'gpu.dawn', 'disabled-by-default-gpu.dawn', 'toplevel', 'blink.user_timing', '__metadata'] }, transferMode: 'ReportEvents' });
     }
-    await page.goto(`${origin}?${values.query}`);
+    await page.goto(`${origin}${values.path}?${values.query}`);
     await page.evaluate(() => performance.mark('first-visit'));
     const now = await page.evaluate(() => performance.now());
     await page.waitForTimeout(Math.max(0, Number(values.seconds) * 1000 - now));
@@ -125,7 +127,7 @@ const builds = values.dist.map(pair);
 const results = Object.fromEntries(builds.map(([label]) => [label, []]));
 for (let round = 0; round < Number(values.rounds); round++) {
   for (const [label, dir] of round % 2 ? builds.toReversed() : builds) {
-    const result = await withDistribution(dir, async () => ({ close: async () => {} }), (_, origin) => visit(origin, inits[label]));
+    const result = await withDistribution(dir, async () => ({ close: async () => {} }), (_, origin) => visit(origin, inits[label]), values.path);
     results[label].push(result);
     const longest = freezes(result)[0];
     console.error(`${label} ${round + 1}: longest freeze ${longest.ms.toFixed(0)} ms at ${(longest.at / 1000).toFixed(1)} s, ${firsts.map((f) => `${f.name} ${(firstUse(result, f) / 1000).toFixed(1)} s`).join(', ')}, load ${loadavg()[0].toFixed(0)}${result.errors.length ? `, ERRORS ${result.errors.join('; ')}` : ''}`);

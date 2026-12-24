@@ -34,6 +34,9 @@ struct Taa {
     // x 1 when the history is empty (Bevy's `RESET`), y 1 with the disocclusion test, z 1 with the
     // reactive mask this frame, w 1 with the history's depth.
     flags: vec4<f32>,
+    // Upscaling (`taa_upscale_fs`): xy this frame's jitter in render pixels, where the sample of a
+    // render pixel lies from its centre.
+    upscale: vec4<f32>,
 }
 
 @group(0) @binding(0) var view_target: texture_2d<f32>;
@@ -284,6 +287,145 @@ fn taa_fs(@location(0) uv: vec2<f32>) -> Output {
     out.view_target = vec4(current_color, original_color.a);
     out.depth = own_depth;
     return out;
+}
+
+// ---------------------------------------------------------------- upscaling
+
+// The resolve with a history of the output's size over a smaller frame (`TemporalAntiAliasing::
+// upscale`): temporal upsampling as Unreal Engine 4's (Karis 2014, "High Quality Temporal
+// Supersampling", the slides above) and AMD FSR 2's accumulation do it. Each output pixel takes the
+// jittered frame's samples by how near they fell to its centre, and leans on them as much as any
+// did; over the jitter's phases every output pixel gets samples of its own. The history is
+// reprojected, clipped and rejected as in `taa_fs`.
+
+// Blackman-Harris (3.3 pixels wide) as a Gaussian, as Unreal's filter.
+fn sample_weight(d: vec2<f32>) -> f32 { return exp(-2.29 * dot(d, d)); }
+
+@fragment
+fn taa_upscale_fs(@location(0) uv: vec2<f32>) -> Output {
+    let input_size = vec2<f32>(textureDimensions(view_target));
+    let output_size = vec2<f32>(textureDimensions(history));
+    let ratio = output_size / input_size;
+    let jitter = taa.upscale.xy;
+    // The output pixel's centre in render pixels, and the render pixel whose sample is nearest.
+    let position = uv * input_size;
+    let nearest = floor(position - jitter);
+    let last = vec2<i32>(input_size) - 1;
+
+    // The 3×3 samples around it: their colours by nearness in output pixels (sharp, the history's
+    // supply) and in render pixels (smooth, for a pixel without history), and their variance.
+    var sharp = vec4(0.0);
+    var smooth_color = vec4(0.0);
+    var moment_1 = vec3(0.0);
+    var moment_2 = vec3(0.0);
+    var closest_depth = 0.0;
+    var closest = vec2<i32>(nearest);
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let pixel = clamp(vec2<i32>(nearest) + vec2(x, y), vec2(0), last);
+            let color = tonemap(textureLoad(view_target, pixel, 0).rgb);
+            let away = nearest + vec2(f32(x), f32(y)) + 0.5 + jitter - position;
+            sharp += vec4(color, 1.0) * sample_weight(away * ratio);
+            smooth_color += vec4(color, 1.0) * sample_weight(away);
+            let ycocg = RGB_to_YCoCg(color);
+            moment_1 += ycocg;
+            moment_2 += ycocg * ycocg;
+            // The nearest surface's motion, so that a moving edge takes its own.
+            let d = textureLoad(depth, pixel, 0);
+            if d > closest_depth {
+                closest_depth = d;
+                closest = pixel;
+            }
+        }
+    }
+    let own = clamp(vec2<i32>(nearest), vec2(0), last);
+    let own_depth = textureLoad(depth, own, 0);
+    let current_color = smooth_color.rgb / smooth_color.w;
+    var resolved = current_color;
+    var history_confidence = 1.0;
+    let closest_uv = (vec2<f32>(closest) + 0.5 + jitter) / input_size;
+    var motion = textureLoad(motion_vectors, closest, 0).rg;
+    if closest_depth == 0.0 {
+        let previous = previous_clip(closest_uv, 0.0);
+        let ndc = vec2(closest_uv.x * 2.0 - 1.0, 1.0 - closest_uv.y * 2.0);
+        motion = (ndc - previous.xy / previous.w) * vec2(0.5, -0.5);
+    }
+    let history_uv = uv - motion;
+
+    var rejected = taa.flags.x > 0.5 || any(saturate(history_uv) != history_uv);
+    if taa.flags.y > 0.5 && taa.flags.w > 0.5 && closest_depth > 0.0 {
+        let expected = previous_clip(closest_uv, closest_depth);
+        let held = textureLoad(previous_depth, texel(history_uv, output_size), 0).r;
+        rejected = rejected || held > expected.z / expected.w * (1.0 + DISOCCLUSION_MARGIN);
+    }
+    if !rejected {
+        let mean = moment_1 / 9.0;
+        // What stands still may differ more: its samples of a detail finer than a render pixel come
+        // over several frames, and a few pixels of one do not span them.
+        let still = all(abs(motion) * output_size < vec2(0.01));
+        let deviation = select(1.0, 1.5, still) * sqrt(max(moment_2 / 9.0 - mean * mean, vec3(0.0)));
+        var history_color = RGB_to_YCoCg(history_catmull_rom(history_uv, output_size));
+        history_color = YCoCg_to_RGB(clip_towards_aabb_center(history_color, mean, mean - deviation, mean + deviation));
+
+        // As `taa_fs`: more of the history the longer the pixel stands still.
+        history_confidence = textureLoad(history, texel(uv, output_size), 0).a;
+        if still {
+            history_confidence += 10.0;
+        } else {
+            history_confidence = 1.0;
+        }
+        var factor = clamp(1.0 / history_confidence, MIN_HISTORY_BLEND_RATE, DEFAULT_HISTORY_BLEND_RATE);
+        // A frame without a sample near this pixel says little about it.
+        let near = saturate(sharp.w);
+        factor *= near;
+        var supply = mix(current_color, sharp.rgb / max(sharp.w, 1e-4), near);
+        if taa.flags.z > 0.5 {
+            let behind = tonemap(textureLoad(opaque, own, 0).rgb);
+            let drawn = tonemap(textureLoad(view_target, own, 0).rgb);
+            let reactive = saturate(max3(abs(drawn - behind)) * REACTIVE_SCALE);
+            factor = mix(factor, 1.0, reactive * REACTIVE_MAX);
+            supply = mix(supply, current_color, reactive);
+            history_confidence = mix(history_confidence, 1.0, reactive);
+        }
+        resolved = mix(history_color, supply, factor);
+    }
+
+    var out: Output;
+    out.history = vec4(resolved, history_confidence);
+    out.view_target = vec4(reverse_tonemap(resolved), textureLoad(view_target, own, 0).a);
+    out.depth = own_depth;
+    return out;
+}
+
+// `taa_fs`'s 5-sample Catmull-Rom of the history, of `size`, at `uv`.
+fn history_catmull_rom(uv: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
+    let sample_position = uv * size;
+    let texel_center = floor(sample_position - 0.5) + 0.5;
+    let f = sample_position - texel_center;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let p0 = (texel_center - 1.0) / size;
+    let p3 = (texel_center + 2.0) / size;
+    let p12 = (texel_center + (w2 / w12)) / size;
+    var weights = array<f32, 5>(w12.x * w0.y, w0.x * w12.y, w12.x * w12.y, w3.x * w12.y, w12.x * w3.y);
+    var points = array<vec2<f32>, 5>(vec2(p12.x, p0.y), vec2(p0.x, p12.y), p12, vec2(p3.x, p12.y), vec2(p12.x, p3.y));
+    var color = vec3(0.0);
+    var total = 0.0;
+    for (var i = 0; i < 5; i++) {
+        color += textureSampleLevel(history, linear_sampler, points[i], 0.0).rgb * weights[i];
+        total += weights[i];
+    }
+    // Renormalised for the corners left out: the history is read back every frame.
+    return max(color / total, vec3(0.0));
+}
+
+// The frame stretched to the output, while the resolve compiles in the background.
+@fragment
+fn stretch_fs(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+    return textureSampleLevel(view_target, linear_sampler, uv, 0.0);
 }
 
 // ---------------------------------------------------------------- sharpening

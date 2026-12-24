@@ -37,6 +37,13 @@ pub struct TemporalAntiAliasing {
     /// Lean on the current frame where blended draws, water and particles changed the opaque
     /// scene (AMD FSR 2's reactive mask; no Bevy counterpart): they write no motion vectors.
     pub reactive: bool,
+    /// Upscale: at a [render scale](super::Viewport::set_render_scale) below 1, resolve into a
+    /// history of the output's size, so that the jittered frames add up to its detail (temporal
+    /// upsampling, as Unreal's and AMD FSR 2's; no Bevy counterpart), rather than resolve at the
+    /// render size and stretch the result. Bloom and tone mapping then run at the output's size.
+    /// The jitter takes more phases and the mip bias follows the scale. At scale 1 nothing
+    /// changes.
+    pub upscale: bool,
 }
 
 impl TemporalAntiAliasing {
@@ -46,6 +53,7 @@ impl TemporalAntiAliasing {
         mip_bias: -1.0,
         disocclusion: false,
         reactive: false,
+        upscale: false,
     };
 
     /// Bevy's plus the disocclusion test and the reactive mask.
@@ -53,6 +61,13 @@ impl TemporalAntiAliasing {
         disocclusion: true,
         reactive: true,
         ..Self::BEVY
+    };
+
+    /// [`Self::DEFAULT`] upscaling, a little sharpened: for a render scale of about 0.5 to 0.8.
+    pub const UPSCALE: Self = Self {
+        upscale: true,
+        sharpening: 0.3,
+        ..Self::DEFAULT
     };
 }
 
@@ -79,6 +94,29 @@ pub fn jitter(frame: u32) -> Vec2 {
     HALTON[frame as usize % HALTON.len()]
 }
 
+/// The jitter's phases when each axis upscales by `ratio` (output over render size): Bevy's 8 for
+/// each output pixel a render pixel covers, so each gets as many samples as without upscaling
+/// (AMD FSR 2's count).
+fn upscale_phases(ratio: f32) -> u32 {
+    (8.0 * ratio * ratio).ceil() as u32
+}
+
+/// The sub-pixel offset (render pixels) of frame `frame` over `phases` of the Halton (2, 3)
+/// sequence.
+fn upscale_jitter(frame: u32, phases: u32) -> Vec2 {
+    let halton = |mut i: u32, base: u32| {
+        let (mut f, mut r) = (1.0, 0.0);
+        while i > 0 {
+            f /= base as f32;
+            r += f * (i % base) as f32;
+            i /= base;
+        }
+        r
+    };
+    let i = frame % phases + 1;
+    Vec2::new(halton(i, 2), halton(i, 3)) - 0.5
+}
+
 /// `clip_from_view` moved by `offset` pixels of a `size` view (Bevy's
 /// `TemporalJitter::jitter_projection`).
 pub fn jitter_projection(mut clip_from_view: Mat4, offset: Vec2, size: (u32, u32)) -> Mat4 {
@@ -98,8 +136,11 @@ fn dither_offset(frame: u32) -> f32 {
     (frame % 64) as f32 * 5.588238
 }
 
-/// The render-size targets temporal anti-aliasing adds to a viewport's (`Targets::taa`).
+/// The targets temporal anti-aliasing adds to a viewport's (`Targets::taa`), of the render size;
+/// upscaling, what the resolve writes is of the output's.
 pub(super) struct TemporalTargets {
+    /// Whether the resolve upscales.
+    pub(super) upscales: bool,
     /// What the main pass resolves into (or draws into, single-sampled): the frame the resolve
     /// reads. Its output is the viewport's HDR frame.
     pub(super) scene_texture: wgpu::Texture,
@@ -121,12 +162,17 @@ pub(super) struct TemporalTargets {
 impl TemporalTargets {
     pub(super) fn new(
         device: &wgpu::Device,
-        (width, height): (u32, u32),
+        render: (u32, u32),
+        resolved: (u32, u32),
         samples: u32,
         sharpen: bool,
     ) -> Self {
         let mut bytes = 0;
-        let mut texture = |label, format: wgpu::TextureFormat, samples: u32, usage| {
+        let mut texture_of = |label,
+                              (width, height): (u32, u32),
+                              format: wgpu::TextureFormat,
+                              samples: u32,
+                              usage| {
             bytes += u64::from(width)
                 * u64::from(height)
                 * u64::from(samples)
@@ -147,6 +193,8 @@ impl TemporalTargets {
             })
         };
         let target = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let mut texture =
+            |label, format, samples, usage| texture_of(label, render, format, samples, usage);
         let copied = target | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
         let view = |t: &wgpu::Texture| t.create_view(&Default::default());
         let scene_texture = texture("taa scene", HDR_FORMAT, 1, copied);
@@ -157,19 +205,13 @@ impl TemporalTargets {
             target
         };
         let motion = texture("taa motion vectors", MOTION_FORMAT, samples, motion_usage);
-        let history = [0, 1].map(|_| view(&texture("taa history", HDR_FORMAT, 1, target)));
-        let depth = [0, 1].map(|_| {
-            view(&texture(
-                "taa depth history",
-                DEPTH_HISTORY_FORMAT,
-                1,
-                target,
-            ))
-        });
         let opaque_texture = texture("taa opaque scene", HDR_FORMAT, 1, copied);
-        let sharpen_input =
-            sharpen.then(|| view(&texture("taa sharpen input", HDR_FORMAT, 1, target)));
+        let mut output = |label, format| view(&texture_of(label, resolved, format, 1, target));
+        let history = [0, 1].map(|_| output("taa history", HDR_FORMAT));
+        let depth = [0, 1].map(|_| output("taa depth history", DEPTH_HISTORY_FORMAT));
+        let sharpen_input = sharpen.then(|| output("taa sharpen input", HDR_FORMAT));
         Self {
+            upscales: render != resolved,
             scene_view: view(&scene_texture),
             scene_texture,
             motion_view: view(&motion),
@@ -194,6 +236,7 @@ struct TaaUniform {
     world_from_clip: Mat4,
     previous_clip_from_world: Mat4,
     flags: Vec4,
+    upscale: Vec4,
 }
 
 /// A viewport's temporal anti-aliasing between frames.
@@ -292,9 +335,23 @@ impl TemporalState {
         self.previous_time
     }
 
-    /// This frame's sub-pixel jitter (pixels).
-    pub(super) fn jitter(&self) -> Vec2 {
-        jitter(self.frame)
+    /// How much larger the output is than a frame rendered at `scale` per axis, where this
+    /// upscales.
+    fn upscales(&self, scale: f32) -> Option<f32> {
+        (self.settings.upscale && scale < 1.0).then(|| 1.0 / scale)
+    }
+
+    /// This frame's sub-pixel jitter (render pixels), at render `scale`.
+    pub(super) fn jitter(&self, scale: f32) -> Vec2 {
+        self.upscales(scale).map_or_else(
+            || jitter(self.frame),
+            |ratio| upscale_jitter(self.frame, upscale_phases(ratio)),
+        )
+    }
+
+    /// The mip bias at render `scale`: upscaling, textures are read at the output's level.
+    fn mip_bias(&self, scale: f32) -> f32 {
+        self.settings.mip_bias - self.upscales(scale).map_or(0.0, f32::log2)
     }
 
     /// Fills the frame uniform's temporal fields for this frame of `world` (its id), seen
@@ -313,6 +370,7 @@ impl TemporalState {
         unjittered_clip_from_world: Mat4,
         eye: Vec3,
         time: f32,
+        scale: f32,
     ) {
         let skipped = !self.encoded.swap(false, Ordering::Relaxed);
         self.reset =
@@ -332,7 +390,7 @@ impl TemporalState {
         frame.temporal = Vec4::new(
             previous_time,
             dither_offset(self.frame),
-            self.settings.mip_bias,
+            self.mip_bias(scale),
             1.0,
         );
         frame.previous_eye = previous_eye.extend(1.0);
@@ -466,13 +524,17 @@ impl TemporalState {
         renderer: &Renderer,
         targets: &super::viewport::Targets,
         snapshot: bool,
+        scale: f32,
     ) {
         let t = targets.taa.as_ref().expect("temporal targets with TAA");
         self.snapshot = snapshot;
         let p = renderer.taa_pipelines(targets.samples);
         let asynchronous = renderer.async_pipelines();
         // Both asked for in the same frame, so both start compiling.
-        let resolve = p.pipelines.ready(RESOLVE, asynchronous).is_some();
+        let resolve = p
+            .pipelines
+            .ready(resolve_index(t.upscales), asynchronous)
+            .is_some();
         let sharpen =
             t.sharpen_input.is_none() || p.pipelines.ready(SHARPEN, asynchronous).is_some();
         self.resolving = resolve && sharpen;
@@ -493,6 +555,9 @@ impl TemporalState {
                 world_from_clip: unjittered.inverse(),
                 previous_clip_from_world: previous_clip,
                 flags,
+                // The sample of a pixel whose projection moved by an offset shows what lies that
+                // offset from its centre.
+                upscale: self.jitter(scale).extend(0.0).extend(0.0),
             }),
         );
         renderer.queue.write_buffer(
@@ -569,14 +634,43 @@ impl TemporalState {
     ) {
         let t = targets.taa.as_ref().expect("temporal targets with TAA");
         self.encoded.store(true, Ordering::Relaxed);
+        let attachment = |view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        };
         if !self.resolving {
             // Its pipelines still compiling in the background (#371): the main pass's frame as
             // it is, and empty passes for the timestamps a timer expects of the resolve's.
-            encoder.copy_texture_to_texture(
-                t.scene_texture.as_image_copy(),
-                targets.hdr_texture.as_image_copy(),
-                t.scene_texture.size(),
-            );
+            if t.upscales {
+                // Of another size: stretched, by a draw that compiles in no time.
+                let p = renderer.taa_pipelines(targets.samples);
+                let (groups, _) = self.groups.as_ref().expect("prepared");
+                let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("taa stretch"),
+                    color_attachments: &[attachment(&targets.hdr_view)],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let mut pass = TrackedPass::new(pass, work);
+                pass.pipeline(p.pipelines.get(STRETCH));
+                pass.bind_group(0, Some(&groups[self.parity]), &[]);
+                pass.draw(0..3, 0..1);
+            } else {
+                encoder.copy_texture_to_texture(
+                    t.scene_texture.as_image_copy(),
+                    targets.hdr_texture.as_image_copy(),
+                    t.scene_texture.size(),
+                );
+            }
             for _ in 0..self.passes() {
                 if let Some(timestamp_writes) = stamps.render() {
                     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -604,17 +698,6 @@ impl TemporalState {
         let pipelines = &renderer.taa_pipelines(targets.samples).pipelines;
         let write = self.parity;
         let output = t.sharpen_input.as_ref().unwrap_or(&targets.hdr_view);
-        let attachment = |view| {
-            Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })
-        };
         let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("taa"),
             color_attachments: &[
@@ -628,7 +711,7 @@ impl TemporalState {
             multiview_mask: None,
         });
         let mut pass = TrackedPass::new(pass, work);
-        pass.pipeline(pipelines.get(RESOLVE));
+        pass.pipeline(pipelines.get(resolve_index(t.upscales)));
         pass.bind_group(0, Some(&groups[write]), &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
@@ -665,6 +748,17 @@ fn texture_entry(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry
 pub(super) const RESOLVE: usize = 0;
 /// The sharpening's, compiled only for a viewport that sharpens.
 pub(super) const SHARPEN: usize = 1;
+/// The resolve that upscales (`TemporalAntiAliasing::upscale`), and the stretch in its place while
+/// it compiles in the background.
+const UPSCALE: usize = 2;
+const STRETCH: usize = 3;
+/// How many there are.
+pub(super) const PIPELINES: usize = 4;
+
+/// The resolve's, where it upscales or not.
+pub(super) fn resolve_index(upscales: bool) -> usize {
+    if upscales { UPSCALE } else { RESOLVE }
+}
 
 /// The resolve's and the sharpening's layouts and pipelines over a main pass of some samples per
 /// pixel.
@@ -765,7 +859,7 @@ impl TaaPipelines {
     }
 }
 
-/// The resolve ([`RESOLVE`]) or the sharpening ([`SHARPEN`]) over `module` (`taa.wgsl`), for
+/// The pipeline `index` ([`RESOLVE`] to [`STRETCH`]) over `module` (`taa.wgsl`), for
 /// [`Family::Taa`].
 pub(super) fn pipeline(
     device: &wgpu::Device,
@@ -782,24 +876,19 @@ pub(super) fn pipeline(
             write_mask: wgpu::ColorWrites::ALL,
         })
     };
-    let (label, layout, entry_point, targets) = if index == RESOLVE {
-        (
-            "taa",
-            resolve_layout,
-            "taa_fs",
-            vec![
-                target(HDR_FORMAT),
-                target(HDR_FORMAT),
-                target(DEPTH_HISTORY_FORMAT),
-            ],
-        )
-    } else {
-        (
-            "taa sharpening",
-            sharpen_layout,
-            "sharpen_fs",
-            vec![target(HDR_FORMAT)],
-        )
+    let resolved = || {
+        vec![
+            target(HDR_FORMAT),
+            target(HDR_FORMAT),
+            target(DEPTH_HISTORY_FORMAT),
+        ]
+    };
+    let color = || vec![target(HDR_FORMAT)];
+    let (label, layout, entry_point, targets) = match index {
+        RESOLVE => ("taa", resolve_layout, "taa_fs", resolved()),
+        UPSCALE => ("taa upscale", resolve_layout, "taa_upscale_fs", resolved()),
+        STRETCH => ("taa stretch", resolve_layout, "stretch_fs", color()),
+        _ => ("taa sharpening", sharpen_layout, "sharpen_fs", color()),
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -996,7 +1085,11 @@ mod gpu_tests {
         }
     }
 
-    pub(super) fn instance(mesh: MeshId, material: MaterialId, world_from_local: Mat4) -> Instance {
+    pub(in crate::renderer) fn instance(
+        mesh: MeshId,
+        material: MaterialId,
+        world_from_local: Mat4,
+    ) -> Instance {
         Instance {
             mesh,
             material,
@@ -1618,5 +1711,185 @@ mod identity_tests {
         still(&gpu, &v, "at rest between rows that move");
         gpu.render(&mut v, &world, &s, &[]).unwrap();
         still(&gpu, &v, "at rest");
+    }
+}
+
+#[cfg(test)]
+mod upscale_tests {
+    use super::super::{Msaa, TemporalAntiAliasing, Viewport};
+    use super::gpu_tests::{instance, scene};
+    use crate::{
+        headless::Headless,
+        material::{Sampler, StandardMaterial, TextureData},
+        mesh::{MeshData, Shape},
+        world::{Instance, World},
+    };
+    use glam::{Mat4, Quat, Vec3, Vec4};
+
+    const SIZE: (u32, u32) = (128, 96);
+
+    /// A fence of thin leaning bars before a ground of small checks: edges and texture finer than
+    /// a render pixel at half scale.
+    fn world(gpu: &Headless) -> (World, Vec<Instance>) {
+        let mut world = World::new(gpu.renderer());
+        let checks = TextureData {
+            width: 2,
+            height: 2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            levels: vec![
+                [
+                    [230, 220, 200, 255],
+                    [30, 50, 80, 255],
+                    [30, 50, 80, 255],
+                    [230, 220, 200, 255],
+                ]
+                .concat(),
+            ],
+            sampler: Sampler {
+                mag_filter: wgpu::FilterMode::Nearest,
+                ..Sampler::default()
+            },
+        };
+        let checks = world.add_texture(&checks);
+        let wall = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::new(8.0, 8.0, 0.1))));
+        let bar = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::new(0.05, 6.0, 0.05))));
+        let checked = world.add_material(&StandardMaterial {
+            base_color_texture: Some(checks),
+            ..StandardMaterial::default()
+        });
+        let light = world.add_material(&StandardMaterial {
+            base_color: Vec4::new(0.9, 0.5, 0.1, 1.0),
+            ..StandardMaterial::default()
+        });
+        let mut instances = vec![instance(
+            wall,
+            checked,
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -7.0)),
+        )];
+        instances.extend((-6..=6).map(|i| {
+            let at = Vec3::new(i as f32 * 0.4, 0.0, -5.0);
+            instance(
+                bar,
+                light,
+                Mat4::from_rotation_translation(Quat::from_rotation_z(0.2), at),
+            )
+        }));
+        (world, instances)
+    }
+
+    /// The frame after `eyes`, one a frame, at render `scale`.
+    fn frame(
+        gpu: &Headless,
+        scale: f32,
+        taa: Option<TemporalAntiAliasing>,
+        eyes: impl Iterator<Item = Vec3>,
+    ) -> Vec<u8> {
+        let (world, instances) = world(gpu);
+        let renderer = gpu.renderer();
+        let mut view = Viewport::new(renderer, SIZE.0, SIZE.1);
+        view.set_msaa(renderer, Msaa::Off);
+        view.set_temporal_anti_aliasing(renderer, taa);
+        view.set_render_scale(renderer, scale);
+        let mut rgba = Vec::new();
+        for eye in eyes {
+            rgba = gpu
+                .render(&mut view, &world, &scene(eye, 0.0), &instances)
+                .expect("frame")
+                .rgba;
+        }
+        rgba
+    }
+
+    /// The scene from `eye` with 8 × 8 samples a pixel.
+    fn reference(gpu: &Headless, eye: Vec3) -> Vec<f32> {
+        const N: u32 = 8;
+        let (world, instances) = world(gpu);
+        let renderer = gpu.renderer();
+        let mut view = Viewport::new(renderer, SIZE.0 * N, SIZE.1 * N);
+        view.set_msaa(renderer, Msaa::Off);
+        let rgba = gpu
+            .render(&mut view, &world, &scene(eye, 0.0), &instances)
+            .expect("frame")
+            .rgba;
+        let mut out = vec![0.0; (SIZE.0 * SIZE.1 * 4) as usize];
+        for (i, &v) in rgba.iter().enumerate() {
+            let (p, c) = (i as u32 / 4, i % 4);
+            let (x, y) = (p % (SIZE.0 * N) / N, p / (SIZE.0 * N) / N);
+            out[((y * SIZE.0 + x) * 4) as usize + c] += f32::from(v) / (N * N) as f32;
+        }
+        out
+    }
+
+    /// Mean difference in 8-bit levels, off the border.
+    fn error(frame: &[u8], reference: &[f32]) -> f32 {
+        let mut sum = 0.0;
+        let mut n = 0.0;
+        for y in 4..SIZE.1 - 4 {
+            for x in 4..SIZE.0 - 4 {
+                for c in 0..3 {
+                    let i = ((y * SIZE.0 + x) * 4 + c) as usize;
+                    sum += (f32::from(frame[i]) - reference[i]).abs();
+                    n += 1.0;
+                }
+            }
+        }
+        sum / n
+    }
+
+    /// Upscaling puts back the detail that stretching a half-size frame loses, standing still and
+    /// while the camera moves, close to temporal anti-aliasing at full size.
+    #[test]
+    fn upscaling_restores_the_outputs_detail() {
+        let gpu = Headless::new().expect("a wgpu adapter");
+        let still = |_: u32| Vec3::ZERO;
+        let pan = |i: u32| Vec3::X * (0.013 * i as f32);
+        for (name, eye) in [("still", &still as &dyn Fn(u32) -> Vec3), ("pan", &pan)] {
+            const FRAMES: u32 = 96;
+            let truth = reference(&gpu, eye(FRAMES - 1));
+            let run =
+                |scale, taa| error(&frame(&gpu, scale, Some(taa), (0..FRAMES).map(eye)), &truth);
+            let upscaling = TemporalAntiAliasing {
+                upscale: true,
+                ..TemporalAntiAliasing::DEFAULT
+            };
+            let full = run(1.0, TemporalAntiAliasing::DEFAULT);
+            for (scale, share) in [(0.5, 0.92), (0.67, 0.85), (0.75, 0.85)] {
+                let stretched = run(scale, TemporalAntiAliasing::DEFAULT);
+                let upscaled = run(scale, upscaling);
+                let errors = format!(
+                    "{name} {scale}: stretched {stretched:.2}, upscaled {upscaled:.2}, full size {full:.2}"
+                );
+                println!("{errors}");
+                assert!(upscaled < share * stretched, "{errors}");
+                // At three quarters it is as good as the full-size frame.
+                assert!(scale < 0.75 || upscaled < 1.05 * full, "{errors}");
+            }
+        }
+    }
+
+    /// At full size upscaling is temporal anti-aliasing as it is; with multisampling it resolves too.
+    #[test]
+    fn upscaling_changes_nothing_at_full_size() {
+        let gpu = Headless::new().expect("a wgpu adapter");
+        let upscaling = TemporalAntiAliasing {
+            upscale: true,
+            ..TemporalAntiAliasing::DEFAULT
+        };
+        let run = |taa| frame(&gpu, 1.0, Some(taa), (0..5).map(|_| Vec3::ZERO));
+        assert!(run(upscaling) == run(TemporalAntiAliasing::DEFAULT));
+
+        let (world, instances) = world(&gpu);
+        let renderer = gpu.renderer();
+        let mut view = Viewport::new(renderer, SIZE.0, SIZE.1);
+        view.set_temporal_anti_aliasing(renderer, Some(TemporalAntiAliasing::UPSCALE));
+        view.set_render_scale(renderer, 0.5);
+        for _ in 0..16 {
+            let scene = scene(Vec3::ZERO, 0.0);
+            let rgba = gpu
+                .render(&mut view, &world, &scene, &instances)
+                .expect("frame")
+                .rgba;
+            assert!(error(&rgba, &reference(&gpu, Vec3::ZERO)) < 8.0);
+        }
     }
 }

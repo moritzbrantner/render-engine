@@ -103,8 +103,8 @@ work stays proportional to the rows that changed.
 - **Ambient occlusion (#232).** Runs on the jittered view; from the main pass's depth (#301) too,
   single-sampled. Its fixed noise is not yet rotated per frame (Bevy's needs TAA as well).
 - **Shadows.** Unchanged: shadow maps do not depend on the camera's jitter.
-- **Render scale (#203).** The resolve runs at the render size; tone mapping samples its output up.
-  TAA as an upscaler (rendering below the output and resolving up) is not done here.
+- **Render scale (#203).** The resolve runs at the render size and tone mapping samples its output
+  up, or it upscales: see [Upscaling](#upscaling).
 - **Water (#200).** Under TAA the water reads the opaque scene from TAA's snapshot, which the
   reactive mask also reads. Its reflections (#228) are not jittered.
 - **Particles.** Drawn in the transparent part (or their own pass for soft emitters), with no
@@ -405,9 +405,57 @@ frame, and the frame with it turned off again byte-identical); the oracle's `taa
 three.js side (above); `GRASS_AA=taa node examples/grass_web/run.mjs` renders the grass meadow
 under it.
 
+## Upscaling
+
+`TemporalAntiAliasing { upscale: true, .. }` (or `TemporalAntiAliasing::UPSCALE`, which also sharpens a
+little) with a render scale below 1 (`Viewport::set_render_scale`) keeps the history at the output's
+size, so the jittered smaller frames add up to its detail instead of being stretched:
+
+```rust
+viewport.set_msaa(&renderer, Msaa::Off);
+viewport.set_temporal_anti_aliasing(&renderer, Some(TemporalAntiAliasing::UPSCALE));
+viewport.set_render_scale(&renderer, 0.75);
+```
+
+It is temporal upsampling as Unreal Engine 4's (Karis 2014) and AMD FSR 2's accumulation do it, a
+resolve of its own (`taa_upscale_fs`) beside Bevy's; off, or at scale 1, frames are unchanged.
+
+- Each output pixel takes the frame's 3 × 3 nearest samples weighted by how near their jittered
+  positions fell to its centre, and leans on them only as much as any did.
+- The jitter runs over 8 / scale² phases, so each output pixel gets as many samples as before, and
+  the mip bias falls by log₂ of the scale.
+- The history is reprojected, clipped and rejected as in Bevy's resolve; what stands still is
+  clipped less tightly, for its samples of fine detail come over several frames.
+- Bloom, sharpening and tone mapping run at the output's size. While the resolve compiles in the
+  background the frame is stretched.
+
+`upscaling_restores_the_outputs_detail` measures it on thin bars before a finely checked wall: the
+mean difference in 8-bit levels from 8 × 8 samples a pixel, after 96 frames.
+
+| Render scale | Still: stretched | Still: upscaled | Panning: stretched | Panning: upscaled |
+| --- | ---: | ---: | ---: | ---: |
+| 0.75 | 3.81 | 2.01 | 3.28 | 2.60 |
+| 0.67 | 4.28 | 2.59 | 3.47 | 2.76 |
+| 0.5 | 4.84 | 3.95 | 4.21 | 3.32 |
+| 1 (no upscaling) | 2.35 | | 2.57 | |
+
+Its cost on `examples/vegetation --mode after --time --aa <taa|upscale> --render-scale <s>`, GPU ms of
+the frame at 1920 × 1080 on an RTX 3060 Ti (2026-12-23, the fastest of two or three rounds, each run on
+its own through `scripts/gpu-timing.sh`; they agree within 0.06 ms; asset-tooling's current kits, not
+the pinned ones):
+
+| Render scale | Meadow: stretched | Meadow: upscaled | Woodland: stretched | Woodland: upscaled |
+| --- | ---: | ---: | ---: | ---: |
+| 1 (no upscaling) | 4.35 | | 5.26 | |
+| 0.75 | 3.62 | 3.89 | 4.37 | 4.69 |
+| 0.67 | | 3.75 | | 4.53 |
+| 0.5 | | 3.50 | | 4.18 |
+
+The resolve takes 0.27 ms instead of 0.12, and bloom and sharpening run at the output's size.
+
 ## Not done here
 
-- **Upscaling** (TAAU): the resolve runs at the render size.
+- **Upscaling on WebGL 2**: three-lighting has no render scale.
 - **Ambient occlusion's noise** rotated per frame, which TAA would average.
 - **Motion vectors of blended draws, water and particles**: the reactive mask stands in for them.
 - **Startup, MSAA or TAA (#371):** the workers start a family's variants that share a shader (the water's four faces) at once,
