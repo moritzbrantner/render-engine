@@ -17,14 +17,20 @@
 // and over the flight the GL buffers created and deleted and the bytes bufferData sent (#571).
 //
 //   cargo run --release --example mirror_bench -- target/mirror-bench 2400 [inf]
-//   bash scripts/gpu-timing.sh run -- node scripts/mirror-bench.mjs target/mirror-bench [--hold] [--budget <MiB>] [--dist <dir>]
+//   bash scripts/gpu-timing.sh run -- node scripts/mirror-bench.mjs target/mirror-bench [--hold | --direct] [--budget <MiB>] [--dist <dir>] [--shot <png>]
 //
 // `--hold` gives the mirror the renderer (#558: batches held until compiled and uploaded within
 // the budget, default `MIRROR_UPLOAD_BUDGET`); without it every batch draws from the frame that
 // made it. `--dist` serves another build of three-lighting (an A/B's other side) without building
 // this checkout's. `--profile <file>` records a CPU profile of the flight (a `.cpuprofile`, which
 // slows the frames: not for timing) and reports the main thread's milliseconds inside `prepare`
-// by function (#569). Evidence, not a gate. Time it under the lease (#349); it takes the GPU.
+// by function (#569).
+//
+// `--direct` draws the same frames without a mirror, three-lighting's objects kept by hand
+// (`packages/three-lighting/fixtures/direct-world.js`, #551): what the mirror's JavaScript and
+// uploads cost is the difference to a run without `--hold`, which like it draws every batch at
+// once. `--shot` writes the last frame, its grass placed, to compare the lanes' images.
+// Evidence, not a gate. Time it under the lease (#349); it takes the GPU.
 import { createServer } from 'node:http';
 import { readFile, writeFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
@@ -41,7 +47,10 @@ const budgetMiB = flag('--budget');
 // Another build of three-lighting to serve in place of this checkout's (an A/B run's other side).
 const distDir = flag('--dist');
 const profilePath = flag('--profile');
+const shotPath = flag('--shot');
 const hold = args.includes('--hold');
+const direct = args.includes('--direct');
+if (hold && direct) throw new Error('--direct draws every batch at once: it has nothing to --hold');
 // Times every GL call (#575), to find the longest of the flight wherever it is: slows the frames.
 const trace = args.includes('--trace');
 const dir = resolve(args.find((a) => !a.startsWith('--')) ?? 'target/mirror-bench');
@@ -56,7 +65,8 @@ const page = String.raw`<!doctype html>
   import * as THREE from 'three';
   import { Lighting, loadToneMappingLuts } from '/packages/three-lighting/dist/index.js';
   import { WorldMirror, sceneCamera, sceneLightingOptions } from '/packages/three-lighting/dist/world-mirror.js';
-  const { hold, budgetMiB, profile, trace } = JSON.parse(new URLSearchParams(location.search).get('o'));
+  import { DirectWorld, decode } from '/packages/three-lighting/fixtures/direct-world.js';
+  const { hold, direct, budgetMiB, profile, trace, shot } = JSON.parse(new URLSearchParams(location.search).get('o'));
   const [W, H] = [1280, 720];
   const bytes = async (p) => new Uint8Array(await (await fetch(p)).arrayBuffer());
   const first = { commands: await (await fetch('/bench/first.json')).text(), data: await bytes('/bench/first.bin') };
@@ -79,7 +89,7 @@ const page = String.raw`<!doctype html>
   // And programs linked (#575): over the flight, where (in prepare, in the render or between
   // frames, where three-lighting gives a new program its first use), and how long the first uses
   // and lookups that wait for a link took there.
-  const glWork = { bufferMs: 0, bufferBytes: 0, bufferCalls: 0, programMs: 0, programCalls: 0, vertexArrayMs: 0, vertexArrayCalls: 0, vertexArraysCreated: 0, buffersCreated: 0, buffersDeleted: 0, bufferDataBytes: 0, links: 0 };
+  const glWork = { bufferMs: 0, bufferBytes: 0, bufferCalls: 0, programMs: 0, programCalls: 0, vertexArrayMs: 0, vertexArrayCalls: 0, vertexArraysCreated: 0, buffersCreated: 0, buffersDeleted: 0, bufferDataBytes: 0, links: 0, textureMs: 0, textureBytes: 0 };
   // Per GL call inside Lighting.render, over the startup and over the flight: milliseconds and calls.
   let inRender = false;
   let inPrepare = false;
@@ -125,6 +135,16 @@ const page = String.raw`<!doctype html>
       if (name === 'bufferData') glWork.bufferDataBytes += bytes;
     });
   }
+  // And texels sent (#551): textures' levels, not render targets' empty stores.
+  const textureCalls = ['texImage2D', 'texSubImage2D', 'texSubImage3D', 'compressedTexImage2D', 'compressedTexSubImage2D', 'compressedTexSubImage3D'];
+  for (const name of textureCalls) {
+    wrap(name, (ms, a) => {
+      const view = a.find((x) => ArrayBuffer.isView(x));
+      if (!view) return;
+      glWork.textureMs += ms;
+      glWork.textureBytes += view.byteLength;
+    });
+  }
   wrap('createBuffer', () => glWork.buffersCreated++);
   wrap('deleteBuffer', () => glWork.buffersDeleted++);
   const programCalls = ['compileShader', 'linkProgram', 'getShaderParameter', 'getProgramParameter', 'getShaderInfoLog', 'getProgramInfoLog', 'getUniformBlockIndex', 'getActiveUniform', 'getActiveAttrib', 'getUniformLocation', 'getAttribLocation'];
@@ -144,7 +164,7 @@ const page = String.raw`<!doctype html>
   }
   if (trace) {
     // Every other call of the context, timed for the longest calls alone.
-    const wrapped = new Set(['bufferData', 'bufferSubData', 'createBuffer', 'deleteBuffer', ...programCalls, 'createVertexArray', 'deleteVertexArray', 'vertexAttribPointer', 'vertexAttribIPointer', 'vertexAttribDivisor', 'enableVertexAttribArray', 'disableVertexAttribArray']);
+    const wrapped = new Set([...textureCalls, 'bufferData', 'bufferSubData', 'createBuffer', 'deleteBuffer', ...programCalls, 'createVertexArray', 'deleteVertexArray', 'vertexAttribPointer', 'vertexAttribIPointer', 'vertexAttribDivisor', 'enableVertexAttribArray', 'disableVertexAttribArray']);
     for (const name of Object.getOwnPropertyNames(WebGL2RenderingContext.prototype)) {
       if (wrapped.has(name) || name === 'constructor') continue;
       const d = Object.getOwnPropertyDescriptor(WebGL2RenderingContext.prototype, name);
@@ -155,7 +175,10 @@ const page = String.raw`<!doctype html>
   const luts = await loadToneMappingLuts();
   const view = new THREE.Scene();
   const options = hold ? { renderer, ...(budgetMiB ? { uploadBudget: Number(budgetMiB) * 1024 * 1024 } : {}) } : {};
-  const mirror = new WorldMirror(options);
+  const mirror = direct ? new DirectWorld() : new WorldMirror(options);
+  // What the page has at hand each frame: the wasm's changes, or without a mirror its own arrays
+  // (made outside the measured frame).
+  const input = (changes) => (direct ? decode(changes) : changes);
   view.add(mirror.root);
   const camera = new THREE.PerspectiveCamera(50, W / H, 0.1, 2000);
   const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
@@ -167,9 +190,11 @@ const page = String.raw`<!doctype html>
 
   // The startup: everything crosses in the first changes; frames run until one draws every batch
   // (at once without holding), finished on the GPU.
+  const firstInput = input(first);
   await nextFrame();
+  const startupFrom = { ...glWork };
   const t0 = performance.now();
-  const firstWork = mirror.apply(first);
+  const firstWork = mirror.apply(firstInput);
   const applyMs = performance.now() - t0;
   const lighting = new Lighting(luts, sceneLightingOptions(mirror.scene));
   aim();
@@ -197,6 +222,7 @@ const page = String.raw`<!doctype html>
     await nextFrame();
   }
   const startupMs = performance.now() - t0;
+  const startupGl = glSince(startupFrom);
   // The grass the first view needs, placed by the workers.
   let settleFrames = 0;
   const s0 = performance.now();
@@ -229,8 +255,9 @@ const page = String.raw`<!doctype html>
     const stamp = await nextFrame();
     flightFrame = i + 1;
     const betweenGl = glSince(lastEnd);
+    const edits = input({ commands: texts[i], data: data.subarray(f.offset, f.offset + f.length) });
     const a = performance.now();
-    const work = mirror.apply({ commands: texts[i], data: data.subarray(f.offset, f.offset + f.length) });
+    const work = mirror.apply(edits);
     const b = performance.now();
     aim();
     const g0 = { ...glWork };
@@ -301,6 +328,17 @@ const page = String.raw`<!doctype html>
   }
   const flightGlWork = glSince(flightGl);
   if (profile) await window.profileMark('stop');
+  let image = null;
+  if (shot) {
+    // The last frame again, once its grass is placed and nothing is held.
+    do {
+      await mirror.grass.settled();
+      mirror.prepare(lighting, camera, H);
+      await nextFrame();
+    } while (mirror.grass.work.pending > 0 || mirror.pending > 0);
+    lighting.render(renderer, view, camera);
+    image = renderer.domElement.toDataURL('image/png');
+  }
   if (timer) {
     while (!gl.getQueryParameter(queries.at(-1), gl.QUERY_RESULT_AVAILABLE)) await new Promise((r) => setTimeout(r, 10));
     queries.forEach((q, i) => (samples.all[i].gpu = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6));
@@ -308,7 +346,7 @@ const page = String.raw`<!doctype html>
   const stats = (list, key) => {
     const v = list.map((s) => s[key]).sort((x, y) => x - y);
     const at = (q) => v[Math.min(v.length - 1, Math.floor(q * v.length))];
-    return { p50: at(0.5), p95: at(0.95), max: v[v.length - 1] };
+    return { p50: at(0.5), p95: at(0.95), max: v[v.length - 1], mean: v.reduce((n, x) => n + x, 0) / v.length };
   };
   const summary = (list) =>
     Object.fromEntries(['apply', 'prepare', 'grass', 'render', 'total', 'interval', 'gpu', 'blades', 'calls', 'triangles', 'rows', 'pending', 'uploadBytes', 'renderBufferMs', 'renderBufferBytes', 'renderProgramMs', 'prepareBufferMs', 'prepareProgramMs', 'prepareBufferCalls', 'prepareVertexArrayMs', 'uploads', 'prepareVertexArraysCreated'].map((k) => [k, stats(list, k)]));
@@ -317,6 +355,8 @@ const page = String.raw`<!doctype html>
   window.result = {
     adapter,
     parallel,
+    lane: direct ? 'direct' : hold ? 'held' : 'mirror',
+    image,
     hold,
     budgetMiB: hold ? (budgetMiB ? Number(budgetMiB) : 16) : null,
     batches: mirror.batchCount,
@@ -331,6 +371,8 @@ const page = String.raw`<!doctype html>
       uploadBytes: uploads,
       mirroredBytes: firstWork.uploadBytes,
       applyMs,
+      // Every GL call of the startup by kind, wherever it ran (#551).
+      gl: startupGl,
       // Its first frames: the frame's milliseconds (the first's with the apply), and the prepare's.
       firstFrames: startup.slice(0, 4).map((s) => ({ ms: s.ms, prepareMs: s.prepare.ms ?? null, programs: s.prepare.programs ?? null, uploadBytes: s.prepare.uploadBytes ?? null })),
       // Inside Lighting.render: buffer uploads and program work, over the startup's frames.
@@ -422,9 +464,11 @@ const page = String.raw`<!doctype html>
   };
 </script>`;
 
+// Cross-origin isolation: performance.now() steps by 5 µs instead of 100.
+const isolated = { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' };
 const server = createServer(async (req, res) => {
   const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-  if (path === '/') return res.writeHead(200, { 'content-type': 'text/html' }).end(page);
+  if (path === '/') return res.writeHead(200, { 'content-type': 'text/html', ...isolated }).end(page);
   const distPrefix = '/packages/three-lighting/dist/';
   const file = path.startsWith('/bench/')
     ? join(dir, path.slice(7))
@@ -434,7 +478,7 @@ const server = createServer(async (req, res) => {
   if (!file.startsWith(root) && !file.startsWith(dir) && !(dist && file.startsWith(dist))) return res.writeHead(403).end();
   try {
     const body = await readFile(file);
-    res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' }).end(body);
+    res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream', ...isolated }).end(body);
   } catch {
     res.writeHead(404).end();
   }
@@ -462,12 +506,14 @@ if (profilePath) {
     else cpuProfile = (await cdp.send('Profiler.stop')).profile;
   });
 }
-const o = encodeURIComponent(JSON.stringify({ hold, budgetMiB: budgetMiB ?? null, profile: Boolean(profilePath), trace }));
+const o = encodeURIComponent(JSON.stringify({ hold, direct, budgetMiB: budgetMiB ?? null, profile: Boolean(profilePath), trace, shot: Boolean(shotPath) }));
 await tab.goto(`http://127.0.0.1:${server.address().port}/?o=${o}`, { waitUntil: 'commit' });
 const result = await Promise.race([
   tab.waitForFunction(() => window.result, null, { timeout: 900_000, polling: 500 }).then((r) => r.jsonValue()),
   new Promise((_, reject) => tab.on('pageerror', (e) => reject(e))),
 ]);
+if (result.image) await writeFile(shotPath, Buffer.from(result.image.split(',')[1], 'base64'));
+delete result.image;
 if (cpuProfile) {
   await writeFile(profilePath, JSON.stringify(cpuProfile));
   result.profile = prepareProfile(cpuProfile);

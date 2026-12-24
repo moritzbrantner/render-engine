@@ -1912,7 +1912,7 @@ normals, both UV sets, tangents, colours, joints and weights, `_WIND` and both `
 normalized bytes), textures with their mip chain and sampler, materials as `LitMaterialParameters`
 and `WaterParameters`, field for field (`StandardMaterial` and `WaterMaterial`), with each texture
 as `{"$texture": id}`. `World::mirror_texture_id` gives a texture's page id for page code that
-uses it beside the world (an emitter's, until emitters are mirrored).
+uses it beside the world (an emitter's).
 
 **Covered on WebGL 2:**
 
@@ -1922,6 +1922,7 @@ uses it beside the world (an emitter's, until emitters are mirrored).
 | `add_compact_mesh`, `add_cluster_mesh`, `add_compact_cluster_mesh` | Validated as on a device, then drawn at full precision (cluster meshes at their source clusters): no compact vertices or virtual geometry on WebGL 2 |
 | `set_coarser_level` | Kept; the water reflections that follow it are WebGPU only (below) |
 | `add_texture`, `remove_texture`, `write_texture`, `set_texture_anisotropy` | `textureFromData` (RGBA8, sRGB or linear) or a BC7 `CompressedTexture` (`EXT_texture_compression_bptc`); anything else is refused |
+| `reserve_mirror_texture` (mirrored worlds only) | `WorldMirror.importTexture`: RGBA8 levels the page already decoded, which never enter wasm ([textures decoded outside Wasm](wasm-boundary.md#textures-decoded-outside-wasm)) |
 | `add_texture_array` (a layered surface's `LayerLibrary`, #549) | A `DataArrayTexture` of its layers (RGBA8), crossing at level 0: WebGL 2 builds its mips, as `layerArray` does, so they are box-filtered rather than the consumer's |
 | `add_material`, `set_material`, `remove_material` | `LitMaterial` with every `StandardMaterial` field (textures and UV channels, normal map space, baked occlusion, parallax and its depth offset, alpha modes and `blend_shadow_alpha_cutoff`, depth bias, double-sided back faces, unlit, wear, sampling, specular AA, wind, translucency, card fade, detail normal, moss, wetness, foliage volume, impostor, layered surface with its library arrays, second mask and hex-tiled layers) |
 | `set_material_colors` | For hit flashes or a team changing colour, send just the standard material's linear RGBA and emissive RGB. The base and fading variants update in place. Use `set_material` for changes to textures or alpha mode |
@@ -1930,28 +1931,36 @@ uses it beside the world (an emitter's, until emitters are mirrored).
 | `add_instance`, `set_instance`, `remove_instance`, listed instances | Batches as above: transform, tint, fade, shadow casting and proxies |
 | `set_grass_species`, `add_grass_tile`, `remove_grass_tile` (#551, slice 2) | One `GrassField` under `WorldMirror.root` (`mirror.grass`), made with the first grass command (`new WorldMirror({ grass: { workers, budgetMs } })` sets its options); the species as `GrassSpeciesParams`, each tile's heights and coverage crossing once. Tiles are checked as on a device; their handles stay in Rust. The field places its blades on the CPU, in workers (#304, #333), as three-lighting's own field does |
 | `set_grass_scatter` | `GrassField.setScatter` with each part's mirrored geometry and its material's `instanceFade` variant (every placement dithers, as the engine draws them through its masked pipelines); set again when one of its meshes or materials is replaced. Checked as on a device (full, unskinned meshes; neither blended nor water materials) |
+| `set_grass_interactors` (#590) | Crosses when the list changes; `prepare` stamps it into the field's trample map, which needs the mirror's `renderer` (`new WorldMirror({ renderer })`) |
 | `Scene` (`World::mirror_frame`, or `mirror::scene_json`) | `prepare` (or `applyScene`): camera, exposure, tone mapping, shadow filter, clear colour, sun and cascades (`min_caster_texels`, `cascade_update_intervals`), moon, sky, point and spot lights, ambient light, fog, time |
 | `Scene::environment` (`World::mirror_frame`, slice 4) | Its two cube maps (`Rgb9e5Ufloat` or `Rgba16Float`) cross once, when the scene's `Arc`s change, as `CubeTexture`s (`cubemapFromImage`, `loadCubemap`'s builder); `prepare` sets them on `Lighting.environment` at the scene's intensity |
 | `ViewSettings` (`Viewport::set_view_settings`; `World::mirror_frame`, slice 4) | `prepare` (`applyView`): `wind` → `Lighting.wind`, `water_effects` → `waterEffects`, `height_fog` → `heightFog`, `cloud_shadows` → `cloudShadows`, `color_grading` → `colorGrading`, `deband_dither` → `debandDither`, `grass` → the grass field's `view` (`None` hides it). They cross when they change |
 | `QualityProfile::resolve` against `render_engine_web::mirror::capabilities(webgl2Capabilities(gl))` | The profile resolves in Rust as on WebGPU (the same `Degradation`s): `ResolvedQuality::apply` limits the scene (shadow maps, cascades, intervals, filter, shadowed-light budgets) and `apply_view` the settings (water effects, light shafts, cloud shadows), `apply_textures` the world's anisotropy; all of it crosses with the frame |
 
-**Not yet, and the gaps.** Particle emitters (`add_emitter`) still panic on a mirrored world until
-their slice (#551, part 3; three-lighting's `ParticleEmitter` already draws them on WebGL 2).
-WebGL 2 is the reduced browser tier; what it does not draw, or draws by another path, is in the
-[tier list](webgl2-fallback.md#the-webgl-2-tier). For a mirrored world also:
+**Not covered on WebGL 2.** WebGL 2 is the reduced browser tier (D8): a consumer that needs one of
+these there asks for it in an issue, and what the tier does not draw at all is in the
+[tier list](webgl2-fallback.md#the-webgl-2-tier).
 
-- The HUD overlay is not drawn on WebGL 2 (D8).
+| World | On a mirrored world | Instead |
+| --- | --- | --- |
+| `add_emitter` and the calls on an emitter (`set_emitter`, `burst`, `set_particles`) | `add_emitter` panics | The page's own `ParticleEmitter` ([particles, web](#particles-web)), which draws the same emitters on the CPU; `mirror_texture_id` and `WorldMirror.texture(id)` give it the world's texture |
+| `step_particles` | Panics: it needs a command encoder | Step the page's emitters |
+| `add_irradiance_volume`, `set_irradiance_volume`, `remove_irradiance_volume` (#669) | Kept, not drawn: the place keeps the environment's diffuse light | None |
+| `Scene::overlay` | Not drawn | CSS over the canvas |
+| `set_coarser_level` | Kept, not used: water reflections are WebGPU only | None |
+| `Instance::previous_world_from_local` | Does not cross: under `Lighting.temporalAntiAliasing` motion vectors reproject from what the batch's row held the frame before, so an instance that takes another's row has a wrong vector for that frame | None |
+| `Renderer` calls with the world | Panic: it has no GPU resources | `WorldMirror.prepare` and `Lighting.render` |
+| Settings of a `Viewport` outside `ViewSettings`: temporal anti-aliasing and MSAA | Set per lane | `Lighting.temporalAntiAliasing`; without it always 4× MSAA |
+| Render scale, bloom, ambient occlusion, water reflections, the water volume | Not drawn | None: the profile resolved against `webgl2Capabilities` reports them |
+| `ViewSettings::light_shafts` | Not drawn; the resolved profile turns it off with a `NoLightShafts` degradation | The height fog's analytic glow |
+
+What it draws differently:
+
 - Instances are culled by their cell's sphere on the camera; the engine culls each instance.
   At worldgen's scale (below) 684 batches of 64 m cells cost 0.1 ms to keep and three.js's
   culling and drawing of them is `Lighting.render`'s share; per-instance culling in JavaScript
   would cost more than it saves there, so it stays out (measure a denser scene before adding it).
-- The world's coarser levels are kept but not used: water reflections are not on WebGL 2.
-- Not in `ViewSettings`, so still per lane: temporal anti-aliasing and MSAA
-  (`Viewport::set_temporal_anti_aliasing` needs the renderer and `Msaa::Off`; on WebGL 2
-  `Lighting.temporalAntiAliasing`), render scale, bloom and ambient occlusion (WebGPU only), water
-  reflections and the water volume (WebGPU only), and the mist evaluation (WebGL 2 integrates per
-  fragment). `light_shafts` is in `ViewSettings` but not drawn on WebGL 2 (the profile resolved
-  against `webgl2Capabilities` turns it off with a `NoLightShafts` degradation).
+- Mist volumes are integrated per fragment, the engine's reference path.
 - `Lighting`'s shadow map sizes are constructor options: a profile change makes a new `Lighting`
   (`sceneLightingOptions(mirror.scene)`).
 - The grass is placed on the CPU (#304): `GrassView::max_blades` thins each list as on the
@@ -2019,6 +2028,51 @@ The mirror's frame adds 0.07 ms of main-thread work (taking the wasm's empty cha
 scene, `apply`, `applyScene`) and saves draw calls by batching; the GPU time is the same. Its first
 frame takes 1.7–2.3 ms longer (not analysed) and its build adds the wasm world and the
 JSON round trip.
+
+**The same comparison on a streamed world** (`cargo run --release --example mirror_bench --
+target/mirror-bench 1800`, then `scripts/mirror-bench.mjs target/mirror-bench` with nothing,
+`--direct` or `--hold`). `--direct` replays the same 1 799 frames onto three-lighting's objects kept
+by hand (`packages/three-lighting/fixtures/direct-world.js`): the same `InstancedMesh`es, edits as
+the same update ranges, its input already its own typed arrays. The world is the held batches'
+below: 39 641 instances, 714 batches of 256 m cells. A streaming frame
+is one of the 7 where chunks or the late kit arrive. RTX 3060 Ti through ANGLE on Vulkan, headless
+Chromium, 1280 × 720, 2026-12-24. Each cell gives its runs in order. **Contaminated** by Blender,
+and the machine was busier in the second runs. The held lane has one run: the third round did not
+happen, because the driver logged a fault (Xid 32) and `gpu-timing.sh` stopped the bench.
+
+| Main thread (ms) | mirror | direct | mirror, held |
+| --- | ---: | ---: | ---: |
+| Steady frame: `apply`, mean | 0.042, 0.073 | 0.033, 0.039 | 0.059 |
+| `prepare`, mean (nearly all the grass field's update) | 0.42, 0.77 | 0.67, 0.76 | 0.96 |
+| `Lighting.render`, mean | 4.8, 9.6 | 8.0, 9.2 | 8.9 |
+| Streaming frame: `apply`, p50 | 16, 27 | 11, 13 | 24 |
+| Streaming frame: `apply`, worst (the late kit) | 42, 64 | 20, 28 | 58 |
+| First frame: `apply` | 189, 266 | 91, 53 | 267 |
+| Worst frame after the startup | 618, 344 | 227, 273 | 80 |
+
+| Uploads (MB; GL calls' ms) | mirror | direct | mirror, held |
+| --- | ---: | ---: | ---: |
+| Startup: buffers | 11.5; 3, 4 | 11.5; 4, 4 | 40.5; 26 |
+| Startup: textures | 155; 130, 193 | 155; 186, 140 | 199; 78 |
+| Flight: buffers | 711, 712; 163, 332 | 712, 712; 283, 326 | 717; 345 |
+| Flight: textures | 112; 54, 62 | 112; 63, 68 | 120; 22 |
+| Draw calls a frame, p50 | 924, 923 | 923, 923 | 922 |
+
+- **A steady frame costs the mirror 0.01–0.03 ms of JavaScript** more than the page's own objects:
+  parsing the frame's JSON. Grass, culling and drawing are three-lighting's either way, and their
+  differences here are the machine's load.
+- **Drawn at once, it uploads the same bytes.** Held, it also uploads what is not in view yet
+  (29 MB of buffers and 43 MB of textures more at the startup), for no compile or upload of the
+  world in the render: the worst frame is 80 ms, against 227–618.
+- **Content arriving costs more in `apply`:** about 5–13 ms more on a streaming frame and
+  100–210 ms on the first, whose 210 MB it copies out of the changes. The direct lane's own copy
+  is made before its frame is timed. [`importTexture`](wasm-boundary.md#textures-decoded-outside-wasm)
+  avoids it for textures the browser decoded.
+
+Both lanes hold the same objects after the last frame. Their images of it differ in 7 of 921 600
+pixels, by at most 7 of 255 (not analysed). Not in either column: the scene logic that decides
+rows and batches, which is Rust's for the mirror (0.09 ms a steady frame natively, levels of
+detail included) and which a page without it writes itself.
 
 At scale, natively (`cargo run --release --example mirror_changes 20000 [cell]`, CPU only, fastest
 of three): 20 000 retained instances of 8 meshes and 4 materials over 1 km² take 26 ms in their

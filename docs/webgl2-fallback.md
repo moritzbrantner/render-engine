@@ -116,8 +116,9 @@ Every oracle scenario that belongs to no gap passes against Bevy on this side
 - **Content:** skinned meshes, instances with tint and dither fade, procedural grass with its
   scatter and trampling, particles (lit, fogged and soft ones too), asset-tooling's kits.
 - **Mirrored `World`** (#551, [below](#one-world-for-both-lanes-551)): all of the above except
-  particle emitters, which panic there until their slice lands; a page draws them with
-  `ParticleEmitter`.
+  particle emitters, which `World::add_emitter` refuses there; a page draws them with
+  `ParticleEmitter`. The consumer guide lists
+  [each call it covers and what it does not](consumer-integration.md#one-world-on-webgl-2-551).
 
 ### Not drawn
 
