@@ -935,9 +935,9 @@ macro_rules! gpu_mut {
     };
 }
 
-/// What a mirrored world does not draw yet (#551's later slices); it panics rather than drop it.
-fn not_mirrored(what: &str) -> ! {
-    panic!("{what} is not mirrored to WebGL 2 yet (render-engine#551): use a World on a device")
+/// What a mirrored world does not take; it panics rather than drop it.
+fn not_mirrored(what: &str, instead: &str) -> ! {
+    panic!("{what} is not mirrored to WebGL 2: {instead}, or use a World on a device")
 }
 
 /// Meshes, textures and materials on one device, or, mirrored ([`World::mirrored`]), for
@@ -1089,8 +1089,9 @@ impl World {
     /// three-lighting's `WorldMirror` ([`crate::mirror`]). Meshes (compact and cluster ones at
     /// full precision, cluster meshes at their source clusters), textures, materials, water
     /// materials, skins, coarser levels, retained and listed instances and grass (species,
-    /// scatter and tiles) are mirrored; particle emitters are not yet, and panic. [`Renderer`]
-    /// calls with it panic: it has no GPU resources.
+    /// scatter, tiles and interactors) are mirrored. Particle emitters are not, and panic: the
+    /// page draws them with three-lighting's `ParticleEmitter`. Irradiance volumes are kept and
+    /// not drawn. [`Renderer`] calls with it panic: it has no GPU resources.
     pub fn mirrored() -> Self {
         Self::with(None, Some(Box::default()))
     }
@@ -2158,7 +2159,10 @@ impl World {
     /// [`World::step_particles`].
     pub fn add_emitter(&mut self, emitter: &Emitter) -> EmitterId {
         if self.mirror.is_some() {
-            not_mirrored("World::add_emitter: a particle emitter");
+            not_mirrored(
+                "World::add_emitter: a particle emitter",
+                "draw it with three-lighting's ParticleEmitter on the page",
+            );
         }
         emitter.validate();
         self.check_emitter_texture(emitter);
