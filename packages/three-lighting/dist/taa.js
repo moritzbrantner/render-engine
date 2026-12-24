@@ -307,6 +307,19 @@ void main() {
         // Disocclusion (#356): the history pixel held something clearly nearer than this pixel's
         // surface, moved by the camera alone, would have been.
         if (flags.y > 0.5 && flags.w > 0.5 && closestDepth > 0.0) {
+            // Or than the nearest surface beside it (#676): the jitter puts an edge or something
+            // thin into this pixel one frame and next to it the other, where the taps above, two
+            // pixels out, miss it. It was not hidden then.
+            for (int y = -1; y <= 1; y++) {
+                for (int x = -1; x <= 1; x++) {
+                    vec2 besideUv = uv + vec2(float(x), float(y)) * texelSize;
+                    float beside = sampleDepth(besideUv, textureSize_);
+                    if (beside > closestDepth) {
+                        closestUv = besideUv;
+                        closestDepth = beside;
+                    }
+                }
+            }
             vec4 expected = previousClip(closestUv, closestDepth);
             float expectedDepth = 1.0 / expected.w;
             float held = texelFetch(previousDepth, texel(historyUv, textureSize_), 0).r;
