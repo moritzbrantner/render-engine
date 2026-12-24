@@ -93,7 +93,7 @@ impl std::fmt::Display for ClusteredLightingUnsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "clustered lighting needs 4 bind groups and 4 storage buffers per fragment stage"
+            "clustered lighting needs 4 bind groups and 5 storage buffers per fragment stage"
         )
     }
 }
@@ -142,11 +142,11 @@ pub(super) struct ClusteredLights {
 
 impl Renderer {
     /// Whether [`LightAssignment::Clustered`] is available on this device: a fourth bind group
-    /// and four storage buffers in the fragment stage (instances, lights, cluster table and
-    /// list).
+    /// and five storage buffers in the fragment stage (instances, lights, irradiance volumes,
+    /// cluster table and list).
     pub fn supports_clustered_lighting(&self) -> bool {
         let limits = self.device.limits();
-        limits.max_bind_groups >= 4 && limits.max_storage_buffers_per_shader_stage >= 4
+        limits.max_bind_groups >= 4 && limits.max_storage_buffers_per_shader_stage >= 5
     }
 
     /// With [`ClusterConfig::diagnostic`]: the summed `(shaded fragments, lights they looped
