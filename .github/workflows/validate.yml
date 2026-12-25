@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request ends the run of the one before. Runs on main are never cancelled.
+concurrency:
+  group: validate-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   # GitHub runners have no GPU: every wgpu adapter (render-engine and Bevy) is lavapipe.
@@ -19,8 +24,17 @@ env:
 jobs:
   docs-scope:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
     outputs:
       docs-only: ${{ steps.classify.outputs.docs-only }}
+      # The pull request run that already validated this tree (push to main only), else empty.
+      validated-run: ${{ steps.validated.outputs.run-id }}
+      seed-key: ${{ steps.seed.outputs.key }}
+      validate: ${{ steps.classify.outputs.docs-only != 'true' && steps.validated.outputs.run-id == '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,10 +55,50 @@ jobs:
           done
           echo "docs-only=true" >> "$GITHUB_OUTPUT"
 
+      # Pull requests only read main's build caches, so main still runs in full whenever those
+      # would be new: another Rust release, lockfile, manifest or workflow. A full run leaves this
+      # marker (`merge-ready`).
+      - name: Key of main's build caches
+        id: seed
+        if: github.event_name == 'push'
+        env:
+          FILES: ${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', 'bun.lock', '.github/workflows/validate.yml') }}
+        run: |
+          rust=$(curl -fsSL --retry 3 https://static.rust-lang.org/dist/channel-rust-stable.toml.sha256 | cut -c1-16) || rust=unknown-$GITHUB_RUN_ID
+          echo "key=validate-seed-v1-$rust-$FILES" >> "$GITHUB_OUTPUT"
+      - name: Look up main's build caches
+        id: seeded
+        if: github.event_name == 'push'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .validate-seed
+          key: ${{ steps.seed.outputs.key }}
+          lookup-only: true
+
+      # A squash merge of an up-to-date branch leaves the tree its pull request was green for. Any
+      # doubt or API error leaves the output empty, and everything runs.
+      - name: Find the pull request run that validated this tree
+        id: validated
+        if: github.event_name == 'push' && steps.seeded.outputs.cache-hit == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id=$(bash scripts/validated-pull-request.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA") || run_id=
+          # Pages publishes that run's oracle report, so it must still be there.
+          if [[ -n "$run_id" ]]; then
+            reports=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?name=oracle-report" \
+              --jq '[.artifacts[] | select(.expired | not)] | length') || reports=0
+            [[ "$reports" == 1 ]] || run_id=
+          fi
+          echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
+          if [[ -n "$run_id" ]]; then
+            echo "This tree was validated by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id; nothing is run again." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
   # The engine crate alone: never compiles Bevy.
   tests:
     needs: docs-scope
-    if: needs.docs-scope.outputs.docs-only != 'true'
+    if: needs.docs-scope.outputs.validate == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -119,7 +173,7 @@ jobs:
   # but for three-lighting's WebGL 2 tests in headless Chromium.
   oracle-checks:
     needs: docs-scope
-    if: needs.docs-scope.outputs.docs-only != 'true'
+    if: needs.docs-scope.outputs.validate == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -184,7 +238,7 @@ jobs:
   # No GPU timing: lavapipe times gate nothing; the GPU-time gate is local (AGENTS.md).
   oracle-shard:
     needs: docs-scope
-    if: needs.docs-scope.outputs.docs-only != 'true'
+    if: needs.docs-scope.outputs.validate == 'true'
     name: oracle ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -246,7 +300,7 @@ jobs:
   # sRGB rounding differs), against this run's oracle images with D3's gates and D9's tiers.
   browser:
     needs: [docs-scope, oracle-shard]
-    if: always() && needs.docs-scope.outputs.docs-only != 'true'
+    if: always() && needs.docs-scope.outputs.validate == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -346,7 +400,7 @@ jobs:
   # Joins the slices into one report (and the Pages site) and fails when any oracle job failed.
   oracle:
     needs: [docs-scope, oracle-checks, oracle-shard]
-    if: always() && needs.docs-scope.outputs.docs-only != 'true'
+    if: always() && needs.docs-scope.outputs.validate == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -413,10 +467,36 @@ jobs:
           python3 scripts/render-work.py --samples samples > evidence.json
           bun .coding-tooling-src/src/router.ts performance work --root . --evidence evidence.json
 
-  # The oracle report site (site/ + this run's oracle output), published from main.
+  # The same site from the pull request run that validated this tree.
+  validated-report:
+    needs: docs-scope
+    if: needs.docs-scope.outputs.validated-run != ''
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: oracle-report
+          path: pages-dist
+          run-id: ${{ needs.docs-scope.outputs.validated-run }}
+          github-token: ${{ github.token }}
+      - name: Name the commit on main
+        run: |
+          jq --arg sha "$GITHUB_SHA" '.sha = $sha' pages-dist/build.json > build.json
+          mv build.json pages-dist/build.json
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: pages-dist
+
+  # The oracle report site (site/ + this tree's oracle output), published from main.
   pages:
-    needs: oracle
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    needs: [oracle, validated-report]
+    if: >-
+      always() && (needs.oracle.result == 'success' || needs.validated-report.result == 'success') &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -442,4 +522,14 @@ jobs:
         with:
           needs: ${{ toJSON(needs) }}
           required: '["docs-scope", "tests", "oracle", "browser", "work-contracts"]'
-          allow-skipped: ${{ needs.docs-scope.outputs.docs-only == 'true' && '["tests", "oracle", "browser", "work-contracts"]' || '[]' }}
+          allow-skipped: ${{ (needs.docs-scope.outputs.docs-only == 'true' || needs.docs-scope.outputs.validated-run != '') && '["tests", "oracle", "browser", "work-contracts"]' || '[]' }}
+
+      # The merge-ready action above failed the job unless every job succeeded and saved its cache.
+      - name: Mark main's build caches as current
+        if: github.event_name == 'push' && needs.docs-scope.outputs.validate == 'true'
+        run: date -u > .validate-seed
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: github.event_name == 'push' && needs.docs-scope.outputs.validate == 'true'
+        with:
+          path: .validate-seed
+          key: ${{ needs.docs-scope.outputs.seed-key }}
