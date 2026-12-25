@@ -58,6 +58,8 @@ use render_engine::{
     world::{Instance, World},
 };
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use view::View;
 
@@ -85,21 +87,19 @@ fn png(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
 /// `run.mjs` takes another from `SMOKE_TAG`, e.g. for `culling=gpu`) against the oracle's PNGs.
 /// False when a capture is missing or outside D3's gates against Bevy.
 fn images(out: &Path, specs: &[String]) -> bool {
-    let mut ok = true;
     println!(
         "scenario | capture | vs native engine (mean / p99 / differing px) | vs Bevy | vs three.js | native engine vs Bevy"
     );
-    for spec in specs {
+    let judge = |spec: &String| -> (String, bool) {
         let (name, tag) = spec.split_once(':').unwrap_or((spec, "webgpu"));
         let Some((w, h, engine)) = png(&out.join(format!("{name}.engine.png"))) else {
-            println!("{name} | {tag} | no engine PNG (run the oracle first) | FAIL");
-            ok = false;
-            continue;
+            return (
+                format!("{name} | {tag} | no engine PNG (run the oracle first) | FAIL"),
+                false,
+            );
         };
         let Ok(rgba) = std::fs::read(out.join(format!("{name}.{tag}.rgba"))) else {
-            println!("{name} | {tag} | no capture | FAIL");
-            ok = false;
-            continue;
+            return (format!("{name} | {tag} | no capture | FAIL"), false);
         };
         image::save_buffer(
             out.join(format!("{name}.{tag}.png")),
@@ -125,14 +125,35 @@ fn images(out: &Path, specs: &[String]) -> bool {
         let bevy = against("bevy", &rgba);
         let (mean_max, p99_max) = scenarios::flip_limits(name);
         let pass = bevy.is_some_and(|(m, p)| m <= mean_max && p <= p99_max);
-        ok &= pass;
-        println!(
+        let row = format!(
             "{name} | {tag} | {m:.4} / {p:.4} / {differing} | {} {} | {} | {}",
             cell(bevy),
             if pass { "ok" } else { "FAIL" },
             cell(against("three", &rgba)),
             cell(against("bevy", &engine)),
         );
+        (row, pass)
+    };
+    // Each comparison is single-threaded; the rows are printed in the order asked for.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let next = AtomicUsize::new(0);
+    let rows: Vec<OnceLock<(String, bool)>> = specs.iter().map(|_| OnceLock::new()).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(specs.len()) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(spec) = specs.get(i) else { break };
+                    rows[i].set(judge(spec)).expect("each row judged once");
+                }
+            });
+        }
+    });
+    let mut ok = true;
+    for row in rows {
+        let (text, pass) = row.into_inner().expect("every row judged");
+        println!("{text}");
+        ok &= pass;
     }
     ok
 }

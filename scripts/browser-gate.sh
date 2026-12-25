@@ -14,6 +14,9 @@
 # The out dir holds a full oracle run (`<scenario>.{bevy,engine}.png`, the particle captures and
 # `<scenario>.bevy.json`). SMOKE_BROWSER=firefox|chromium (run.mjs) picks the browser. Needs what
 # scripts/webgpu-smoke.sh needs. Every step runs; the exit code is 1 if any failed.
+# SMOKE_JOBS=n renders n scenarios at a time, each in a browser of its own (default 1): a page
+# starts and compiles its shaders on one core, so on lavapipe the others stand idle. The first
+# draws, whose frames are timed, always run alone.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 out="$(realpath "${1:-target/oracle}")"
@@ -21,7 +24,12 @@ set -e
 (cd oracle/webgpu-smoke && cargo build --release --locked --lib --target wasm32-unknown-unknown)
 wasm-bindgen --target web --no-typescript --out-dir oracle/webgpu-smoke/pkg \
   oracle/webgpu-smoke/target/wasm32-unknown-unknown/release/webgpu_smoke.wasm
-(cd oracle/webgpu-smoke && cargo build --release --locked --bin compare)
+# A tool, not the engine under test: without link-time optimisation it builds in a third of the time.
+(cd oracle/webgpu-smoke && CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+  cargo build --release --locked --bin compare)
+# Once here instead of once per page: run.mjs would run tsc every time.
+node packages/three-lighting/build.mjs
+export THREE_LIGHTING_BUILT=1
 set +e
 compare=oracle/webgpu-smoke/target/release/compare
 mapfile -t lighting < <($compare list lighting -)
@@ -33,12 +41,27 @@ gpu_culled=(many_instances many_lights textured_props)
 # two more scenarios with every emitter soft, against native render-engine.
 soft=(particles_textured smoke_and_sparks)
 failed=0
+failures=$(mktemp)
+trap 'rm -f "$failures"' EXIT
 
+# A failure is noted in a file: pages run in subshells too.
 run() {
   if ! node oracle/webgpu-smoke/run.mjs "$out" "$@" >/dev/null; then
-    echo "run.mjs $*: failed"
-    failed=1
+    echo "run.mjs $*: failed" | tee -a "$failures"
   fi
+}
+
+# each <mode> <scenario>... [-- <key=value>...]: `run` for every scenario, SMOKE_JOBS at a time.
+each() {
+  local mode=$1 names=() name
+  shift
+  while (($#)) && [[ $1 != -- ]]; do names+=("$1"); shift; done
+  (($#)) && shift
+  for name in "${names[@]}"; do
+    while (($(jobs -rp | wc -l) >= ${SMOKE_JOBS:-1})); do wait -n; done
+    run "$mode" "$name" "$@" &
+  done
+  wait
 }
 
 # Fail fast when the browser offers no WebGPU adapter (every scenario would fail the same way).
@@ -62,20 +85,20 @@ fi
 echo "ok"
 
 echo "== Lighting (${SMOKE_BROWSER:-chromium}): engine on WebGPU vs Bevy"
-for s in "${lighting[@]}"; do run render "$s"; done
+each render "${lighting[@]}"
 $compare images "$out" "${lighting[@]}" || failed=1
 
 echo "== Culling::GpuIndirect and the clustered diagnostic"
-for s in "${gpu_culled[@]}"; do SMOKE_TAG=webgpu-gpu run render "$s" culling=gpu lights=diagnostic; done
+SMOKE_TAG=webgpu-gpu each render "${gpu_culled[@]}" -- culling=gpu lights=diagnostic
 $compare images "$out" "${gpu_culled[@]/%/:webgpu-gpu}" || failed=1
 $compare diagnostics "$out" "${gpu_culled[@]}" || failed=1
 
 echo "== Particles (D9): tiers and counts vs Bevy"
-for s in "${particles[@]}"; do run particles "$s"; done
+each particles "${particles[@]}"
 $compare particles "$out" "${particles[@]}" || failed=1
 
 echo "== Soft particles vs native render-engine"
-for s in "${soft[@]}"; do SMOKE_TAG=webgpu-soft run particles "$s" soft=0.5; done
+SMOKE_TAG=webgpu-soft each particles "${soft[@]}" -- soft=0.5
 $compare soft "$out" 0.5 "${soft[@]}" || failed=1
 
 # The page fails a run on any WebGPU validation error, a black frame or no reflection plane; a
@@ -119,4 +142,5 @@ chromium grass-taa1 grass meadow taa=1
 chromium water water lake
 chromium first-draw first-draw ruin async=1
 
+[[ -s $failures ]] && failed=1
 exit "$failed"
