@@ -39,13 +39,13 @@
     "performance:work": "python3 scripts/render-work.py"
   },
   "peerDependencies": {
-    "three": ">=0.186.0 <0.188.0"
+    "three": ">=0.186.0 <0.189.0"
   },
   "devDependencies": {
-    "@types/three": "0.187.0",
+    "@types/three": "0.188.0",
     "acorn": "8.19.2",
     "playwright": "1.66.1",
-    "three": "0.187.0",
+    "three": "0.188.0",
     "typescript": "7.1.2"
   }
 }
