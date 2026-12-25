@@ -221,9 +221,11 @@ jobs:
       - name: three-lighting tests
         env:
           RENDER_WORK_DIR: ${{ runner.temp }}/render-work
+          # Built by the step before; the workers must not build it again side by side.
+          THREE_LIGHTING_BUILT: "1"
         run: |
           mkdir -p "$RENDER_WORK_DIR"
-          bun test packages
+          bun test --parallel=4 packages
       - name: Upload WebGL work counters
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -363,6 +365,7 @@ jobs:
       - name: Browser gate (Firefox, WebGPU on lavapipe)
         env:
           SMOKE_BROWSER: firefox
+          SMOKE_JOBS: "4"
         run: xvfb-run -a bash scripts/browser-gate.sh target/oracle
 
       - name: Production canvas lifecycle (Firefox, WebGPU on lavapipe)

@@ -16,8 +16,12 @@ const root = resolve(here, '../..');
 /**
  * Compiles `src/` into `dist/`; throws with tsc's diagnostics on a type error. `clean` empties
  * `dist/` first, so it holds nothing a removed module left (the published build).
+ *
+ * THREE_LIGHTING_BUILT=1: the caller has just built it. For processes that run side by side, which
+ * would otherwise write `dist/` while another one loads it.
  */
 export function buildThreeLighting({ clean = false } = {}) {
+  if (process.env.THREE_LIGHTING_BUILT === '1' && !clean) return;
   if (clean) rmSync(resolve(here, 'dist'), { recursive: true, force: true });
   const tsc = resolve(root, 'node_modules/.bin/tsc');
   if (!existsSync(tsc)) throw new Error(`three-lighting: no ${tsc} (run \`bun install --frozen-lockfile\`)`);
