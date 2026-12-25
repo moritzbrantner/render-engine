@@ -21,7 +21,7 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 # wgpu's WebGL 2 backend on top of the engine's default features (the fallback probe).
 wgpu = { version = "30.0.1", features = ["webgl"] }
 # Keep in step with wgpu's: the wasm-bindgen CLI must match this version exactly.
-wasm-bindgen = "=0.2.130"
+wasm-bindgen = "=0.2.131"
 wasm-bindgen-futures = "0.4.80"
 js-sys = "0.3.107"
 web-sys = { version = "0.3.107", features = ["console", "HtmlCanvasElement", "Performance", "Window"] }

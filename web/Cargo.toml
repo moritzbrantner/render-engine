@@ -19,7 +19,7 @@ crate-type = ["rlib"]
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 render-engine = { path = ".." }
 # Keep in step with wgpu's: the wasm-bindgen CLI must match this version exactly.
-wasm-bindgen = "=0.2.130"
+wasm-bindgen = "=0.2.131"
 wasm-bindgen-futures = "0.4.80"
 js-sys = "0.3.107"
 web-sys = { version = "0.3.107", features = [
