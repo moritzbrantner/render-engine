@@ -161,33 +161,6 @@ fn bench_camera_pose(view: OcclusionView, frame: u32, eye: Vec3, target: Vec3) -
     }
 }
 
-#[cfg(test)]
-mod occlusion_tests {
-    use super::*;
-
-    #[test]
-    fn camera_cut_is_exactly_after_frame_thirty() {
-        let eye = Vec3::new(0.0, 4.0, 14.0);
-        let target = Vec3::new(-6.0, 0.5, -20.0);
-        assert_eq!(
-            bench_camera_pose(OcclusionView::Cut, 30, eye, target),
-            (eye, target)
-        );
-        assert_ne!(
-            bench_camera_pose(OcclusionView::Cut, 31, eye, target),
-            (eye, target)
-        );
-        assert_eq!(
-            bench_camera_pose(OcclusionView::Moving, 30, eye, target),
-            (eye, target)
-        );
-        assert_eq!(
-            bench_camera_pose(OcclusionView::Stationary, 90, eye, target),
-            (eye, target)
-        );
-    }
-}
-
 fn update_bench_camera(
     plan: Res<Plan>,
     bench: Res<OcclusionBench>,
@@ -2004,4 +1977,31 @@ pub fn run_particles_in_child(
             })
             .unwrap_or_default(),
     })
+}
+
+#[cfg(test)]
+mod occlusion_tests {
+    use super::*;
+
+    #[test]
+    fn camera_cut_is_exactly_after_frame_thirty() {
+        let eye = Vec3::new(0.0, 4.0, 14.0);
+        let target = Vec3::new(-6.0, 0.5, -20.0);
+        assert_eq!(
+            bench_camera_pose(OcclusionView::Cut, 30, eye, target),
+            (eye, target)
+        );
+        assert_ne!(
+            bench_camera_pose(OcclusionView::Cut, 31, eye, target),
+            (eye, target)
+        );
+        assert_eq!(
+            bench_camera_pose(OcclusionView::Moving, 30, eye, target),
+            (eye, target)
+        );
+        assert_eq!(
+            bench_camera_pose(OcclusionView::Stationary, 90, eye, target),
+            (eye, target)
+        );
+    }
 }

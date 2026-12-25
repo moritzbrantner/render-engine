@@ -394,7 +394,7 @@ impl Tally {
                 Counted {
                     height,
                     bounds,
-                    share: (!unknown).then(|| samples as f32 / self.samples as f32),
+                    share: (!unknown).then_some(samples as f32 / self.samples as f32),
                 }
             })
             .collect()

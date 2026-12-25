@@ -338,7 +338,7 @@ impl TemporalState {
     /// How much larger the output is than a frame rendered at `scale` per axis, where this
     /// upscales.
     fn upscales(&self, scale: f32) -> Option<f32> {
-        (self.settings.upscale && scale < 1.0).then(|| 1.0 / scale)
+        (self.settings.upscale && scale < 1.0).then_some(1.0 / scale)
     }
 
     /// This frame's sub-pixel jitter (render pixels), at render `scale`.
