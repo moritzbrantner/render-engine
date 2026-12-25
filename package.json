@@ -34,7 +34,7 @@
     }
   },
   "peerDependencies": {
-    "three": ">=0.186.0 <0.188.0"
+    "three": ">=0.186.0 <0.189.0"
   },
   "repository": {
     "type": "git",
