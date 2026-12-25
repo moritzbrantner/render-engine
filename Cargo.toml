@@ -50,6 +50,12 @@ wasm-bindgen = "0.2"
 js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
 
+# Tests spend their time in the dependencies: naga translates every shader for each device, wgpu
+# validates, `image` decodes. Optimised, they halve the suite's time on lavapipe (1024 s to 530 s in
+# CI). They are built once per lockfile; our crates stay unoptimised, since they are built each time.
+[profile.dev.package."*"]
+opt-level = 2
+
 [lints.rust]
 # Denied, not forbidden: `wgpu::Device::create_pipeline_cache` is the one unsafe call, allowed
 # where it is made (`renderer::create_pipeline_cache`, its callers in `Headless` and the
