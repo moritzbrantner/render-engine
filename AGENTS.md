@@ -88,7 +88,7 @@ artifact, via `scripts/crash-stacks.sh`), `oracle-checks` (oracle clippy/test, t
 when any of them failed; `browser` runs the engine compiled to wasm32 in Firefox's WebGPU on
 lavapipe against the slices' images (`scripts/browser-gate.sh`, D8). Markdown-only PRs skip all of them,
 and so does a push to `main` whose tree its pull request already validated
-(`scripts/validated-pull-request.sh`; Pages then publishes that run's report);
+(`passed-before` from `reusable-workflows`; Pages then publishes that run's report);
 `main` requires the `merge-ready` check. The FLIP gate is enforced on CI. The GPU-time gate is a
 **local gate**: run the oracle on the GPU for any PR that changes passes or shaders and paste its
 table into the PR.
