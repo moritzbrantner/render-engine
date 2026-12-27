@@ -67,7 +67,7 @@ jobs:
       - name: Look for a full run on main with the same build caches
         id: caches
         if: github.event_name == 'push'
-        uses: moritzbrantner/reusable-workflows/.github/actions/passed-before@45dfeecd083bc2f0dd16e341a9492e1603b8fbf2 # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/passed-before@2e5f88197cc3066427e75994677a8fc0074f9c55 # main
         with:
           check: main-build-caches
           paths: |
@@ -87,7 +87,7 @@ jobs:
       # so it must still be there.
       - name: Look for the pull request run that validated this tree
         id: passed
-        uses: moritzbrantner/reusable-workflows/.github/actions/passed-before@45dfeecd083bc2f0dd16e341a9492e1603b8fbf2 # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/passed-before@2e5f88197cc3066427e75994677a8fc0074f9c55 # main
         with:
           mode: tree
           artifact: oracle-report
@@ -109,7 +109,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install lavapipe (software Vulkan)
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@6c721b929f829f21e0d2a4e6f0f2104a5be66a1f # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@2e5f88197cc3066427e75994677a8fc0074f9c55 # main
         with:
           packages: mesa-vulkan-drivers libvulkan1 vulkan-tools
 
@@ -184,7 +184,7 @@ jobs:
           components: clippy
 
       - name: Install lavapipe (software Vulkan)
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@6c721b929f829f21e0d2a4e6f0f2104a5be66a1f # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@2e5f88197cc3066427e75994677a8fc0074f9c55 # main
         with:
           packages: mesa-vulkan-drivers libvulkan1
 
@@ -206,7 +206,7 @@ jobs:
       - name: Install npm dependencies
         run: bun install --frozen-lockfile
       - name: Install Chromium system dependencies
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@6c721b929f829f21e0d2a4e6f0f2104a5be66a1f # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@2e5f88197cc3066427e75994677a8fc0074f9c55 # main
         with:
           playwright_browsers: chromium
           playwright_cli: bunx --no-install playwright
@@ -255,7 +255,7 @@ jobs:
           toolchain: stable
 
       - name: Install lavapipe (software Vulkan)
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@6c721b929f829f21e0d2a4e6f0f2104a5be66a1f # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@2e5f88197cc3066427e75994677a8fc0074f9c55 # main
         with:
           packages: mesa-vulkan-drivers libvulkan1
 
@@ -270,7 +270,7 @@ jobs:
       - name: Install npm dependencies
         run: bun install --frozen-lockfile
       - name: Install Chromium system dependencies
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@6c721b929f829f21e0d2a4e6f0f2104a5be66a1f # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@2e5f88197cc3066427e75994677a8fc0074f9c55 # main
         with:
           playwright_browsers: chromium
           playwright_cli: bunx --no-install playwright
@@ -314,7 +314,7 @@ jobs:
 
       - name: Install lavapipe (software Vulkan)
         # Firefox offers WebGPU only with a display: Xvfb, with Mesa's GL for its driver probe.
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@6c721b929f829f21e0d2a4e6f0f2104a5be66a1f # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@2e5f88197cc3066427e75994677a8fc0074f9c55 # main
         with:
           packages: mesa-vulkan-drivers libvulkan1 xvfb xauth libgl1-mesa-dri
 
@@ -334,7 +334,7 @@ jobs:
       - name: Install npm dependencies
         run: bun install --frozen-lockfile
       - name: Install the browsers' system dependencies
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@6c721b929f829f21e0d2a4e6f0f2104a5be66a1f # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@2e5f88197cc3066427e75994677a8fc0074f9c55 # main
         with:
           playwright_browsers: firefox chromium
           playwright_cli: bunx --no-install playwright
@@ -519,7 +519,7 @@ jobs:
     needs: [docs-scope, tests, oracle, browser, work-contracts]
     runs-on: ubuntu-latest
     steps:
-      - uses: moritzbrantner/reusable-workflows/.github/actions/merge-ready@45dfeecd083bc2f0dd16e341a9492e1603b8fbf2 # main
+      - uses: moritzbrantner/reusable-workflows/.github/actions/merge-ready@2e5f88197cc3066427e75994677a8fc0074f9c55 # main
         with:
           needs: ${{ toJSON(needs) }}
           required: '["docs-scope", "tests", "oracle", "browser", "work-contracts"]'
@@ -530,7 +530,7 @@ jobs:
       # The merge-ready action above failed the job unless every job succeeded and saved its cache.
       - name: Remember that main stored these build caches
         if: github.event_name == 'push' && needs.docs-scope.outputs.validate == 'true'
-        uses: moritzbrantner/reusable-workflows/.github/actions/passed-before@45dfeecd083bc2f0dd16e341a9492e1603b8fbf2 # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/passed-before@2e5f88197cc3066427e75994677a8fc0074f9c55 # main
         with:
           mode: record
           key: ${{ needs.docs-scope.outputs.cache-key }}
