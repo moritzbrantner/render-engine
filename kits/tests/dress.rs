@@ -227,8 +227,7 @@ fn what_cannot_be_worn_is_an_error() {
     let (body, library) = (body(), library(&[]));
     let refused = |garment: Garment| {
         scenes((&body, FIGURE, "default"), &library, &[garment])
-            .err()
-            .expect("an error")
+            .expect_err("an error")
             .to_string()
     };
     let look = |texture, colour| ZoneLook {
