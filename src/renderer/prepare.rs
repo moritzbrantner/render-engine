@@ -45,7 +45,7 @@ impl Renderer {
         viewport.work = PrepareWork::default();
         let aspect = viewport.width as f32 / viewport.height as f32;
         let cam = &scene.camera;
-        let view_from_world = look_at(cam.eye, cam.target);
+        let view_from_world = look_at(cam.eye, cam.target, cam.up);
         let unjittered_clip_from_view = perspective_infinite_reverse(cam.fov_y, aspect, cam.near);
         // Temporal anti-aliasing (#356) moves the projection by a sub-pixel offset each frame;
         // everything the camera draws sees it jittered, motion vectors measure without it.
@@ -371,7 +371,7 @@ impl Renderer {
                 cam,
                 // The camera transform itself, as Bevy's view uniform has it.
                 Mat4::from_translation(cam.eye)
-                    * Mat4::from_mat3(looking_to(cam.target - cam.eye, Vec3::Y)),
+                    * Mat4::from_mat3(looking_to(cam.target - cam.eye, cam.up)),
                 clip_from_view,
                 &viewport.targets.depth_view,
                 viewport.targets.samples,

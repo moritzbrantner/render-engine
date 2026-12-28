@@ -409,6 +409,7 @@ pub fn build(world: &mut World, json: &str, aspect: f32) -> Frame {
         camera: Camera {
             eye,
             target: eye + forward,
+            up: Vec3::Y,
             fov_y,
             near: 0.05,
             ev100: 13.0,

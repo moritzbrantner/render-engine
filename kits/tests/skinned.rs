@@ -144,6 +144,7 @@ fn draw(gpu: &Headless, viewport: &mut Viewport, world: &World, instances: &[Ins
         camera: Camera {
             eye: Vec3::new(0., 0.8, 4.),
             target: Vec3::new(0., 0.8, 0.),
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 10.5,

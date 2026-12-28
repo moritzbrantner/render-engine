@@ -118,7 +118,12 @@ impl Feature {
 }
 
 pub fn all() -> Vec<Scenario> {
-    let mut all = vec![sun_shadows(), sun_cascades(), many_instances()];
+    let mut all = vec![
+        sun_shadows(),
+        camera_roll(),
+        sun_cascades(),
+        many_instances(),
+    ];
     all.extend(tonemap_range());
     all.extend(color_grading());
     all.extend(ibl_materials());
@@ -213,6 +218,7 @@ pub fn irradiance_room() -> Scenario {
             camera: Camera {
                 eye: Vec3::new(1.7, 1.8, 4.6),
                 target: Vec3::new(-0.6, 1.45, -3.0),
+                up: Vec3::Y,
                 fov_y: 60f32.to_radians(),
                 near: 0.1,
                 ev100: 11.0,
@@ -394,6 +400,7 @@ pub fn sky_day_cycle() -> [Scenario; 4] {
             camera: Camera {
                 eye: Vec3::new(6.0, 1.8, -1.0),
                 target: Vec3::new(0.0, 1.4, 0.6),
+                up: Vec3::Y,
                 fov_y: 45f32.to_radians(),
                 near: 0.1,
                 ev100,
@@ -517,6 +524,7 @@ pub fn textured_props() -> Scenario {
         camera: Camera {
             eye: Vec3::new(2.4, 1.9, 3.6),
             target: Vec3::new(-0.1, 0.35, -0.2),
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 11.5,
@@ -597,6 +605,7 @@ pub fn procedural_materials() -> [Scenario; 2] {
         camera: Camera {
             eye: Vec3::new(0.0, 2.45, 3.75),
             target: Vec3::new(0.0, 0.1, -0.05),
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 12.0,
@@ -710,6 +719,7 @@ pub fn anisotropic_ground() -> Scenario {
         camera: Camera {
             eye: Vec3::new(0.0, 1.7, 0.0),
             target: Vec3::new(0.0, 0.7, -10.0),
+            up: Vec3::Y,
             fov_y: 50f32.to_radians(),
             near: 0.1,
             ev100: 12.0,
@@ -808,6 +818,7 @@ pub fn baked_maps_uv1() -> Scenario {
         camera: Camera {
             eye: Vec3::new(0.3, 2.3, 3.4),
             target: Vec3::new(0.0, 0.45, -0.4),
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 12.0,
@@ -973,6 +984,7 @@ pub fn tangent_handedness() -> Scenario {
         camera: Camera {
             eye: Vec3::new(0.0, 4.0, 3.0),
             target: Vec3::ZERO,
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 12.0,
@@ -1077,6 +1089,7 @@ pub fn parallax_mapping() -> [Scenario; 2] {
             camera: Camera {
                 eye: Vec3::new(1.9, 1.15, 2.5),
                 target: Vec3::new(-0.1, 0.35, -0.1),
+                up: Vec3::Y,
                 fov_y: 45f32.to_radians(),
                 near: 0.1,
                 ev100: 11.0,
@@ -1223,6 +1236,7 @@ pub fn point_spot() -> [Scenario; 3] {
         camera: Camera {
             eye: Vec3::new(7.0, 6.0, 9.0),
             target: Vec3::new(-0.5, 0.5, -1.0),
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 4.0,
@@ -1387,6 +1401,7 @@ pub fn fog_modes() -> Vec<Scenario> {
         camera: Camera {
             eye: Vec3::new(0.0, 2.5, 8.0),
             target: Vec3::new(0.0, 2.0, -30.0),
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 10.5,
@@ -1535,6 +1550,7 @@ pub fn ibl_materials() -> [Scenario; 2] {
         camera: Camera {
             eye: Vec3::new(0.0, 2.2, 5.5),
             target: Vec3::new(0.0, 0.3, -0.6),
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 10.8,
@@ -1678,6 +1694,7 @@ pub fn bloom() -> [Scenario; 2] {
         camera: Camera {
             eye: Vec3::new(0.0, 2.2, 7.5),
             target: Vec3::new(0.0, 1.1, 0.0),
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 7.0,
@@ -1835,6 +1852,7 @@ pub fn foliage_translucency() -> Scenario {
             camera: Camera {
                 eye: Vec3::new(0.0, 1.2, 3.2),
                 target: Vec3::new(0.0, 1.0, -0.6),
+                up: Vec3::Y,
                 fov_y: 50f32.to_radians(),
                 near: 0.1,
                 ev100: 11.5,
@@ -2004,6 +2022,7 @@ pub fn decal_road() -> Scenario {
             camera: Camera {
                 eye: Vec3::new(1.5, 1.7, 7.5),
                 target: Vec3::new(-0.3, 0.2, 0.0),
+                up: Vec3::Y,
                 fov_y: 50f32.to_radians(),
                 near: 0.1,
                 ev100: 13.0,
@@ -2091,6 +2110,7 @@ pub fn foliage_cards() -> [Scenario; 2] {
         camera: Camera {
             eye: Vec3::new(0.4, 1.3, 4.2),
             target: Vec3::new(0.0, 0.35, 0.0),
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 11.5,
@@ -2241,6 +2261,7 @@ pub fn alpha_to_coverage_grass() -> Scenario {
             camera: Camera {
                 eye: Vec3::new(0.3, 1.1, 3.0),
                 target: Vec3::new(0.0, 0.4, -1.0),
+                up: Vec3::Y,
                 fov_y: 45f32.to_radians(),
                 near: 0.1,
                 ev100: 11.5,
@@ -2348,6 +2369,7 @@ pub fn ssao() -> [Scenario; 2] {
         camera: Camera {
             eye: Vec3::new(1.2, 2.4, 4.6),
             target: Vec3::new(-0.3, 0.5, -0.8),
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 11.5,
@@ -2612,6 +2634,15 @@ fn rgb(r: f32, g: f32, b: f32) -> Vec3 {
     Vec3::new(r, g, b)
 }
 
+/// `camera_roll` (#691): `sun_shadows` seen by a camera that lies on its side and a little over.
+pub fn camera_roll() -> Scenario {
+    let mut s = sun_shadows();
+    s.name = "camera_roll";
+    s.capability = "rolled camera, sun+shadow";
+    s.scene.camera.up = Vec3::new(1.0, -0.4, 0.2);
+    s
+}
+
 /// Ground plane, PBR boxes (dielectric, metallic, rotated), a shadow-casting sun and ambient.
 pub fn sun_shadows() -> Scenario {
     let dielectric = |base_color, perceptual_roughness| Material {
@@ -2665,6 +2696,7 @@ pub fn sun_shadows() -> Scenario {
             camera: Camera {
                 eye: Vec3::new(6.5, 5.0, 8.0),
                 target: Vec3::new(0.0, 0.6, -0.5),
+                up: Vec3::Y,
                 fov_y: 45f32.to_radians(),
                 near: 0.1,
                 ev100: 10.5,
@@ -2878,6 +2910,7 @@ pub fn sun_cascades() -> Scenario {
             camera: Camera {
                 eye: Vec3::new(0.0, 3.0, 8.0),
                 target: Vec3::new(0.0, 1.0, -20.0),
+                up: Vec3::Y,
                 fov_y: 45f32.to_radians(),
                 near: 0.1,
                 ev100: 10.5,

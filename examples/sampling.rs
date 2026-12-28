@@ -196,6 +196,7 @@ fn scene(camera: &str) -> Scene {
         camera: Camera {
             eye,
             target,
+            up: Vec3::Y,
             fov_y: fov_y.to_radians(),
             near: 0.05,
             ev100: 13.0,

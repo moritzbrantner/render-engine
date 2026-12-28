@@ -395,6 +395,7 @@ fn scene(shot: &Shot) -> Scene {
         camera: Camera {
             eye: shot.eye,
             target: shot.target,
+            up: Vec3::Y,
             fov_y: 55f32.to_radians(),
             near: 0.1,
             ev100: if shot.dusk { 12.0 } else { 14.0 },

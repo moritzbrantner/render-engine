@@ -181,6 +181,7 @@ fn main() {
             camera: Camera {
                 eye: Vec3::new(0.0, 1.7, 3.0),
                 target: Vec3::new(0.0, 0.6, -10.0),
+                up: Vec3::Y,
                 fov_y: 55f32.to_radians(),
                 near: 0.1,
                 ev100: 11.0,

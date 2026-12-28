@@ -82,6 +82,7 @@ pub fn build_with(world: &mut World, scenery: u32) -> Built {
         camera: Camera {
             eye: Vec3::new(5.0, 8.5, 31.0),
             target: Vec3::new(-14.0, 3.0, 4.0),
+            up: Vec3::Y,
             fov_y: 50f32.to_radians(),
             near: 0.2,
             ev100: 14.0,

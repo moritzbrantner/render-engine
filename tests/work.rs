@@ -70,6 +70,7 @@ fn scene(lights: Lights) -> Scene {
         camera: Camera {
             eye: Vec3::ZERO,
             target: Vec3::NEG_Z,
+            up: Vec3::Y,
             fov_y: 90f32.to_radians(),
             near: 0.1,
             ev100: 10.0,

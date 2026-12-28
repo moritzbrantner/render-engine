@@ -183,6 +183,7 @@ fn scene(light: Light, eye: Vec3, target: Vec3) -> Scene {
     let camera = |ev100| Camera {
         eye,
         target,
+        up: Vec3::Y,
         fov_y: 45f32.to_radians(),
         near: 0.1,
         ev100,

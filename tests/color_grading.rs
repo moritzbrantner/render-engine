@@ -38,6 +38,7 @@ fn scene() -> Scene {
         camera: Camera {
             eye: Vec3::new(3.0, 3.0, 5.0),
             target: Vec3::ZERO,
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 11.0,

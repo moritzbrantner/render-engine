@@ -16,7 +16,7 @@
 //! let ground = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(20.0))));
 //! let grey = world.add_material(&StandardMaterial::default());
 //! let scene = Scene {
-//!     camera: Camera { eye: Vec3::new(6.0, 5.0, 8.0), target: Vec3::ZERO, fov_y: 0.785, near: 0.1, ev100: 9.7, shadow_filter: ShadowFilter::Gaussian, tonemapping: Tonemapping::TonyMcMapface },
+//!     camera: Camera { eye: Vec3::new(6.0, 5.0, 8.0), target: Vec3::ZERO, up: Vec3::Y, fov_y: 0.785, near: 0.1, ev100: 9.7, shadow_filter: ShadowFilter::Gaussian, tonemapping: Tonemapping::TonyMcMapface },
 //!     clear_color: Vec3::ZERO,
 //!     // The game's clock picks the hour; the sky filters raw sunlight through the atmosphere.
 //!     sun: Some(Sun { direction: -DayCycle::default().to_sun(16.0), color: Vec3::ONE, illuminance: RAW_SUNLIGHT, shadows: Some(SunShadows::default()) }),

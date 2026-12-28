@@ -22,6 +22,7 @@ fn proxy_group_work_follows_the_kinds() {
         camera: Camera {
             eye: Vec3::new(0.0, 5.0, 20.0),
             target: Vec3::ZERO,
+            up: Vec3::Y,
             fov_y: 1.0,
             near: 0.1,
             ev100: 12.0,

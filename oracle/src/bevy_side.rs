@@ -430,7 +430,8 @@ fn follow_taa_path(
     let frame = plan.frame.saturating_sub(1);
     let cam = path.0[(frame as usize).min(path.0.len() - 1)];
     for (mut transform, mut taa) in &mut cameras {
-        *transform = Transform::from_translation(v3(cam.eye)).looking_at(v3(cam.target), Vec3::Y);
+        *transform =
+            Transform::from_translation(v3(cam.eye)).looking_at(v3(cam.target), v3(cam.up));
         if frame == crate::scenarios::TAA_RESET_FRAME {
             taa.reset = true;
         }
@@ -620,7 +621,7 @@ impl SceneSet<'_, '_> {
                 ShadowFilter::Hardware2x2 => ShadowFilteringMethod::Hardware2x2,
                 ShadowFilter::Gaussian => ShadowFilteringMethod::Gaussian,
             },
-            Transform::from_translation(v3(cam.eye)).looking_at(v3(cam.target), Vec3::Y),
+            Transform::from_translation(v3(cam.eye)).looking_at(v3(cam.target), v3(cam.up)),
         ));
         match mode {
             Some(OcclusionMode::Depth) => {
@@ -1618,7 +1619,7 @@ pub fn run_particles(
             emitters: scenario.emitters.clone(),
             gravity_scale: variant.gravity_scale,
             rotation: Transform::from_translation(v3(cam.eye))
-                .looking_at(v3(cam.target), Vec3::Y)
+                .looking_at(v3(cam.target), v3(cam.up))
                 .rotation,
         });
     }

@@ -714,6 +714,7 @@ fn daylight(eye: Vec3, target: Vec3, hour: f32) -> Scene {
         camera: Camera {
             eye,
             target,
+            up: Vec3::Y,
             fov_y: 50f32.to_radians(),
             near: 0.1,
             ev100: 14.0,

@@ -20,6 +20,7 @@ fn scene(shadows: Option<SunShadows>, eye: Vec3) -> Scene {
         camera: Camera {
             eye,
             target: eye + Vec3::new(0.0, -6.0, -20.0),
+            up: Vec3::Y,
             fov_y: 50f32.to_radians(),
             near: 0.1,
             ev100: 13.0,
@@ -498,7 +499,7 @@ fn time_cascade_projection() {
     use render_engine::renderer::{Cascade, look_at};
     use std::{hint::black_box, time::Instant};
 
-    let view = look_at(EYE, EYE + Vec3::new(0.0, -6.0, -20.0)).inverse();
+    let view = look_at(EYE, EYE + Vec3::new(0.0, -6.0, -20.0), Vec3::Y).inverse();
     let sun = Vec3::new(0.5, -1.0, -0.3);
     let far = 50.0;
     let fov = 0.9;

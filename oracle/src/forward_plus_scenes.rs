@@ -134,6 +134,7 @@ fn outdoor(name: &'static str, lights: usize) -> Scenario {
         camera: Camera {
             eye: Vec3::new(1.5, 3.0, 34.0),
             target: Vec3::new(0.0, 1.5, 0.0),
+            up: Vec3::Y,
             fov_y: 50f32.to_radians(),
             near: 0.1,
             ev100: 10.5,
@@ -282,6 +283,7 @@ pub(crate) fn dungeon(
             // Between two pillar columns (the pillars stand on multiples of 7 m).
             eye: Vec3::new(3.5, 2.2, 38.0),
             target: Vec3::new(3.5, 2.0, 0.0),
+            up: Vec3::Y,
             fov_y: 50f32.to_radians(),
             near: 0.1,
             ev100: 5.0,

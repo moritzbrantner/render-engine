@@ -1061,6 +1061,7 @@ mod gpu_tests {
             camera: Camera {
                 eye,
                 target: eye - Vec3::Z * 5.0,
+                up: Vec3::Y,
                 fov_y: 50f32.to_radians(),
                 near: 0.1,
                 ev100: 0.0,
@@ -1157,7 +1158,7 @@ mod gpu_tests {
                 50f32.to_radians(),
                 SIZE.0 as f32 / SIZE.1 as f32,
                 0.1,
-            ) * super::super::look_at(eye, eye - Vec3::Z * 5.0)
+            ) * super::super::look_at(eye, eye - Vec3::Z * 5.0, Vec3::Y)
                 * p.extend(1.0);
             Vec2::new(clip.x, clip.y) / clip.w
         };

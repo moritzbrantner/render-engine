@@ -10,6 +10,7 @@ fn atmosphere() -> Scene {
         camera: Camera {
             eye: Vec3::Y * 2.0,
             target: Vec3::Y * 2.0 - Vec3::Z,
+            up: Vec3::Y,
             fov_y: 60f32.to_radians(),
             near: 0.1,
             ev100: 13.0,

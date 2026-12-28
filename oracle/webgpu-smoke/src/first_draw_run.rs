@@ -24,6 +24,7 @@ pub fn scene() -> Scene {
         camera: Camera {
             eye: Vec3::new(-0.3, 1.6, 3.0),
             target: Vec3::new(0.2, 0.4, -2.0),
+            up: Vec3::Y,
             fov_y: 55f32.to_radians(),
             near: 0.1,
             ev100: 13.0,

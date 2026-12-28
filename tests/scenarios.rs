@@ -93,6 +93,7 @@ fn scene(eye: Vec3, target: Vec3) -> Scene {
         camera: Camera {
             eye,
             target,
+            up: Vec3::Y,
             fov_y: 1.0,
             near: 0.1,
             ev100: 13.0,

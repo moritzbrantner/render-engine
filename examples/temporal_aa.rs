@@ -44,6 +44,7 @@ fn scene(frame: usize) -> Scene {
         camera: Camera {
             eye: Vec3::new(0.4, 1.3, 4.2) + offset,
             target: Vec3::new(0.0, 0.35, 0.0) + offset,
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 11.5,

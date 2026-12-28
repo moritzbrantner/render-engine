@@ -223,6 +223,7 @@ fn scene(pose: &Pose, time: f32) -> Scene {
         camera: Camera {
             eye: pose.eye,
             target: pose.target,
+            up: Vec3::Y,
             fov_y: 50f32.to_radians(),
             near: 0.1,
             ev100: 14.0,

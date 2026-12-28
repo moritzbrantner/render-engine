@@ -352,6 +352,7 @@ pub fn layout(swatches: &[Swatch], workload: Workload) -> Layout {
             camera: Camera {
                 eye,
                 target,
+                up: Vec3::Y,
                 fov_y: 50f32.to_radians(),
                 near: 0.1,
                 ev100: 14.0,

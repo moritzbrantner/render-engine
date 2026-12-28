@@ -70,6 +70,7 @@ impl Rig {
             camera: Camera {
                 eye: centre + normal * 3.0 + normal.any_orthonormal_vector() * 0.2,
                 target: centre,
+                up: Vec3::Y,
                 fov_y: 20f32.to_radians(),
                 near: 0.1,
                 ev100: 9.0,

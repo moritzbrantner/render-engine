@@ -509,6 +509,8 @@ fn set_camera() -> Camera {
     Camera {
         eye: Vec3::new(0.0, 2.0, 6.5),
         target: Vec3::new(0.0, 0.9, 0.0),
+        up: Vec3::Y,
+        up: Vec3::Y,
         fov_y: 45f32.to_radians(),
         near: 0.1,
         ev100: 8.0,
@@ -1077,6 +1079,7 @@ fn fountain() -> ParticleScenario {
             Camera {
                 eye: Vec3::new(0.0, 2.0, 9.0),
                 target: Vec3::new(0.0, 1.8, 0.0),
+                up: Vec3::Y,
                 fov_y: 45f32.to_radians(),
                 near: 0.1,
                 ev100: 0.0,
@@ -1361,6 +1364,7 @@ fn hundred_k() -> ParticleScenario {
             Camera {
                 eye: Vec3::new(0.0, 1.5, 13.0),
                 target: Vec3::new(0.0, -0.5, 0.0),
+                up: Vec3::Y,
                 fov_y: 45f32.to_radians(),
                 near: 0.1,
                 ev100: 0.0,
@@ -1435,6 +1439,7 @@ fn alpha() -> ParticleScenario {
             Camera {
                 eye: Vec3::new(0.0, 1.4, 6.5),
                 target: Vec3::new(0.0, 1.3, 0.0),
+                up: Vec3::Y,
                 fov_y: 45f32.to_radians(),
                 near: 0.1,
                 ev100: 0.0,

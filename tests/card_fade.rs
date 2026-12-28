@@ -13,6 +13,7 @@ fn scene(sun: bool) -> Scene {
             // Looking along −z at a card standing at the origin.
             eye: Vec3::new(0.0, 1.0, 6.0),
             target: Vec3::new(0.0, 1.0, 0.0),
+            up: Vec3::Y,
             fov_y: 40f32.to_radians(),
             near: 0.1,
             ev100: 12.0,

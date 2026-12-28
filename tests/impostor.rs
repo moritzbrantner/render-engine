@@ -29,6 +29,7 @@ fn scene_with_fov(eye: Vec3, target: Vec3, sun: Option<Vec3>, fov: f32) -> Scene
         camera: Camera {
             eye,
             target,
+            up: Vec3::Y,
             fov_y: fov.to_radians(),
             near: 0.1,
             ev100: 12.0,
