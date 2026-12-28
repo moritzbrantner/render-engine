@@ -510,7 +510,6 @@ fn set_camera() -> Camera {
         eye: Vec3::new(0.0, 2.0, 6.5),
         target: Vec3::new(0.0, 0.9, 0.0),
         up: Vec3::Y,
-        up: Vec3::Y,
         fov_y: 45f32.to_radians(),
         near: 0.1,
         ev100: 8.0,
