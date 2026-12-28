@@ -1,5 +1,5 @@
 use crate::{
-    Error, Files,
+    Clip, Error, Files, Skeleton,
     lod::{LodChain, LodPolicy},
     scene::{self, Scene, TextureRef},
     surface::SurfaceDetailFields,
@@ -167,6 +167,15 @@ impl<F: Files> Kit<F> {
             .scene_path(key, variant)
             .ok_or_else(|| Error::new(format!("{key} {variant}"), "not in the kit's manifest"))?;
         scene::read(&self.files, path)
+    }
+
+    /// The clips of `key` in `variant`, an entry of clips alone, as they move `skeleton`
+    /// ([`scene::read_clips`]).
+    pub fn clips(&self, key: &str, variant: &str, skeleton: &Skeleton) -> Result<Vec<Clip>, Error> {
+        let path = self
+            .scene_path(key, variant)
+            .ok_or_else(|| Error::new(format!("{key} {variant}"), "not in the kit's manifest"))?;
+        scene::read_clips(&self.files, path, skeleton)
     }
 
     /// The kit's descriptor (`<kit>-descriptor-v<n>`), as written.

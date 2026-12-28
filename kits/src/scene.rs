@@ -27,6 +27,9 @@
 //! joints. Channels of nodes that carry no joint, and of morph targets, are left out. One of a
 //! node between or above the joints is refused: a [`Joint::base`](crate::Joint::base) is fixed.
 //!
+//! A figure's clips can also be documents of their own, without the skin (the humanoid kits'
+//! `<figure>.clips`): [`read_clips`] reads one for the skeleton it moves, joint by name.
+//!
 //! Morph targets are not read; points and lines are skipped.
 
 use crate::{Clip, Error, Files, Skeleton, files::resolve, skin};
@@ -99,6 +102,9 @@ impl Scene {
 /// One triangle primitive: its mesh and material.
 #[derive(Clone, Debug)]
 pub struct Part {
+    /// The name of the node that carries it (empty without one): what a figure's descriptor calls
+    /// its body regions and removable parts by.
+    pub node: String,
     pub mesh: MeshData,
     pub material: KitMaterial,
     /// The skin a skinned mesh's [`MeshData::joints`] index: one of [`Scene::skins`].
@@ -146,15 +152,21 @@ pub struct TextureRef {
     pub sampler: Sampler,
 }
 
-/// Reads the glTF scene (JSON with external buffers, or GLB) at kit-relative `path`.
-pub fn read(files: &(impl Files + ?Sized), path: &str) -> Result<Scene, Error> {
-    let bytes = files.read(path)?;
+/// A glTF opened: its JSON, the document and its buffers' bytes.
+type Opened<'a> = (Json, gltf::Gltf, Vec<Cow<'a, [u8]>>);
+
+/// Opens `bytes`, the glTF (JSON with external buffers, or GLB) at kit-relative `path`.
+fn open<'a>(
+    files: &'a (impl Files + ?Sized),
+    path: &str,
+    bytes: &'a [u8],
+) -> Result<Opened<'a>, Error> {
     let fail = |message: String| Error::new(path, message);
     let (json_bytes, blob) = if bytes.starts_with(b"glTF") {
-        let glb = gltf::binary::Glb::from_slice(&bytes).map_err(|e| fail(format!("GLB: {e}")))?;
+        let glb = gltf::binary::Glb::from_slice(bytes).map_err(|e| fail(format!("GLB: {e}")))?;
         (glb.json, glb.bin)
     } else {
-        (Cow::Borrowed(bytes.as_ref()), None)
+        (Cow::Borrowed(bytes), None)
     };
     // Extensions the gltf crate does not model (`KHR_texture_basisu`) and the extras are read
     // from the JSON itself.
@@ -166,12 +178,32 @@ pub fn read(files: &(impl Files + ?Sized), path: &str) -> Result<Scene, Error> {
     for b in gltf.buffers() {
         buffers.push(match b.source() {
             gltf::buffer::Source::Uri(uri) => files.read(&resolve(path, uri)?)?,
+            // Borrowed from `bytes`: the clone copies nothing.
             gltf::buffer::Source::Bin => blob
-                .as_deref()
-                .map(Cow::Borrowed)
+                .clone()
                 .ok_or_else(|| fail("a buffer without a URI outside a GLB".into()))?,
         });
     }
+    Ok((json, gltf, buffers))
+}
+
+/// The animations of the glTF at kit-relative `path` as they move `skeleton`, its nodes being the
+/// joints of the same names: for a kit that keeps its figures' clips in documents of their own.
+pub fn read_clips(
+    files: &(impl Files + ?Sized),
+    path: &str,
+    skeleton: &Skeleton,
+) -> Result<Vec<Clip>, Error> {
+    let bytes = files.read(path)?;
+    let (_, gltf, buffers) = open(files, path, &bytes)?;
+    skin::read_clips(skeleton, &gltf, &buffers).map_err(|e| Error::new(path, e))
+}
+
+/// Reads the glTF scene (JSON with external buffers, or GLB) at kit-relative `path`.
+pub fn read(files: &(impl Files + ?Sized), path: &str) -> Result<Scene, Error> {
+    let bytes = files.read(path)?;
+    let fail = |message: String| Error::new(path, message);
+    let (json, gltf, buffers) = open(files, path, &bytes)?;
     let Some(scene) = gltf.default_scene().or_else(|| gltf.scenes().next()) else {
         return Ok(Scene::default());
     };
@@ -205,7 +237,9 @@ pub fn read(files: &(impl Files + ?Sized), path: &str) -> Result<Scene, Error> {
             if primitive.mode() != gltf::mesh::Mode::Triangles {
                 continue;
             }
-            if let Some(part) = read_primitive(&json, path, &buffers, &primitive, local, skin)? {
+            let part = read_primitive(&json, path, &buffers, &primitive, local, skin)?;
+            if let Some(mut part) = part {
+                part.node = node.name().unwrap_or_default().to_owned();
                 parts.push(part);
             }
         }
@@ -315,6 +349,7 @@ fn read_primitive(
     if let Some(impostor) = impostor(&material.extras["octahedralImpostor"], placed) {
         material.material.impostor = Some(impostor);
         return Ok(Some(Part {
+            node: String::new(),
             mesh: impostor.card(),
             material,
             skin: None,
@@ -330,6 +365,7 @@ fn read_primitive(
         material.normal_map_texture = None;
     }
     Ok(Some(Part {
+        node: String::new(),
         mesh,
         material,
         skin: skin.map(|(index, _)| index),
