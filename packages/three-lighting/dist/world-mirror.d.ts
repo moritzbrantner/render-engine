@@ -291,6 +291,7 @@ export interface MirrorScene {
     camera: {
         eye: [number, number, number];
         target: [number, number, number];
+        up: [number, number, number];
         fovY: number;
         near: number;
     };
@@ -335,8 +336,8 @@ export declare function sceneLightingOptions(scene: MirrorScene): {
     pointShadowMapSize: number;
 };
 /**
- * Points `camera` as `scene`'s camera looks (eye, target, vertical field of view, near plane), at
- * `aspect`. A page with its own camera skips it.
+ * Points `camera` as `scene`'s camera looks (eye, target, up, vertical field of view, near plane), at
+ * `aspect`, with a far plane beyond any scene. A page with its own camera skips it.
  */
 export declare function sceneCamera(camera: PerspectiveCamera, scene: MirrorScene, aspect?: number): PerspectiveCamera;
 export {};

@@ -1711,15 +1711,22 @@ export function sceneLightingOptions(scene) {
     return { shadowMapSize: scene.shadowMapSize, pointShadowMapSize: scene.pointShadowMapSize };
 }
 /**
- * Points `camera` as `scene`'s camera looks (eye, target, vertical field of view, near plane), at
- * `aspect`. A page with its own camera skips it.
+ * Where `sceneCamera` puts the far plane (metres). The engine has none, and Three.js needs one; its
+ * own default of 2000 m would cut off what the wgpu lane draws (#690).
+ */
+const FAR = 100_000;
+/**
+ * Points `camera` as `scene`'s camera looks (eye, target, up, vertical field of view, near plane), at
+ * `aspect`, with a far plane beyond any scene. A page with its own camera skips it.
  */
 export function sceneCamera(camera, scene, aspect = camera.aspect) {
     const c = scene.camera;
     camera.fov = (c.fovY * 180) / Math.PI;
     camera.near = c.near;
+    camera.far = FAR;
     camera.aspect = aspect;
     camera.position.set(...c.eye);
+    camera.up.set(...c.up);
     camera.lookAt(...c.target);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
