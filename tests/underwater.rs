@@ -350,6 +350,43 @@ fn the_surface_from_below_transmits_by_fresnel_and_reflects_past_the_critical_an
     );
 }
 
+/// Some way below the surface, the far surface overhead and the far water below the horizon are
+/// the one colour of the water before them: no line across the view.
+#[test]
+fn the_far_surface_from_below_fades_into_the_water() {
+    let gpu = Headless::new().expect("an adapter");
+    let mut world = World::new(gpu.renderer());
+    let plane = world.add_mesh(&MeshData::shape(Shape::Plane(Vec2::splat(200.0))));
+    let material = WaterMaterial {
+        scattering: Vec3::new(0.1, 0.4, 0.5),
+        ..clear_water(Vec3::new(0.8, 0.4, 0.3))
+    };
+    let water = world.add_water_material(&material);
+    let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    viewport.set_water_volume(Some(lake(&material)));
+    let eye = Vec3::new(0.0, -4.0, 0.0);
+    let mut lit = scene(eye, eye - Vec3::Z);
+    lit.ambient.brightness = 20_000.0;
+    let seen = gpu
+        .render(
+            &mut viewport,
+            &world,
+            &lit,
+            &[placed(plane, water, Mat4::IDENTITY)],
+        )
+        .unwrap();
+    // 5° over the horizon the surface is 46 m off.
+    let (over, under) = (
+        pixel(&seen, WIDTH / 2, HEIGHT / 2 - 8),
+        pixel(&seen, WIDTH / 2, HEIGHT / 2 + 8),
+    );
+    assert!(under[2] > 20, "the water is lit: {under:?}");
+    assert!(
+        (0..3).all(|k| over[k].abs_diff(under[k]) <= 6),
+        "over the horizon {over:?}, under it {under:?}"
+    );
+}
+
 #[test]
 fn blended_draws_under_the_surface_are_attenuated_from_above() {
     let gpu = Headless::new().expect("an adapter");
