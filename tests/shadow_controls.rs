@@ -176,6 +176,46 @@ fn small_casters_stay_out_of_the_cascades_they_would_not_show_in() {
     }
 }
 
+/// A posed figure's size is known only once it is posed; until then it counted as a caster of no
+/// size, and any limit left its shadow out.
+#[test]
+fn a_skinned_figure_large_enough_keeps_its_shadow() {
+    let Ok(gpu) = Headless::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let mut world = World::new(gpu.renderer());
+    let material = world.add_material(&StandardMaterial::default());
+    let mut figure = MeshData::shape(Shape::Cuboid(Vec3::new(0.6, 1.8, 0.4)));
+    figure.joints = vec![[0; 4]; figure.positions.len()];
+    figure.weights = vec![glam::Vec4::X; figure.positions.len()];
+    let mesh = world.add_mesh(&figure);
+    let skin = world.add_skin(&[Mat4::IDENTITY]);
+    world.add_instance(Instance {
+        mesh,
+        material,
+        world_from_local: Mat4::from_translation(Vec3::new(0.0, 0.9, 0.0)),
+        skin: Some(skin),
+        shadow: Default::default(),
+        appearance: Default::default(),
+        previous_world_from_local: None,
+    });
+    let mut viewport = Viewport::new(gpu.renderer(), SIZE, SIZE);
+    let mut casters = |min_caster_texels: f32| {
+        let shadows = SunShadows {
+            min_caster_texels,
+            ..SunShadows::default()
+        };
+        gpu.render(&mut viewport, &world, &scene(Some(shadows), EYE), &[])
+            .unwrap();
+        let work = viewport.work();
+        (work.shadow_visible, work.shadow_size_culled)
+    };
+    let every = casters(0.0);
+    assert!(every.0 > 0);
+    assert_eq!(casters(2.0), every);
+}
+
 #[test]
 fn calibration_can_start_between_cascade_updates() {
     let gpu = Headless::new().expect("a wgpu adapter");

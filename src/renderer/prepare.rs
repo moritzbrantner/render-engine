@@ -1072,6 +1072,8 @@ fn write_instances(
         let instance = world.instance_at(slot).expect("a skinned slot is live");
         let (_, obb, data) = derive_instance(world, instance, slot, joint_offset(instance.skin));
         retained.obbs[slot as usize] = obb;
+        // The size its shadow is culled by: a posed figure has none until now.
+        retained.radii[slot as usize] = obb.radius();
         retained.data[slot as usize] = data;
         retained.dirty.push(slot);
     }
