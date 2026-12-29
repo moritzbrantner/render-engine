@@ -5,6 +5,7 @@ use crate::scenarios::{self, Scenario};
 pub fn find(name: &str) -> Option<Scenario> {
     match name {
         "sun_shadows" => return Some(scenarios::sun_shadows()),
+        "camera_roll" => return Some(scenarios::camera_roll()),
         "sun_cascades" => return Some(scenarios::sun_cascades()),
         "many_instances" => return Some(scenarios::many_instances()),
         "many_lights" => return Some(scenarios::many_lights()),
