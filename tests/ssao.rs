@@ -504,7 +504,7 @@ fn from_the_main_pass_depth_a_moving_object_leaves_no_ghost() {
     let Some(mut f) = fixture() else { return };
     let r = f.gpu.renderer();
     // The cube in front of a wall, where the wall meets the floor.
-    let mut wall = f.instances[0].clone();
+    let mut wall = f.instances[0];
     wall.world_from_local = Mat4::from_scale_rotation_translation(
         Vec3::new(20.0, 6.0, 1.0),
         glam::Quat::IDENTITY,
