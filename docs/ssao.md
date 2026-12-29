@@ -63,8 +63,12 @@ against about 0.3 ms for the compute passes. Instead:
 - The lit pass reprojects each fragment with the previous frame's `clip_from_world` and takes the
   visibility at that pixel, unless the depth stored there lies more than 10 %
   (`MAIN_PASS_DEPTH_TOLERANCE`) from the fragment's: a surface the previous frame did not see
-  (disoccluded by a moving camera or object) takes no occlusion for that frame, as does every
-  fragment of the first frame after turning it on, a resize or a render-scale change.
+  (disoccluded by a moving camera or object, or beyond its edge). Such a fragment takes the mean
+  visibility of the nearest pixels at its depth instead, found in rings of eight 1 to 128 pixels
+  out: the wall behind a running figure goes on beside it. Without occlusion for that frame it
+  shone out in the figure's shape, and temporal anti-aliasing kept the ghost. Only such fragments
+  pay for the search; where it finds none, and on the first frame after turning it on, a resize
+  or a render-scale change, there is no occlusion.
 
 What differs from the prepass: the normals are geometric (normal maps do not shape the
 occlusion), alpha-to-coverage foliage occludes where sample 0 is covered rather than where the

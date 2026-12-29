@@ -25,8 +25,9 @@
 //! With [`AmbientOcclusionDepth::MainPass`] (#301) there is no prepass: the depth chain starts
 //! from the previous frame's main-pass depth (sample 0 of the stored MSAA depth), the occlusion
 //! pass rebuilds the normals from that depth, the AO texture keeps the depth beside the
-//! visibility, and the lit pass reprojects each fragment into it, taking no occlusion where the
-//! stored depth disagrees (a surface the last frame did not see) and on the first frame.
+//! visibility, and the lit pass reprojects each fragment into it, taking the occlusion of the
+//! nearest pixels at its depth where the stored depth disagrees (a surface the last frame did not
+//! see), and none on the first frame.
 
 use super::{DEPTH_FORMAT, Renderer, Viewport, encode::Stamps, pipelines::FACE_VARIANTS};
 use glam::Mat4;
@@ -101,10 +102,10 @@ pub enum AmbientOcclusionDepth {
     /// The main pass's depth of the previous frame (sample 0 of its MSAA depth, which the main
     /// pass then stores), with normals rebuilt from it: no second geometry pass. The lit pass
     /// reprojects each fragment into the result; a fragment the previous frame did not see
-    /// (its stored depth differs by more than [`MAIN_PASS_DEPTH_TOLERANCE`]), and every
-    /// fragment of the first frame after turning it on or a resize, takes no occlusion. The
-    /// geometric normals ignore normal maps, and everything the main pass writes depth for
-    /// occludes (water surfaces too).
+    /// (its stored depth differs by more than [`MAIN_PASS_DEPTH_TOLERANCE`]) takes that of the
+    /// nearest pixels at its depth, within 128, or none; so does every fragment of the first
+    /// frame after turning it on or a resize take none. The geometric normals ignore normal
+    /// maps, and everything the main pass writes depth for occludes (water surfaces too).
     MainPass,
 }
 
