@@ -46,6 +46,7 @@ fn main() {
         camera: Camera {
             eye: middle + Vec3::new(0.5, 0.25, 1.).normalize() * reach * 1.4,
             target: middle,
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: reach * 0.01,
             ev100: 11.,

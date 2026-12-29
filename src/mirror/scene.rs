@@ -25,6 +25,7 @@ pub(crate) fn scene(s: &Scene) -> J {
         "camera" => obj! {
             "eye" => cam.eye,
             "target" => cam.target,
+            "up" => cam.up,
             "fovY" => cam.fov_y,
             "near" => cam.near,
         },

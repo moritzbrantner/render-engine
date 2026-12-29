@@ -21,6 +21,7 @@ fn scene(sun_direction: Vec3, shadows: bool) -> Scene {
         camera: Camera {
             eye: Vec3::new(0.0, 1.5, 0.0),
             target: Vec3::new(0.0, 1.5, -10.0),
+            up: Vec3::Y,
             fov_y: 30f32.to_radians(),
             near: 0.1,
             ev100: 10.0,

@@ -183,6 +183,7 @@ fn scene(time: f32) -> Scene {
             // Straight down at the ground around the origin.
             eye: Vec3::new(0.0, 10.0, 0.01),
             target: Vec3::ZERO,
+            up: Vec3::Y,
             fov_y: 40f32.to_radians(),
             near: 0.1,
             ev100: 12.0,

@@ -92,7 +92,7 @@ impl Cards {
             Vec3::NEG_Y,
             scene.camera.fov_y,
             1.0,
-            look_at(eye, Vec3::ZERO).inverse(),
+            look_at(eye, Vec3::ZERO, Vec3::Y).inverse(),
         );
         assert!(cascade.clip_from_world.project_point3(Vec3::Y * ALTITUDE).z > 1.0);
         let viewport = Viewport::new(renderer, SIZE, SIZE);
@@ -128,7 +128,7 @@ impl Cards {
             camera.fov_y,
             1.0,
             camera.near,
-        ) * look_at(camera.eye, camera.target);
+        ) * look_at(camera.eye, camera.target, camera.up);
         let p = clip.project_point3(Vec3::new(x, 0.0, z));
         let col = ((p.x + 1.0) * 0.5 * SIZE as f32) as usize;
         let row = ((1.0 - p.y) * 0.5 * SIZE as f32) as usize;

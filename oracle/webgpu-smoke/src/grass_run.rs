@@ -59,6 +59,7 @@ pub fn meadow(renderer: &Renderer) -> Meadow {
         camera: Camera {
             eye: Vec3::new(0.0, 1.6, 5.0),
             target: Vec3::ZERO,
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 13.0,

@@ -553,6 +553,7 @@ fn scene(
         camera: Camera {
             eye,
             target,
+            up: Vec3::Y,
             fov_y: 50f32.to_radians(),
             near: 0.05,
             ev100: 13.5,

@@ -146,7 +146,7 @@ mod tests {
         sun: Vec3,
         world: u64,
     ) -> Vec<bool> {
-        let world_from_view = look_at(eye, eye + Vec3::new(0.0, -0.3, -1.0)).inverse();
+        let world_from_view = look_at(eye, eye + Vec3::new(0.0, -0.3, -1.0), Vec3::Y).inverse();
         staggered
             .update(shadows, 2048, sun, 0.9, 16.0 / 9.0, world_from_view, world)
             .iter()
@@ -164,7 +164,7 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(frame(&mut staggered, &shadows, eye, SUN, 1), [true; 4]);
         }
-        let world_from_view = look_at(eye, eye + Vec3::new(0.0, -0.3, -1.0)).inverse();
+        let world_from_view = look_at(eye, eye + Vec3::new(0.0, -0.3, -1.0), Vec3::Y).inverse();
         let cascades = staggered.update(&shadows, 2048, SUN, 0.9, 16.0 / 9.0, world_from_view, 1);
         for (c, (near, far)) in cascades.iter().zip(shadows.cascade_ranges()) {
             let bevy = Cascade::fit(near, far, 2048, SUN, 0.9, 16.0 / 9.0, world_from_view);
@@ -195,10 +195,15 @@ mod tests {
             frame(&mut staggered, &shadows, eye, SUN, 1),
             [true, true, false, true]
         );
-        let world_from_view = look_at(eye, eye + Vec3::new(0.0, -0.3, -1.0)).inverse();
+        let world_from_view = look_at(eye, eye + Vec3::new(0.0, -0.3, -1.0), Vec3::Y).inverse();
         let a = staggered.update(&shadows, 2048, SUN, 0.9, 16.0 / 9.0, world_from_view, 1);
         // A few centimetres on: a kept cascade's matrix is the one it was drawn with.
-        let moved = look_at(eye + Vec3::X * 0.05, eye + Vec3::new(0.05, -0.3, -1.0)).inverse();
+        let moved = look_at(
+            eye + Vec3::X * 0.05,
+            eye + Vec3::new(0.05, -0.3, -1.0),
+            Vec3::Y,
+        )
+        .inverse();
         let b = staggered.update(&shadows, 2048, SUN, 0.9, 16.0 / 9.0, moved, 1);
         let kept: Vec<usize> = (0..4).filter(|&i| !b[i].redraw).collect();
         assert!(!kept.is_empty());

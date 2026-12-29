@@ -95,7 +95,7 @@ let cube = world.add_mesh(&MeshData::shape(Shape::Cuboid(Vec3::ONE)));
 let white = world.add_material(&StandardMaterial::default());
 
 let scene = Scene {
-    camera: Camera { eye: Vec3::new(6.0, 5.0, 8.0), target: Vec3::ZERO, fov_y: 0.785, near: 0.1, ev100: 10.5, shadow_filter: ShadowFilter::Gaussian, tonemapping: Tonemapping::TonyMcMapface },
+    camera: Camera { eye: Vec3::new(6.0, 5.0, 8.0), target: Vec3::ZERO, up: Vec3::Y, fov_y: 0.785, near: 0.1, ev100: 10.5, shadow_filter: ShadowFilter::Gaussian, tonemapping: Tonemapping::TonyMcMapface },
     clear_color: Vec3::new(0.3, 0.5, 0.8),
     sun: Some(Sun {
         direction: Vec3::new(0.75, -1.0, 0.25).normalize(),

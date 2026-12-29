@@ -8,9 +8,9 @@ import { afterAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { InstancedMesh, PerspectiveCamera, SkinnedMesh } from 'three';
+import { InstancedMesh, PerspectiveCamera, SkinnedMesh, Vector3 } from 'three';
 import { GrassField, LitMaterial, WaterMaterial } from './dist/index.js';
-import { WorldMirror, applyView } from './dist/world-mirror.js';
+import { WorldMirror, applyView, sceneCamera } from './dist/world-mirror.js';
 
 const root = resolve(import.meta.dir, '../..');
 const fixture = (name) => ({
@@ -179,6 +179,24 @@ test('a frame without a view keeps the view, and a view without grass hides the 
   expect(mirror.environment).toBe(null);
   mirror.prepare(fakeLighting, null, 128);
   expect(lighting.environment).toBe(null);
+  mirror.dispose();
+});
+
+test('the scene camera rolls with up and draws as far as the engine, which has no far plane', () => {
+  const mirror = new WorldMirror({ grass: { workers: 0 } });
+  mirror.apply(fixture('changes'));
+  const { eye, target } = mirror.scene.camera;
+  const [level, over] = [[0, 1, 0], [0, -1, 0]].map((up) =>
+    sceneCamera(new PerspectiveCamera(), { ...mirror.scene, camera: { ...mirror.scene.camera, up } }, 1.5));
+  expect(level.far).toBeGreaterThan(20_000); // #690
+  // Upside down the target stays in the middle, and what was right and above is left and below (#691).
+  const seen = (camera, point) => new Vector3(...point).project(camera);
+  expect(seen(over, target).length()).toBeCloseTo(seen(level, target).length(), 5);
+  const beside = target.map((t, i) => t + (eye[i] - t) * 0.3 + [0.2, 0.3, -0.1][i]);
+  const [a, b] = [seen(level, beside), seen(over, beside)];
+  expect(Math.hypot(a.x, a.y)).toBeGreaterThan(0.01);
+  expect(b.x).toBeCloseTo(-a.x, 5);
+  expect(b.y).toBeCloseTo(-a.y, 5);
   mirror.dispose();
 });
 

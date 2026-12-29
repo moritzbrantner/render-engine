@@ -175,6 +175,7 @@ fn scene(cam: &Cam, radius: f32, background: Option<Vec3>) -> Scene {
         camera: Camera {
             eye: cam.eye,
             target: cam.target,
+            up: Vec3::Y,
             fov_y: cam.fov_y,
             near: (distance - 2.0 * radius).clamp(0.05, 1.0),
             ev100: 14.0,

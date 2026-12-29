@@ -918,6 +918,7 @@ mod tests {
             camera: Camera {
                 eye: Vec3::new(0.0, 2.0, 5.0),
                 target: Vec3::ZERO,
+                up: Vec3::Y,
                 fov_y: 1.0,
                 near: 0.1,
                 ev100: 13.0,

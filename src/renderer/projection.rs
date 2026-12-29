@@ -14,9 +14,9 @@ pub(super) fn looking_to(direction: Vec3, up: Vec3) -> Mat3 {
     Mat3::from_cols(right, back.cross(right), back)
 }
 
-/// Right-handed view matrix with +Y up (the inverse of Bevy `Transform::looking_at(target, Y)`).
-pub fn look_at(eye: Vec3, target: Vec3) -> Mat4 {
-    (Mat4::from_translation(eye) * Mat4::from_mat3(looking_to(target - eye, Vec3::Y))).inverse()
+/// Right-handed view matrix (the inverse of Bevy `Transform::looking_at(target, up)`).
+pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
+    (Mat4::from_translation(eye) * Mat4::from_mat3(looking_to(target - eye, up))).inverse()
 }
 
 /// Bevy's right-handed infinite reverse-Z perspective projection.
@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn cascade_covers_the_view_slice() {
         let eye = Vec3::new(6.0, 5.0, 8.0);
-        let world_from_view = look_at(eye, Vec3::ZERO).inverse();
+        let world_from_view = look_at(eye, Vec3::ZERO, Vec3::Y).inverse();
         let c = Cascade::fit(
             0.1,
             30.0,
@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn a_vertical_sun_and_a_vertical_camera_have_finite_matrices() {
         let eye = Vec3::new(6.0, 5.0, 8.0);
-        let world_from_view = look_at(eye, Vec3::ZERO).inverse();
+        let world_from_view = look_at(eye, Vec3::ZERO, Vec3::Y).inverse();
         for sun in [Vec3::NEG_Y, Vec3::Y, Vec3::new(0.0, -3.0, 0.0)] {
             let c = Cascade::fit(
                 0.1,
@@ -216,13 +216,37 @@ mod tests {
             );
         }
         // Straight down: the ground under the eye is at the view's centre, 12 m ahead.
-        let down = look_at(Vec3::new(1.0, 12.0, -2.0), Vec3::new(1.0, 0.0, -2.0));
+        let down = look_at(
+            Vec3::new(1.0, 12.0, -2.0),
+            Vec3::new(1.0, 0.0, -2.0),
+            Vec3::Y,
+        );
         assert!(down.is_finite());
         let p = down.transform_point3(Vec3::new(1.0, 0.0, -2.0));
         assert!((p - Vec3::new(0.0, 0.0, -12.0)).length() < 1e-4, "{p}");
         assert!((down.determinant() - 1.0).abs() < 1e-4);
         // No direction at all looks along −z, as Bevy does.
         assert_eq!(looking_to(Vec3::ZERO, Vec3::Y), Mat3::IDENTITY);
+    }
+
+    /// `Camera::up` rolls the view about its own axis (#691): the centre stays, the picture turns.
+    #[test]
+    fn up_rolls_the_view_about_its_axis() {
+        let (eye, target) = (Vec3::new(6.0, 5.0, 8.0), Vec3::new(0.0, 0.6, -0.5));
+        let level = look_at(eye, target, Vec3::Y);
+        let point = Vec3::new(1.0, 2.0, -1.0);
+        for angle in [0.4_f32, 1.9, 3.1] {
+            let roll = Mat4::from_rotation_z(angle);
+            // The world direction the rolled view has at its top.
+            let up = level
+                .inverse()
+                .transform_vector3(roll.transform_vector3(Vec3::Y));
+            let seen = look_at(eye, target, up).transform_point3(point);
+            let turned = roll
+                .inverse()
+                .transform_point3(level.transform_point3(point));
+            assert!((seen - turned).length() < 1e-4, "{angle}: {seen} {turned}");
+        }
     }
 
     #[test]

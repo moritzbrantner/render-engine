@@ -1888,7 +1888,7 @@ const ONE_POSED = new Float32Array(IDENTITY);
 
 /** `scene_json`'s output: render-engine's `Scene` as `Lighting`'s fields. */
 export interface MirrorScene {
-  camera: { eye: [number, number, number]; target: [number, number, number]; fovY: number; near: number };
+  camera: { eye: [number, number, number]; target: [number, number, number]; up: [number, number, number]; fovY: number; near: number };
   ev100: number;
   shadowFilter: Lighting['shadowFilter'];
   tonemapping: Lighting['tonemapping'];
@@ -1957,15 +1957,23 @@ export function sceneLightingOptions(scene: MirrorScene): { shadowMapSize: numbe
 }
 
 /**
- * Points `camera` as `scene`'s camera looks (eye, target, vertical field of view, near plane), at
- * `aspect`. A page with its own camera skips it.
+ * Where `sceneCamera` puts the far plane (metres). The engine has none, and Three.js needs one; its
+ * own default of 2000 m would cut off what the wgpu lane draws (#690).
+ */
+const FAR = 100_000;
+
+/**
+ * Points `camera` as `scene`'s camera looks (eye, target, up, vertical field of view, near plane), at
+ * `aspect`, with a far plane beyond any scene. A page with its own camera skips it.
  */
 export function sceneCamera(camera: PerspectiveCamera, scene: MirrorScene, aspect = camera.aspect): PerspectiveCamera {
   const c = scene.camera;
   camera.fov = (c.fovY * 180) / Math.PI;
   camera.near = c.near;
+  camera.far = FAR;
   camera.aspect = aspect;
   camera.position.set(...c.eye);
+  camera.up.set(...c.up);
   camera.lookAt(...c.target);
   camera.updateProjectionMatrix();
   camera.updateMatrixWorld();

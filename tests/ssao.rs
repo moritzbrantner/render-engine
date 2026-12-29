@@ -26,6 +26,7 @@ fn scene(ambient: f32, sun: bool) -> Scene {
         camera: Camera {
             eye: Vec3::new(0.0, 2.5, 4.0),
             target: Vec3::new(0.0, 0.3, 0.0),
+            up: Vec3::Y,
             fov_y: 50f32.to_radians(),
             near: 0.1,
             ev100: 0.0,
@@ -123,7 +124,7 @@ fn luma(frame: &Frame, x: u32, y: u32) -> u32 {
 /// The row of the floor 5 cm in front of the cube's front face, on the centre column.
 fn contact_row(frame: &Frame) -> u32 {
     let cam = scene(0.0, false).camera;
-    let v = look_at(cam.eye, cam.target).transform_point3(Vec3::new(0.0, 0.0, 0.55));
+    let v = look_at(cam.eye, cam.target, cam.up).transform_point3(Vec3::new(0.0, 0.0, 0.55));
     let ndc_y = v.y / -v.z / (cam.fov_y * 0.5).tan();
     ((1.0 - ndc_y) * 0.5 * frame.height as f32) as u32
 }

@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn camera_keeps_what_it_sees_and_drops_what_is_behind_or_beside() {
-        let view = crate::renderer::look_at(Vec3::ZERO, Vec3::NEG_Z);
+        let view = crate::renderer::look_at(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
         let clip = crate::renderer::perspective_infinite_reverse(1.0, 1.0, 0.1) * view;
         let f = Frustum::camera(clip);
         assert!(f.intersects(&unit_box_at(Vec3::new(0.0, 0.0, -10.0))));
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn light_frustum_ends_at_the_range() {
-        let view = crate::renderer::look_at(Vec3::ZERO, Vec3::NEG_Z);
+        let view = crate::renderer::look_at(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
         let clip = crate::renderer::perspective_infinite_reverse(1.0, 1.0, 0.1) * view;
         let f = Frustum::light(clip, Vec3::ZERO, Vec3::NEG_Z, 20.0);
         assert!(f.intersects(&unit_box_at(Vec3::new(0.0, 0.0, -19.0))));

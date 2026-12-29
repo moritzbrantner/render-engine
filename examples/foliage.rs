@@ -101,6 +101,7 @@ fn scene(
             } else {
                 Vec3::new(0.0, 1.2, -10.0)
             },
+            up: Vec3::Y,
             fov_y: 55f32.to_radians(),
             near: 0.1,
             ev100: 12.0,

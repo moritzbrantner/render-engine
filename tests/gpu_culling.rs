@@ -40,6 +40,7 @@ fn base_scene(lights: bool) -> Scene {
         camera: Camera {
             eye: Vec3::new(0.0, 6.0, 22.0),
             target: Vec3::new(0.0, 1.0, 0.0),
+            up: Vec3::Y,
             fov_y: 45f32.to_radians(),
             near: 0.1,
             ev100: 9.7,

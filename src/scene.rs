@@ -236,6 +236,10 @@ impl FogFalloff {
 pub struct Camera {
     pub eye: Vec3,
     pub target: Vec3,
+    /// Which way is up in the picture (Bevy `Transform::looking_at`'s `up`, any length, not
+    /// zero): `Vec3::Y` keeps the horizon level, anything else rolls the camera (#691). Along the
+    /// view, any roll is as good as another and one is taken.
+    pub up: Vec3,
     /// Vertical field of view in radians.
     pub fov_y: f32,
     pub near: f32,

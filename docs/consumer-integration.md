@@ -54,7 +54,7 @@ let point_lights: Vec<PointLight> = torches.iter().map(|t| PointLight {
 
 // The camera the game wants, over the zone's lighting (a `Scene` the game keeps).
 let scene = Scene {
-    camera: Camera { eye, target, fov_y, near: 0.2, ev100, shadow_filter, tonemapping },
+    camera: Camera { eye, target, up: Vec3::Y, fov_y, near: 0.2, ev100, shadow_filter, tonemapping },
     point_lights,
     ..zone_lighting.clone()
 };
@@ -688,7 +688,7 @@ let view = frame.texture.create_view(&Default::default());
 // The game's clock (Greyhaven's day cycle) gives the hour; the engine only needs directions.
 let cycle = DayCycle { noon_elevation: 60f32.to_radians(), moon_lag_hours: 12.0 };
 let scene = Scene {
-    camera: Camera { eye, target, fov_y, near: 0.2, ev100, shadow_filter, tonemapping },
+    camera: Camera { eye, target, up: Vec3::Y, fov_y, near: 0.2, ev100, shadow_filter, tonemapping },
     clear_color: Vec3::ZERO,
     sun: Some(Sun { direction: -cycle.to_sun(hour), color: Vec3::ONE, illuminance: RAW_SUNLIGHT, shadows }),
     moon: Some(Moon { direction: -cycle.to_moon(hour), color: moon_tint, illuminance: 0.3 }),
@@ -1771,7 +1771,7 @@ let lighting = null;
 function frame() {
   mirror.apply(game.frame()); // resources, batches, rows, counts, grass, removals, the frame
   lighting ??= new Lighting(luts, sceneLightingOptions(mirror.scene)); // the profile's shadow map sizes
-  sceneCamera(camera, mirror.scene, width / height); // or the page's own camera
+  sceneCamera(camera, mirror.scene, width / height); // eye, target, up (the roll), a far plane beyond any scene; or the page's own camera
   mirror.prepare(lighting, camera, height); // the scene, its environment and the view settings onto Lighting; the grass for the camera; instance edits uploaded; held batches compiled, uploaded, shown
   lighting.render(renderer, scene, camera);
 }

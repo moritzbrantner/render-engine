@@ -220,6 +220,7 @@ fn scene(origin: Vec3) -> Scene {
         camera: Camera {
             eye: centre + Vec3::Z * (half / (fov_y / 2.0).tan()),
             target: centre,
+            up: Vec3::Y,
             fov_y,
             near: 0.1,
             ev100: 12.0,

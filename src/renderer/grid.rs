@@ -298,7 +298,8 @@ mod tests {
     /// Every cell's verdict agrees with testing each of its instances, near the planes too.
     #[test]
     fn a_cell_taken_or_dropped_whole_agrees_with_each_instance() {
-        let clip = perspective_infinite_reverse(1.0, 1.5, 0.1) * look_at(Vec3::ZERO, Vec3::NEG_Z);
+        let clip =
+            perspective_infinite_reverse(1.0, 1.5, 0.1) * look_at(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
         let frustum = Frustum::camera(clip);
         let light = (Vec3::new(5.0, 1.0, -10.0), 20.0);
         let mut grid = Grid::default();

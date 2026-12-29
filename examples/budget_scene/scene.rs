@@ -140,6 +140,7 @@ pub fn build(world: &mut World) -> Scene {
         camera: Camera {
             eye: Vec3::new(0.0, 6.0, 16.0),
             target: Vec3::new(0.0, 0.5, 0.0),
+            up: Vec3::Y,
             fov_y: 50f32.to_radians(),
             near: 0.1,
             ev100: 10.0,
