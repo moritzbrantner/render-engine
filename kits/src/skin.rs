@@ -86,20 +86,64 @@ pub(crate) fn read(
             })
         })
         .collect::<Result<_, String>>()?;
+    Ok(Skin {
+        skeleton: Skeleton::new(joints).map_err(|e| e.to_string())?,
+        clips: clips(gltf, &roles, buffers)?,
+    })
+}
+
+/// The animations of `gltf`, a document without the skin, as they move `skeleton`: its nodes are
+/// the joints of the same names.
+pub(crate) fn read_clips(
+    skeleton: &Skeleton,
+    gltf: &gltf::Document,
+    buffers: &[Cow<'_, [u8]>],
+) -> Result<Vec<Clip>, String> {
+    let nodes: Vec<gltf::Node> = gltf.nodes().collect();
+    let mut roles = vec![Role::None; nodes.len()];
+    for (index, joint) in skeleton.joints().iter().enumerate() {
+        let node = nodes
+            .iter()
+            .position(|node| node.name() == Some(&joint.name))
+            .ok_or_else(|| format!("no node is named after joint {index} {:?}", joint.name))?;
+        roles[node] = Role::Joint(index);
+    }
+    let mut parents = vec![None; nodes.len()];
+    for node in &nodes {
+        for child in node.children() {
+            parents[child.index()] = Some(node.index());
+        }
+    }
+    for index in 0..nodes.len() {
+        if !matches!(roles[index], Role::Joint(_)) {
+            continue;
+        }
+        let mut above = parents[index];
+        // Above a joint or a carrier, the nodes are marked by its own climb.
+        while let Some(node) = above.filter(|&node| roles[node] == Role::None) {
+            roles[node] = Role::Carrier;
+            above = parents[node];
+        }
+    }
+    clips(gltf, &roles, buffers)
+}
+
+/// Every animation of `gltf` that moves joints; one of other nodes alone is none of the skin's.
+fn clips(
+    gltf: &gltf::Document,
+    roles: &[Role],
+    buffers: &[Cow<'_, [u8]>],
+) -> Result<Vec<Clip>, String> {
     let mut clips = Vec::new();
     for animation in gltf.animations() {
         let name = animation.name().unwrap_or_default();
-        let channels = channels(&animation, &roles, buffers)
+        let channels = channels(&animation, roles, buffers)
             .map_err(|e| format!("animation {} {name:?}: {e}", animation.index()))?;
-        // An animation of other nodes alone is none of this skin's.
         if !channels.is_empty() {
             clips.push(Clip::new(name, channels).map_err(|e| e.to_string())?);
         }
     }
-    Ok(Skin {
-        skeleton: Skeleton::new(joints).map_err(|e| e.to_string())?,
-        clips,
-    })
+    Ok(clips)
 }
 
 /// The channels of `animation` that move joints.

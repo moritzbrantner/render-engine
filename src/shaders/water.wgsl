@@ -610,9 +610,9 @@ fn underwater_scatter_fs(in: UnderwaterVertex) -> @location(0) vec4<f32> {
 
 // The surface seen from inside the volume: what is above it (already attenuated by the water up
 // to the surface by the underwater part) through its Fresnel transmission, none beyond the
-// critical angle where it mirrors the water body, the rest the water's own in-scattered light
-// (deep water's colour from inside, which is what the attenuated frame tends to, so the sum is
-// exact for a mirror of infinitely deep water). The ripples bend the view through it as they
+// critical angle where it mirrors the water body, the rest deep water's colour at the surface,
+// attenuated on its way to the eye like all else in the water: far off it is the colour of the
+// water before it, so no line shows where a bed ends. The ripples bend the view through it as they
 // bend the view of the bed from above; a bent lookup that lands in front of the surface keeps
 // the straight one.
 fn water_from_below(in: VertexOut, N: vec3<f32>, world_normal: vec3<f32>, NdotV: f32) -> vec3<f32> {
@@ -626,5 +626,10 @@ fn water_from_below(in: VertexOut, N: vec3<f32>, world_normal: vec3<f32>, NdotV:
         at = bent;
     }
     let above = textureLoad(water_scene_color, vec2<i32>(at), 0).rgb;
-    return (1.0 - fresnel) * above + fresnel * water_inscattering(in.world);
+    let origin = water_view_origin(in.world);
+    let sight = water_sight(
+        origin, in.world, frame.water_min.xyz, frame.water_max.xyz, frame.water_absorption.xyz);
+    let between = water_inscattering(water_scatter_point(origin, in.world, sight));
+    let mirrored = mix(between, water_inscattering(in.world), sight.transmittance);
+    return (1.0 - fresnel) * above + fresnel * mirrored;
 }

@@ -28,6 +28,8 @@
 //! - [`layered`]: a layered kit's `surface` block and shared library into a
 //!   [`LayeredSurface`](render_engine::layered::LayeredSurface) (#393), `_SURFACE_MASK` into
 //!   [`MeshData::surface_mask`](render_engine::mesh::MeshData::surface_mask).
+//! - [`dress`]: a humanoid body in garments of the garment library, as one model
+//!   ([`Loader::dressed`]); its clips from the body kit's own entries ([`Kit::clips`]).
 //! - [`presets`] and [`surface`]: the treatments that need kit data (the trees' foliage and bark,
 //!   the descriptor's surface detail, the `surface-detail` set). Those that need none are plain
 //!   `StandardMaterial` constructors in the engine (`foliage_card`, `bark`, `baked_level`).
@@ -39,6 +41,7 @@
 #[path = "../../tests/work/evidence.rs"]
 mod evidence;
 
+pub mod dress;
 mod error;
 mod files;
 mod kit;

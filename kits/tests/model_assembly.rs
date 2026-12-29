@@ -23,6 +23,7 @@ fn scene(parts: usize, vertices: usize) -> Scene {
     Scene {
         parts: (0..parts)
             .map(|p| Part {
+                node: String::new(),
                 mesh: MeshData {
                     positions: (0..vertices)
                         .map(|v| Vec3::new(p as f32 - 24., (v % 7) as f32, 13. - v as f32))

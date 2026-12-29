@@ -3786,6 +3786,35 @@ one.
   maps' relief turns the right way up. With tangents regenerated as before, the migrated
   examples' stills are identical but for single pixels one level apart.
 
+### Dressing a humanoid body
+
+asset-tooling's generic humanoid bodies keep their clips in entries of their own and wear garments
+of the garment library (`humanoid-clothing`). The reader joins the three:
+
+```rust
+let worn = [Garment {
+    key: "humanoid-clothing.ranger.tunic",
+    variant: "male",
+    looks: &[
+        ZoneLook { zone: "cloth", texture: "wool", colour: "woad" },
+        ZoneLook { zone: "leather", texture: "leather", colour: "saddle" },
+        ZoneLook { zone: "metal", texture: "brass", colour: "brass" },
+    ],
+}];
+let figure = (&body_kit, "humanoid.body.male", "default");
+let model = loader.dressed(&mut world, figure, &clothing_kit, &worn)?;
+let clips = body_kit.clips("humanoid.body.male.clips", "base", &model.skins[0].skeleton)?;
+```
+
+- `Loader::dressed` leaves out the body regions a garment hides, and gives each garment zone its
+  library texture at its own tiling and its palette colour. Every garment needs a look for each of
+  its zones.
+- The body and each garment have skins of their own with the same joints: pose every one of
+  `model.skins` with the same pose.
+- `dress::reads` lists the library entries an outfit reads, for a page to fetch.
+- Clips are matched to joints by name. A clip that moves a node between two joints is refused.
+- Not read: morph targets (ages, builds, faces). Hair is a kit of its own; a hood hides its absence.
+
 ### Playing a figure's clips (#668)
 
 `render-engine-animation` (`animation/`) samples, blends and cross-fades clips into the joint

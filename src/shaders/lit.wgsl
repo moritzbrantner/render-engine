@@ -1466,10 +1466,42 @@ struct MaterialSample {
 // computed at (`ssao::MAIN_PASS_DEPTH_TOLERANCE`).
 const AO_DEPTH_TOLERANCE: f32 = 0.1;
 
+// The rings searched around a fragment the previous frame did not see, each twice as far out (1 to
+// 128 pixels), and the pixels of each.
+const AO_FILL_RINGS: u32 = 8u;
+const AO_FILL_DIRECTIONS: array<vec2<i32>, 8> = array(
+    vec2(1i, 0i), vec2(1i, 1i), vec2(0i, 1i), vec2(-1i, 1i),
+    vec2(-1i, 0i), vec2(-1i, -1i), vec2(0i, -1i), vec2(1i, -1i),
+);
+
+// The occlusion of the nearest pixels around `pixel` at the fragment's `depth`: the mean of the
+// first ring that holds any, or -1. What something moving uncovers is mostly more of the surface
+// beside it; without occlusion for a frame it shines out in that thing's shape.
+fn occlusion_beside(pixel: vec2<i32>, size: vec2<i32>, depth: f32) -> f32 {
+    var directions = AO_FILL_DIRECTIONS;
+    for (var ring = 0u; ring < AO_FILL_RINGS; ring++) {
+        var sum = vec2(0.0);
+        for (var i = 0u; i < 8u; i++) {
+            let beside = pixel + directions[i] * (1i << ring);
+            if (any(beside < vec2(0i)) || any(beside >= size)) {
+                continue;
+            }
+            let texel = textureLoad(ambient_occlusion_texture, beside, 0i);
+            if (abs(texel.g - depth) <= AO_DEPTH_TOLERANCE * depth) {
+                sum += vec2(texel.r, 1.0);
+            }
+        }
+        if (sum.y > 0.0) {
+            return sum.x / sum.y;
+        }
+    }
+    return -1.0;
+}
+
 // The screen-space ambient occlusion at the fragment's pixel, when the viewport has it
 // (`light_counts.z` 1). From the main pass's depth (#301, 2) the texture holds the previous
-// frame's pixels: the fragment takes the occlusion where it lay then, unless the depth there
-// says that frame saw another surface.
+// frame's pixels: the fragment takes the occlusion where it lay then or, where that frame saw
+// another surface there or its view ended, that of the nearest pixels at its depth.
 fn screen_space_occlusion(m: ptr<function, MaterialSample>, in: VertexOut) {
     if (frame.light_counts.z == 1u) {
         (*m).ssao = textureLoad(ambient_occlusion_texture, vec2<i32>(in.clip.xy), 0i).r;
@@ -1478,11 +1510,17 @@ fn screen_space_occlusion(m: ptr<function, MaterialSample>, in: VertexOut) {
         let clip = frame.ao_clip_from_world * vec4(in.world, 1.0);
         let size = vec2<i32>(textureDimensions(ambient_occlusion_texture));
         let ndc = clip.xyz / clip.w;
-        let pixel = vec2<i32>(floor((vec2(ndc.x, -ndc.y) * 0.5 + 0.5) * vec2<f32>(size)));
-        if (clip.w > 0.0 && all(pixel >= vec2(0i)) && all(pixel < size)) {
+        if (clip.w > 0.0) {
+            // Beyond the edge of that frame, its pixel at the edge.
+            let at = clamp(vec2(ndc.x, -ndc.y) * 0.5 + 0.5, vec2(0.0), vec2(1.0));
+            let pixel = min(vec2<i32>(at * vec2<f32>(size)), size - 1i);
             let texel = textureLoad(ambient_occlusion_texture, pixel, 0i);
-            if (abs(texel.g - ndc.z) <= AO_DEPTH_TOLERANCE * ndc.z) {
-                (*m).ssao = texel.r;
+            var visibility = texel.r;
+            if (abs(texel.g - ndc.z) > AO_DEPTH_TOLERANCE * ndc.z) {
+                visibility = occlusion_beside(pixel, size, ndc.z);
+            }
+            if (visibility >= 0.0) {
+                (*m).ssao = visibility;
                 (*m).ssao_applies = true;
             }
         }
