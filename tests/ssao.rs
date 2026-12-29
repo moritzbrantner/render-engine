@@ -451,7 +451,7 @@ fn from_the_main_pass_depth_it_darkens_the_contact_from_the_second_frame() {
 }
 
 /// From the main pass's depth (#301), a moving camera reprojects the previous frame's occlusion:
-/// after a sidestep the contact still darkens, and the floor the cube uncovers takes none.
+/// after a sidestep the contact still darkens.
 #[test]
 fn from_the_main_pass_depth_it_follows_a_moving_camera() {
     let _serial = serial();
@@ -492,6 +492,83 @@ fn from_the_main_pass_depth_it_follows_a_moving_camera() {
         mean < 1.0 && share < 0.02,
         "against the prepass at the new view: {mean:.3} levels on average, {:.2} % of pixels move by more than 8",
         share * 100.0
+    );
+}
+
+/// From the main pass's depth (#301), what a moving object uncovers takes the occlusion of the
+/// surface beside it: without any for a frame, it shone out in the object's shape, a ghost behind
+/// a running figure that temporal anti-aliasing then kept.
+#[test]
+fn from_the_main_pass_depth_a_moving_object_leaves_no_ghost() {
+    let _serial = serial();
+    let Some(mut f) = fixture() else { return };
+    let r = f.gpu.renderer();
+    // The cube in front of a wall, where the wall meets the floor.
+    let mut wall = f.instances[0];
+    wall.world_from_local = Mat4::from_scale_rotation_translation(
+        Vec3::new(20.0, 6.0, 1.0),
+        glam::Quat::IDENTITY,
+        Vec3::new(0.0, 3.0, -2.0),
+    );
+    f.instances.push(wall);
+    // Told apart from them by its colour: the light is even.
+    f.instances[0].material = f.world.add_material(&StandardMaterial {
+        base_color: Vec4::new(0.6, 0.1, 0.1, 1.0),
+        perceptual_roughness: 0.9,
+        ..StandardMaterial::default()
+    });
+    let scene = scene(1.0, false);
+    let prepass_view = |f: &Fixture| {
+        let mut viewport = Viewport::new(r, SIZE.0, SIZE.1);
+        viewport
+            .set_ambient_occlusion(r, Some(AmbientOcclusion::default()))
+            .unwrap();
+        render(f, &mut viewport, &scene)
+    };
+    let mut viewport = Viewport::new(r, SIZE.0, SIZE.1);
+    viewport
+        .set_ambient_occlusion(
+            r,
+            Some(AmbientOcclusion {
+                depth: AmbientOcclusionDepth::MainPass,
+                ..AmbientOcclusion::default()
+            }),
+        )
+        .unwrap();
+    let plain = |f: &Fixture| render(f, &mut Viewport::new(r, SIZE.0, SIZE.1), &scene);
+    let covered = plain(&f);
+    render(&f, &mut viewport, &scene);
+    render(&f, &mut viewport, &scene);
+    f.instances[0].world_from_local = Mat4::from_translation(Vec3::new(0.4, 0.5, 0.0));
+    let uncovered = plain(&f);
+    let actual = render(&f, &mut viewport, &scene);
+    let expected = prepass_view(&f);
+    dump(&actual, "main_pass_ghost");
+    dump(&expected, "prepass_ghost");
+    let cube = f.instances.remove(0);
+    let empty = plain(&f);
+    f.instances.insert(0, cube);
+
+    // Where the cube was and is no more: how much lighter than the prepass's the wall and floor
+    // are, against without any occlusion.
+    let (mut pixels, mut lighter, mut none) = (0i64, 0i64, 0i64);
+    for y in 0..SIZE.1 {
+        for x in 0..SIZE.0 {
+            if luma(&covered, x, y) != luma(&empty, x, y)
+                && luma(&uncovered, x, y) == luma(&empty, x, y)
+            {
+                let wanted = i64::from(luma(&expected, x, y));
+                pixels += 1;
+                lighter += i64::from(luma(&actual, x, y)) - wanted;
+                none += i64::from(luma(&uncovered, x, y)) - wanted;
+            }
+        }
+    }
+    eprintln!("{pixels} pixels uncovered: {lighter} levels lighter, {none} without occlusion");
+    assert!(pixels > 100, "the cube uncovers {pixels} pixels");
+    assert!(
+        lighter.abs() * 4 < none,
+        "what the cube uncovers is {lighter} levels lighter, {none} without occlusion"
     );
 }
 
