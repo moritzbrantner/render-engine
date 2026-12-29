@@ -256,9 +256,9 @@ the view from inside matches the surface from above). The helpers are
   `water_fs` discards a single-sided surface's underside (as when it was culled). From inside, the
   surface shows what is above it (already attenuated by the water up to the surface) through its
   Fresnel transmission, with Schlick's term at the refracted angle on the air side, and nothing
-  past the critical angle (48.6°: total internal reflection); the rest is `S`, deep water's colour
-  from inside, which is exactly what the attenuated frame tends to, so mirror and transmission add
-  up for a mirror of infinitely deep water. The ripples bend the view through it like the view of
+  past the critical angle (48.6°: total internal reflection); the rest is `S` at the surface,
+  attenuated on its way to the eye like all else in the water. Far off it has the colour of the
+  water before it, as the frame below the horizon has, so no line shows where a bed ends. The ripples bend the view through it like the view of
   the bed from above, a bent lookup landing in front of the surface keeping the straight one.
 - **Blended draws and particles.** Each attenuates itself by the water on its own view ray, from
   either side, like fog: lit blended draws and shaded particles `c · T + S · (1 − T)` (additive
