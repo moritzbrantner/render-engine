@@ -329,11 +329,20 @@ const page = String.raw`<!doctype html>
     delete performance.now;
     gl.linkProgram = link;
     // Without parallel linking, a first use can block on all programs just submitted.
-    while (steps.phase === 'programs') steps.step(10000);
+    // A link may return immediately but stall the next draw. Even with time left
+    // in the step, don't enqueue every material before giving the page a turn.
+    let materialBatches = 0;
+    while (steps.phase === 'programs') {
+      if (during(() => steps.step(10000)).links) materialBatches++;
+    }
     const earlyUses = steps.work.firstUses;
-    while (!steps.step(4)) await new Promise(resolve => setTimeout(resolve, 0));
+    // Entry can overtake background preparation after it issued the links.
+    // The foreground job must finish the pending first uses before drawing.
+    const entry = l.prepareSteps(renderer, scene, camera, null, undefined, undefined, { upload: false });
+    while (!entry.step(4)) await new Promise(resolve => setTimeout(resolve, 0));
     const first = during(() => l.render(renderer, scene, camera));
-    return { batches, targets, first, shadowLookups, earlyUses, work: steps.work, error: gl.getError() };
+    while (!steps.step(4)) await new Promise(resolve => setTimeout(resolve, 0));
+    return { batches, materialBatches, targets, first, shadowLookups, earlyUses, work: steps.work, error: gl.getError() };
   };
 
   window.runWarmSky = async () => {
@@ -614,6 +623,7 @@ test.skipIf(!browser)('preparing a sky can yield between programs without upload
   expect(r.targets.slice(0, -1).every(Boolean)).toBe(true);
   expect(r.shadowLookups).toEqual([0, 0]);
   expect(r.earlyUses).toBe(0);
+  expect(r.materialBatches).toBeGreaterThan(1);
   expect(r.work.uploadBytes).toBe(0);
   expect(r.first).toEqual(NOTHING);
 }, 60_000);
