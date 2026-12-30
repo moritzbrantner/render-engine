@@ -115,6 +115,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "bvh-kernels"
+version = "0.1.0"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#f9b76cc1f60f37f17e5f55a8b77f64c9a6665328"
+dependencies = [
+ "spatial-kernels",
+]
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -193,7 +201,7 @@ dependencies = [
 [[package]]
 name = "collection-kernels"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#258c3e77f34598b7722a92010631798ca30da1dd"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#f9b76cc1f60f37f17e5f55a8b77f64c9a6665328"
 
 [[package]]
 name = "cpufeatures"
@@ -311,6 +319,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "geometry-kernels"
+version = "0.1.0"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#f9b76cc1f60f37f17e5f55a8b77f64c9a6665328"
+dependencies = [
+ "spatial-kernels",
+]
+
+[[package]]
 name = "gl_generator"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -404,7 +420,7 @@ dependencies = [
 [[package]]
 name = "graph-kernels"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#258c3e77f34598b7722a92010631798ca30da1dd"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#f9b76cc1f60f37f17e5f55a8b77f64c9a6665328"
 dependencies = [
  "collection-kernels",
 ]
@@ -425,7 +441,7 @@ dependencies = [
 [[package]]
 name = "hash-kernels"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#258c3e77f34598b7722a92010631798ca30da1dd"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#f9b76cc1f60f37f17e5f55a8b77f64c9a6665328"
 
 [[package]]
 name = "hashbrown"
@@ -705,7 +721,7 @@ dependencies = [
 [[package]]
 name = "noise-kernels"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#258c3e77f34598b7722a92010631798ca30da1dd"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#f9b76cc1f60f37f17e5f55a8b77f64c9a6665328"
 dependencies = [
  "hash-kernels",
 ]
@@ -869,6 +885,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a28d003a040eac4d70a6c40185593e79451f27a6e870dcdfb90b53fa7b2083b"
 
 [[package]]
+name = "physics-engine"
+version = "0.1.0"
+source = "git+https://github.com/moritzbrantner/physics-engine?branch=main#d2ebb3e99e836e97cf017eb73620e285489b4a72"
+dependencies = [
+ "bvh-kernels",
+ "geometry-kernels",
+ "libm",
+ "spatial-kernels",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -896,7 +923,7 @@ dependencies = [
 [[package]]
 name = "point-process-kernels"
 version = "0.1.0"
-source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#258c3e77f34598b7722a92010631798ca30da1dd"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#f9b76cc1f60f37f17e5f55a8b77f64c9a6665328"
 dependencies = [
  "hash-kernels",
 ]
@@ -1023,6 +1050,7 @@ dependencies = [
  "ktx2",
  "naga",
  "nv-flip",
+ "physics-engine",
  "pollster",
  "rand",
  "render-engine-animation",
@@ -1203,6 +1231,11 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "spatial-kernels"
+version = "0.1.0"
+source = "git+https://github.com/moritzbrantner/rust-kernels?branch=main#f9b76cc1f60f37f17e5f55a8b77f64c9a6665328"
 
 [[package]]
 name = "spirv"

@@ -580,8 +580,8 @@ struct MaterialUniform {
     water_scattering: Vec4,
     /// xy current (m/s), z ripple scale (m), w 1 for [`FlowSpace::Uv`].
     water_flow: Vec4,
-    /// x fallback depth (m), y refraction, z 1 for [`WaterMaterial::vertex_inputs`], w foam
-    /// width (m).
+    /// x fallback depth (m), y refraction, z bits: 1 for [`WaterMaterial::vertex_inputs`], 2 for
+    /// [`WaterMaterial::vertex_thickness`], w foam width (m).
     water_params: Vec4,
     /// x wave slope, y longest wavelength (m), zw wave direction (unit; zero: downstream).
     water_waves: Vec4,
@@ -661,6 +661,7 @@ impl WaterMaterial {
             perceptual_roughness: self.perceptual_roughness,
             reflectance: WATER_REFLECTANCE,
             alpha_mode: AlphaMode::Blend,
+            emissive: self.glow.max(Vec3::ZERO),
             double_sided: self.double_sided,
             ..StandardMaterial::default()
         }
@@ -765,6 +766,9 @@ pub(crate) struct GpuMaterial {
     /// A [`WaterMaterial`] (`World::add_water_material`): drawn in the water part of the main
     /// pass, never into shadow maps.
     pub water: bool,
+    /// Water whose plane may take a planar reflection: a level, not the closed surface of
+    /// moving liquid ([`WaterMaterial::vertex_thickness`]), which would ask for one per drop.
+    pub mirrors: bool,
     pub group: wgpu::BindGroup,
     /// The uniform the bind group holds; `set_material` writes it in place while the
     /// textures stay the same.
@@ -2131,6 +2135,7 @@ impl World {
         let before = gpu.draws_as();
         gpu.material = *material;
         gpu.features = active;
+        gpu.mirrors = water.is_some_and(|w| !w.vertex_thickness);
         if gpu.draws_as() != before {
             let changed = self.touch_content();
             self.materials.get_mut(id.0).expect("checked above").changed = changed;
@@ -2613,6 +2618,7 @@ impl World {
             material: *m,
             features,
             water: water.is_some(),
+            mirrors: water.is_some_and(|w| !w.vertex_thickness),
             group,
             textures,
             uniform,
@@ -2900,7 +2906,7 @@ impl World {
                 Vec4::new(
                     w.fallback_depth.max(0.0),
                     w.refraction.max(0.0),
-                    f32::from(u8::from(w.vertex_inputs)),
+                    f32::from(u8::from(w.vertex_inputs) | u8::from(w.vertex_thickness) << 1),
                     w.foam_width.clamp(0.02, 4.0),
                 )
             }),

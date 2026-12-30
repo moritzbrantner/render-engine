@@ -501,7 +501,7 @@ fn main() {
             caustics: 0.2,
             caustic_scale: 0.3,
             vertex_inputs: true,
-            double_sided: false,
+            ..WaterMaterial::default()
         }),
         // A calm lake: clear water that darkens and reflects with depth, faint wind ripples.
         Material::Water(WaterMaterial {

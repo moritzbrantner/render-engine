@@ -77,6 +77,34 @@ const page = String.raw`<!doctype html>
     lighting.render(renderer, analytic, camera, target);
     const want = centre();
 
+    // A body in the air (vertexThickness), its colour's b its thickness: the bed 0.5 m further
+    // makes it no thicker. A film (alpha 0) that far from what it would lie on is not drawn.
+    const coloured = (material, y, colour) => {
+      const mesh = plane(material, y);
+      const count = mesh.geometry.attributes.position.count;
+      mesh.geometry.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: count }, () => colour).flat(), 4));
+      return mesh;
+    };
+    const thick = 0.05;
+    const liquid = { absorption: [8, 20, 3], scattering: [0, 0, 0], rippleStrength: 0, rippleDrift: 0, refraction: 0, vertexThickness: true };
+    const over = (material, colour) => {
+      const s = new THREE.Scene();
+      s.add(plane(new LitMaterial({ baseColor: bedColor, unlit: true }), -depth));
+      if (material) s.add(coloured(material, 0, colour));
+      lighting.render(renderer, s, camera, target);
+      return centre();
+    };
+    const bodyPath = (thick / nDotV) * (1 + nDotV);
+    const throughBody = bedColor.map((c, k) => c * (1 - fresnel) * Math.exp(-liquid.absorption[k] * bodyPath));
+    const bodyScene = new THREE.Scene();
+    bodyScene.add(plane(new LitMaterial({ baseColor: throughBody, unlit: true }), -depth));
+    lighting.render(renderer, bodyScene, camera, target);
+    const body = { want: centre() };
+    body.got = over(new WaterMaterial(liquid), [1, 0, thick, 1]);
+    body.bare = over(null);
+    body.film = over(new WaterMaterial(liquid), [1, 0, thick, 0]);
+    body.glowing = over(new WaterMaterial({ ...liquid, glow: [0, 20000, 0] }), [1, 0, thick, 1]);
+
     // Lit, rippling and flowing: the water casts into no cascade, and moves with time.
     lighting.sun = { direction: [0.3, -1, 0.4], color: [1, 1, 1], illuminance: 20000, shadows: DEFAULT_SUN_SHADOWS };
     lighting.ambient = { color: [1, 1, 1], brightness: 2000 };
@@ -106,12 +134,6 @@ const page = String.raw`<!doctype html>
       }
       return n;
     };
-    const coloured = (material, y, colour) => {
-      const mesh = plane(material, y);
-      const count = mesh.geometry.attributes.position.count;
-      mesh.geometry.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: count }, () => colour).flat(), 4));
-      return mesh;
-    };
     const v1Params = { flow: [0.4, 0], rippleScale: 0.8, rippleStrength: 0.1 };
     const v2Params = { ...v1Params, waves: 0.04, waveLength: 0.3, foam: 0.8, foamDepth: 0.05, foamWidth: 0.4, caustics: 0.4, causticScale: 0.4, vertexInputs: true };
     const shore = (water, colour = [0.3, 1, 1, 1]) => {
@@ -136,7 +158,7 @@ const page = String.raw`<!doctype html>
     let slackLargest = 0;
     for (let i = 0; i < slackEarly.length; i++) slackLargest = Math.max(slackLargest, Math.abs(slackEarly[i] - slackLater[i]));
     const v2 = { offVsV1: differing(v2Off, v1Off), v1OnVsOff: differing(v1On, v1Off), onVsOff: differing(v2On, v2Off), slackLargest };
-    return { got, want, passes, cascades, moved, v2, error: renderer.getContext().getError() };
+    return { got, want, body, passes, cascades, moved, v2, error: renderer.getContext().getError() };
   };
   window.ready = true;
 </script>`;
@@ -180,7 +202,12 @@ test.skipIf(!browser)('water transmits the bed by Beer–Lambert and Fresnel, ca
   expect(errors).toEqual([]);
   expect(r.error).toBe(0);
   expect(r.passes).toEqual(['main opaque', 'main water', 'main blended']);
-  for (let k = 0; k < 3; k++) expect(Math.abs(r.got[k] - r.want[k])).toBeLessThanOrEqual(2);
+  for (let k = 0; k < 3; k++) {
+    expect(Math.abs(r.got[k] - r.want[k])).toBeLessThanOrEqual(2);
+    expect(Math.abs(r.body.got[k] - r.body.want[k])).toBeLessThanOrEqual(2);
+  }
+  expect(r.body.film).toEqual(r.body.bare);
+  expect(r.body.glowing[1]).toBeGreaterThan(r.body.got[1] + 10);
   // Each cascade draws the ground and the cube, never the water.
   expect(r.cascades.length).toBeGreaterThan(0);
   for (const objects of r.cascades) expect(objects).toBeLessThanOrEqual(2);

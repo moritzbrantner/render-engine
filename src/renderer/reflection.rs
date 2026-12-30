@@ -375,9 +375,13 @@ impl Reflections {
         }
         let listed = instances
             .iter()
-            .filter(|i| world.material(i.material).water)
+            .filter(|i| world.material(i.material).mirrors)
             .map(|i| Obb::new(world.mesh(i.mesh).aabb, i.world_from_local));
-        let kept = retained.water.iter().map(|&s| retained.obbs[s as usize]);
+        let kept = retained
+            .water
+            .iter()
+            .filter(|&&s| world.material(retained.key(s).material).mirrors)
+            .map(|&s| retained.obbs[s as usize]);
         let camera = Frustum::camera(clip_from_world);
         let mut candidates: Vec<(f32, f32, Coverage)> = listed
             .chain(kept)

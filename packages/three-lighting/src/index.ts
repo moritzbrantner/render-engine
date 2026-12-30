@@ -595,6 +595,10 @@ export interface WaterParameters {
   causticScale?: number;
   /** Reads the vertex colour: r the local current as a factor of `flow`, g the foam allowed. */
   vertexInputs?: boolean;
+  /** Radiance (cd/m²) a body thick enough to absorb all light gives off by itself, less where thinner. */
+  glow?: Readonly<Vec3>;
+  /** Reads the vertex colour's b as the liquid's thickness behind the surface (m), never taking it for thicker. */
+  vertexThickness?: boolean;
   doubleSided?: boolean;
 }
 
@@ -1873,6 +1877,8 @@ export const DEFAULT_WATER: Readonly<Required<WaterParameters>> = Object.freeze<
   caustics: 0,
   causticScale: 0.35,
   vertexInputs: false,
+  glow: [0, 0, 0],
+  vertexThickness: false,
   doubleSided: false,
 });
 
@@ -1913,6 +1919,10 @@ export function waterEffectBits(effects: readonly WaterEffect[]): number {
  * around without adding any; `vertexInputs` reads the vertex colour's r as the local current's
  * factor of `flow` (a flow map) and g as the foam allowed.
  *
+ * `glow` (cd/m²) and `vertexThickness` are for the closed surface of a moving body of liquid
+ * (render-engine `fluid::LiquidSurface`): the vertex colour's b holds its thickness in metres, so
+ * a jet with the scene metres behind it stays clear.
+ *
  * `Lighting` draws it after the opaque draws and the sky, whose resolved depth and colour it
  * reads, and before the blended ones; it casts no shadow and writes no depth. The mesh needs
  * normals pointing out of the water. The parameters are fixed at construction; `setWater`
@@ -1945,6 +1955,7 @@ export class WaterMaterial extends ShaderMaterial {
         waterParams: { value: new Vector4() },
         waterWaves: { value: new Vector4() },
         waterEffects: { value: new Vector4() },
+        waterGlow: { value: new Vector3() },
         ...frameUniforms(),
       },
       defines,
@@ -1979,7 +1990,7 @@ export class WaterMaterial extends ShaderMaterial {
     u.waterParams.value.set(
       nonNegative(p.fallbackDepth),
       nonNegative(p.refraction),
-      p.vertexInputs ? 1 : 0,
+      (p.vertexInputs ? 1 : 0) + (p.vertexThickness ? 2 : 0),
       clamp(p.foamWidth, 0.02, 4),
     );
     const [dx, dz] = p.waveDirection;
@@ -1991,6 +2002,7 @@ export class WaterMaterial extends ShaderMaterial {
       clamp(p.caustics, 0, 1),
       clamp(p.causticScale, 0.05, 4),
     );
+    u.waterGlow.value.set(...(p.glow.map(nonNegative) as Vec3));
     this.water = Object.freeze({ ...p, doubleSided: this.doubleSided });
   }
 }

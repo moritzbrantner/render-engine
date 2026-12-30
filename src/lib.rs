@@ -54,6 +54,7 @@ pub mod compact;
 mod cull;
 mod cut_tables;
 pub mod features;
+pub mod fluid;
 mod free_ranges;
 pub mod grading;
 pub mod grass;

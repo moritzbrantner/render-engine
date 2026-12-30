@@ -18,6 +18,8 @@
 
 // Water's dielectric F0: ((1.333 - 1) / (1.333 + 1))².
 const WATER_F0: f32 = 0.02;
+// Further than this from what it lies on (metres), a film of liquid has run past an edge.
+const WATER_FILM_GAP: f32 = 0.05;
 // The reflectance giving that F0 in the lit BRDF (0.16 · r² = 0.02).
 const WATER_REFLECTANCE: f32 = 0.35355339;
 // The smaller ripples' wavelength over the larger ones'.
@@ -286,7 +288,10 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
 
     // The consumer's per-vertex inputs (`WaterMaterial::vertex_inputs`): r the local current as
     // a factor of the material's, g the foam the vertex allows; a is the fallback depth's.
-    let vertex_inputs = material.water_params.z > 0.5;
+    let inputs = u32(material.water_params.z + 0.5);
+    let vertex_inputs = (inputs & 1u) != 0u;
+    // The surface of a moving body of liquid (`WaterMaterial::vertex_thickness`): b its thickness.
+    let bounded = (inputs & 2u) != 0u;
     let speed = select(1.0, max(in.color.r, 0.0), vertex_inputs);
     let foam_allowed = select(1.0, max(in.color.g, 0.0), vertex_inputs);
     let local_flow = vertex_inputs && water_effect(WATER_LOCAL_FLOW);
@@ -300,12 +305,24 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
     // it to the bed, or the fallback depth where nothing is drawn behind.
     let pixel = vec2<i32>(in.clip.xy);
     let behind = water_behind(pixel, in.clip.z);
-    let has_bed = behind >= 0.0;
-    let thickness = distance * max(behind, 0.0);
+    // Behind a bounded body the sky is seen through it as anything else is.
+    let has_bed = behind >= 0.0 || bounded;
+    var thickness = distance * max(behind, 0.0);
+    var past_edge = false;
+    if (bounded) {
+        let most = max(in.color.b, 0.0) / max(NdotV_geometric, 0.2);
+        // A film (alpha 0) lies on what is behind it: past the edge of a step there is none.
+        past_edge = in.color.a < 0.5
+            && (behind < 0.0 || thickness * NdotV_geometric > in.color.b + WATER_FILM_GAP);
+        thickness = select(most, min(thickness, most), behind >= 0.0);
+    }
     let depth = select(material.water_params.x * in.color.a, thickness * NdotV_geometric, has_bed);
     // Its screen derivatives, here in uniform control flow, for the foam's reach from the shore.
     let depth_dx = dpdx(depth);
     let depth_dy = dpdy(depth);
+    if (past_edge) {
+        discard;
+    }
     // The pipelines draw both faces (#230); without a water volume a single-sided surface's
     // underside draws nothing, as when it was culled.
     let from_below = !is_front && frame.water_min.w > 0.5;
@@ -336,11 +353,13 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
         // worth; a bent lookup that lands in front of the surface keeps the straight one.
         let size = vec2<f32>(textureDimensions(water_scene_color));
         var at = in.clip.xy;
-        let bend = (frame.view_from_world * vec4(N - world_normal, 0.0)).xy;
+        // A body in the air is a lens: its own shape bends the view, not its ripples alone.
+        let flat_normal = select(world_normal, vec3(0.0), bounded && in.color.a > 0.5);
+        let bend = (frame.view_from_world * vec4(N - flat_normal, 0.0)).xy;
         let offset = vec2(bend.x, -bend.y) * material.water_params.y * min(thickness, 1.0) * size.y;
         let bent = clamp(in.clip.xy + offset, vec2(0.5), size - 0.5);
         let bent_depth = textureLoad(water_scene_depth, vec2<i32>(bent), 0);
-        if (bent_depth > 0.0 && bent_depth <= in.clip.z) {
+        if ((bent_depth > 0.0 || bounded) && bent_depth <= in.clip.z) {
             at = bent;
         }
         bed = textureLoad(water_scene_color, vec2<i32>(at), 0).rgb;
@@ -385,7 +404,7 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
     // foam is a rough, white diffuse layer over the share it covers.
     var m: MaterialSample;
     m.base_color = vec4(mix(material.water_scattering.rgb * (1.0 - transmittance), vec3(WATER_FOAM_ALBEDO), foam), 1.0);
-    m.emissive = vec3(0.0);
+    m.emissive = material.emissive.rgb * (1.0 - transmittance) * (1.0 - foam);
     m.metallic = 0.0;
     m.perceptual_roughness = mix(
         min(material.perceptual_roughness + roughening * 1.5, 1.0),
@@ -394,7 +413,8 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
     );
     m.reflectance = WATER_REFLECTANCE;
     m.diffuse_occlusion = 1.0;
-    let surface = lit_radiance(in, world_normal, N, m);
+    // Emission is exposed like the rest and left to the caller, as in `lit_fs`.
+    let surface = lit_radiance(in, world_normal, N, m) + m.emissive * frame.flags.x;
 
     // The bed seen through the surface: what the surface does not reflect or the foam cover,
     // attenuated. It is already fogged to its own distance, so fog adds only over the share the

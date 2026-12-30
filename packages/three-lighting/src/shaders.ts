@@ -1878,8 +1878,10 @@ uniform vec4 waterFlow;
 uniform vec4 waterParams;
 uniform vec4 waterWaves;
 uniform vec4 waterEffects;
+uniform vec3 waterGlow;
 
 #define WATER_F0 0.02
+#define WATER_FILM_GAP 0.05
 #define WATER_SMALL_SCALE 0.31
 // Lighting.waterEffects bits (waterEffects in the frame block).
 #define WATER_LOCAL_FLOW 1u
@@ -2073,7 +2075,10 @@ void main() {
     float footprint = max(length(dqdx), length(dqdy));
 
     // The per-vertex inputs (vertexInputs): r the local current's factor, g the foam allowed.
-    bool vertexInputs = waterParams.z > 0.5;
+    int inputs = int(waterParams.z + 0.5);
+    bool vertexInputs = (inputs & 1) != 0;
+    // The surface of a moving body of liquid (vertexThickness): b its thickness.
+    bool bounded = (inputs & 2) != 0;
     float speed = vertexInputs ? max(vColor.r, 0.0) : 1.0;
     float foamAllowed = vertexInputs ? max(vColor.g, 0.0) : 1.0;
     bool localFlow = vertexInputs && waterEffect(WATER_LOCAL_FLOW);
@@ -2087,15 +2092,28 @@ void main() {
     // matches the resolved textures' rows.
     ivec2 pixel = ivec2(gl_FragCoord.xy);
     float sceneDepthHere = texelFetch(sceneDepth, pixel, 0).r;
-    bool hasBed = sceneDepthHere < 1.0;
+    bool drawnBehind = sceneDepthHere < 1.0;
+    // Behind a bounded body the sky is seen through it as anything else is.
+    bool hasBed = drawnBehind || bounded;
     // Behind the surface, or (a foreground edge in the resolved depth) touching it.
-    float behind = hasBed
+    float behind = drawnBehind
         ? max(waterViewDistance(sceneDepthHere) / waterViewDistance(gl_FragCoord.z) - 1.0, 0.0)
         : 0.0;
     float thickness = distance * behind;
+    bool pastEdge = false;
+    if (bounded) {
+        float most = max(vColor.b, 0.0) / max(NdotVGeometric, 0.2);
+        // A film (alpha 0) lies on what is behind it: past the edge of a step there is none.
+        pastEdge = vColor.a < 0.5
+            && (!drawnBehind || thickness * NdotVGeometric > vColor.b + WATER_FILM_GAP);
+        thickness = drawnBehind ? min(thickness, most) : most;
+    }
     float depth = hasBed ? thickness * NdotVGeometric : waterParams.x * vColor.a;
     float depthDx = dFdx(depth);
     float depthDy = dFdy(depth);
+    if (pastEdge) {
+        discard;
+    }
 
     vec3 ripples = waterRipples(p, time, footprint, localFlow ? speed : -1.0);
     float roughening = ripples.z * waterAbsorption.w;
@@ -2114,11 +2132,13 @@ void main() {
         path = thickness * (1.0 + NdotVGeometric);
         vec2 size = vec2(textureSize(sceneColor, 0));
         vec2 at = gl_FragCoord.xy;
-        vec2 bend = (viewMatrix * vec4(N - worldNormal, 0.0)).xy;
+        // A body in the air is a lens: its own shape bends the view, not its ripples alone.
+        vec3 flatNormal = bounded && vColor.a > 0.5 ? vec3(0.0) : worldNormal;
+        vec2 bend = (viewMatrix * vec4(N - flatNormal, 0.0)).xy;
         vec2 offset = vec2(bend.x, -bend.y) * waterParams.y * min(thickness, 1.0) * size.y;
         vec2 bent = clamp(gl_FragCoord.xy + offset, vec2(0.5), size - 0.5);
         float bentDepth = texelFetch(sceneDepth, ivec2(bent), 0).r;
-        if (bentDepth < 1.0 && bentDepth >= gl_FragCoord.z) {
+        if ((bentDepth < 1.0 || bounded) && bentDepth >= gl_FragCoord.z) {
             at = bent;
         }
         bed = texelFetch(sceneColor, ivec2(at), 0).rgb;
@@ -2156,7 +2176,7 @@ void main() {
 
     MaterialSample m;
     m.baseColor = vec4(mix(waterScattering.rgb * (1.0 - transmittance), vec3(WATER_FOAM_ALBEDO), foam), 1.0);
-    m.emissive = vec3(0.0);
+    m.emissive = waterGlow * (1.0 - transmittance) * (1.0 - foam);
     m.metallic = 0.0;
     m.perceptualRoughness = mix(min(perceptualRoughness + roughening * 1.5, 1.0), WATER_FOAM_ROUGHNESS, foam);
     m.diffuseOcclusion = 1.0;
