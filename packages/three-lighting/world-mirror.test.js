@@ -8,8 +8,8 @@ import { afterAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { InstancedMesh, PerspectiveCamera, SkinnedMesh, Vector3 } from 'three';
-import { GrassField, LitMaterial, WaterMaterial } from './dist/index.js';
+import { InstancedMesh, Matrix4, PerspectiveCamera, SkinnedMesh, Vector3 } from 'three';
+import { GrassField, LitMaterial, ParticleEmitter, WaterMaterial } from './dist/index.js';
 import { WorldMirror, applyView, sceneCamera } from './dist/world-mirror.js';
 
 const root = resolve(import.meta.dir, '../..');
@@ -147,6 +147,39 @@ test('grass interactors reach the field and stay until the next list', () => {
   apply([{ op: 'grassInteractors', interactors: [] }]);
   expect(mirror.grass.interactors).toEqual([]);
   expect(mirror.grass.uniforms.grassTrampleSpecies.value[0].w).toBeCloseTo(species[0].recovery, 6);
+  mirror.dispose();
+});
+
+// `tests/mirror/particles.rs`: an emitter with a burst and a step, as the World's calls made them.
+test("emitters replay the world's bursts and steps, and hide without particles", () => {
+  const mirror = new WorldMirror();
+  const changes = fixture('emitters');
+  const commands = JSON.parse(changes.commands);
+  mirror.apply(changes);
+  const emitter = mirror.root.children.find((o) => o.isParticleEmitter);
+  const texture = mirror.texture(commands[0].id);
+  expect(emitter.desc.texture.texture).toBe(texture);
+  const c = commands.find(({ op }) => op === 'emitter');
+  // The same emitter by hand: the same particles.
+  const own = new ParticleEmitter({ ...c.emitter, texture: { ...c.emitter.texture, texture } });
+  own.cosmeticScale = 0.5;
+  own.setTransform(new Matrix4().makeTranslation(1, 2, 3));
+  own.burst(5, new Matrix4());
+  own.step(commands.at(-1).dt);
+  expect(own.aliveCount).toBeGreaterThan(2);
+  expect(emitter.aliveCount).toBe(own.aliveCount);
+  const positions = (e) => [...e.geometry.attributes.particlePosition.array.slice(0, 3 * e.aliveCount)];
+  expect(positions(emitter)).toEqual(positions(own));
+  expect(emitter.visible).toBe(true);
+  const apply = (list) => mirror.apply({ commands: JSON.stringify(list), data: new Uint8Array(0) });
+  apply([
+    { ...c, emitter: { ...c.emitter, active: false } },
+    { op: 'stepParticles', dt: 1, cosmeticScale: 1 },
+  ]);
+  expect(emitter.aliveCount).toBe(0);
+  expect(emitter.visible).toBe(false);
+  apply([{ op: 'dropEmitter', id: c.id }]);
+  expect(emitter.parent).toBeNull();
   mirror.dispose();
 });
 

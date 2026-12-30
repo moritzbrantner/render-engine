@@ -877,7 +877,7 @@ impl<T> Slots<T> {
     }
 
     /// `(key, item)` of every item.
-    fn iter(&self) -> impl Iterator<Item = (Key, &T)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (Key, &T)> {
         self.slots
             .iter()
             .enumerate()
@@ -937,11 +937,6 @@ macro_rules! gpu_mut {
     ($w:ident) => {
         $w.gpu.as_deref_mut().expect(ON_A_DEVICE)
     };
-}
-
-/// What a mirrored world does not take; it panics rather than drop it.
-fn not_mirrored(what: &str, instead: &str) -> ! {
-    panic!("{what} is not mirrored to WebGL 2: {instead}, or use a World on a device")
 }
 
 /// Meshes, textures and materials on one device, or, mirrored ([`World::mirrored`]), for
@@ -1092,9 +1087,9 @@ impl World {
     /// [`World::mirror_frame`] (or [`World::mirror_changes`]) each frame and applies them to
     /// three-lighting's `WorldMirror` ([`crate::mirror`]). Meshes (compact and cluster ones at
     /// full precision, cluster meshes at their source clusters), textures, materials, water
-    /// materials, skins, coarser levels, retained and listed instances and grass (species,
-    /// scatter, tiles and interactors) are mirrored. Particle emitters are not, and panic: the
-    /// page draws them with three-lighting's `ParticleEmitter`. Irradiance volumes are kept and
+    /// materials, skins, coarser levels, retained and listed instances, grass (species,
+    /// scatter, tiles and interactors) and particle emitters, stepped by
+    /// [`World::mirror_step_particles`], are mirrored. Irradiance volumes are kept and
     /// not drawn. [`Renderer`] calls with it panic: it has no GPU resources.
     pub fn mirrored() -> Self {
         Self::with(None, Some(Box::default()))
@@ -2161,15 +2156,13 @@ impl World {
     }
 
     /// Adds a particle emitter with no particles yet. Its seed chain starts with the next
-    /// [`World::step_particles`].
+    /// [`World::step_particles`]. On a mirrored world the page simulates it on the CPU
+    /// (three-lighting's `ParticleEmitter`), stepped by [`World::mirror_step_particles`].
     pub fn add_emitter(&mut self, emitter: &Emitter) -> EmitterId {
-        if self.mirror.is_some() {
-            not_mirrored(
-                "World::add_emitter: a particle emitter",
-                "draw it with three-lighting's ParticleEmitter on the page",
-            );
-        }
         emitter.validate();
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return EmitterId(m.add_emitter(emitter));
+        }
         self.check_emitter_texture(emitter);
         EmitterId(self.emitters.insert(EmitterState::new(emitter)))
     }
@@ -2179,6 +2172,9 @@ impl World {
     /// apply to them. A different capacity drops them.
     pub fn set_emitter(&mut self, id: EmitterId, emitter: &Emitter) {
         emitter.validate();
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return m.set_emitter(id.0, emitter);
+        }
         self.check_emitter_texture(emitter);
         let e = self.emitters.get_mut(id.0).expect("emitter is removed");
         if emitter.capacity != e.desc.capacity
@@ -2193,10 +2189,16 @@ impl World {
     /// Where new particles spawn: init positions and velocities are transformed by it. Alive
     /// particles stay where they are (the simulation runs in world space).
     pub fn set_emitter_transform(&mut self, id: EmitterId, world_from_emitter: Mat4) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return m.set_emitter_transform(id.0, &world_from_emitter);
+        }
         self.emitters_mut(id).transform = world_from_emitter;
     }
 
     pub fn remove_emitter(&mut self, id: EmitterId) {
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return m.remove_emitter(id.0);
+        }
         if let Some(e) = self.emitters.remove(id.0)
             && let Some(base) = e.base
         {
@@ -2379,11 +2381,15 @@ impl World {
     /// what its spawner spawns, active or not. Each burst of a step spawns at its own transform;
     /// the emitter's own transform is left alone. Spawns beyond the capacity are dropped.
     pub fn burst(&mut self, id: EmitterId, count: u32, world_from_emitter: Mat4) {
-        if count > 0 {
-            self.emitters_mut(id)
-                .bursts
-                .push((count, world_from_emitter));
+        if count == 0 {
+            return;
         }
+        if let Some(m) = self.mirror.as_deref_mut() {
+            return m.burst(id.0, count, &world_from_emitter);
+        }
+        self.emitters_mut(id)
+            .bursts
+            .push((count, world_from_emitter));
     }
 
     /// Records into `encoder` replacing the emitter's particles with `particles`, world-space
@@ -2467,6 +2473,16 @@ impl World {
             self.cosmetic_particle_scale,
             timestamps,
         ));
+    }
+
+    /// [`World::step_particles`] of a mirrored world, which records nothing on a device: the page
+    /// steps every emitter by `dt` seconds when it applies the changes, in the order of the calls
+    /// around it.
+    pub fn mirror_step_particles(&mut self, dt: f32) {
+        self.mirror
+            .as_deref_mut()
+            .expect("mirror_step_particles of a World on a device: World::step_particles steps it")
+            .step_particles(dt, self.cosmetic_particle_scale);
     }
 
     fn emitters_mut(&mut self, id: EmitterId) -> &mut EmitterState {
