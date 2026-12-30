@@ -1,4 +1,4 @@
-// Lighting.prepare (#147) in headless Chromium (SwiftShader): after it resolves, the first frame
+// Lighting.prepare (#147) in Chromium (SwiftShader) or Firefox: after it resolves, the first frame
 // of the same scene creates no program and links none. Every pass is covered: the sky, sun
 // cascades, spot and point-light views (with masked, double-sided and instanced casters, whose
 // culled stand-ins draw without instance colours), the HDR pass with blended draws, tone mapping
@@ -8,7 +8,7 @@
 // began while other content takes its place between steps.
 import { afterAll, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
-import { chromium } from 'playwright';
+import { chromium, firefox } from 'playwright';
 
 const root = resolve(import.meta.dir, '../..');
 
@@ -329,11 +329,20 @@ const page = String.raw`<!doctype html>
     delete performance.now;
     gl.linkProgram = link;
     // Without parallel linking, a first use can block on all programs just submitted.
-    while (steps.phase === 'programs') steps.step(10000);
+    // A link may return immediately but stall the next draw. Even with time left
+    // in the step, don't enqueue every material before giving the page a turn.
+    let materialBatches = 0;
+    while (steps.phase === 'programs') {
+      if (during(() => steps.step(10000)).links) materialBatches++;
+    }
     const earlyUses = steps.work.firstUses;
-    while (!steps.step(4)) await new Promise(resolve => setTimeout(resolve, 0));
+    // Entry can overtake background preparation after it issued the links.
+    // The foreground job must finish the pending first uses before drawing.
+    const entry = l.prepareSteps(renderer, scene, camera, null, undefined, undefined, { upload: false });
+    while (!entry.step(4)) await new Promise(resolve => setTimeout(resolve, 0));
     const first = during(() => l.render(renderer, scene, camera));
-    return { batches, targets, first, shadowLookups, earlyUses, work: steps.work, error: gl.getError() };
+    while (!steps.step(4)) await new Promise(resolve => setTimeout(resolve, 0));
+    return { batches, materialBatches, targets, first, shadowLookups, earlyUses, work: steps.work, error: gl.getError() };
   };
 
   window.runWarmSky = async () => {
@@ -511,12 +520,15 @@ const server = Bun.serve({
   },
 });
 
-// CI installs Chromium for this test; elsewhere it is skipped without one.
+// The browser job also exercises the synchronous WebGL path in Firefox under Xvfb.
+const useFirefox = process.env.SMOKE_BROWSER === 'firefox';
 let browser = null;
 try {
-  browser = await chromium.launch({ headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-gl=angle'] });
+  browser = useFirefox
+    ? await firefox.launch({ headless: false })
+    : await chromium.launch({ headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-gl=angle'] });
 } catch (error) {
-  if (process.env.CI) throw error;
+  if (process.env.CI || useFirefox) throw error;
   console.warn(`prepare.test.js skipped: no Playwright Chromium (${error.message.split('\n')[0]})`);
 }
 
@@ -614,6 +626,7 @@ test.skipIf(!browser)('preparing a sky can yield between programs without upload
   expect(r.targets.slice(0, -1).every(Boolean)).toBe(true);
   expect(r.shadowLookups).toEqual([0, 0]);
   expect(r.earlyUses).toBe(0);
+  expect(r.materialBatches).toBeGreaterThan(1);
   expect(r.work.uploadBytes).toBe(0);
   expect(r.first).toEqual(NOTHING);
 }, 60_000);

@@ -62,6 +62,9 @@ impl<'a> BufferWrites<'a> {
             source += size;
         }
         self.queue.submit([encoder.finish()]);
+        // As with texture levels, release the temporary allocation after submission.
+        // Dropping the WebGPU handle alone leaves it to the browser's GC.
+        staging.destroy();
         true
     }
 }

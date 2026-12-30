@@ -789,7 +789,7 @@ function fullscreen(renderer: WebGLRenderer, quad: FullScreenQuad, compile: Comp
  * `programs` its first use (its link status and uniform and attribute lists), so a frame that
  * draws with them waits on nothing.
  */
-async function linkPrograms(renderer: WebGLRenderer, programs: WebGLProgram[], groups: readonly UniformsGroup[]): Promise<void> {
+async function linkPrograms(renderer: WebGLRenderer, programs: WebGLProgram[], groups: readonly UniformsGroup[], prepared: WeakSet<WebGLProgram>): Promise<void> {
   const parallel = renderer.extensions.has('KHR_parallel_shader_compile');
   while (!allLinked(renderer)) {
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -797,7 +797,9 @@ async function linkPrograms(renderer: WebGLRenderer, programs: WebGLProgram[], g
   for (const program of programs) {
     // Without the extension each first use waits on its link: yield between them.
     if (!parallel) await new Promise((resolve) => setTimeout(resolve, 0));
+    if (prepared.has(program)) continue;
     firstUse(renderer, program, groups);
+    prepared.add(program);
   }
 }
 
@@ -3013,7 +3015,8 @@ export class Lighting {
     this.#prepareSky(renderer, compile);
     this.#frame(renderer, scene, camera, target, width, height, compile);
     const programs = renderer.info.programs!.filter((p) => !before.has(p));
-    await linkPrograms(renderer, programs, this.#block.group ? [this.#block.group] : []);
+    const pending = renderer.info.programs!.filter((p) => !this.#preparedPrograms.has(p));
+    await linkPrograms(renderer, pending, this.#block.group ? [this.#block.group] : [], this.#preparedPrograms);
     return programs.length;
   }
 
@@ -3134,7 +3137,7 @@ export class Lighting {
     stage.environment = scene.environment;
     stage.background = scene.background;
     stage.matrixAutoUpdate = false;
-    const before = new Set(renderer.info.programs);
+    const parallel = renderer.extensions.has('KHR_parallel_shader_compile');
     const work: PrepareStepWork = { steps: 0, runs: 0, meshes: 0, programs: 0, firstUses: 0, geometries: 0, uploadBytes: 0, textures: 0, longestStepMs: 0 };
     let phase: PrepareSteps['phase'] = 'programs';
     const afterSky = warmSun && this.sun?.shadows?.numCascades ? 'sun' : 'done';
@@ -3211,7 +3214,10 @@ export class Lighting {
         work.runs += 1;
       }
       while (next < meshes.length && left(deadline) > 0) {
-        const size = Math.max(1, Math.min(256, Math.floor(left(deadline) / meshMs)));
+        // Without parallel compilation a fast linkProgram can leave all of its
+        // cost for the next draw or uniform lookup. Wall time alone cannot bound
+        // that queue. Yield after a mesh adds programs, but skip cache hits freely.
+        const size = parallel ? Math.max(1, Math.min(256, Math.floor(left(deadline) / meshMs))) : 1;
         const run: Object3D[] = [];
         while (next < meshes.length && run.length < size) {
           const o = meshes[next++];
@@ -3227,15 +3233,19 @@ export class Lighting {
         meshMs = measured(meshMs, performance.now() - start, run.length);
         // Keyed after the run: a material it gave new defines has a new version.
         for (const o of run) compiled.add(programKey(o as AnyObject));
+        if (!parallel && programs() > count) return false;
       }
       return next >= meshes.length;
     };
     const stepLinks = (deadline: number): boolean => {
-      linking ??= renderer.info.programs!.filter((p) => !before.has(p));
+      linking ??= renderer.info.programs!.filter((p) => !this.#preparedPrograms.has(p));
       if (!allLinked(renderer)) return false;
       const groups = this.#block.group ? [this.#block.group] : [];
       while (linking.length > 0) {
-        firstUse(renderer, linking.shift()!, groups);
+        const program = linking.shift()!;
+        if (this.#preparedPrograms.has(program)) continue;
+        firstUse(renderer, program, groups);
+        this.#preparedPrograms.add(program);
         work.firstUses += 1;
         if (left(deadline) <= 0) break;
       }
@@ -3359,7 +3369,7 @@ export class Lighting {
             phase = 'links';
             // Without a nonblocking link status query, let the driver work before
             // the first uniform lookup can wait for the programs just submitted.
-            if (work.programs && !renderer.extensions.has('KHR_parallel_shader_compile')) return false;
+            if (work.programs && !parallel) return false;
           }
           if (phase === 'links' && performance.now() < deadline && stepLinks(deadline)) phase = upload ? 'uploads' : finish;
           if (phase === 'uploads' && performance.now() < deadline && stepUploads(deadline)) phase = finish;
@@ -3370,6 +3380,10 @@ export class Lighting {
       },
     };
   }
+
+  // A foreground preparation can overtake a background one between compile and first use.
+  // Only a completed first use lets either job skip a program already in the renderer.
+  #preparedPrograms = new WeakSet<WebGLProgram>();
 
   /** The uploads `prepareSteps` makes, kept from preparation to preparation. */
   #bufferUploads: BufferUploads | null = null;

@@ -516,7 +516,7 @@ pub(super) fn skinned_streams() -> Vec<Option<wgpu::VertexBufferLayout<'static>>
     streams_list
 }
 
-/// The joints and weights, in slot 3.
+/// The joints and weights, after the streams read by this pass.
 fn skin_stream() -> Option<wgpu::VertexBufferLayout<'static>> {
     stream(
         std::mem::size_of::<crate::world::SkinVertex>(),
@@ -524,15 +524,14 @@ fn skin_stream() -> Option<wgpu::VertexBufferLayout<'static>> {
     )
 }
 
-/// An opaque caster's shadow streams: its positions (and joints and weights), the normal and
-/// surface streams' slots left empty (#174); the second UV set's too (#337).
+/// Keep the opaque shadow inputs contiguous (#709). Only positions and, for a
+/// skinned caster, joints and weights are read. See `bind_slab` for the matching slots.
 pub(super) fn opaque_shadow_streams(
     vertex: VertexKind,
 ) -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
-    let all = streams_of(vertex.without_uv1());
-    let mut streams_list = vec![all[0].clone(), None, None];
-    streams_list.extend(all[3..].iter().cloned());
-    streams_list
+    let mut streams = streams_of(vertex.without_uv1());
+    streams.drain(1..3);
+    streams
 }
 
 /// Reverse Z everywhere: nearer is larger.
@@ -1264,7 +1263,7 @@ impl Renderer {
                 immediate_size: 0,
             });
         // An opaque caster's shadow reads only its positions (and joints and weights): no material
-        // group, and the normal and surface streams' slots left empty (#174).
+        // group, normal stream or surface stream (#174).
         let opaque_shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("opaque shadow"),
             bind_group_layouts: &[Some(&frame_layout), Some(&shadow_view_layout)],
@@ -1639,6 +1638,19 @@ impl Renderer {
                     ..Default::default()
                 }),
             reflection_pipelines: std::sync::OnceLock::new(),
+        }
+    }
+}
+
+#[test]
+fn opaque_shadow_streams_pack_skin_immediately_after_positions() {
+    for kind in VertexKind::ALL {
+        let shadow = opaque_shadow_streams(kind);
+        let full = streams_of(kind);
+        assert_eq!(shadow.len(), 1 + usize::from(kind.skinned()), "{kind:?}");
+        assert_eq!(shadow[0], full[0]);
+        if kind.skinned() {
+            assert_eq!(shadow[1], skin_stream());
         }
     }
 }

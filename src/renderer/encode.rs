@@ -302,7 +302,9 @@ fn bind_slab<'a>(
     surface: bool,
     bound: &mut Option<(u32, bool)>,
 ) {
-    if *bound == Some((slab, true)) || *bound == Some((slab, surface)) {
+    // Slot 1 changes meaning even on the same slab when a masked and an
+    // opaque skinned caster follow one another. TrackedPass skips unchanged slices.
+    if *bound == Some((slab, surface)) {
         return;
     }
     let s = world.mesh_pool.slab(slab);
@@ -312,7 +314,7 @@ fn bind_slab<'a>(
         pass.vertex_buffer(2, s.surface.slice(..));
     }
     if let Some(skin) = &s.skin {
-        pass.vertex_buffer(3, skin.slice(..));
+        pass.vertex_buffer(if surface { 3 } else { 1 }, skin.slice(..));
     }
     // The second UV set (#337); opaque casters' shadows do not read it.
     if let Some(uv1) = s.uv1.as_ref().filter(|_| surface) {
