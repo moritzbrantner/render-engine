@@ -151,6 +151,16 @@ fn shadow_image(gpu: Headless) -> Frame {
             }
         }
         assert_eq!(dark, if i % 2 == 0 { 4 } else { 2 }, "card {i}");
+        // An oversized shadow can still cover all the interior samples (#709). The
+        // strips between the cards must stay lit on both axes.
+        for (u, v) in [(0.0, z), (x, 0.0)] {
+            let lit = cards.red(&clear, u, v);
+            let shadow = cards.red(&frame, u, v);
+            assert!(
+                lit.saturating_sub(shadow) <= 25,
+                "shadow spilled into ({u}, {v})"
+            );
+        }
     }
     assert_eq!(cards.viewport.work().shadow_visible, 4);
     frame
