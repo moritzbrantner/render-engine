@@ -345,6 +345,11 @@ jobs:
       - name: Build three-lighting
         run: bun run build
 
+      - name: Check overlapping shader preparation on Firefox WebGL 2
+        env:
+          SMOKE_BROWSER: firefox
+        run: xvfb-run -a bun test packages/three-lighting/prepare.test.js -t 'preparing a sky'
+
       - name: Check the production WebGPU crate and its examples
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
