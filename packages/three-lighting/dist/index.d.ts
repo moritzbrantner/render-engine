@@ -446,6 +446,10 @@ export interface WaterParameters {
     causticScale?: number;
     /** Reads the vertex colour: r the local current as a factor of `flow`, g the foam allowed. */
     vertexInputs?: boolean;
+    /** Radiance (cd/m²) a body thick enough to absorb all light gives off by itself, less where thinner. */
+    glow?: Readonly<Vec3>;
+    /** Reads the vertex colour's b as the liquid's thickness behind the surface (m), never taking it for thicker. */
+    vertexThickness?: boolean;
     doubleSided?: boolean;
 }
 /** The water effects (render-engine `WaterEffects`, #229) in the shader's bit order. */
@@ -750,6 +754,10 @@ export declare function waterEffectBits(effects: readonly WaterEffect[]): number
  * `caustics` (0 to 1) of the sun on the visible bed, `causticScale` metres a cell, moving light
  * around without adding any; `vertexInputs` reads the vertex colour's r as the local current's
  * factor of `flow` (a flow map) and g as the foam allowed.
+ *
+ * `glow` (cd/m²) and `vertexThickness` are for the closed surface of a moving body of liquid
+ * (render-engine `fluid::LiquidSurface`): the vertex colour's b holds its thickness in metres, so
+ * a jet with the scene metres behind it stays clear.
  *
  * `Lighting` draws it after the opaque draws and the sky, whose resolved depth and colour it
  * reads, and before the blended ones; it casts no shadow and writes no depth. The mesh needs
