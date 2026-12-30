@@ -211,8 +211,9 @@ struct Material {
     card_fade: vec2<f32>,
     // A water material's parameters (`water.wgsl`; zero for others): xyz absorption (1/m), w
     // ripple strength; rgb scattering albedo, w ripple drift (m/s); xy current (m/s), z ripple
-    // scale (m), w 1 when the current follows TEXCOORD_0; x fallback depth (m), y refraction, z 1
-    // when the vertex colour holds the local current and foam (#229), w foam width (m); x wave
+    // scale (m), w 1 when the current follows TEXCOORD_0; x fallback depth (m), y refraction, z bits:
+    // 1 when the vertex colour holds the local current and foam (#229), 2 when it holds the
+    // liquid's thickness, w foam width (m); x wave
     // slope, y longest wavelength (m), zw wave direction (zero: downstream); x foam, y foam depth
     // (m), z caustics, w caustic cell (m).
     water_absorption: vec4<f32>,

@@ -1711,6 +1711,19 @@ pub struct WaterMaterial {
     /// flow map (two crossfaded phases) instead of a uniform translation; off, `r` and `g` are
     /// ignored.
     pub vertex_inputs: bool,
+    /// Radiance in cd/m² (linear RGB, exposed like the rest) that the water body gives off by
+    /// itself where it is thick enough to absorb all light, less in proportion where it is
+    /// thinner: glowing acid, lava, magic. Zero for water.
+    pub glow: Vec3,
+    /// Reads the mesh's vertex colour blue as the liquid's thickness behind the surface, in
+    /// metres along its normal, and never takes the liquid for thicker: a jet or a drop in the
+    /// air, with the scene metres behind it, stays clear, and the sky shows through it. Alpha 0
+    /// marks a film that lies on what is behind it, which is not drawn where that is centimetres
+    /// further away (past the edge of a step); alpha 1 is liquid in the air. For the
+    /// closed surfaces of moving liquid ([`crate::fluid::LiquidSurface`]) rather than a water
+    /// level over a bed; such a surface mirrors nothing in a plane of its own
+    /// ([`WaterReflections`]).
+    pub vertex_thickness: bool,
     /// Draws the underside too, its normal flipped.
     pub double_sided: bool,
 }
@@ -1881,6 +1894,28 @@ impl Default for WaterEffects {
     }
 }
 
+impl WaterMaterial {
+    /// Moving liquid for a [`LiquidSurface`](crate::fluid::LiquidSurface): water that splashes,
+    /// runs and stands centimetres deep. For another liquid set `absorption` (blood, acid and
+    /// slime take away most light within centimetres: 50 to 200 per metre), `scattering` (its
+    /// own colour) and `glow`; a thick one has weaker ripples.
+    pub fn liquid() -> Self {
+        Self {
+            ripple_scale: 0.22,
+            ripple_strength: 0.06,
+            ripple_drift: 0.05,
+            perceptual_roughness: 0.05,
+            refraction: 0.35,
+            foam: 0.8,
+            foam_depth: 0.5,
+            foam_width: 1.0,
+            vertex_inputs: true,
+            vertex_thickness: true,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for WaterMaterial {
     /// Clear, calm fresh water.
     fn default() -> Self {
@@ -1904,6 +1939,8 @@ impl Default for WaterMaterial {
             caustics: 0.0,
             caustic_scale: 0.35,
             vertex_inputs: false,
+            glow: Vec3::ZERO,
+            vertex_thickness: false,
             double_sided: false,
         }
     }

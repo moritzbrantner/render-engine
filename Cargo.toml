@@ -87,5 +87,8 @@ naga = { version = "=30.0.2", features = ["wgsl-in", "glsl-out"] }
 # and scatter (worldgen#137, feature `synthetic`). Generation stays in worldgen (D7); followed by
 # branch.
 worldgen-core = { git = "https://github.com/moritzbrantner/worldgen", branch = "main", features = ["synthetic"] }
+# `examples/fluids.rs` only: the liquid and steam it draws are physics-engine's `fluid`, followed by
+# branch. The engine itself takes plain positions and radii (`fluid::Blob`, `fluid::Puff`).
+physics-engine = { git = "https://github.com/moritzbrantner/physics-engine", branch = "main" }
 # Observe allocations on the calling thread in the frame work contracts.
 allocation-counter = "=0.8.1"

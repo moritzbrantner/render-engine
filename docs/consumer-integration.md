@@ -2903,6 +2903,9 @@ let stream = world.add_water_material(&WaterMaterial {
 quality.apply_water(&mut viewport);
 ```
 
+- Liquid that moves (sprays, puddles, runs down walls) and steam: `render_engine::fluid`'s
+  `LiquidSurface` and `Steam` take a simulation's droplets and parcels each frame, with
+  `WaterMaterial::liquid()` (`vertex_thickness`, `glow`). [Details](fluids.md).
 - Underwater (#230): `Viewport::set_water_volume(Some(WaterVolume::new(min, max, &lake)))` each
   frame the camera is in or next to a body of water, from the consumer's own geography (the
   engine infers none and owns no swimming or breath): a box whose top `max.y` is the lake's flat

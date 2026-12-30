@@ -358,6 +358,8 @@ pub(crate) fn water(w: &WaterMaterial) -> J {
         "caustics" => w.caustics,
         "causticScale" => w.caustic_scale,
         "vertexInputs" => w.vertex_inputs,
+        "glow" => w.glow,
+        "vertexThickness" => w.vertex_thickness,
         "doubleSided" => w.double_sided,
     }
 }
