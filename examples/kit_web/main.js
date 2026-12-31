@@ -103,15 +103,21 @@ function boxMips(rgba, width, height) {
   return levels;
 }
 
-/** The kit's flipbook effects by key (kit_showcase's `load_effects`). */
+/**
+ * The kit's flipbook effects by name (kit_showcase's `load_effects`): single files, each atlas
+ * `<effect>.png` beside the descriptor (`combat-effects`), or a bundle whose `manifest.json` says
+ * where each atlas is (Zoo's `zoo-effects`).
+ */
 async function loadEffects(kit) {
   const root = `/target/kits/${kit}`;
-  const json = async (path) => (await fetch(`${root}/${path}`)).json();
-  const [manifest, descriptor] = await Promise.all([json('manifest.json'), json(`${kit}.descriptor.json`)]);
+  const [bundle, descriptor] = await Promise.all([fetch(`${root}/manifest.json`), fetch(`${root}/${kit}.descriptor.json`)]);
+  if (!descriptor.ok) throw new Error(`no ${root}/${kit}.descriptor.json`);
+  const manifest = bundle.ok ? await bundle.json() : null;
   const effects = {};
-  for (const e of descriptor.effects) {
-    const asset = manifest.assets.find((a) => a.key === e.key);
-    const png = await decodePng(new Uint8Array(await (await fetch(`${root}/${asset.path}`)).arrayBuffer()));
+  for (const e of (await descriptor.json()).effects) {
+    const name = e.key.replace(/\.flipbook$/, '');
+    const path = manifest ? manifest.assets.find((a) => a.key === e.key).path : `${name}.png`;
+    const png = await decodePng(new Uint8Array(await (await fetch(`${root}/${path}`)).arrayBuffer()));
     // Straight-alpha sRGB atlases, linear filtering, clamped (cells never wrap).
     const texture = textureFromData({
       width: png.width,
@@ -120,7 +126,7 @@ async function loadEffects(kit) {
       levels: boxMips(png.rgba, png.width, png.height),
       sampler: { addressModeU: 'clampToEdge', addressModeV: 'clampToEdge', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' },
     });
-    effects[e.key.replace(/\.flipbook$/, '')] = {
+    effects[name] = {
       texture,
       grid: [e.atlas.columns, e.atlas.rows],
       frames: e.atlas.frameCount,

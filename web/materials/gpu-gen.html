@@ -19,7 +19,10 @@
   };
   try {
     await init();
-    const descriptor = await (await fetch(`${KIT}procedural-materials.descriptor.json`)).text();
+    // The kit's descriptor is an attachment of its bundle.
+    const manifest = await (await fetch(`${KIT}manifest.json`)).json();
+    const attached = manifest.assets.flatMap((a) => a.attachments ?? []).find((a) => a.name === 'procedural-materials-descriptor');
+    const descriptor = await (await fetch(KIT + attached.path)).text();
     const reference = new Map();
     for (const [key, size] of JSON.parse(gen_cases())) {
       for (const map of ['baseColor', 'normal', 'orm']) {

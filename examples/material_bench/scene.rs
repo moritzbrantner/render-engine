@@ -165,6 +165,15 @@ pub fn files(manifest: &Json, variant: &str) -> Vec<String> {
     out
 }
 
+/// The kit's descriptor, an attachment of its bundle: its `generator`, `materials` and `variants`.
+pub fn descriptor(read: &dyn Fn(&str) -> Vec<u8>) -> Json {
+    Kit::open(FromFn(|path: &str| Some(read(path))))
+        .unwrap_or_else(|e| panic!("{e}"))
+        .descriptor()
+        .expect("the kit's descriptor")
+        .clone()
+}
+
 /// The six swatches of `variant`, in [`MATERIALS`] order.
 pub fn swatches(read: &dyn Fn(&str) -> Vec<u8>, variant: &str) -> Vec<Swatch> {
     let kit = Kit::open(FromFn(|path: &str| Some(read(path)))).unwrap_or_else(|e| panic!("{e}"));

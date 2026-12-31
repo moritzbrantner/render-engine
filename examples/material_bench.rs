@@ -469,8 +469,7 @@ fn gpu_generation(
     frames: u32,
 ) -> Json {
     let device = &gpu.device;
-    let descriptor: Json = serde_json::from_slice(&read("procedural-materials.descriptor.json"))
-        .expect("the kit's descriptor");
+    let descriptor = scene::descriptor(read);
     let wait = || {
         device
             .poll(wgpu::PollType::wait_indefinitely())

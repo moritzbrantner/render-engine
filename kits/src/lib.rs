@@ -1,7 +1,7 @@
 //! asset-tooling's kits for render-engine (#347): one reader for every consumer, so a kit
 //! convention is ported once.
 //!
-//! A kit is a rolling release of asset-tooling (`docs/kit-standard.md` there): `manifest.json`
+//! A kit is a bundle built with asset-tooling (`docs/kit-standard.md` there): `manifest.json`
 //! lists every entry (`key`) in its variants (`default`, `lod1`, …, `lod2.baked`), each a glTF
 //! scene with external buffers and KTX2 (Basis Universal) or PNG textures under `resources/`,
 //! and one entry carries the kit's descriptor as an attachment. This crate reads them into

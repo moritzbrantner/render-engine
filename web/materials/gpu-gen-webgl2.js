@@ -86,7 +86,10 @@ async function run() {
   if (!gl.getExtension('EXT_color_buffer_float')) throw new Error('EXT_color_buffer_float is missing: no f32 height target');
   const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
   const debug = gl.getExtension('WEBGL_debug_renderer_info');
-  const descriptor = await text(`${KIT}procedural-materials.descriptor.json`);
+  // The kit's descriptor is an attachment of its bundle.
+  const manifest = JSON.parse(await text(`${KIT}manifest.json`));
+  const attached = manifest.assets.flatMap((a) => a.attachments ?? []).find((a) => a.name === 'procedural-materials-descriptor');
+  const descriptor = await text(KIT + attached.path);
   const names = JSON.parse(await text(`${GLSL}glsl.json`));
   const source = Object.fromEntries(
     await Promise.all(['vs_full', 'fs_generate', 'fs_normal', 'fs_evaluate'].map(async (e) => [e, await text(`${GLSL}${e}.glsl`)])),

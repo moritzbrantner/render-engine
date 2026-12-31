@@ -578,7 +578,7 @@ WGPU_BACKEND=vulkan VG_ADAPTER=Arc python3 scripts/bench-geometry-loading.py /mn
 ```
 
 **Inputs.** The arch uses the same processed inputs as the RTX and browser runs. The buttress uses the
-current `crag-kit` release (`6c35ac10…`, now pinned in `scripts/fetch-kits.sh`): it rebuilds the
+current `crag-kit` release (`6c35ac10…`, then pinned in `scripts/fetch-kits.sh`): it rebuilds the
 evaluated hierarchy byte for byte (176 clusters, `b7e933cd…`), so its RTX baseline is
 `native-buttress-final.json.gz` and, for the real placements, `greyhaven-outcrop-buttress-1.json.gz`.
 The Greyhaven scene is the recorded one.

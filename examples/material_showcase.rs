@@ -141,10 +141,23 @@ fn meshes(tile: f32) -> [MeshData; 2] {
     ]
 }
 
+/// The kit the shots were made with, as its pin names it (`scripts/fetch-kits.sh` puts that build
+/// into `target/kits`): the release, its numbered build and the tar's SHA-256.
+fn pinned_kit() -> Json {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/kits/procedural-materials.pin.json");
+    let pin: Json = serde_json::from_slice(&std::fs::read(&path).expect("the kit's pin"))
+        .expect("the kit's pin is JSON");
+    let build = pin["tarUrl"]
+        .as_str()
+        .and_then(|url| url.rsplit('/').nth(1))
+        .expect("the pin's tarUrl");
+    json!({"release": pin["release"], "build": build, "tar_sha256": pin["tarSha256"]})
+}
+
 /// The kit's `metresPerTile` per material, in [`kit::MATERIALS`] order.
 fn tiles(read: &dyn Fn(&str) -> Vec<u8>) -> Vec<f32> {
-    let d: Json = serde_json::from_slice(&read("procedural-materials.descriptor.json"))
-        .expect("the kit's descriptor");
+    let d = kit::descriptor(read);
     kit::MATERIALS
         .iter()
         .map(|key| {
@@ -516,10 +529,9 @@ fn main() {
             }));
         }
     }
-    let sha = std::fs::read_to_string(kit_dir.join(".sha256")).unwrap_or_default();
     let report = json!({
         "schema": "render-engine-material-showcase-v1",
-        "kit": {"release": "procedural-materials", "tar_sha256": sha.trim()},
+        "kit": pinned_kit(),
         "materials": kit::MATERIALS,
         "adapter": format!("{} ({:?})", gpu.adapter.name, gpu.adapter.backend),
         "oracle_scenarios": ["procedural_materials", "procedural_materials_low_sun"],
