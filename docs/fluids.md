@@ -4,9 +4,10 @@
 soft lit particles. It simulates nothing. The input is plain positions, radii and depths in metres
 (`Blob`, `Puff`), made for physics-engine's
 [`fluid`](https://github.com/moritzbrantner/physics-engine/blob/main/docs/fluids.md); the adapter is a
-few lines in the game (`examples/fluids.rs`).
+few lines in the game (`examples/fluids.rs`). Its puddles are discs: scatter lying blobs over them, 10 to
+15 cm apart, wherever the ground is under the disc.
 
-![A jet of acid, its splash, runs and puddles, water on steps, steam](fluids/sheet.jpg)
+![A jet of acid, its runs and puddles, water on steps, steam](fluids/sheet.jpg)
 
 ```rust,ignore
 let acid = world.add_water_material(&WaterMaterial {

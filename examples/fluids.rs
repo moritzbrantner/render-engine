@@ -1,6 +1,6 @@
 //! Liquid and steam from physics-engine's `fluid`, drawn by [`render_engine::fluid`]: a hose of
-//! acid against a wall above a ramp, water poured down steps into a basin, and water boiling off
-//! a hot plate. The simulation runs here as a consumer runs it, beside a physics world.
+//! acid against a wall above a ramp, water poured down steps into a basin, and steam off a
+//! hot plate. The simulation runs here as a consumer runs it, beside a physics world.
 //!
 //!   cargo run --release --locked --example fluids              # target/fluids/<shot>.png
 //!   cargo run --release --locked --example fluids -- --film    # also 10 s at 20 frames a second
@@ -20,14 +20,16 @@ use render_engine::{
     scene::*,
     world::*,
 };
-use std::{path::Path, time::Instant};
+use std::{f32::consts::PI, path::Path, time::Instant};
 
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
 const DT: f32 = 1.0 / 60.0;
 
-const ACID: u8 = 0;
-const WATER: u8 = 1;
+/// Cubic metres in a droplet.
+const DROPLET: f32 = 0.000_125;
+/// Metres between the patches a puddle is drawn as.
+const GRAIN: f32 = 0.11;
 
 struct Slab {
     half: Vec3,
@@ -115,8 +117,11 @@ fn g(p: V) -> Vec3 {
 
 struct Simulation {
     world: physics::World,
-    liquid: sim::Liquid,
+    /// Acid and water: apart, each drawn in its own material.
+    liquids: [sim::Liquid; 2],
     steam: sim::Gas,
+    /// Taken so far, for the plate's steam.
+    steps: u32,
     /// Milliseconds the last step of each took.
     cost: [f64; 2],
 }
@@ -129,38 +134,34 @@ impl Simulation {
             body.orientation = physics::Quaternion(s.turn.x, s.turn.y, s.turn.z, s.turn.w);
             world.add_body(body).unwrap();
         }
-        let acid = sim::Substance {
-            viscosity: 6.0,
-            friction: 2.0,
-            cohesion: 2.0,
-            boils_at: None,
-            ..sim::Substance::default()
+        let liquid = |friction| {
+            let config = sim::LiquidConfig {
+                friction,
+                ..sim::LiquidConfig::default()
+            };
+            sim::Liquid::new(&world, config).unwrap()
         };
-        let liquid = sim::Liquid::new(
-            &world,
-            sim::LiquidConfig::default(),
-            &[acid, sim::Substance::default()],
-        )
-        .unwrap();
+        let liquids = [liquid(6.0), liquid(4.0)];
         let steam = sim::Gas::new(&world, sim::GasConfig::default()).unwrap();
         Self {
             world,
-            liquid,
+            liquids,
             steam,
+            steps: 0,
             cost: [0.0; 2],
         }
     }
 
     fn step(&mut self, time: f32) {
-        let pour = |liquid: &mut sim::Liquid, from: Vec3, velocity: Vec3, rate, substance| {
+        let [acid, water] = &mut self.liquids;
+        let pour = |liquid: &mut sim::Liquid, from: Vec3, velocity: Vec3, rate| {
             let nozzle = sim::Nozzle {
                 position: v(from),
                 velocity: v(velocity),
-                radius: 0.03,
-                spread: 0.03,
+                radius: 0.02,
+                spread: 0.02,
                 rate,
-                substance,
-                temperature: None,
+                volume: DROPLET,
                 tag: 0,
             };
             liquid.pour(&nozzle, f64::from(DT)).unwrap();
@@ -170,55 +171,83 @@ impl Simulation {
             let sweep = 0.9 * (1.4 * time).sin();
             let from = Vec3::new(-1.2, 1.1, 2.6);
             let to = Vec3::new(-3.0 + sweep, 2.0, -1.5);
-            let way = (to - from).normalize() * 8.5;
-            pour(&mut self.liquid, from, way, 170.0, ACID);
+            pour(acid, from, (to - from).normalize() * 8.5, 170.0);
         }
         if time < 6.0 {
-            let from = Vec3::new(0.6, 1.9, -1.9);
-            pour(
-                &mut self.liquid,
-                from,
-                Vec3::new(0.0, 0.0, 1.0),
-                110.0,
-                WATER,
-            );
+            pour(water, Vec3::new(0.6, 1.9, -1.9), Vec3::Z, 110.0);
         }
-        let from = Vec3::new(3.6, 1.6, -0.2);
-        pour(
-            &mut self.liquid,
-            from,
-            Vec3::new(0.0, -1.0, 0.0),
-            4.0,
-            WATER,
-        );
-        self.liquid.heat(v(Vec3::new(3.6, 0.48, -0.2)), 0.55, 900.0);
+        // What drips on the hot plate goes up in steam.
+        pour(water, Vec3::new(3.6, 1.6, -0.2), Vec3::NEG_Y, 4.0);
         let start = Instant::now();
-        self.liquid.step(&self.world, f64::from(DT)).unwrap();
+        for liquid in [&mut *acid, &mut *water] {
+            liquid.step(&self.world, f64::from(DT)).unwrap();
+        }
         let liquid = start.elapsed();
-        self.steam.add_vapour(self.liquid.vapour()).unwrap();
+        self.steps += 1;
+        if self.steps.is_multiple_of(4) {
+            let turn = self.steps as f32;
+            let at = Vec3::new(3.6 + 0.3 * turn.cos(), 0.55, -0.2 + 0.3 * turn.sin());
+            self.steam
+                .add(sim::ParcelDesc {
+                    position: v(at),
+                    velocity: V(0.0, 0.6, 0.0),
+                    radius: 0.12,
+                    temperature: 373.0,
+                    load: 0.005,
+                    tag: 0,
+                })
+                .unwrap();
+        }
         self.steam.step(&self.world, f64::from(DT)).unwrap();
         self.cost = [liquid, start.elapsed() - liquid].map(|t| t.as_secs_f64() * 1e3);
     }
 
-    fn blobs(&self, substance: u8) -> Vec<Blob> {
-        let droplets = self.liquid.droplets().iter();
-        droplets
-            .filter(|d| d.substance == substance)
-            .map(|d| {
-                let velocity = g(d.velocity);
-                Blob {
-                    position: g(d.position),
-                    radius: self.liquid.radius() * d.amount.cbrt(),
-                    velocity,
-                    lying: d.support.map(|s| Lying {
-                        point: g(s.point),
-                        normal: g(s.normal),
-                        depth: d.depth,
-                    }),
-                    foam: ((velocity.length() - 2.0) / 6.0).clamp(0.0, 0.5),
-                }
+    /// Droplets as they are, puddles as patches of film in a sunflower's spiral out to the rim,
+    /// where the yard is under them.
+    fn blobs(&self, liquid: usize) -> Vec<Blob> {
+        let ball = |volume: f32| (volume * 0.75 / PI).cbrt();
+        let liquid = &self.liquids[liquid];
+        let mut blobs: Vec<_> = (liquid.droplets().iter())
+            .map(|d| Blob {
+                position: g(d.position),
+                radius: ball(d.volume),
+                velocity: g(d.velocity),
+                lying: None,
+                foam: ((g(d.velocity).length() - 2.0) / 6.0).clamp(0.0, 0.5),
             })
-            .collect()
+            .collect();
+        for p in liquid.puddles() {
+            let normal = g(p.normal);
+            let (x, y) = normal.any_orthonormal_pair();
+            for k in 0..64u16 {
+                let turn = 2.399_963 * f32::from(k) + p.id as f32;
+                let out = GRAIN * (f32::from(k) / PI).sqrt();
+                if k > 0 && out > p.radius - 0.4 * GRAIN {
+                    break;
+                }
+                let at = g(p.point) + (x * turn.cos() + y * turn.sin()) * out;
+                let ray = physics::RayCast::new(v(at + normal * 0.04), v(normal * -0.08));
+                let ground = (self.world)
+                    .cast_ray_first(ray, physics::QueryFilter::default())
+                    .unwrap();
+                let Some(ground) = ground.filter(|hit| !hit.starts_overlapping) else {
+                    continue;
+                };
+                let depth = p.depth.min(0.03);
+                blobs.push(Blob {
+                    position: g(ground.point),
+                    radius: ball(GRAIN * GRAIN * depth),
+                    velocity: Vec3::ZERO,
+                    lying: Some(Lying {
+                        point: g(ground.point),
+                        normal: g(ground.normal),
+                        depth,
+                    }),
+                    foam: 0.0,
+                });
+            }
+        }
+        blobs
     }
 
     fn puffs(&self) -> Vec<Puff> {
@@ -375,7 +404,7 @@ fn main() {
     for frame in 1..=steps {
         simulation.step(seconds(frame));
         let step = simulation.cost;
-        let blobs = [simulation.blobs(ACID), simulation.blobs(WATER)];
+        let blobs = [simulation.blobs(0), simulation.blobs(1)];
         let start = Instant::now();
         for (surface, blobs) in surfaces.iter_mut().zip(&blobs) {
             surface.update(&mut world, blobs);
@@ -387,11 +416,13 @@ fn main() {
         }
         if frame % 60 == 0 {
             let work = surfaces.each_ref().map(LiquidSurface::work);
+            let count =
+                |of: fn(&sim::Liquid) -> usize| simulation.liquids.iter().map(of).sum::<usize>();
             println!(
-                "{:4.1} s: {} droplets, {} moving, {} parcels; liquid {:.2} ms, steam {:.2} ms, surface {mesh:.2} ms, {work:?}",
+                "{:4.1} s: {} droplets, {} puddles, {} parcels; liquid {:.2} ms, steam {:.2} ms, surface {mesh:.2} ms, {work:?}",
                 seconds(frame),
-                simulation.liquid.droplets().len(),
-                simulation.liquid.moving(),
+                count(|liquid| liquid.droplets().len()),
+                count(|liquid| liquid.puddles().len()),
                 simulation.steam.parcels().len(),
                 step[0],
                 step[1],
