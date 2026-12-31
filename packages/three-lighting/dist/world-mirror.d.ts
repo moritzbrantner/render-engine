@@ -1,6 +1,7 @@
 import { BufferGeometry, Group, InstancedMesh } from 'three';
 import type { Camera, CubeTexture, Material, PerspectiveCamera, Texture, WebGLRenderer } from 'three';
 import { GrassField, type GrassInteractor, type GrassSpeciesParams, type GrassViewParams, type Lighting, type Sampler, type TextureData, type ScatterSpeciesParams, type WaterParameters } from './index.js';
+import { type EmitterDescription } from './particles.js';
 /** `[offset, count]` into the changes' data, in elements of the attribute's type. */
 type Span = [number, number];
 type Sphere4 = [number, number, number, number];
@@ -115,6 +116,25 @@ export type MirrorCommand = {
 } | {
     op: 'grassInteractors';
     interactors: GrassInteractor[];
+}
+/** Its texture as `{ $texture: id }`. */
+ | {
+    op: 'emitter';
+    id: number;
+    emitter: MirrorEmitter;
+} | {
+    op: 'emitterTransform';
+    id: number;
+    transform: number[];
+} | {
+    op: 'burst';
+    id: number;
+    count: number;
+    transform: number[];
+} | {
+    op: 'stepParticles';
+    dt: number;
+    cosmeticScale: number;
 } | {
     op: 'environment';
     diffuse: MirrorCubemap | null;
@@ -124,8 +144,16 @@ export type MirrorCommand = {
     scene: MirrorScene;
     view: MirrorView | null;
 } | {
-    op: 'dropBatch' | 'dropMesh' | 'dropTexture' | 'dropMaterial' | 'dropGrassTile';
+    op: 'dropBatch' | 'dropMesh' | 'dropTexture' | 'dropMaterial' | 'dropGrassTile' | 'dropEmitter';
     id: number;
+};
+/** render-engine's `Emitter`, its texture by the world's id. */
+export type MirrorEmitter = Omit<EmitterDescription, 'texture'> & {
+    texture: (Omit<NonNullable<EmitterDescription['texture']>, 'texture'> & {
+        texture: {
+            $texture: number;
+        };
+    }) | null;
 };
 /** A scatter species as it crosses: each level's parts as `[mesh, material]` ids. */
 export type MirrorScatterSpecies = ScatterSpeciesParams<{
