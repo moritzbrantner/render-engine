@@ -215,13 +215,14 @@ struct Material {
     // 1 when the vertex colour holds the local current and foam (#229), 2 when it holds the
     // liquid's thickness, w foam width (m); x wave
     // slope, y longest wavelength (m), zw wave direction (zero: downstream); x foam, y foam depth
-    // (m), z caustics, w caustic cell (m).
+    // (m), z caustics, w caustic cell (m); a film's bubbles, their size (m), marbling and sheen.
     water_absorption: vec4<f32>,
     water_scattering: vec4<f32>,
     water_flow: vec4<f32>,
     water_params: vec4<f32>,
     water_waves: vec4<f32>,
     water_effects: vec4<f32>,
+    water_liquid: vec4<f32>,
     // x the wear in [0, 1] when `MATERIAL_WEAR` is set (#215).
     wear: vec4<f32>,
     // `MATERIAL_SAMPLING` (#263, `world.rs` `sampling_uniform`): x the `SAMPLING_*` bits, y the

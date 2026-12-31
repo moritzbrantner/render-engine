@@ -587,6 +587,8 @@ struct MaterialUniform {
     water_waves: Vec4,
     /// x foam, y foam depth (m), z caustics, w caustic cell (m).
     water_effects: Vec4,
+    /// x bubbles, y bubble size (m), z marbling, w sheen.
+    water_liquid: Vec4,
     /// x the [`Wear`](crate::material::Wear) amount in [0, 1] (zero without a mask).
     wear: Vec4,
     /// The [`Sampling`](crate::material::Sampling) (#263; zero when plain): x the mode bits, y
@@ -2943,6 +2945,16 @@ impl World {
                     w.caustic_scale.clamp(0.05, 4.0),
                 )
             }),
+            water_liquid: water
+                .filter(|w| w.vertex_thickness)
+                .map_or(Vec4::ZERO, |w| {
+                    Vec4::new(
+                        w.bubbles.clamp(0.0, 1.0),
+                        w.bubble_size.clamp(0.005, 1.0),
+                        w.marbling.clamp(0.0, 1.0),
+                        w.sheen.clamp(0.0, 1.0),
+                    )
+                }),
             // A NaN amount is no wear.
             wear: Vec4::new(
                 m.wear

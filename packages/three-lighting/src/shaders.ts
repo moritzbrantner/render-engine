@@ -1879,6 +1879,8 @@ uniform vec4 waterParams;
 uniform vec4 waterWaves;
 uniform vec4 waterEffects;
 uniform vec3 waterGlow;
+// A film's bubbles, their size (m), marbling and sheen.
+uniform vec4 waterLiquid;
 
 #define WATER_F0 0.02
 #define WATER_FILM_GAP 0.05
@@ -2046,6 +2048,92 @@ float waterCausticLines(vec2 c, float t, float footprint) {
     return mix(WATER_CAUSTIC_MEAN, line, sharp);
 }
 
+// ---- thick liquids: a film's bubbles, marbling and sheen (water.wgsl's liquid_*)
+vec4 liquidHash(ivec3 cell) {
+    uvec3 c = uvec3(cell);
+    uint n = (c.x * 1597334677u) ^ (c.y * 3812015801u) ^ (c.z * 2798796415u);
+    n = (n ^ (n >> 16u)) * 2246822519u;
+    n = n ^ (n >> 13u);
+    uint m = n * 3266489917u;
+    m = m ^ (m >> 16u);
+    return vec4(float(n & 65535u), float(n >> 16u), float(m & 65535u), float(m >> 16u)) / 65535.0;
+}
+
+float liquidNoise(vec3 q) {
+    ivec3 i = ivec3(floor(q));
+    vec3 f = q - floor(q);
+    vec3 u = f * f * (3.0 - 2.0 * f);
+    float value = 0.0;
+    for (int k = 0; k < 8; k++) {
+        ivec3 corner = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        vec3 w = mix(1.0 - u, u, vec3(corner));
+        value += w.x * w.y * w.z * liquidHash(i + corner).x;
+    }
+    return value;
+}
+
+float liquidSwirl(vec3 at, float t, float scale) {
+    vec3 q = at / scale;
+    float slow = 0.05 * t;
+    vec3 fold = vec3(
+        liquidNoise(0.8 * q + vec3(slow, 3.1, 7.7)),
+        liquidNoise(0.8 * q + vec3(11.3, slow, 5.9)),
+        liquidNoise(0.8 * q + vec3(19.7, 2.3, -slow)));
+    return liquidNoise(q + 3.0 * fold);
+}
+
+float liquidMarble(vec3 at, float t, float blur) {
+    float scale = waterFlow.z;
+    float vein = 1.0 - abs(2.0 * liquidSwirl(at, t, scale) - 1.0);
+    float sharp = 1.0 - smoothstep(0.3, 1.0, blur / scale);
+    return mix(1.0, 0.3 + 1.5 * smoothstep(0.45, 1.0, vein), waterLiquid.z * sharp);
+}
+
+// The bubble at a point: its dome (xyz) in dome, its rim (x) and skin (y) returned.
+vec2 liquidBubble(vec3 at, vec3 normal, float t, float size, float share, out vec3 dome) {
+    dome = vec3(0.0);
+    vec2 shell = vec2(0.0);
+    vec3 q = at / size;
+    ivec3 base = ivec3(floor(q - 0.5));
+    float nearest = 1.0;
+    for (int k = 0; k < 8; k++) {
+        ivec3 cell = base + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        vec4 own = liquidHash(cell);
+        float life = t * (0.35 + 0.45 * own.x) + 8.0 * own.y;
+        vec4 now = liquidHash(cell + ivec3(57, 113, 29) * int(floor(life)));
+        if (now.w > share) {
+            continue;
+        }
+        float phase = fract(life);
+        vec3 middle = vec3(cell) + 0.5 + 0.45 * (now.xyz - 0.5);
+        float radius = max(0.5 * (0.4 + 0.6 * own.z) * sqrt(min(phase / 0.8, 1.0)), 1e-3);
+        vec3 off = q - middle;
+        float d = length(off) / radius;
+        if (d >= nearest) {
+            continue;
+        }
+        nearest = d;
+        float whole = 1.0 - smoothstep(0.8, 0.84, phase);
+        float left = 1.0 - smoothstep(0.84, 1.0, phase);
+        vec3 along = off - normal * dot(off, normal);
+        dome = along / radius * d * d * mix(0.4 * left, 1.0, whole) * (1.0 - smoothstep(0.94, 1.0, d));
+        shell = vec2(
+            smoothstep(0.66, 0.92, d) * (1.0 - smoothstep(0.92, 1.0, d)) * left,
+            (1.0 - smoothstep(0.7, 0.95, d)) * whole);
+    }
+    return shell;
+}
+
+vec3 liquidSheen(vec3 at, float t, float NdotV) {
+    float scale = 1.4 * waterFlow.z;
+    float thick = liquidSwirl(at, 1.6 * t, scale);
+    float patches = smoothstep(0.38, 0.75, liquidNoise(at / (2.2 * scale) + vec3(5.3, 0.03 * t, 1.9)));
+    float way = (0.2 + 2.6 * thick) * (0.55 + 0.45 * NdotV);
+    vec3 bands = 0.5 - 0.5 * cos(6.283185307 * way / vec3(0.65, 0.53, 0.44));
+    vec3 hue = bands - min(bands.r, min(bands.g, bands.b));
+    return patches * exp(-0.35 * way) * hue * (0.35 + 0.65 * (1.0 - NdotV));
+}
+
 // three's depth as view distance (soft particles' formula); the sky (cleared to 1) is infinitely far.
 float waterViewDistance(float depth) {
     return sceneDepthToDistance.y / (depth * 2.0 - 1.0 + sceneDepthToDistance.x);
@@ -2124,6 +2212,29 @@ void main() {
         roughening += waves.z * calm;
     }
     vec3 N = normalize(worldNormal - (ripples.x * gradU + ripples.y * gradV));
+    // What a film of thick liquid does by itself (water.wgsl).
+    bool film = bounded && vColor.a < 0.5 && waterEffect(WATER_FOAM);
+    float blur = max(length(dpdx), length(dpdy));
+    vec2 shell = vec2(0.0);
+    float marble = 1.0;
+    if (film && waterLiquid.x > 0.0) {
+        float size = waterLiquid.y;
+        float share = waterLiquid.x * mix(0.35, 1.0, abs(worldNormal.y));
+        vec3 dome;
+        vec3 smallDome;
+        shell = liquidBubble(vWorld, worldNormal, time, size, share, dome);
+        vec2 small = liquidBubble(vWorld + 7.3, worldNormal, time, 0.42 * size, share, smallDome);
+        if (small.x + small.y > shell.x + shell.y) {
+            shell = small;
+            dome = smallDome;
+        }
+        float sharp = 1.0 - smoothstep(0.1, 0.4, blur / size);
+        N = normalize(N + 0.9 * sharp * dome);
+        shell *= sharp;
+    }
+    if (film && waterLiquid.z > 0.0) {
+        marble = liquidMarble(vWorld, time, blur);
+    }
     float NdotV = max(dot(N, V), 1e-4);
 
     float path;
@@ -2175,8 +2286,14 @@ void main() {
     }
 
     MaterialSample m;
-    m.baseColor = vec4(mix(waterScattering.rgb * (1.0 - transmittance), vec3(WATER_FOAM_ALBEDO), foam), 1.0);
-    m.emissive = waterGlow * (1.0 - transmittance) * (1.0 - foam);
+    vec3 body = waterScattering.rgb * (1.0 - transmittance) * marble;
+    body += 0.8 * shell.x * (waterScattering.rgb + 0.12);
+    if (film && waterLiquid.w > 0.0) {
+        body += 0.9 * waterLiquid.w * liquidSheen(vWorld, time, NdotV);
+    }
+    m.baseColor = vec4(mix(body, vec3(WATER_FOAM_ALBEDO), foam), 1.0);
+    m.emissive = waterGlow * (1.0 - transmittance) * (1.0 - foam)
+        * marble * (1.0 + 0.8 * shell.y + 1.8 * shell.x);
     m.metallic = 0.0;
     m.perceptualRoughness = mix(min(perceptualRoughness + roughening * 1.5, 1.0), WATER_FOAM_ROUGHNESS, foam);
     m.diffuseOcclusion = 1.0;
@@ -2184,7 +2301,7 @@ void main() {
     vec3 surface = litRadiance(worldNormal, N, m);
 
     float fresnel = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - NdotV, 5.0);
-    vec3 through = (1.0 - fresnel) * (1.0 - foam) * transmittance * (hasBed ? 1.0 : 0.0);
+    vec3 through = (1.0 - fresnel) * (1.0 - foam) * (1.0 - 0.6 * shell.x) * transmittance * (hasBed ? 1.0 : 0.0);
     if (fogOn()) {
         vec3 fogAlone = applyFog(vec3(0.0), vWorld);
         fragColor = vec4(applyFog(surface, vWorld) + through * (bed - fogAlone), 1.0);

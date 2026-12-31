@@ -265,6 +265,29 @@ impl Simulation {
     }
 }
 
+/// Oil lying before the basin.
+fn spilled() -> Vec<Blob> {
+    let depth = 0.02;
+    (0..90u16)
+        .map(|k| {
+            let turn = 2.399_963 * f32::from(k);
+            let out = GRAIN * (f32::from(k) / PI).sqrt();
+            let point = Vec3::new(0.6 + 1.5 * out * turn.cos(), 0.0, 2.9 + out * turn.sin());
+            Blob {
+                position: point,
+                radius: (GRAIN * GRAIN * depth * 0.75 / PI).cbrt(),
+                velocity: Vec3::ZERO,
+                lying: Some(Lying {
+                    point,
+                    normal: Vec3::Y,
+                    depth,
+                }),
+                foam: 0.0,
+            }
+        })
+        .collect()
+}
+
 struct Shot {
     name: &'static str,
     eye: [f32; 3],
@@ -272,7 +295,13 @@ struct Shot {
     time: f32,
 }
 
-const SHOTS: [Shot; 8] = [
+const SHOTS: [Shot; 9] = [
+    Shot {
+        name: "oil",
+        eye: [0.6, 1.3, 4.6],
+        target: [0.6, 0.0, 2.9],
+        time: 0.5,
+    },
     Shot {
         name: "yard",
         eye: [0.6, 3.4, 7.2],
@@ -387,6 +416,15 @@ fn main() {
         scattering: Vec3::new(0.2, 0.5, 0.02),
         glow: Vec3::new(260.0, 900.0, 20.0),
         ripple_strength: 0.14,
+        bubbles: 0.55,
+        marbling: 0.8,
+        ..WaterMaterial::liquid()
+    });
+    let oil = world.add_water_material(&WaterMaterial {
+        absorption: Vec3::new(120.0, 190.0, 320.0),
+        scattering: Vec3::new(0.02, 0.011, 0.003),
+        ripple_strength: 0.0,
+        sheen: 0.45,
         ..WaterMaterial::liquid()
     });
     let water = world.add_water_material(&WaterMaterial::liquid());
@@ -394,6 +432,7 @@ fn main() {
         LiquidSurface::new(acid, LiquidSurfaceConfig::default()),
         LiquidSurface::new(water, LiquidSurfaceConfig::default()),
     ];
+    LiquidSurface::new(oil, LiquidSurfaceConfig::default()).update(&mut world, &spilled());
     let mut steam = Steam::new(&mut world, 2048, Vec3::splat(0.92));
     let mut simulation = Simulation::new(&yard);
     let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
