@@ -1467,33 +1467,28 @@ struct MaterialSample {
 // computed at (`ssao::MAIN_PASS_DEPTH_TOLERANCE`).
 const AO_DEPTH_TOLERANCE: f32 = 0.1;
 
-// The rings searched around a fragment the previous frame did not see, each twice as far out (1 to
-// 128 pixels), and the pixels of each.
-const AO_FILL_RINGS: u32 = 8u;
-const AO_FILL_DIRECTIONS: array<vec2<i32>, 8> = array(
-    vec2(1i, 0i), vec2(1i, 1i), vec2(0i, 1i), vec2(-1i, 1i),
-    vec2(-1i, 0i), vec2(-1i, -1i), vec2(0i, -1i), vec2(1i, -1i),
-);
+// The pixels searched around a fragment the previous frame did not see, on a spiral 1 to 128 pixels
+// out. Few: a surface that stays hidden behind what is drawn after it searches all of them too.
+const AO_FILL_TAPS: u32 = 8u;
+// From one to the next: the golden angle on and twice as far out (a complex factor).
+const AO_FILL_STEP: vec2<f32> = vec2(-1.4747, 1.3512);
 
-// The occlusion of the nearest pixels around `pixel` at the fragment's `depth`: the mean of the
-// first ring that holds any, or -1. What something moving uncovers is mostly more of the surface
-// beside it; without occlusion for a frame it shines out in that thing's shape.
+// The occlusion of the nearest of those pixels around `pixel` at the fragment's `depth`, or -1.
+// What something moving uncovers is mostly more of the surface beside it; without occlusion for a
+// frame it shines out in that thing's shape.
 fn occlusion_beside(pixel: vec2<i32>, size: vec2<i32>, depth: f32) -> f32 {
-    var directions = AO_FILL_DIRECTIONS;
-    for (var ring = 0u; ring < AO_FILL_RINGS; ring++) {
-        var sum = vec2(0.0);
-        for (var i = 0u; i < 8u; i++) {
-            let beside = pixel + directions[i] * (1i << ring);
-            if (any(beside < vec2(0i)) || any(beside >= size)) {
-                continue;
-            }
-            let texel = textureLoad(ambient_occlusion_texture, beside, 0i);
-            if (abs(texel.g - depth) <= AO_DEPTH_TOLERANCE * depth) {
-                sum += vec2(texel.r, 1.0);
-            }
+    var offset = vec2(1.0, 0.0);
+    for (var i = 0u; i < AO_FILL_TAPS; i++) {
+        let beside = pixel + vec2<i32>(round(offset));
+        offset = vec2(
+            offset.x * AO_FILL_STEP.x - offset.y * AO_FILL_STEP.y,
+            offset.x * AO_FILL_STEP.y + offset.y * AO_FILL_STEP.x);
+        if (any(beside < vec2(0i)) || any(beside >= size)) {
+            continue;
         }
-        if (sum.y > 0.0) {
-            return sum.x / sum.y;
+        let texel = textureLoad(ambient_occlusion_texture, beside, 0i);
+        if (abs(texel.g - depth) <= AO_DEPTH_TOLERANCE * depth) {
+            return texel.r;
         }
     }
     return -1.0;
