@@ -2129,9 +2129,9 @@ vec3 liquidSheen(vec3 at, float t, float NdotV) {
     float thick = liquidSwirl(at, 1.6 * t, scale);
     float patches = smoothstep(0.38, 0.75, liquidNoise(at / (2.2 * scale) + vec3(5.3, 0.03 * t, 1.9)));
     float way = (0.2 + 2.6 * thick) * (0.55 + 0.45 * NdotV);
-    float pure = 0.75 * exp(-0.7 * way);
-    vec3 bands = 0.5 - pure * 0.5 * cos(6.283185307 * way / vec3(0.65, 0.53, 0.44)) - 0.25 * pure;
-    return patches * bands * (0.35 + 0.65 * (1.0 - NdotV));
+    vec3 bands = 0.5 - 0.5 * cos(6.283185307 * way / vec3(0.65, 0.53, 0.44));
+    vec3 hue = bands - min(bands.r, min(bands.g, bands.b));
+    return patches * exp(-0.35 * way) * hue * (0.35 + 0.65 * (1.0 - NdotV));
 }
 
 // three's depth as view distance (soft particles' formula); the sky (cleared to 1) is infinitely far.
@@ -2289,7 +2289,7 @@ void main() {
     vec3 body = waterScattering.rgb * (1.0 - transmittance) * marble;
     body += 0.8 * shell.x * (waterScattering.rgb + 0.12);
     if (film && waterLiquid.w > 0.0) {
-        body += 0.5 * waterLiquid.w * liquidSheen(vWorld, time, NdotV);
+        body += 0.9 * waterLiquid.w * liquidSheen(vWorld, time, NdotV);
     }
     m.baseColor = vec4(mix(body, vec3(WATER_FOAM_ALBEDO), foam), 1.0);
     m.emissive = waterGlow * (1.0 - transmittance) * (1.0 - foam)

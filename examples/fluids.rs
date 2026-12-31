@@ -424,7 +424,7 @@ fn main() {
         absorption: Vec3::new(120.0, 190.0, 320.0),
         scattering: Vec3::new(0.02, 0.011, 0.003),
         ripple_strength: 0.0,
-        sheen: 0.8,
+        sheen: 0.45,
         ..WaterMaterial::liquid()
     });
     let water = world.add_water_material(&WaterMaterial::liquid());

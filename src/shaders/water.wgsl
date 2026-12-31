@@ -341,11 +341,11 @@ fn liquid_sheen(at: vec3<f32>, time: f32, NdotV: f32) -> vec3<f32> {
     let patches = smoothstep(0.38, 0.75, liquid_noise(at / (2.2 * scale) + vec3(5.3, 0.03 * time, 1.9)));
     // In micrometres there and back, over the wavelength of each colour.
     let way = (0.2 + 2.6 * thick) * (0.55 + 0.45 * NdotV);
-    // Thicker, more orders overlap and the colours pale.
-    let pure = 0.75 * exp(-0.7 * way);
-    let bands = 0.5 - pure * 0.5 * cos(6.283185307 * way / vec3(0.65, 0.53, 0.44)) - 0.25 * pure;
-    // Brighter at a glance, as any reflection.
-    return patches * bands * (0.35 + 0.65 * (1.0 - NdotV));
+    let bands = 0.5 - 0.5 * cos(6.283185307 * way / vec3(0.65, 0.53, 0.44));
+    // The hue alone: what all colours share would turn black oil to milk. Thicker, more orders
+    // overlap and the hue is lost. Brighter at a glance, as any reflection.
+    let hue = bands - min(bands.r, min(bands.g, bands.b));
+    return patches * exp(-0.35 * way) * hue * (0.35 + 0.65 * (1.0 - NdotV));
 }
 
 // The view distance to the nearest opaque surface behind the water's fragment at `pixel` (its
@@ -540,7 +540,7 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
     var body = material.water_scattering.rgb * (1.0 - transmittance) * marble;
     body += 0.8 * rim * (material.water_scattering.rgb + 0.12);
     if (film && material.water_liquid.w > 0.0) {
-        body += 0.5 * material.water_liquid.w * liquid_sheen(in.world, time, NdotV);
+        body += 0.9 * material.water_liquid.w * liquid_sheen(in.world, time, NdotV);
     }
     m.base_color = vec4(mix(body, vec3(WATER_FOAM_ALBEDO), foam), 1.0);
     m.emissive = material.emissive.rgb * (1.0 - transmittance) * (1.0 - foam)
