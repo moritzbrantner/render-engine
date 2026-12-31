@@ -1724,6 +1724,18 @@ pub struct WaterMaterial {
     /// level over a bed; such a surface mirrors nothing in a plane of its own
     /// ([`WaterReflections`]).
     pub vertex_thickness: bool,
+    /// How much of a film of liquid ([`Self::vertex_thickness`]) seethes: the share (0 off, at
+    /// most 1) of its surface where bubbles rise, swell and burst. With [`Self::marbling`] and
+    /// [`Self::sheen`] switched by [`WaterEffects::foam`]; liquid in the air has none of the three.
+    pub bubbles: f32,
+    /// How wide the largest bubbles are, in metres (0.005 to 1).
+    pub bubble_size: f32,
+    /// How unevenly a film shows its own colour and [`Self::glow`] (0 even, at most 1): slow bright
+    /// veins between darker, deeper cells, [`Self::ripple_scale`] wide.
+    pub marbling: f32,
+    /// How strongly a film shows the colours of a thin skin of oil (0 none, at most 1): bands of
+    /// interference that wander over it in patches.
+    pub sheen: f32,
     /// Draws the underside too, its normal flipped.
     pub double_sided: bool,
 }
@@ -1941,6 +1953,10 @@ impl Default for WaterMaterial {
             vertex_inputs: false,
             glow: Vec3::ZERO,
             vertex_thickness: false,
+            bubbles: 0.0,
+            bubble_size: 0.08,
+            marbling: 0.0,
+            sheen: 0.0,
             double_sided: false,
         }
     }

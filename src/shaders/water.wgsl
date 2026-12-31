@@ -237,6 +237,117 @@ fn water_caustic_lines(c: vec2<f32>, time: f32, footprint: f32) -> f32 {
     return mix(WATER_CAUSTIC_MEAN, line, sharp);
 }
 
+// ---------------------------------------------------------------- thick liquids
+//
+// What `WaterMaterial::{bubbles, marbling, sheen}` draw on a film (`fluid::LiquidSurface`), each off
+// at zero, all with the frame's foam bit. They live in world space, not the flow plane, so they
+// lie on a wall as they do on a floor; liquid in the air, which would rush through them, has none.
+
+// Four numbers from 0 to 1 per lattice cell (integer hash, the same bits in GLSL ES 3.0).
+fn liquid_hash(cell: vec3<i32>) -> vec4<f32> {
+    let c = bitcast<vec3<u32>>(cell);
+    var n = (c.x * 1597334677u) ^ (c.y * 3812015801u) ^ (c.z * 2798796415u);
+    n = (n ^ (n >> 16u)) * 2246822519u;
+    n = n ^ (n >> 13u);
+    var m = n * 3266489917u;
+    m = m ^ (m >> 16u);
+    return vec4(f32(n & 65535u), f32(n >> 16u), f32(m & 65535u), f32(m >> 16u)) / 65535.0;
+}
+
+// Smooth noise in space, 0 to 1.
+fn liquid_noise(q: vec3<f32>) -> f32 {
+    let i = vec3<i32>(floor(q));
+    let f = q - floor(q);
+    let u = f * f * (3.0 - 2.0 * f);
+    var value = 0.0;
+    for (var k = 0; k < 8; k++) {
+        let corner = vec3(k & 1, (k >> 1u) & 1, (k >> 2u) & 1);
+        let w = mix(1.0 - u, u, vec3<f32>(corner));
+        value += w.x * w.y * w.z * liquid_hash(i + corner).x;
+    }
+    return value;
+}
+
+// Noise folded by noise: the slow swirls of something thick being stirred, 0 to 1.
+fn liquid_swirl(at: vec3<f32>, time: f32, scale: f32) -> f32 {
+    let q = at / scale;
+    let slow = 0.05 * time;
+    let fold = vec3(
+        liquid_noise(0.8 * q + vec3(slow, 3.1, 7.7)),
+        liquid_noise(0.8 * q + vec3(11.3, slow, 5.9)),
+        liquid_noise(0.8 * q + vec3(19.7, 2.3, -slow)),
+    );
+    return liquid_noise(q + 3.0 * fold);
+}
+
+// How much of the body's own colour shows at `at`, about 1 on average: bright veins between
+// darker, deeper cells, `material.water_liquid.z` of the way.
+fn liquid_marble(at: vec3<f32>, time: f32, blur: f32) -> f32 {
+    let scale = material.water_flow.z;
+    let vein = 1.0 - abs(2.0 * liquid_swirl(at, time, scale) - 1.0);
+    let sharp = 1.0 - smoothstep(0.3, 1.0, blur / scale);
+    return mix(1.0, 0.3 + 1.5 * smoothstep(0.45, 1.0, vein), material.water_liquid.z * sharp);
+}
+
+struct LiquidBubble {
+    // Out of the bubble's middle along the surface, 0 at the middle and past the rim.
+    dome: vec3<f32>,
+    // 0 to 1: its thick rim, and its thin skin within.
+    rim: f32,
+    skin: f32,
+}
+
+// The bubble at `at`, of those up to `size` metres wide that sit in a `share` of the cells of
+// a lattice as wide: balls that swell where the surface cuts them, burst and rise anew elsewhere.
+fn liquid_bubble(at: vec3<f32>, normal: vec3<f32>, time: f32, size: f32, share: f32) -> LiquidBubble {
+    var out: LiquidBubble;
+    let q = at / size;
+    let base = vec3<i32>(floor(q - 0.5));
+    var nearest = 1.0;
+    for (var k = 0; k < 8; k++) {
+        let cell = base + vec3(k & 1, (k >> 1u) & 1, (k >> 2u) & 1);
+        let own = liquid_hash(cell);
+        let life = time * (0.35 + 0.45 * own.x) + 8.0 * own.y;
+        let now = liquid_hash(cell + vec3(57, 113, 29) * i32(floor(life)));
+        if (now.w > share) {
+            continue;
+        }
+        let phase = fract(life);
+        let middle = vec3<f32>(cell) + 0.5 + 0.45 * (now.xyz - 0.5);
+        let radius = 0.5 * (0.4 + 0.6 * own.z) * sqrt(min(phase / 0.8, 1.0));
+        let off = q - middle;
+        let d = length(off) / max(radius, 1e-3);
+        if (d >= nearest) {
+            continue;
+        }
+        nearest = d;
+        // Burst: its skin is gone at once, its rim sinks back.
+        let whole = 1.0 - smoothstep(0.8, 0.84, phase);
+        let left = 1.0 - smoothstep(0.84, 1.0, phase);
+        let along = off - normal * dot(off, normal);
+        out.dome = along / max(radius, 1e-3) * d * d * mix(0.4 * left, 1.0, whole)
+            * (1.0 - smoothstep(0.94, 1.0, d));
+        out.rim = smoothstep(0.66, 0.92, d) * (1.0 - smoothstep(0.92, 1.0, d)) * left;
+        out.skin = (1.0 - smoothstep(0.7, 0.95, d)) * whole;
+    }
+    return out;
+}
+
+// The colours of light that a skin of oil a few hundred nanometres thin throws back, in bands
+// that wander with its thickness and with the angle it is seen at.
+fn liquid_sheen(at: vec3<f32>, time: f32, NdotV: f32) -> vec3<f32> {
+    let scale = 1.4 * material.water_flow.z;
+    let thick = liquid_swirl(at, 1.6 * time, scale);
+    let patches = smoothstep(0.38, 0.75, liquid_noise(at / (2.2 * scale) + vec3(5.3, 0.03 * time, 1.9)));
+    // In micrometres there and back, over the wavelength of each colour.
+    let way = (0.2 + 2.6 * thick) * (0.55 + 0.45 * NdotV);
+    // Thicker, more orders overlap and the colours pale.
+    let pure = 0.75 * exp(-0.7 * way);
+    let bands = 0.5 - pure * 0.5 * cos(6.283185307 * way / vec3(0.65, 0.53, 0.44)) - 0.25 * pure;
+    // Brighter at a glance, as any reflection.
+    return patches * bands * (0.35 + 0.65 * (1.0 - NdotV));
+}
+
 // The view distance to the nearest opaque surface behind the water's fragment at `pixel` (its
 // samples behind `depth`, reverse Z), as a factor of the surface's own distance minus one;
 // negative when nothing was drawn there (the sky). Samples in front of the surface (an exposed
@@ -339,7 +450,30 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
         ripples = vec3(ripples.xy + waves.xy * calm, ripples.z);
         roughening += waves.z * calm;
     }
-    let N = normalize(world_normal - (ripples.x * grad_u + ripples.y * grad_v));
+    var N = normalize(world_normal - (ripples.x * grad_u + ripples.y * grad_v));
+    // What a film of thick liquid does by itself (`liquid_bubble`, `liquid_marble`, `liquid_sheen`).
+    let film = bounded && in.color.a < 0.5 && water_effect(WATER_FOAM);
+    let blur = max(length(dp_dx), length(dp_dy));
+    var rim = 0.0;
+    var skin = 0.0;
+    var marble = 1.0;
+    if (film && material.water_liquid.x > 0.0) {
+        let size = material.water_liquid.y;
+        // Fewer where it runs down a wall.
+        let share = material.water_liquid.x * mix(0.35, 1.0, abs(world_normal.y));
+        var bubble = liquid_bubble(in.world, world_normal, time, size, share);
+        let small = liquid_bubble(in.world + 7.3, world_normal, time, 0.42 * size, share);
+        if (small.rim + small.skin > bubble.rim + bubble.skin) {
+            bubble = small;
+        }
+        let sharp = 1.0 - smoothstep(0.1, 0.4, blur / size);
+        N = normalize(N + 0.9 * sharp * bubble.dome);
+        rim = sharp * bubble.rim;
+        skin = sharp * bubble.skin;
+    }
+    if (film && material.water_liquid.z > 0.0) {
+        marble = liquid_marble(in.world, time, blur);
+    }
     let NdotV = max(dot(N, V), 1e-4);
     if (from_below) {
         return vec4(water_from_below(in, N, world_normal, NdotV), 1.0);
@@ -403,8 +537,14 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
     // out, over the water body's diffuse scattering in proportion to the light it absorbed;
     // foam is a rough, white diffuse layer over the share it covers.
     var m: MaterialSample;
-    m.base_color = vec4(mix(material.water_scattering.rgb * (1.0 - transmittance), vec3(WATER_FOAM_ALBEDO), foam), 1.0);
-    m.emissive = material.emissive.rgb * (1.0 - transmittance) * (1.0 - foam);
+    var body = material.water_scattering.rgb * (1.0 - transmittance) * marble;
+    body += 0.8 * rim * (material.water_scattering.rgb + 0.12);
+    if (film && material.water_liquid.w > 0.0) {
+        body += 0.5 * material.water_liquid.w * liquid_sheen(in.world, time, NdotV);
+    }
+    m.base_color = vec4(mix(body, vec3(WATER_FOAM_ALBEDO), foam), 1.0);
+    m.emissive = material.emissive.rgb * (1.0 - transmittance) * (1.0 - foam)
+        * marble * (1.0 + 0.8 * skin + 1.8 * rim);
     m.metallic = 0.0;
     m.perceptual_roughness = mix(
         min(material.perceptual_roughness + roughening * 1.5, 1.0),
@@ -420,7 +560,7 @@ fn water_fs(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0
     // attenuated. It is already fogged to its own distance, so fog adds only over the share the
     // water covers.
     let fresnel = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - NdotV, 5.0);
-    let through = (1.0 - fresnel) * (1.0 - foam) * transmittance * f32(has_bed);
+    let through = (1.0 - fresnel) * (1.0 - foam) * (1.0 - 0.6 * rim) * transmittance * f32(has_bed);
     // Local reflections (#228): the mirrored scene, where it has something, in place of the
     // environment's reflection the surface took. It is already fogged over its whole path.
     var local: WaterLocalReflection;

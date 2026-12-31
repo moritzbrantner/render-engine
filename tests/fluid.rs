@@ -336,3 +336,70 @@ fn steam_hides_what_is_behind_it() {
     assert_eq!(draw(&mut world, &mut soot, &[]), bare);
     soot.remove(&mut world);
 }
+
+#[test]
+fn a_film_seethes_and_shimmers_by_itself_and_liquid_in_the_air_does_not() {
+    let gpu = Headless::new().expect("an adapter");
+    let mut world = World::new(gpu.renderer());
+    let film = world.add_mesh(&pane(40.0, Vec4::new(1.0, 0.0, 0.02, 0.0)));
+    let body = world.add_mesh(&pane(40.0, Vec4::new(1.0, 0.0, 0.02, 1.0)));
+    let wall = world.add_mesh(&pane(40.0, Vec4::ONE));
+    let grey = world.add_material(&unlit(Vec3::splat(0.3)));
+    let plain = still(Vec3::splat(60.0), Vec3::new(2000.0, 8000.0, 500.0));
+    let looks = [
+        WaterMaterial {
+            bubbles: 0.8,
+            bubble_size: 0.4,
+            ..plain
+        },
+        WaterMaterial {
+            marbling: 1.0,
+            ripple_scale: 0.5,
+            ..plain
+        },
+        WaterMaterial {
+            sheen: 1.0,
+            ripple_scale: 0.5,
+            ..plain
+        },
+    ];
+    let plain = world.add_water_material(&plain);
+    let mut viewport = Viewport::new(gpu.renderer(), WIDTH, HEIGHT);
+    let mut lit = scene(3.0, Vec3::ZERO);
+    lit.ambient.brightness = 5000.0;
+    let mut draw = |world: &World, mesh, material, time, effects| {
+        viewport.set_water_effects(effects);
+        let behind = Mat4::from_translation(Vec3::new(0.0, 0.0, -0.02));
+        let drawn = [
+            instance(wall, grey, behind),
+            instance(mesh, material, Mat4::IDENTITY),
+        ];
+        let view = Scene {
+            time,
+            ..lit.clone()
+        };
+        gpu.render(&mut viewport, world, &view, &drawn)
+            .unwrap()
+            .rgba
+    };
+    let differing = |a: &[u8], b: &[u8]| {
+        let pixels = a.chunks(4).zip(b.chunks(4));
+        pixels.filter(|(a, b)| a != b).count()
+    };
+    // Bubbles are few on something upright.
+    let some = (WIDTH * HEIGHT / 50) as usize;
+    let calm = draw(&world, film, plain, 0.0, WaterEffects::ALL);
+    let flying = draw(&world, body, plain, 0.0, WaterEffects::ALL);
+    for look in looks {
+        let look = world.add_water_material(&look);
+        let early = draw(&world, film, look, 0.0, WaterEffects::ALL);
+        let shows = differing(&calm, &early);
+        assert!(shows > some, "{shows} pixels show it");
+        let later = draw(&world, film, look, 4.0, WaterEffects::ALL);
+        assert!(differing(&early, &later) > some, "it moves");
+        let off = draw(&world, film, look, 0.0, WaterEffects::NONE);
+        assert_eq!(differing(&calm, &off), 0);
+        let air = draw(&world, body, look, 0.0, WaterEffects::ALL);
+        assert_eq!(differing(&flying, &air), 0);
+    }
+}

@@ -50,6 +50,17 @@ steam.update(&mut world, &mut encoder, &puffs);
   liquid in the air bends the view by its shape, like a lens.
 - `glow`: light the body gives off, `glow · (1 − transmittance)`.
 
+Three more bring a film to life, each off at zero and all switched with `WaterEffects::foam`:
+
+- `bubbles`, `bubble_size`: the share of the film where bubbles rise, swell into domes with a bright rim,
+  burst and rise anew elsewhere. They are balls in a lattice in space that the surface cuts, in two sizes, so
+  they lie on a wall as on a floor (fewer on a wall). Smaller than a few pixels they fade out.
+- `marbling`: slow bright veins of the liquid's own colour and glow between darker, deeper cells,
+  `ripple_scale` wide.
+- `sheen`: the interference colours of a thin skin of oil, in patches that wander.
+
+Liquid in the air has none of them: it would rush through patterns that stand in space.
+
 Such a surface asks for no plane of the [local reflections](water.md#local-reflections-228); it reflects
 the environment or sky.
 

@@ -360,6 +360,10 @@ pub(crate) fn water(w: &WaterMaterial) -> J {
         "vertexInputs" => w.vertex_inputs,
         "glow" => w.glow,
         "vertexThickness" => w.vertex_thickness,
+        "bubbles" => w.bubbles,
+        "bubbleSize" => w.bubble_size,
+        "marbling" => w.marbling,
+        "sheen" => w.sheen,
         "doubleSided" => w.double_sided,
     }
 }

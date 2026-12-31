@@ -104,6 +104,18 @@ const page = String.raw`<!doctype html>
     body.bare = over(null);
     body.film = over(new WaterMaterial(liquid), [1, 0, thick, 0]);
     body.glowing = over(new WaterMaterial({ ...liquid, glow: [0, 20000, 0] }), [1, 0, thick, 1]);
+    // A film that seethes, is marbled or shimmers, lying on its bed; none of it in the air.
+    const looks = { calm: {}, bubbles: { bubbles: 0.9, bubbleSize: 0.4 }, marbling: { marbling: 1, rippleScale: 0.5 }, sheen: { sheen: 1, rippleScale: 0.5 } };
+    lighting.ambient = { color: [1, 1, 1], brightness: 5000 };
+    body.looks = Object.fromEntries([['films', 0], ['flying', 1]].map(([kind, air]) => [
+      kind,
+      Object.entries(looks).map(([, look]) => {
+        const s = new THREE.Scene();
+        s.add(plane(new LitMaterial({ baseColor: bedColor, unlit: true }), -thick));
+        s.add(coloured(new WaterMaterial({ ...liquid, glow: [0, 8000, 0], ...look }), 0, [1, 0, thick, air]));
+        return [...frame(s)];
+      }).map((picture, _, all) => picture.filter((v, i) => v !== all[0][i]).length),
+    ]));
 
     // Lit, rippling and flowing: the water casts into no cascade, and moves with time.
     lighting.sun = { direction: [0.3, -1, 0.4], color: [1, 1, 1], illuminance: 20000, shadows: DEFAULT_SUN_SHADOWS };
@@ -208,6 +220,8 @@ test.skipIf(!browser)('water transmits the bed by Beer–Lambert and Fresnel, ca
   }
   expect(r.body.film).toEqual(r.body.bare);
   expect(r.body.glowing[1]).toBeGreaterThan(r.body.got[1] + 10);
+  for (const changed of r.body.looks.films.slice(1)) expect(changed).toBeGreaterThan(500);
+  expect(r.body.looks.flying).toEqual([0, 0, 0, 0]);
   // Each cascade draws the ground and the cube, never the water.
   expect(r.cascades.length).toBeGreaterThan(0);
   for (const objects of r.cascades) expect(objects).toBeLessThanOrEqual(2);
