@@ -1815,7 +1815,8 @@ batches arrive in stalls (worldgen: 6.0 s for about 55 programs). Given the rend
   and need no compile.
 - **Uploads.** Its textures, its geometry and instance buffers and its shadow proxies' geometry go
   up in the order the batches arrived, within `uploadBudget` bytes a frame
-  (`MIRROR_UPLOAD_BUDGET`, 16 MiB, by default; a resource larger than the budget goes up alone,
+  (`MIRROR_UPLOAD_BUDGET`, 16 MiB, by default; one held resource goes up every frame, larger than
+  the budget or beside edits that took it, so nothing waits for the world to stand still;
   `Infinity` sends everything at once). Textures through `renderer.initTexture`; buffers by drawing
   nothing (a stand-in sharing them, with an empty draw range, into a one-pixel target), since
   three.js uploads a buffer only for a draw. A new environment map goes up in the `prepare` that
