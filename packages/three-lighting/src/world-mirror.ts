@@ -195,7 +195,8 @@ export interface WorldMirrorOptions {
   renderer?: WebGLRenderer;
   /**
    * Bytes of geometry, instance buffers, instance edits and textures `prepare` uploads a frame
-   * (default {@link MIRROR_UPLOAD_BUDGET}); a resource or a batch's edits larger than the budget go
+   * (default {@link MIRROR_UPLOAD_BUDGET}); one held resource goes up every frame, however large
+   * and beside whatever edits, and a batch's edits larger than the budget go
    * up alone. `Infinity` uploads everything held and edited at once, still before the batches show.
    */
   uploadBudget?: number;
@@ -777,11 +778,15 @@ export class WorldMirror {
     }
 
     // Uploads, in the order the batches arrived, within the budget; then what is ready shows.
+    // The first goes up whatever the edits took: with something moving every frame, a resource
+    // larger than the budget (a ground's textures) would wait for ever.
     const buffers: { geometry: BufferGeometry; object: InstancedMesh }[] = [];
     let spent = work.uploadBytes;
+    let first = true;
     uploading: for (const b of this.#waiting) {
       for (const u of this.#uploads(b)) {
-        if (spent > 0 && spent + u.bytes > this.#uploadBudget) break uploading;
+        if (!first && spent + u.bytes > this.#uploadBudget) break uploading;
+        first = false;
         spent += u.bytes;
         if (u.texture) {
           renderer.initTexture(u.texture);

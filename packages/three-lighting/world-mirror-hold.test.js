@@ -545,6 +545,27 @@ const page = String.raw`<!doctype html>
       error: c.renderer.getContext().getError(),
     };
   };
+  // A world that arrives while one of its batches moves every frame, as a player who runs from the
+  // start: the frames until nothing is held, at a budget most resources are larger than.
+  window.moving = async (budget) => {
+    const c = context();
+    const mirror = new WorldMirror({ renderer: c.renderer, uploadBudget: budget });
+    c.view.add(mirror.root);
+    mirror.apply(fixtures.changes);
+    const uploads = [];
+    let moved = 0;
+    for (let frame = 0; frame < 400; frame++) {
+      const before = mirror.batch(22).instanceMatrix.version;
+      mirror.apply(instanceEdits([{ id: 22, rows: [0], shift: frame * 0.001 }]));
+      const work = mirror.prepare(c.lighting, c.camera, H);
+      uploads.push(work.uploadBytes);
+      if (mirror.batch(22).instanceMatrix.version > before) moved++;
+      c.lighting.render(c.renderer, c.view, c.camera, c.target);
+      if (work.pending === 0) return { frames: frame + 1, pending: 0, moved, uploads };
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return { frames: 400, pending: mirror.pending, moved, uploads };
+  };
   window.ready = true;
 </script>`;
 
@@ -776,4 +797,19 @@ test.skipIf(!browser)('a kind compiles with its other fade: batches that fade wh
   expect(r.flipFrames.map((f) => f.renderPrograms)).toEqual(r.flipFrames.map(() => 0));
   expect(r.shown).toBe(16);
   expect(r.vsAtOnce).toBe(0);
+}, 180_000);
+
+// A player who runs from the start edits its rows every frame: what is larger than the budget goes
+// up all the same, or the ground's textures wait until everything stands still.
+test.skipIf(!browser)('resources larger than the budget go up while instances move every frame', async () => {
+  const tab = await browser.newPage();
+  await tab.goto(`http://127.0.0.1:${server.port}/`);
+  await tab.waitForFunction(() => window.ready || null, null, { timeout: 60_000 });
+  const budget = 2 * 1024;
+  const r = await tab.evaluate((budget) => window.moving(budget), budget);
+  console.log(JSON.stringify({ ...r, uploads: Math.max(...r.uploads) }));
+  expect(r.pending).toBe(0);
+  expect(r.moved).toBeGreaterThan(5);
+  // One larger resource a frame at most: the fixture's largest beside the edits.
+  expect(Math.max(...r.uploads)).toBeLessThan(BUDGET + budget);
 }, 180_000);
