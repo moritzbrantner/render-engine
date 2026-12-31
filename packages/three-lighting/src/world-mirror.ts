@@ -42,6 +42,7 @@ import {
   InstancedBufferAttribute,
   InstancedMesh,
   Matrix4,
+  Mesh,
   RGBA_BPTC_Format,
   RGBAFormat,
   Scene,
@@ -50,7 +51,7 @@ import {
   UnsignedByteType,
   Vector3,
 } from 'three';
-import type { Camera, CubeTexture, Material, Mesh, Object3D, PerspectiveCamera, Texture, WebGLRenderer } from 'three';
+import type { Camera, CubeTexture, Material, Object3D, PerspectiveCamera, Texture, WebGLRenderer } from 'three';
 import {
   GrassField,
   LitMaterial,
@@ -71,6 +72,7 @@ import {
   type WaterParameters,
 } from './index.js';
 import type { TrampleStamp } from './grass-trample.js';
+import { ParticleEmitter, type EmitterDescription } from './particles.js';
 import { JointPalette, SkinnedInstances } from './skinning.js';
 import { BufferUploads, UPLOAD_EMPTY, UPLOAD_HIDDEN, UPLOAD_SPHERE, type UploadEntry } from './upload.js';
 
@@ -151,9 +153,19 @@ export type MirrorCommand =
       split: 'mainDiagonal' | 'antiDiagonal';
     }
   | { op: 'grassInteractors'; interactors: GrassInteractor[] }
+  /** Its texture as `{ $texture: id }`. */
+  | { op: 'emitter'; id: number; emitter: MirrorEmitter }
+  | { op: 'emitterTransform'; id: number; transform: number[] }
+  | { op: 'burst'; id: number; count: number; transform: number[] }
+  | { op: 'stepParticles'; dt: number; cosmeticScale: number }
   | { op: 'environment'; diffuse: MirrorCubemap | null; specular: MirrorCubemap | null }
   | { op: 'frame'; scene: MirrorScene; view: MirrorView | null }
-  | { op: 'dropBatch' | 'dropMesh' | 'dropTexture' | 'dropMaterial' | 'dropGrassTile'; id: number };
+  | { op: 'dropBatch' | 'dropMesh' | 'dropTexture' | 'dropMaterial' | 'dropGrassTile' | 'dropEmitter'; id: number };
+
+/** render-engine's `Emitter`, its texture by the world's id. */
+export type MirrorEmitter = Omit<EmitterDescription, 'texture'> & {
+  texture: (Omit<NonNullable<EmitterDescription['texture']>, 'texture'> & { texture: { $texture: number } }) | null;
+};
 
 /** A scatter species as it crosses: each level's parts as `[mesh, material]` ids. */
 export type MirrorScatterSpecies = ScatterSpeciesParams<{ distance: number; parts: [number, number][] }>;
@@ -450,11 +462,11 @@ function fadingGeometry(mesh: BufferGeometry): BufferGeometry {
  */
 const COMPILE_KINDS = 4;
 
-/** Programs of the grass field compiled in one call (#595), and whether the field shows once they link. */
-interface GrassWarm {
+/** Programs of the grass field (#595) or an emitter compiled in one call, and what follows once they link. */
+interface DrawWarm {
   meshes: Mesh[];
-  stamp: TrampleStamp | null;
-  shows: boolean;
+  stamp?: TrampleStamp | null;
+  linked?: () => void;
 }
 const COMPILE_SLICE_MS = 8;
 
@@ -529,6 +541,8 @@ export class WorldMirror {
   readonly #tiles = new Map<number, number>();
   #scatter: MirrorScatterSpecies[] | null = null;
   #scatterStale = false;
+  /** Every emitter; in `root` once its program has linked. */
+  readonly #emitters = new Map<number, ParticleEmitter>();
   // The frame (slice 4): the scene's environment maps, the last scene and view settings.
   #environment: { diffuse: CubeTexture; specular: CubeTexture } | null = null;
   #environmentBytes = 0;
@@ -553,10 +567,10 @@ export class WorldMirror {
   readonly #warming = new Set<MaterialEntry>();
   #warmsLinking = 0;
   /**
-   * The grass field's programs still to start compiling, a call's worth each (#595): the plain
-   * blades' first, whose link the field waits for before it shows (`#grassReady`).
+   * The grass field's and the emitters' programs still to start compiling, a call's worth each
+   * (#595): the plain blades' first, whose link the field waits for before it shows (`#grassReady`).
    */
-  readonly #grassWarming: GrassWarm[] = [];
+  readonly #drawWarming: DrawWarm[] = [];
   #grassReady = true;
   /** The objects compiles stage fading twins and warm-ups on (#575), kept from compile to compile. */
   readonly #twins: InstancedMesh[] = [];
@@ -585,7 +599,7 @@ export class WorldMirror {
    * `Renderer::pipelines_compiling` on WebGPU.
    */
   get pending(): number {
-    return this.#waiting.size + this.#edited.size + this.#warming.size + this.#grassWarming.length + this.#warmsLinking;
+    return this.#waiting.size + this.#edited.size + this.#warming.size + this.#drawWarming.length + this.#warmsLinking;
   }
 
   /**
@@ -604,7 +618,7 @@ export class WorldMirror {
     const perCall = renderer.extensions.has('KHR_parallel_shader_compile') ? COMPILE_KINDS : 1;
     let created = 0;
     for (let i = 0; i < materials.length; i += perCall) created += this.#compile(renderer, lighting, camera, [], materials.slice(i, i + perCall));
-    for (const grass of this.#grassWarming.splice(0)) created += this.#compile(renderer, lighting, camera, [], [], grass);
+    for (const extra of this.#drawWarming.splice(0)) created += this.#compile(renderer, lighting, camera, [], [], extra);
     await this.compiled();
     return created;
   }
@@ -656,7 +670,7 @@ export class WorldMirror {
     const work: MirrorPrepareWork = { shown: 0, programs: 0, uploadBytes: 0, uploads: 0, pending: 0, ms: 0 };
     const renderer = this.#renderer;
     this.#applyFrame(lighting, renderer, work);
-    if (renderer && (this.#waiting.size > 0 || this.#edited.size > 0 || this.#warming.size > 0 || this.#grassWarming.length > 0)) this.#settle(renderer, lighting, camera as PerspectiveCamera, work);
+    if (renderer && (this.#waiting.size > 0 || this.#edited.size > 0 || this.#warming.size > 0 || this.#drawWarming.length > 0)) this.#settle(renderer, lighting, camera as PerspectiveCamera, work);
     const field = this.#grass;
     if (field) {
       if (!this.#view) field.visible = true;
@@ -745,8 +759,8 @@ export class WorldMirror {
       work.programs += this.#compile(renderer, lighting, camera, [], materials);
       compiles++;
     }
-    while (this.#grassWarming.length > 0 && (compiles === 0 || performance.now() - begun < COMPILE_SLICE_MS)) {
-      work.programs += this.#compile(renderer, lighting, camera, [], [], this.#grassWarming.shift());
+    while (this.#drawWarming.length > 0 && (compiles === 0 || performance.now() - begun < COMPILE_SLICE_MS)) {
+      work.programs += this.#compile(renderer, lighting, camera, [], [], this.#drawWarming.shift());
       compiles++;
     }
   }
@@ -820,9 +834,9 @@ export class WorldMirror {
    * And `warm`'s materials (#575), each faded and not, on `WARM_GEOMETRY`, and the grass field's
    * programs `grass` names (#595). The programs it created.
    */
-  #compile(renderer: WebGLRenderer, lighting: Lighting, camera: PerspectiveCamera, kinds: Compiling[][], warm: MaterialEntry[] = [], grass: GrassWarm | null = null): number {
+  #compile(renderer: WebGLRenderer, lighting: Lighting, camera: PerspectiveCamera, kinds: Compiling[][], warm: MaterialEntry[] = [], extra: DrawWarm | null = null): number {
     const stage = new Scene();
-    if (grass) stage.add(...grass.meshes);
+    if (extra) stage.add(...extra.meshes);
     const staged = kinds.map(([{ b, key }]) => {
       const s = { b, drawn: b.object.material, parent: b.object.parent! };
       b.object.material = key[0];
@@ -869,13 +883,13 @@ export class WorldMirror {
       for (const material of m.water ? [m.base] : [m.base, this.#fading(m)]) stageTwin(material, WARM_GEOMETRY, { notShadowCaster: false, shadowGeometry: WARM_PROXIES });
     }
     // Warm-ups of materials whose like already warmed up: nothing to compile.
-    if (kinds.length === 0 && used === 0 && !grass) return 0;
+    if (kinds.length === 0 && used === 0 && !extra) return 0;
     const before = new Set(renderer.info.programs);
     // The first compile compiles the carriers' program too (#575), into the upload target, as
     // `#uploadBuffers` draws it: the first upload of an index links nothing. And the grass's
     // stamp, into a map of its own (#595).
     this.#bufferUploads.compileCarrier(renderer, camera);
-    grass?.stamp?.compile(renderer);
+    extra?.stamp?.compile(renderer);
     const own = renderer.info.programs!.filter((p) => !before.has(p));
     // At the size the frame renders at, so the lighting keeps its targets.
     const [width, height] = lighting.size;
@@ -902,7 +916,7 @@ export class WorldMirror {
       object.userData = {};
     }
     const members = kinds.flat();
-    const warming = warm.length > 0 || grass !== null;
+    const warming = warm.length > 0 || extra !== null;
     const compiled = () => {
       // The carriers' and the stamp's programs' first use (their link's log, uniforms and
       // attributes), as the lighting's linking gives its own (a task between frames), not in the
@@ -912,7 +926,8 @@ export class WorldMirror {
         program.getUniforms();
         program.getAttributes();
       }
-      if (grass?.shows) this.#grassReady = true;
+
+      extra?.linked?.();
       for (const kind of compiledKinds) this.#compiledKinds.add(kind);
       for (const { b, key } of members) {
         if (b.compiling !== null && !same(b.compiling, key)) continue;
@@ -1167,6 +1182,26 @@ export class WorldMirror {
           // Stamped every frame in `prepare` until the next list (#590).
           this.#field().setInteractors(c.interactors);
           break;
+        case 'emitter':
+          this.#emitter(c);
+          break;
+        case 'emitterTransform':
+          this.#emitters.get(c.id)!.setTransform(new Matrix4().fromArray(c.transform));
+          break;
+        case 'burst':
+          this.#emitters.get(c.id)!.burst(c.count, new Matrix4().fromArray(c.transform));
+          break;
+        case 'stepParticles':
+          for (const emitter of this.#emitters.values()) {
+            emitter.cosmeticScale = c.cosmeticScale;
+            emitter.step(c.dt);
+            // A hidden emitter asks for no depth (`depthFade`) and no draw.
+            emitter.visible = emitter.aliveCount > 0;
+          }
+          break;
+        case 'dropEmitter':
+          this.#dropEmitter(c.id);
+          break;
         case 'environment':
           work.uploadBytes += this.#setEnvironment(c);
           break;
@@ -1207,12 +1242,44 @@ export class WorldMirror {
     this.#grass?.removeFromParent();
     this.#grass?.dispose();
     this.#grass = null;
-    this.#grassWarming.length = 0;
+    this.#drawWarming.length = 0;
     this.#tiles.clear();
     this.#scatter = null;
+    for (const id of [...this.#emitters.keys()]) this.#dropEmitter(id);
     this.#environment?.diffuse.dispose();
     this.#environment?.specular.dispose();
     this.#environment = null;
+  }
+
+  // Particles.
+
+  /** Emitter `id`, new or with another description; a new one waits for its program (#558). */
+  #emitter(c: Extract<MirrorCommand, { op: 'emitter' }>): void {
+    const description = this.#resolve(c.emitter, []) as EmitterDescription;
+    const known = this.#emitters.get(c.id);
+    if (known) {
+      known.setEmitter(description);
+      return;
+    }
+    const emitter = new ParticleEmitter(description);
+    emitter.visible = false;
+    this.#emitters.set(c.id, emitter);
+    if (!this.#renderer) this.root.add(emitter);
+    // Compiled on a stand-in: the emitter itself is hidden until it has particles.
+    else {
+      const linked = () => {
+        if (this.#emitters.get(c.id) === emitter) this.root.add(emitter);
+      };
+      this.#drawWarming.push({ meshes: [new Mesh(emitter.geometry, emitter.material)], linked });
+    }
+  }
+
+  #dropEmitter(id: number): void {
+    const emitter = this.#emitters.get(id);
+    if (!emitter) return;
+    this.#emitters.delete(id);
+    emitter.removeFromParent();
+    emitter.dispose();
   }
 
   // Grass.
@@ -1226,8 +1293,8 @@ export class WorldMirror {
       const renderer = this.#renderer;
       if (renderer) {
         const { plain, trampled, stamp } = this.#grass.warmUps(renderer);
-        this.#grassWarming.push({ meshes: plain, stamp: null, shows: true });
-        if (trampled.length > 0) this.#grassWarming.push({ meshes: trampled, stamp, shows: false });
+        this.#drawWarming.push({ meshes: plain, linked: () => (this.#grassReady = true) });
+        if (trampled.length > 0) this.#drawWarming.push({ meshes: trampled, stamp });
         this.#grassReady = false;
       }
     }

@@ -1933,6 +1933,7 @@ uses it beside the world (an emitter's).
 | `set_grass_species`, `add_grass_tile`, `remove_grass_tile` (#551, slice 2) | One `GrassField` under `WorldMirror.root` (`mirror.grass`), made with the first grass command (`new WorldMirror({ grass: { workers, budgetMs } })` sets its options); the species as `GrassSpeciesParams`, each tile's heights and coverage crossing once. Tiles are checked as on a device; their handles stay in Rust. The field places its blades on the CPU, in workers (#304, #333), as three-lighting's own field does |
 | `set_grass_scatter` | `GrassField.setScatter` with each part's mirrored geometry and its material's `instanceFade` variant (every placement dithers, as the engine draws them through its masked pipelines); set again when one of its meshes or materials is replaced. Checked as on a device (full, unskinned meshes; neither blended nor water materials) |
 | `set_grass_interactors` (#590) | Crosses when the list changes; `prepare` stamps it into the field's trample map, which needs the mirror's `renderer` (`new WorldMirror({ renderer })`) |
+| `add_emitter`, `set_emitter`, `set_emitter_transform`, `burst`, `remove_emitter`, `mirror_step_particles` | One `ParticleEmitter` each under `WorldMirror.root`, simulated on the CPU by the step that crosses. With the mirror's `renderer` it shows once its program has linked, as a batch does; an emitter without live particles is hidden and costs no pass |
 | `Scene` (`World::mirror_frame`, or `mirror::scene_json`) | `prepare` (or `applyScene`): camera, exposure, tone mapping, shadow filter, clear colour, sun and cascades (`min_caster_texels`, `cascade_update_intervals`), moon, sky, point and spot lights, ambient light, fog, time |
 | `Scene::environment` (`World::mirror_frame`, slice 4) | Its two cube maps (`Rgb9e5Ufloat` or `Rgba16Float`) cross once, when the scene's `Arc`s change, as `CubeTexture`s (`cubemapFromImage`, `loadCubemap`'s builder); `prepare` sets them on `Lighting.environment` at the scene's intensity |
 | `ViewSettings` (`Viewport::set_view_settings`; `World::mirror_frame`, slice 4) | `prepare` (`applyView`): `wind` → `Lighting.wind`, `water_effects` → `waterEffects`, `height_fog` → `heightFog`, `cloud_shadows` → `cloudShadows`, `color_grading` → `colorGrading`, `deband_dither` → `debandDither`, `grass` → the grass field's `view` (`None` hides it). They cross when they change |
@@ -1944,8 +1945,8 @@ these there asks for it in an issue, and what the tier does not draw at all is i
 
 | World | On a mirrored world | Instead |
 | --- | --- | --- |
-| `add_emitter` and the calls on an emitter (`set_emitter`, `burst`, `set_particles`) | `add_emitter` panics | The page's own `ParticleEmitter` ([particles, web](#particles-web)), which draws the same emitters on the CPU; `mirror_texture_id` and `WorldMirror.texture(id)` give it the world's texture |
-| `step_particles` | Panics: it needs a command encoder | Step the page's emitters |
+| `step_particles`, `set_particles` | Panic: they need a command encoder | `mirror_step_particles(dt)`; for particles the game owns, the page's own `ParticleEmitter` ([particles, web](#particles-web)) |
+| `spawn_count` | Panics: the page's emitters count | `ParticleEmitter.spawnCount` |
 | `add_irradiance_volume`, `set_irradiance_volume`, `remove_irradiance_volume` (#669) | Kept, not drawn: the place keeps the environment's diffuse light | None |
 | `Scene::overlay` | Not drawn | CSS over the canvas |
 | `set_coarser_level` | Kept, not used: water reflections are WebGPU only | None |

@@ -41,10 +41,14 @@
 //! | `grassSpecies` | `species`: `GrassSpeciesParams` (`World::set_grass_species`) |
 //! | `grassScatter` | `species`: `ScatterSpeciesParams`, each level's `parts` as `[mesh, material]` ids (`World::set_grass_scatter`) |
 //! | `grassTile` | `id`, `origin` `[x, z]`, `size`, `samples`, `heights` (f32), `coverage`, `scatter` (u8 × 4, or `null`), `split` (`mainDiagonal`, `antiDiagonal`) |
+//! | `emitter` | `id`, `emitter`: `EmitterDescription` (`World::add_emitter`, its texture as `{"$texture": id}`); an existing id replaces its description (`World::set_emitter`) |
+//! | `emitterTransform` | `id`, `transform` (column-major) |
+//! | `burst` | `id`, `count`, `transform`: spawned by the next step |
+//! | `stepParticles` | `dt`, `cosmeticScale`: a step of every emitter (`World::mirror_step_particles`) |
 //! | `batch` | `id`, `kind` (`instanced`, `single`), `mesh`, `material`, `skinned`, `fade`, `mirrored` (its object mirrors in x and its rows are in that frame, so three.js turns the winding), `shadow` (`casts`, `cascades`, `proxies`: a mesh id per cascade or `null`) |
 //! | `rows` | `rows` (u32 × 22 per row: batch id, row, then as f32 the matrix, the tint and the fade; in a skinned batch the matrix's fourth value, 0 otherwise, is the first joint of the row's palette) |
 //! | `count` | `id`, `count`, `sphere` (the batch's, in its object's frame) and, of a skinned batch, `posed` (around its mesh and proxies in every pose it holds, in their own space) |
-//! | `dropBatch`, `dropMesh`, `dropTexture`, `dropMaterial`, `dropGrassTile` | `id` |
+//! | `dropBatch`, `dropMesh`, `dropTexture`, `dropMaterial`, `dropGrassTile`, `dropEmitter` | `id` |
 //! | `environment` | `diffuse`, `specular`: the scene's cube maps (`size`, `format` `rgb9e5ufloat` or `rgba16float`, `levels` as bytes, six faces each), or `null` for none; sent when the scene's maps (by `Arc`) are not those last sent |
 //! | `frame` | `scene` ([`scene_json`]'s fields), `view` (`wind`, `grass`, `waterEffects`, `heightFog`, `cloudShadows`, `colorGrading`, `debandDither`, as `Lighting` names them), or `null` when unchanged since the last frame |
 //!
@@ -52,6 +56,7 @@
 
 pub(crate) mod json;
 mod material;
+mod particles;
 mod scene;
 pub(crate) mod store;
 mod view;

@@ -7,6 +7,8 @@
 
 #[path = "work/evidence.rs"]
 mod evidence;
+#[path = "mirror/particles.rs"]
+mod particles;
 #[path = "mirror/scene.rs"]
 mod scene;
 
@@ -1027,8 +1029,7 @@ fn the_fixture_is_as_committed() {
     scene::edit(&mut fresh, &built);
     let at_once = fresh.mirror_frame(&scene, &scene::edited_view(), &[]);
     assert_eq!(world.mirror_batches(), fresh.mirror_batches());
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mirror");
-    let files = [
+    committed(&[
         ("changes.json", changes.commands.clone().into_bytes()),
         ("changes.bin", changes.data.contiguous().into_owned()),
         ("edits.json", edits.commands.into_bytes()),
@@ -1036,14 +1037,19 @@ fn the_fixture_is_as_committed() {
         ("edited.json", at_once.commands.into_bytes()),
         ("edited.bin", at_once.data.contiguous().into_owned()),
         ("scene.json", scene_json(&scene::scene()).into_bytes()),
-    ];
+    ]);
+}
+
+/// Compares `files` with the committed fixture's, or rewrites those (`MIRROR_FIXTURE=write`).
+fn committed(files: &[(&str, Vec<u8>)]) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mirror");
     if std::env::var("MIRROR_FIXTURE").as_deref() == Ok("write") {
         std::fs::create_dir_all(&dir).unwrap();
-        for (name, bytes) in &files {
+        for (name, bytes) in files {
             std::fs::write(dir.join(name), bytes).unwrap();
         }
     }
-    for (name, bytes) in &files {
+    for (name, bytes) in files {
         let committed = std::fs::read(dir.join(name))
             .unwrap_or_else(|e| panic!("{name}: {e} (MIRROR_FIXTURE=write)"));
         assert!(

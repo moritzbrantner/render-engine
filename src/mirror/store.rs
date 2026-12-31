@@ -24,6 +24,7 @@ use crate::{
     },
     material::{AlphaMode, StandardMaterial, TextureData, WaterMaterial},
     mesh::MeshData,
+    particles::Emitter,
     renderer::ViewSettings,
     scene::{Cubemap, MAX_CASCADES, Scene},
     world::{Instance, Key, MaterialId, MeshId, Slots, TextureId, joint_bounds},
@@ -153,6 +154,8 @@ pub(crate) struct Store {
     grass_tiles: Slots<u32>,
     /// The interactors last sent (#590).
     grass_interactors: Vec<GrassInteractor>,
+    /// Particle emitters' serials by the world's handles.
+    emitters: Slots<u32>,
     /// The scene's environment maps the page has (`mirror_frame`), by identity.
     environment: Option<(Arc<Cubemap>, Arc<Cubemap>)>,
     /// Whether any frame was sent, and the view settings it last sent.
@@ -556,6 +559,66 @@ impl Store {
             .collect();
         self.commands
             .push(obj! { "op" => "grassInteractors", "interactors" => J::Arr(list) });
+    }
+
+    // Particles: the page simulates them (`ParticleEmitter`), one step a `stepParticles`.
+
+    pub fn add_emitter(&mut self, emitter: &Emitter) -> Key {
+        let serial = self.serial();
+        self.emitter_command(serial, emitter);
+        self.emitters.insert(serial)
+    }
+
+    pub fn set_emitter(&mut self, key: Key, emitter: &Emitter) {
+        let serial = self.emitter_serial(key);
+        self.emitter_command(serial, emitter);
+    }
+
+    fn emitter_command(&mut self, serial: u32, emitter: &Emitter) {
+        let description = super::particles::emitter(emitter, &|t| self.texture_serial(t));
+        self.commands
+            .push(obj! { "op" => "emitter", "id" => serial, "emitter" => description });
+    }
+
+    fn emitter_serial(&self, key: Key) -> u32 {
+        *self.emitters.get(key).expect("emitter is removed")
+    }
+
+    pub fn set_emitter_transform(&mut self, key: Key, world_from_emitter: &Mat4) {
+        let command = obj! {
+            "op" => "emitterTransform",
+            "id" => self.emitter_serial(key),
+            "transform" => super::particles::matrix(world_from_emitter),
+        };
+        self.commands.push(command);
+    }
+
+    pub fn burst(&mut self, key: Key, count: u32, world_from_emitter: &Mat4) {
+        let command = obj! {
+            "op" => "burst",
+            "id" => self.emitter_serial(key),
+            "count" => count,
+            "transform" => super::particles::matrix(world_from_emitter),
+        };
+        self.commands.push(command);
+    }
+
+    /// A step of every emitter; nothing without one.
+    pub fn step_particles(&mut self, dt: f32, cosmetic_scale: f32) {
+        if self.emitters.iter().next().is_none() {
+            return;
+        }
+        self.commands.push(obj! {
+            "op" => "stepParticles", "dt" => dt, "cosmeticScale" => cosmetic_scale,
+        });
+    }
+
+    /// In the commands' order, so a step before it is still the emitter's; its texture goes later.
+    pub fn remove_emitter(&mut self, key: Key) {
+        if let Some(serial) = self.emitters.remove(key) {
+            self.commands
+                .push(obj! { "op" => "dropEmitter", "id" => serial });
+        }
     }
 
     // The frame (#551, slice 4): the scene's environment maps when they changed, then the scene
