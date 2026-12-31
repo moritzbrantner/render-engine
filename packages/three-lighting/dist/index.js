@@ -1069,6 +1069,10 @@ export const DEFAULT_WATER = Object.freeze({
     vertexInputs: false,
     glow: [0, 0, 0],
     vertexThickness: false,
+    bubbles: 0,
+    bubbleSize: 0.08,
+    marbling: 0,
+    sheen: 0,
     doubleSided: false,
 });
 const FLOW_SPACES = ['world', 'uv'];
@@ -1108,7 +1112,9 @@ export function waterEffectBits(effects) {
  *
  * `glow` (cd/m²) and `vertexThickness` are for the closed surface of a moving body of liquid
  * (render-engine `fluid::LiquidSurface`): the vertex colour's b holds its thickness in metres, so
- * a jet with the scene metres behind it stays clear.
+ * a jet with the scene metres behind it stays clear. A film of it seethes with `bubbles` up to
+ * `bubbleSize` metres wide, shows its colour in veins (`marbling`) and shimmers like oil (`sheen`),
+ * each off at zero and switched with `foam`.
  *
  * `Lighting` draws it after the opaque draws and the sky, whose resolved depth and colour it
  * reads, and before the blended ones; it casts no shadow and writes no depth. The mesh needs
@@ -1138,6 +1144,7 @@ export class WaterMaterial extends ShaderMaterial {
                 waterWaves: { value: new Vector4() },
                 waterEffects: { value: new Vector4() },
                 waterGlow: { value: new Vector3() },
+                waterLiquid: { value: new Vector4() },
                 ...frameUniforms(),
             },
             defines,
@@ -1175,6 +1182,8 @@ export class WaterMaterial extends ShaderMaterial {
         u.waterWaves.value.set(nonNegative(p.waves), clamp(p.waveLength, 0.02, 8), dl > 0 ? dx / dl : 0, dl > 0 ? dz / dl : 0);
         u.waterEffects.value.set(clamp(p.foam, 0, 1), clamp(p.foamDepth, 0.01, 1), clamp(p.caustics, 0, 1), clamp(p.causticScale, 0.05, 4));
         u.waterGlow.value.set(...p.glow.map(nonNegative));
+        const film = p.vertexThickness ? 1 : 0;
+        u.waterLiquid.value.set(film * clamp(p.bubbles, 0, 1), clamp(p.bubbleSize, 0.005, 1), film * clamp(p.marbling, 0, 1), film * clamp(p.sheen, 0, 1));
         this.water = Object.freeze({ ...p, doubleSided: this.doubleSided });
     }
 }

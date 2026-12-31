@@ -450,6 +450,14 @@ export interface WaterParameters {
     glow?: Readonly<Vec3>;
     /** Reads the vertex colour's b as the liquid's thickness behind the surface (m), never taking it for thicker. */
     vertexThickness?: boolean;
+    /** The share (0 off, at most 1) of a film (`vertexThickness`) where bubbles rise and burst. */
+    bubbles?: number;
+    /** How wide the largest bubbles are (m). */
+    bubbleSize?: number;
+    /** How unevenly a film shows its own colour and `glow` (0 to 1): bright veins between darker cells. */
+    marbling?: number;
+    /** How strongly a film shows the interference colours of a thin skin of oil (0 to 1). */
+    sheen?: number;
     doubleSided?: boolean;
 }
 /** The water effects (render-engine `WaterEffects`, #229) in the shader's bit order. */
@@ -757,7 +765,9 @@ export declare function waterEffectBits(effects: readonly WaterEffect[]): number
  *
  * `glow` (cd/m²) and `vertexThickness` are for the closed surface of a moving body of liquid
  * (render-engine `fluid::LiquidSurface`): the vertex colour's b holds its thickness in metres, so
- * a jet with the scene metres behind it stays clear.
+ * a jet with the scene metres behind it stays clear. A film of it seethes with `bubbles` up to
+ * `bubbleSize` metres wide, shows its colour in veins (`marbling`) and shimmers like oil (`sheen`),
+ * each off at zero and switched with `foam`.
  *
  * `Lighting` draws it after the opaque draws and the sky, whose resolved depth and colour it
  * reads, and before the blended ones; it casts no shadow and writes no depth. The mesh needs
