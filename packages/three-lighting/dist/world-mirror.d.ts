@@ -198,7 +198,8 @@ export interface WorldMirrorOptions {
     renderer?: WebGLRenderer;
     /**
      * Bytes of geometry, instance buffers, instance edits and textures `prepare` uploads a frame
-     * (default {@link MIRROR_UPLOAD_BUDGET}); a resource or a batch's edits larger than the budget go
+     * (default {@link MIRROR_UPLOAD_BUDGET}); one held resource goes up every frame, however large
+     * and beside whatever edits, and a batch's edits larger than the budget go
      * up alone. `Infinity` uploads everything held and edited at once, still before the batches show.
      */
     uploadBudget?: number;

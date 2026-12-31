@@ -489,12 +489,16 @@ export class WorldMirror {
             compiles++;
         }
         // Uploads, in the order the batches arrived, within the budget; then what is ready shows.
+        // The first goes up whatever the edits took: with something moving every frame, a resource
+        // larger than the budget (a ground's textures) would wait for ever.
         const buffers = [];
         let spent = work.uploadBytes;
+        let first = true;
         uploading: for (const b of this.#waiting) {
             for (const u of this.#uploads(b)) {
-                if (spent > 0 && spent + u.bytes > this.#uploadBudget)
+                if (!first && spent + u.bytes > this.#uploadBudget)
                     break uploading;
+                first = false;
                 spent += u.bytes;
                 if (u.texture) {
                     renderer.initTexture(u.texture);
