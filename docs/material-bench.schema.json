@@ -11,10 +11,11 @@
     "date": { "type": "string", "minLength": 10 },
     "kit": {
       "type": "object",
-      "description": "The release measured, as scripts/fetch-kits.sh pins it",
-      "required": ["release", "repository", "tar", "tar_sha256", "descriptor_sha256", "generator", "materials", "variants"],
+      "description": "The build measured, as assets/kits/procedural-materials.pin.json pins it: https://github.com/<repository>/releases/download/<build>/<tar>",
+      "required": ["release", "build", "repository", "tar", "tar_sha256", "descriptor_sha256", "generator", "materials", "variants"],
       "properties": {
         "release": { "const": "procedural-materials" },
+        "build": { "type": "string", "minLength": 1, "description": "the numbered build of the release, <release>-v<N>" },
         "repository": { "type": "string" },
         "tar": { "type": "string" },
         "tar_sha256": { "$ref": "#/$defs/sha256" },
@@ -93,8 +94,9 @@
       "properties": {
         "kit": {
           "type": "object",
-          "required": ["tar_sha256", "descriptor_sha256", "generator"],
+          "required": ["build", "tar_sha256", "descriptor_sha256", "generator"],
           "properties": {
+            "build": { "type": "string", "minLength": 1, "description": "the numbered build of the release, <release>-v<N>" },
             "tar_sha256": { "$ref": "#/$defs/sha256" },
             "descriptor_sha256": { "$ref": "#/$defs/sha256" },
             "generator": { "type": "object", "required": ["name", "version"], "properties": { "name": { "type": "string" }, "version": { "type": "integer" } } }

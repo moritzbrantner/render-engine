@@ -3,8 +3,8 @@
 # docs/material-bench.json for the report site (`materials/report.json` on Pages, schema
 # docs/material-bench.schema.json) and asset-tooling's Material Studio. Evidence, not a gate.
 #
-# Runs asset-tooling's pinned `procedural-materials` kit (scripts/fetch-kits.sh) natively on the
-# hardware adapter and on wgpu's fallback adapter (lavapipe), on WebGPU in Playwright's Chromium
+# Runs the pinned `procedural-materials` kit (assets/kits/procedural-materials.pin.json, which
+# scripts/fetch-kits.sh fetches and the report names) natively on the hardware adapter and on wgpu's fallback adapter (lavapipe), on WebGPU in Playwright's Chromium
 # and Firefox, and on three-lighting's WebGL 2 fallback in Chromium. A backend that cannot run
 # here is recorded under `unmeasured` with its error instead of failing the run. Each run notes
 # the machine's load average (other work on the machine moves timings). Needs a hardware GPU,
@@ -107,7 +107,13 @@ meta=$(
 EOF
 )
 
-pin=$(grep -o 'procedural-materials procedural-materials.tar [0-9a-f]*' scripts/fetch-kits.sh | cut -d' ' -f3)
+# The kit as its pin names it, https://github.com/<repository>/releases/download/<build>/<tar>:
+# the report says which build it measured.
+pin=$(jq -c '(.tarUrl | split("/")) as $url
+  | {release, build: $url[7], repository: "\($url[3])/\($url[4])", tar: $url[8], tar_sha256: .tarSha256}' \
+  assets/kits/procedural-materials.pin.json)
+# The kit's descriptor, an attachment of its bundle.
+descriptor="$kit/$(jq -er '[.assets[].attachments[]? | select(.name == "procedural-materials-descriptor")][0].path' "$kit/manifest.json")"
 # The GPU generation evaluation (#214, scripts/material-gpu-gen.sh) keeps its section.
 gpu_generation=$(jq -c '.gpu_generation // null' docs/material-bench.json 2>/dev/null || echo null)
 runs=() unmeasured=()
@@ -118,9 +124,9 @@ done
 jq -n \
   --arg commit "$(cat "$out/commit")" \
   --arg date "$(cat "$out/date")" \
-  --arg pin "$pin" \
-  --arg descriptor "$(sha256sum "$kit/procedural-materials.descriptor.json" | cut -d' ' -f1)" \
-  --slurpfile descriptor_json "$kit/procedural-materials.descriptor.json" \
+  --argjson pin "$pin" \
+  --arg descriptor "$(sha256sum "$descriptor" | cut -d' ' -f1)" \
+  --slurpfile descriptor_json "$descriptor" \
   --slurpfile runs <(cat "${runs[@]}" /dev/null) \
   --slurpfile unmeasured <(cat "${unmeasured[@]}" /dev/null) \
   --argjson frames "$frames" \
@@ -130,11 +136,7 @@ jq -n \
     schema: "render-engine-material-bench-v1",
     commit: $commit,
     date: $date,
-    kit: {
-      release: "procedural-materials",
-      repository: "moritzbrantner/asset-tooling",
-      tar: "procedural-materials.tar",
-      tar_sha256: $pin,
+    kit: ($pin + {
       descriptor_sha256: $descriptor,
       generator: $descriptor_json[0].generator,
       # The materials the bench draws (examples/material_bench/scene.rs MATERIALS), not every
@@ -143,7 +145,7 @@ jq -n \
         | [$descriptor_json[0].materials[] | select(.key as $k | $measured | index($k))
           | {key, material, family, label, metres_per_tile: .metresPerTile, preset_sha256: .presetSha256}]),
       variants: [$descriptor_json[0].variants[] | {variant, size, normal_size: .normalSize}]
-    },
+    }),
     protocol: ($meta.protocol + {frames: $frames}),
     workloads: $meta.workloads,
     encodings: $meta.encodings,

@@ -420,7 +420,7 @@ export function renderMaterials({ report, build, shots, ci }) {
   main.innerHTML = `
   <section class="hero"><div class="wrap">
     <h1 class="verdict">Procedural materials <span class="of">on ${runs.length} backends</span></h1>
-    <p class="lede">asset-tooling's pinned <code>${esc(report.kit.release)}</code> kit (${report.kit.materials.length} materials, ${report.kit.variants.length} variants; tar <code>${esc(report.kit.tar_sha256.slice(0, 12))}</code>) transcoded, uploaded and drawn by render-engine natively and on WebGPU, and by three-lighting on WebGL 2. Evidence for choosing a texture budget, not a gate. Machine-readable: <a href="materials/report.json">report.json</a> against <a href="materials/schema.json">schema.json</a>.</p>
+    <p class="lede">The pinned <code>${esc(report.kit.build)}</code> kit (${report.kit.materials.length} materials, ${report.kit.variants.length} variants; tar <code>${esc(report.kit.tar_sha256.slice(0, 12))}</code>) transcoded, uploaded and drawn by render-engine natively and on WebGPU, and by three-lighting on WebGL 2. Evidence for choosing a texture budget, not a gate. Machine-readable: <a href="materials/report.json">report.json</a> against <a href="materials/schema.json">schema.json</a>.</p>
   </div></section>
   <div class="wrap">
     ${showcase(shots, ci)}

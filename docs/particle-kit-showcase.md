@@ -1,12 +1,13 @@
 # Particles on the asset-tooling kits
 
-What render-engine's particles look like and cost on the owner's real content: asset-tooling's
-effect flipbooks (`combat-effects`, `zoo-effects`) and procedural sprites, played over the
+What render-engine's particles look like and cost on the owner's real content: the effect
+flipbooks of `combat-effects` and of Zoo's `zoo-effects` and procedural sprites, played over the
 Greyhaven terrain and nature bundles and the crag kit. This is evidence, not a gate: it changes
 no renderer default and no oracle scenario.
 
 ```sh
-bash scripts/fetch-kits.sh                                   # the current bundles into target/kits/
+bash scripts/fetch-kits.sh                                   # the pinned kits into target/kits/
+ln -s <zoo>/assets/kits/zoo-effects target/kits/zoo-effects  # Zoo's own kit: zoo_bursts, waterfall
 cargo run --release --example kit_showcase                   # every scene: PNG + report.json
 cargo run --release --example kit_showcase -- --scaling      # particle and emitter counts
 cargo run --release --example kit_showcase -- --record waterfall 45   # frames for a clip
@@ -16,9 +17,22 @@ cargo run --release --example kit_showcase -- --record waterfall 45   # frames f
 client does (`gltf`, KTX2 transcoded by `basisu`, PNG atlases with box-filtered mips), builds
 emitters from render-engine's API, and turns asset-tooling's burst presets (`count`, `speed`,
 `spread`, `gravity`, `lifetime`, `endScale`, `fadeOut`, `emitDuration`) into `Emitter`s. The
-engine reads no files (D7). The bundles are asset-tooling rolling releases: `fetch-kits.sh` takes
-the current ones, checks each tar against the SHA-256 GitHub publishes and writes that hash to
-`target/kits/<release>/.sha256`. Name it beside a measurement; numbers of two kits do not compare.
+engine reads no files (D7).
+
+**Which kits.** Each kit is one numbered build, `<release>-v<N>` of the `moenarch-games/kit-*`
+repository that publishes it, pinned with its SHA-256 in `assets/kits/<release>.pin.json`
+([kits, from recipe to game](https://github.com/moritzbrantner/asset-tooling/blob/main/docs/kits-in-games.md#a-game-that-uses-a-shared-kit)).
+`scripts/fetch-kits.sh`, asset-tooling's script unchanged, checks each download against its pin
+and puts it into `target/kits/<release>`; Renovate moves a pin to each new build. So
+`git log -- assets/kits/<release>.pin.json` says which build a committed picture or number was
+made with, and a report a script writes names it (`kit.build` in `docs/material-bench.json`). A
+measurement that is held to its kit is made again in Renovate's pull request for that kit; numbers
+of two builds do not compare.
+
+`combat-effects` is pinned as single files: its descriptor and the four atlases. `zoo-effects` is
+Zoo's own kit and has no release: `zoo_bursts` and the `waterfall`'s splash read it from
+`target/kits/zoo-effects`, a copy of or a link to `assets/kits/zoo-effects` in a checkout of
+[Zoo](https://github.com/moenarch-games/zoo). The other scenes do not need it.
 
 ## Scenes
 
@@ -123,7 +137,7 @@ snow fade into the fog with the crag faces behind them.
 The browser's WebGL 2 fallback draws particles with `ParticleEmitter`
 (`packages/three-lighting/src/particles.ts`), a CPU replay of the engine's simulation. A web game builds
 its emitters from the kit's descriptor itself, so `examples/kit_web/` does what such a game would:
-it reads `combat-effects` and `zoo-effects` (descriptor, manifest, PNG atlases decoded without
+it reads `combat-effects` and `zoo-effects` (descriptor, PNG atlases decoded without
 premultiplication and box-filtered into the same mip chain), maps each burst preset as
 `kit_showcase`'s `burst()` does, steps the same seeds through the same warm-up and renders through
 `Lighting`. `kit_showcase --plain <scene>` renders the same emitters natively over the same plain
@@ -144,7 +158,7 @@ the soft particles' depth fade nothing to fade against, so it is not compared he
 gates it.
 
 ```sh
-bash scripts/fetch-kits.sh
+bash scripts/fetch-kits.sh                                   # and Zoo's kit, as above
 cargo run --release --locked --example kit_showcase -- --plain combat_bursts
 cargo run --release --locked --example kit_showcase -- --plain zoo_bursts
 KIT_VK_ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1) node examples/kit_web/run.mjs   # lavapipe, as the native side
@@ -191,7 +205,7 @@ This is the draw-order difference D9 already judges statistically, not a differe
 ## Measurements
 
 **Adapter:** NVIDIA GeForce RTX 3060 Ti (Vulkan, driver 595.99.02) on the owner's desktop (Linux
-7.0, Ryzen 7 5700X), 2026-11-23, with the kits `fetch-kits.sh` pins since #156. 240 frames are
+7.0, Ryzen 7 5700X), 2026-11-23, with the kits `fetch-kits.sh` pinned from #156. 240 frames are
 timed per scene. Each run is one process, and the timings are evidence, not a gate. The earlier
 figures were measured on lavapipe under WSL2, before #85's per-emitter work. They are in this
 file's history.

@@ -1,6 +1,7 @@
 {
   "extends": [
-    "github>moritzbrantner/coding-agent-conventions"
+    "github>moritzbrantner/coding-agent-conventions",
+    "github>moritzbrantner/asset-tooling//renovate/asset-releases"
   ],
   "platformAutomerge": true,
   "packageRules": [

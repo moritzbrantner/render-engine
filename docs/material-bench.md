@@ -29,10 +29,14 @@ The report site serves the latest committed run at stable URLs:
   (`render-engine-material-bench-v1`); fields are only ever added within a version.
 - <https://moritzbrantner.github.io/render-engine/materials.html>: the same as tables.
 
-The top-level `kit` identifies the release measured for the prebuilt-map benchmarks. Its
-`tar_sha256`, `descriptor_sha256` and per-material `preset_sha256` identify the archive,
-descriptor and presets. The later GPU generation measurements identify their own release
-in `gpu_generation.kit`. Results use the kit's `variant` and, for the
+The top-level `kit` names the build measured for the prebuilt-map benchmarks, as
+`assets/kits/procedural-materials.pin.json` pins it: `build` is the numbered build
+(`procedural-materials-v<N>`) of `repository`, and `tar_sha256`, `descriptor_sha256` and
+per-material `preset_sha256` identify the archive, the descriptor inside it and the presets (the
+reports up to 2026-12-14 hash the release's separate copy of the same descriptor). The GPU
+generation measurements name their own build in `gpu_generation.kit`. Renovate moves the pin to
+each new build, and `tests/material_bench_report.rs` fails until both are measured with it: that
+pull request is where the benchmark is run again. Results use the kit's `variant` and, for the
 per-material `swatch` workload, `material` (the entry key, `procedural.<preset id>`). Native runs
 list every map as transcoded under `runs[].transcodes[].maps` (size, mip levels, format, KTX2 and
 GPU bytes). render-engine owns the rendering and the measurement; asset-tooling links or reads

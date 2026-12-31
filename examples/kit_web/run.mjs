@@ -1,8 +1,9 @@
-// Renders the asset-tooling kit bursts on WebGL 2 (main.js) in headless Chromium and compares
+// Renders the kit bursts on WebGL 2 (main.js) in headless Chromium and compares
 // each with the native `kit_showcase --plain <scene>` image (docs/particle-kit-showcase.md).
 // Evidence, not a gate.
 //
 //   bash scripts/fetch-kits.sh
+//   ln -s <zoo>/assets/kits/zoo-effects target/kits/zoo-effects   # Zoo's own kit, for zoo_bursts
 //   cargo run --release --locked --example kit_showcase -- --plain combat_bursts   # and zoo_bursts
 //   node examples/kit_web/run.mjs [scene...]          default: combat_bursts zoo_bursts
 //

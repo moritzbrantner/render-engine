@@ -1,0 +1,6 @@
+{
+  "release": "combat-effects",
+  "filesUrl": "https://github.com/moenarch-games/kit-effects/releases/download/combat-effects-v1/SHA256SUMS",
+  "filesSha256": "e34a87ab4ec56ca72bc3be89aab1d3b2e5903a005f5682ac681fa20497309666",
+  "files": ["combat-effects.descriptor.json", "block-spark.png", "impact-dust.png", "spark.png", "trail.png"]
+}

@@ -1,9 +1,10 @@
-//! Particle effects on the owner's asset-tooling kits: renders render-engine's particles with
-//! asset-tooling's flipbooks (`combat-effects`, `zoo-effects`) and procedural sprites, over the
-//! Greyhaven terrain and nature bundles and the crag kit, and measures what each scene costs.
+//! Particle effects on the owner's kits: renders render-engine's particles with the flipbooks of
+//! `combat-effects` and of Zoo's `zoo-effects` and procedural sprites, over the Greyhaven terrain
+//! and nature bundles and the crag kit, and measures what each scene costs.
 //!
 //! ```text
-//! bash scripts/fetch-kits.sh                                   # the current bundles into target/kits/
+//! bash scripts/fetch-kits.sh                                   # the pinned kits into target/kits/
+//! ln -s <zoo>/assets/kits/zoo-effects target/kits/zoo-effects  # Zoo's own kit: zoo_bursts, waterfall
 //! cargo run --release --example kit_showcase                   # every scene
 //! cargo run --release --example kit_showcase -- campfire_day   # one scene
 //! cargo run --release --example kit_showcase -- --scaling      # particle-count scaling
@@ -145,7 +146,7 @@ fn ground(
 // ---------------------------------------------------------------------------------------------
 // Effects (consumer content, built from render-engine's emitter API).
 
-/// A flipbook from an asset-tooling effect release: its texture and its descriptor entry.
+/// A flipbook of an effect kit: its texture and its descriptor entry.
 struct FlipbookEffect {
     texture: TextureId,
     grid: UVec2,
@@ -154,22 +155,35 @@ struct FlipbookEffect {
     presets: Json,
 }
 
+/// The flipbooks of the effect kit in `root`, by effect name. A shared kit is fetched as single
+/// files, each atlas `<effect>.png` beside the descriptor (`combat-effects`); a game's committed
+/// kit is a bundle, whose `manifest.json` says where each atlas is (Zoo's `zoo-effects`).
 fn load_effects(
     world: &mut World,
     root: &Path,
     descriptor: &str,
 ) -> HashMap<String, FlipbookEffect> {
-    let manifest: Json = serde_json::from_slice(&read(&root.join("manifest.json"))).unwrap();
+    let manifest: Option<Json> = root
+        .join("manifest.json")
+        .exists()
+        .then(|| serde_json::from_slice(&read(&root.join("manifest.json"))).unwrap());
     let descriptor: Json = serde_json::from_slice(&read(&root.join(descriptor))).unwrap();
     let mut out = HashMap::new();
     for e in descriptor["effects"].as_array().unwrap() {
         let key = e["key"].as_str().unwrap();
-        let asset = manifest["assets"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|a| a["key"] == key)
-            .unwrap();
+        let name = key.trim_end_matches(".flipbook");
+        let png = match &manifest {
+            Some(manifest) => manifest["assets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["key"] == key)
+                .unwrap()["path"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+            None => format!("{name}.png"),
+        };
         let atlas = &e["atlas"];
         // Straight-alpha sRGB atlases, linear filtering, clamped (cells never wrap).
         let sampler = Sampler {
@@ -177,15 +191,9 @@ fn load_effects(
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Sampler::default()
         };
-        let data = texture::decode(
-            &read(&root.join(asset["path"].as_str().unwrap())),
-            true,
-            sampler,
-            Encoding::Rgba8,
-        )
-        .unwrap();
+        let data = texture::decode(&read(&root.join(png)), true, sampler, Encoding::Rgba8).unwrap();
         out.insert(
-            key.trim_end_matches(".flipbook").to_owned(),
+            name.to_owned(),
             FlipbookEffect {
                 texture: world.add_texture(&data),
                 grid: UVec2::new(
@@ -199,6 +207,18 @@ fn load_effects(
         );
     }
     out
+}
+
+/// Zoo's own flipbooks, which no pin fetches: `assets/kits/zoo-effects` of a Zoo checkout
+/// (moenarch-games/zoo), copied or linked to `zoo-effects` in `kits`.
+fn zoo_effects(world: &mut World, kits: &Path) -> HashMap<String, FlipbookEffect> {
+    let root = kits.join("zoo-effects");
+    assert!(
+        root.join("zoo-effects.descriptor.json").exists(),
+        "{}: Zoo's own kit is not there; link `assets/kits/zoo-effects` of a Zoo checkout to it",
+        root.display()
+    );
+    load_effects(world, &root, "zoo-effects.descriptor.json")
 }
 
 fn f(v: &Json) -> f32 {
@@ -901,30 +921,30 @@ fn build(name: &str, a: &Assets, gpu: &Headless) -> Option<Built> {
         }
         "combat_bursts" | "zoo_bursts" => {
             glade(a, &mut p);
-            let (root, descriptor, list): (&str, &str, Vec<(&str, &str, ParticleBlend)>) =
-                if name == "combat_bursts" {
-                    (
-                        "combat-effects",
+            let (fx, list): (_, Vec<(&str, &str, ParticleBlend)>) = if name == "combat_bursts" {
+                (
+                    load_effects(
+                        p.world,
+                        &a.root.join("combat-effects"),
                         "combat-effects.descriptor.json",
-                        vec![
-                            ("spark", "standard", ParticleBlend::Add),
-                            ("block-spark", "heavy", ParticleBlend::Add),
-                            ("impact-dust", "standard", ParticleBlend::Alpha),
-                            ("trail", "standard", ParticleBlend::Alpha),
-                        ],
-                    )
-                } else {
-                    (
-                        "zoo-effects",
-                        "zoo-effects.descriptor.json",
-                        vec![
-                            ("dust", "standard", ParticleBlend::Alpha),
-                            ("leaf", "standard", ParticleBlend::Alpha),
-                            ("splash", "standard", ParticleBlend::Alpha),
-                        ],
-                    )
-                };
-            let fx = load_effects(p.world, &a.root.join(root), descriptor);
+                    ),
+                    vec![
+                        ("spark", "standard", ParticleBlend::Add),
+                        ("block-spark", "heavy", ParticleBlend::Add),
+                        ("impact-dust", "standard", ParticleBlend::Alpha),
+                        ("trail", "standard", ParticleBlend::Alpha),
+                    ],
+                )
+            } else {
+                (
+                    zoo_effects(p.world, &a.root),
+                    vec![
+                        ("dust", "standard", ParticleBlend::Alpha),
+                        ("leaf", "standard", ParticleBlend::Alpha),
+                        ("splash", "standard", ParticleBlend::Alpha),
+                    ],
+                )
+            };
             let n = list.len() as f32;
             for (i, (key, preset, blend)) in list.into_iter().enumerate() {
                 let x = (i as f32 - (n - 1.0) / 2.0) * 1.1;
@@ -1038,11 +1058,7 @@ fn build(name: &str, a: &Assets, gpu: &Headless) -> Option<Built> {
             let top = Vec3::new(0.0, cliff.max.y - 0.2, -2.0 + cliff.max.z + 0.1);
             let puff = puff_texture(p.world);
             emitters.push((waterfall(puff, 1.6, 31), Mat4::from_translation(top)));
-            let fx = load_effects(
-                p.world,
-                &a.root.join("zoo-effects"),
-                "zoo-effects.descriptor.json",
-            );
+            let fx = zoo_effects(p.world, &a.root);
             let landing = Vec3::new(0.0, 0.05, top.z + 1.3);
             for (i, dx) in [-0.5f32, 0.0, 0.5].iter().enumerate() {
                 emitters.push((

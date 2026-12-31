@@ -1,5 +1,5 @@
 //! Layered rock (#393; evidence, not a gate): asset-tooling's limestone kit built both ways, baked
-//! (`limestone-rocks`, its rolling release) and layered (`--surface layered`, not released; build
+//! (`limestone-rocks`, kit-nature's release) and layered (`--surface layered`, not released; build
 //! it with `bun scripts/build-limestone-rocks.ts --surface layered --out <dir>` there), on the
 //! Greyhaven-like scatter of asset-tooling's surface trial page (`src/browser/surface-trial.ts`:
 //! 48 clusters of an outcrop or ledge with blocks and scree round it, each instance at the level its

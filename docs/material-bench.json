@@ -4,7 +4,8 @@
   "date": "2026-12-14",
   "kit": {
     "release": "procedural-materials",
-    "repository": "moritzbrantner/asset-tooling",
+    "build": "procedural-materials-v1",
+    "repository": "moenarch-games/kit-nature",
     "tar": "procedural-materials.tar",
     "tar_sha256": "2412eb8ecf5f87ecf2e2d8e69cb34750c5c0490eeb4be91d66889faf65a5c42d",
     "descriptor_sha256": "e048800be6b86da65fcc215111897682f488c6218e294ab7057db309d2beeb63",
@@ -6002,6 +6003,7 @@
   "gpu_generation": {
     "issue": 214,
     "kit": {
+      "build": "procedural-materials-v1",
       "tar_sha256": "2412eb8ecf5f87ecf2e2d8e69cb34750c5c0490eeb4be91d66889faf65a5c42d",
       "descriptor_sha256": "e048800be6b86da65fcc215111897682f488c6218e294ab7057db309d2beeb63",
       "generator": {

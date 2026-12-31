@@ -22,7 +22,6 @@ generator_commit=2101a98d2f0848903c8834419e9cfa1491805458
 out="$PWD/target/material-gpu-gen"
 pkg=web/materials/pkg
 kit=target/kits/procedural-materials
-descriptor="$kit/procedural-materials.descriptor.json"
 mkdir -p "$out"
 
 load() { cut -d' ' -f1-3 /proc/loadavg; }
@@ -54,10 +53,13 @@ if [[ -z "${MATERIAL_GPU_GEN_RECORD_ONLY:-}" ]]; then
   git rev-parse HEAD >"$out/commit"
   date -u +%Y-%m-%d >"$out/date"
   bash scripts/fetch-kits.sh procedural-materials
-  jq -n --arg tar "$(cat "$kit/.sha256")" \
+  # The kit's descriptor, an attachment of its bundle.
+  descriptor="$kit/$(jq -er '[.assets[].attachments[]? | select(.name == "procedural-materials-descriptor")][0].path' "$kit/manifest.json")"
+  # The build measured, as the kit's pin names it.
+  jq -n --slurpfile pin assets/kits/procedural-materials.pin.json \
     --arg descriptor "$(sha256sum "$descriptor" | cut -d' ' -f1)" \
     --slurpfile kit "$descriptor" \
-    '{tar_sha256:$tar, descriptor_sha256:$descriptor, generator:$kit[0].generator}' >"$out/kit.json"
+    '{build:($pin[0].tarUrl | split("/")[7]), tar_sha256:$pin[0].tarSha256, descriptor_sha256:$descriptor, generator:$kit[0].generator}' >"$out/kit.json"
   printf '%s\n' "$generator_commit" >"$out/generator_commit"
   grep -cv '^\s*\(//.*\)\?$' examples/material_bench/stone.wgsl >"$out/wgsl_lines"
   for file in procedural-materials.ts hash-kernels.ts normal-from-height.ts material-sampling.ts; do

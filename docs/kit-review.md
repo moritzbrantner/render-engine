@@ -101,7 +101,7 @@ The fix belongs to asset-tooling: give the baked material the level's `doubleSid
 modules' backs. **Fixed by asset-tooling#1054** (high to low, slice 2), which makes `crag-baked` and
 `monument-baked` double-sided wherever the levels they replace are; its engine review found the
 baked level the closer one from behind on 25 of 25 crag levels (close-up from behind 38.0 → 4.1,
-silhouette overlap 0.445 → 0.987). `scripts/fetch-kits.sh` pins that crag kit since 2026-12-09:
+silhouette overlap 0.445 → 0.987). `scripts/fetch-kits.sh` pinned that crag kit from 2026-12-09:
 `face-sheer-1`'s baked `lod2` now overlaps full detail's silhouette 0.996–1.0 from all three sides
 at both tiers' switches. The walk-in mausoleum is the one monument whose baked levels are both worse at the game camera
 (`lod2` 11.0 → 11.4, `lod3` 11.6 → 14.3). Its interior, seen through the door, may meet the same

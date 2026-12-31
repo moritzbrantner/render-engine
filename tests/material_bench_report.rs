@@ -2,7 +2,7 @@
 //! `scripts/material-bench.sh`) against its schema (`docs/material-bench.schema.json`), which the
 //! report site publishes for asset-tooling's Material Studio: the report validates, covers the
 //! pinned kit on the backends the issue asks for (or says why one was not measured), and names the
-//! kit `scripts/fetch-kits.sh` pins. No GPU.
+//! build `assets/kits/procedural-materials.pin.json` pins. No GPU.
 
 use serde_json::Value as Json;
 use std::path::Path;
@@ -144,22 +144,24 @@ fn the_schema_rejects_what_it_should() {
 #[test]
 fn the_report_names_the_pinned_kit() {
     let report = load("docs/material-bench.json");
-    let fetch = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fetch-kits.sh"),
-    )
-    .unwrap();
-    let pin = fetch
-        .lines()
-        .find_map(|l| {
-            l.trim()
-                .trim_matches('"')
-                .strip_prefix("procedural-materials procedural-materials.tar ")
-        })
-        .expect("scripts/fetch-kits.sh pins procedural-materials");
-    let generation_kit = report["gpu_generation"]
-        .get("kit")
-        .unwrap_or(&report["kit"]);
-    assert_eq!(generation_kit["tar_sha256"], pin);
+    // Renovate moves the pin to each new build; its pull request is where both are measured again.
+    let pin = load("assets/kits/procedural-materials.pin.json");
+    let kit = &report["kit"];
+    let text = |v: &Json| v.as_str().expect("a string").to_owned();
+    assert_eq!(kit["release"], pin["release"]);
+    assert_eq!(
+        format!(
+            "https://github.com/{}/releases/download/{}/{}",
+            text(&kit["repository"]),
+            text(&kit["build"]),
+            text(&kit["tar"])
+        ),
+        text(&pin["tarUrl"])
+    );
+    for kit in [kit, report["gpu_generation"].get("kit").unwrap_or(kit)] {
+        assert!(text(&pin["tarUrl"]).contains(&format!("/{}/", text(&kit["build"]))));
+        assert_eq!(kit["tar_sha256"], pin["tarSha256"]);
+    }
     let variants: Vec<&str> = report["kit"]["variants"]
         .as_array()
         .unwrap()

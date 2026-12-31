@@ -4,7 +4,7 @@
 # which scripts/build-pages.sh publishes beside the material benchmark. Visual quality, not a gate:
 # the oracle's procedural_materials scenarios judge render-engine against Bevy on the same board.
 #
-#   bash scripts/material-showcase.sh        # needs gh (for the kit), a GPU and ffmpeg
+#   bash scripts/material-showcase.sh        # needs curl and jq (for the kit), a GPU and ffmpeg
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"

@@ -53,6 +53,7 @@ WebGPU is the primary browser lane and WebGL 2 (three-lighting) an explicitly re
 | `web/` | `render-engine-web`, the browser adapter and its showcase and benchmark pages (own manifest and lockfile) |
 | `site/` | Report page over the last oracle run |
 | `examples/`, `scripts/`, `assets/`, `docs/` | Demos and benchmarks, tooling, CC0 assets with provenance, and the documents behind them |
+| `assets/kits/<release>.pin.json`, `scripts/fetch-kits.sh` | The kits the examples and benchmarks draw: one numbered build each, moved by Renovate, fetched into `target/kits/<release>`. The script is asset-tooling's `consumers/fetch-kits.sh`, copied; change it there. A measurement names the build it was made with |
 
 [`docs/engine-map.md`](docs/engine-map.md) says, per capability, which modules, shaders, tests, examples and docs
 implement it, what it is ported to and whether it is a gate or evidence. Read the rows for what you
