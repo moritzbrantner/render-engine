@@ -57,6 +57,22 @@ export * from './grass.js';
 export { jitterProjection, resolveTemporalAntiAliasing, TAA_BEVY, TAA_DEFAULT, TAA_JITTER, taaDitherOffset, taaJitter } from './taa.js';
 /** For a surface lying on the one it is drawn over: roads, tracks, puddles, leaf drifts (render-engine `DepthBias::DECAL`). */
 export const DECAL_DEPTH_BIAS = Object.freeze({ constant: 32, slopeScale: 1 });
+/**
+ * Compiles what a shadow view of `scene` draws, without the scene's three.js lights: the view
+ * draws without them (`PassLists`), and three counts them into every program's key, so programs
+ * compiled with them were linked again in the first frame. three takes the lights on the camera's
+ * layers, and compiles meshes on any.
+ */
+function compileShadowView(compile, scene, camera) {
+    const { mask } = camera.layers;
+    camera.layers.disableAll();
+    try {
+        compile(scene, camera);
+    }
+    finally {
+        camera.layers.mask = mask;
+    }
+}
 function shadowExtensions(renderer) {
     const ext = (name) => (renderer.extensions.has(name) ? renderer.extensions.get(name) : null);
     const clipControl = ext('EXT_clip_control');
@@ -1684,7 +1700,7 @@ export class Lighting {
             this.shadowMaterial.uniforms.cascadeClip.value.fromArray(c.clipFromWorld);
             renderer.setRenderTarget(warmTarget ?? this.shadowTargets[i]);
             if (compile) {
-                compile(scene, cam);
+                compileShadowView(compile, scene, cam);
             }
             else {
                 state.buffers.depth.setClear(0);
@@ -1878,7 +1894,7 @@ export class Lighting {
             material.uniforms.lightClip.value.copy(view.clipFromWorld);
             renderer.setRenderTarget(target, face);
             if (compile) {
-                compile(scene, cam);
+                compileShadowView(compile, scene, cam);
                 return;
             }
             state.buffers.depth.setClear(0);
@@ -2046,7 +2062,8 @@ export class Lighting {
      * maps that arrive mid-flight, so the frame that first draws them compiles and links nothing.
      * Each entry is a `LitMaterial` (drawn on a stand-in triangle, as a plain mesh) or
      * `{ material, instanced: true }` (as an `InstancedMesh`), compiled for every pass `render`
-     * would draw it in (shadow views included) under this lighting's lights, sky and fog, with
+     * would draw it in (shadow views included) under this lighting's lights, sky and fog and the
+     * three.js lights of the scene last drawn or prepared, which three counts into every program, with
      * `camera`, `target` and size as for `render`. Resolves to how many programs it created.
      */
     async prepareMaterials(renderer, materials, camera, target = null, width = target?.width, height = target?.height) {
@@ -2062,6 +2079,8 @@ export class Lighting {
             mesh.castShadow = true;
             scene.add(mesh);
         }
+        // Listed only, so the lights keep their parents.
+        scene.children.push(...this.#lists.lights);
         try {
             return await this.prepare(renderer, scene, camera, target, width, height);
         }

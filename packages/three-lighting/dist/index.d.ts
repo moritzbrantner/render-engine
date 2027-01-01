@@ -1044,7 +1044,8 @@ export declare class Lighting {
      * maps that arrive mid-flight, so the frame that first draws them compiles and links nothing.
      * Each entry is a `LitMaterial` (drawn on a stand-in triangle, as a plain mesh) or
      * `{ material, instanced: true }` (as an `InstancedMesh`), compiled for every pass `render`
-     * would draw it in (shadow views included) under this lighting's lights, sky and fog, with
+     * would draw it in (shadow views included) under this lighting's lights, sky and fog and the
+     * three.js lights of the scene last drawn or prepared, which three counts into every program, with
      * `camera`, `target` and size as for `render`. Resolves to how many programs it created.
      */
     prepareMaterials(renderer: WebGLRenderer, materials: ReadonlyArray<Material | {
