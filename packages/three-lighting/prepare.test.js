@@ -30,6 +30,9 @@ const page = String.raw`<!doctype html>
     const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
     camera.position.set(0, 5, 15);
     camera.lookAt(0, 0, 0);
+    // Lights of three's own, which LitMaterials ignore: three counts them into every program's key, and the
+    // shadow views draw without them (PassLists).
+    scene.add(new THREE.HemisphereLight(), new THREE.DirectionalLight());
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new LitMaterial({ baseColor: [0.5, 0.5, 0.5] }));
     ground.rotation.x = -Math.PI / 2;
     scene.add(ground);
