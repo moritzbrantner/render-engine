@@ -58,6 +58,10 @@ export class PassLists {
   materials: [Object3D, Material | Material[]][] = [];
   /** The visible InstancedMeshes that draw an instance and cast (`ShadowCulling`). */
   instanced: InstancedMesh[] = [];
+  /** The visible three.js lights the last `walk` listed: three counts them into the programs a pass draws. */
+  get lights(): Object3D[] {
+    return this.#objects.filter((_, i) => this.#kinds[i] === LIGHT);
+  }
   /** Whether the last `list` holds nothing that draws (three.js lights at most). */
   empty = false;
   /** The visible BatchedMeshes that cast (`ShadowCulling`). */
